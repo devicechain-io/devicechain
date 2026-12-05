@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -36,14 +37,26 @@ var errResetRetry = errors.New("the device's provisioning changed while it was b
 // repeating the reset asks the broker again even though no credential is left to remove: the
 // repeat returns zero and the kick's outcome.
 //
-// LOCK ORDER: the profiles that issued the credentials, in id order, then the device. Which
-// profiles those are is learned from an unlocked read, so after locking the answer is read again
-// and, if a credential from a profile that is not locked has appeared, the whole thing is tried
-// again (a handful of times) rather than acting on a profile it does not hold.
+// LOCK ORDER: the issuing profiles in id order, then the device, then its credentials in id
+// order. An unlocked read finds the issuing profiles. If a credential from an unlocked
+// profile appears before the device and its credentials are locked, retry the transaction.
 func (api *Api) ResetDeviceProvisioning(ctx context.Context, deviceToken string) (int, error) {
+	return api.resetDeviceProvisioning(ctx, deviceToken, false)
+}
+
+// ResetDeviceCertificates removes the device's certificate pins and ends its sessions.
+// Its row, token, enrolment profile and other kinds of credential stay on the device.
+func (api *Api) ResetDeviceCertificates(ctx context.Context, deviceToken string) (int, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return 0, err
+	}
+	return api.resetDeviceProvisioning(ctx, deviceToken, true)
+}
+
+func (api *Api) resetDeviceProvisioning(ctx context.Context, deviceToken string, certificatesOnly bool) (int, error) {
 	const attempts = 3
 	for attempt := 0; attempt < attempts; attempt++ {
-		removed, tenant, deviceId, err := api.resetDeviceProvisioningOnce(ctx, deviceToken)
+		removed, tenant, deviceId, err := api.resetDeviceProvisioningOnce(ctx, deviceToken, certificatesOnly)
 		if errors.Is(err, errResetRetry) {
 			continue
 		}
@@ -66,7 +79,7 @@ func (api *Api) ResetDeviceProvisioning(ctx context.Context, deviceToken string)
 	return 0, errResetRetry
 }
 
-func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken string) (removed int, tenant string, deviceId uint, err error) {
+func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken string, certificatesOnly bool) (removed int, tenant string, deviceId uint, err error) {
 	devices, err := api.DevicesByToken(ctx, []string{deviceToken})
 	if err != nil {
 		return 0, "", 0, err
@@ -76,9 +89,15 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 	}
 	device := devices[0]
 
+	scope := func(db *gorm.DB) *gorm.DB {
+		db = db.Where("device_id = ?", device.ID)
+		if certificatesOnly {
+			return db.Where("credential_type = ?", CredentialX509Certificate)
+		}
+		return db.Where("provisioning_profile_id IS NOT NULL")
+	}
 	var profileIds []uint
-	if err := api.RDB.DB(ctx).Model(&DeviceCredential{}).
-		Where("device_id = ? AND provisioning_profile_id IS NOT NULL", device.ID).
+	if err := scope(api.RDB.DB(ctx).Model(&DeviceCredential{})).Where("provisioning_profile_id IS NOT NULL").
 		Distinct().Order("provisioning_profile_id ASC").Pluck("provisioning_profile_id", &profileIds).Error; err != nil {
 		return 0, "", 0, err
 	}
@@ -98,25 +117,36 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 			return err
 		}
 		var issued []DeviceCredential
-		if err := tx.Where("device_id = ? AND provisioning_profile_id IS NOT NULL", device.ID).
+		if err := scope(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Order("id ASC").Find(&issued).Error; err != nil {
 			return err
 		}
 		if len(issued) == 0 {
+			if certificatesOnly {
+				return markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow())
+			}
 			return nil
 		}
 		ids := make([]uint, 0, len(issued))
 		for _, c := range issued {
-			if !slices.Contains(profileIds, *c.ProvisioningProfileId) {
+			if c.ProvisioningProfileId != nil && !slices.Contains(profileIds, *c.ProvisioningProfileId) {
 				return errResetRetry
 			}
 			ids = append(ids, c.ID)
 		}
 		var gone []DeviceCredential
-		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ?", ids), &gone); err != nil {
+		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ? AND device_id = ?", ids, lockedDevice.ID), &gone); err != nil {
 			return err
 		}
 		removed = len(gone)
+		if certificatesOnly {
+			if err := markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow()); err != nil {
+				return err
+			}
+		}
+		if removed == 0 {
+			return nil
+		}
 		// The kick is recorded in the same transaction as the delete, because the credentials
 		// are about to be gone and a retry could not rediscover the device from them.
 		return api.queueSessionKicksOnTx(tx, device.TenantId, kickOriginReset, []string{device.Token})

@@ -6,13 +6,18 @@ package processor
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-event-management/model"
 	emtest "github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/stretchr/testify/require"
-	"testing"
+	"google.golang.org/protobuf/proto"
 )
 
 // The two ways an event-management failure is reported to the failed-events subject
@@ -117,4 +122,88 @@ func TestEncodableFailedEventIsPublishedWithItsPayload(t *testing.T) {
 	decoded, err := resolvedevent.UnmarshalFailedEvent(sent.Value)
 	require.NoError(t, err, "what is published must decode as a failed event")
 	require.Equal(t, "message could not be parsed", decoded.Message)
+}
+
+func TestPersistenceFailureProvenance(t *testing.T) {
+	direct, unknown := resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_UNKNOWN
+	broker := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
+	for _, tc := range []struct {
+		name        string
+		reason      resolvedevent.FailureReason
+		kind        *resolvedevent.PrincipalKind
+		id          string
+		incarnation uint64
+		wantKind    resolvedevent.PrincipalKind
+	}{
+		{"deterministic", resolvedevent.FailureReason_Invalid, &direct, "verified", 72, direct},
+		{"exhausted", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 72, direct},
+		{"token-only broker assertion", resolvedevent.FailureReason_ApiCallFailed, &broker, "", 72, broker},
+		{"legacy authentication mode", resolvedevent.FailureReason_ApiCallFailed, &unknown, "", 72, unknown},
+		{"missing incarnation", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 0, unknown},
+		{"older resolved writer", resolvedevent.FailureReason_ApiCallFailed, nil, "", 72, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eproc, writer := newFailedEventProcessor(t)
+			now := time.Now()
+			event := resolvedevent.ResolvedEvent{
+				SourceDeviceToken: "verified", DeviceIncarnation: tc.incarnation,
+				SenderPrincipalKind: tc.kind, SenderPrincipalId: tc.id,
+				OccurredTime: now, ProcessedTime: now, EventType: eventtype.Measurement,
+				Payload: &resolvedevent.ResolvedMeasurementsPayload{},
+			}
+			eproc.OnFailedEvent("tenant1", uint(tc.reason), event, errors.New("insert failed"), "", "")
+			eproc.ProcessFailedEvent(context.Background())
+			require.Len(t, writer.messages, 1)
+			rec, err := ParseFailedRecord(writer.messages[0].Value)
+			require.NoError(t, err)
+			require.EqualValues(t, tc.reason, rec.Reason)
+			if tc.kind == nil {
+				require.Nil(t, rec.Provenance)
+				return
+			}
+			require.NotNil(t, rec.Provenance)
+			require.Equal(t, tc.wantKind, rec.Provenance.PrincipalKind)
+			require.Equal(t, resolvedevent.FailureStage_PERSISTENCE, rec.Provenance.Stage)
+			require.Equal(t, "tenant1", rec.Provenance.TenantId)
+			require.Equal(t, "verified", rec.Provenance.TargetDeviceToken)
+			require.Equal(t, tc.incarnation, rec.Provenance.TargetDeviceIncarnation)
+			if tc.wantKind == broker {
+				var row model.FailedEventRecord
+				indexProvenance(&row, rec.Provenance, "tenant1")
+				eligible, reason := resolvedevent.ReplayEligible(recordedReplayProvenance(row), resolvedevent.ReplayDevice{
+					Token: "verified", Incarnation: 72,
+				})
+				require.False(t, eligible)
+				require.Equal(t, resolvedevent.ReplayBrokerAsserted, reason)
+			}
+			if tc.wantKind == direct {
+				require.Equal(t, "verified", rec.Provenance.PrincipalId)
+				eligible, reason := resolvedevent.ReplayEligible(rec.Provenance, resolvedevent.ReplayDevice{Token: "verified", Incarnation: 73})
+				require.False(t, eligible)
+				require.Equal(t, resolvedevent.ReplayIncarnationMismatch, reason)
+			} else {
+				require.Empty(t, rec.Provenance.PrincipalId)
+			}
+		})
+	}
+}
+
+func TestUnparseableResolvedPayloadCannotAuthenticateAFailure(t *testing.T) {
+	eproc, writer := newFailedEventProcessor(t)
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+	body, err := proto.Marshal(&resolvedevent.PResolvedEvent{
+		SourceDeviceToken: "claimed", SenderPrincipalKind: &direct, SenderPrincipalId: "claimed", DeviceIncarnation: 72,
+	})
+	require.NoError(t, err)
+	_, err = resolvedevent.UnmarshalResolvedEvent(body)
+	require.Error(t, err, "the envelope has no required timestamps")
+	eproc.OnInvalidEvent(err, messaging.Message{Subject: "inst.tenant1.resolved-events", Value: body})
+	eproc.ProcessFailedEvent(context.Background())
+	require.Len(t, writer.messages, 1)
+	rec, err := ParseFailedRecord(writer.messages[0].Value)
+	require.NoError(t, err)
+	require.NotNil(t, rec.Provenance)
+	require.Equal(t, resolvedevent.FailureStage_FAILURE_STAGE_UNSPECIFIED, rec.Provenance.Stage)
+	require.Equal(t, resolvedevent.PrincipalKind_UNKNOWN, rec.Provenance.GetPrincipalKind())
+	require.Empty(t, rec.Provenance.TargetDeviceToken)
 }

@@ -39,9 +39,14 @@ func seedHourlyReadings(t *testing.T, sys *gorm.DB, tenant string, from, to time
 // retrying while the aggregates' own policy jobs hold the refresh (55P03).
 func refreshRollupsNow(t *testing.T, sys *gorm.DB, views ...string) {
 	t.Helper()
+	refreshRollups(t, sys, nil, nil, views...)
+}
+
+func refreshRollups(t *testing.T, sys *gorm.DB, from, to *time.Time, views ...string) {
+	t.Helper()
 	for _, view := range views {
 		for attempt := 0; ; attempt++ {
-			err := sys.Exec(fmt.Sprintf(`CALL refresh_continuous_aggregate('event-management.%s', NULL, NULL)`, view)).Error
+			err := sys.Exec(fmt.Sprintf(`CALL refresh_continuous_aggregate('event-management.%s', ?::timestamptz, ?::timestamptz)`, view), from, to).Error
 			if err == nil {
 				break
 			}
@@ -52,6 +57,12 @@ func refreshRollupsNow(t *testing.T, sys *gorm.DB, views ...string) {
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
+}
+
+func pauseRollupRefreshPolicies(t *testing.T, sys *gorm.DB) {
+	t.Helper()
+	require.NoError(t, sys.Exec(`SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs
+ WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_schema = 'event-management'`).Error)
 }
 
 func setHourlyMarker(t *testing.T, sys *gorm.DB, at time.Time) {
@@ -85,11 +96,16 @@ func hourlyRefreshPolicies(t *testing.T, sys *gorm.DB) []string {
 func TestIntegrationHourlyReadEqualsTheMinuteLevel(t *testing.T) {
 	mgr := newPostgresManager(t, freshInstance(t, "ithourly"))
 	sys := systemDB(mgr)
-	now := time.Now().UTC().Truncate(time.Minute).Add(30 * time.Second)
-	hour0 := now.Truncate(time.Hour).Add(-9 * time.Hour)
+	// Own the refresh schedule, including the deliberately stale hour in the negative control.
+	pauseRollupRefreshPolicies(t, sys)
+	// The last three-hour bucket has one complete hour and a partial hour on every run.
+	now := time.Date(2026, time.November, 22, 10, 35, 30, 0, time.UTC)
+	currentHour := now.Truncate(time.Hour)
+	hour0 := currentHour.Add(-9 * time.Hour)
 	seedHourlyReadings(t, sys, "acme", hour0, now)
 	seedHourlyReadings(t, sys, "other", hour0, now) // a second tenant that must never leak in
-	refreshRollupsNow(t, sys, "measurement_rollups", "measurement_rollups_1h")
+	// Only materialize closed hours. The trailing readings stay above the minute watermark.
+	refreshRollups(t, sys, &hour0, &currentHour, "measurement_rollups", "measurement_rollups_1h")
 	// The migration records the next hour boundary as the hour the aggregate is complete from, so a
 	// store just created reads everything from the minute level. Move the marker back, as it stands
 	// on a store that has run for a while, so the hour level serves the range under test.
@@ -162,7 +178,7 @@ func TestIntegrationHourlyReadEqualsTheMinuteLevel(t *testing.T) {
 	require.NoError(t, sys.Exec(`INSERT INTO "event-management".measurement_events
  (tenant_id, event_id, payload_id, device_token, event_type, occurred_time, name, value, unit, data_type)
  VALUES ('acme', sha256('late'), sha256('plate'), 'meter-1', 2, ?, 'kw', 1000, 'u', 'DOUBLE')`, late).Error)
-	refreshRollupsNow(t, sys, "measurement_rollups")
+	refreshRollups(t, sys, &hour0, &currentHour, "measurement_rollups")
 	criteria := MeasurementAggregationCriteria{DeviceToken: &dev, Name: &name, IntervalSeconds: 3600,
 		StartTime: at(0, 0), EndTime: nowPtr()}
 	want, err := api.bucketedMeasurementsFromMinuteRollup(ctx, criteria)
@@ -170,7 +186,7 @@ func TestIntegrationHourlyReadEqualsTheMinuteLevel(t *testing.T) {
 	got, err := api.BucketedMeasurements(ctx, criteria)
 	require.NoError(t, err)
 	require.NotEqual(t, want, got, "a stale hour level must be visible to the comparison")
-	refreshRollupsNow(t, sys, "measurement_rollups_1h")
+	refreshRollups(t, sys, &hour0, &currentHour, "measurement_rollups_1h")
 	got, err = api.BucketedMeasurements(ctx, criteria)
 	require.NoError(t, err)
 	assertSameBuckets(t, want, got)
@@ -297,8 +313,7 @@ func TestIntegrationHourlyReadWithTheMinutePolicyStalled(t *testing.T) {
 	mgr := newPostgresManager(t, freshInstance(t, "ithourlystall"))
 	sys := systemDB(mgr)
 	// Stop both policy jobs: nothing refreshes unless the test does it.
-	require.NoError(t, sys.Exec(`SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs
- WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_schema = 'event-management'`).Error)
+	pauseRollupRefreshPolicies(t, sys)
 	now := time.Now().UTC().Truncate(time.Minute).Add(30 * time.Second)
 	hour0 := now.Truncate(time.Hour).Add(-6 * time.Hour)
 	seedHourlyReadings(t, sys, "acme", hour0, now)

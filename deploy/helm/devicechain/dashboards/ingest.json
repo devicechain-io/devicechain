@@ -519,8 +519,8 @@
     {
       "id": 139,
       "type": "stat",
-      "title": "Estimated MQTT capture gap, over the range",
-      "description": "Estimated sequence shortfall around capture leader changes in fail-open mode. The largest per-pod increase avoids multiplying overlapping observations. Traffic mix and timing affect the estimate. Unavailable means the selected range has no comparable samples or not enough scrapes to calculate an increase.",
+      "title": "Latest covered MQTT capture gap",
+      "description": "Point estimate and timing bounds for the latest covered fail-open election in the selected range. The range accounts for the timing of the sequence reads. Traffic mix also affects the estimate.",
       "gridPos": {
         "h": 4,
         "w": 3,
@@ -538,8 +538,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace=\"$namespace\"}[$__range]))) and on() (max(max_over_time(devicechain_eventsources_mqtt_capture_accounting_enabled{namespace=\"$namespace\"}[$__range])) == 1)",
-          "legendFormat": "__auto",
+          "expr": "max by (bound) (devicechain_eventsources_mqtt_capture_gap_incident_sequences{namespace=\"$namespace\",bound=~\"lower|estimate|upper\"} and ignoring (bound) (devicechain_eventsources_mqtt_capture_gap_incident_timestamp_seconds{namespace=\"$namespace\"} > time() - $__range_s) and ignoring (bound) (devicechain_eventsources_mqtt_capture_gap_incident_timestamp_seconds{namespace=\"$namespace\"} == scalar(max(devicechain_eventsources_mqtt_capture_gap_incident_timestamp_seconds{namespace=\"$namespace\"}))))",
+          "legendFormat": "{{bound}}",
           "instant": true
         }
       ],
@@ -576,7 +576,7 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "justifyMode": "auto"
       }
     },
@@ -584,7 +584,7 @@
       "id": 140,
       "type": "stat",
       "title": "MQTT capture accounting coverage",
-      "description": "Share of discovered event-sources scrape targets reporting a comparable fail-open interval now. Older replicas, failed scrapes and incomparable samples do not contribute. No targets shows Unavailable.",
+      "description": "Current state of the account sampler. Covered means it has a comparable interval. Waiting and settling describe checkpoint collection. Other states describe why coverage is unavailable.",
       "gridPos": {
         "h": 4,
         "w": 3,
@@ -602,14 +602,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(devicechain_eventsources_mqtt_capture_accounting_enabled{namespace=\"$namespace\"}) or (0 * count(up{namespace=\"$namespace\", job=\"event-sources\"}))) / count(up{namespace=\"$namespace\", job=\"event-sources\"})",
-          "legendFormat": "__auto",
+          "expr": "max by (status) (devicechain_eventsources_mqtt_capture_gap_coverage_status{namespace=\"$namespace\",status!=\"unavailable\"}) or on() max by (status) (devicechain_eventsources_mqtt_capture_gap_coverage_status{namespace=\"$namespace\",status=\"unavailable\"})",
+          "legendFormat": "{{status}}",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "none",
           "color": {
             "mode": "thresholds"
           },
@@ -638,9 +638,9 @@
           "fields": "",
           "values": false
         },
-        "colorMode": "value",
+        "colorMode": "none",
         "graphMode": "none",
-        "textMode": "auto",
+        "textMode": "name",
         "justifyMode": "auto"
       }
     },

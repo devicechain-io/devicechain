@@ -224,6 +224,10 @@ func New(umCfg config.UserManagementConfiguration, secret, subject string, autho
 	for _, opt := range opts {
 		opt(c)
 	}
+	grant := mintGrantLabel(c.authorities)
+	for _, result := range []string{"ok", "error"} {
+		serviceTokenGrantMints.WithLabelValues(c.subject, grant, result)
+	}
 	return c
 }
 
@@ -449,6 +453,7 @@ func (c *Client) serviceToken(ctx context.Context) (string, error) {
 			result = "error"
 		}
 		serviceTokenMints.WithLabelValues(result).Inc()
+		serviceTokenGrantMints.WithLabelValues(c.subject, mintGrantLabel(c.authorities), result).Inc()
 		if err != nil {
 			return "", err
 		}

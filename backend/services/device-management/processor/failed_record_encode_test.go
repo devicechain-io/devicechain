@@ -154,7 +154,7 @@ func TestAnUnresolvedEventThatCannotBeEncodedIsCountedAsLost(t *testing.T) {
 	src := messaging.NewConsumedMessage(testTenantSubject, []byte("x"), 1, nil, ack)
 
 	iproc.OnUnresolvedEvent(src, "tenant1", uint(resolvedevent.FailureReason_Invalid),
-		esmodel.UnresolvedEvent{Device: "\xff"}, errors.New("unresolved"))
+		esmodel.UnresolvedEvent{Device: "\xff"}, errors.New("unresolved"), nil)
 
 	require.Len(t, iproc.failed, 0, "an unencodable archive must not become a failure record")
 	require.Len(t, w.msgs, 0)

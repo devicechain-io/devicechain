@@ -179,6 +179,12 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
+	if messaging.RequestsIngestReadingAdmission(area) {
+		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
+	if area == "event-management" {
+		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
 	// the reply goes to the requester's own inbox through allow_responses, not through a grant on
@@ -214,10 +220,12 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 	// configuration; the broker administrator creates and changes it.
 	g.api("STREAM.INFO." + name)
 
+	if writes || (st.Suffix == streams.DeviceEventsCapture && area == mqttGatewayArea) {
+		// Writers follow stream leaders; event-sources also samples capture elections.
+		g.subscribe(messaging.StreamLeaderElectedSubject(name))
+	}
 	if writes {
 		g.publish(messaging.StreamSubjects(instance, st.Suffix)...)
-		// A writer follows its stream's leader by listening for the election advisory.
-		g.subscribe("$JS.EVENT.ADVISORY.STREAM.LEADER_ELECTED." + name)
 		// A stream that refuses its writers when a reader falls behind is gated by that reader's
 		// backlog, which the writer reads off the reader's durable: state only, the writer cannot
 		// fetch from or change it.
@@ -244,6 +252,9 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 				// The max-delivery recorder fetches the original of a message whose deliveries
 				// ran out, from the stream the area reads, and removes it from a work-queue stream
 				// once its letter is written.
+				// Keep failed-events reads during the v1.12 rolling upgrade. Contract
+				// the grant in a later release once all supported predecessors count
+				// failed-events give-ups without fetching the original payload.
 				g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 				if st.Retention == streams.RetentionWorkQueue {
 					g.api("STREAM.MSG.DELETE." + name)
@@ -290,6 +301,14 @@ func bucketGrant(g *grant, instance, area string, b kv.Bucket) {
 		// The client library's bucket lookup reads the account's JetStream limits first.
 		g.api("INFO")
 		g.api("STREAM.INFO." + stream)
+		if b.Name == kv.BucketMqttCaptureGap {
+			// KV Get uses direct last-by-subject. The sampler writes this key by
+			// revision with KV Create/Update. NATS permissions match subjects.
+			subject := "$KV." + bucket + "." + messaging.MqttCaptureGapCheckpointKey(instance)
+			g.api("DIRECT.GET." + stream + "." + subject)
+			g.publish(subject)
+			continue
+		}
 		if kv.Writes(b.Name, area) {
 			g.publish("$KV." + bucket + ".>")
 		}
@@ -379,6 +398,13 @@ func exceptionGrant(g *grant, instance, area string) {
 	case mqttBackoffArea:
 		// Reading the depth of the MQTT message store (the connect back-off). State only.
 		g.api("STREAM.INFO." + messaging.MqttMessageStore)
+		// Token reuse needs live capture retention and proof that the store leader
+		// has nothing left for the deleted token through its sequence barrier.
+		g.api("STREAM.INFO."+messaging.StreamName(instance, streams.DeviceEventsCapture),
+			"STREAM.MSG.GET."+messaging.MqttMessageStore)
+		for _, d := range messaging.MqttFailClosedConsumerNames(instance) {
+			g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + d)
+		}
 		// EVICTING ONE DEVICE'S LEAST RECENTLY USED SESSION (messaging.MqttSessionEvictor), which is
 		// how the auth callout bounds the persistent sessions one device holds: read one session
 		// record by its subject, delete the consumers it names and then the record, as the gateway's
@@ -614,6 +640,36 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	users[AppAccount][ServiceUser] = ServicePermissions()
+	shared := ServicePermissions()
+	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
+		messaging.IngestReadingAdmissionSubject(instanceId),
+		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+	users[AppAccount][ServiceUser] = shared
 	return users, nil
+}
+
+// AddReplayPermissions installs only the dedicated replay logins. A disabled
+// instance has neither archive-read nor resolver permissions on these logins.
+func AddReplayPermissions(instance string, users map[string]map[string]Permissions, enabled bool) {
+	app := users[AppAccount]
+	for _, principal := range []string{config.NatsReplayRequester, config.NatsReplayResolver} {
+		if !enabled {
+			app[LoginUser(principal)] = Permissions{Publish: &Rules{Deny: []string{">"}}, Subscribe: &Rules{Deny: []string{">"}}}
+			continue
+		}
+		g := newGrant()
+		g.subscribe(messaging.InboxPrefix(principal) + ".>")
+		g.api("STREAM.MSG.GET." + messaging.StreamName(instance, streams.FailedEvents))
+		if principal == config.NatsReplayRequester {
+			g.publish(messaging.ReplayResolveSubject(instance))
+			for _, route := range []string{streams.InboundEvents, streams.IntegrationUplinks} {
+				g.api("STREAM.INFO." + messaging.StreamName(instance, route))
+			}
+		} else {
+			g.subscribe(messaging.ReplayResolveSubject(instance))
+			g.publish(messaging.InboxPrefix(config.NatsReplayRequester) + ".>")
+		}
+		app[LoginUser(principal)] = g.permissions(false)
+	}
 }

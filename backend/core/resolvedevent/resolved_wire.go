@@ -74,6 +74,9 @@ const (
 	resolvedProcessed            = protowire.Number(18)
 	resolvedGatewayToken         = protowire.Number(19)
 	resolvedDeviceIncarnation    = protowire.Number(20)
+	resolvedSenderPrincipalKind  = protowire.Number(22)
+	resolvedSenderPrincipalId    = protowire.Number(23)
+	resolvedRecoverySource       = protowire.Number(24)
 
 	anchorType           = protowire.Number(1)
 	anchorToken          = protowire.Number(2)
@@ -277,6 +280,12 @@ func marshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFormat) ([]
 	out = processed.appendCount(out, resolvedProcessed)
 	out = appendString(out, resolvedGatewayToken, event.GatewayToken)
 	out = appendUint(out, resolvedDeviceIncarnation, event.DeviceIncarnation)
+	if event.SenderPrincipalKind != nil {
+		out = protowire.AppendTag(out, resolvedSenderPrincipalKind, protowire.VarintType)
+		out = protowire.AppendVarint(out, uint64(*event.SenderPrincipalKind))
+	}
+	out = appendString(out, resolvedSenderPrincipalId, event.SenderPrincipalId)
+	out = appendString(out, resolvedRecoverySource, event.RecoverySource)
 
 	// The sizing and writing passes read the same event, so they agree unless it changed
 	// between them, which only a caller mutating it concurrently could do. That is a
@@ -298,7 +307,7 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 		stringSize(event.ExternalId) + gatewayTokenSize(event.GatewayToken)
 	valid := utf8.ValidString(event.Source) && utf8.ValidString(event.SourceDeviceToken) &&
 		utf8.ValidString(event.DeviceTypeToken) && utf8.ValidString(event.ProfileVersionToken) &&
-		utf8.ValidString(event.ExternalId) && utf8.ValidString(event.GatewayToken)
+		utf8.ValidString(event.ExternalId) && utf8.ValidString(event.GatewayToken) && utf8.ValidString(event.SenderPrincipalId) && utf8.ValidString(event.RecoverySource)
 	if event.AltId != nil {
 		size += presentStringSize(*event.AltId)
 		valid = valid && utf8.ValidString(*event.AltId)
@@ -322,6 +331,15 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 		disabledSize(event.SourceDeviceDisabled)
 	if event.DeviceIncarnation != 0 {
 		size += 2 + protowire.SizeVarint(event.DeviceIncarnation)
+	}
+	if event.SenderPrincipalKind != nil {
+		size += protowire.SizeTag(resolvedSenderPrincipalKind) + protowire.SizeVarint(uint64(*event.SenderPrincipalKind))
+	}
+	if event.SenderPrincipalId != "" {
+		size += protowire.SizeTag(resolvedSenderPrincipalId) + protowire.SizeBytes(len(event.SenderPrincipalId))
+	}
+	if event.RecoverySource != "" {
+		size += protowire.SizeTag(resolvedRecoverySource) + protowire.SizeBytes(len(event.RecoverySource))
 	}
 	return size, nil
 }

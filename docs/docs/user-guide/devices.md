@@ -196,8 +196,28 @@ for deletes the message broker still retains when the upgraded service first sta
 the last few days. A command waiting from an older delete is cancelled instead of sent when it is
 older than the device that now holds its token.
 
+### When the device token can be used again {#reusing-a-deleted-device-token}
+
+After a device is deleted, ordinary reuse in the same tenant opens when a cleanup pass removes
+the deletion record. Creates, imports, bulk creates, and automatic registrations return
+`TOKEN_QUARANTINED` while the record exists. Cleanup waits for session shutdown and verifies the
+deadline against the ingest streams' live retention settings. The retention window can last up to
+about 21 days by default. With strict MQTT delivery, the window starts after the broker confirms
+that the MQTT queue has drained. Any retry time shown is an estimate based on cached retention.
+The refusal may omit that estimate.
+
+Use a different token for an immediate create. If you intend to reuse this exact token early,
+an operator with `device:write` can read `deletionGeneration` from `deviceTokenQuarantine`
+and pass it with `overrideQuarantine: true` to `createDevice`. With dcctl, run
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>` with the instance and tenant sign-in
+flags. The override is audited and still waits for session shutdown and any required strict MQTT drain.
+For a deleted certificate device, see [certificate recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
+
 ### Limits {#deleting-a-device-limits}
 
+- **Known limitation.** After explicit token recovery, an inventory report the deleted device sent
+  before deletion can still update the new device's OTA inventory. Recover the token only after
+  the old device has stopped reporting.
 - A reading the platform accepted before the delete, but processed after it, can briefly bring
   back the old device's live state. If no device holds the token, the periodic check removes it.
   If a new device was created at the token, its first reading replaces it, and a reading of the

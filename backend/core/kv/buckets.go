@@ -315,8 +315,8 @@ var All = []Bucket{
 		Name:    BucketLocks,
 		Tier:    State,
 		TTL:     30 * time.Second, // the longest of the lifetimes its openers asked for before this was declared
-		Writers: []string{"event-sources", "user-management"},
-		Readers: []string{"event-sources", "user-management"},
+		Writers: []string{"event-sources", "user-management", "device-management", "event-management"},
+		Readers: []string{"event-sources", "user-management", "device-management", "event-management"},
 
 		BackupClass:   durability.BackupEphemeral,
 		Durability:    durability.Transient,
@@ -385,6 +385,18 @@ var All = []Bucket{
 			"so a crashed owner's partition fails over. A full bucket fails Acquire, " +
 			"so a standby cannot take a partition: it degrades to no active owner, " +
 			"never two — the same fail-closed shape as the lock bucket above.",
+	},
+	{
+		Name:          BucketMqttCaptureGap,
+		Tier:          State,
+		MaxBytes:      1 << 20,
+		TTL:           24 * time.Hour,
+		Writers:       []string{"event-sources"},
+		Readers:       []string{"event-sources"},
+		BackupClass:   durability.BackupEphemeral,
+		Durability:    durability.Transient,
+		DurabilityWhy: "short-lived capture accounting checkpoints and estimates tied to the live broker's stream generations",
+		Why:           "One bounded record per capture stream. A refused write suspends the estimator.",
 	},
 	{
 		Name: BucketSubscriptionOccupancy,
@@ -519,6 +531,7 @@ const (
 	// and is still waiting to hear an outcome for. See its entry in All.
 	BucketSparkplugCommandsAwaiting = "dc_sparkplug_commands_awaiting"
 	BucketLeases                    = "dc_leases"
+	BucketMqttCaptureGap            = "mqtt_capture_gap"
 	// BucketSubscriptionOccupancy counts each tenant's open GraphQL subscriptions across
 	// replicas. See its entry in All.
 	BucketSubscriptionOccupancy = "dc_subscription_occupancy"

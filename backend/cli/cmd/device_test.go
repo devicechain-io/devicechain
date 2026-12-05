@@ -20,6 +20,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeviceTokenQuarantine(t *testing.T) {
+	registered, remaining, err := rootCmd.Find([]string{"device", "token-quarantine"})
+	require.NoError(t, err)
+	require.Empty(t, remaining)
+	require.Equal(t, "token-quarantine", registered.Name())
+
+	for _, tc := range []struct {
+		name, status string
+	}{
+		{"known reuse time", `{"deletionGeneration":"9007199254740993","quarantined":true,"availableAt":"2027-01-12T16:00:00Z"}`},
+		{"unknown reuse time", `{"deletionGeneration":"42","quarantined":true,"availableAt":null}`},
+		{"elapsed quarantine", `{"deletionGeneration":"42","quarantined":false,"availableAt":null}`},
+		{"no deletion record", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelationshipFixture(t)
+			f.respond = func(query string, variables map[string]any) string {
+				assert.Contains(t, query, "deviceTokenQuarantine(token: $token)")
+				assert.Contains(t, query, "deletionGeneration")
+				assert.Contains(t, query, "quarantined")
+				assert.Contains(t, query, "availableAt")
+				assert.Equal(t, map[string]any{"token": "meter"}, variables)
+				return `{"data":{"deviceTokenQuarantine":` + tc.status + `}}`
+			}
+			var out bytes.Buffer
+			cmd := newDeviceTokenQuarantineCmd()
+			cmd.SetOut(&out)
+			cmd.SetArgs(append(f.credentials(), "meter", "--tls=false"))
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, 1, f.calls)
+			assert.JSONEq(t, tc.status, out.String())
+		})
+	}
+}
+
 func TestDeviceCredentialsShowsPinsAndRenewalHistory(t *testing.T) {
 	registered, remaining, err := rootCmd.Find([]string{"device", "credentials"})
 	require.NoError(t, err)
@@ -91,6 +126,22 @@ func runRegister(t *testing.T, args ...string) (stdout, stderr string, err error
 func baseArgs(s *registerStub, dir string) []string {
 	return []string{"--server", strings.TrimPrefix(s.srv.URL, "http://"), "--insecure-plaintext", "--tenant", "acme", "--key", "fleet",
 		"--secret", "s3cret", "--external-id", "SN-1", "--material-file", filepath.Join(dir, "sn-1.credential")}
+}
+
+func TestDeviceRegisterShowsTokenQuarantine(t *testing.T) {
+	for _, message := range []string{
+		"device token is quarantined until 2027-01-12T16:00:00Z",
+		"device token is quarantined, waiting for queued messages to drain",
+	} {
+		stub := newRegisterStub(t, func(_ int64, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprintf(w, `{"code":"TOKEN_QUARANTINED","message":%q}`, message)
+		})
+		_, _, err := runRegister(t, baseArgs(stub, t.TempDir())...)
+		require.ErrorContains(t, err, "TOKEN_QUARANTINED")
+		require.ErrorContains(t, err, message)
+		require.EqualValues(t, 1, stub.requests.Load())
+	}
 }
 
 // The command registers a device, prints its details, and prints the credential it saved
@@ -230,4 +281,15 @@ func TestDeviceRegisterRefusesARedirect(t *testing.T) {
 	assert.Contains(t, err.Error(), "refusing to follow")
 	assert.EqualValues(t, 1, from.requests.Load())
 	assert.Zero(t, target.requests.Load(), "the secret was re-sent to the redirect target")
+}
+
+func TestDeviceRecoverTokenRejectsEmptyModeValues(t *testing.T) {
+	for _, flag := range []string{"device-type", "certificate-fingerprint"} {
+		t.Run(flag, func(t *testing.T) {
+			cmd := newDeviceRecoverTokenCmd()
+			cmd.SetArgs([]string{"deleted", "--tenant=acme", "--email=admin@example.test", "--password=test", "--" + flag + "="})
+			require.ErrorContains(t, cmd.Execute(), "--"+flag+" must not be empty")
+		})
+	}
+	require.Contains(t, newDeviceRecoverTokenCmd().Flags().Lookup("device-type").Usage, "device type token")
 }

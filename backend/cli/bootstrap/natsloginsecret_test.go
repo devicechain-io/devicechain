@@ -65,7 +65,7 @@ func TestAFreshBootstrapMintsLoginsAndTheBareSharedSetCannotEnableThem(t *testin
 	}
 }
 
-func TestEachNatsLoginSecretCarriesItsOwnUserAndPasswordAndNothingElse(t *testing.T) {
+func TestNatsLoginSecretsAreScopedToTheirPrincipal(t *testing.T) {
 	st, creds := loginState(t)
 	specs := natsLoginSecrets(st)
 	if len(specs) != len(config.NatsLoginPrincipals()) {
@@ -80,8 +80,15 @@ func TestEachNatsLoginSecretCarriesItsOwnUserAndPasswordAndNothingElse(t *testin
 			continue
 		}
 		seen[principal] = true
-		if len(spec.Data) != 2 || spec.Data["user"] != "dc-"+principal+"-g1" || spec.Data["password"] != l.Password {
-			t.Errorf("Secret %s holds %v, want exactly the user and the password of %s", spec.Name, spec.Data, principal)
+		keys := 2
+		if principal == config.NatsReplayRequester {
+			keys++
+			if key := spec.Data["capability-key"]; len(key) != 64 || key == l.Password {
+				t.Errorf("Secret %s must carry a dedicated replay signing key", spec.Name)
+			}
+		}
+		if len(spec.Data) != keys || spec.Data["user"] != "dc-"+principal+"-g1" || spec.Data["password"] != l.Password {
+			t.Errorf("Secret %s must carry only the expected keys for %s", spec.Name, principal)
 		}
 		for other, ol := range creds.Logins {
 			if other != principal && strings.Contains(spec.Data["password"]+spec.Data["user"], ol.Password) {

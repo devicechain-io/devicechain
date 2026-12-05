@@ -32,7 +32,7 @@ func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error
 	return brokerPermissionsJSON(instance, withSharedLogin, nil)
 }
 
-func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration) (string, error) {
+func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, replay ...bool) (string, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -45,6 +45,7 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 	if err != nil {
 		return "", fmt.Errorf("generating the broker permissions for instance %q: %w", instance, err)
 	}
+	natsauth.AddReplayPermissions(instance, users, len(replay) > 0 && replay[0])
 	if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
 		return "", err
 	}
@@ -80,7 +81,11 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		}
 		return nil
 	}
-	shards, err := shardGroupsFromValues(authoringValues(st))
+	values := authoringValues(st)
+	if err := refuseFailedReplayValues(values); err != nil {
+		return err
+	}
+	shards, err := shardGroupsFromValues(values)
 	if err != nil {
 		return err
 	}

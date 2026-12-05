@@ -11,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/partition"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -53,11 +56,14 @@ func TestShardGroupServiceWiring(t *testing.T) {
 			Microservice.MicroserviceConfigurationRaw = []byte(`{}`)
 			require.NoError(t, parseConfiguration())
 			savedProc, savedExtra, savedReader, savedWriter := EventPersistenceProcessor, AdditionalPersistenceProcessors, ResolvedEventsReader, FailedEventsWriter
-			savedMetrics := PersistMetrics
+			savedMetrics, savedAPI := PersistMetrics, Api
+			db := sqlitetest.OpenMemory(t, nil)
+			require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}))
+			Api = model.NewApi(&rdb.RdbManager{Database: db})
 			buildMetrics()
 			t.Cleanup(func() {
 				EventPersistenceProcessor, AdditionalPersistenceProcessors, ResolvedEventsReader, FailedEventsWriter = savedProc, savedExtra, savedReader, savedWriter
-				PersistMetrics = savedMetrics
+				PersistMetrics, Api = savedMetrics, savedAPI
 			})
 			nmgr := messaging.NewNatsManager(Microservice, core.NewNoOpLifecycleCallbacks(), func(*messaging.NatsManager) error { return nil })
 			require.NoError(t, nmgr.Initialize(context.Background()))

@@ -261,6 +261,7 @@ var ao4ConfigurationEntries = map[string]ao4Entry{
 	"model/api_group_scoping.go:Api.writeAttrThenRecompute":                        {excluded: "Runs the caller's transaction and publishes the committed revision. The caller supplies the evidence hook."},
 	"processor/device_reports_consumer.go:DeviceReportsConsumer.handle":            {excluded: "Replies to sync requests with an already committed desired revision."},
 	"model/api_devices.go:Api.UpdateDevice":                                        {excluded: "Device lifecycle adapter can refresh configuration derived from the profile."},
+	"model/api_devices.go:Api.updateDevice":                                        {excluded: "Shared body of UpdateDevice and UpdateDeviceWithBreakGlass, run under the replay lifecycle lock; refreshes configuration derived from the profile."},
 	"graphql/mutations_devices.go:SchemaResolver.UpdateDevice":                     {excluded: "GraphQL adapter to the device lifecycle update."},
 	"model/api_attribute_repairs.go:Api.DrainAttributeRepairs":                     {excluded: "Repairs derived configuration for committed attribute writes."},
 	"main.go:.initOwnershipDrain":                                                  {excluded: "Schedules the repair drain for writes already committed."},

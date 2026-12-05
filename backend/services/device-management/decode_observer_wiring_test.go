@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -18,6 +19,10 @@ import (
 // accountant in place (the service refuses to build one without it).
 func builtInboundProcessor(t *testing.T) *processor.InboundEventsProcessor {
 	t.Helper()
+	if Api == nil {
+		Api = &model.Api{}
+		t.Cleanup(func() { Api = nil })
+	}
 	saved := DecodeAccountant
 	t.Cleanup(func() { DecodeAccountant = saved })
 	DecodeAccountant = processor.NewDecodeAccountant(nil, "test", nil)
@@ -42,11 +47,8 @@ func decodeWiringFixture(t *testing.T) {
 // green while a broken decoder wrote a failed-events record for every uplink it saw.
 func TestTheInboundProcessorIsBuiltWithADecodeObserver(t *testing.T) {
 	decodeWiringFixture(t)
-	saved := DecodeAccountant
-	t.Cleanup(func() { DecodeAccountant = saved })
-	DecodeAccountant = processor.NewDecodeAccountant(nil, "test", nil)
-
-	require.Same(t, DecodeAccountant, newInboundEventsProcessor().DecodeObserver())
+	iproc := builtInboundProcessor(t)
+	require.Same(t, DecodeAccountant, iproc.DecodeObserver())
 }
 
 // And a service with no accountant refuses to build the processor at all, rather than run decoders

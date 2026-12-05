@@ -52,9 +52,15 @@ func run() int {
 	devices := flag.Int("devices", envIntOr("DC_LOADTEST_DEVICES", 0),
 		"number of devices, each holding ONE MQTT session (the broker confines a credential to its own client id, so connections == devices); 0 keeps the scenario's own count")
 	rate := flag.Float64("rate", envFloatOr("DC_LOADTEST_RATE", 1000),
-		"total events per second across the fleet (each device publishes at rate/devices)")
+		"total events per second across the fleet (each device averages rate/devices)")
 	duration := flag.Duration("duration", envDurationOr("DC_LOADTEST_DURATION", time.Minute),
 		"how long to publish, e.g. 60m")
+	burstSize := flag.Int("burst-size", envIntOr("DC_LOADTEST_BURST_SIZE", 0),
+		"events per burst (0 uses steady pacing)")
+	burstInterval := flag.Duration("burst-interval", envDurationOr("DC_LOADTEST_BURST_INTERVAL", 0),
+		"time from first to last scheduled member of each burst (0 schedules them together)")
+	burstFraction := flag.Float64("burst-fraction", envFloatOr("DC_LOADTEST_BURST_FRACTION", 0),
+		"fraction of devices that publish in bursts (0 < fraction <= 1 when enabled)")
 	qos := flag.Int("qos", envIntOr("DC_LOADTEST_MQTT_QOS", 1), "MQTT QoS: 1 (PUBACKed delivery) or 0")
 	cleanSession := flag.Bool("clean-session", envBoolOr("DC_LOADTEST_MQTT_CLEAN_SESSION", true),
 		"connect with a clean session; false keeps the session and its unacknowledged publishes across reconnects")
@@ -111,6 +117,10 @@ func run() int {
 		"with --steady-marker, the phase label the marker carries (for example R1); the collector checks it")
 	aggregateLedger := flag.String("aggregate-ledger", envOr("DC_LOADTEST_AGGREGATE_LEDGER", ""),
 		"write the run's expected per-device aggregates (count and hash sum) to this path, for the aggregate identity oracle (dc-loadtest-aggoracle) to check against the event store")
+	projectionPrometheus := flag.String("projection-prometheus", envOr("DC_LOADTEST_PROJECTION_PROMETHEUS", ""),
+		"Prometheus base URL for the committed parent writes per admitted event summary")
+	projectionNamespace := flag.String("projection-namespace", envOr("DC_LOADTEST_PROJECTION_NAMESPACE", ""),
+		"namespace label on this instance's device-state metrics")
 	startAtFlag := flag.String("start-at", envOr("DC_LOADTEST_START_AT", ""),
 		"hold the drive until this RFC3339 instant, after provisioning, so N harnesses on N pods start their steady windows together (dc-loadtest-multi merge checks the alignment)")
 	target := flag.String("target", envOr("DC_LOADTEST_TARGET", ""),
@@ -179,6 +189,8 @@ func run() int {
 		Steady:   steady,
 		Manifest: manifestId, Seed: seedOf(hs), Devices: *devices,
 		Rate: *rate, Duration: *duration, MetricKey: *metric, PadBytes: *padBytes,
+		Burst:      mqttload.Burst{Size: *burstSize, Interval: *burstInterval, Fraction: *burstFraction},
+		Projection: loadtest.ProjectionMetrics{Prometheus: *projectionPrometheus, Namespace: *projectionNamespace},
 		MQTT: mqttload.Config{
 			Broker: *broker, TLS: tlsOn, TLSInsecure: *tlsInsecure,
 			QoS: byte(*qos), CleanSession: *cleanSession,

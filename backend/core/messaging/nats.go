@@ -28,7 +28,7 @@ const (
 	// streamMaxAge bounds how long undelivered/retained messages live in a
 	// JetStream stream. Mirrors a Kafka retention window; durable consumers
 	// track their own position independently.
-	streamMaxAge = 7 * 24 * time.Hour
+	streamMaxAge = streams.StreamMaxAge
 
 	// fetchTimeout bounds a single pull-consumer Fetch so an idle reader can
 	// periodically check for shutdown instead of blocking forever.
@@ -1720,7 +1720,9 @@ type natsReader struct {
 	// pending buffers the remainder of the last batch Fetch so ReadMessage can
 	// hand messages out one at a time while fetching in batches (B1). Messages
 	// are not acked here; the ack handle rides the returned Message (A3).
-	pending []*nats.Msg
+	pending           []*nats.Msg
+	pendingGeneration time.Time
+	recoveryBinding   atomic.Pointer[recoveryReaderBinding]
 	// consecutiveTimeouts counts empty fetches since the last delivery, driving the
 	// periodic consumer-liveness probe. Only the single read-loop goroutine touches
 	// it, so it needs no synchronization.
@@ -2197,6 +2199,14 @@ func (r *natsReader) bindLocked() error {
 	if r.ackFloor() {
 		return r.bindAckFloorLocked()
 	}
+	var generation time.Time
+	if r.tracksRecoverySource() {
+		var err error
+		generation, err = r.readStreamGeneration(r.nmgr.opContext())
+		if err != nil {
+			return err
+		}
+	}
 	// A reader over the MQTT message store binds to its durable and never creates it: the
 	// fail-closed pass owns the durables (see mqtt_failclosed_reader.go).
 	if !r.store {
@@ -2226,6 +2236,17 @@ func (r *natsReader) bindLocked() error {
 	sub, err := r.nmgr.js.PullSubscribe(r.subject, r.durable, nats.Bind(r.stream, r.durable))
 	if err != nil {
 		return err
+	}
+	if !generation.IsZero() {
+		current, err := r.readStreamGeneration(r.nmgr.opContext())
+		if err != nil || !current.Equal(generation) {
+			_ = sub.Unsubscribe()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("messaging: stream %s was recreated during reader bind", r.stream)
+		}
+		r.recoveryBinding.Store(&recoveryReaderBinding{sub: sub, generation: generation})
 	}
 	r.sub.Store(sub)
 	// AddConsumer and the bind both reached the broker and were answered: every path that
@@ -2754,6 +2775,7 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 					r.leftoverSince = fetchedAt
 				}
 			}
+			binding := r.recoveryBinding.Load()
 			msgs, err, ok := r.takeAhead(sub)
 			if !ok {
 				msgs, err = sub.Fetch(batch, nats.MaxWait(fetchTimeout))
@@ -2828,6 +2850,33 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 			}
 			r.answered.Store(true)
 			r.consecutiveTimeouts = 0
+			r.pendingGeneration = time.Time{}
+			if r.tracksRecoverySource() {
+				if binding == nil || binding.sub != sub {
+					r.pending = msgs
+					r.dropPending()
+					continue
+				}
+				confirmed := confirmRecoveryGeneration(ctx, binding.generation, r.readStreamGeneration, func() {
+					for _, msg := range msgs {
+						_ = msg.InProgress()
+					}
+				})
+				if !confirmed {
+					// The stream or reader term may have ended. An old acknowledgement
+					// must never address a recreated consumer with the same name.
+					r.pending = msgs
+					r.dropPending()
+					if ctx.Err() != nil {
+						return Message{}, io.EOF
+					}
+					if rebindErr := r.rebindWithBackoff(ctx); rebindErr != nil {
+						return Message{}, io.EOF
+					}
+					continue
+				}
+				r.pendingGeneration = binding.generation
+			}
 			r.pending = msgs
 			r.batchFresh = true
 			// A Fetch can wait out its whole long-poll, so the term may have ended while it
@@ -2879,6 +2928,7 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 			continue
 		}
 		msg.StreamSeq = seq
+		msg.StreamGeneration = r.pendingGeneration
 		msg.AppendTime = appended
 		msg.NumPending = pending
 		msg.slot = sl
@@ -3640,6 +3690,13 @@ func (nmgr *NatsManager) ExecuteStart(ctx context.Context) error {
 		nmgr.samplerCancel = cancel
 		nmgr.samplerWg.Add(1)
 		go nmgr.runStreamMetrics(sctx)
+		if g := nmgr.metrics.captureGap; g != nil && g.stream != "" {
+			nmgr.samplerWg.Add(1)
+			go func() {
+				defer nmgr.samplerWg.Done()
+				g.run(sctx, nmgr)
+			}()
+		}
 	}
 	// Leader affinity starts with the sampler, after oncreate: its census answers name the
 	// durables the readers just built, and its loop dials for the writers just built.
@@ -3672,9 +3729,8 @@ func (nmgr *NatsManager) Stop(ctx context.Context) error {
 //   - samplerCancel ends the sampler's own context, which is threaded into the
 //     StreamInfo calls, so a request in flight is aborted rather than waited out;
 //   - the select below, so that even a sampler which somehow does not return still
-//     cannot hold the stop past the caller's deadline. Continuing without it is safe:
-//     the sampler only reads, and the reader unsubscribes and the drain that follow
-//     are what a terminating pod actually owes its peers.
+//     cannot hold the stop past the caller's deadline. The capture-gap sampler's
+//     optional checkpoint writes are fenced and its lease expires if release fails.
 func (nmgr *NatsManager) ExecuteStop(ctx context.Context) error {
 	nmgr.endRunContext()
 	if nmgr.samplerCancel != nil {

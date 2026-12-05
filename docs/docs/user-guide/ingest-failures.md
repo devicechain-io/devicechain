@@ -9,6 +9,8 @@ The **Ingest failures** page lists the events the platform refused or could not 
 
 It is a report, not a queue. Nothing is re-sent, and the original events are not kept in your tenant's data. Fix the cause and the device's next events are accepted.
 
+Use `dcctl events failed --provenance` to see the principal kind and target device when that information was recorded. Failures recorded before or during a rolling upgrade may have no provenance. These records show `unknown`.
+
 ## Who can see it {#who}
 
 The page needs the `device:write` grant, the one held by the members who manage devices and so can act on a refusal. It is not part of the read-only baseline every member holds, and it is not offered to a member whose access is limited to some customers. A member without the grant who opens the page sees a note saying so, and the page asks the platform for nothing.
@@ -38,7 +40,7 @@ The chips above the table are the reasons. Each shows how many records of that r
 | **Unknown device** | No device has the token the sender named. Register the device, or correct the token it sends. |
 | **Credential rejected** | The credential the device presented was missing or wrong. Check the device's credential. |
 | **Not this gateway's device** | A gateway published for a device that is not assigned to it, or that does not exist. |
-| **Device disabled** | The device exists and has been disabled. |
+| **Device disabled** | An existing failure record can show this reason if the device was disabled when the event arrived. |
 | **Invalid message** | The message could not be read, or a value in it was refused. The error text says which. |
 | **Platform error** | A platform service the event needed could not be reached, or storing the event failed. Not something you can fix from the device; tell your operator. |
 | **Integration alias changed** | An integration's event named a device that no longer holds the alias it was matched by. |
@@ -53,7 +55,7 @@ For what to check for each reason, see [Why isn't my device's data showing up](.
 - **Reason**: the chips described above.
 - **Device**: type a device token in **Filter by device token…** to see only that device's refusals.
 
-The list shows 25 rows to a page. If nothing matches, the page says so, and adds that a device whose data is missing for another reason is not listed here: for example, a disabled device's events are discarded and counted, not listed.
+The list shows 25 rows to a page and tells you when no records match. In v1.12 the resolver discards traffic from disabled devices and counts it in `devicechain_devicemanagement_resolve_device_disabled_total`. To diagnose that traffic, check the device's status and ask your operator to check the counter.
 
 ## Why a row can stand for many events {#flood-bound}
 
@@ -64,6 +66,10 @@ A fleet with one wrong credential can be refused thousands of events a second, a
 `dcctl events failed` reads the same records as a member of the tenant, with the same `device:write` requirement, and `--summary` counts them per reason as the chips do. See the [command reference](../reference/dcctl.md#dcctl-events-failed).
 
 These records are not dead letters. An ingest failure is an event refused at the door, and the record is yours to read. A dead letter is a message that a platform service gave up on after accepting it, and it is kept for operators; it is read with `dcctl dead-letters` and is not listed here.
+
+## Failed-event replay Preview {#replay}
+
+The failed-event replay Preview is unavailable in v1.12 and is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
 
 ## Related {#related}
 

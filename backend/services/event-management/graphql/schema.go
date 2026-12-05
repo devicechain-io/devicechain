@@ -9,6 +9,7 @@ import (
 	"errors"
 
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-event-management/processor"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -17,7 +18,17 @@ import (
 //go:embed schema.graphql
 var SchemaContent string
 
-type SchemaResolver struct{}
+type SchemaResolver struct {
+	Replay *processor.FailedReplay
+}
+
+// NewSchemaResolver exposes replay only when the effective runtime switch is enabled.
+func NewSchemaResolver(replay *processor.FailedReplay, replayEnabled bool) *SchemaResolver {
+	if !replayEnabled {
+		replay = nil
+	}
+	return &SchemaResolver{Replay: replay}
+}
 
 // ErrNoNatsManager reports a missing or invalid subscription dependency in the context.
 var ErrNoNatsManager = errors.New("no NATS manager in context")

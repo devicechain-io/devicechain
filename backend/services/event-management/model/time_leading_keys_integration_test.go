@@ -202,6 +202,8 @@ func TestIntegrationTimeLeadingKeysApplyOverCompressedChunks(t *testing.T) {
 	for _, stmt := range entityDeletionWatermarksDDL {
 		require.NoError(t, sys.Exec(stmt).Error)
 	}
+	// Likewise the writer stores the device incarnation the replay-guards migration adds.
+	require.NoError(t, sys.Exec(`ALTER TABLE "event-management".events ADD COLUMN IF NOT EXISTS device_incarnation bigint NOT NULL DEFAULT 0`).Error)
 	// Through the real writer, in the COMPRESSED range: the first delivery of a new event
 	// adds exactly one row to each table (so the "unchanged" below can see a change), and a
 	// redelivery adds nothing.

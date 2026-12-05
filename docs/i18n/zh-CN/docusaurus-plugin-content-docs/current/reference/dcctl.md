@@ -29,7 +29,7 @@ dcctl [command]
 * [dcctl config-schema](#dcctl-config-schema)	 - Print this release's instance configuration JSON Schema
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
-* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
+* [dcctl device](#dcctl-device)	 - Act as a device
 * [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
 * [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance (Preview)
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
@@ -519,6 +519,7 @@ dcctl broker permissions [flags]
 
 ```
       --enable-area stringArray   also include this area's login on top of --profile; repeat for more
+      --failed-event-replay       include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
   -h, --help                      help for permissions
       --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string            limit the output to the areas of this deployment profile (default: every area)
@@ -1427,11 +1428,14 @@ dcctl destroy <provider> <instance> [flags]
 
 ## dcctl device {#dcctl-device}
 
-Register a device or inspect its credentials
+Act as a device
 
 ### Synopsis
 
-Register a device from a workstation, or inspect its credentials as a tenant operator.
+Enroll a device, inspect its credentials, or authorize recovery of a deleted token.
+
+Registration uses the device's provisioning profile. Credential inspection and token recovery
+use an operator's tenant credentials; recovery is recorded in the audit log.
 
 ### Options
 
@@ -1443,7 +1447,9 @@ Register a device from a workstation, or inspect its credentials as a tenant ope
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl device credentials](#dcctl-device-credentials)	 - Show a device's credentials and certificate renewal history as JSON
+* [dcctl device recover-token](#dcctl-device-recover-token)	 - Authorize early reuse of a deleted device token
 * [dcctl device register](#dcctl-device-register)	 - Register a device through a provisioning profile, as the device would
+* [dcctl device token-quarantine](#dcctl-device-token-quarantine)	 - Show a deleted device token's quarantine status as JSON
 
 ## dcctl device credentials {#dcctl-device-credentials}
 
@@ -1471,7 +1477,48 @@ dcctl device credentials DEVICE_TOKEN [flags]
 
 ### SEE ALSO
 
-* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
+* [dcctl device](#dcctl-device)	 - Act as a device
+
+## dcctl device recover-token {#dcctl-device-recover-token}
+
+Authorize early reuse of a deleted device token
+
+### Synopsis
+
+Authorize early reuse of a quarantined token as an operator with device:write.
+
+Run dcctl device token-quarantine \<token> to read the current deletion generation.
+
+With --certificate-fingerprint and --deletion-generation, authorize one verified
+registration for this deletion and SHA-256 leaf fingerprint. Connect the device
+to claim it.
+With --device-type and --deletion-generation, create the device using the
+quarantine override.
+Both operations are audited. Strict MQTT still requires the broker drain.
+
+```
+dcctl device recover-token <token> [flags]
+```
+
+### Options
+
+```
+      --certificate-fingerprint string   SHA-256 hex fingerprint of the exact certificate to register
+      --deletion-generation string       deletion generation returned by deviceTokenQuarantine
+      --device-type string               device type token for an immediate create
+      --email string                     identity with device:write
+  -h, --help                             help for recover-token
+  -i, --instance string                  instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string                       one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string                  operator password
+  -s, --server string                    instance host for platform API calls (default "localhost")
+  -t, --tenant string                    tenant that owns the token
+      --tls                              use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Act as a device
 
 ## dcctl device register {#dcctl-device-register}
 
@@ -1543,7 +1590,42 @@ dcctl device register [flags]
 
 ### SEE ALSO
 
-* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
+* [dcctl device](#dcctl-device)	 - Act as a device
+
+## dcctl device token-quarantine {#dcctl-device-token-quarantine}
+
+Show a deleted device token's quarantine status as JSON
+
+### Synopsis
+
+Read a deleted device token's quarantine status as an operator with device:write.
+
+The JSON result includes the deletionGeneration to pass to recover-token,
+whether the token is quarantined, and availableAt in UTC when the server
+can report when ordinary reuse is allowed. An availableAt of null means
+there is no pending reuse time to report. The result is null when there
+is no deletion record for the token.
+
+```
+dcctl device token-quarantine <token> [flags]
+```
+
+### Options
+
+```
+      --email string      tenant identity with device:write
+  -h, --help              help for token-quarantine
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the tenant identity
+  -s, --server string     instance host for platform API calls (default "localhost")
+  -t, --tenant string     tenant that owns the token
+      --tls               use HTTPS for platform endpoints (default true)
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Act as a device
 
 ## dcctl disable-area {#dcctl-disable-area}
 
@@ -1834,6 +1916,9 @@ output says so rather than letting a truncated list read as a complete one. The 
 reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
 day unit, so 31 days is 744h.
 
+With --provenance, show the recorded principal kind and target device. Records without
+provenance show unknown.
+
 With --summary, print the count of failures per reason since --since (default 24h), with
 the devices that account for the most of each. Counts include records the platform folded
 into a count rather than itemizing.
@@ -1863,6 +1948,7 @@ dcctl events failed [flags]
   -h, --help            help for failed
       --limit int       most records to fetch (default 100)
   -o, --output string   output format: table or json (default "table")
+      --provenance      show the recorded principal kind and target device
       --reason string   only this reason: INVALID, API_CALL_FAILED, DEVICE_NOT_FOUND, UNAUTHENTICATED, DEVICE_DISABLED, NOT_GATEWAY_CHILD, INTEGRATION_ALIAS_MISMATCH, DECODE_FAILED, UNKNOWN (any case; '-' for '_')
       --since string    only records from this RFC3339 time onward, or this long ago (e.g. 2026-09-04T00:00:00Z or 6h); the server reads at most 31 days back
       --summary         count failures per reason instead of listing them (default window 24h)
@@ -1884,6 +1970,51 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.12
+
+## dcctl events failed replay {#dcctl-events-failed-replay}
+
+Failed-event replay is not available in v1.12
+
+### Synopsis
+
+Failed-event replay is not available in v1.12, including dry runs. It is planned for a later release.
+
+```
+dcctl events failed replay [flags]
+```
+
+### Options
+
+```
+      --device string        filter by the claimed device token
+      --dry-run              preview a replay (unavailable in v1.12)
+  -h, --help                 help for replay
+      --id stringArray       opaque failure ID (repeatable)
+      --limit int            maximum candidates (1–100) (default 100)
+  -o, --output string        output format (table or json) (default "table")
+      --reason string        filter by failure reason
+      --request-id string    reuse this ID with the same selectors to recover an earlier submission
+      --since string         include failures since an RFC3339 time or relative duration
+      --source-area string   filter by the service that recorded the failure
+      --until string         include failures until an RFC3339 time or relative duration
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the identity (required)
+  -s, --server string     instance host for platform API calls (default "localhost")
+  -t, --tenant string     tenant whose events are read (required)
+      --tls               use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
 
 ## dcctl executor {#dcctl-executor}
 

@@ -214,8 +214,31 @@ mensajes aún conserva cuando el servicio actualizado arranca por primera vez, l
 últimos días. Un comando en espera de una eliminación más antigua se cancela en lugar de enviarse
 si es anterior al dispositivo que ahora tiene su token.
 
+### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
+
+Después de eliminar un dispositivo, su token puede volver a usarse de forma habitual en el mismo
+tenant cuando una pasada de limpieza elimina el registro de eliminación. La creación, la importación,
+la creación masiva y el registro automático devuelven `TOKEN_QUARANTINED` mientras exista ese registro.
+La limpieza espera a que terminen las sesiones y verifica el plazo con la configuración de retención
+vigente de los flujos de ingesta. El plazo puede durar hasta unos 21 días con los valores predeterminados.
+Con la entrega MQTT estricta, empieza cuando el broker confirma que se ha vaciado la cola MQTT.
+La hora de reintento que se muestre es una estimación a partir de la retención en caché. El rechazo
+puede omitir esa estimación.
+
+Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
+tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
+`deviceTokenQuarantine` y pasarlo a `createDevice` con `overrideQuarantine: true`. Con dcctl,
+ejecuta `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`
+con las opciones de sesión de la instancia y del tenant. La anulación se registra en la auditoría y
+espera a que terminen las sesiones y, si la entrega MQTT estricta lo exige, a que se vacíe la cola. Para un dispositivo con certificado
+eliminado, consulta [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+
 ### Límites {#deleting-a-device-limits}
 
+- **Limitación conocida.** Tras una recuperación explícita del token, un informe de inventario
+  que el dispositivo eliminado envió antes de su eliminación aún puede actualizar el inventario
+  OTA del dispositivo nuevo. Recupera el token solo cuando el dispositivo anterior haya dejado
+  de enviar informes.
 - Una lectura que la plataforma aceptó antes de la eliminación pero procesó después puede
   recuperar brevemente el estado en vivo del dispositivo anterior. Si ningún dispositivo tiene el
   token, la comprobación periódica lo elimina. Si se creó un dispositivo nuevo con ese token, su

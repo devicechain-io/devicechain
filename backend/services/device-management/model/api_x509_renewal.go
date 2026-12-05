@@ -65,12 +65,12 @@ func validateX509RenewalSettings(p *ProvisioningProfile) error {
 }
 
 // DeviceCertificateRenewal records one issuance. ID is the replacement credential's ID.
-// Tokens and fingerprints survive credential retirement and operator resets.
+// Tokens and fingerprints survive credential retirement, operator resets, and device deletion.
 type DeviceCertificateRenewal struct {
 	rdb.TenantScoped
 
 	ID                      uint `gorm:"primaryKey;autoIncrement:false"`
-	DeviceId                uint
+	DeviceId                uint // Zero when the owning device was deleted and the FK was cleared.
 	PredecessorCredentialId uint
 	PredecessorToken        string
 	ReplacementToken        string
@@ -88,10 +88,23 @@ type DeviceCertificateRenewal struct {
 	SupersededAt            sql.NullTime
 }
 
+func refuseRetiredCertificate(tx *gorm.DB, tenant, fingerprint string) error {
+	var ids []uint
+	if err := tx.Model(&DeviceCertificateRenewal{}).
+		Where("tenant_id = ? AND predecessor_fingerprint = ? AND retired_at IS NOT NULL", tenant, fingerprint).
+		Limit(1).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) != 0 {
+		return errProvisioningRetiredCertificate
+	}
+	return nil
+}
+
 // decideX509Renewal runs with the profile, anchor, device and held credential rows locked.
 // The newest pin that has completed issuance is the only eligible predecessor.
 func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, held []DeviceCredential) (*provisionDone, error) {
+	request *ProvisionRequest, held []DeviceCredential, reset bool) (*provisionDone, error) {
 	now := time.Now().UTC()
 	reg := request.Certificate
 	pin := x509trust.Fingerprint(reg.Leaf)
@@ -129,7 +142,9 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 		if pending != nil {
 			return nil, ErrProvisioningRevoked
 		}
-		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0)
+		// An operator's certificate reset authorizes a different certificate on this row
+		// whether or not the profile renews in place.
+		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0, reset)
 	}
 	if !old.Enabled {
 		return nil, ErrProvisioningRevoked

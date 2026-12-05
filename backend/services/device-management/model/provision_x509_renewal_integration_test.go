@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"strings"
@@ -14,12 +15,59 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestCertificateResetPostgresLeavesAConcurrentlyMovedPin(t *testing.T) {
+	f := newPgCertFixture(t)
+	leaf := f.ca.leaf(t, "reset-race")
+	result, err := f.registerLeaf(leaf)
+	require.NoError(t, err)
+	source, err := f.api.DevicesByToken(f.ctx, []string{result.DeviceToken})
+	require.NoError(t, err)
+	require.Len(t, source, 1)
+	target, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "reset-target", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	kicker := &recordingKicker{}
+	f.api.SessionKicker = kicker
+
+	// The move takes the destination device and then the pin, in that order.
+	// Its new owner is invisible until commit. Reset must wait on the pin.
+	move := f.api.RDB.DB(ctx).Begin()
+	require.NoError(t, move.Error)
+	defer move.Rollback()
+	require.NoError(t, lockDeviceRow(move, target.ID))
+	moved := move.Model(&DeviceCredential{}).Where("device_id = ? AND credential_type = ?",
+		source[0].ID, CredentialX509Certificate).UpdateColumn("device_id", target.ID)
+	require.NoError(t, moved.Error)
+	require.EqualValues(t, 1, moved.RowsAffected)
+	type outcome struct {
+		removed int
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		removed, err := f.api.ResetDeviceCertificates(ctx, source[0].Token)
+		done <- outcome{removed: removed, err: err}
+	}()
+	waitForBlockedBackend(t, f.mgr.Database)
+	require.NoError(t, move.Commit().Error)
+	reset := <-done
+	require.NoError(t, reset.err)
+	require.Zero(t, reset.removed)
+	var pin DeviceCredential
+	require.NoError(t, f.api.RDB.DB(ctx).Where("device_id = ? AND credential_type = ?",
+		target.ID, CredentialX509Certificate).Take(&pin).Error)
+	require.Empty(t, kicker.calls)
+}
 
 func TestX509RenewalPostgresSerializesTwoCandidates(t *testing.T) {
 	f := newPgCertFixture(t)

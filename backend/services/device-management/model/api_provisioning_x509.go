@@ -188,12 +188,14 @@ func lockCertificateProfile(tx *gorm.DB, profile *ProvisioningProfile, request *
 //  7. it holds no credential and the profile is at maxDevices               -> LIMIT_EXCEEDED
 //  8. otherwise: ADOPT, which registration by certificate does not do yet     -> PROVISIONING_UNAVAILABLE
 //
+// A different certificate can take over the existing row after an operator resets
+// its certificate pins. Generic provisioning reset keeps its existing refusal.
 // Profiles that enable renewal take a separate path before this decision.
 // Step 8 fails loudly and writes nothing; it
 // is not a refusal of the device but of the operation, hence the code a build without the
 // feature answers.
 func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, live []DeviceCredential, foreign bool) (*provisionDone, error) {
+	request *ProvisionRequest, live []DeviceCredential, foreign, reset bool) (*provisionDone, error) {
 	pin := x509trust.Fingerprint(request.Certificate.Leaf)
 	for _, c := range live {
 		if CredentialType(c.CredentialType) == CredentialX509Certificate && c.CredentialId == pin {
@@ -206,7 +208,16 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 	if err := checkProfileCapacity(tx, profile); err != nil {
 		return nil, err
 	}
-	return nil, ErrProvisioningUnavailable
+	if !reset {
+		return nil, ErrProvisioningUnavailable
+	}
+	if _, err := insertCertificateCredential(tx, profile, device, request, false); err != nil {
+		return nil, err
+	}
+	if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
+		return nil, err
+	}
+	return &provisionDone{outcome: ProvisionAdopted, device: device}, nil
 }
 
 // insertCertificateCredential writes the credential a certificate registration issues: an
@@ -245,6 +256,11 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 	if err := tx.Omit("Device").Create(cred).Error; err != nil {
 		return nil, err
 	}
+	// The pin's unique index orders this insert against removal of a predecessor
+	// with the same fingerprint. Check retirement after the insert has passed it.
+	if err := refuseRetiredCertificate(tx, device.TenantId, cred.CredentialId); err != nil {
+		return nil, err
+	}
 	if err := identity.WriteChainLinks(tx, cred.ID, anchorId, reg.Verified.Chain); err != nil {
 		return nil, err
 	}
@@ -260,6 +276,6 @@ func ProvisioningCodes() []string {
 		ProvisioningCodeDeviceDisabled, ProvisioningCodeTypeMismatch, ProvisioningCodeTokenCollision,
 		ProvisioningCodeAlreadyProvisioned, ProvisioningCodeLimitExceeded, ProvisioningCodeUnavailable,
 		ProvisioningCodeMisconfigured, ProvisioningCodeCredentialTypeUnsup,
-		ProvisioningCodeRenewalOCSP,
+		ProvisioningCodeRenewalOCSP, TokenQuarantinedCode,
 	}
 }

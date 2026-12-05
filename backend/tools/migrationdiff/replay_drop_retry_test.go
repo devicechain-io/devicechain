@@ -45,6 +45,53 @@ func TestDropSchemaRetriesACatalogRace(t *testing.T) {
 	assert.Equal(t, 2, logs, "every retry is logged")
 }
 
+// sqlStateError exposes the same SQLSTATE method as the PostgreSQL driver error.
+type sqlStateError string
+
+func (e sqlStateError) Error() string    { return "deadlock detected" }
+func (e sqlStateError) SQLState() string { return string(e) }
+
+func TestDropSchemaDeadlockRetryClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantRetry bool
+	}{
+		{"deadlock", sqlStateError("40P01"), true},
+		{"wrapped deadlock", fmt.Errorf("exec: %w", sqlStateError("40P01")), true},
+		{"lock unavailable", sqlStateError("55P03"), false},
+		{"deadlock in text only", errors.New("deadlock detected (SQLSTATE 40P01)"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			var delays []time.Duration
+			var logs []string
+			err := dropSchemaWithRetry(func(string) error {
+				calls++
+				if calls <= 2 {
+					return tc.err
+				}
+				return nil
+			}, "event-management", func(delay time.Duration) {
+				delays = append(delays, delay)
+			}, func(format string, args ...any) {
+				logs = append(logs, fmt.Sprintf(format, args...))
+			})
+			if !tc.wantRetry {
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, 1, calls)
+				assert.Empty(t, delays)
+				assert.Empty(t, logs)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 3, calls)
+			assert.Equal(t, []time.Duration{500 * time.Millisecond, time.Second}, delays)
+			assert.Len(t, logs, 2)
+		})
+	}
+}
+
 // A real failure is never retried or masked.
 func TestDropSchemaDoesNotRetryOtherErrors(t *testing.T) {
 	calls := 0

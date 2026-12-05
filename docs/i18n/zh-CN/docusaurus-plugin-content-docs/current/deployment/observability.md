@@ -246,19 +246,24 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 | `JetStreamCaptureBacklogWillOverflow` | critical | 捕获流保存来自 MQTT 设备的事件，直到 `event-sources` 转发它们。按其未转发积压在过去三分钟的增长速度，该流将在十分钟内写满，且积压已至少达到上限的 10%。代理已经向设备确认了其中每一个事件，因此无法拒绝它们：流一旦写满，就会丢弃最旧的未转发事件（`JetStreamDurableLostUnread`），而设备永远不会得知。它比 `JetStreamDurableUnreadNearFull` 早几分钟触发，因为快速增长的积压可能在不到其 5 分钟的时间内从空到开始丢弃。 | 设备发布的速度超过了 `event-sources` 转发的速度。如果 `event-sources` 的 CPU 并不繁忙，限制在于其发布窗口：`devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}` 每秒增长接近一秒。增加 `event-sources` 副本，每个副本都有自己的窗口：`capture.publishWindow` 默认已是其最大值 1024，只有在被调低过时才需调高。如果 `JetStreamIngestBackpressureEngaged` 正在触发，慢的消费者在更下游。若需争取时间，请同时调高 `streamMaxBytes` 和 JetStream 卷；如果流先按消息数写满（负载较小时），也要调高 `streamMaxMsgs`。捕获流会完整使用这些上限，`event-sources` 在重启时应用它们。 |
 | `JetStreamCaptureBacklogGrowing` | warning | `JetStreamCaptureBacklogWillOverflow` 的早期预警。捕获流保存来自 MQTT 设备的事件，直到 `event-sources` 转发它们。按其未转发积压在过去五分钟的增长速度，该流将在二十分钟内写满，且积压已至少达到上限的 10%。代理已经向设备确认了其中每一个事件，因此无法拒绝它们：流一旦写满，就会丢弃最旧的未转发事件（`JetStreamDurableLostUnread`），而设备永远不会得知。在一次负载测试中，严重级别的告警在丢失开始前两分钟触发；此告警则为先行扩容留出时间。 | 设备发布的速度超过了 `event-sources` 转发的速度。请立即增加 `event-sources` 副本，每个副本都有自己的发布窗口，并检查其 CPU 以及 `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}`。如果 `JetStreamIngestBackpressureEngaged` 正在触发，慢的消费者在更下游。若需争取时间，请同时调高 `streamMaxBytes` 和 JetStream 卷。 |
 | `JetStreamCaptureLeaderChanged` | warning | 过去 15 分钟内，捕获流在接入活跃时更换了主节点。每 30 秒采样一次代理的流信息。如果两次采样之间的选举回到同一个代理，可能无法观测到。 | 查看 `MqttCaptureGapSuspected` 和 Ingest 仪表板。检查代理 CPU、日志中的 `Leader falling behind, stepping down`，以及捕获流和 inbound-events 流的主节点是否在同一个代理上。请在低流量时段安排计划内的重启。 |
-| `MqttCaptureGapSuspected` | warning | 在故障开放模式下，过去 15 分钟内捕获流主节点切换前后的 MQTT 捕获序列缺口估算值大于零。 | 在 Ingest 中查看估算值和计量覆盖情况。检查捕获流的主节点与仲裁状态，以及代理的日志、CPU 和存储。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入从 MQTT 消息存储读取，可避免这种捕获缺口。 |
+| `MqttCaptureGapSuspected` | warning | 在故障开放模式下，过去 15 分钟内一次有计量覆盖的 MQTT 捕获流主节点选举得出了大于零的保守下界。 | 在 Ingest 中查看估算值和计量覆盖情况。检查捕获流的主节点与仲裁状态，以及代理的日志、CPU 和存储。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入从 MQTT 消息存储读取，可避免这种捕获缺口。 |
 | `JetStreamReaderForeignDropped` | warning | 过去 15 分钟内，设备捕获读取器丢弃了存放在它不读取的 subject 下的消息（`devicechain_*_jetstream_reader_foreign_dropped_total`）。代理把整个捕获流交给该读取器，读取器只保留设备发布遥测所用的 subject。设备的发布不会以其他 subject 落入其中，因此被丢弃的消息是经由别的途径写入该流的，最可能是另一个流上的推送消费者，其投递 subject 是某个设备遥测 subject。没有任何消息被转发，也没有缺失任何设备事件。请找出该推送消费者（在每个流上执行 `nats consumer ls`）以及创建它的登录凭据。event-sources 会记录它丢弃的第一条消息的 subject 和序号。 |
 | `FailedEventsSustained` | warning | 同一原因的事件被拒绝或无法存储的速率持续 15 分钟超过每秒一条。这可能是单个设备以该速率发送，也可能是许多设备同时失败。 | `reason` 标签给出原因。在控制台打开**摄取失败（Ingest failures）**（或查询 `failedEvents`）查看受影响的设备和平台的说明：`unauthenticated` 表示许多设备的凭据错误或缺失，`device_not_found` 表示设备从未注册或发送了错误的令牌，`not_gateway_child` 表示网关为不属于它的设备发布，`api_call_failed` 表示某个平台服务故障。不会重新发送任何内容：修复原因后，设备的下一批事件即被接受。参见[为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)。 |
 | `JetStreamStreamNearFull` | info | 保存运营方记录而非供服务处理消息的流，字节或消息占用超过 80% 持续十分钟，包括 `failed-decode`、`failed-events`、`connector-dispatch.dead`、`max-deliveries`，以及用户管理未报告读取时的 `dead-letters`。无人处理这些记录，满后会丢弃尚未查看的内容。服务读取的流不在此范围，因为通常保留一周历史、常接近上限，改监控消费者。 | 找到填满原因：拒绝载荷的解码器、解析/存储失败事件、目标拒绝所有发送的连接器。`dead-letters` 检查用户管理是否运行。仅在需要更长保留时提高上限。kube-prometheus-stack 默认 Alertmanager 抑制 `info`，要接收需明确路由。 `failed-events` 由失败事件索引（event-management）读取，因此只要该读取方在上报，此告警就不再覆盖它，改由 `JetStreamDurableUnreadNearFull` 监视该读取方的积压。 |
 | `JetStreamDurableLostUnread` | critical | 消费者越过读取前已被移除的消息，这些消息从未处理。 | 租户正在删除时属预期，因为删除移除了未读内容。否则是消费者落后时流已满：容量不足，或消费慢于生产。 在开启了 [MQTT 故障关闭确认](#mqtt-fail-closed)的实例上，捕获流的 durable 不会触发此告警，因为该流丢弃的副本是可跳过的；其他 durable 仍会触发。 |
 | `JetStreamDurableStalledBehindStream` | critical | 消费者至少两分钟未获得消息，流却已丢弃它前面的消息。仍在读取的慢消费者不触发，其损失由 `JetStreamDurableLostUnread` 报告。 | 服务仍运行才能报告，但消费者不读取。检查处理是否卡在数据库等依赖，或 Pod 等待就绪。无法快速修复时，提高流上限以停止丢弃。 |
 
-`devicechain_eventsources_mqtt_capture_gap_estimated_total` 比较代理账户的 MQTT 消息存储与捕获流的序列推进量。
-每次捕获采样前后各读取一次 MQTT 消息存储。两次捕获采样各自的前后读取区间内，MQTT 存储序列推进量之和
-是估算值因采样时间差而减少的上限。其他 MQTT 主题、QoS 级别和仍在进行的写入可能使估算值偏高或偏低。
-零值也可能表示未观测到选举，或没有可用的采样区间。Pod 有可比较的区间时，
-`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1。停用计量、缺少样本或样本不可比较时，该值为 0。
-Ingest 使用各 Pod 中最大的增量，以避免对重叠观测重复计数。
+每个代理账户和捕获流由一个采样器负责。它比较每次观测到选举前后 MQTT 消息存储和捕获流的序列推进量。
+读取失败时保留选举前的检查点，并在新主节点稳定后保存结果。
+`devicechain_eventsources_mqtt_capture_gap_estimated_total` 计数器在提交结果的采样器上累计中点估算值。
+Ingest 显示所选时段内最近一次有覆盖的事件，包括中点和采样时间差产生的上下界。采样范围的一半超过中点的 10% 时，低精度指标会标记该事件。
+这些界限适用于已稳定且可对应的 QoS 1 消息。其他 MQTT 主题、QoS 级别以及尚未完成的写入也会影响序列缺口。
+
+`MqttCaptureGapSuspected` 使用最近一次为正的下界及其事件时间。下界为零且范围较宽时，结果仍不确定。
+`devicechain_eventsources_mqtt_capture_gap_coverage_status` 报告采样器状态，包括读取失败，
+以及模式切换、流序列重置或恢复后缺少可用检查点导致的覆盖不完整。
+`devicechain_eventsources_mqtt_capture_gap_incident_coverage_status` 保留最近一次覆盖结果。代理断开连接时可能漏掉回到同一主节点的选举。
+活动采样器有可比较区间时，`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1，其余情况为 0。
 
 上限位于 `instance.config.infrastructure.nats`：高吞吐流使用 `streamMaxBytes`，其他使用 `streamMaxBytesCold`，以及 `streamMaxMsgs`。JetStream 卷按总和配置，因此提高上限时同步扩卷，参见[初始化实例](./bootstrap.md)。为每个事件各保存一条消息的三个流还按时间确定大小，参见[事件流能撑过多长时间的故障](#outage-runway)。
 
@@ -1043,7 +1048,7 @@ chart 覆盖链条各环节：
 | 告警 | 严重级别 | 含义 | 处理方法 |
 | --- | --- | --- | --- |
 | `DeviceX509ChainFailuresSustained` | warning | 连续 15 分钟，每秒超过一次证书连接被拒绝，原因是已注册证书的证书链无法构建到其信任锚，或已过期。只统计已固定到凭据的证书，因此外部客户端无法触发该告警。未注册的证书、已撤销的证书以及未发送证书的客户端属于其他结果，不在此统计。 | 设备被拒绝是合理的：证书链发生了变化。用 `openssl s_client -connect <broker>:8883 -cert ... -key ...` 查看设备实际出示的内容，确认它发送了把自己连到信任锚的中间证书，并检查叶证书、中间证书和信任锚的有效期。如果更换了 CA，请把新 CA 添加为信任锚，并把设备证书固定到它。 |
-| `DeviceX509JitRefusedSustained` | warning | 连续 15 分钟，新证书设备首次连接时的注册以每十秒超过一次的速率被拒绝。`result` 标签说明是哪个限制：`jit_rate_limited` 表示租户每秒注册数已达其治理上限，`jit_busy` 表示所有副本的注册名额都被占用，通常是某个配置档案上的产线批量注册，它们的注册需要依次进行。设备在证书续期功能可用之前，持续用已轮换的证书重试，会消耗同一份配额：每次通过证书链验证的尝试都会计入租户，即使之后被拒绝。 | 设备会自行退避并重试，注册最终会完成。对于 `jit_rate_limited`，请提高租户的注册上限；两种情况都可以把产线批次错开。 |
+| `DeviceX509JitRefusedSustained` | warning | 连续 15 分钟，证书注册尝试被拒绝的速率超过每十秒一次。`result` 标签说明是哪个限制：`jit_rate_limited` 表示租户每秒注册数已达其治理上限，`jit_busy` 表示所有副本的注册名额都被占用，通常是某个配置档案上的产线批量注册，它们的注册需要依次进行。使用替换证书重试会消耗同一份配额。每次通过证书链验证的注册尝试都会计入租户配额，即使之后被拒绝。请参阅[证书原地续期](../guides/device-x509.md#renewal)。 | 设备会自行退避并重试，注册最终会完成。对于 `jit_rate_limited`，请提高租户的注册上限；两种情况都可以把产线批次错开。 |
 | `DeviceX509JitMisconfigured` | warning | 过去 10 分钟内，至少有一次证书注册被拒绝：要么是预配配置文件无法工作（其设备类型已被删除，或其签发的凭据类型此版本不支持），要么是某设备的证书链到处于同一深度的多个已启用配置文件的信任锚，无法判断指的是哪一个（锚在更窄中间 CA 上的配置文件优先于锚在其根上的，因此只有同一深度的才会并列）。所有相关设备都会被拒绝，直到问题修复。`result` 标签说明属于哪种情况。 | 在服务日志中找到该配置文件，修复或重新创建。对于 `jit_ambiguous`，请让每个证书配置文件拥有各自的信任锚，或把其中一个锚在比另一个更窄的中间 CA 上，或停用不应注册的配置文件。 |
 | `DeviceX509IssuerPinUnavailable` | critical | 持续 10 分钟，且其间没有任何两分钟的无拒绝时段，证书设备因 callout 的[签发方固定](./device-certificates.md#issuer-pin)没有可用的代理在线服务器列表而被拒绝：其系统账户连接已断开，或三个刷新周期内没有任何一次刷新成功。所有证书设备都被拒绝；令牌和密码设备不受影响。代理重启使系统账户连接中断几秒、拒绝少量连接，不会触发该告警。 | 检查 `callout_issuer_pin_connected` 和 `callout_issuer_pin_refresh_total{result="error"}`、device-management 中关于系统账户连接的日志，以及实例配置中的系统登录是否有效。 |
 | `DeviceCalloutLatencyHigh` | warning | 持续 10 分钟，设备认证 callout 对 `path` 标签所示凭据类型（`token`、`password`、`x509`、`x509-jit`、`unparsed`）做出连接决定的第 99 百分位耗时超过 250 毫秒。耗时从请求被取走起算，到响应发布为止，包含被拒绝的连接，由 `callout_duration_seconds` 按 `path` 和 `result`（`granted`、`refused`、`error`）记录。每二十秒不足一次连接时它保持静默，因为此时百分位意义不大。代理在 5 秒后放弃等待响应并拒绝设备，所以这样慢的 callout 正走向拒绝设备。 | 先看凭据查找背后的数据库（令牌和密码），或信任锚和证书链的处理（证书），再看是否有重连风暴堵在 callout 的并发上限之后：对比 `callout_in_flight` 与其上限以及 `callout_refused_busy_total`。存储故障和超时会落在 `error` 结果里。摄取看板上的设备登录 callout 延迟面板绘出了中位数和第 99 百分位。 |

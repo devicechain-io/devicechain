@@ -55,6 +55,48 @@ func viaGateway(gateway, child string) *esmodel.UnresolvedEvent {
 	return e
 }
 
+func TestQueuedDirectMeasurementCannotResolveToTheReplacement(t *testing.T) {
+	rig := newCountingResolveRig(t, false, nil)
+	db := rig.db.WithContext(rig.ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
+	var previous model.Device
+	require.NoError(t, db.Where("token = ?", "dev").Take(&previous).Error)
+	queued := tempEvent("21.5")
+	queued.BrokerAsserted = true
+	queued.ProcessedTime = time.Now().Add(-time.Minute)
+	queued.OccurredTime = queued.ProcessedTime
+
+	require.NoError(t, db.Unscoped().Delete(&previous).Error)
+	replacement := &model.Device{DeviceTypeId: previous.DeviceTypeId}
+	replacement.Token = previous.Token
+	mustCreate(t, db, replacement, "replacement")
+	require.NotEqual(t, previous.ID, replacement.ID)
+	opened := queued.ProcessedTime.Add(30 * time.Second)
+	require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
+		TenantId: replacement.TenantId, Token: replacement.Token, Generation: 1,
+		DeviceId: &replacement.ID, OpenedAt: &opened,
+	}).Error)
+	rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+
+	for _, broker := range []bool{true, false} {
+		queued.BrokerAsserted = broker
+		rig.rez.AuthMode = config.AuthModeDisabled
+		if broker {
+			rig.rez.AuthMode = config.AuthModeRequired
+		}
+		resolved, failed, acked := processOne(rig, queued, 1)
+		require.Zero(t, resolved, "no measurement may reach the store with the replacement ID")
+		require.Len(t, failed, 1, "stale telemetry is dead-lettered on the first delivery")
+		require.ErrorIs(t, failed[0].err, errStaleDeviceIncarnation)
+		require.Equal(t, 1, acked)
+
+		current := *queued
+		current.ProcessedTime = opened.Add(10 * time.Second)
+		// A replacement may upload its own historical measurements.
+		require.Equal(t, uint64(replacement.ID), rig.resolve(&current).DeviceIncarnation)
+	}
+}
+
 var allAuthModes = []string{config.AuthModeDisabled, config.AuthModeOptional, config.AuthModeRequired}
 
 // 1. The positive: a gateway publishes for its assigned child, in every auth mode. The event
@@ -75,6 +117,43 @@ func TestAGatewayEventForItsAssignedChildResolvesToTheChild(t *testing.T) {
 	direct := viaGateway("gw", "c")
 	direct.Gateway = ""
 	require.Equal(t, "", rig.resolve(direct).GatewayToken)
+}
+
+func TestAGatewayPublishQueuedPastTheFirstCutCannotResolveToTheSuccessor(t *testing.T) {
+	rig := gatewayRig(t, config.AuthModeRequired)
+	firstCut := time.Now().Add(-time.Minute)
+	successorOpened := firstCut.Add(30 * time.Second)
+	rig.rez.deviceGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, error) {
+		require.Equal(t, "c", child.Token)
+		return captured.After(successorOpened), nil
+	}
+	queued := viaGateway("gw", "c")
+	queued.OccurredTime = firstCut.Add(time.Second)
+	queued.ProcessedTime = queued.OccurredTime
+	events, _, err := rig.rez.ResolveEvent(rig.ctx, queued)
+	require.ErrorIs(t, err, ErrNotGatewayChild)
+	require.Empty(t, events)
+
+	live := viaGateway("gw", "c")
+	require.Equal(t, "c", rig.resolve(live).SourceDeviceToken)
+}
+
+func TestGatewayChildFailureRecordsDelegation(t *testing.T) {
+	rig := gatewayRig(t, config.AuthModeRequired)
+	event := relationshipEvent("contains", "asset", "bravo")
+	event.Device, event.Gateway = "c", "gw"
+	_, failed, _ := processOne(rig, event, 1)
+	require.Len(t, failed, 1)
+	p := failed[0].provenance
+	require.Equal(t, resolvedevent.PrincipalKind_GATEWAY_DELEGATED, p.GetPrincipalKind())
+	require.Equal(t, "gw", p.GetPrincipalId())
+	require.Equal(t, "c", p.GetTargetDeviceToken())
+	child, err := rig.api.DevicesByToken(rig.ctx, []string{"c"})
+	require.NoError(t, err)
+	require.EqualValues(t, child[0].ID, p.GetTargetDeviceIncarnation())
+	ok, reason := resolvedevent.ReplayEligible(p, resolvedevent.ReplayDevice{Token: "c", Incarnation: uint64(child[0].ID)})
+	require.False(t, ok)
+	require.Equal(t, resolvedevent.ReplayDelegatedNotRevalidated, reason)
 }
 
 // 2. THE R4 CONTROL. The gateway names an existing, enabled device of the same tenant that is
@@ -218,10 +297,11 @@ func (r *recordedNotices) Notice(tenant, gateway string, n messaging.GatewayNoti
 
 // failedRecord is what the dead-letter path was handed.
 type failedRecord struct {
-	tenant string
-	reason uint
-	event  esmodel.UnresolvedEvent
-	err    error
+	tenant     string
+	reason     uint
+	event      esmodel.UnresolvedEvent
+	err        error
+	provenance *resolvedevent.PFailureProvenance
 }
 
 // processOne drives ONE delivery through the real Process loop, the path that settles, counts,
@@ -244,9 +324,9 @@ func processOne(rig *resolveRig, event *esmodel.UnresolvedEvent, delivery int) (
 		mu.Unlock()
 		_ = m.Ack()
 	}
-	rig.rez.Failed = func(m messaging.Message, tenant string, reason uint, ev esmodel.UnresolvedEvent, e error) {
+	rig.rez.Failed = func(m messaging.Message, tenant string, reason uint, ev esmodel.UnresolvedEvent, e error, provenance *resolvedevent.PFailureProvenance) {
 		mu.Lock()
-		failed = append(failed, failedRecord{tenant, reason, ev, e})
+		failed = append(failed, failedRecord{tenant, reason, ev, e, provenance})
 		mu.Unlock()
 		_ = m.Ack()
 	}
@@ -279,6 +359,7 @@ func TestARefusedGatewayEventIsRecordedCountedAndAnnounced(t *testing.T) {
 	rec := failed[0]
 	require.Equal(t, "acme", rec.tenant)
 	require.Equal(t, uint(resolvedevent.FailureReason_NotGatewayChild), rec.reason)
+	requirePreAuthFailure(t, rec.provenance)
 	require.ErrorIs(t, rec.err, ErrNotGatewayChild)
 	require.Equal(t, "dev", rec.event.Device, "the record names the device the gateway claimed")
 	require.Equal(t, "gw", rec.event.Gateway, "and the gateway that claimed it")

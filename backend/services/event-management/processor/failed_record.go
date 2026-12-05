@@ -27,6 +27,7 @@ type FailedRecord struct {
 	DeviceToken string
 	EventType   *int64
 	Error       string
+	Provenance  *resolvedevent.PFailureProvenance
 	// PayloadRetained is whether the envelope carried an archived event at all. It is a fact
 	// about the record, decided here once and stored, so "the original was never kept" is not
 	// confused with "the stream has since discarded it".
@@ -60,6 +61,7 @@ func ParseFailedRecord(value []byte) (*FailedRecord, error) {
 		Reason:     int32(pf.Reason),
 		SourceArea: model.SanitizeFailedEventText(pf.Service, 64),
 		Error:      tenantVisibleError(pf),
+		Provenance: pf.Provenance,
 
 		PayloadRetained: len(pf.Payload) > 0,
 	}

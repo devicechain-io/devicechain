@@ -5,7 +5,6 @@ package processor
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"strings"
@@ -127,8 +126,8 @@ var v110DeviceDeletionSQL = []string{
 	`DELETE FROM dropped_measurements WHERE device_token = ? AND tenant_id = ?`,
 }
 
-// During the rolling upgrade a new pod writes a device's long text, then an old pod
-// handles the device's deletion. The sweep must find the sibling it left, although the
+// During the rolling upgrade a new pod writes a device's long text (off-row, in the
+// sibling), then a pod that predates the sibling handles the device's deletion. The sweep must find the sibling it left, although the
 // device has no device_states row left to page.
 func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
@@ -141,9 +140,6 @@ func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 	for _, token := range []string{"gone", "live"} {
 		require.NoError(t, api.MergeProjectionBatch(ctx, []model.ProjectionUpdate{{Tenant: "good", DeviceToken: token, OccurredAt: at,
 			Measurements: []model.LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: at}}}}))
-		// A sibling left by an earlier v1.11 dual-writer.
-		digest := sha256.Sum256([]byte(text))
-		require.NoError(t, db.WithContext(ctx).Create(&model.LatestMeasurementText{DeviceToken: token, Name: "mode", TextValue: text, TextDigest: digest[:], CreatedAt: at, UpdatedAt: at}).Error)
 	}
 	siblings := func(token string) int64 {
 		t.Helper()

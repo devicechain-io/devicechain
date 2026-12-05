@@ -89,7 +89,7 @@
         },
         "existingSecret": {
           "type": "string",
-          "description": "Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-<id>-config. Supply key-free instance-config JSON under `instance-runtime` and retain the `instance` document for older pods during a rolling upgrade. Requires existingSecretChecksum and existingRootKeySecret."
+          "description": "Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-<id>-config. Supply key-free instance-config JSON under `instance-runtime` and keep the `instance` document too, and keep both current: in v1.12 the areas that use the root key mount `instance` permanently. Requires existingSecretChecksum and existingRootKeySecret."
         },
         "existingSecretChecksum": {
           "type": "string",
@@ -225,8 +225,12 @@
                 },
                 "messaging": {
                   "type": "object",
-                  "description": "How the services write events to the retained streams. The chart validates only the key named below; the services validate the rest at startup.",
+                  "description": "How services write to and recover events from retained streams.",
                   "properties": {
+                    "failedEventReplay": {
+                      "type": "boolean",
+                      "description": "Reserved. Failed-event replay is planned for a later release."
+                    },
                     "envelopes": {
                       "type": "object",
                       "description": "Event envelopes: several events of one tenant in one message on the resolved-events stream.",
@@ -434,6 +438,10 @@
     "eventEnvelopesEnabled": {
       "type": "boolean",
       "description": "Restates whether either event-envelope switch is on, for the event-processing memory floor. Under instance.existingSecret the chart cannot read instance.config.infrastructure.messaging.envelopes, so dcctl sets this from the document it wrote."
+    },
+    "failedEventReplayEnabled": {
+      "type": "boolean",
+      "description": "Reserved. Leave false in this release."
     },
     "metrics": {
       "type": "object",

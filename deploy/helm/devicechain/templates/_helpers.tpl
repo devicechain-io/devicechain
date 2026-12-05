@@ -1353,6 +1353,7 @@ are closed elsewhere, in the pre-flight that strict-loads the authored bytes
 a gate ends up trusted for something it never checked.
 */}}
 {{- define "devicechain.validateInstanceConfigSource" -}}
+{{- include "devicechain.lockFailedEventReplay" (dict "config" .Values.instance.config "enabled" .Values.failedEventReplayEnabled) -}}
 {{- include "devicechain.validateShutdownNotHandSet" . -}}
 {{- include "devicechain.validateTokenAudienceNotHandSet" . -}}
 {{- include "devicechain.validateTokenAudienceExternal" . -}}
@@ -2071,6 +2072,30 @@ the filtered document by accident.
 {{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" true) -}}
 {{- end -}}
 
+{{/* The instance decoder folds case at every level. Check every matching block,
+including aliases beside the canonical map, and strip the key from both documents
+so a restarting v1.11 pod can still read them during the roll. */}}
+{{- define "devicechain.lockFailedEventReplay" -}}
+{{- $requested := .enabled | default false -}}
+{{- range $infraKey, $infra := .config | default dict -}}
+  {{- if and (regexMatch "(?i)^infrastructure$" $infraKey) (kindIs "map" $infra) -}}
+    {{- range $msgKey, $messaging := $infra -}}
+      {{- if and (regexMatch "(?i)^messaging$" $msgKey) (kindIs "map" $messaging) -}}
+        {{- range $key, $value := $messaging -}}
+          {{- if regexMatch "(?i)^failedEventReplay$" $key -}}
+            {{- $requested = or $requested (eq (toJson $value) "true") -}}
+            {{- if $.strip -}}{{- $_ := unset $messaging $key -}}{{- end -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $requested -}}
+  {{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.instanceConfigDocument" -}}
 {{- $runtime := .runtime -}}
 {{- with .root -}}
@@ -2084,6 +2109,7 @@ the filtered document by accident.
   {{- $_ := set $cfg "infrastructure" dict -}}
 {{- end -}}
 {{- $infra := index $cfg "infrastructure" -}}
+{{- include "devicechain.lockFailedEventReplay" (dict "config" $cfg "strip" true) -}}
 {{- $nats := get $infra "nats" | default dict -}}
 {{- if hasKey $nats "shardGroups" -}}
   {{- $shards := get $nats "shardGroups" -}}

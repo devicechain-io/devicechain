@@ -10,28 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The admission migration alters the table the renewal migration creates, so it must run
-// after it. That is the property; their position in the chain is not, because later
-// migrations self-register after them.
 func TestX509RenewalMigrationsAreRegisteredInOrder(t *testing.T) {
-	indexOf := func(id string) int {
-		for i, migration := range Migrations {
-			if migration.ID == id {
-				return i
-			}
-		}
-		return -1
+	position := map[string]int{}
+	for i, migration := range Migrations {
+		_, dup := position[migration.ID]
+		require.False(t, dup, "migration %s registered twice", migration.ID)
+		position[migration.ID] = i
 	}
-	renewal := indexOf(NewX509RenewalSchema().ID)
-	admission := indexOf(NewX509RenewalAdmissionSchema().ID)
-	require.GreaterOrEqual(t, renewal, 0, "the renewal migration is registered")
-	require.GreaterOrEqual(t, admission, 0, "the renewal admission migration is registered")
-	require.Less(t, renewal, admission, "the admission migration runs after the renewal migration it alters")
-	seen := map[string]bool{}
-	for _, migration := range Migrations {
-		require.False(t, seen[migration.ID], "migration %s is registered twice", migration.ID)
-		seen[migration.ID] = true
-	}
+	renewal, admission := NewX509RenewalSchema().ID, NewX509RenewalAdmissionSchema().ID
+	require.Contains(t, position, renewal)
+	require.Contains(t, position, admission)
+	require.Less(t, renewal, admission)
+	require.Less(t, position[renewal], position[admission])
 }
 
 func TestX509RenewalAdmissionMigrationAppliesAndReplays(t *testing.T) {

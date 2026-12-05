@@ -340,9 +340,15 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 		return
 	}
 	final := FinalDelivery(msg)
-	fctx, cancel := context.WithTimeout(ctx, originalFetchTimeout)
-	orig, err := h.nmgr.js.GetMsg(stream, adv.StreamSeq, nats.Context(fctx))
-	cancel()
+	var orig *nats.RawStreamMsg
+	var err error
+	// The failed-events sink only records the advisory's loss. Exact payload
+	// readback on this stream belongs to the enabled replay connections.
+	if suffix != streams.FailedEvents {
+		fctx, cancel := context.WithTimeout(ctx, originalFetchTimeout)
+		orig, err = h.nmgr.js.GetMsg(stream, adv.StreamSeq, nats.Context(fctx))
+		cancel()
+	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		orig, err = nil, nil
 	}

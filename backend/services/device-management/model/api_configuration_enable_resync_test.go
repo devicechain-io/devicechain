@@ -111,3 +111,24 @@ func TestAResyncReadsTheDisabledColumnAgainBeforePublishing(t *testing.T) {
 		t.Fatalf("a device disabled in the database was sent %+v", got)
 	}
 }
+
+// Verify that the default (Preview-off) API can persist lifecycle changes
+// without a broker connection or a replay fence.
+func TestReplayDisabledDeviceLifecycleWithNoBroker(t *testing.T) {
+	api, ctx := configTestApi(t)
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
+
+	for _, enabled := range []bool{false, true} {
+		device, err := api.UpdateDevice(ctx, "dev", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(enabled)})
+		if err != nil {
+			t.Fatalf("set enabled=%t: %v", enabled, err)
+		}
+		if device == nil || device.IsDisabled() == enabled {
+			t.Fatalf("database did not store enabled=%t", enabled)
+		}
+	}
+	deleted, err := api.DeleteDevice(ctx, "dev")
+	if err != nil || !deleted {
+		t.Fatalf("delete without a broker: deleted=%v, err=%v", deleted, err)
+	}
+}

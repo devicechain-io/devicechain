@@ -116,6 +116,7 @@ var tunableValues = []string{
 	"instance.config.infrastructure.messaging.envelopes.resolved",
 	"instance.config.infrastructure.messaging.envelopes.inbound",
 	"instance.config.infrastructure.messaging.envelopes.inboundLingerMillis",
+	"instance.config.infrastructure.messaging.failedEventReplay",
 	// The one upgrade that deliberately shortens the runway sets this and then unsets it; left
 	// on, every later upgrade could discard unread events.
 	"brokerAdmin.allowCeilingShrink",
@@ -163,6 +164,10 @@ var tunableValues = []string{
 	"functionalAreas.*.avoidEventStorePrimary",
 	"functionalAreas.*.eventPathSpread",
 	"functionalAreas.*.config",
+	// Whether user-management only counts a shared-secret mint that asks for more than its
+	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
+	// the key is not tunable on any other area.
+	"functionalAreas.user-management.serviceTokenCeilingMode",
 	// The profiler's switches: an off-by-default diagnostic that opens a loopback listener,
 	// reached only by port-forward. Its ADDRESS stays out: any non-loopback value exposes
 	// unauthenticated profiles to whatever can reach the pod, and nothing about a profiling
@@ -338,6 +343,10 @@ func pathsOverlap(a, b []string) bool {
 
 // refuseOverlayKey returns why this leaf may not be set from an overlay, or "" when it may.
 func refuseOverlayKey(path []string) string {
+	if len(path) == 5 && strings.EqualFold(strings.Join(path, "."), "instance.config.infrastructure.messaging.failedEventReplay") {
+		// The release guard has already refused true. The chart omits false.
+		return ""
+	}
 	// What an upgrade copies from the previous release by itself. An overlay that touched
 	// one would either be overwritten by the carry or, worse, make the carry skip.
 	for _, carried := range carriedValuePaths {
@@ -391,6 +400,9 @@ func refuseMisplacedDeviceUplinks(overlay map[string]interface{}, path []string)
 // each by its dotted key, in one error -- an operator fixing a file should not have to
 // discover its problems one run at a time.
 func refuseOverlayKeys(overlay map[string]interface{}, source string) error {
+	if err := refuseFailedReplayValues(overlay); err != nil {
+		return err
+	}
 	var lines []string
 	for _, leaf := range overlayLeaves(overlay) {
 		why := refuseMisplacedDeviceUplinks(overlay, leaf)
@@ -419,7 +431,17 @@ func overlaySchemaProbe() map[string]interface{} {
 	}
 }
 
-// refuseObserveValues also checks historical release values without applying the overlay allowlist.
+// refuseUnsafeOverlayValues also checks historical release values without applying the overlay allowlist.
+func refuseUnsafeOverlayValues(values map[string]interface{}, source string) error {
+	areas, _ := values["functionalAreas"].(map[string]interface{})
+	identity, _ := areas["user-management"].(map[string]interface{})
+	// Helm coalesces an explicit null away before its schema sees the key.
+	if mode, present := identity["serviceTokenCeilingMode"]; present && mode == nil {
+		return fmt.Errorf("%s: functionalAreas.user-management.serviceTokenCeilingMode must be observe or enforce. A null value is refused and nothing has been changed", source)
+	}
+	return refuseObserveValues(values, source)
+}
+
 func refuseObserveValues(values map[string]interface{}, source string) error {
 	var current interface{} = values
 	for _, key := range []string{"instance", "config", "infrastructure", "tokenAudience", "enforcement"} {
@@ -436,9 +458,12 @@ func refuseObserveValues(values map[string]interface{}, source string) error {
 	return nil
 }
 
-// refuseCarriedObserveValues names the command that can replace historical values.
-func refuseCarriedObserveValues(values map[string]interface{}, source, command string) error {
-	if err := refuseObserveValues(values, source); err != nil {
+// refuseCarriedUnavailableValues names the command that can replace historical values.
+func refuseCarriedUnavailableValues(values map[string]interface{}, source, command string) error {
+	if err := refuseFailedReplayValues(values); err != nil {
+		return err
+	}
+	if err := refuseUnsafeOverlayValues(values, source); err != nil {
 		remedy := "re-run `dcctl " + command + "` with `--values <file without the key>`"
 		if command == "upgrade" {
 			remedy += " or `--reset-values`"
@@ -455,7 +480,7 @@ func ValidateValuesOverlay(overlay map[string]interface{}) error {
 	if _, err := shardGroupsFromValues(overlay); err != nil {
 		return err
 	}
-	if err := refuseObserveValues(overlay, "the values overlay"); err != nil {
+	if err := refuseUnsafeOverlayValues(overlay, "the values overlay"); err != nil {
 		return err
 	}
 	if err := refuseOverlayKeys(overlay, "the values overlay"); err != nil {
@@ -499,7 +524,7 @@ func LoadValuesOverlay(files []string) (map[string]interface{}, error) {
 			return nil, fmt.Errorf("--values %s sets no values. To remove the overlay recorded on an instance, "+
 				"use `dcctl upgrade --reset-values`", f)
 		}
-		if err := refuseObserveValues(one, "--values "+f); err != nil {
+		if err := refuseUnsafeOverlayValues(one, "--values "+f); err != nil {
 			return nil, err
 		}
 		if err := refuseOverlayKeys(one, "--values "+f); err != nil {

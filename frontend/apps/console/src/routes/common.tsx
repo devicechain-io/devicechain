@@ -31,7 +31,11 @@ export function useReload(): [number, () => void] {
 // endpoint like the branding-logo upload surfaces the server's 4xx/503 body); only a
 // truly opaque throwable falls back to the generic transport failure.
 export function errMessage(err: unknown): string {
-  if (err instanceof GraphQLRequestError) return err.message;
+  if (err instanceof GraphQLRequestError) {
+    const quarantined = err.errors?.find((entry) => entry.extensions?.code === 'TOKEN_QUARANTINED');
+    if (quarantined) return `TOKEN_QUARANTINED · ${quarantined.message}`;
+    return err.message;
+  }
   if (err instanceof Error && err.message) return err.message;
   return 'Could not reach the server.';
 }

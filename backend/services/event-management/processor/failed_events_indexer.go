@@ -6,12 +6,14 @@ package processor
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
@@ -271,15 +273,17 @@ func (ix *FailedEventsIndexer) index(ctx context.Context, tenant string, rec *Fa
 	case VerdictSuppress, VerdictDuplicate:
 		return d.Verdict, nil
 	}
+	archiveTime := at.UnixNano()
 	row := &model.FailedEventRecord{
-		OccurredTime: at,
-		RecordSeq:    seq,
-		SourceArea:   rec.SourceArea,
-		Reason:       rec.Reason,
-		DeviceToken:  rec.DeviceToken,
-		EventType:    rec.EventType,
-		Error:        rec.Error,
-		Correlation:  model.SanitizeFailedEventText(msg.CorrelationID(), 128),
+		ArchiveTimeNanos: &archiveTime,
+		OccurredTime:     at,
+		RecordSeq:        seq,
+		SourceArea:       rec.SourceArea,
+		Reason:           rec.Reason,
+		DeviceToken:      rec.DeviceToken,
+		EventType:        rec.EventType,
+		Error:            rec.Error,
+		Correlation:      model.SanitizeFailedEventText(msg.CorrelationID(), 128),
 
 		PayloadRetained: rec.PayloadRetained,
 	}
@@ -288,10 +292,70 @@ func (ix *FailedEventsIndexer) index(ctx context.Context, tenant string, rec *Fa
 		row.EventType = nil
 		row.PayloadRetained = false
 		row.Error = "further records for this reason were not itemized; they are counted here"
+	} else {
+		indexProvenance(row, rec.Provenance, tenant)
 	}
 	if _, err := ix.Store.InsertFailedEventRecord(ctx, row); err != nil {
 		return d.Verdict, err
 	}
 	ix.Gate.Admitted(d, seq, at)
 	return d.Verdict, nil
+}
+
+func indexProvenance(row *model.FailedEventRecord, p *resolvedevent.PFailureProvenance, tenant string) {
+	if p == nil {
+		return
+	}
+	// Only the outer envelope written by the platform supplies provenance. The
+	// subject supplies the row's tenant, even when the envelope is malformed.
+	target, id, incarnation := p.TargetDeviceToken, p.PrincipalId, p.TargetDeviceIncarnation
+	if (p.TenantId != "" || target != "" || incarnation != 0 || id != "") && p.TenantId != tenant {
+		return
+	}
+	if model.SanitizeFailedEventText(target, 128) != target ||
+		model.SanitizeFailedEventText(id, 128) != id || incarnation > math.MaxInt64 ||
+		(incarnation != 0 && target == "") {
+		return
+	}
+	kind := p.PrincipalKind
+	switch kind {
+	case resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_GATEWAY_DELEGATED,
+		resolvedevent.PrincipalKind_INTEGRATION_DELEGATED:
+		if id == "" || incarnation == 0 || (kind == resolvedevent.PrincipalKind_DEVICE_DIRECT && id != target) {
+			return
+		}
+	case resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.PrincipalKind_PLATFORM:
+		if incarnation == 0 || id != "" {
+			return
+		}
+	case resolvedevent.PrincipalKind_UNKNOWN:
+		if id != "" {
+			return
+		}
+	default:
+		return
+	}
+	switch p.Stage {
+	case resolvedevent.FailureStage_FAILURE_STAGE_UNSPECIFIED, resolvedevent.FailureStage_PRE_AUTH:
+		if kind != resolvedevent.PrincipalKind_UNKNOWN {
+			return
+		}
+	case resolvedevent.FailureStage_POST_AUTH_DECODE, resolvedevent.FailureStage_POST_AUTH_RESOLVE,
+		resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH, resolvedevent.FailureStage_PERSISTENCE:
+	default:
+		return
+	}
+
+	kindCode, stage := int32(kind), int32(p.Stage)
+	row.PrincipalKind, row.FailureStage = &kindCode, &stage
+	if target != "" {
+		row.TargetDeviceToken = &target
+	}
+	if id != "" {
+		row.PrincipalId = &id
+	}
+	if incarnation != 0 {
+		deviceIncarnation := int64(incarnation)
+		row.TargetDeviceIncarnation = &deviceIncarnation
+	}
 }
