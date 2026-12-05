@@ -162,6 +162,10 @@
         "fields": {
           "Projection": {
             "fields": {
+              "CoalesceWindowMillis": {},
+              "DeviceAffinity": {
+                "any": true
+              },
               "LingerMillis": {},
               "MaxBatch": {},
               "Writers": {}
