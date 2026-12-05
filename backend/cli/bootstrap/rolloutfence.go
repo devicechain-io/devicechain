@@ -58,6 +58,7 @@ type RolloutFenceBlocker struct {
 	ReplicaSet  string              `json:"replicaSet"`
 	Incarnation string              `json:"incarnation"`
 	Reason      rolloutfence.Reason `json:"reason"`
+	Message     string              `json:"message"`
 }
 
 type RolloutFenceRaiseResult struct {
@@ -67,6 +68,8 @@ type RolloutFenceRaiseResult struct {
 	Outcome  string                `json:"outcome"`
 	Blockers []RolloutFenceBlocker `json:"blockers"`
 }
+
+var ErrInvalidRolloutFenceArgument = errors.New("invalid rollout fence argument")
 
 type fenceLedger interface {
 	Inspect(context.Context, []string, rolloutfence.Observe) (rolloutfence.Inspection, error)
@@ -97,7 +100,7 @@ func RolloutFenceStatus(ctx context.Context, instance, kubeContext string) (Roll
 
 func RaiseRolloutFence(ctx context.Context, instance, kubeContext, area string, level int64) (RolloutFenceRaiseResult, error) {
 	if !functionalarea.Known(functionalarea.FunctionalArea(area)) || level <= 0 {
-		return RolloutFenceRaiseResult{}, errors.New("rollout fence raise requires a known functional area and a positive level")
+		return RolloutFenceRaiseResult{}, fmt.Errorf("%w: raise requires a known functional area and a positive level", ErrInvalidRolloutFenceArgument)
 	}
 	var result RolloutFenceRaiseResult
 	err := withRolloutFence(ctx, instance, kubeContext, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
@@ -135,7 +138,7 @@ func withRolloutFence(ctx context.Context, instance, kubeContext string, write b
 	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
 ) error {
 	if err := ValidateInstanceName(instance); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidRolloutFenceArgument, err)
 	}
 	binding, source := ResolveBinding(Options{Instance: instance, KubeContext: kubeContext})
 	if err := refuseUnreadable(source, instance); err != nil {
@@ -252,7 +255,7 @@ func indexFencePods(pods []fencePod) map[fenceProcessKey]fencePod {
 
 func describeFenceBlocker(b rolloutfence.Blocker, pods map[fenceProcessKey]fencePod) RolloutFenceBlocker {
 	p := pods[fenceProcessKey{b.Area, b.PodUID, b.Incarnation}]
-	return RolloutFenceBlocker{Pod: p.name, PodUID: b.PodUID, ReplicaSet: p.replicaSet, Incarnation: b.Incarnation, Reason: b.Reason}
+	return RolloutFenceBlocker{Pod: p.name, PodUID: b.PodUID, ReplicaSet: p.replicaSet, Incarnation: b.Incarnation, Reason: b.Reason, Message: b.Reason.Message()}
 }
 
 func inspectRolloutFence(ctx context.Context, instance string, areas []string, ledger fenceLedger, inventory *fenceInventory) (RolloutFenceReport, error) {
@@ -284,7 +287,7 @@ func inspectRolloutFence(ctx context.Context, instance string, areas []string, l
 		k := fenceProcessKey{evidence.Area, evidence.PodUID, evidence.Incarnation}
 		p, observed := processes[k]
 		if !observed {
-			p = RolloutFenceProcess{PodUID: evidence.PodUID, Incarnation: evidence.Incarnation, State: "unobserved"}
+			p = RolloutFenceProcess{Pod: evidence.PodName, PodUID: evidence.PodUID, Incarnation: evidence.Incarnation, State: "unobserved"}
 		}
 		p.AdvertisedDigest, p.DrainRecorded = evidence.ImageDigest, evidence.Drained
 		if evidence.Level > 0 {
@@ -318,8 +321,12 @@ func fenceState(state rolloutfence.ProcessState) string {
 		return "running"
 	case rolloutfence.Terminating:
 		return "terminating"
-	case rolloutfence.Drained:
-		return "drained"
+	case rolloutfence.Departed:
+		return "departed"
+	case rolloutfence.UnknownController:
+		return "unknown_controller"
+	case rolloutfence.ActiveJob:
+		return "job_active"
 	default:
 		return "not_running"
 	}

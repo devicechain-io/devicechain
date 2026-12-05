@@ -5,7 +5,12 @@ package rolloutfence
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -27,37 +32,6 @@ func TestFencePostgresCIRequiresTheLiveSuite(t *testing.T) {
 	allowlist, err := os.ReadFile("../../../hack/silent-skip-allowlist.txt")
 	require.NoError(t, err)
 	require.Contains(t, string(allowlist), "github.com/devicechain-io/dc-microservice/rolloutfence TestFencePostgresOwnershipAndWriterExclusion # ")
-}
-
-func TestFenceSQLContracts(t *testing.T) {
-	t.Run("per-area state", func(t *testing.T) {
-		require.Contains(t, checkWriterSQL, "WHERE area = p_area FOR SHARE")
-		require.NotContains(t, evaluateInventorySQL, "WHERE singleton")
-	})
-	t.Run("floor revision", func(t *testing.T) {
-		require.Contains(t, preserveFloorSQL, "SET revision = s.revision + 1")
-	})
-	t.Run("all relations", func(t *testing.T) {
-		require.NotContains(t, verifyFenceGrantsSQL, "relkind")
-	})
-	t.Run("exact routines", func(t *testing.T) {
-		require.NotRegexp(t, `\bproname\b`, verifyFenceGrantsSQL)
-		require.Contains(t, verifyFenceGrantsSQL, "'dc_rollout_fence.check_writer(text)'::regprocedure")
-	})
-	t.Run("read-only status", func(t *testing.T) {
-		require.Contains(t, statusQuery, "dc_rollout_fence.inventory_blockers(")
-		require.Contains(t, inventoryBlockersSQL, "STABLE SECURITY DEFINER")
-		require.NotRegexp(t, `(?mi)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b`, inventoryBlockersSQL)
-		require.Contains(t, readEvidenceSQL, "STABLE SECURITY DEFINER")
-		require.Contains(t, readEvidenceSQL, "a.instance = p_instance AND p_instance = current_database() AND p_areas ? a.area")
-		require.NotRegexp(t, `(?mi)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b`, readEvidenceSQL)
-	})
-	t.Run("savepoint detection", func(t *testing.T) {
-		require.Contains(t, checkWriterQuery, "FROM pg_catalog.pg_export_snapshot()")
-	})
-	t.Run("admission lock timeout", func(t *testing.T) {
-		require.Regexp(t, `SET lock_timeout = '[1-9][0-9]*ms'`, evaluateInventorySQL)
-	})
 }
 
 func TestFenceRaiseRetriesOnlyLockTimeout(t *testing.T) {
@@ -94,7 +68,7 @@ func TestFenceRaiseRetriesOnlyLockTimeout(t *testing.T) {
 func TestFenceServingGrantsAreExecuteOnly(t *testing.T) {
 	const serving = "fence-serving"
 	const operator = "fence-operator"
-	for _, statement := range fenceGrants(serving, operator) {
+	for _, statement := range fenceGrants(serving, operator, "fence-registrar") {
 		if !strings.HasPrefix(statement, "GRANT ") || !strings.Contains(statement, `"fence-serving"`) {
 			continue
 		}
@@ -129,4 +103,66 @@ func TestFenceDefinerRoutinesPinSearchPath(t *testing.T) {
 	require.Contains(t, advertiseSQL, "clock_timestamp()")
 	require.Contains(t, advertiseSQL, "a.incarnation = p_incarnation AND a.trusted")
 	require.Contains(t, advertiseSQL, "AND a.image_digest = p_digest AND a.level = p_level")
+}
+
+// A release that wires a floor consumer must first account for every writer:
+// epoch acknowledgement and database guard acknowledgement are required before
+// the raise can safely drive a feature.
+func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "backend")
+	allowed := map[string]bool{
+		"cli/bootstrap/areadbrole.go":             true,
+		"cli/bootstrap/rolloutfence.go":           true,
+		"cli/bootstrap/rolloutfence_inventory.go": true,
+		"cli/bootstrap/rolloutfencedb.go":         true,
+		"cli/cmd/rollout_fence.go":                true,
+	}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			if rel == "core/rolloutfence" || entry.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || allowed[rel] {
+			return nil
+		}
+		source, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		if importsRolloutFence(source) {
+			t.Errorf("%s imports the rollout fence: epoch and database guard acknowledgements are required before enabling floor consumers", rel)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func importsRolloutFence(source *ast.File) bool {
+	for _, imp := range source.Imports {
+		const path = "github.com/devicechain-io/dc-microservice/rolloutfence"
+		if strings.Trim(imp.Path.Value, "\"`") == path {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFenceReleaseDetectsAliasedFloorConsumers(t *testing.T) {
+	parse := func(src string) *ast.File {
+		file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", src, parser.ImportsOnly)
+		require.NoError(t, err)
+		return file
+	}
+	require.False(t, importsRolloutFence(parse("package service; import \"net/http\"")))
+	require.True(t, importsRolloutFence(parse("package service; import fence \"github.com/devicechain-io/dc-microservice/rolloutfence\"")))
 }

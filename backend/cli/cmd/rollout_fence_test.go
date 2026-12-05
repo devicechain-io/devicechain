@@ -6,6 +6,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -39,13 +40,13 @@ func TestRolloutFenceStatusJSON(t *testing.T) {
 			}},
 			Blockers: []bootstrap.RolloutFenceBlocker{{
 				Pod: "event-old", PodUID: "old-uid", ReplicaSet: "old", Incarnation: "containerd://abc",
-				Reason: rolloutfence.StaleAdvertisement,
+				Reason: rolloutfence.StaleAdvertisement, Message: rolloutfence.StaleAdvertisement.Message(),
 			}},
 		}}}, nil
 	}, nil)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"status", "--instance", "lab", "--kube-context", "prod", "--json"})
+	cmd.SetArgs([]string{"status", "--instance", "lab", "--kube-context", "prod", "--output", "json"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	require.JSONEq(t, `{
 		"instance":"lab","areas":[{
@@ -55,7 +56,7 @@ func TestRolloutFenceStatusJSON(t *testing.T) {
 				"incarnation":"containerd://abc","state":"running","imageDigest":"old-digest",
 				"advertisedDigest":"old-digest","protocolLevel":2,"lastHeartbeat":"2026-12-05T00:00:00Z","drainRecorded":false
 			}],
-			"blockers":[{"pod":"event-old","podUid":"old-uid","replicaSet":"old","incarnation":"containerd://abc","reason":"stale advertisement"}]
+			"blockers":[{"pod":"event-old","podUid":"old-uid","replicaSet":"old","incarnation":"containerd://abc","reason":"STALE_ADVERTISEMENT","message":"stale advertisement"}]
 		}]
 	}`, out.String())
 }
@@ -73,12 +74,12 @@ func TestRolloutFenceRaiseWritersBusy(t *testing.T) {
 	var out, stderr bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3", "--json"})
+	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3", "--output", "json"})
 	err := cmd.ExecuteContext(t.Context())
 	require.ErrorIs(t, err, rolloutfence.ErrWritersBusy)
-	require.Equal(t, 1, exitCode(err))
-	require.Contains(t, stderr.String(), "writers busy, retry the raise after active write transactions finish")
-	require.JSONEq(t, `{"instance":"lab","area":"event-management","level":3,"outcome":"writers_busy","blockers":[]}`, out.String())
+	require.Equal(t, 4, exitCode(err))
+	require.Empty(t, stderr.String())
+	require.JSONEq(t, `{"instance":"lab","area":"event-management","level":3,"outcome":"writers_busy","blockers":[],"reason":"WRITERS_BUSY","message":"instance \"lab\" area \"event-management\": rollout fence: writers busy, retry the raise after active write transactions finish"}`, out.String())
 }
 
 func TestRolloutFenceRaisePrintsBlockingProcess(t *testing.T) {
@@ -97,8 +98,47 @@ func TestRolloutFenceRaisePrintsBlockingProcess(t *testing.T) {
 	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3"})
 	err := cmd.ExecuteContext(t.Context())
 	require.ErrorIs(t, err, rolloutfence.ErrBlocked)
-	require.Equal(t, 1, exitCode(err))
+	require.Equal(t, 3, exitCode(err))
 	require.Empty(t, out.String())
 	require.Contains(t, stderr.String(), "pod=\"event-old\" uid=old-uid replicaSet=\"old\" incarnation=\"containerd://abc\"")
 	require.Contains(t, stderr.String(), "missing advertisement")
+}
+
+func TestRolloutFenceRaiseIsHiddenPreview(t *testing.T) {
+	command, _, err := rootCmd.Find([]string{"rollout-fence", "raise"})
+	require.NoError(t, err)
+	require.True(t, command.Hidden)
+	require.Contains(t, command.Long, "Preview")
+}
+
+func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		reason string
+	}{
+		{"status connection", []string{"status", "--instance", "lab"}, 1, "FAILED"},
+		{"raise connection", []string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3"}, 1, "FAILED"},
+		{"missing required flag", []string{"raise", "--instance", "lab"}, 2, "INVALID_ARGUMENT"},
+		{"invalid integer", []string{"raise", "--instance", "lab", "--area", "event-management", "--level", "x"}, 2, "INVALID_ARGUMENT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newRolloutFenceCommand(func(context.Context, string, string) (bootstrap.RolloutFenceReport, error) {
+				return bootstrap.RolloutFenceReport{}, fmt.Errorf("connection refused")
+			}, func(context.Context, string, string, string, int64) (bootstrap.RolloutFenceRaiseResult, error) {
+				return bootstrap.RolloutFenceRaiseResult{}, fmt.Errorf("connection refused")
+			})
+			var out, stderr bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(append(tc.args, "-o", "json"))
+			require.Equal(t, tc.code, exitCode(cmd.ExecuteContext(t.Context())))
+			var result struct{ Reason, Message string }
+			require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+			require.Equal(t, tc.reason, result.Reason)
+			require.NotEmpty(t, result.Message)
+			require.Empty(t, stderr.String())
+		})
+	}
 }

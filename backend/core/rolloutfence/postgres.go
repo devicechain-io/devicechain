@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -108,15 +110,34 @@ func retryRaise(ctx context.Context, attempt func(context.Context) error) error 
 }
 
 func (l *Ledger) raisePostgres(ctx context.Context, required map[string]int64, areas []string, observe Observe) ([]Blocker, error) {
+	floors, err := l.floors(l.db.WithContext(ctx), areas)
+	if err != nil {
+		return nil, err
+	}
+	removeCommitted(required, floors)
+	if len(required) == 0 {
+		return nil, nil
+	}
+	areas = slices.Sorted(maps.Keys(required))
+	processes, err := l.observePostgres(ctx, l.db.WithContext(ctx), areas, observe)
+	if err != nil {
+		return nil, err
+	}
+
 	var blockers []Blocker
-	err := retryRaise(ctx, func(ctx context.Context) error {
-		return l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var err error
-			blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, raiseQuery)
-			return err
-		})
+	err = retryRaise(ctx, func(ctx context.Context) error {
+		blockers, err = l.evaluateProcesses(ctx, l.db, required, processes, raiseQuery)
+		return err
 	})
 	return blockers, err
+}
+
+func removeCommitted(required, floors map[string]int64) {
+	for area, level := range required {
+		if floors[area] >= level {
+			delete(required, area)
+		}
+	}
 }
 
 func (l *Ledger) statusPostgres(ctx context.Context, required map[string]int64, areas []string, observe Observe) (Status, error) {
@@ -139,11 +160,23 @@ func (l *Ledger) statusPostgres(ctx context.Context, required map[string]int64, 
 func (l *Ledger) evaluateInventory(ctx context.Context, tx *gorm.DB, required map[string]int64, areas []string,
 	observe Observe, query string,
 ) ([]Blocker, error) {
-	processes, err := observe(ctx, l.instance, areas)
+	processes, err := l.observePostgres(ctx, tx, areas, observe)
+	if err != nil {
+		return nil, err
+	}
+	return l.evaluateProcesses(ctx, tx, required, processes, query)
+}
+
+func (l *Ledger) observePostgres(ctx context.Context, db *gorm.DB, areas []string, observe Observe) ([]Process, error) {
+	evidence, err := l.readEvidence(db, areas)
+	if err != nil {
+		return nil, err
+	}
+	processes, err := observe(ctx, l.instance, areas, evidence)
 	if err != nil {
 		return nil, fmt.Errorf("rollout fence: observe processes: %w", err)
 	}
-	return l.evaluateProcesses(ctx, tx, required, processes, query)
+	return processes, nil
 }
 
 func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required map[string]int64, processes []Process,

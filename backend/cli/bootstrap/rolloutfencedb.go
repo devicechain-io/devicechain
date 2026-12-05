@@ -13,7 +13,7 @@ import (
 )
 
 func isFenceLogin(area string) bool {
-	return area == rolloutfence.OperatorLoginKey
+	return area == rolloutfence.OperatorLoginKey || area == rolloutfence.RegistrarLoginKey
 }
 
 // relationalProvisioningNeed includes the logins used by dcctl and the trusted
@@ -23,7 +23,10 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 	if err != nil {
 		return connectionNeed{}, err
 	}
-	need.Areas = append(need.Areas, areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 1})
+	need.Areas = append(need.Areas,
+		areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 2},
+		areaLimit{Area: rolloutfence.RegistrarLoginKey, Limit: 1},
+	)
 	return need, nil
 }
 

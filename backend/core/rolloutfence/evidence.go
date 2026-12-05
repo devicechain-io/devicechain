@@ -20,9 +20,13 @@ const (
 	Pending ProcessState = iota
 	Running
 	Terminating
-	// Drained means the inventory accounted for the stopped process's sessions
-	// and in-flight work. A recent advertisement still has to expire.
-	Drained
+	// State 3 was used for direct drain assertions in the original preview.
+	// Keep it invalid as input to the ledger.
+	_
+	// Departed means a GET by Pod name returned NotFound or a different UID.
+	Departed
+	UnknownController
+	ActiveJob
 )
 
 // Process describes the running application container's identity as seen by
@@ -31,29 +35,58 @@ const (
 type Process struct {
 	Area        string
 	PodUID      string
+	PodName     string
 	Incarnation string
 	ImageDigest string
 	State       ProcessState
 }
 
-// Observe lists processes across all ReplicaSets and any other workloads
-// holding the named areas' credentials. It includes Pending and terminating
-// Pods and reports Drained for the exact process once its stop, sessions and
-// work are accounted for. Every named area must have observable processes.
-type Observe func(ctx context.Context, instance string, areas []string) ([]Process, error)
+// Observe inventories credential holders for the named areas and verifies
+// departure for exact processes previously recorded in the ledger.
+type Observe func(ctx context.Context, instance string, areas []string, recorded []Evidence) ([]Process, error)
 
 type Reason string
 
 const (
-	NoObservedProcess    Reason = "no observed process"
-	ProcessNotRunning    Reason = "process is not running"
-	MissingAdvertisement Reason = "missing advertisement"
-	StaleAdvertisement   Reason = "stale advertisement"
-	ChangedImage         Reason = "running image differs from advertisement"
-	ProtocolTooLow       Reason = "protocol below required level"
-	UnexpiredDeparture   Reason = "departed or unobserved process still has a recent advertisement"
-	UnconfirmedDeparture Reason = "previously observed process has no recorded drain"
+	NoObservedProcess    Reason = "NO_OBSERVED_PROCESS"
+	ProcessNotRunning    Reason = "PROCESS_NOT_RUNNING"
+	MissingAdvertisement Reason = "MISSING_ADVERTISEMENT"
+	StaleAdvertisement   Reason = "STALE_ADVERTISEMENT"
+	ChangedImage         Reason = "CHANGED_IMAGE"
+	ProtocolTooLow       Reason = "PROTOCOL_TOO_LOW"
+	UnexpiredDeparture   Reason = "UNEXPIRED_DEPARTURE"
+	UnconfirmedDeparture Reason = "UNCONFIRMED_DEPARTURE"
+	UnrecognizedOwner    Reason = "UNKNOWN_CONTROLLER"
+	JobStillActive       Reason = "ACTIVE_JOB"
 )
+
+// Message gives the operator-facing explanation for a machine reason code.
+func (r Reason) Message() string {
+	switch r {
+	case NoObservedProcess:
+		return "no observed process"
+	case ProcessNotRunning:
+		return "process is not running"
+	case MissingAdvertisement:
+		return "missing advertisement"
+	case StaleAdvertisement:
+		return "stale advertisement"
+	case ChangedImage:
+		return "running image differs from advertisement"
+	case ProtocolTooLow:
+		return "protocol below required level"
+	case UnexpiredDeparture:
+		return "the last heartbeat or observation is within the departure grace period"
+	case UnconfirmedDeparture:
+		return "previously observed process has no recorded drain"
+	case JobStillActive:
+		return "Job Pod has not completed"
+	case UnrecognizedOwner:
+		return "Pod has an unknown controller"
+	default:
+		return "unknown rollout fence blocker"
+	}
+}
 
 type Blocker struct {
 	Area        string
@@ -95,7 +128,7 @@ func (l *Ledger) Status(ctx context.Context, required map[string]int64, observe 
 		if err != nil {
 			return err
 		}
-		status.Blockers, err = l.blockers(ctx, tx, required, areas, observe)
+		status.Blockers, err = l.blockers(ctx, tx, required, areas, observe, false)
 		return err
 	})
 	if err != nil {
@@ -108,8 +141,21 @@ type processKey struct {
 	area, podUID, incarnation string
 }
 
-func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]int64, areas []string, observe Observe) ([]Blocker, error) {
-	processes, err := observe(ctx, l.instance, slices.Clone(areas))
+func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]int64, areas []string, observe Observe, record bool) ([]Blocker, error) {
+	var rows []advertisementRow
+	if err := db.Where("instance = ? AND area IN ?", l.instance, areas).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("rollout fence: read advertisements: %w", err)
+	}
+	ads := make(map[processKey]advertisementRow, len(rows))
+	var evidence []Evidence
+	for _, row := range rows {
+		ads[processKey{row.Area, row.PodUID, row.Incarnation}] = row
+		evidence = append(evidence, Evidence{
+			Area: row.Area, PodUID: row.PodUID, PodName: row.PodName, Incarnation: row.Incarnation,
+			Drained: row.ImageDigest == drainedDigest,
+		})
+	}
+	processes, err := observe(ctx, l.instance, slices.Clone(areas), evidence)
 	if err != nil {
 		return nil, fmt.Errorf("rollout fence: observe processes: %w", err)
 	}
@@ -118,51 +164,65 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 		return nil, fmt.Errorf("rollout fence: read database clock: %w", err)
 	}
 	cutoff := now - l.lifetime.Milliseconds()
-	var rows []advertisementRow
-	if err := db.Where("instance = ? AND area IN ?", l.instance, areas).Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("rollout fence: read advertisements: %w", err)
-	}
-	ads := make(map[processKey]advertisementRow, len(rows))
-	for _, row := range rows {
-		ads[processKey{row.Area, row.PodUID, row.Incarnation}] = row
-	}
+	drainCutoff := now - 2*l.lifetime.Milliseconds()
 
 	var blockers []Blocker
 	seen := make(map[processKey]bool, len(processes))
 	active := make(map[string]bool, len(areas))
+	liveUIDs := make(map[string]bool)
+	for _, p := range processes {
+		if p.State != Departed {
+			liveUIDs[p.PodUID] = true
+		}
+	}
 	for _, p := range processes {
 		level, named := required[p.Area]
 		if !named {
 			continue
 		}
+		if p.State != Pending && p.State != Running && p.State != Terminating && p.State != Departed && p.State != UnknownController && p.State != ActiveJob {
+			return nil, errors.New("rollout fence: inventory contains an invalid process state")
+		}
 		key := processKey{p.Area, p.PodUID, p.Incarnation}
 		seen[key] = true
-		if p.State != Drained {
+		if p.State != Departed {
 			active[p.Area] = true
 		}
 		ad, exists := ads[key]
-		// A Pending Pod without an incarnation has no observed container
-		// to retain. It still blocks while it is in the inventory.
-		if p.Incarnation != "" || p.State != Pending {
-			ad, err = l.recordProcess(db, p, ad, exists)
-			if err != nil {
-				return nil, fmt.Errorf("rollout fence: record process evidence: %w", err)
+		var reason Reason
+		if p.State == Departed {
+			switch {
+			case !exists || p.PodName == "" || p.PodName != ad.PodName || liveUIDs[p.PodUID]:
+				reason = UnconfirmedDeparture
+			case ad.ImageDigest == drainedDigest:
+			case ad.LastSeen >= drainCutoff:
+				reason = UnexpiredDeparture
+			case record:
+				if err := ad.query(db).Update("image_digest", drainedDigest).Error; err != nil {
+					return nil, fmt.Errorf("rollout fence: record drain: %w", err)
+				}
 			}
-			ads[key] = ad
+		} else {
+			if record && p.Incarnation != "" && p.State != ActiveJob {
+				if err := l.recordProcess(db, p, ad, exists, now); err != nil {
+					return nil, fmt.Errorf("rollout fence: record process evidence: %w", err)
+				}
+			}
+			reason = assess(p, ad, cutoff, now, level)
 		}
-		if reason := assess(p, ad, cutoff, now, level); reason != "" {
+		if reason != "" {
 			blockers = append(blockers, Blocker{p.Area, p.PodUID, p.Incarnation, reason})
 		}
 	}
 	for key, ad := range ads {
-		if seen[key] {
+		if seen[key] || ad.ImageDigest == drainedDigest {
 			continue
 		}
-		if ad.recent(cutoff) {
-			blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, UnexpiredDeparture})
-		} else if ad.ImageDigest != drainedDigest {
-			blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, UnconfirmedDeparture})
+		reason := UnconfirmedDeparture
+		if ad.ImageDigest != inventoryOnlyDigest && ad.recent(cutoff) {
+			reason = UnexpiredDeparture
 		}
+		blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, reason})
 	}
 	for _, area := range areas {
 		if !active[area] {
@@ -176,37 +236,35 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 	return blockers, nil
 }
 
-func (l *Ledger) recordProcess(db *gorm.DB, p Process, row advertisementRow, exists bool) (advertisementRow, error) {
+func (l *Ledger) recordProcess(db *gorm.DB, p Process, row advertisementRow, exists bool, now int64) error {
 	if !exists {
-		row = advertisementRow{
-			Instance: l.instance, Area: p.Area, PodUID: p.PodUID, Incarnation: p.Incarnation,
-			ImageDigest: inventoryOnlyDigest, Level: 1, LastSeen: noHeartbeatMillis,
-		}
-		if p.State == Drained {
-			row.ImageDigest = drainedDigest
-		}
-		return row, db.Create(&row).Error
+		return db.Create(&advertisementRow{
+			Instance: l.instance, Area: p.Area, PodUID: p.PodUID, PodName: p.PodName,
+			Incarnation: p.Incarnation, ImageDigest: inventoryOnlyDigest, Level: 1, LastSeen: now,
+		}).Error
 	}
-	if p.State == Drained && row.ImageDigest != drainedDigest {
-		row.ImageDigest = drainedDigest
-		return row, row.query(db).Update("image_digest", drainedDigest).Error
+	if row.ImageDigest == inventoryOnlyDigest {
+		return row.query(db).Updates(map[string]any{"last_seen": now, "pod_name": p.PodName}).Error
 	}
-	return row, nil
+	if row.PodName == "" && p.PodName != "" {
+		return row.query(db).Update("pod_name", p.PodName).Error
+	}
+	return nil
 }
 
 func (row advertisementRow) recent(cutoff int64) bool {
-	return row.LastSeen != noHeartbeatMillis && row.LastSeen > cutoff
+	return row.LastSeen > cutoff
 }
 
 func assess(p Process, ad advertisementRow, cutoff, now, required int64) Reason {
 	switch {
-	case p.State == Drained && ad.recent(cutoff):
-		return UnexpiredDeparture
-	case p.State == Drained:
-		return ""
+	case p.State == ActiveJob:
+		return JobStillActive
+	case p.State == UnknownController:
+		return UnrecognizedOwner
 	case p.State != Running:
 		return ProcessNotRunning
-	case ad.ImageDigest == inventoryOnlyDigest || ad.ImageDigest == drainedDigest:
+	case p.PodUID == "" || p.Incarnation == "" || ad.ImageDigest == inventoryOnlyDigest || ad.ImageDigest == drainedDigest:
 		return MissingAdvertisement
 	case ad.LastSeen <= cutoff || ad.LastSeen > now:
 		return StaleAdvertisement

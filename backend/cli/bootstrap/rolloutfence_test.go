@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -96,7 +98,7 @@ func TestRolloutFenceRaiseIncludesEveryRevisionAndTerminatingPods(t *testing.T) 
 	}{
 		{"old revision", "old", "rs-1", rolloutfence.MissingAdvertisement},
 		{"terminating", "current", "rs-2", rolloutfence.ProcessNotRunning},
-		{"separate credential holder", "worker", "", rolloutfence.MissingAdvertisement},
+		{"separate credential holder", "worker", "", rolloutfence.UnrecognizedOwner},
 		{"compatible", "", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -143,7 +145,7 @@ func TestRolloutFenceRaiseIncludesEveryRevisionAndTerminatingPods(t *testing.T) 
 			}}
 			ledger := fakeFenceLedger{raise: func(ctx context.Context, levels map[string]int64, observe rolloutfence.Observe) error {
 				require.Equal(t, map[string]int64{fenceTestArea: 2}, levels)
-				processes, err := observe(ctx, fenceTestInstance, []string{fenceTestArea})
+				processes, err := observe(ctx, fenceTestInstance, []string{fenceTestArea}, nil)
 				require.NoError(t, err)
 				require.NotEmpty(t, processes)
 				for _, p := range processes {
@@ -169,7 +171,7 @@ func TestRolloutFenceRaiseIncludesEveryRevisionAndTerminatingPods(t *testing.T) 
 			require.Equal(t, "blocked", result.Outcome)
 			require.Equal(t, []RolloutFenceBlocker{{
 				Pod: test.pod, PodUID: test.pod + "-uid", ReplicaSet: test.replicaSet,
-				Incarnation: "containerd://" + test.pod, Reason: test.reason,
+				Incarnation: "containerd://" + test.pod, Reason: test.reason, Message: test.reason.Message(),
 			}}, result.Blockers)
 		})
 	}
@@ -182,7 +184,7 @@ func TestRolloutFenceStatusReportsStaleHeartbeatAndRecordedDrain(t *testing.T) {
 	inventory := &fenceInventory{kube: kube}
 	ledger := fakeFenceLedger{inspect: func(ctx context.Context, areas []string, observe rolloutfence.Observe) (rolloutfence.Inspection, error) {
 		require.Equal(t, []string{fenceTestArea}, areas)
-		processes, err := observe(ctx, fenceTestInstance, areas)
+		processes, err := observe(ctx, fenceTestInstance, areas, nil)
 		require.NoError(t, err)
 		require.Len(t, processes, 1)
 		p := processes[0]
@@ -220,7 +222,7 @@ func TestRolloutFenceStatusReportsStaleHeartbeatAndRecordedDrain(t *testing.T) {
 	require.Nil(t, area.Processes[1].LastHeartbeat)
 	require.Equal(t, []RolloutFenceBlocker{{
 		Pod: pod.Name, PodUID: string(pod.UID), ReplicaSet: rs.Name, Incarnation: "containerd://current",
-		Reason: rolloutfence.StaleAdvertisement,
+		Reason: rolloutfence.StaleAdvertisement, Message: rolloutfence.StaleAdvertisement.Message(),
 	}}, area.Blockers)
 	for _, action := range kube.Actions() {
 		require.Equal(t, "list", action.GetVerb())
@@ -235,4 +237,95 @@ func TestRolloutFenceRaisePreservesTheOwnerRefusalToLower(t *testing.T) {
 	result, err := raiseRolloutFence(t.Context(), fenceTestInstance, fenceTestArea, 1, ledger, &fenceInventory{})
 	require.ErrorIs(t, err, rolloutfence.ErrLowerFloor)
 	require.Equal(t, "lower_floor", result.Outcome)
+}
+
+func TestRolloutFenceInventoryFindsLabeledOrphanAndSkipsFinishedJobs(t *testing.T) {
+	d, _, rs := fenceTestRollout()
+	current := fenceTestPod(rs, "current")
+	orphanRS := rs.DeepCopy()
+	orphanRS.UID = "orphaned-replicaset"
+	orphan := fenceTestPod(orphanRS, "orphan")
+	orphan.Labels = map[string]string{"devicechain.io/area": fenceTestArea}
+	objects := []runtime.Object{d, rs, current, orphan}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "migrate", UID: "job"}}
+	for _, phase := range []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed} {
+		p := fenceTestPod(rs, "migrate-"+string(phase))
+		p.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}
+		p.Labels = map[string]string{"devicechain.io/area": fenceTestArea, "devicechain.io/component": "area-migrate"}
+		p.Status.Phase = phase
+		objects = append(objects, p)
+	}
+	pods, err := listFencePods(t.Context(), fake.NewSimpleClientset(objects...), fenceTestInstance, []string{fenceTestArea})
+	require.NoError(t, err)
+	require.Len(t, pods, 2)
+	require.Equal(t, "orphan", pods[1].name)
+	require.Equal(t, rolloutfence.UnknownController, pods[1].State)
+}
+
+func TestRolloutFenceVerifiesDeparturesByNameAndUID(t *testing.T) {
+	d, _, rs := fenceTestRollout()
+	current := fenceTestPod(rs, "replacement")
+	retained := fenceTestPod(rs, "retained")
+	retained.OwnerReferences = nil
+	retained.Labels = nil
+	kube := fake.NewSimpleClientset(d, rs, current, retained)
+	record := func(name, uid string) rolloutfence.Evidence {
+		return rolloutfence.Evidence{Area: fenceTestArea, PodName: name, PodUID: uid, Incarnation: "old-container"}
+	}
+	inventory := &fenceInventory{kube: kube}
+	processes, err := inventory.observe(t.Context(), fenceTestInstance, []string{fenceTestArea}, []rolloutfence.Evidence{
+		record(current.Name, "previous-uid"),
+		record("vanished", "vanished-uid"),
+		record(retained.Name, string(retained.UID)),
+	})
+	require.NoError(t, err)
+	require.Len(t, processes, 3)
+	require.Equal(t, string(current.UID), processes[0].PodUID)
+	for _, p := range processes[1:] {
+		require.Equal(t, rolloutfence.Departed, p.State)
+	}
+	require.Equal(t, "previous-uid", processes[1].PodUID)
+	require.Equal(t, "vanished-uid", processes[2].PodUID)
+}
+
+func TestRolloutFenceInventoriesUnattributedSharedLoginHolder(t *testing.T) {
+	d, _, rs := fenceTestRollout()
+	current := fenceTestPod(rs, "current")
+	worker := fenceTestPod(rs, "worker")
+	worker.OwnerReferences = nil
+	worker.Spec.Containers = []corev1.Container{{
+		Name: fenceTestArea,
+		EnvFrom: []corev1.EnvFromSource{{
+			SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{
+				Name: instanceRdbSecretName(fenceTestInstance),
+			}},
+		}},
+	}}
+	pods, err := listFencePods(t.Context(), fake.NewSimpleClientset(d, rs, current, worker),
+		fenceTestInstance, []string{fenceTestArea, "device-management", "event-processing"})
+	require.NoError(t, err)
+	require.Len(t, pods, 3)
+	for _, p := range pods[1:] {
+		require.Equal(t, "worker", p.PodName)
+		require.Equal(t, rolloutfence.UnknownController, p.State)
+	}
+	require.Equal(t, "device-management", pods[1].Area)
+	require.Equal(t, "event-processing", pods[2].Area)
+}
+
+func TestRolloutFenceLeaseHasItsOwnDeadline(t *testing.T) {
+	d, _, rs := fenceTestRollout()
+	pod := fenceTestPod(rs, "current")
+	leaseErr := fmt.Errorf("lease lost")
+	inventory := &fenceInventory{
+		kube: fake.NewSimpleClientset(d, rs, pod),
+		checkHeld: func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.WithinDuration(t, time.Now().Add(10*time.Second), deadline, time.Second)
+			return leaseErr
+		},
+	}
+	_, err := inventory.observe(t.Context(), fenceTestInstance, []string{fenceTestArea}, nil)
+	require.ErrorIs(t, err, leaseErr)
 }

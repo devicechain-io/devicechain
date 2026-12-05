@@ -53,8 +53,8 @@ func areaRoleName(instance, area string) string {
 // or not it is area-bound in this release, so a login made while it was is still found. A
 // variable only so a test can stand areas the catalog does not have.
 var areaLoginAreas = func() []string {
-	out := make([]string, 0, len(relationalAreas)+2)
-	out = append(out, rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey)
+	out := make([]string, 0, len(relationalAreas)+3)
+	out = append(out, rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey, rolloutfence.RegistrarLoginKey)
 	for a := range relationalAreas {
 		out = append(out, string(a))
 	}
@@ -417,7 +417,8 @@ func endAreaLoginSessions(ctx context.Context, q instanceDBQuerier, instance str
 // instanceOfLogin is the instance a login the provisioner administers belongs to: the login
 // itself, or the part before the underscore of an area login.
 func instanceOfLogin(name string) string {
-	if name == areaRoleName("pg", rolloutfence.OwnerRoleKey) || name == areaRoleName("pg", rolloutfence.OperatorLoginKey) {
+	if name == areaRoleName("pg", rolloutfence.OwnerRoleKey) || name == areaRoleName("pg", rolloutfence.OperatorLoginKey) ||
+		name == areaRoleName("pg", rolloutfence.RegistrarLoginKey) {
 		return "pg"
 	}
 	inst, _, _ := strings.Cut(name, "_")

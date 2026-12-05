@@ -38,9 +38,10 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	instance := "fence-" + strings.ToLower(rand.Text()[:12])
 	owner := LoginRoleName(instance, OwnerRoleKey)
 	operator := LoginRoleName(instance, OperatorLoginKey)
+	registrarRole := LoginRoleName(instance, RegistrarLoginKey)
 	writer := instance + "_writer"
 	provisioner := instance + "_provisioner"
-	for _, role := range []string{instance, owner, operator, writer, provisioner} {
+	for _, role := range []string{instance, owner, operator, registrarRole, writer, provisioner} {
 		ident := pgx.Identifier{role}.Sanitize()
 		attributes := " LOGIN NOINHERIT PASSWORD 'fence-test-password'"
 		if role == owner {
@@ -137,11 +138,23 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	verify := func(context.Context, string) (Identity, error) {
 		return Identity{Instance: instance, Process: pod}, nil
 	}
-	registrar, err := NewRegistrar(ops, verify, verify, Manifest{pod.Area: {pod.ImageDigest: 4}})
+	registrarDB := open(registrarRole)
+	regLedger, err := NewLedger(registrarDB, instance, time.Minute)
+	require.NoError(t, err)
+	registrar, err := NewRegistrar(regLedger, verify, verify, Manifest{pod.Area: {pod.ImageDigest: 4}})
 	require.NoError(t, err)
 	servingRegistrar, err := NewRegistrar(oldLedger, verify, verify, Manifest{pod.Area: {pod.ImageDigest: 4}})
 	require.NoError(t, err)
 	require.True(t, postgresCode(servingRegistrar.Register(ctx, "proof"), "42501"))
+	t.Run("split principals", func(t *testing.T) {
+		opsRegistrar, err := NewRegistrar(ops, verify, verify, Manifest{pod.Area: {pod.ImageDigest: 4}})
+		require.NoError(t, err)
+		require.True(t, postgresCode(opsRegistrar.Register(ctx, "proof"), "42501"))
+		require.True(t, postgresCode(regLedger.Raise(ctx, map[string]int64{eventArea: 3}, observed(pod)), "42501"))
+		_, err = regLedger.Inspect(ctx, []string{eventArea}, observed(pod))
+		require.True(t, postgresCode(err, "42501"))
+		require.True(t, postgresCode(opsDB.Exec("UPDATE dc_rollout_fence.rollout_protocol_advertisements SET drain_trusted = true").Error, "42501"))
+	})
 	require.Error(t, registrar.Heartbeat(ctx, "proof"))
 	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed(pod)), ErrBlocked)
 	require.NoError(t, registrar.Register(ctx, "proof"))
@@ -179,7 +192,45 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.NoError(t, reader.Refresh(ctx))
 	require.False(t, reader.Allows(map[string]int64{eventArea: 3}))
 	require.NoError(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed(pod)))
-	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 1}, observed(pod)), ErrLowerFloor)
+	t.Run("already committed skips inventory", func(t *testing.T) {
+		var result string
+		require.NoError(t, opsDB.Raw("SELECT dc_rollout_fence.evaluate_inventory(current_database(), ?::jsonb, '[]', 60000)::text",
+			`{"event-management":1}`).Row().Scan(&result))
+		require.JSONEq(t, "[]", result)
+		for _, level := range []int64{3, 1} {
+			require.NoError(t, ops.Raise(ctx, map[string]int64{eventArea: level}, func(context.Context, string, []string, []Evidence) ([]Process, error) {
+				return nil, fmt.Errorf("committed request must not read inventory")
+			}))
+		}
+	})
+	t.Run("inventory uses caller context", func(t *testing.T) {
+		parent, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		deadline, _ := parent.Deadline()
+		inventory := func(observeCtx context.Context, _ string, _ []string, _ []Evidence) ([]Process, error) {
+			got, ok := observeCtx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, deadline, got)
+			return []Process{pod}, nil
+		}
+		require.ErrorIs(t, ops.Raise(parent, map[string]int64{eventArea: 9}, inventory), ErrBlocked)
+	})
+	t.Run("operator cannot shorten the departure grace period", func(t *testing.T) {
+		var result string
+		err := opsDB.Raw("SELECT dc_rollout_fence.evaluate_inventory(current_database(), ?::jsonb, '[]', 1)::text",
+			`{"event-management":9}`).Row().Scan(&result)
+		require.ErrorContains(t, err, "invalid rollout fence inventory or requirements")
+	})
+	t.Run("operator cannot record arbitrary drain", func(t *testing.T) {
+		ghost := process("unauthorized-drain", "never-observed")
+		ghost.State = ProcessState(3)
+		err := ops.Raise(ctx, map[string]int64{ghost.Area: 2}, observed(ghost))
+		require.Error(t, err)
+		var exists bool
+		require.NoError(t, ownerDB.Raw("SELECT EXISTS (SELECT FROM dc_rollout_fence.rollout_protocol_advertisements WHERE area = ?)", ghost.Area).Row().Scan(&exists))
+		require.False(t, exists)
+	})
+	testPostgresFenceEvidence(t, instance, ops, ownerDB, registrarDB, legacy)
 
 	require.NoError(t, ownerDB.Exec(`INSERT INTO dc_rollout_fence.writer_generations VALUES
 		(?, ?::regrole::oid, ?, 2), (?, ?::regrole::oid, ?, 3)`,
@@ -240,8 +291,8 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	})
 	t.Run("independent area", func(t *testing.T) {
 		other := process("device-management", "other-area")
-		require.NoError(t, opsDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, true)",
-			instance, other.Area, other.PodUID, other.Incarnation, other.ImageDigest, 4).Error)
+		require.NoError(t, registrarDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, true)",
+			instance, other.Area, other.PodUID, other.PodName, other.Incarnation, other.ImageDigest, 4).Error)
 		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		require.NoError(t, ops.Raise(bounded, map[string]int64{other.Area: 4}, observed(other)))
@@ -284,4 +335,103 @@ func execOn(t *testing.T, conn *pgx.Conn, query string) error {
 	t.Helper()
 	_, err := conn.Exec(t.Context(), query)
 	return err
+}
+
+func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, ownerDB, registrarDB, legacy *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	advertise := func(p Process, level int64) {
+		t.Helper()
+		require.NoError(t, registrarDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, true)",
+			instance, p.Area, p.PodUID, p.PodName, p.Incarnation, p.ImageDigest, level).Error)
+	}
+	age := func(p Process, duration time.Duration) {
+		t.Helper()
+		now, err := databaseMillis(ownerDB)
+		require.NoError(t, err)
+		require.NoError(t, ownerDB.Exec(
+			"UPDATE dc_rollout_fence.rollout_protocol_advertisements SET last_seen = ? WHERE area = ? AND pod_uid = ? AND incarnation = ?",
+			now-duration.Milliseconds(), p.Area, p.PodUID, p.Incarnation).Error)
+	}
+	assertBlocked := func(t *testing.T, target map[string]int64, p Process, reason Reason, processes ...Process) {
+		t.Helper()
+		var failure *BlockedError
+		require.ErrorAs(t, ops.Raise(ctx, target, observed(processes...)), &failure)
+		require.Contains(t, failure.Blockers, Blocker{p.Area, p.PodUID, p.Incarnation, reason})
+	}
+	t.Run("production inventory acceptance controls", func(t *testing.T) {
+		for _, name := range []string{"expired heartbeat", "same Pod restarted", "terminating", "old ReplicaSet", "never advertised"} {
+			t.Run(name, func(t *testing.T) {
+				current := process("acceptance-"+strings.ReplaceAll(name, " ", "-"), "current")
+				p := process(current.Area, "other")
+				advertise(current, 2)
+				reason := MissingAdvertisement
+				switch name {
+				case "expired heartbeat":
+					advertise(p, 2)
+					age(p, 90*time.Second)
+					reason = StaleAdvertisement
+				case "same Pod restarted":
+					advertise(p, 2)
+					p.Incarnation = "container-2"
+				case "terminating":
+					advertise(p, 2)
+					p.State = Terminating
+					reason = ProcessNotRunning
+				case "old ReplicaSet":
+					p.ImageDigest = oldDigest
+					advertise(p, 1)
+					reason = ProtocolTooLow
+				}
+				target := map[string]int64{current.Area: 2}
+				assertBlocked(t, target, p, reason, current, p)
+				floors, err := ops.floors(ops.db, []string{current.Area})
+				require.NoError(t, err)
+				require.Zero(t, floors[current.Area])
+				if name == "never advertised" {
+					assertBlocked(t, target, p, UnconfirmedDeparture, current)
+				}
+			})
+		}
+	})
+	t.Run("active migration Job blocks without leaving drain history", func(t *testing.T) {
+		current, job := process("migration-job", "current"), process("migration-job", "job")
+		job.State = ActiveJob
+		advertise(current, 2)
+		target := map[string]int64{current.Area: 2}
+		assertBlocked(t, target, job, JobStillActive, current, job)
+		require.NoError(t, ops.Raise(ctx, target, observed(current)))
+	})
+	t.Run("departed process requires two heartbeat lifetimes", func(t *testing.T) {
+		current, old := process("departure", "replacement"), process("departure", "original")
+		old.PodName = current.PodName
+		advertise(current, 2)
+		advertise(old, 1)
+		require.NoError(t, ownerDB.Exec("INSERT INTO dc_rollout_fence.writer_generations VALUES (?, ?::regrole::oid, ?, 1)",
+			old.Area, instance, instance).Error)
+		checkLegacy := func() error {
+			return legacy.Transaction(func(tx *gorm.DB) error { return CheckWriter(ctx, tx, old.Area) })
+		}
+		require.NoError(t, checkLegacy())
+		old.State = Departed
+		target := map[string]int64{current.Area: 2}
+		assertBlocked(t, target, old, UnexpiredDeparture, current, old)
+		age(old, 90*time.Second)
+		assertBlocked(t, target, old, UnexpiredDeparture, current, old)
+		age(old, 3*time.Minute)
+		assertBlocked(t, target, old, UnconfirmedDeparture, current)
+		wrongName := old
+		wrongName.PodName = "unrelated"
+		assertBlocked(t, target, wrongName, UnconfirmedDeparture, current, wrongName)
+		require.NoError(t, ops.Raise(ctx, target, observed(current, old)))
+		require.ErrorIs(t, checkLegacy(), ErrWriterBelowFloor)
+		evidence, err := ops.readEvidence(ops.db, []string{old.Area})
+		require.NoError(t, err)
+		require.Len(t, evidence, 2)
+		for _, row := range evidence {
+			require.Equal(t, row.PodUID == old.PodUID, row.Drained)
+		}
+		require.Error(t, registrarDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, false)",
+			instance, old.Area, old.PodUID, old.PodName, old.Incarnation, old.ImageDigest, 1).Error)
+	})
 }

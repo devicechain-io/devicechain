@@ -33,6 +33,7 @@ type advertisementRow struct {
 	Instance    string `gorm:"primaryKey"`
 	Area        string `gorm:"primaryKey"`
 	PodUID      string `gorm:"primaryKey"`
+	PodName     string
 	Incarnation string `gorm:"primaryKey"`
 	ImageDigest string
 	Level       int64
@@ -42,12 +43,10 @@ type advertisementRow struct {
 func (advertisementRow) TableName() string { return "rollout_protocol_advertisements" }
 
 // The existing ledger also retains inventory-only and drained incarnations.
-// Only release-manifest digests can advertise. The inventory-only placeholder
-// uses the smallest positive level and timestamp allowed by the schema.
+// Only release-manifest digests can advertise.
 const (
 	inventoryOnlyDigest = ""
 	drainedDigest       = "drained"
-	noHeartbeatMillis   = 1
 )
 
 func (row advertisementRow) query(db *gorm.DB) *gorm.DB {
@@ -123,7 +122,9 @@ func (l *Ledger) floors(db *gorm.DB, areas []string) (map[string]int64, error) {
 }
 
 // Raise commits all requested floors together. The caller must hold the
-// instance operation lease and supply a trusted process inventory.
+// instance operation lease and supply a trusted process inventory. Before a
+// feature consumes a floor, every eligible writer must acknowledge the rollout
+// epoch and its database write guard must be verified and acknowledged.
 func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe Observe) error {
 	required = maps.Clone(required)
 	if !validRequirements(required) || observe == nil {
@@ -143,18 +144,12 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 		if err != nil {
 			return err
 		}
-		changed := false
-		for _, area := range areas {
-			if required[area] < floors[area] {
-				return fmt.Errorf("%w for %s from %d to %d", ErrLowerFloor, area, floors[area], required[area])
-			}
-			changed = changed || required[area] > floors[area]
-		}
-		if !changed {
+		removeCommitted(required, floors)
+		if len(required) == 0 {
 			return nil
 		}
-
-		blockers, err = l.blockers(ctx, tx, required, areas, observe)
+		areas = slices.Sorted(maps.Keys(required))
+		blockers, err = l.blockers(ctx, tx, required, areas, observe, true)
 		if err != nil {
 			return err
 		}

@@ -178,7 +178,7 @@ func TestInstanceDatabaseResizeRefusesALoginThatIsMissingOrNotOurs(t *testing.T)
 // the login it is pointed at.
 func TestInstanceDatabaseResizeThroughTheUpgradeSteps(t *testing.T) {
 	ctx := context.Background()
-	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"rs-g": {"fence-own", "fence-ops"}, "rs-h": nil})
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"rs-g": {"fence-own", "fence-ops", "fence-reg"}, "rs-h": nil})
 	q := pgxSession{p}
 	useTestFenceProvisioner(t, p)
 	readLogins := areaDatabaseLogins

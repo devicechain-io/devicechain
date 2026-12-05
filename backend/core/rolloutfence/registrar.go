@@ -79,7 +79,7 @@ func (r *Registrar) advertise(ctx context.Context, credential string, verify Ver
 		return fmt.Errorf("rollout fence: verify application identity: %w", err)
 	}
 	p := id.Process
-	if id.Instance != r.ledger.instance || p.State != Running || p.PodUID == "" || p.Incarnation == "" {
+	if id.Instance != r.ledger.instance || p.State != Running || p.PodUID == "" || p.PodName == "" || p.Incarnation == "" {
 		return errors.New("rollout fence: identity does not match a running application in this instance")
 	}
 	level := r.manifest[p.Area][p.ImageDigest]
@@ -88,8 +88,8 @@ func (r *Registrar) advertise(ctx context.Context, credential string, verify Ver
 	}
 	if r.ledger.db.Dialector.Name() == "postgres" {
 		if err := r.ledger.db.WithContext(ctx).Exec(
-			"SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?)",
-			id.Instance, p.Area, p.PodUID, p.Incarnation, p.ImageDigest, level, register,
+			"SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, ?)",
+			id.Instance, p.Area, p.PodUID, p.PodName, p.Incarnation, p.ImageDigest, level, register,
 		).Error; err != nil {
 			return fmt.Errorf("rollout fence: write advertisement: %w", err)
 		}
@@ -104,14 +104,14 @@ func (r *Registrar) advertise(ctx context.Context, credential string, verify Ver
 			return fmt.Errorf("rollout fence: read database clock: %w", err)
 		}
 		row := advertisementRow{
-			Instance: id.Instance, Area: p.Area, PodUID: p.PodUID, Incarnation: p.Incarnation,
+			Instance: id.Instance, Area: p.Area, PodUID: p.PodUID, PodName: p.PodName, Incarnation: p.Incarnation,
 			ImageDigest: p.ImageDigest, Level: level, LastSeen: now,
 		}
 		var result *gorm.DB
 		if register {
 			result = tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "instance"}, {Name: "area"}, {Name: "pod_uid"}, {Name: "incarnation"}},
-				DoUpdates: clause.AssignmentColumns([]string{"image_digest", "level", "last_seen"}),
+				DoUpdates: clause.AssignmentColumns([]string{"pod_name", "image_digest", "level", "last_seen"}),
 				Where: clause.Where{Exprs: []clause.Expression{gorm.Expr(
 					"rollout_protocol_advertisements.image_digest = ? OR (rollout_protocol_advertisements.image_digest = excluded.image_digest AND rollout_protocol_advertisements.level = excluded.level)",
 					inventoryOnlyDigest,

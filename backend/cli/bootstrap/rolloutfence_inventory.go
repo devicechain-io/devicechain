@@ -9,10 +9,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -29,22 +33,76 @@ type fenceInventory struct {
 	pods      []fencePod
 }
 
-func (i *fenceInventory) observe(ctx context.Context, instance string, areas []string) ([]rolloutfence.Process, error) {
-	pods, err := listFencePods(ctx, i.kube, instance, areas)
+const (
+	fenceInventoryTimeout  = 30 * time.Second
+	fenceLeaseCheckTimeout = 10 * time.Second
+)
+
+func (i *fenceInventory) observe(ctx context.Context, instance string, areas []string, recorded []rolloutfence.Evidence) ([]rolloutfence.Process, error) {
+	inventoryCtx, cancel := context.WithTimeout(ctx, fenceInventoryTimeout)
+	defer cancel()
+	pods, err := listFencePods(inventoryCtx, i.kube, instance, areas)
+	if err != nil {
+		return nil, err
+	}
+	departed, err := verifyFenceDepartures(inventoryCtx, i.kube, instance, pods, recorded)
 	if err != nil {
 		return nil, err
 	}
 	if i.checkHeld != nil {
-		if err := i.checkHeld(ctx); err != nil {
+		leaseCtx, cancel := context.WithTimeout(ctx, fenceLeaseCheckTimeout)
+		defer cancel()
+		if err := i.checkHeld(leaseCtx); err != nil {
 			return nil, err
 		}
 	}
-	i.pods = pods
-	processes := make([]rolloutfence.Process, 0, len(pods))
-	for _, pod := range pods {
+	i.pods = append(pods, departed...)
+	processes := make([]rolloutfence.Process, 0, len(i.pods))
+	for _, pod := range i.pods {
 		processes = append(processes, pod.Process)
 	}
 	return processes, nil
+}
+
+func verifyFenceDepartures(ctx context.Context, kube kubernetes.Interface, instance string,
+	pods []fencePod, recorded []rolloutfence.Evidence,
+) ([]fencePod, error) {
+	live := make(map[string]bool, len(pods))
+	for _, pod := range pods {
+		live[pod.PodUID] = true
+	}
+	api := kube.CoreV1().Pods(InstanceNamespace(instance))
+	uids := make(map[string]string)
+	var departed []fencePod
+	for _, record := range recorded {
+		if record.Drained || record.PodName == "" || live[record.PodUID] {
+			continue
+		}
+		uid, checked := uids[record.PodName]
+		if !checked {
+			pod, err := api.Get(ctx, record.PodName, metav1.GetOptions{})
+			switch {
+			case apierrors.IsNotFound(err):
+			case err != nil:
+				return nil, fmt.Errorf("verifying rollout fence departure for Pod %q: %w", record.PodName, err)
+			case pod.UID == "":
+				return nil, fmt.Errorf("verifying rollout fence departure for Pod %q: missing Pod UID", record.PodName)
+			default:
+				uid = string(pod.UID)
+			}
+			uids[record.PodName] = uid
+		}
+		if uid != record.PodUID {
+			departed = append(departed, fencePod{
+				Process: rolloutfence.Process{
+					Area: record.Area, PodUID: record.PodUID, PodName: record.PodName,
+					Incarnation: record.Incarnation, State: rolloutfence.Departed,
+				},
+				name: record.PodName,
+			})
+		}
+	}
+	return departed, nil
 }
 
 func listFencePods(ctx context.Context, kube kubernetes.Interface, instance string, areas []string) ([]fencePod, error) {
@@ -56,7 +114,7 @@ func listFencePods(ctx context.Context, kube kubernetes.Interface, instance stri
 	byUID := make(map[types.UID]*appsv1.Deployment)
 	for idx := range deployments.Items {
 		d := &deployments.Items[idx]
-		if d.UID != "" && slices.Contains(areas, d.Name) {
+		if d.UID != "" && functionalarea.Known(functionalarea.FunctionalArea(d.Name)) {
 			byUID[d.UID] = d
 		}
 	}
@@ -92,29 +150,73 @@ func listFencePods(ctx context.Context, kube kubernetes.Interface, instance stri
 		credentials[areaDatabaseSecretName(instance, area)] = area
 		credentials[natsLoginSecretName(instance, area)] = area
 	}
+	shared := instanceRdbSecretName(instance)
 	for idx := range pods.Items {
 		pod := &pods.Items[idx]
-		var set string
+		owner := metav1.GetControllerOf(pod)
+		job := owner != nil && owner.Kind == "Job" && owner.APIVersion == batchv1.SchemeGroupVersion.String()
+		if job && (pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed) {
+			continue
+		}
+		w := workload{}
 		if owner := fenceWorkloadController(pod, "ReplicaSet"); owner != nil {
-			if w, owned := byReplicaSet[owner.UID]; owned {
-				set = w.set
-				add(observeFencePod(pod, w.area, set, w.area))
-			}
+			w = byReplicaSet[owner.UID]
 		}
-		// The chart's migration Jobs can hold the area's database credentials.
-		if pod.Labels["devicechain.io/component"] == "area-migrate" {
-			area := pod.Labels["devicechain.io/area"]
-			if slices.Contains(areas, area) {
-				add(observeFencePod(pod, area, set, "migrate"))
+		addContainer := func(area, container string) {
+			if !slices.Contains(areas, area) {
+				return
 			}
+			p := observeFencePod(pod, area, w.set, container)
+			switch {
+			case job:
+				p.State = rolloutfence.ActiveJob
+			case w.area == "":
+				p.State = rolloutfence.UnknownController
+			}
+			add(p)
 		}
-		observeFenceCredentialUsers(pod, set, credentials, add)
+		if w.area != "" {
+			addContainer(w.area, w.area)
+		}
+		// Check the area label on the complete Pod list, including Pods whose
+		// owners were never recognized or have disappeared.
+		labelArea := pod.Labels["devicechain.io/area"]
+		if labelArea != "" && labelArea != w.area {
+			container := labelArea
+			if pod.Labels["devicechain.io/component"] == "area-migrate" {
+				container = "migrate"
+			}
+			addContainer(labelArea, container)
+		}
+		observeFenceCredentialUsers(pod, func(secret, container string) {
+			if area := credentials[secret]; area != "" {
+				addContainer(area, container)
+			}
+			if secret != shared {
+				return
+			}
+			area := w.area
+			if area == "" && functionalarea.Known(functionalarea.FunctionalArea(labelArea)) {
+				area = labelArea
+			}
+			if area != "" {
+				addContainer(area, container)
+				return
+			}
+			// A shared login holder with no attributable area can write to any
+			// of the instance's relational areas under evaluation.
+			for _, area := range areas {
+				if relationalAreas[functionalarea.FunctionalArea(area)] {
+					addContainer(area, container)
+				}
+			}
+		})
 	}
 	return out, nil
 }
 
 // A separate worker using a named area login also belongs in the inventory.
-func observeFenceCredentialUsers(pod *corev1.Pod, set string, credentials map[string]string, add func(fencePod)) {
+func observeFenceCredentialUsers(pod *corev1.Pod, use func(secret, container string)) {
 	volumes := make(map[string][]string)
 	for _, v := range pod.Spec.Volumes {
 		if v.Secret != nil {
@@ -129,24 +231,19 @@ func observeFenceCredentialUsers(pod *corev1.Pod, set string, credentials map[st
 		}
 	}
 	observe := func(name string, mounts []corev1.VolumeMount, env []corev1.EnvVar, envFrom []corev1.EnvFromSource) {
-		addSecret := func(secret string) {
-			if area, used := credentials[secret]; used {
-				add(observeFencePod(pod, area, set, name))
-			}
-		}
 		for _, mount := range mounts {
 			for _, secret := range volumes[mount.Name] {
-				addSecret(secret)
+				use(secret, name)
 			}
 		}
 		for _, v := range env {
 			if v.ValueFrom != nil && v.ValueFrom.SecretKeyRef != nil {
-				addSecret(v.ValueFrom.SecretKeyRef.Name)
+				use(v.ValueFrom.SecretKeyRef.Name, name)
 			}
 		}
 		for _, source := range envFrom {
 			if source.SecretRef != nil {
-				addSecret(source.SecretRef.Name)
+				use(source.SecretRef.Name, name)
 			}
 		}
 	}
@@ -182,7 +279,7 @@ func fenceWorkloadController(obj metav1.Object, kind string) *metav1.OwnerRefere
 
 func observeFencePod(pod *corev1.Pod, area, set, container string) fencePod {
 	p := fencePod{
-		Process: rolloutfence.Process{Area: area, PodUID: string(pod.UID), State: rolloutfence.Pending},
+		Process: rolloutfence.Process{Area: area, PodUID: string(pod.UID), PodName: pod.Name, State: rolloutfence.Pending},
 		name:    pod.Name, replicaSet: set, container: container,
 	}
 	for _, status := range slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses) {
@@ -198,7 +295,6 @@ func observeFencePod(pod *corev1.Pod, area, set, container string) fencePod {
 	if pod.DeletionTimestamp != nil {
 		p.State = rolloutfence.Terminating
 	}
-	// Kubernetes lifecycle state never proves that sessions and work drained.
 	return p
 }
 

@@ -32,11 +32,11 @@ func openLedger(t *testing.T) (*gorm.DB, *Ledger) {
 }
 
 func process(area, uid string) Process {
-	return Process{Area: area, PodUID: uid, Incarnation: "container-1", ImageDigest: releaseDigest, State: Running}
+	return Process{Area: area, PodUID: uid, PodName: uid, Incarnation: "container-1", ImageDigest: releaseDigest, State: Running}
 }
 
 func observed(pods ...Process) Observe {
-	return func(context.Context, string, []string) ([]Process, error) { return pods, nil }
+	return func(context.Context, string, []string, []Evidence) ([]Process, error) { return pods, nil }
 }
 
 func register(t *testing.T, ledger *Ledger, p Process, level int64) {
@@ -66,7 +66,7 @@ func TestNonAdvertisingProcessOnOldReplicaSetBlocksRaise(t *testing.T) {
 	register(t, ledger, current, 2)
 	// The fake inventory has two ReplicaSets in revision order, oldest first.
 	replicaSets := [][]Process{{legacy}, {current}}
-	var observe Observe = func(_ context.Context, instance string, areas []string) ([]Process, error) {
+	var observe Observe = func(_ context.Context, instance string, areas []string, _ []Evidence) ([]Process, error) {
 		require.Equal(t, fenceInstance, instance)
 		require.Equal(t, []string{eventArea}, areas)
 		var pods []Process
@@ -96,13 +96,13 @@ func TestExpiredAdvertisementOfMissingProcessRequiresRecordedDrain(t *testing.T)
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(current)), ErrBlocked,
 		"an expired heartbeat does not prove a missing container stopped")
 
-	old.State = Drained
+	old.State = Departed
 	status, err := ledger.Status(t.Context(), target, observed(current, old))
 	require.NoError(t, err)
 	require.Empty(t, status.Blockers)
 	reopened, err := NewLedger(db, fenceInstance, time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, reopened.Raise(t.Context(), target, observed(current)))
+	require.NoError(t, reopened.Raise(t.Context(), target, observed(current, old)))
 }
 
 func TestObservedProcessWithoutAdvertisementStillRequiresDrainAfterDisappearance(t *testing.T) {
@@ -121,7 +121,8 @@ func TestObservedProcessWithoutAdvertisementStillRequiresDrainAfterDisappearance
 	require.Equal(t, Blocker{Area: eventArea, PodUID: legacy.PodUID, Incarnation: legacy.Incarnation, Reason: UnconfirmedDeparture}, status.Blockers[0])
 	require.ErrorIs(t, reopened.Raise(t.Context(), target, observed(current)), ErrBlocked)
 
-	legacy.State = Drained
+	expire(t, db, legacy)
+	legacy.State = Departed
 	require.NoError(t, reopened.Raise(t.Context(), target, observed(current, legacy)))
 }
 
@@ -141,7 +142,7 @@ func TestStaleHeartbeatOfObservedProcessBlocksUntilRenewed(t *testing.T) {
 	require.NoError(t, ledger.Raise(t.Context(), target, observed(p)))
 }
 
-func TestTerminatedProcessBlocksUntilItsHeartbeatExpiresAndWorkIsDrained(t *testing.T) {
+func TestTerminatedProcessBlocksUntilDepartureAndHeartbeatExpiry(t *testing.T) {
 	db, ledger := openLedger(t)
 	current, old := process(eventArea, "current"), process(eventArea, "old")
 	register(t, ledger, current, 2)
@@ -150,11 +151,12 @@ func TestTerminatedProcessBlocksUntilItsHeartbeatExpiresAndWorkIsDrained(t *test
 
 	old.State = Terminating
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(current, old)), ErrBlocked)
-	old.State = Drained
+	old.State = Departed
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(current, old)), ErrBlocked)
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(current)), ErrBlocked, "a recent unseen advertisement still represents possible work")
 	expire(t, db, old)
-	require.NoError(t, ledger.Raise(t.Context(), target, observed(current)))
+	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(current)), ErrBlocked)
+	require.NoError(t, ledger.Raise(t.Context(), target, observed(current, old)))
 }
 
 func TestReplacementContainerMustAdvertiseForItsOwnIncarnation(t *testing.T) {
@@ -171,8 +173,8 @@ func TestReplacementContainerMustAdvertiseForItsOwnIncarnation(t *testing.T) {
 	expire(t, db, before)
 	register(t, ledger, after, 2)
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(after)), ErrBlocked)
-	before.State = Drained
-	require.NoError(t, ledger.Raise(t.Context(), target, observed(after, before)))
+	before.State = Departed
+	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(after, before)), ErrBlocked)
 }
 
 func TestRaiseIsAtomicMonotonicAndScopedToInstance(t *testing.T) {
@@ -191,17 +193,16 @@ func TestRaiseIsAtomicMonotonicAndScopedToInstance(t *testing.T) {
 
 	expire(t, db, devices)
 	retired := devices
-	retired.State = Drained
+	retired.State = Departed
+	devices = process(deviceArea, "replacement-devices")
 	devices.ImageDigest = oldDigest
-	devices.Incarnation = "container-2"
 	register(t, ledger, devices, 2)
 	require.NoError(t, ledger.Raise(t.Context(), target, observed(events, devices, retired)))
 	require.NoError(t, reader.Refresh(t.Context()))
 	require.True(t, reader.Allows(target))
 	require.NoError(t, ledger.Raise(t.Context(), target, observed(events, devices)))
 
-	err := ledger.Raise(t.Context(), map[string]int64{eventArea: 1}, observed(events))
-	require.ErrorIs(t, err, ErrLowerFloor)
+	require.NoError(t, ledger.Raise(t.Context(), map[string]int64{eventArea: 1}, observed(events)))
 	require.NoError(t, reader.Refresh(t.Context()))
 	require.True(t, reader.Allows(target))
 
@@ -222,7 +223,7 @@ func TestRaiseFailsClosedWhenInventoryCannotBeRead(t *testing.T) {
 	p := process(eventArea, "pod")
 	register(t, ledger, p, 2)
 	unavailable := errors.New("inventory unavailable")
-	observe := func(context.Context, string, []string) ([]Process, error) { return nil, unavailable }
+	observe := func(context.Context, string, []string, []Evidence) ([]Process, error) { return nil, unavailable }
 	require.ErrorIs(t, ledger.Raise(t.Context(), map[string]int64{eventArea: 2}, observe), unavailable)
 }
 
@@ -267,4 +268,16 @@ func TestStoredFloorRejectsAStaleWrite(t *testing.T) {
 	reader := ledger.NewReader()
 	require.NoError(t, reader.Refresh(t.Context()))
 	require.True(t, reader.Allows(map[string]int64{eventArea: 3}))
+}
+
+func TestRaiseAtOrBelowCommittedFloorSkipsInventory(t *testing.T) {
+	_, ledger := openLedger(t)
+	p := process(eventArea, "current")
+	register(t, ledger, p, 3)
+	require.NoError(t, ledger.Raise(t.Context(), map[string]int64{eventArea: 3}, observed(p)))
+	for _, level := range []int64{3, 2} {
+		require.NoError(t, ledger.Raise(t.Context(), map[string]int64{eventArea: level}, func(context.Context, string, []string, []Evidence) ([]Process, error) {
+			return nil, errors.New("committed request must not read inventory")
+		}))
+	}
 }

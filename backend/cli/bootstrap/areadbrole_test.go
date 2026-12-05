@@ -327,8 +327,8 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
 		t.Error("instance a's area-login names include an area login of instance a-b")
 	}
-	// Admission and destroy include every relational area and the two fence logins.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+2; got != want {
+	// Admission and destroy include every relational area, the fence owner and both fence logins.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+3; got != want {
 		t.Errorf("instance acme has %d area-login names, want %d including the fence logins", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {

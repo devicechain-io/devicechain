@@ -20,9 +20,10 @@ func TestFenceLoginsAreProvisionedOutsidePodValues(t *testing.T) {
 	require.NoError(t, err)
 	provisioned, err := relationalProvisioningNeed(st)
 	require.NoError(t, err)
-	require.Equal(t, serving.total()+1, provisioned.total())
+	require.Equal(t, serving.total()+3, provisioned.total())
 	require.NotContains(t, provisioned.Areas, areaLimit{Area: rolloutfence.OwnerRoleKey, Limit: 1})
-	require.Contains(t, provisioned.Areas, areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 1})
+	require.Contains(t, provisioned.Areas, areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 2})
+	require.Contains(t, provisioned.Areas, areaLimit{Area: rolloutfence.RegistrarLoginKey, Limit: 1})
 	typed := fake.NewSimpleClientset()
 	_, err = ensureAreaDatabaseSecrets(t.Context(), typed, st, provisioned.Areas)
 	require.NoError(t, err)
@@ -31,7 +32,7 @@ func TestFenceLoginsAreProvisionedOutsidePodValues(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err), "%v", err)
 
 	secretValues := areaDatabaseSecretValues(st)
-	for _, key := range []string{rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey} {
+	for _, key := range []string{rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey, rolloutfence.RegistrarLoginKey} {
 		require.NotContains(t, secretValues, key)
 		require.NoError(t, validateAreaRoleName(st.Instance, key))
 		require.NoError(t, validateAreaRoleName(strings.Repeat("a", maxInstanceNameLen), key))

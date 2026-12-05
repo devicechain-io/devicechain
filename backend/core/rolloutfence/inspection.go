@@ -21,6 +21,7 @@ import (
 type Evidence struct {
 	Area           string
 	PodUID         string
+	PodName        string
 	Incarnation    string
 	ImageDigest    string
 	Level          int64
@@ -60,7 +61,11 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 				report.NextLevels[area] = floor + 1
 			}
 		}
-		processes, err := observe(ctx, l.instance, allAreas)
+		report.Evidence, err = l.readEvidence(tx, allAreas)
+		if err != nil {
+			return err
+		}
+		processes, err := observe(ctx, l.instance, allAreas, report.Evidence)
 		if err != nil {
 			return fmt.Errorf("rollout fence: observe processes: %w", err)
 		}
@@ -70,18 +75,23 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 				return err
 			}
 		}
-		scope, err := json.Marshal(allAreas)
-		if err != nil {
-			return err
-		}
-		if err := tx.Raw("SELECT * FROM dc_rollout_fence.read_evidence(?, ?::jsonb)",
-			l.instance, string(scope)).Scan(&report.Evidence).Error; err != nil {
-			return fmt.Errorf("rollout fence: read process evidence: %w", err)
-		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Inspection{}, err
 	}
 	return report, nil
+}
+
+func (l *Ledger) readEvidence(db *gorm.DB, areas []string) ([]Evidence, error) {
+	scope, err := json.Marshal(areas)
+	if err != nil {
+		return nil, err
+	}
+	var evidence []Evidence
+	if err := db.Raw("SELECT * FROM dc_rollout_fence.read_evidence(?, ?::jsonb)",
+		l.instance, string(scope)).Scan(&evidence).Error; err != nil {
+		return nil, fmt.Errorf("rollout fence: read process evidence: %w", err)
+	}
+	return evidence, nil
 }

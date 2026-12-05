@@ -11,10 +11,11 @@ import (
 )
 
 // OwnerRoleKey identifies the NOLOGIN role that owns the private schema.
-// OperatorLoginKey identifies the login used by the registrar and inventory observer.
+// OperatorLoginKey and RegistrarLoginKey identify the two fence logins.
 const (
-	OwnerRoleKey     = "fence-own"
-	OperatorLoginKey = "fence-ops"
+	OwnerRoleKey      = "fence-own"
+	OperatorLoginKey  = "fence-ops"
+	RegistrarLoginKey = "fence-reg"
 )
 
 // LoginRoleName keeps the per-instance suffix namespace separate from
@@ -28,7 +29,7 @@ func LoginRoleName(instance, key string) string {
 
 // Install provisions the private fence schema on the instance database. It runs
 // in a provisioner transaction under dcctl's instance operation lease. The
-// provisioner administers the instance login, owner role and operator login.
+// provisioner administers the instance login, owner role and both fence logins.
 func Install(ctx context.Context, tx pgx.Tx, instance string) error {
 	var database string
 	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil {
@@ -39,6 +40,7 @@ func Install(ctx context.Context, tx pgx.Tx, instance string) error {
 	}
 	owner := LoginRoleName(instance, OwnerRoleKey)
 	operator := LoginRoleName(instance, OperatorLoginKey)
+	registrar := LoginRoleName(instance, RegistrarLoginKey)
 	ownerIdent := pgx.Identifier{owner}.Sanitize()
 
 	// The provisioner switches to the NOLOGIN owner for the schema creation.
@@ -61,11 +63,11 @@ func Install(ctx context.Context, tx pgx.Tx, instance string) error {
 	if err := execFenceSQL(ctx, tx, fenceSchemaV1); err != nil {
 		return err
 	}
-	if err := execFenceSQL(ctx, tx, fenceGrants(instance, operator)); err != nil {
+	if err := execFenceSQL(ctx, tx, fenceGrants(instance, operator, registrar)); err != nil {
 		return err
 	}
 	var grantsOK bool
-	if err := tx.QueryRow(ctx, verifyFenceGrantsSQL, owner, instance, operator).Scan(&grantsOK); err != nil {
+	if err := tx.QueryRow(ctx, verifyFenceGrantsSQL, owner, instance, operator, registrar).Scan(&grantsOK); err != nil {
 		return fmt.Errorf("rollout fence: verifying ownership and grants: %w", err)
 	}
 	if !grantsOK {
@@ -125,7 +127,12 @@ var fenceSchemaV1 = []string{
 	`CREATE OR REPLACE TRIGGER seed_writer_area AFTER INSERT OR UPDATE OF area
 		ON dc_rollout_fence.writer_generations
 		FOR EACH ROW EXECUTE FUNCTION dc_rollout_fence.seed_writer_area()`,
+	// The schema predates Pod names. Keep existing observations and backfill
+	// names when an exact live process is seen again.
+	"ALTER TABLE dc_rollout_fence.rollout_protocol_advertisements ADD COLUMN IF NOT EXISTS pod_name text NOT NULL DEFAULT ''",
+	"DROP FUNCTION IF EXISTS dc_rollout_fence.advertise(text,text,text,text,text,bigint,boolean)",
 	advertiseSQL,
+	"DROP FUNCTION IF EXISTS dc_rollout_fence.read_evidence(text,jsonb)",
 	readEvidenceSQL,
 	inventoryBlockersSQL,
 	evaluateInventorySQL,
@@ -141,20 +148,22 @@ var fenceSchemaV1 = []string{
 		FOR EACH STATEMENT EXECUTE FUNCTION dc_rollout_fence.preserve_floor()`,
 }
 
-func fenceGrants(servingRole, operatorRole string) []string {
+func fenceGrants(servingRole, operatorRole, registrarRole string) []string {
 	serving := pgx.Identifier{servingRole}.Sanitize()
 	operator := pgx.Identifier{operatorRole}.Sanitize()
-	unprivileged := "PUBLIC, " + serving + ", " + operator
+	registrar := pgx.Identifier{registrarRole}.Sanitize()
+	unprivileged := "PUBLIC, " + serving + ", " + operator + ", " + registrar
 	return []string{
 		"REVOKE ALL ON SCHEMA dc_rollout_fence FROM " + unprivileged,
 		"REVOKE ALL ON ALL TABLES IN SCHEMA dc_rollout_fence FROM " + unprivileged,
 		"REVOKE ALL ON ALL FUNCTIONS IN SCHEMA dc_rollout_fence FROM " + unprivileged,
 		"GRANT USAGE ON SCHEMA dc_rollout_fence TO " + serving,
 		"GRANT USAGE ON SCHEMA dc_rollout_fence TO " + operator,
+		"GRANT USAGE ON SCHEMA dc_rollout_fence TO " + registrar,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO " + serving,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(text) TO " + serving,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO " + operator,
-		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.advertise(text,text,text,text,text,bigint,boolean) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.advertise(text,text,text,text,text,text,bigint,boolean) TO " + registrar,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_evidence(text,jsonb) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint) TO " + operator,
@@ -165,9 +174,9 @@ func fenceGrants(servingRole, operatorRole string) []string {
 // PUBLIC and inherited grants, even when the checked login has NOINHERIT.
 const verifyFenceGrantsSQL = `
 WITH roles AS (
-	SELECT o.oid AS owner, o.rolcanlogin AS owner_can_login, s.oid AS serving, a.oid AS operator
-	FROM pg_roles AS o, pg_roles AS s, pg_roles AS a
-	WHERE o.rolname = $1 AND s.rolname = $2 AND a.rolname = $3
+	SELECT o.oid AS owner, o.rolcanlogin AS owner_can_login, s.oid AS serving, a.oid AS operator, r.oid AS registrar
+	FROM pg_roles AS o, pg_roles AS s, pg_roles AS a, pg_roles AS r
+	WHERE o.rolname = $1 AND s.rolname = $2 AND a.rolname = $3 AND r.rolname = $4
 ), ns AS (
 	SELECT * FROM pg_namespace WHERE nspname = 'dc_rollout_fence'
 )
@@ -175,6 +184,12 @@ SELECT NOT roles.owner_can_login
 	AND NOT pg_has_role(roles.serving, roles.owner, 'MEMBER')
 	AND NOT pg_has_role(roles.serving, roles.operator, 'MEMBER')
 	AND NOT pg_has_role(roles.operator, roles.owner, 'MEMBER')
+	AND NOT pg_has_role(roles.serving, roles.registrar, 'MEMBER')
+	AND NOT pg_has_role(roles.operator, roles.registrar, 'MEMBER')
+	AND NOT pg_has_role(roles.registrar, roles.owner, 'MEMBER')
+	AND NOT pg_has_role(roles.registrar, roles.operator, 'MEMBER')
+	AND NOT pg_has_role(roles.registrar, roles.serving, 'MEMBER')
+	AND NOT pg_has_role(roles.operator, roles.serving, 'MEMBER')
 	AND NOT EXISTS (
 		SELECT FROM aclexplode(coalesce(ns.nspacl, acldefault('n', ns.nspowner))) AS acl
 		WHERE acl.grantee <> roles.owner
@@ -199,12 +214,14 @@ SELECT NOT roles.owner_can_login
 				))
 				OR (acl.grantee = roles.operator AND p.oid IN (
 					'dc_rollout_fence.read_floors(text)'::regprocedure,
-					'dc_rollout_fence.advertise(text,text,text,text,text,bigint,boolean)'::regprocedure,
 					'dc_rollout_fence.read_evidence(text,jsonb)'::regprocedure,
 					'dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint)'::regprocedure,
 					'dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint)'::regprocedure
 				))
-				OR (p.oid = 'dc_rollout_fence.check_writer(text)'::regprocedure AND acl.grantee IN (
+				OR (acl.grantee = roles.registrar AND
+					p.oid = 'dc_rollout_fence.advertise(text,text,text,text,text,text,bigint,boolean)'::regprocedure)
+				OR (p.oid = 'dc_rollout_fence.check_writer(text)'::regprocedure
+					AND acl.grantee NOT IN (roles.operator, roles.registrar) AND acl.grantee IN (
 					SELECT principal FROM dc_rollout_fence.writer_generations
 				))
 			))
