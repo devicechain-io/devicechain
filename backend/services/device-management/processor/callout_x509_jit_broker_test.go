@@ -368,24 +368,32 @@ func TestX509RetirementKickTargetsOnlyTheOldCredentialGeneration(t *testing.T) {
 	})
 	require.NoError(t, err)
 	const cn = "renew-kick"
+	clientID := r.clientID(cn)
 	first := r.ca.simDevice(t, cn, time.Hour)
-	oldSession, err := r.connect(r.clientID(cn)+":old", r.user(), "", *presenting(first))
+	oldSession, err := r.connect(clientID+":old", r.user(), "", *presenting(first))
 	require.NoError(t, err)
 	next := reissueBrokerLeaf(t, r.ca, first)
-	newSession, err := r.connect(r.clientID(cn)+":new", r.user(), "", *presenting(next))
+	newSession, err := r.connect(clientID+":new", r.user(), "", *presenting(next))
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return r.rows().credentials == 1 }, time.Second, 10*time.Millisecond)
 
-	// The same pin can be explicitly enrolled again. The outstanding sweep
-	// belongs to the deleted credential ID, even though this fingerprint matches.
-	r.pin("re-enrolled", model.DeriveX509DeviceToken(cn), "maker", first)
-	reEnrolled, err := r.connect(r.clientID(cn)+":re-enrolled", r.user(), "", *presenting(first))
-	require.NoError(t, err)
+	anchor, leafPEM := "maker", first.pem()
+	_, err = r.api.CreateDeviceCredential(r.ctx, &model.DeviceCredentialCreateRequest{
+		Token: "re-enrolled", DeviceToken: model.DeriveX509DeviceToken(cn), CredentialType: string(model.CredentialX509Certificate),
+		TrustAnchorToken: &anchor, CertificatePem: &leafPEM, Enabled: true,
+	})
+	require.ErrorIs(t, err, model.ErrProvisioningRevoked, "the retired predecessor cannot be enrolled again")
+	r.refuses(x509ResultJitRevoked, clientID+":retired", first)
+
 	_, err = r.api.DrainSessionKicks(r.ctx, 10)
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return !oldSession.IsConnectionOpen() }, time.Second, 10*time.Millisecond)
-	require.True(t, newSession.IsConnectionOpen())
-	require.True(t, reEnrolled.IsConnectionOpen())
+	require.Eventually(t, func() bool { return !oldSession.IsConnectionOpen() }, time.Second, 10*time.Millisecond,
+		"the retired credential's session must be kicked")
+	require.Never(t, func() bool { return !newSession.IsConnectionOpen() }, 300*time.Millisecond, 10*time.Millisecond,
+		"the renewed credential's session must survive the kick")
+	reconnected, err := r.connect(clientID+":reconnect", r.user(), "", *presenting(next))
+	require.NoError(t, err, "the renewed credential must still connect after the kick")
+	require.True(t, reconnected.IsConnectionOpen())
 }
 
 func TestX509JitSessionIsClampedToTheCertificate(t *testing.T) {
