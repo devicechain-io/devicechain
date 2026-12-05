@@ -209,7 +209,7 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 
 // orchestrationState is an instance running user-management and the stand-in area-bound
 // device-management, its area logins' Secrets in c.
-func orchestrationState(t *testing.T, instance string, c *fake.Clientset) *State {
+func orchestrationState(t *testing.T, instance string, c *fake.Clientset, provisioner *pgx.Conn) *State {
 	t.Helper()
 	standInAreaBound(t, standInArea)
 	prev := areaDatabaseLogins
@@ -217,12 +217,29 @@ func orchestrationState(t *testing.T, instance string, c *fake.Clientset) *State
 	areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
 		return ensureAreaDatabaseSecrets(ctx, c, st, want)
 	}
+	useTestFenceProvisioner(t, provisioner)
 	st := mintState(t)
 	st.Instance = instance
 	st.Profile = ""
 	st.EnabledAreas = []string{"user-management", standInArea}
 	st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}}
 	return st
+}
+
+func useTestFenceProvisioner(t *testing.T, provisioner *pgx.Conn) {
+	t.Helper()
+	openFence := fenceProvisionerSession
+	t.Cleanup(func() { fenceProvisionerSession = openFence })
+	fenceProvisionerSession = func(ctx context.Context, _ string, _ ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
+		cfg := provisioner.Config()
+		cfg.Database = database
+		conn, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer conn.Close(context.Background())
+		return fn(pgxSession{conn})
+	}
 }
 
 // secretPassword is the password the area's database Secret holds, as the area's pods read it.
@@ -248,11 +265,11 @@ func secretPassword(t *testing.T, c *fake.Clientset, st *State, area string) str
 func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ob-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops"}})
 	q := pgxSession{p}
 	su, _ := superuserConn(t)
 	c := fake.NewClientset()
-	st := orchestrationState(t, inst, c)
+	st := orchestrationState(t, inst, c, p)
 	prev := provisionLoginSession
 	t.Cleanup(func() { provisionLoginSession = prev })
 	provisionLoginSession = func(_ context.Context, _ string, _ ClusterRdb, fn func(instanceDBQuerier) error) error { return fn(q) }
@@ -301,12 +318,12 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ou-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops"}})
 	q := pgxSession{p}
 	checked := serverChecksPasswords(t, base)
 	su, _ := superuserConn(t)
 	c := fake.NewClientset()
-	st := orchestrationState(t, inst, c)
+	st := orchestrationState(t, inst, c, p)
 	restore := upgradeLoginSession
 	t.Cleanup(func() { upgradeLoginSession = restore })
 	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(q) }

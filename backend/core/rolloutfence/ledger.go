@@ -104,16 +104,20 @@ func validRequirements(required map[string]int64) bool {
 
 func (l *Ledger) floors(db *gorm.DB, areas []string) (map[string]int64, error) {
 	var rows []floorRow
-	query := db.Where("instance = ?", l.instance)
-	if len(areas) != 0 {
-		query = query.Where("area IN ?", areas)
+	var err error
+	if db.Dialector.Name() == "postgres" {
+		err = db.Raw("SELECT area, level FROM dc_rollout_fence.read_floors(?)", l.instance).Scan(&rows).Error
+	} else {
+		err = db.Where("instance = ?", l.instance).Find(&rows).Error
 	}
-	if err := query.Find(&rows).Error; err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("rollout fence: read committed floors: %w", err)
 	}
 	floors := make(map[string]int64, len(rows))
 	for _, row := range rows {
-		floors[row.Area] = row.Level
+		if len(areas) == 0 || slices.Contains(areas, row.Area) {
+			floors[row.Area] = row.Level
+		}
 	}
 	return floors, nil
 }
@@ -128,6 +132,11 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 	areas := slices.Sorted(maps.Keys(required))
 	var blockers []Blocker
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			var err error
+			blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, true)
+			return err
+		}
 		if err := l.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
 		}

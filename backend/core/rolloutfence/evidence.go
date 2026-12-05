@@ -76,6 +76,15 @@ func (l *Ledger) Status(ctx context.Context, required map[string]int64, observe 
 	areas := slices.Sorted(maps.Keys(required))
 	var status Status
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			var err error
+			status.Blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, false)
+			if err != nil {
+				return err
+			}
+			status.Floors, err = l.floors(tx, areas)
+			return err
+		}
 		if err := l.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
 		}

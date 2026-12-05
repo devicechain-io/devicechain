@@ -285,7 +285,7 @@ var upgradeLoginSession = func(ctx context.Context, st *State, fn func(instanceD
 // upgradeLoginNeed is how many connections this release needs the instance's login, and each
 // of its area logins, to hold.
 func upgradeLoginNeed(st *State) (connectionNeed, error) {
-	need, err := instanceConnectionNeed(st)
+	need, err := relationalProvisioningNeed(st)
 	if err != nil {
 		return connectionNeed{}, fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}
@@ -386,6 +386,9 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas)
 		return err
 	})
+	if err == nil && dir == loginResizeGrow {
+		err = installRolloutFence(ctx, st, st.Install.Outputs.Rdb)
+	}
 	if errors.Is(err, errNoConnectionBudget) {
 		// 🔴 THE CHECK AT THE START PASSED, SO SOMETHING TOOK THE ROOM SINCE — and by now the
 		// declaration and the operator have moved. Said, because "re-run" is the remedy and

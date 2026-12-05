@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	pgx "github.com/jackc/pgx/v5"
 )
 
@@ -17,9 +18,9 @@ import (
 // An area-bound area (auth.IsAreaBoundCaller) that opens the relational store does not sign in
 // as the instance's login. It signs in as a login of its own, <instance>_<area>, which owns
 // nothing, is a member of nothing, and holds CONNECT on the instance's database and nothing
-// else that dcctl grants. What it may do inside the database is granted by the area's
-// migration Job, which signs in as the instance's login (the schema's owner) and runs before
-// the area's pods; dcctl has no session in the instance's database and grants nothing there.
+// else that dcctl grants. The area's migration Job uses the instance's login, which owns
+// its schema, to grant access before the area's pods start. The rollout fence uses a
+// separate owner login with database CREATE for its private schema.
 //
 // 🔑 THE NAME CANNOT BE ANOTHER INSTANCE'S. Instance names are [a-z0-9-] (ValidateInstanceName),
 // so a name with an underscore in it is never an instance's login, and "a-b_x" is never an area
@@ -40,14 +41,20 @@ import (
 // maxRoleNameLen is PostgreSQL's NAMEDATALEN - 1.
 const maxRoleNameLen = 63
 
-// areaRoleName is the login an area-bound area's pods sign in as.
-func areaRoleName(instance, area string) string { return instance + "_" + area }
+// areaRoleName is the name of an area's runtime or provisioning login.
+func areaRoleName(instance, area string) string {
+	if isFenceLogin(area) {
+		return rolloutfence.LoginRoleName(instance, area)
+	}
+	return instance + "_" + area
+}
 
 // areaLoginAreas is every area that can have a database login: every relational area, whether
 // or not it is area-bound in this release, so a login made while it was is still found. A
 // variable only so a test can stand areas the catalog does not have.
 var areaLoginAreas = func() []string {
-	out := make([]string, 0, len(relationalAreas))
+	out := make([]string, 0, len(relationalAreas)+2)
+	out = append(out, rolloutfence.OwnerLoginKey, rolloutfence.OperatorLoginKey)
 	for a := range relationalAreas {
 		out = append(out, string(a))
 	}
@@ -201,6 +208,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			"%q; an unlimited login could starve every other instance on the store", l.Area, instance)
 	}
 	role := areaRoleName(instance, l.Area)
+	allowCreate := l.Area == rolloutfence.OwnerLoginKey
 	ident := pgx.Identifier{role}.Sanitize()
 	db := pgx.Identifier{instance}.Sanitize()
 	verifier, err := scramSHA256Verifier(l.Password)
@@ -253,7 +261,11 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	if _, err := q.Exec(ctx, "SET ROLE "+db); err != nil {
 		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 	}
-	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", db, ident))
+	grants := "CONNECT"
+	if allowCreate {
+		grants += ", CREATE"
+	}
+	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT %s ON DATABASE %s TO %s", grants, db, ident))
 	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT ON DATABASE %s FROM %s", db,
 		pgx.Identifier{rdbProvisionerUsername}.Sanitize()))
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
@@ -275,6 +287,15 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	if !canConnect {
 		return fmt.Errorf("the database login %q still cannot connect to database %q after it was granted "+
 			"CONNECT, so area %s's services could not start", role, instance, l.Area)
+	}
+	if allowCreate {
+		var canCreate bool
+		if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CREATE')`, role, instance).Scan(&canCreate); err != nil {
+			return fmt.Errorf("checking the fence owner's database CREATE grant: %w", err)
+		}
+		if !canCreate {
+			return fmt.Errorf("the fence owner %q lacks CREATE on database %q", role, instance)
+		}
 	}
 	return refuseAreaLoginGrants(ctx, q, role, instance)
 }
@@ -303,7 +324,8 @@ func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, insta
 		role, instance).Scan(&canTemp, &canCreate); err != nil {
 		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
 	}
-	if canTemp || canCreate {
+	allowCreate := role == areaRoleName(instance, rolloutfence.OwnerLoginKey)
+	if canTemp || (canCreate && !allowCreate) {
 		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, and an "+
 			"area's login holds neither. Refusing to hand it to services",
 			errInstanceDatabaseNotOurs, role, canTemp, canCreate, instance)
@@ -409,6 +431,9 @@ func endAreaLoginSessions(ctx context.Context, q instanceDBQuerier, instance str
 // instanceOfLogin is the instance a login the provisioner administers belongs to: the login
 // itself, or the part before the underscore of an area login.
 func instanceOfLogin(name string) string {
+	if name == areaRoleName("pg", rolloutfence.OwnerLoginKey) || name == areaRoleName("pg", rolloutfence.OperatorLoginKey) {
+		return "pg"
+	}
 	inst, _, _ := strings.Cut(name, "_")
 	return inst
 }

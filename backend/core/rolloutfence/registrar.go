@@ -86,6 +86,15 @@ func (r *Registrar) advertise(ctx context.Context, credential string, verify Ver
 	if level == 0 {
 		return errors.New("rollout fence: running image is absent from the release manifest")
 	}
+	if r.ledger.db.Dialector.Name() == "postgres" {
+		if err := r.ledger.db.WithContext(ctx).Exec(
+			"SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?)",
+			id.Instance, p.Area, p.PodUID, p.Incarnation, p.ImageDigest, level, register,
+		).Error; err != nil {
+			return fmt.Errorf("rollout fence: write advertisement: %w", err)
+		}
+		return nil
+	}
 	return r.ledger.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := r.ledger.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
