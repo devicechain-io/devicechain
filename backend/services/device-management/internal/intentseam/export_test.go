@@ -113,3 +113,16 @@ func MaxMembers(s *Seam) int { return s.maxMembers }
 func IntersectOnSnapshot(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer, error) {
 	return intersectTargets(tx, tenant, a, b)
 }
+
+// CountSQL is the bounded metadata statement used by the reported-count cost fixture.
+func CountSQL(tenant, key, source string, bound int) (string, []any, error) {
+	t, err := lowered(tenant, source)
+	if err != nil {
+		return "", nil, err
+	}
+	q, args := countSQL(tenant, key, t, bound)
+	return q, args, nil
+}
+
+// CountEvidenceSQL returns the PostgreSQL size and document statements for EXPLAIN.
+func CountEvidenceSQL() (string, string) { return countSizeSQL(true), countBodySQL }
