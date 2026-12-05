@@ -571,8 +571,9 @@ func TestStoredControlHoldArbitratesAsRuled(t *testing.T) {
 	}
 	holder, colleague := "principal:tester", "principal:colleague"
 
-	require.Equal(t, control.OutcomeAdmitted, admit(control.ClassManual, holder, control.KindBulk, claim).Outcome,
-		"the holder's own effect at the claim's class is exempt, even in bulk")
+	require.Equal(t, control.OutcomeAdmitted, admit(control.ClassManual, holder, control.KindDirect, claim).Outcome)
+	require.Equal(t, control.Verdict{Outcome: control.OutcomeWouldRefuse, Code: control.CodeControlHold, Claim: claim},
+		admit(control.ClassManual, holder, control.KindBulk, claim))
 	v := admit(control.ClassOptimization, holder, control.KindDirect, claim)
 	require.Equal(t, control.OutcomeWouldRefuse, v.Outcome, "the holder's name on a lower-class effect (their agent) is not exempt")
 	require.Equal(t, control.CodeControlHold, v.Code)
@@ -885,9 +886,14 @@ func TestStartupRepairRestoresAHeldVersionInFull(t *testing.T) {
 			tearDownHeldVersion(t, api, ctx, "fresh", withMarker)
 
 			generation := controlGeneration(t, api, ctx)
+			before, err := api.ReadControlFloor(ctx)
+			require.NoError(t, err)
 			require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
 			requireHeldPairAsPlaced(t, api, ctx)
 			require.Equal(t, generation, controlGeneration(t, api, ctx), "a repair changes no claim")
+			after, err := api.ReadControlFloor(ctx)
+			require.NoError(t, err)
+			require.Greater(t, after.CoverageEpoch, before.CoverageEpoch)
 			requireHeldPairFollowsAttributes(t, api, ctx)
 		})
 	}
@@ -1042,6 +1048,10 @@ func TestControlClaimLockOrderIsFamilyBeforeClaims(t *testing.T) {
 func TestControlClaimModelsMatchTheMigration(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewControlClaimsSchema().Migrate(migrated))
+	require.NoError(t, migrated.Exec("CREATE TABLE control_admission_journal (tenant_id text)").Error)
+	floor := schema.NewControlFloorSchema()
+	require.NoError(t, floor.Migrate(migrated))
+	require.NoError(t, floor.Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(controlClaimModels...))
 	for _, table := range []string{"control_claims", "control_claim_heads", "control_claim_events"} {

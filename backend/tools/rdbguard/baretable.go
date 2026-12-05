@@ -10,8 +10,8 @@ import (
 
 // bareTableAllowList is the set of non-test files permitted to name a table as a string.
 //
-// It is EMPTY, and that is a measurement rather than an aspiration: no non-test file in
-// this repository calls .Table today. The mechanism is here because the legitimate users
+// It was EMPTY when the guard landed, and that was a measurement rather than an aspiration:
+// no non-test file called .Table then. The mechanism is here because the legitimate users
 // this would eventually need — code that opens a handle with no callbacks registered at
 // all, or that runs under a deliberate system context — are real, and the alternative to
 // an allow-list is a pattern that tries to recognise them, which is a pattern anything
@@ -20,7 +20,23 @@ import (
 // 🔴 An entry added here is not a formality. The callbacks it steps around are the tenant
 // predicate and the erasure fence, so an entry needs the same reasoning
 // core.WithSystemContext demands, written next to it in Why.
-var bareTableAllowList []allowEntry
+var bareTableAllowList = []allowEntry{
+	{
+		Path: "backend/core/controljournal/journal.go",
+		Why: "The journal's capacity check counts and age-prunes control_admission_journal across " +
+			"tenants on one evidence shard, under core.WithSystemContext and the journal's capacity " +
+			"lock, so the shard's fail-closed guard must not classify it as a tenant statement. It " +
+			"reads counts only; every row it inserts carries its own tenant and passes the erasure " +
+			"fence first. Declared in core/test's sanctionedSystemContexts.",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_dispatch_worker.go",
+		Why: "The dispatch evidence sweep's NOT EXISTS subquery reads control_admission_journal on " +
+			"the system-context shard handle from Journal.EvidenceShardDB; it is correlated to each " +
+			"candidate command's own tenant_id, returns only command ids and tenants, and every read " +
+			"and write after it runs under that tenant's own context.",
+	},
+}
 
 // BareTableScan reports every non-test file under the roots that calls a method named
 // Table — `db.Table("widgets")` and every receiver it can be reached through.

@@ -870,7 +870,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// narrowed to match, so the isolation is enforced rather than requested.
 	// Claim first. A refusal can mean another dispatcher got there, expiry, or a gate
 	// closing since the read. None may publish; the existing counters record refusals.
-	nonce, claimed, err := cproc.Api.MarkSent(tenantCtx, cmd.ID)
+	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(tenantCtx, string(path)), cmd.ID)
 	if err != nil {
 		return err
 	}

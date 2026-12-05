@@ -102,6 +102,7 @@ type batchOptions struct {
 	// tracks every device needs every refusal. Left untouched on a replay, whose refusals this
 	// call did not decide.
 	refusals *[]BatchDeviceRefusal
+	receipt  **enqueueControlReceipt
 }
 
 // batchAccounting is what the metrics need at the point the answer is known.
@@ -295,7 +296,16 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// error and decides nothing; a device with no answer is written with none.
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
 	// With a validator wired, every admissible device is one it did not refuse: it exists.
-	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil)
+	creditReceiptSetup := creditCampaignEvidence(ctx)
+	receipt := api.controlEnqueueReceipt(ctx, effect)
+	if receipt != nil {
+		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
+	}
+	if opts != nil && opts.receipt != nil {
+		*opts.receipt = receipt
+	}
+	creditReceiptSetup()
+	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil, receipt)
 
 	// Past the whole-batch check, every refusal here belongs to a batch that is going
 	// ahead without those devices, so each one is a device that will not get the command
@@ -333,6 +343,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		RetryOf:        retryOfValue(retry),
 		OriginClass:    originClassOf(class),
 	}
+	if opts != nil && opts.campaign && receipt != nil {
+		credit := creditCampaignEvidence(ctx)
+		created.ControlFiringEvidence = receipt.campaignEvidence()
+		credit()
+	}
 
 	// Named `verdict` rather than `rejected` because `rejected` is this package's rejection
 	// CONSTRUCTOR — a variable of that name shadows it for the rest of the function, so the
@@ -340,6 +355,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// instead of a helper.
 	var verdict error
 	var conflicted bool
+	var written []*Command
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		// 🔴 THE LOCK IS WHY A BATCH CANNOT OVERSHOOT THE CEILING BY ITS OWN SIZE. The
 		// single-enqueue path deliberately runs lock-free and tolerates being one row over
@@ -451,7 +467,9 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			conflicted = true
 			return nil
 		}
-		return insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence)
+		var insertErr error
+		written, insertErr = insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence, effect)
+		return insertErr
 	})
 	if verdict != nil {
 		return nil, verdict
@@ -479,6 +497,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	if opts != nil && opts.refusals != nil {
 		*opts.refusals = refusals
 	}
+	api.journalBatchEnqueue(ctx, receipt, written)
 	return created, nil
 }
 
@@ -765,9 +784,9 @@ func lockTenantForBatch(ctx context.Context, tx *gorm.DB) error {
 // 128-character bound.
 func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string,
 	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64,
-	evidence enqueueControlEvidence) error {
+	evidence enqueueControlEvidence, effect ControlEffect) ([]*Command, error) {
 	if len(deviceTokens) == 0 {
-		return nil
+		return nil, nil
 	}
 	queuedTime := time.Now()
 	rows := make([]*Command, 0, len(deviceTokens))
@@ -782,6 +801,8 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 			BatchId:           sql.NullInt64{Int64: int64(batch.ID), Valid: true},
 			BatchToken:        sql.NullString{String: batch.Token, Valid: true},
 			OriginClass:       batch.OriginClass,
+			ControlWriter:     effect.writerValue(),
+			ControlKind:       sql.NullString{String: string(effect.Kind), Valid: true},
 		}
 		// 🔴 STAMP created_at OURSELVES, ONCE FOR THE WHOLE BATCH. Left to gorm this is
 		// the defect that makes a large batch read back in blocks, newest block first.
@@ -821,7 +842,7 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 		stampControlEvidence(cmd, evidence)
 		rows = append(rows, cmd)
 	}
-	return tx.CreateInBatches(rows, batchInsertChunk).Error
+	return rows, tx.CreateInBatches(rows, batchInsertChunk).Error
 }
 
 // batchCommandToken mints a command's token from the batch's ROW ID and the device's
@@ -894,7 +915,7 @@ func jsonOrNil(v any) *datatypes.JSON {
 // RowsAffected==0 rather than logged as an error on every batch created.
 func (api *Api) liveBatchByToken(ctx context.Context, token string) (*CommandBatch, bool, error) {
 	found := &CommandBatch{}
-	result := api.RDB.DB(ctx).Where("token = ?", token).Limit(1).Find(found)
+	result := api.RDB.DB(ctx).Omit("control_firing_evidence").Where("token = ?", token).Limit(1).Find(found)
 	if result.Error != nil {
 		return nil, false, result.Error
 	}

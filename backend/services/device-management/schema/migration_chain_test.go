@@ -5,12 +5,15 @@ package schema
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-microservice/rdb/migrationreg"
 )
 
 // The chain this area runs starts with its frozen legacy prefix, byte-for-byte: the same IDs in
@@ -22,6 +25,26 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/frozen-migration-ids.txt")
 	require.NoError(t, err)
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
+}
+
+func TestControlMigrationsFollowLandedChain(t *testing.T) {
+	// x509 certificate retirement is the latest migration main landed below
+	// these control migrations.
+	const landedID = "20270116000000"
+	ids := strings.Split(migrationreg.IDs(Migrations), "\n")
+	controlIDs := []string{
+		NewControlJournalSchema().ID,
+		NewControlJournalRetentionSchema().ID,
+		NewControlFloorSchema().ID,
+		NewControlGuardSchema().ID,
+	}
+	previous := slices.Index(ids, landedID)
+	for _, id := range controlIDs {
+		require.Greater(t, id, landedID)
+		index := slices.Index(ids, id)
+		require.Greater(t, index, previous, "migration %s must be registered in control migration order", id)
+		previous = index
+	}
 }
 
 func TestBoundedProbeIndexesAreInTheMigrationChain(t *testing.T) {

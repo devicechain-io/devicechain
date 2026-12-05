@@ -183,10 +183,13 @@ func controlGroupScopeRef(groupToken string, version int32) string {
 // RequiredProtocol is the lowest admission protocol a reader must speak to judge this tenant's
 // claims. This build writes controlClaimProtocol and never lowers a stored value.
 type ControlClaimHead struct {
-	TenantId         string `gorm:"primaryKey;size:128"`
-	Generation       int64  `gorm:"not null"`
-	RequiredProtocol int32  `gorm:"not null"`
-	UpdatedAt        time.Time
+	TenantId               string `gorm:"primaryKey;size:128;index:idx_control_claim_heads_pending,where:published_generation < generation OR published_coverage_epoch < coverage_epoch"`
+	Generation             int64  `gorm:"not null"`
+	RequiredProtocol       int32  `gorm:"not null"`
+	CoverageEpoch          int64  `gorm:"not null;default:0"`
+	PublishedGeneration    int64  `gorm:"not null;default:0"`
+	PublishedCoverageEpoch int64  `gorm:"not null;default:0"`
+	UpdatedAt              time.Time
 }
 
 func (ControlClaimHead) TableName() string { return "control_claim_heads" }

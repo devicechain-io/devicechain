@@ -241,6 +241,40 @@ a container in this instance was restarted
 
 **含义与处理方式.** Kubernetes restarted the container named by the pod and container labels in the last 15 minutes. A DeviceChain service exits on purpose when it cannot do its job, and the reason is in the log of the container that exited: run kubectl logs --previous on the pod and read the last error line, usually after 'A component has declared this process unfit to continue'. A read loop that failed for two minutes with no answer from the message broker names its stream and its last error there. Several services restarting together point at the broker: check that its servers are running and run dcctl ha verify. If the restarted container is a broker server (dc-nats-*), read its previous log too; its streams take a few minutes to be current again. A container whose last state is OOMKilled needs a higher memory limit. Restarts in the first minutes of an install or upgrade are expected. Messages the container had read from the broker but not acknowledged are delivered again, but requests a device or client had in flight to it fail and must be retried, and every restart lengthens the outage it happened in.
 
+## `devicechain.control-admission`
+
+### CommandControlFloorStale {#commandcontrolfloorstale}
+
+**严重程度:** `warning` · **规则组:** `devicechain.control-admission`
+
+某个命令分片的控制准入证据缺失或过期
+
+**含义与处理方式.** 某个命令分片在没有最新控制声明基线证据的情况下下发命令：要么有声明基线等待应用（`devicechain_commanddelivery_control_floor_pending` 大于零），要么该分片的基线同步已超过两倍同步间隔仍未完成（按 `shard` 查看 `devicechain_commanddelivery_control_floor_sync_age_seconds`）。命令仍会下发；在基线追上之前，下发阶段记录 `UNKNOWN` 决策。检查设备管理服务是否在向 `control-claim-heads` 流发布，命令下发服务是否在消费该流，然后查看命令下发服务日志以及该分片数据库中的错误或慢查询。
+
+### ControlAdmissionAuditDropped {#controladmissionauditdropped}
+
+**严重程度:** `warning` · **规则组:** `devicechain.control-admission`
+
+控制准入日志记录正在被丢弃
+
+**含义与处理方式.** 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。`write_failed` 对应数据库写入失败，`queue_full` 对应观察量过高，`shutdown` 对应副本停止期间的丢失。
+
+### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
+
+**严重程度:** `warning` · **规则组:** `devicechain.control-admission`
+
+控制准入多次无法获取证据或租户策略
+
+**含义与处理方式.** 读取控制声明或租户模式持续失败。按 `stage` 和 `reason` 查看 `control_admission_decisions_total` 中的 `result="UNKNOWN"`。如果模式读取错误持续增加，检查两个功能区的数据库迁移是否完成。如果原因是 `TIMEOUT` 或 `CLAIM_STORE_UNAVAILABLE`，检查设备管理服务的可用性和数据库查询延迟。
+
+### ControlAdmissionUnexpectedEnforcement {#controladmissionunexpectedenforcement}
+
+**严重程度:** `critical` · **规则组:** `devicechain.control-admission`
+
+控制准入适配器在影子模式下返回了强制执行动作
+
+**含义与处理方式.** 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}

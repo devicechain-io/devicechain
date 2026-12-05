@@ -7,6 +7,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -44,6 +47,55 @@ func (s *cappedTestSeam) DigestBounded(_ context.Context, t Target, _ string, bo
 	answer := accepted(s.count)
 	answer.ResolvedVersion = t.Version
 	return answer, nil
+}
+
+type v112DigestSeam struct{ cappedTestSeam }
+
+func (s *v112DigestSeam) Digest(ctx context.Context, t Target, key string) (DigestAnswer, error) {
+	answer, err := s.DigestBounded(ctx, t, key, 10_000)
+	s.bound = 0 // observationBound was omitted on this request
+	return answer, err
+}
+
+func TestDigestRequestAgainstV112(t *testing.T) {
+	ctx := context.Background()
+	target := Target{GroupToken: "fleet", Version: 1}
+	const futureAdmissionCeiling = 100_000
+	seam := &v112DigestSeam{cappedTestSeam{count: futureAdmissionCeiling}}
+	implicit, err := seam.Digest(ctx, target, "dim")
+	require.NoError(t, err)
+	require.True(t, implicit.Rejected)
+	require.NotNil(t, implicit.Code)
+	require.Equal(t, TargetTooLarge, *implicit.Code)
+
+	for _, tc := range []struct{ size, explicitBound int64 }{
+		{9_999, 9_999},
+		{10_000, 0},
+		{10_001, 10_001},
+		{futureAdmissionCeiling, futureAdmissionCeiling},
+	} {
+		t.Run(fmt.Sprint(tc.size), func(t *testing.T) {
+			seam.count = tc.size
+			answer, err := digestAtBound(ctx, seam, target, "dim", tc.size)
+			require.NoError(t, err)
+			require.False(t, answer.Rejected, "v1.12 rejected a %d-member target with observationBound=%d (zero means omitted)", tc.size, seam.bound)
+			require.Equal(t, tc.size, answer.MemberCount)
+			require.Equal(t, tc.explicitBound, seam.bound)
+		})
+	}
+
+	// The two ceilings are currently equal. A runtime test only sees accidental coupling
+	// once admission is raised, so also guard the selector's dependency at today's ceiling.
+	t.Run("independent of admission", func(t *testing.T) {
+		file, err := parser.ParseFile(token.NewFileSet(), "seam.go", nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			if selector, ok := n.(*ast.SelectorExpr); ok && selector.Sel.Name == "MaxDevicesPerIntent" {
+				t.Error("digest request routing must be independent of the admission ceiling")
+			}
+			return true
+		})
+	})
 }
 
 func TestQualifiedBoundDistinguishesTargetAndSpecCeilings(t *testing.T) {

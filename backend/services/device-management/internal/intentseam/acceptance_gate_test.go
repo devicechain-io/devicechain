@@ -5,6 +5,9 @@ package intentseam_test
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"sort"
 	"strings"
 	"testing"
@@ -24,6 +27,32 @@ import (
 // tenants: the design's 50 intents over two tenants. A tenant gets more when the per-intent
 // ceiling needs more targets to reach the observed-device ceiling.
 const acceptanceMinIntentsPerTenant = 25
+
+// The acceptance evaluator is integration-tagged. Check its digest dispatch without Postgres.
+func TestAcceptanceEvaluatorUsesBoundedDigest(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "acceptance_integration_test.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded := false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "evaluate" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if method, ok := call.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "DigestBounded" {
+					bounded = true
+				}
+			}
+			return true
+		})
+	}
+	if !bounded {
+		t.Fatal("the acceptance evaluator must exercise the explicit observation bound")
+	}
+}
 
 // accProfile is one tenant's shape: n devices, every one of them in exactly one intent's target,
 // the targets' sizes in sizes. At the full scale n is intent.MaxObservedDevicesPerTenant and the
