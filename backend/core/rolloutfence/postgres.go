@@ -88,7 +88,7 @@ func postgresCode(err error, code string) bool {
 const (
 	raiseAttempts = 3
 	raiseDeadline = 3 * time.Second
-	statusQuery   = "SELECT dc_rollout_fence.inventory_blockers(?, ?::jsonb, ?::jsonb, ?)::text"
+	statusQuery   = "SELECT dc_rollout_fence.inventory_blockers_at(?, ?::jsonb, ?::jsonb, ?, ?)::text"
 	commitQuery   = "SELECT dc_rollout_fence.commit_raise(?, ?, ?::jsonb, ?)::text"
 )
 
@@ -178,8 +178,15 @@ func removeCommitted(required, floors map[string]int64) {
 func (l *Ledger) statusPostgres(ctx context.Context, required map[string]int64, areas []string, observe Observe) (Status, error) {
 	var status Status
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		status.Blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, statusQuery)
+		asOf, err := databaseMillis(tx)
+		if err != nil {
+			return fmt.Errorf("rollout fence: read snapshot clock: %w", err)
+		}
+		processes, err := l.observePostgres(ctx, tx, areas, observe)
+		if err != nil {
+			return err
+		}
+		status.Blockers, err = l.evaluateProcesses(ctx, tx, required, processes, asOf)
 		if err != nil {
 			return err
 		}
@@ -190,16 +197,6 @@ func (l *Ledger) statusPostgres(ctx context.Context, required map[string]int64, 
 		return Status{}, err
 	}
 	return status, nil
-}
-
-func (l *Ledger) evaluateInventory(ctx context.Context, tx *gorm.DB, required map[string]int64, areas []string,
-	observe Observe, query string,
-) ([]Blocker, error) {
-	processes, err := l.observePostgres(ctx, tx, areas, observe)
-	if err != nil {
-		return nil, err
-	}
-	return l.evaluateProcesses(ctx, tx, required, processes, query)
 }
 
 func (l *Ledger) observePostgres(ctx context.Context, db *gorm.DB, areas []string, observe Observe) ([]Process, error) {
@@ -215,7 +212,7 @@ func (l *Ledger) observePostgres(ctx context.Context, db *gorm.DB, areas []strin
 }
 
 func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required map[string]int64, processes []Process,
-	query string,
+	asOf int64,
 ) ([]Blocker, error) {
 	inventory, err := marshalInventory(processes)
 	if err != nil {
@@ -226,7 +223,7 @@ func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required ma
 		return nil, err
 	}
 	var result string
-	err = tx.WithContext(ctx).Raw(query, l.instance, string(levels), inventory, l.lifetime.Milliseconds()).Row().Scan(&result)
+	err = tx.WithContext(ctx).Raw(statusQuery, l.instance, string(levels), inventory, l.lifetime.Milliseconds(), asOf).Row().Scan(&result)
 	return decodeInventoryResult(result, err)
 }
 

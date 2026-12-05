@@ -341,7 +341,7 @@ func fenceState(state rolloutfence.ProcessState) string {
 		return "running"
 	case rolloutfence.Terminating:
 		return "terminating"
-	case rolloutfence.Departed:
+	case rolloutfence.Departed, rolloutfence.ContainerExited:
 		return "departed"
 	case rolloutfence.UnknownController:
 		return "unknown_controller"

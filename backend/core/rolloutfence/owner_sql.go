@@ -168,18 +168,30 @@ AS $fence$
 	WHERE a.instance = p_instance AND p_instance = current_database() AND p_areas ? a.area
 $fence$`
 
-// The status path evaluates an inventory against a single read-only snapshot.
-// Render Go's state and reason constants into the SQL used by both paths.
-var inventoryBlockersSQL = fmt.Sprintf(`
+// Keep the existing entry point for older Preview operators and SQL validation.
+const legacyInventoryBlockersSQL = `
 CREATE OR REPLACE FUNCTION dc_rollout_fence.inventory_blockers(
 	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint
+)
+RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, dc_rollout_fence, pg_temp
+AS $fence$
+	SELECT dc_rollout_fence.inventory_blockers_at(p_instance, p_required, p_inventory, p_lifetime,
+		floor(extract(epoch FROM transaction_timestamp()) * 1000)::bigint)
+$fence$`
+
+// Both the read-only snapshot and the locked write path supply their clock.
+// Render Go's state and reason constants into the SQL used by both paths.
+var inventoryBlockersSQL = fmt.Sprintf(`
+CREATE OR REPLACE FUNCTION dc_rollout_fence.inventory_blockers_at(
+	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint, p_now bigint
 )
 RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, dc_rollout_fence, pg_temp
 AS $fence$
 DECLARE
-	v_now bigint;
 	v_cutoff bigint;
 	v_drain_cutoff bigint;
 	v_blockers jsonb;
@@ -188,21 +200,20 @@ BEGIN
 		OR coalesce(jsonb_typeof(p_required), '') <> 'object' OR p_required = '{}'::jsonb
 		OR coalesce(jsonb_typeof(p_inventory), '') <> 'array'
 		OR p_lifetime IS DISTINCT FROM %[15]d
+		OR coalesce(p_now, 0) <= 0
 		OR EXISTS (SELECT FROM jsonb_each_text(p_required) AS r(area, level)
 			WHERE area = '' OR coalesce(level::bigint, 0) <= 0) THEN
 		RAISE EXCEPTION 'invalid rollout fence inventory or requirements';
 	END IF;
-	v_now := floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint;
-	v_cutoff := v_now - p_lifetime;
+	v_cutoff := p_now - p_lifetime;
 	v_drain_cutoff := v_cutoff - p_lifetime;
 	WITH required AS (
 		SELECT area, level::bigint AS level FROM jsonb_each_text(p_required) AS r(area, level)
 	), observed AS (
 		SELECT p."Area" AS area, p."PodUID" AS pod_uid, p."PodName" AS pod_name, p."Incarnation" AS incarnation,
-			p."ImageDigest" AS digest, p."State" AS state, r.level
+			p."ImageDigest" AS digest, p."State" AS state
 		FROM jsonb_to_recordset(p_inventory)
 			AS p("Area" text, "PodUID" text, "PodName" text, "Incarnation" text, "ImageDigest" text, "State" integer)
-		JOIN required AS r ON r.area = p."Area"
 	), ads AS (
 		SELECT a.* FROM dc_rollout_fence.rollout_protocol_advertisements AS a
 		JOIN required AS r ON r.area = a.area
@@ -210,9 +221,11 @@ BEGIN
 	), blockers AS (
 		SELECT p.area, p.pod_uid, p.incarnation,
 			CASE
-				WHEN p.state = %[1]d THEN CASE
+				WHEN p.state IN (%[1]d, %[16]d) THEN CASE
 					WHEN coalesce(p.pod_name, '') = '' OR a.pod_name IS DISTINCT FROM p.pod_name
-						OR EXISTS (SELECT FROM observed AS live WHERE live.pod_uid = p.pod_uid AND live.state <> %[1]d)
+						OR EXISTS (SELECT FROM observed AS live WHERE live.pod_uid = p.pod_uid
+							AND live.state NOT IN (%[1]d, %[16]d)
+							AND (p.state = %[1]d OR coalesce(live.incarnation, '') IN ('', p.incarnation)))
 						THEN '%[4]s'
 					WHEN NOT a.drain_trusted AND a.last_seen >= v_drain_cutoff THEN '%[5]s'
 				END
@@ -222,11 +235,12 @@ BEGIN
 				WHEN p.pod_uid IS NULL OR p.pod_uid = '' OR p.incarnation IS NULL OR p.incarnation = ''
 					OR a.trusted IS DISTINCT FROM true OR a.drain_trusted OR a.image_digest IN ('', 'drained')
 					THEN '%[8]s'
-				WHEN a.last_seen <= v_cutoff OR a.last_seen > v_now THEN '%[9]s'
+				WHEN a.last_seen <= v_cutoff OR a.last_seen > p_now THEN '%[9]s'
 				WHEN a.image_digest IS DISTINCT FROM p.digest THEN '%[10]s'
-				WHEN a.level < p.level THEN '%[11]s'
+				WHEN a.level < r.level THEN '%[11]s'
 			END AS reason
 		FROM observed AS p LEFT JOIN ads AS a USING (area, pod_uid, incarnation)
+		JOIN required AS r ON r.area = p.area
 		UNION ALL
 		SELECT a.area, a.pod_uid, a.incarnation,
 			CASE
@@ -241,7 +255,7 @@ BEGIN
 		UNION ALL
 		SELECT r.area, '', '', '%[12]s'
 		FROM required AS r
-		WHERE NOT EXISTS (SELECT FROM observed AS p WHERE p.area = r.area AND p.state <> %[1]d)
+		WHERE NOT EXISTS (SELECT FROM observed AS p WHERE p.area = r.area AND p.state NOT IN (%[1]d, %[16]d))
 	)
 	SELECT coalesce(jsonb_agg(jsonb_build_object(
 		'Area', area, 'PodUID', pod_uid, 'Incarnation', incarnation, 'Reason', reason
@@ -252,7 +266,7 @@ BEGIN
 END
 $fence$`, Departed, UnknownController, Running, UnconfirmedDeparture, UnexpiredDeparture,
 	UnrecognizedOwner, ProcessNotRunning, MissingAdvertisement, StaleAdvertisement, ChangedImage,
-	ProtocolTooLow, NoObservedProcess, ActiveJob, JobStillActive, DefaultHeartbeatLifetime.Milliseconds())
+	ProtocolTooLow, NoObservedProcess, ActiveJob, JobStillActive, DefaultHeartbeatLifetime.Milliseconds(), ContainerExited)
 
 // Both raise phases record inventory under the instance and area locks.
 var recordInventorySQL = fmt.Sprintf(`
@@ -282,7 +296,7 @@ BEGIN
 
 	IF EXISTS (
 		SELECT FROM jsonb_to_recordset(p_inventory) AS p("State" integer)
-		WHERE p."State" IS NULL OR p."State" NOT IN (%[1]d, %[2]d, %[3]d, %[4]d, %[5]d, %[6]d)
+		WHERE p."State" IS NULL OR p."State" NOT IN (%[1]d, %[2]d, %[3]d, %[4]d, %[5]d, %[6]d, %[8]d)
 	) THEN
 		RAISE EXCEPTION 'invalid rollout fence process state';
 	END IF;
@@ -293,13 +307,13 @@ BEGIN
 	PERFORM FROM dc_rollout_fence.fence_state AS s
 	WHERE p_required ? s.area ORDER BY s.area FOR UPDATE;
 
-	v_now := floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint;
+	v_now := floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint;
 	INSERT INTO dc_rollout_fence.rollout_protocol_advertisements AS a
 		(instance, area, pod_uid, pod_name, incarnation, image_digest, level, last_seen)
 	SELECT p_instance, p."Area", p."PodUID", coalesce(p."PodName", ''), p."Incarnation", '', 1, v_now
 	FROM jsonb_to_recordset(p_inventory)
 		AS p("Area" text, "PodUID" text, "PodName" text, "Incarnation" text, "State" integer)
-	WHERE p_required ? p."Area" AND p."State" NOT IN (%[4]d, %[6]d) AND p."Incarnation" <> '' AND p."PodUID" <> ''
+	WHERE p_required ? p."Area" AND p."State" NOT IN (%[4]d, %[6]d, %[8]d) AND p."Incarnation" <> '' AND p."PodUID" <> ''
 	ON CONFLICT (instance, area, pod_uid, incarnation) DO UPDATE
 		SET pod_name = CASE WHEN a.pod_name = '' THEN EXCLUDED.pod_name ELSE a.pod_name END,
 			last_seen = CASE WHEN NOT a.trusted THEN greatest(a.last_seen, EXCLUDED.last_seen) ELSE a.last_seen END
@@ -317,10 +331,12 @@ BEGIN
 	FROM observed AS p
 	WHERE a.instance = p_instance AND p_required ? a.area
 		AND (a.area, a.pod_uid, a.pod_name, a.incarnation) = (p."Area", p."PodUID", p."PodName", p."Incarnation")
-		AND p."State" = %[4]d AND p."PodName" <> '' AND NOT a.drain_trusted
+		AND p."State" IN (%[4]d, %[8]d) AND p."PodName" <> '' AND NOT a.drain_trusted
 		AND a.last_seen < v_now - p_lifetime - p_lifetime
-		AND NOT EXISTS (SELECT FROM observed AS live WHERE live."PodUID" = a.pod_uid AND live."State" <> %[4]d);
+		AND NOT EXISTS (SELECT FROM observed AS live WHERE live."PodUID" = a.pod_uid
+			AND live."State" NOT IN (%[4]d, %[8]d)
+			AND (p."State" = %[4]d OR coalesce(live."Incarnation", '') IN ('', a.incarnation)));
 
-	RETURN dc_rollout_fence.inventory_blockers(p_instance, p_required, p_inventory, p_lifetime);
+	RETURN dc_rollout_fence.inventory_blockers_at(p_instance, p_required, p_inventory, p_lifetime, v_now);
 END
-$fence$`, Pending, Running, Terminating, Departed, UnknownController, ActiveJob, DefaultHeartbeatLifetime.Milliseconds())
+$fence$`, Pending, Running, Terminating, Departed, UnknownController, ActiveJob, DefaultHeartbeatLifetime.Milliseconds(), ContainerExited)

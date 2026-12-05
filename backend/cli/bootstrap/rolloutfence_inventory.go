@@ -67,42 +67,93 @@ func (i *fenceInventory) observe(ctx context.Context, instance string, areas []s
 func verifyFenceDepartures(ctx context.Context, kube kubernetes.Interface, instance string,
 	pods []fencePod, recorded []rolloutfence.Evidence,
 ) ([]fencePod, error) {
-	live := make(map[string]bool, len(pods))
+	live := make(map[string]map[string]bool, len(pods))
 	for _, pod := range pods {
-		live[pod.PodUID] = true
+		if live[pod.PodUID] == nil {
+			live[pod.PodUID] = make(map[string]bool)
+		}
+		live[pod.PodUID][pod.Incarnation] = true
 	}
 	api := kube.CoreV1().Pods(InstanceNamespace(instance))
-	uids := make(map[string]string)
+	checkedPods := make(map[string]*corev1.Pod)
 	var departed []fencePod
 	for _, record := range recorded {
-		if record.Drained || record.PodName == "" || live[record.PodUID] {
+		if record.Drained || record.PodName == "" || live[record.PodUID][record.Incarnation] {
 			continue
 		}
-		uid, checked := uids[record.PodName]
+		pod, checked := checkedPods[record.PodName]
 		if !checked {
-			pod, err := api.Get(ctx, record.PodName, metav1.GetOptions{})
+			var err error
+			pod, err = api.Get(ctx, record.PodName, metav1.GetOptions{})
 			switch {
 			case apierrors.IsNotFound(err):
+				pod = nil
 			case err != nil:
 				return nil, fmt.Errorf("verifying rollout fence departure for Pod %q: %w", record.PodName, err)
 			case pod.UID == "":
 				return nil, fmt.Errorf("verifying rollout fence departure for Pod %q: missing Pod UID", record.PodName)
-			default:
-				uid = string(pod.UID)
 			}
-			uids[record.PodName] = uid
+			checkedPods[record.PodName] = pod
 		}
-		if uid != record.PodUID {
-			departed = append(departed, fencePod{
-				Process: rolloutfence.Process{
-					Area: record.Area, PodUID: record.PodUID, PodName: record.PodName,
-					Incarnation: record.Incarnation, State: rolloutfence.Departed,
-				},
-				name: record.PodName,
-			})
+		var state rolloutfence.ProcessState
+		switch {
+		case pod == nil || string(pod.UID) != record.PodUID || fenceTerminalPod(pod):
+			if live[record.PodUID] != nil {
+				continue
+			}
+			state = rolloutfence.Departed
+		case fenceContainerExited(pod, record.Incarnation):
+			state = rolloutfence.ContainerExited
+		default:
+			continue
 		}
+		departed = append(departed, fencePod{
+			Process: rolloutfence.Process{
+				Area: record.Area, PodUID: record.PodUID, PodName: record.PodName,
+				Incarnation: record.Incarnation, State: state,
+			},
+			name: record.PodName,
+		})
 	}
 	return departed, nil
+}
+
+func fenceTerminalPod(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		return false
+	}
+	// The control plane can mark a Pod failed when it has lost the node.
+	if pod.Status.Reason == "NodeLost" || slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue && c.Reason == "DeletionByPodGC"
+	}) {
+		return false
+	}
+	return !slices.ContainsFunc(fenceContainerStatuses(pod), func(status corev1.ContainerStatus) bool {
+		return status.State.Running != nil
+	})
+}
+
+func fenceContainerExited(pod *corev1.Pod, incarnation string) bool {
+	if incarnation == "" {
+		return false
+	}
+	// A restart count or a different current ID alone cannot identify a dead
+	// process, especially when another container shares the Pod credentials.
+	exited := false
+	for _, status := range fenceContainerStatuses(pod) {
+		if status.ContainerID == incarnation && status.State.Terminated == nil {
+			return false
+		}
+		if previous := status.LastTerminationState.Terminated; previous != nil &&
+			previous.ContainerID == incarnation && previous.Reason != "ContainerStatusUnknown" {
+			exited = true
+		}
+	}
+	return exited
+}
+
+func fenceContainerStatuses(pod *corev1.Pod) []corev1.ContainerStatus {
+	return slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses)
 }
 
 func listFencePods(ctx context.Context, kube kubernetes.Interface, instance string, areas []string) ([]fencePod, error) {
@@ -153,11 +204,11 @@ func listFencePods(ctx context.Context, kube kubernetes.Interface, instance stri
 	shared := instanceRdbSecretName(instance)
 	for idx := range pods.Items {
 		pod := &pods.Items[idx]
-		owner := metav1.GetControllerOf(pod)
-		job := owner != nil && owner.Kind == "Job" && owner.APIVersion == batchv1.SchemeGroupVersion.String()
-		if job && (pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed) {
+		if fenceTerminalPod(pod) {
 			continue
 		}
+		owner := metav1.GetControllerOf(pod)
+		job := owner != nil && owner.Kind == "Job" && owner.APIVersion == batchv1.SchemeGroupVersion.String()
 		w := workload{}
 		if owner := fenceWorkloadController(pod, "ReplicaSet"); owner != nil {
 			w = byReplicaSet[owner.UID]
@@ -282,7 +333,7 @@ func observeFencePod(pod *corev1.Pod, area, set, container string) fencePod {
 		Process: rolloutfence.Process{Area: area, PodUID: string(pod.UID), PodName: pod.Name, State: rolloutfence.Pending},
 		name:    pod.Name, replicaSet: set, container: container,
 	}
-	for _, status := range slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses) {
+	for _, status := range fenceContainerStatuses(pod) {
 		if status.Name == container {
 			p.Incarnation = status.ContainerID
 			p.ImageDigest = fenceRunningDigest(status.ImageID)

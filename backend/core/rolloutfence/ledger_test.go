@@ -175,6 +175,14 @@ func TestReplacementContainerMustAdvertiseForItsOwnIncarnation(t *testing.T) {
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(after)), ErrBlocked)
 	before.State = Departed
 	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(after, before)), ErrBlocked)
+	before.State = ContainerExited
+	stillRunning := before
+	stillRunning.State = Running
+	require.ErrorIs(t, ledger.Raise(t.Context(), target, observed(after, before, stillRunning)), ErrBlocked)
+	require.NoError(t, ledger.Raise(t.Context(), target, observed(after, before)))
+	reader := ledger.NewReader()
+	require.NoError(t, reader.Refresh(t.Context()))
+	require.True(t, reader.Allows(target))
 }
 
 func TestRaiseIsAtomicMonotonicAndScopedToInstance(t *testing.T) {

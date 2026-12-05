@@ -404,6 +404,64 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 		assertBlocked(t, target, job, JobStillActive, current, job)
 		raiseWithPostgresGuard(t, ops, ownerDB, current, 2, observed(current))
 	})
+	t.Run("same Pod is raisable after an OOM restart", func(t *testing.T) {
+		old := process("oom-restart", "same-pod")
+		current := old
+		current.Incarnation = "container-2"
+		advertise(old, 1)
+		target := map[string]int64{old.Area: 2}
+		exited := old
+		exited.State = ContainerExited
+		assertBlocked(t, target, current, MissingAdvertisement, current, exited)
+		advertise(current, 2)
+		assertBlocked(t, target, exited, UnexpiredDeparture, current, exited)
+		age(old, 3*time.Minute)
+		assertBlocked(t, target, old, UnconfirmedDeparture, current)
+		assertBlocked(t, target, exited, UnconfirmedDeparture, current, exited, old)
+		raiseWithPostgresGuard(t, ops, ownerDB, current, 2, observed(current, exited))
+		floors, err := ops.floors(ops.db, []string{old.Area})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, floors[old.Area])
+		evidence, err := ops.readEvidence(ops.db, []string{old.Area})
+		require.NoError(t, err)
+		require.Len(t, evidence, 2)
+		for _, row := range evidence {
+			require.Equal(t, row.Incarnation == old.Incarnation, row.Drained)
+		}
+	})
+	t.Run("replacement is raisable with a terminal Pod still present", func(t *testing.T) {
+		old := process("evicted-pod", "evicted")
+		current := process(old.Area, "replacement")
+		advertise(old, 1)
+		advertise(current, 2)
+		old.State = Terminating
+		target := map[string]int64{old.Area: 2}
+		assertBlocked(t, target, old, ProcessNotRunning, current, old)
+		old.State = Departed
+		assertBlocked(t, target, old, UnexpiredDeparture, current, old)
+		age(old, 3*time.Minute)
+		raiseWithPostgresGuard(t, ops, ownerDB, current, 2, observed(current, old))
+		floors, err := ops.floors(ops.db, []string{old.Area})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, floors[old.Area])
+	})
+	t.Run("status freshness uses the database snapshot before observation", func(t *testing.T) {
+		pod := process("slow-observation", "current")
+		advertise(pod, 2)
+		age(pod, 59*time.Second)
+		observe := func(context.Context, string, []string, []Evidence) ([]Process, error) {
+			return []Process{pod}, ownerDB.Exec("SELECT pg_sleep(1.1)").Error
+		}
+		status, err := ops.Status(ctx, map[string]int64{pod.Area: 2}, observe)
+		require.NoError(t, err)
+		require.Empty(t, status.Blockers)
+		age(pod, 59*time.Second)
+		inspection, err := ops.Inspect(ctx, []string{pod.Area}, observe)
+		require.NoError(t, err)
+		for _, blocker := range inspection.Blockers {
+			require.NotEqual(t, pod.Area, blocker.Area)
+		}
+	})
 	t.Run("departed process requires two heartbeat lifetimes", func(t *testing.T) {
 		current, old := process("departure", "replacement"), process("departure", "original")
 		old.PodName = current.PodName

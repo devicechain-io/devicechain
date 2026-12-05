@@ -23,11 +23,15 @@ const (
 	// State 3 was used for direct drain assertions in the original preview.
 	// Keep it invalid as input to the ledger.
 	_
-	// Departed means a GET by Pod name returned NotFound or a different UID.
+	// Departed means a GET by Pod name found the Pod terminal, gone or replaced.
 	Departed
 	UnknownController
 	ActiveJob
+	// ContainerExited means the Pod reports this exact incarnation terminated.
+	ContainerExited
 )
+
+func (s ProcessState) departed() bool { return s == Departed || s == ContainerExited }
 
 // Process describes the running application container's identity as seen by
 // an authoritative observer. Incarnation must change across container restarts.
@@ -171,9 +175,11 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 	seen := make(map[processKey]bool, len(processes))
 	active := make(map[string]bool, len(areas))
 	liveUIDs := make(map[string]bool)
+	liveIncarnations := make(map[[2]string]bool)
 	for _, p := range processes {
-		if p.State != Departed {
+		if !p.State.departed() {
 			liveUIDs[p.PodUID] = true
+			liveIncarnations[[2]string{p.PodUID, p.Incarnation}] = true
 		}
 	}
 	for _, p := range processes {
@@ -181,19 +187,21 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 		if !named {
 			continue
 		}
-		if p.State != Pending && p.State != Running && p.State != Terminating && p.State != Departed && p.State != UnknownController && p.State != ActiveJob {
+		if p.State != Pending && p.State != Running && p.State != Terminating && !p.State.departed() && p.State != UnknownController && p.State != ActiveJob {
 			return nil, errors.New("rollout fence: inventory contains an invalid process state")
 		}
 		key := processKey{p.Area, p.PodUID, p.Incarnation}
 		seen[key] = true
-		if p.State != Departed {
+		if !p.State.departed() {
 			active[p.Area] = true
 		}
 		ad, exists := ads[key]
 		var reason Reason
-		if p.State == Departed {
+		if p.State.departed() {
+			conflict := liveIncarnations[[2]string{p.PodUID, p.Incarnation}] || liveIncarnations[[2]string{p.PodUID, ""}] ||
+				(p.State == Departed && liveUIDs[p.PodUID])
 			switch {
-			case !exists || p.PodName == "" || p.PodName != ad.PodName || liveUIDs[p.PodUID]:
+			case !exists || p.PodName == "" || p.PodName != ad.PodName || conflict:
 				reason = UnconfirmedDeparture
 			case ad.ImageDigest == drainedDigest:
 			case ad.LastSeen >= drainCutoff:

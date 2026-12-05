@@ -138,6 +138,7 @@ var fenceSchemaV1 = []string{
 	"DROP FUNCTION IF EXISTS dc_rollout_fence.read_evidence(text,jsonb)",
 	readEvidenceSQL,
 	inventoryBlockersSQL,
+	legacyInventoryBlockersSQL,
 	recordInventorySQL,
 	preserveFloorSQL,
 	`CREATE OR REPLACE TRIGGER preserve_floor BEFORE UPDATE OR DELETE
@@ -171,6 +172,7 @@ func fenceGrants(servingRole, operatorRole, registrarRole string) []string {
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.advertise(text,text,text,text,text,text,bigint,boolean) TO " + registrar,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_evidence(text,jsonb) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.inventory_blockers_at(text,jsonb,jsonb,bigint,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.prepare_raise(text,jsonb,jsonb,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.commit_raise(text,bigint,jsonb,bigint) TO " + operator,
@@ -227,6 +229,7 @@ SELECT NOT roles.owner_can_login
 					'dc_rollout_fence.read_floor_state(text)'::regprocedure,
 					'dc_rollout_fence.read_evidence(text,jsonb)'::regprocedure,
 					'dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint)'::regprocedure,
+					'dc_rollout_fence.inventory_blockers_at(text,jsonb,jsonb,bigint,bigint)'::regprocedure,
 					'dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint)'::regprocedure,
 					'dc_rollout_fence.prepare_raise(text,jsonb,jsonb,bigint)'::regprocedure,
 					'dc_rollout_fence.commit_raise(text,bigint,jsonb,bigint)'::regprocedure,

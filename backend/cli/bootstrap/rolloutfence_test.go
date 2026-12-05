@@ -253,6 +253,7 @@ func TestRolloutFenceInventoryFindsLabeledOrphanAndSkipsFinishedJobs(t *testing.
 		p.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}
 		p.Labels = map[string]string{"devicechain.io/area": fenceTestArea, "devicechain.io/component": "area-migrate"}
 		p.Status.Phase = phase
+		p.Status.ContainerStatuses = nil
 		objects = append(objects, p)
 	}
 	pods, err := listFencePods(t.Context(), fake.NewSimpleClientset(objects...), fenceTestInstance, []string{fenceTestArea})
@@ -260,6 +261,99 @@ func TestRolloutFenceInventoryFindsLabeledOrphanAndSkipsFinishedJobs(t *testing.
 	require.Len(t, pods, 2)
 	require.Equal(t, "orphan", pods[1].name)
 	require.Equal(t, rolloutfence.UnknownController, pods[1].State)
+}
+
+func TestRolloutFenceInventoryRecoversAfterOOMRestart(t *testing.T) {
+	d, _, rs := fenceTestRollout()
+	pod := fenceTestPod(rs, "restarted")
+	container := &pod.Status.ContainerStatuses[1]
+	old := rolloutfence.Evidence{Area: fenceTestArea, PodUID: string(pod.UID), PodName: pod.Name, Incarnation: container.ContainerID}
+	container.ContainerID = "containerd://replacement"
+	container.RestartCount = 1
+	kube := fake.NewSimpleClientset(d, rs, pod)
+	api := kube.CoreV1().Pods(pod.Namespace)
+	inventory := &fenceInventory{kube: kube}
+	observe := func() []rolloutfence.Process {
+		t.Helper()
+		processes, err := inventory.observe(t.Context(), fenceTestInstance, []string{fenceTestArea}, []rolloutfence.Evidence{old})
+		require.NoError(t, err)
+		return processes
+	}
+	// Another ID and a restart count cannot prove exactly which process exited.
+	current := observe()
+	require.Len(t, current, 1)
+	require.Equal(t, container.ContainerID, current[0].Incarnation)
+	container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{
+		ContainerID: "containerd://different-old-container", Reason: "OOMKilled", ExitCode: 137,
+	}
+	_, err := api.UpdateStatus(t.Context(), pod, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Equal(t, current, observe())
+	container.LastTerminationState.Terminated.ContainerID = old.Incarnation
+	_, err = api.UpdateStatus(t.Context(), pod, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	processes := observe()
+	require.Equal(t, append(current, rolloutfence.Process{
+		Area: old.Area, PodUID: old.PodUID, PodName: old.PodName, Incarnation: old.Incarnation,
+		State: rolloutfence.ContainerExited,
+	}), processes)
+
+	// Contradictory status that still shows that identity running is unsafe.
+	pod.Status.ContainerStatuses[0].ContainerID = old.Incarnation
+	_, err = api.UpdateStatus(t.Context(), pod, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Equal(t, current, observe())
+}
+
+func TestRolloutFenceInventoryRecoversWithTerminalPodsStillPresent(t *testing.T) {
+	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
+		t.Run(string(phase), func(t *testing.T) {
+			d, _, rs := fenceTestRollout()
+			old := fenceTestPod(rs, "evicted")
+			old.Status.Phase = phase
+			if phase == corev1.PodFailed {
+				old.Status.Reason = "Evicted"
+			}
+			current := fenceTestPod(rs, "replacement")
+			kube := fake.NewSimpleClientset(d, rs, current, old)
+			inventory := &fenceInventory{kube: kube}
+			recorded := []rolloutfence.Evidence{{
+				Area: fenceTestArea, PodName: old.Name, PodUID: string(old.UID), Incarnation: "containerd://evicted",
+			}}
+			observe := func() []rolloutfence.Process {
+				t.Helper()
+				processes, err := inventory.observe(t.Context(), fenceTestInstance, []string{fenceTestArea}, recorded)
+				require.NoError(t, err)
+				return processes
+			}
+			// A phase update that still reports a running container must block.
+			require.Contains(t, observe(), rolloutfence.Process{
+				Area: fenceTestArea, PodName: old.Name, PodUID: string(old.UID), Incarnation: recorded[0].Incarnation,
+				State: rolloutfence.Pending, ImageDigest: "sha256:" + strings.Repeat("a", 64),
+			})
+			for i := range old.Status.ContainerStatuses {
+				status := &old.Status.ContainerStatuses[i]
+				status.State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: status.ContainerID}}
+			}
+			_, err := kube.CoreV1().Pods(old.Namespace).UpdateStatus(t.Context(), old, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			processes := observe()
+			require.Len(t, processes, 2)
+			require.Equal(t, rolloutfence.Running, processes[0].State)
+			require.Equal(t, string(current.UID), processes[0].PodUID)
+			require.Equal(t, rolloutfence.Departed, processes[1].State)
+			require.Equal(t, recorded[0].Incarnation, processes[1].Incarnation)
+
+			if phase == corev1.PodFailed {
+				old.Status.Reason = "NodeLost"
+				_, err = kube.CoreV1().Pods(old.Namespace).UpdateStatus(t.Context(), old, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				for _, p := range observe() {
+					require.NotEqual(t, rolloutfence.Departed, p.State)
+				}
+			}
+		})
+	}
 }
 
 func TestRolloutFenceVerifiesDeparturesByNameAndUID(t *testing.T) {

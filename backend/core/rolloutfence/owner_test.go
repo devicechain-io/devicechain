@@ -111,6 +111,25 @@ func TestFenceDefinerRoutinesPinSearchPath(t *testing.T) {
 	require.Contains(t, advertiseSQL, "AND a.image_digest = p_digest AND a.level = p_level")
 }
 
+func TestFenceInventoryUsesOneClockAfterTheRaiseLocks(t *testing.T) {
+	locked := strings.Index(recordInventorySQL, "ORDER BY s.area FOR UPDATE")
+	stamp := strings.Index(recordInventorySQL, "v_now := floor(extract(epoch FROM clock_timestamp())")
+	require.GreaterOrEqual(t, locked, 0)
+	require.Greater(t, stamp, locked, "a heartbeat committed while the raise waited must not look future-dated")
+	require.Contains(t, recordInventorySQL, "p_inventory, p_lifetime, v_now)", "drain and freshness must share the locked timestamp")
+}
+
+func TestFenceStatusAssessesHeartbeatsAsOfTheSnapshot(t *testing.T) {
+	require.Contains(t, statusQuery, "inventory_blockers_at(?, ?::jsonb, ?::jsonb, ?, ?)")
+	require.Contains(t, inventoryBlockersSQL, "v_cutoff := p_now - p_lifetime")
+	require.Contains(t, inventoryBlockersSQL, "a.last_seen > p_now")
+}
+
+func TestFenceDatabaseDistinguishesPodDepartureFromContainerExit(t *testing.T) {
+	require.Contains(t, inventoryBlockersSQL, "p.state = 4 OR coalesce(live.incarnation, '') IN ('', p.incarnation)")
+	require.Contains(t, recordInventorySQL, `p."State" = 4 OR coalesce(live."Incarnation", '') IN ('', a.incarnation)`)
+}
+
 // The fast release gate checks the database entry points. Migration-diff
 // requires the matching real-server controls to pass on every supported major.
 func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t *testing.T) {

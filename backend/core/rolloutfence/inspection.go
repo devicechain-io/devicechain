@@ -44,7 +44,11 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 	}
 	var report Inspection
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
+		// Anchor freshness at the start of the database snapshot.
+		asOf, err := databaseMillis(tx)
+		if err != nil {
+			return fmt.Errorf("rollout fence: read snapshot clock: %w", err)
+		}
 		report.Floors, report.Pending, err = l.floorState(tx, nil)
 		if err != nil {
 			return err
@@ -72,7 +76,7 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 			return fmt.Errorf("rollout fence: observe processes: %w", err)
 		}
 		if len(report.NextLevels) != 0 {
-			report.Blockers, err = l.evaluateProcesses(ctx, tx, report.NextLevels, processes, statusQuery)
+			report.Blockers, err = l.evaluateProcesses(ctx, tx, report.NextLevels, processes, asOf)
 			if err != nil {
 				return err
 			}
