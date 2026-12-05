@@ -49,7 +49,7 @@ func newAffinityGate(instance string, doc mscfg.DatastoreConfiguration, getenv f
 	legacy := docLogin(doc)
 	if legacy == "" {
 		return nil, errors.New("projection.deviceAffinity=on refused: the instance document names no relational " +
-			"store login, so the legacy role whose exclusion affinity proves is unknown")
+			"store login or contains ambiguous username keys, so the legacy role whose exclusion affinity proves is unknown")
 	}
 	runtime := mscfg.DatastoreConfiguration{Type: doc.Type, Configuration: maps.Clone(doc.Configuration)}
 	if err := runtime.ApplyOwnDatabaseLogin(instance, affinity.Schema, getenv); err != nil {

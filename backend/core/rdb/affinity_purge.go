@@ -1,0 +1,155 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rdb
+
+import (
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+)
+
+const (
+	AffinityPurgeSchema = "device-state"
+	AffinityPurgeMarker = "projection_affinity_bootstrap"
+	AffinityPlantFence  = "plant_tenant_fence"
+	AffinityLiftFence   = "lift_tenant_fence"
+	AffinitySweep       = "sweep_tenant"
+)
+
+const affinitySchemaSQL = `"device-state".`
+const affinityPurgeSearchPath = `pg_catalog, "device-state"`
+
+// The routines take just the tenant token. The purge transaction supplies its
+// timestamps through local settings to preserve fence history and audit rekeying.
+// Neither setting controls which tenant or table the routines can affect.
+var affinityPurgeRoutines = []affinityPurgeRoutine{
+	{name: AffinityPlantFence, result: "void", language: "sql", body: `
+		INSERT INTO "device-state".purged_tenants (token, epoch, planted_at, completed_at)
+		SELECT $1, pg_catalog.current_setting('devicechain.purge_epoch')::pg_catalog.timestamptz,
+			pg_catalog.current_setting('devicechain.purge_at')::pg_catalog.timestamptz, NULL
+		WHERE pg_catalog.btrim($1) <> ''
+		ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL;
+	`},
+	{name: AffinityLiftFence, result: "void", language: "sql", body: `
+		UPDATE "device-state".purged_tenants
+		SET completed_at = pg_catalog.current_setting('devicechain.purge_at')::pg_catalog.timestamptz
+		WHERE token = $1 AND completed_at IS NULL AND pg_catalog.btrim($1) <> '';
+	`},
+	{name: AffinitySweep, result: "jsonb", language: "plpgsql", body: affinitySweepBody()},
+}
+
+// These are the tenant-bearing device-state tables in delete order. The core purge
+// checks the returned counts against its live catalog plan before committing.
+var affinityPurgeTables = []string{
+	"latest_measurement_texts",
+	"latest_measurements",
+	"latest_locations",
+	"dropped_measurements",
+	"device_states",
+	"projection_affinity_source_dedup",
+	"projection_affinity_source_dispositions",
+}
+
+func affinitySweepBody() string {
+	var body strings.Builder
+	body.WriteString(`
+		DECLARE
+			affected pg_catalog.int8;
+			counts pg_catalog.jsonb := '{}'::pg_catalog.jsonb;
+			retained pg_catalog.text := $1 || '~' || pg_catalog.current_setting('devicechain.purge_epoch');
+		BEGIN
+			IF $1 IS NULL OR pg_catalog.btrim($1) = '' OR pg_catalog.strpos($1, '~') <> 0 THEN
+				RAISE EXCEPTION 'invalid tenant token for affinity sweep';
+			END IF;
+	`)
+	for _, table := range affinityPurgeTables {
+		fmt.Fprintf(&body, `
+			DELETE FROM %s%s WHERE tenant_id = $1;
+			GET DIAGNOSTICS affected = ROW_COUNT;
+			counts := counts || pg_catalog.jsonb_build_object('%s', affected);
+		`, affinitySchemaSQL, QuoteIdentifier(table), table)
+	}
+	body.WriteString(`
+			UPDATE "device-state".audit_events
+			SET tenant_id = retained, actor = '', entity_label = '', on_behalf_of = ''
+			WHERE tenant_id = $1 OR (tenant_id = retained AND (actor <> '' OR entity_label <> '' OR on_behalf_of <> ''));
+			GET DIAGNOSTICS affected = ROW_COUNT;
+			RETURN counts || pg_catalog.jsonb_build_object('audit_events', affected);
+		END;
+	`)
+	return body.String()
+}
+
+type affinityPurgeRoutine struct {
+	name     string
+	result   string
+	language string
+	body     string
+}
+
+func (r affinityPurgeRoutine) signature() string {
+	return affinitySchemaSQL + r.name + "(pg_catalog.text)"
+}
+
+func (r affinityPurgeRoutine) createSQL() string {
+	return "CREATE OR REPLACE FUNCTION " + r.signature() + " RETURNS pg_catalog." + r.result +
+		" LANGUAGE " + r.language + " SECURITY DEFINER SET search_path = " + affinityPurgeSearchPath +
+		" AS $purge$" + r.body + "$purge$"
+}
+
+// InstallAffinityPurge runs in the bootstrap transaction as the device-state
+// schema owner. The instance login can run the three tenant-scoped routines and
+// read back the sweep's residue.
+func InstallAffinityPurge(tx *gorm.DB, legacy string) error {
+	role := QuoteIdentifier(legacy)
+	for _, routine := range affinityPurgeRoutines {
+		for _, stmt := range []string{
+			routine.createSQL(),
+			"REVOKE ALL ON FUNCTION " + routine.signature() + " FROM PUBLIC",
+			"GRANT EXECUTE ON FUNCTION " + routine.signature() + " TO " + role,
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return fmt.Errorf("installing %s: %w", routine.signature(), err)
+			}
+		}
+	}
+	if err := tx.Exec(`GRANT USAGE ON SCHEMA "device-state" TO ` + role).Error; err != nil {
+		return err
+	}
+	tables := []string{AffinityPurgeMarker, FenceTable, "audit_events"}
+	tables = append(tables, affinityPurgeTables...)
+	for i, table := range tables {
+		tables[i] = affinitySchemaSQL + QuoteIdentifier(table)
+	}
+	return tx.Exec("GRANT SELECT ON TABLE " + strings.Join(tables, ", ") + " TO " + role).Error
+}
+
+type affinityPurgeDefiner struct {
+	Extension     string
+	Schema        string
+	Signature     string
+	Label         string
+	Name          string
+	OwnerMatches  bool
+	OneTextArg    bool
+	Pinned        bool
+	PublicExecute bool
+	Body          string
+	Language      string
+	Result        string
+}
+
+func (r affinityPurgeDefiner) approved() bool {
+	if r.Schema != AffinityPurgeSchema || r.Extension != "" || !r.OwnerMatches ||
+		!r.OneTextArg || !r.Pinned || r.PublicExecute {
+		return false
+	}
+	for _, routine := range affinityPurgeRoutines {
+		if r.Name == routine.name && r.Body == routine.body && r.Language == routine.language && r.Result == routine.result {
+			return true
+		}
+	}
+	return false
+}

@@ -119,7 +119,7 @@ func planBootstrap(getenv func(string) string, instancePath, msDir string) (*boo
 	rdbDoc := icfg.Persistence.Rdb
 	legacy := docLogin(rdbDoc)
 	if legacy == "" {
-		return nil, errors.New("device-state bootstrap: the instance document names no relational store login, " +
+		return nil, errors.New("device-state bootstrap: the instance document names no relational store login or contains ambiguous username keys, " +
 			"so the legacy role whose exclusion the bootstrap proves is unknown")
 	}
 	store, owner, err := ownerLogin(instance, rdbDoc, getenv)
@@ -129,17 +129,21 @@ func planBootstrap(getenv func(string) string, instancePath, msDir string) (*boo
 	return &bootstrapPlan{instance: instance, legacy: legacy, owner: owner, store: store, rdbCfg: cfg.RdbConfiguration}, nil
 }
 
-// docLogin is the username the document's relational store carries, under any spelling: the store
-// decodes its configuration case-insensitively.
+// docLogin accepts the case-insensitive spelling used by the legacy decoder.
+// Refuse multiple spellings so exclusion cannot inspect a different login.
 func docLogin(doc mscfg.DatastoreConfiguration) string {
+	var login string
+	found := false
 	for k, v := range doc.Configuration {
 		if strings.EqualFold(k, "username") {
-			if s, ok := v.(string); ok {
-				return s
+			if found {
+				return ""
 			}
+			found = true
+			login, _ = v.(string)
 		}
 	}
-	return ""
+	return login
 }
 
 // ownerLogin is the document's relational store signed in as the schema owner, from DC_RDB_USER /

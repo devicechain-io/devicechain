@@ -366,7 +366,7 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 
 	// 11.
-	definers, err := unapprovedDefinerRoutines(db)
+	definers, err := UnapprovedDefinerRoutines(db)
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 11: %w", area, err)
 	}
@@ -580,7 +580,7 @@ type DefinerApproval struct {
 // as the initial one.
 var approvedDefinerRoutines = map[DefinerApproval]bool{}
 
-// unapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
+// UnapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
 // approved, wherever it lives and whoever may execute it.
 //
 // 🔴 REACHABILITY AND ACLS ARE NOT ASKED, BECAUSE NEITHER BOUNDS WHO RUNS THE ROUTINE. Schema
@@ -589,28 +589,31 @@ var approvedDefinerRoutines = map[DefinerApproval]bool{}
 // execute anything the owner owns), and extension membership does not (it can be given to any
 // routine after the fact). A routine that runs as someone else is code a verify-only area did not
 // ship; the system schemas hold none.
-func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
-	type row struct {
-		Extension string
-		Schema    string
-		Signature string
-		Label     string
-	}
-	var rows []row
+func UnapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
+	var rows []affinityPurgeDefiner
 	if err := db.Raw(`SELECT coalesce((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
 		           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
 		             AND d.refclassid = 'pg_extension'::regclass LIMIT 1), '') AS extension,
 			n.nspname AS schema,
 			format('%s(%s)', p.proname, pg_get_function_identity_arguments(p.oid)) AS signature,
-			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label
+			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label,
+			p.proname AS name, p.proowner = n.nspowner AS owner_matches,
+			COALESCE(p.prokind = 'f' AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.text'::regtype
+				AND p.provariadic = 0 AND p.pronargdefaults = 0 AND p.proallargtypes IS NULL
+				AND NOT p.proretset, false) AS one_text_arg,
+			COALESCE(p.proconfig = ARRAY[?::text], false) AS pinned,
+			EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+				WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_execute,
+			p.prosrc AS body, l.lanname AS language, format_type(p.prorettype, NULL) AS result
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		JOIN pg_language l ON l.oid = p.prolang
 		WHERE p.prosecdef
-		ORDER BY 2, 3`).Scan(&rows).Error; err != nil {
+		ORDER BY 2, 3`, "search_path="+affinityPurgeSearchPath).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	var held []string
 	for _, r := range rows {
-		if approvedDefinerRoutines[DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}] {
+		if r.approved() || approvedDefinerRoutines[DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}] {
 			continue
 		}
 		label := r.Label

@@ -41,6 +41,11 @@ func TestTheFenceNeverReadsALeaseOlderThanItsLock(t *testing.T) {
 		require.NoError(t, err)
 		require.Greater(t, leaseB.Generation, leaseA.Generation)
 
+		require.ErrorIs(t, fence.Check(tx, leaseA), affinity.ErrFenceHandle, "a transaction with an existing snapshot is refused")
+		require.NoError(t, tx.Rollback().Error)
+
+		tx = podA.Begin(&sql.TxOptions{Isolation: level})
+		require.NoError(t, tx.Error)
 		err = fence.Check(tx, leaseA)
 		if level == sql.LevelReadCommitted {
 			require.ErrorIs(t, err, affinity.ErrStaleLease, "read committed sees the takeover")
@@ -64,6 +69,23 @@ func TestCheckRefusesAHandleOutsideATransaction(t *testing.T) {
 	require.NoError(t, tx.Error)
 	t.Cleanup(func() { tx.Rollback() })
 	require.NoError(t, fence.Check(tx, l))
+}
+
+func TestCheckRefusesAnOpenSavepoint(t *testing.T) {
+	instance, pod, _ := newPods(t, "savepoint")
+	fence, err := affinity.NewFence(instance)
+	require.NoError(t, err)
+	lease, err := fence.Claim(context.Background(), pod, "pod", affinity.RoutingVersion, 5, time.Minute)
+	require.NoError(t, err)
+
+	tx := pod.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { tx.Rollback() })
+	require.NoError(t, tx.Exec("SAVEPOINT before_check").Error)
+	require.ErrorIs(t, fence.Check(tx, lease), affinity.ErrFenceHandle)
+	require.NoError(t, tx.Exec("ROLLBACK TO SAVEPOINT before_check").Error)
+	require.NoError(t, tx.Exec("RELEASE SAVEPOINT before_check").Error)
+	require.NoError(t, fence.Check(tx, lease))
 }
 
 // Claim, Renew, Release and Mutate commit their own transactions. Inside an outer one GORM would

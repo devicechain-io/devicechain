@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -40,7 +41,7 @@ func (e *ExclusionError) Error() string {
 		shown = shown[:4]
 	}
 	return fmt.Sprintf("projection.deviceAffinity=on refused: legacy database role %q %s%s. Affinity needs the "+
-		"instance login that v1.12 and off pods use to hold no write path into schema %q: revoke it, or run "+
+		"instance login that v1.12 and off pods use to be limited to the tenant purge routines in schema %q: revoke the extra access, or run "+
 		"the affinity bootstrap on a fresh instance", e.Role, strings.Join(shown, "; "), more, Schema)
 }
 
@@ -70,8 +71,8 @@ func unverifiable(format string, args ...any) error {
 //   - writing a view outside the schema whose rules read one of the schema's relations: a write
 //     through a view is checked against the VIEW OWNER's privileges on the table.
 //
-// SECURITY DEFINER routines and rules on the schema's tables are refused database-wide by the
-// runtime login's own verification (core/rdb check 11), which runs first.
+// The separate definer check looks across the database, including routines in other
+// schemas. Within device-state even EXECUTE on an extra invoker routine is refused.
 const exclusionQuery = `
 WITH legacy AS (SELECT oid FROM pg_roles WHERE rolname = @legacy),
 reach AS (
@@ -92,6 +93,10 @@ paths AS (
 	UNION
 	SELECT 'owns routine ' || p.oid::regprocedure::text || reach.via
 	FROM pg_proc p JOIN nsp ON p.pronamespace = nsp.oid JOIN reach ON reach.oid = p.proowner
+	UNION
+	SELECT 'can EXECUTE ' || p.oid::regprocedure::text || reach.via
+	FROM pg_proc p JOIN nsp ON p.pronamespace = nsp.oid CROSS JOIN reach
+	WHERE NOT p.prosecdef AND has_function_privilege(reach.oid, p.oid, 'EXECUTE')
 	UNION
 	SELECT 'owns type ' || quote_ident(@schema) || '.' || quote_ident(t.typname) || reach.via
 	FROM pg_type t JOIN nsp ON t.typnamespace = nsp.oid JOIN reach ON reach.oid = t.typowner
@@ -133,8 +138,8 @@ type legacyRole struct {
 }
 
 // VerifyExclusion refuses unless legacyRole — the instance login that v1.12 and `off` pods sign
-// in as — has no way to change device-state's rows. It is asked from the runtime login's session
-// and reads only the catalog. It refuses (ErrExclusionUnverifiable) when legacyRole is empty or
+// in as — can change device-state's rows only through the approved tenant purge
+// routines. It reads only the catalog. It refuses (ErrExclusionUnverifiable) when legacyRole is empty or
 // names no role, and (ErrLegacyCanWrite, an *ExclusionError naming every path) when:
 //
 //   - the legacy role is this session's own login;
@@ -177,6 +182,13 @@ func VerifyExclusion(ctx context.Context, db *gorm.DB, legacy string) error {
 		return unverifiable("schema %q does not exist", Schema)
 	}
 	paths = append(paths, found...)
+	definers, err := rdb.UnapprovedDefinerRoutines(db)
+	if err != nil {
+		return unverifiable("reading SECURITY DEFINER routines: %v", err)
+	}
+	for _, definer := range definers {
+		paths = append(paths, "has an unapproved SECURITY DEFINER routine "+definer+" in its database")
+	}
 	if len(paths) > 0 {
 		return &ExclusionError{Role: legacy, Paths: paths}
 	}

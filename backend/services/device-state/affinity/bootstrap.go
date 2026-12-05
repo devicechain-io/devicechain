@@ -21,7 +21,7 @@ const ProtocolVersion = 1
 
 // OwnerRoleName is the login the affinity bootstrap job migrates as: the device-state schema's
 // owner on an affinity instance. It is neither the instance login (which v1.12 and `off` pods
-// use, and which must hold no write path into the schema) nor the runtime login, and its
+// use, with access limited to tenant purge writes) nor the runtime login, and its
 // credential is mounted only into the bootstrap job, never into a serving pod. It is
 // <instance>_device-state-owner: an area-login name (rdb.AreaRoleName) whose suffix holds no
 // underscore, so dcctl provisions, sizes, admits and drops it with the instance's other area logins,
@@ -265,10 +265,15 @@ func Bootstrap(ctx context.Context, migrate func(context.Context) error, open fu
 		return fmt.Errorf("affinity bootstrap: schema %q is owned by %q and this session is %q; both must be "+
 			"the job's login %q", Schema, who[0].Owner, who[0].Login, login)
 	}
-	if err := WriteMarker(ctx, db, m); err != nil {
-		return fmt.Errorf("affinity bootstrap: %w", err)
-	}
-	if err := VerifyExclusion(ctx, db, legacy); err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := rdb.InstallAffinityPurge(tx, legacy); err != nil {
+			return err
+		}
+		if err := WriteMarker(ctx, tx, m); err != nil {
+			return err
+		}
+		return VerifyExclusion(ctx, tx, legacy)
+	}); err != nil {
 		return fmt.Errorf("affinity bootstrap: %w", err)
 	}
 	return nil

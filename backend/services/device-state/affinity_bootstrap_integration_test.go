@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-state/affinity"
 	"github.com/devicechain-io/dc-device-state/affinity/affinitytest"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,6 +65,18 @@ func TestTheBootstrapJobProvisionsAnAffinityInstance(t *testing.T) {
 		affinity.Schema).Scan(&owner).Error)
 	require.Equal(t, f.Owner, owner)
 
+	// The production job installs the purge entry points on the actual schema.
+	// Use the instance login and the same core calls as user-management.
+	legacy := f.AsLegacy()
+	purgePlan, err := tenantpurge.Classify(ctx, legacy)
+	require.NoError(t, err)
+	epoch := time.Now().UTC()
+	_, err = tenantpurge.PlantFence(ctx, legacy, purgePlan, "bootstrap-purge", epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, legacy, purgePlan, "bootstrap-purge", epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(ctx, legacy, purgePlan, "bootstrap-purge", time.Now(), nil))
+
 	gate, m := gateManager(t, f)
 	require.NoError(t, m.ExecuteInitialize(ctx), "the runtime login holds exactly its grants")
 	require.NoError(t, gate.afterRdb(ctx, m), "the marker and the exclusion")
@@ -71,6 +86,42 @@ func TestTheBootstrapJobProvisionsAnAffinityInstance(t *testing.T) {
 	var markers int64
 	require.NoError(t, f.Super(f.Instance).Raw(`SELECT count(*) FROM "device-state".projection_affinity_bootstrap`).Scan(&markers).Error)
 	require.EqualValues(t, 1, markers)
+}
+
+func TestExclusionRefusesUnexpectedPurgeExecution(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		ddl  []string
+	}{
+		{"fourth function", []string{
+			`CREATE FUNCTION "device-state".extra_purge(text) RETURNS void LANGUAGE sql SECURITY DEFINER
+				SET search_path = pg_catalog, "device-state"
+				AS $$ DELETE FROM "device-state".device_states WHERE tenant_id = $1 $$`,
+			`GRANT EXECUTE ON FUNCTION "device-state".extra_purge(text) TO %s`,
+		}},
+		{"unpinned function", []string{`ALTER FUNCTION "device-state".plant_tenant_fence(text) RESET search_path`}},
+		{"other schema", []string{
+			`CREATE SCHEMA extra_purge`,
+			`CREATE FUNCTION extra_purge.erase(text) RETURNS void LANGUAGE sql SECURITY DEFINER
+				SET search_path = pg_catalog, "device-state"
+				AS $$ DELETE FROM "device-state".device_states WHERE tenant_id = $1 $$`,
+			`GRANT USAGE ON SCHEMA extra_purge TO %s`,
+			`GRANT EXECUTE ON FUNCTION extra_purge.erase(text) TO %s`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := affinitytest.New(t)
+			require.NoError(t, f.Bootstrap(ctx))
+			for _, stmt := range tc.ddl {
+				if strings.Contains(stmt, "%s") {
+					stmt = fmt.Sprintf(stmt, rdb.QuoteIdentifier(f.Legacy))
+				}
+				f.Exec(f.AsOwner(), stmt)
+			}
+			require.ErrorIs(t, affinity.VerifyExclusion(ctx, f.AsRuntime(), f.Legacy), affinity.ErrLegacyCanWrite)
+		})
+	}
 }
 
 // The negative control: the same Job, on an instance whose instance login can act as the owner,

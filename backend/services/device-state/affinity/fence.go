@@ -48,8 +48,8 @@ type Lease struct {
 // Fence makes PostgreSQL the authority for bucket ownership.
 //
 // Every operation that changes or relies on ownership — claim, renew, release, and every
-// mutation transaction — takes the same transaction-scoped advisory lock for (instance, routing
-// version, bucket). Claim, renew and release WAIT for it; a mutation only TRIES it. That
+// mutation transaction — takes the same database-local, transaction-scoped advisory lock for
+// (routing version, bucket). Claim, renew and release WAIT for it; a mutation only TRIES it. That
 // asymmetry is the exclusion proof:
 //
 //   - A mutation passes the fence only while holding the lock, and holds it until its
@@ -63,14 +63,13 @@ type Lease struct {
 // Worker-capacity leases and JetStream pull gating can help assign buckets and stop a stale
 // consumer pulling; neither is what makes the writes exclusive. This is.
 type Fence struct {
-	instance string
-	// legacy, when set, is the role every Claim proves has no write path into the schema.
+	// legacy, when set, is the role every Claim proves is limited to the purge routines.
 	legacy string
 }
 
 // RequireExclusion makes every Claim verify, inside its own transaction and after taking the
-// bucket's lock, that legacy — the instance login v1.12 and `off` pods use — has no write path
-// into device-state (VerifyExclusion), and refuse the claim when it has. Startup checks the same
+// bucket's lock, that legacy — the instance login v1.12 and `off` pods use — is limited
+// to the tenant purge routines in device-state (VerifyExclusion). Startup checks the same
 // thing once; this repeats it at every moment a pod would take ownership, so a grant that
 // reappears after startup stops ownership being acquired rather than going unnoticed.
 func (f *Fence) RequireExclusion(legacy string) error {
@@ -81,18 +80,19 @@ func (f *Fence) RequireExclusion(legacy string) error {
 	return nil
 }
 
-// NewFence returns the fence for one instance's buckets. The instance is part of the lock key.
+// NewFence returns a fence for an instance's buckets. PostgreSQL scopes the
+// lock to the database, so the caller's instance ID is never part of the key.
 func NewFence(instance string) (*Fence, error) {
 	if instance == "" {
 		return nil, errors.New("affinity: a fence needs the instance id")
 	}
-	return &Fence{instance: instance}, nil
+	return &Fence{}, nil
 }
 
 // LockKey is the advisory lock key for a bucket. Exported for tests and diagnostics (pg_locks);
 // no caller outside this package should take it, because every holder must also obey the fence.
 func (f *Fence) LockKey(routingVersion, bucket int) int64 {
-	return rdb.AdvisoryLockKey(fmt.Sprintf("device-state/projection-affinity/%s/v%d/bucket/%d", f.instance, routingVersion, bucket))
+	return rdb.AdvisoryLockKey(fmt.Sprintf("device-state/projection-affinity/v%d/bucket/%d", routingVersion, bucket))
 }
 
 const leasesTable = `"device-state".projection_affinity_bucket_leases`
@@ -321,7 +321,8 @@ func (f *Fence) Release(ctx context.Context, db *gorm.DB, l Lease) error {
 }
 
 // Check is the fence: call it first in a mutation transaction, before any device-row read for
-// update or DML. tx must be that transaction, READ COMMITTED (ErrFenceHandle, ErrFenceIsolation). It TRIES the bucket's lock (ErrFenceBusy if another transaction holds it), then
+// update or DML. tx must be a top-level READ COMMITTED transaction, before its first query
+// (ErrFenceHandle, ErrFenceIsolation). It TRIES the bucket's lock (ErrFenceBusy if another transaction holds it), then
 // requires the lease row to be exactly l and live by the database clock (ErrStaleLease
 // otherwise). On success the lock is held until tx ends, so the lease cannot change under the
 // transaction. Retries and single-member fallbacks must call it again in their own transaction.
@@ -336,6 +337,11 @@ func (f *Fence) Check(tx *gorm.DB, l Lease) error {
 	// ends: a pass here would hold nothing.
 	if !inTransaction(tx) {
 		return fmt.Errorf("%w: Check needs the mutation's own open transaction", ErrFenceHandle)
+	}
+	// PostgreSQL permits this command only at top level and before the first
+	// snapshot. A savepoint rollback could otherwise release the lock we take below.
+	if err := tx.Exec("SET TRANSACTION NOT DEFERRABLE").Error; err != nil {
+		return fmt.Errorf("%w: Check must run before the first query in a top-level transaction: %w", ErrFenceHandle, err)
 	}
 	var got []bool
 	if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", f.LockKey(l.RoutingVersion, l.Bucket)).Scan(&got).Error; err != nil {
