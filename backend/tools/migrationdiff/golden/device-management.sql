@@ -665,6 +665,7 @@ CREATE INDEX ix_device_revoked_certificates_fingerprint ON "device-management".d
 CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_revoked_certificates USING btree (revocation_list_id) WHERE (revocation_list_id IS NOT NULL);
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_devices_tenant_owner_probe ON "device-management".devices USING btree (tenant_id, id);
 CREATE INDEX ix_entity_attributes_deleted_entity ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id) WHERE (deleted_at IS NOT NULL);
 CREATE INDEX ix_entity_attributes_device_orphan_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NULL));
 CREATE INDEX ix_entity_attributes_device_orphan_tombstone_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NOT NULL));
