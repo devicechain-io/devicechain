@@ -62,6 +62,14 @@ type Blocker struct {
 	Reason      Reason
 }
 
+// BlockedError carries the evidence from the attempted raise.
+type BlockedError struct {
+	Blockers []Blocker
+}
+
+func (e *BlockedError) Error() string { return fmt.Sprintf("%v: %v", ErrBlocked, e.Blockers) }
+func (e *BlockedError) Unwrap() error { return ErrBlocked }
+
 type Status struct {
 	Floors   map[string]int64
 	Blockers []Blocker

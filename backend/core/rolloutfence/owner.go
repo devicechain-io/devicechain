@@ -126,6 +126,7 @@ var fenceSchemaV1 = []string{
 		ON dc_rollout_fence.writer_generations
 		FOR EACH ROW EXECUTE FUNCTION dc_rollout_fence.seed_writer_area()`,
 	advertiseSQL,
+	readEvidenceSQL,
 	inventoryBlockersSQL,
 	evaluateInventorySQL,
 	preserveFloorSQL,
@@ -154,6 +155,7 @@ func fenceGrants(servingRole, operatorRole string) []string {
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(text) TO " + serving,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.advertise(text,text,text,text,text,bigint,boolean) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_evidence(text,jsonb) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint) TO " + operator,
 	}
@@ -198,6 +200,7 @@ SELECT NOT roles.owner_can_login
 				OR (acl.grantee = roles.operator AND p.oid IN (
 					'dc_rollout_fence.read_floors(text)'::regprocedure,
 					'dc_rollout_fence.advertise(text,text,text,text,text,bigint,boolean)'::regprocedure,
+					'dc_rollout_fence.read_evidence(text,jsonb)'::regprocedure,
 					'dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint)'::regprocedure,
 					'dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint)'::regprocedure
 				))

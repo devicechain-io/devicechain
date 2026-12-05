@@ -177,7 +177,7 @@ func raiseOutcome(blockers []Blocker, err error) error {
 		return err
 	}
 	if len(blockers) != 0 {
-		return fmt.Errorf("%w: %v", ErrBlocked, blockers)
+		return &BlockedError{Blockers: blockers}
 	}
 	return nil
 }

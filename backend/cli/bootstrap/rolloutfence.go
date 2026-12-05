@@ -1,0 +1,326 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/rolloutfence"
+	"github.com/devicechain-io/dcctl/operator"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+)
+
+type RolloutFenceReport struct {
+	Instance string             `json:"instance"`
+	Areas    []RolloutFenceArea `json:"areas"`
+}
+
+type RolloutFenceArea struct {
+	Area      string                `json:"area"`
+	Floor     int64                 `json:"floor"`
+	NextLevel *int64                `json:"nextLevel"`
+	Processes []RolloutFenceProcess `json:"processes"`
+	Blockers  []RolloutFenceBlocker `json:"blockers"`
+}
+
+type RolloutFenceProcess struct {
+	Pod              string     `json:"pod"`
+	PodUID           string     `json:"podUid"`
+	ReplicaSet       string     `json:"replicaSet"`
+	Container        string     `json:"container"`
+	Incarnation      string     `json:"incarnation"`
+	State            string     `json:"state"`
+	ImageDigest      string     `json:"imageDigest"`
+	AdvertisedDigest string     `json:"advertisedDigest"`
+	ProtocolLevel    *int64     `json:"protocolLevel"`
+	LastHeartbeat    *time.Time `json:"lastHeartbeat"`
+	DrainRecorded    bool       `json:"drainRecorded"`
+}
+
+type RolloutFenceBlocker struct {
+	Pod         string              `json:"pod"`
+	PodUID      string              `json:"podUid"`
+	ReplicaSet  string              `json:"replicaSet"`
+	Incarnation string              `json:"incarnation"`
+	Reason      rolloutfence.Reason `json:"reason"`
+}
+
+type RolloutFenceRaiseResult struct {
+	Instance string                `json:"instance"`
+	Area     string                `json:"area"`
+	Level    int64                 `json:"level"`
+	Outcome  string                `json:"outcome"`
+	Blockers []RolloutFenceBlocker `json:"blockers"`
+}
+
+type fenceLedger interface {
+	Inspect(context.Context, []string, rolloutfence.Observe) (rolloutfence.Inspection, error)
+	Raise(context.Context, map[string]int64, rolloutfence.Observe) error
+}
+
+func RolloutFenceStatus(ctx context.Context, instance, kubeContext string) (RolloutFenceReport, error) {
+	var report RolloutFenceReport
+	err := withRolloutFence(ctx, instance, kubeContext, false, func(inst *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+		areas, err := ResolveEnabledAreas(inst.Spec.Profile, inst.Spec.ExtraFunctionalAreas)
+		if err != nil {
+			return err
+		}
+		if areas == nil {
+			base, err := functionalarea.ResolveEnabled(inst.Spec.Profile, nil)
+			if err != nil {
+				return err
+			}
+			for _, area := range base {
+				areas = append(areas, string(area))
+			}
+		}
+		report, err = inspectRolloutFence(ctx, instance, areas, ledger, inventory)
+		return err
+	})
+	return report, err
+}
+
+func RaiseRolloutFence(ctx context.Context, instance, kubeContext, area string, level int64) (RolloutFenceRaiseResult, error) {
+	if !functionalarea.Known(functionalarea.FunctionalArea(area)) || level <= 0 {
+		return RolloutFenceRaiseResult{}, errors.New("rollout fence raise requires a known functional area and a positive level")
+	}
+	var result RolloutFenceRaiseResult
+	err := withRolloutFence(ctx, instance, kubeContext, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+		var err error
+		result, err = raiseRolloutFence(ctx, instance, area, level, ledger, inventory)
+		return err
+	})
+	return result, err
+}
+
+func raiseRolloutFence(ctx context.Context, instance, area string, level int64, ledger fenceLedger, inventory *fenceInventory) (RolloutFenceRaiseResult, error) {
+	result := RolloutFenceRaiseResult{Instance: instance, Area: area, Level: level, Blockers: []RolloutFenceBlocker{}}
+	err := ledger.Raise(ctx, map[string]int64{area: level}, inventory.observe)
+	var refused *rolloutfence.BlockedError
+	switch {
+	case err == nil:
+		result.Outcome = "committed"
+	case errors.As(err, &refused):
+		result.Outcome = "blocked"
+		pods := indexFencePods(inventory.pods)
+		for _, blocker := range refused.Blockers {
+			result.Blockers = append(result.Blockers, describeFenceBlocker(blocker, pods))
+		}
+	case errors.Is(err, rolloutfence.ErrWritersBusy):
+		result.Outcome = "writers_busy"
+	case errors.Is(err, rolloutfence.ErrLowerFloor):
+		result.Outcome = "lower_floor"
+	default:
+		result.Outcome = "failed"
+	}
+	return result, err
+}
+
+func withRolloutFence(ctx context.Context, instance, kubeContext string, write bool,
+	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
+) error {
+	if err := ValidateInstanceName(instance); err != nil {
+		return err
+	}
+	binding, source := ResolveBinding(Options{Instance: instance, KubeContext: kubeContext})
+	if err := refuseUnreadable(source, instance); err != nil {
+		return err
+	}
+	if err := RefuseConflictingContext(source, binding, kubeContext, instance); err != nil {
+		return err
+	}
+	dyn, _, typed, err := kubeClients(binding.KubeContext)
+	if err != nil {
+		return err
+	}
+	uid, err := ClusterUID(ctx, typed)
+	if err != nil {
+		return err
+	}
+	if err := RefuseInstanceOnAnotherCluster(instance, binding, uid); err != nil {
+		return err
+	}
+	inventory := &fenceInventory{kube: typed}
+	if write {
+		ns, err := operator.Namespace()
+		if err != nil {
+			return err
+		}
+		claim, err := AcquireClaim(ctx, typed, ns, instance, binding.KubeContext)
+		if err != nil {
+			return err
+		}
+		defer giveBackUpgradeClaim(ctx, claim)
+		inventory.checkHeld = claim.CheckHeld
+	}
+	inst, err := readInstanceCR(ctx, dyn, instance)
+	if err != nil {
+		return err
+	}
+	if write && inst.DeletionTimestamp != nil {
+		return fmt.Errorf("instance %q is being deleted", instance)
+	}
+	rec, err := readInstallRecord(ctx, typed, uid)
+	if err != nil {
+		return err
+	}
+	return withFenceOperatorLogin(ctx, binding.KubeContext, dyn, typed, inst, rec.Outputs.Rdb, func(ledger *rolloutfence.Ledger) error {
+		return run(inst, ledger, inventory)
+	})
+}
+
+func withFenceOperatorLogin(ctx context.Context, kubeContext string, dyn dynamic.Interface, typed kubernetes.Interface,
+	inst *dcv1beta1.Instance, rdb ClusterRdb, run func(*rolloutfence.Ledger) error,
+) error {
+	instance := inst.Name
+	namespace, name := InstanceNamespace(instance), areaDatabaseSecretName(instance, rolloutfence.OperatorLoginKey)
+	secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("rollout fence operator credentials are missing for %q; run dcctl upgrade to provision them", instance)
+	}
+	if err != nil {
+		return fmt.Errorf("reading the rollout fence operator credentials: %w", err)
+	}
+	if reason := foreignReason(readOwnership(secret), instanceOwner(instance, string(inst.UID))); reason != "" {
+		return &ErrForeignSecret{namespace, name, reason}
+	}
+	role, password := string(secret.Data[secretKeyUsername]), string(secret.Data[secretKeyPassword])
+	if role != rolloutfence.LoginRoleName(instance, rolloutfence.OperatorLoginKey) || password == "" {
+		return fmt.Errorf("Secret %s/%s lacks the instance's rollout fence operator login", namespace, name)
+	}
+	cluster, err := dyn.Resource(clusterGVR).Namespace(rdb.Namespace).Get(ctx, rdb.ClusterName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("reading the rollout fence control database Cluster: %w", err)
+	}
+	primary, _, err := unstructured.NestedString(cluster.Object, "status", "currentPrimary")
+	if err != nil || primary == "" {
+		return fmt.Errorf("the rollout fence control database Cluster %s/%s has no known primary", rdb.Namespace, rdb.ClusterName)
+	}
+	restCfg, err := RestConfig(kubeContext)
+	if err != nil {
+		return err
+	}
+	port, stop, err := forwardPortCtx(ctx, restCfg, rdb.Namespace, primary, 5432)
+	if err != nil {
+		return fmt.Errorf("opening a port-forward to the rollout fence control database: %w", err)
+	}
+	defer stop()
+	conn, err := pgx.ParseConfig(localPostgresURL(role, password, port, instance))
+	if err != nil {
+		return errors.New("could not configure the rollout fence operator login")
+	}
+	db := stdlib.OpenDB(*conn)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	connect, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = db.PingContext(connect)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("connecting to the control database as fence operator %q: %w", role, err)
+	}
+	ledger, err := rolloutfence.NewOperatorLedger(db, instance)
+	if err != nil {
+		return err
+	}
+	return run(ledger)
+}
+
+type fenceProcessKey struct{ area, uid, incarnation string }
+
+func indexFencePods(pods []fencePod) map[fenceProcessKey]fencePod {
+	out := make(map[fenceProcessKey]fencePod, len(pods))
+	for _, pod := range pods {
+		out[fenceProcessKey{pod.Area, pod.PodUID, pod.Incarnation}] = pod
+	}
+	return out
+}
+
+func describeFenceBlocker(b rolloutfence.Blocker, pods map[fenceProcessKey]fencePod) RolloutFenceBlocker {
+	p := pods[fenceProcessKey{b.Area, b.PodUID, b.Incarnation}]
+	return RolloutFenceBlocker{Pod: p.name, PodUID: b.PodUID, ReplicaSet: p.replicaSet, Incarnation: b.Incarnation, Reason: b.Reason}
+}
+
+func inspectRolloutFence(ctx context.Context, instance string, areas []string, ledger fenceLedger, inventory *fenceInventory) (RolloutFenceReport, error) {
+	inspection, err := ledger.Inspect(ctx, areas, inventory.observe)
+	if err != nil {
+		return RolloutFenceReport{}, err
+	}
+	report := RolloutFenceReport{Instance: instance, Areas: make([]RolloutFenceArea, 0, len(inspection.Floors))}
+	index := make(map[string]int, len(inspection.Floors))
+	for _, area := range slices.Sorted(maps.Keys(inspection.Floors)) {
+		row := RolloutFenceArea{
+			Area: area, Floor: inspection.Floors[area], Processes: []RolloutFenceProcess{}, Blockers: []RolloutFenceBlocker{},
+		}
+		if next, ok := inspection.NextLevels[area]; ok {
+			row.NextLevel = &next
+		}
+		index[area] = len(report.Areas)
+		report.Areas = append(report.Areas, row)
+	}
+	pods := indexFencePods(inventory.pods)
+	processes := make(map[fenceProcessKey]RolloutFenceProcess, len(pods)+len(inspection.Evidence))
+	for k, p := range pods {
+		processes[k] = RolloutFenceProcess{
+			Pod: p.name, PodUID: p.PodUID, ReplicaSet: p.replicaSet, Container: p.container, Incarnation: p.Incarnation,
+			State: fenceState(p.State), ImageDigest: p.ImageDigest,
+		}
+	}
+	for _, evidence := range inspection.Evidence {
+		k := fenceProcessKey{evidence.Area, evidence.PodUID, evidence.Incarnation}
+		p, observed := processes[k]
+		if !observed {
+			p = RolloutFenceProcess{PodUID: evidence.PodUID, Incarnation: evidence.Incarnation, State: "unobserved"}
+		}
+		p.AdvertisedDigest, p.DrainRecorded = evidence.ImageDigest, evidence.Drained
+		if evidence.Level > 0 {
+			p.ProtocolLevel = &evidence.Level
+		}
+		if evidence.LastSeenMillis > 0 {
+			instant := time.UnixMilli(evidence.LastSeenMillis).UTC()
+			p.LastHeartbeat = &instant
+		}
+		processes[k] = p
+	}
+	for key, p := range processes {
+		i := index[key.area]
+		report.Areas[i].Processes = append(report.Areas[i].Processes, p)
+	}
+	for _, b := range inspection.Blockers {
+		i := index[b.Area]
+		report.Areas[i].Blockers = append(report.Areas[i].Blockers, describeFenceBlocker(b, pods))
+	}
+	for i := range report.Areas {
+		slices.SortFunc(report.Areas[i].Processes, func(a, b RolloutFenceProcess) int {
+			return cmp.Or(cmp.Compare(a.PodUID, b.PodUID), cmp.Compare(a.Incarnation, b.Incarnation))
+		})
+	}
+	return report, nil
+}
+
+func fenceState(state rolloutfence.ProcessState) string {
+	switch state {
+	case rolloutfence.Running:
+		return "running"
+	case rolloutfence.Terminating:
+		return "terminating"
+	case rolloutfence.Drained:
+		return "drained"
+	default:
+		return "not_running"
+	}
+}

@@ -144,6 +144,23 @@ BEGIN
 END
 $fence$`
 
+// Evidence is available only to the fence operator, through a read-only routine.
+const readEvidenceSQL = `
+CREATE OR REPLACE FUNCTION dc_rollout_fence.read_evidence(p_instance text, p_areas jsonb)
+RETURNS TABLE (area text, pod_uid text, incarnation text, image_digest text,
+	level bigint, last_seen_millis bigint, drained boolean)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, dc_rollout_fence, pg_temp
+AS $fence$
+	SELECT a.area, a.pod_uid, a.incarnation,
+		CASE WHEN a.trusted AND a.image_digest <> 'drained' THEN a.image_digest ELSE '' END,
+		CASE WHEN a.trusted THEN a.level ELSE 0 END,
+		CASE WHEN a.last_seen <> 1 THEN a.last_seen ELSE 0 END,
+		a.drain_trusted
+	FROM dc_rollout_fence.rollout_protocol_advertisements AS a
+	WHERE a.instance = p_instance AND p_instance = current_database() AND p_areas ? a.area
+$fence$`
+
 // The status path evaluates an inventory against a single read-only snapshot.
 const inventoryBlockersSQL = `
 CREATE OR REPLACE FUNCTION dc_rollout_fence.inventory_blockers(

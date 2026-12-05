@@ -12,8 +12,30 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+// DefaultHeartbeatLifetime is the evidence validity window for the operator
+// and for registrars that participate in the live fence.
+const DefaultHeartbeatLifetime = time.Minute
+
+// NewOperatorLedger uses an existing connection pool authenticated as the
+// instance's fence operator. The caller owns the pool.
+func NewOperatorLedger(db *sql.DB, instance string) (*Ledger, error) {
+	if db == nil {
+		return nil, errors.New("rollout fence: operator database pool required")
+	}
+	gormDB, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{
+		DisableAutomaticPing: true,
+		Logger:               logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return NewLedger(gormDB, instance, DefaultHeartbeatLifetime)
+}
 
 var (
 	ErrWriterTransaction = errors.New("rollout fence: writer must supply its outermost open transaction")
@@ -121,6 +143,12 @@ func (l *Ledger) evaluateInventory(ctx context.Context, tx *gorm.DB, required ma
 	if err != nil {
 		return nil, fmt.Errorf("rollout fence: observe processes: %w", err)
 	}
+	return l.evaluateProcesses(ctx, tx, required, processes, query)
+}
+
+func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required map[string]int64, processes []Process,
+	query string,
+) ([]Blocker, error) {
 	if processes == nil {
 		processes = []Process{}
 	}

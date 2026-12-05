@@ -48,6 +48,9 @@ func TestFenceSQLContracts(t *testing.T) {
 		require.Contains(t, statusQuery, "dc_rollout_fence.inventory_blockers(")
 		require.Contains(t, inventoryBlockersSQL, "STABLE SECURITY DEFINER")
 		require.NotRegexp(t, `(?mi)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b`, inventoryBlockersSQL)
+		require.Contains(t, readEvidenceSQL, "STABLE SECURITY DEFINER")
+		require.Contains(t, readEvidenceSQL, "a.instance = p_instance AND p_instance = current_database() AND p_areas ? a.area")
+		require.NotRegexp(t, `(?mi)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b`, readEvidenceSQL)
 	})
 	t.Run("savepoint detection", func(t *testing.T) {
 		require.Contains(t, checkWriterQuery, "FROM pg_catalog.pg_export_snapshot()")
@@ -116,7 +119,7 @@ func TestFenceWriterSQLUsesAuthenticatedGenerationAndLocksFloor(t *testing.T) {
 }
 
 func TestFenceDefinerRoutinesPinSearchPath(t *testing.T) {
-	for _, statement := range []string{readFloorsSQL, checkWriterSQL, enforceWriterSQL, advertiseSQL, inventoryBlockersSQL, evaluateInventorySQL} {
+	for _, statement := range []string{readFloorsSQL, checkWriterSQL, enforceWriterSQL, advertiseSQL, readEvidenceSQL, inventoryBlockersSQL, evaluateInventorySQL} {
 		require.Contains(t, statement, "SECURITY DEFINER")
 		require.Contains(t, statement, "SET search_path = pg_catalog, dc_rollout_fence, pg_temp")
 	}

@@ -41,6 +41,7 @@ dcctl [command]
 * [dcctl relationship](#dcctl-relationship)	 - Add, list and remove typed entity relationships
 * [dcctl resgen](#dcctl-resgen)	 - Generate configuration resources
 * [dcctl restore](#dcctl-restore)	 - Verify a backup and print a restore plan, or restore its object store
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect and raise an instance's protocol floors
 * [dcctl secrets](#dcctl-secrets)	 - Inspect and verify instance secret material
 * [dcctl setup](#dcctl-setup)	 - Preview. Guided set-up: a cluster, then an instance on it
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
@@ -3875,6 +3876,79 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+
+## dcctl rollout-fence {#dcctl-rollout-fence}
+
+Inspect and raise an instance's protocol floors
+
+### Options
+
+```
+  -h, --help                  help for rollout-fence
+      --instance string       Instance ID
+      --json                  Print machine-readable JSON
+      --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl rollout-fence raise](#dcctl-rollout-fence-raise)	 - Commit an area's protocol floor once its process evidence qualifies
+* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Show floors, process evidence and blockers for the next protocol level
+
+## dcctl rollout-fence raise {#dcctl-rollout-fence-raise}
+
+Commit an area's protocol floor once its process evidence qualifies
+
+```
+dcctl rollout-fence raise [flags]
+```
+
+### Options
+
+```
+      --area string   Functional area to advance
+  -h, --help          help for raise
+      --level int     Positive protocol level to commit
+```
+
+### Options inherited from parent commands
+
+```
+      --instance string       Instance ID
+      --json                  Print machine-readable JSON
+      --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
+```
+
+### SEE ALSO
+
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect and raise an instance's protocol floors
+
+## dcctl rollout-fence status {#dcctl-rollout-fence-status}
+
+Show floors, process evidence and blockers for the next protocol level
+
+```
+dcctl rollout-fence status [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for status
+```
+
+### Options inherited from parent commands
+
+```
+      --instance string       Instance ID
+      --json                  Print machine-readable JSON
+      --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
+```
+
+### SEE ALSO
+
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect and raise an instance's protocol floors
 
 ## dcctl secrets {#dcctl-secrets}
 

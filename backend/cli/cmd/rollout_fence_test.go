@@ -1,0 +1,104 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/rolloutfence"
+	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRolloutFenceCommandsRegistered(t *testing.T) {
+	for _, name := range []string{"status", "raise"} {
+		command, args, err := rootCmd.Find([]string{"rollout-fence", name})
+		if err != nil || len(args) != 0 || command.CommandPath() != "dcctl rollout-fence "+name {
+			t.Fatalf("rollout-fence %s is unavailable: args=%v err=%v", name, args, err)
+		}
+	}
+}
+
+func TestRolloutFenceStatusJSON(t *testing.T) {
+	next, protocol := int64(3), int64(2)
+	heartbeat := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	cmd := newRolloutFenceCommand(func(_ context.Context, instance, kubeContext string) (bootstrap.RolloutFenceReport, error) {
+		require.Equal(t, "lab", instance)
+		require.Equal(t, "prod", kubeContext)
+		return bootstrap.RolloutFenceReport{Instance: instance, Areas: []bootstrap.RolloutFenceArea{{
+			Area: "event-management", Floor: 2, NextLevel: &next,
+			Processes: []bootstrap.RolloutFenceProcess{{
+				Pod: "event-old", PodUID: "old-uid", ReplicaSet: "old", Container: "event-management",
+				Incarnation: "containerd://abc", State: "running", ImageDigest: "old-digest",
+				AdvertisedDigest: "old-digest", ProtocolLevel: &protocol, LastHeartbeat: &heartbeat,
+			}},
+			Blockers: []bootstrap.RolloutFenceBlocker{{
+				Pod: "event-old", PodUID: "old-uid", ReplicaSet: "old", Incarnation: "containerd://abc",
+				Reason: rolloutfence.StaleAdvertisement,
+			}},
+		}}}, nil
+	}, nil)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"status", "--instance", "lab", "--kube-context", "prod", "--json"})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.JSONEq(t, `{
+		"instance":"lab","areas":[{
+			"area":"event-management","floor":2,"nextLevel":3,
+			"processes":[{
+				"pod":"event-old","podUid":"old-uid","replicaSet":"old","container":"event-management",
+				"incarnation":"containerd://abc","state":"running","imageDigest":"old-digest",
+				"advertisedDigest":"old-digest","protocolLevel":2,"lastHeartbeat":"2026-12-05T00:00:00Z","drainRecorded":false
+			}],
+			"blockers":[{"pod":"event-old","podUid":"old-uid","replicaSet":"old","incarnation":"containerd://abc","reason":"stale advertisement"}]
+		}]
+	}`, out.String())
+}
+
+func TestRolloutFenceRaiseWritersBusy(t *testing.T) {
+	cmd := newRolloutFenceCommand(nil, func(_ context.Context, instance, kubeContext, area string, level int64) (bootstrap.RolloutFenceRaiseResult, error) {
+		require.Equal(t, "lab", instance)
+		require.Empty(t, kubeContext)
+		require.Equal(t, "event-management", area)
+		require.EqualValues(t, 3, level)
+		return bootstrap.RolloutFenceRaiseResult{
+			Instance: instance, Area: area, Level: level, Outcome: "writers_busy", Blockers: []bootstrap.RolloutFenceBlocker{},
+		}, fmt.Errorf("locked: %w", rolloutfence.ErrWritersBusy)
+	})
+	var out, stderr bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3", "--json"})
+	err := cmd.ExecuteContext(t.Context())
+	require.ErrorIs(t, err, rolloutfence.ErrWritersBusy)
+	require.Equal(t, 1, exitCode(err))
+	require.Contains(t, stderr.String(), "writers busy, retry the raise after active write transactions finish")
+	require.JSONEq(t, `{"instance":"lab","area":"event-management","level":3,"outcome":"writers_busy","blockers":[]}`, out.String())
+}
+
+func TestRolloutFenceRaisePrintsBlockingProcess(t *testing.T) {
+	cmd := newRolloutFenceCommand(nil, func(_ context.Context, instance, _, area string, level int64) (bootstrap.RolloutFenceRaiseResult, error) {
+		return bootstrap.RolloutFenceRaiseResult{
+			Instance: instance, Area: area, Level: level, Outcome: "blocked",
+			Blockers: []bootstrap.RolloutFenceBlocker{{
+				Pod: "event-old", PodUID: "old-uid", ReplicaSet: "old", Incarnation: "containerd://abc",
+				Reason: rolloutfence.MissingAdvertisement,
+			}},
+		}, rolloutfence.ErrBlocked
+	})
+	var out, stderr bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3"})
+	err := cmd.ExecuteContext(t.Context())
+	require.ErrorIs(t, err, rolloutfence.ErrBlocked)
+	require.Equal(t, 1, exitCode(err))
+	require.Empty(t, out.String())
+	require.Contains(t, stderr.String(), "pod=\"event-old\" uid=old-uid replicaSet=\"old\" incarnation=\"containerd://abc\"")
+	require.Contains(t, stderr.String(), "missing advertisement")
+}

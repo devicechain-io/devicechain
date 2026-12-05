@@ -122,6 +122,7 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 			"UPDATE dc_rollout_fence.rollout_protocol_floors SET level = 999",
 			"TRUNCATE dc_rollout_fence.rollout_protocol_floors",
 			"DELETE FROM dc_rollout_fence.rollout_protocol_advertisements",
+			"SELECT * FROM dc_rollout_fence.read_evidence(current_database(), '[]')",
 			"SELECT dc_rollout_fence.evaluate_inventory(current_database(), '{}', '[]', 60000)",
 		} {
 			require.True(t, postgresCode(db.Exec(statement).Error, "42501"), statement)
@@ -158,6 +159,21 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 			}
 			return err
 		}, &sql.TxOptions{ReadOnly: true}))
+	})
+	t.Run("operator evidence", func(t *testing.T) {
+		unregistered := process(eventArea, "inspect-only")
+		report, err := ops.Inspect(ctx, []string{eventArea}, observed(pod, unregistered))
+		require.NoError(t, err)
+		require.Equal(t, report.Floors[eventArea]+1, report.NextLevels[eventArea])
+		require.Contains(t, report.Blockers, Blocker{eventArea, unregistered.PodUID, unregistered.Incarnation, MissingAdvertisement})
+		require.Len(t, report.Evidence, 1)
+		evidence := report.Evidence[0]
+		require.Equal(t, pod.PodUID, evidence.PodUID)
+		require.Equal(t, pod.Incarnation, evidence.Incarnation)
+		require.Equal(t, pod.ImageDigest, evidence.ImageDigest)
+		require.EqualValues(t, 4, evidence.Level)
+		require.Positive(t, evidence.LastSeenMillis)
+		require.False(t, evidence.Drained)
 	})
 	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed()), ErrBlocked)
 	require.NoError(t, reader.Refresh(ctx))
