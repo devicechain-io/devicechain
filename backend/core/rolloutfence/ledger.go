@@ -121,10 +121,9 @@ func (l *Ledger) floors(db *gorm.DB, areas []string) (map[string]int64, error) {
 	return floors, nil
 }
 
-// Raise commits all requested floors together. The caller must hold the
-// instance operation lease and supply a trusted process inventory. Before a
-// feature consumes a floor, every eligible writer must acknowledge the rollout
-// epoch and its database write guard must be verified and acknowledged.
+// Raise prepares or resumes an epoch and commits all requested floors together
+// after the guards acknowledge it. The caller holds the instance operation
+// lease and supplies fresh process inventory for prepare and commit.
 func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe Observe) error {
 	required = maps.Clone(required)
 	if !validRequirements(required) || observe == nil {
@@ -135,6 +134,8 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 		blockers, err := l.raisePostgres(ctx, required, areas, observe)
 		return raiseOutcome(blockers, err)
 	}
+	// The SQLite evidence fixture exercises inventory and atomic floor writes.
+	// The durable epoch and authenticated writer protocol run on PostgreSQL.
 	var blockers []Blocker
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := l.lock(tx); err != nil {

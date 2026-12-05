@@ -25,6 +25,7 @@ func TestFencePostgresCIRequiresTheLiveSuite(t *testing.T) {
 	for _, required := range []string{
 		`-run Postgres ./rolloutfence`,
 		`--- PASS: TestFencePostgresOwnershipAndWriterExclusion (`,
+		`--- PASS: TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements (`,
 		`grep -q -- '--- SKIP' <<<"$fence_pg_out"`,
 	} {
 		require.True(t, strings.Contains(string(script), required), "real-server gate lacks %q", required)
@@ -75,6 +76,7 @@ func TestFenceServingGrantsAreExecuteOnly(t *testing.T) {
 		require.Contains(t, []string{
 			`GRANT USAGE ON SCHEMA dc_rollout_fence TO "fence-serving"`,
 			`GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO "fence-serving"`,
+			`GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floor_state(text) TO "fence-serving"`,
 			`GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(text) TO "fence-serving"`,
 		}, statement)
 	}
@@ -93,22 +95,42 @@ func TestFenceWriterSQLUsesAuthenticatedGenerationAndLocksFloor(t *testing.T) {
 }
 
 func TestFenceDefinerRoutinesPinSearchPath(t *testing.T) {
-	for _, statement := range []string{readFloorsSQL, checkWriterSQL, enforceWriterSQL, advertiseSQL, readEvidenceSQL, inventoryBlockersSQL, evaluateInventorySQL} {
+	for _, statement := range []string{
+		readFloorsSQL, readFloorStateSQL, checkWriterSQL, enforceWriterSQL, advertiseSQL, readEvidenceSQL,
+		inventoryBlockersSQL, recordInventorySQL, prepareRaiseSQL, commitRaiseSQL, abortRaiseSQL,
+		legacyEvaluateInventorySQL, registerGuardSQL, acknowledgeGuardSQL, guardGapsSQL,
+	} {
 		require.Contains(t, statement, "SECURITY DEFINER")
 		require.Contains(t, statement, "SET search_path = pg_catalog, dc_rollout_fence, pg_temp")
 	}
-	require.Contains(t, evaluateInventorySQL, "WHERE f.level < EXCLUDED.level")
-	require.Contains(t, evaluateInventorySQL, "IF v_blockers = '[]'::jsonb")
+	require.Contains(t, commitRaiseSQL, "WHERE f.level < EXCLUDED.level")
+	require.Contains(t, commitRaiseSQL, "IF v_blockers = '[]'::jsonb")
 	require.Contains(t, preserveFloorSQL, "NEW.level < OLD.level")
 	require.Contains(t, advertiseSQL, "clock_timestamp()")
 	require.Contains(t, advertiseSQL, "a.incarnation = p_incarnation AND a.trusted")
 	require.Contains(t, advertiseSQL, "AND a.image_digest = p_digest AND a.level = p_level")
 }
 
-// A release that wires a floor consumer must first account for every writer:
-// epoch acknowledgement and database guard acknowledgement are required before
-// the raise can safely drive a feature.
+// The fast release gate checks the database entry points. Migration-diff
+// requires the matching real-server controls to pass on every supported major.
 func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t *testing.T) {
+	require.Contains(t, prepareRaiseSQL, "IF v_targets <> p_required THEN")
+	require.Contains(t, prepareRaiseSQL, "SELECT o.epoch, o.targets INTO epoch, v_targets")
+	require.Contains(t, prepareRaiseSQL, "VALUES (p_required, 'pending') RETURNING o.epoch INTO epoch")
+	require.Contains(t, prepareRaiseSQL, "UPDATE dc_rollout_fence.fence_state SET revision = revision + 1")
+	require.NotContains(t, prepareRaiseSQL, "INSERT INTO dc_rollout_fence.rollout_protocol_floors")
+	require.NotContains(t, recordInventorySQL, "INSERT INTO dc_rollout_fence.rollout_protocol_floors")
+	require.NotContains(t, legacyEvaluateInventorySQL, "INSERT INTO dc_rollout_fence.rollout_protocol_floors")
+	require.Contains(t, checkWriterSQL, "WHERE state = 'pending' AND targets ? p_area")
+	require.Contains(t, readFloorStateSQL, "WHERE o.state = 'pending'")
+	require.Contains(t, acknowledgeGuardSQL, "AND dc_rollout_fence.guard_installed(area, protected_table)")
+	require.Contains(t, guardGapsSQL, "g.ack_epoch IS DISTINCT FROM p_epoch")
+	gaps := strings.Index(commitRaiseSQL, "IF EXISTS (SELECT FROM dc_rollout_fence.guard_gaps(p_epoch)) THEN")
+	publish := strings.Index(commitRaiseSQL, "INSERT INTO dc_rollout_fence.rollout_protocol_floors")
+	require.GreaterOrEqual(t, gaps, 0)
+	require.Greater(t, publish, gaps)
+
+	// Feature wiring adds an explicit allowance with its own guard controls.
 	root := filepath.Join("..", "..", "..", "backend")
 	allowed := map[string]bool{
 		"cli/bootstrap/areadbrole.go":             true,
@@ -140,7 +162,7 @@ func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t
 			return err
 		}
 		if importsRolloutFence(source) {
-			t.Errorf("%s imports the rollout fence: epoch and database guard acknowledgements are required before enabling floor consumers", rel)
+			t.Errorf("%s imports the rollout fence: add verified feature guard coverage before enabling this floor consumer", rel)
 		}
 		return nil
 	})

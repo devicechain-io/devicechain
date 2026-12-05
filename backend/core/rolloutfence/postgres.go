@@ -69,6 +69,9 @@ func CheckWriter(ctx context.Context, tx *gorm.DB, area string) error {
 	if postgresCode(err, "P0F01") {
 		return fmt.Errorf("%w: %w", ErrWriterBelowFloor, err)
 	}
+	if postgresCode(err, "P0F05") {
+		return fmt.Errorf("%w: %w", ErrWriterPending, err)
+	}
 	if err != nil {
 		return fmt.Errorf("rollout fence: check writer: %w", err)
 	}
@@ -85,8 +88,8 @@ func postgresCode(err error, code string) bool {
 const (
 	raiseAttempts = 3
 	raiseDeadline = 3 * time.Second
-	raiseQuery    = "SELECT dc_rollout_fence.evaluate_inventory(?, ?::jsonb, ?::jsonb, ?)::text"
 	statusQuery   = "SELECT dc_rollout_fence.inventory_blockers(?, ?::jsonb, ?::jsonb, ?)::text"
+	commitQuery   = "SELECT dc_rollout_fence.commit_raise(?, ?, ?::jsonb, ?)::text"
 )
 
 func retryRaise(ctx context.Context, attempt func(context.Context) error) error {
@@ -110,26 +113,58 @@ func retryRaise(ctx context.Context, attempt func(context.Context) error) error 
 }
 
 func (l *Ledger) raisePostgres(ctx context.Context, required map[string]int64, areas []string, observe Observe) ([]Blocker, error) {
-	floors, err := l.floors(l.db.WithContext(ctx), areas)
+	epoch, blockers, err := l.preparePostgres(ctx, required, areas, observe)
+	if err != nil || len(blockers) != 0 || epoch == 0 {
+		return blockers, err
+	}
+	if err := l.waitForGuards(ctx, epoch); err != nil {
+		return nil, err
+	}
+	processes, err := l.observePostgres(ctx, l.db.WithContext(ctx), slices.Sorted(maps.Keys(required)), observe)
 	if err != nil {
 		return nil, err
 	}
+	inventory, err := marshalInventory(processes)
+	if err != nil {
+		return nil, err
+	}
+	var result string
+	err = retryRaise(ctx, func(ctx context.Context) error {
+		return l.db.WithContext(ctx).Raw(commitQuery, l.instance, epoch, inventory, l.lifetime.Milliseconds()).Row().Scan(&result)
+	})
+	return decodeInventoryResult(result, err)
+}
+
+func (l *Ledger) preparePostgres(ctx context.Context, required map[string]int64, areas []string, observe Observe) (int64, []Blocker, error) {
+	floors, err := l.floors(l.db.WithContext(ctx), areas)
+	if err != nil {
+		return 0, nil, err
+	}
 	removeCommitted(required, floors)
 	if len(required) == 0 {
-		return nil, nil
+		return 0, nil, nil
 	}
 	areas = slices.Sorted(maps.Keys(required))
 	processes, err := l.observePostgres(ctx, l.db.WithContext(ctx), areas, observe)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-
-	var blockers []Blocker
+	inventory, err := marshalInventory(processes)
+	if err != nil {
+		return 0, nil, err
+	}
+	levels, err := json.Marshal(required)
+	if err != nil {
+		return 0, nil, err
+	}
+	var epoch int64
+	var result string
 	err = retryRaise(ctx, func(ctx context.Context) error {
-		blockers, err = l.evaluateProcesses(ctx, l.db, required, processes, raiseQuery)
-		return err
+		return l.db.WithContext(ctx).Raw("SELECT epoch, blockers::text FROM dc_rollout_fence.prepare_raise(?, ?::jsonb, ?::jsonb, ?)",
+			l.instance, string(levels), inventory, l.lifetime.Milliseconds()).Row().Scan(&epoch, &result)
 	})
-	return blockers, err
+	blockers, err := decodeInventoryResult(result, err)
+	return epoch, blockers, err
 }
 
 func removeCommitted(required, floors map[string]int64) {
@@ -148,7 +183,7 @@ func (l *Ledger) statusPostgres(ctx context.Context, required map[string]int64, 
 		if err != nil {
 			return err
 		}
-		status.Floors, err = l.floors(tx, areas)
+		status.Floors, status.Pending, err = l.floorState(tx, areas)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -182,10 +217,7 @@ func (l *Ledger) observePostgres(ctx context.Context, db *gorm.DB, areas []strin
 func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required map[string]int64, processes []Process,
 	query string,
 ) ([]Blocker, error) {
-	if processes == nil {
-		processes = []Process{}
-	}
-	inventory, err := json.Marshal(processes)
+	inventory, err := marshalInventory(processes)
 	if err != nil {
 		return nil, err
 	}
@@ -194,12 +226,24 @@ func (l *Ledger) evaluateProcesses(ctx context.Context, tx *gorm.DB, required ma
 		return nil, err
 	}
 	var result string
-	err = tx.WithContext(ctx).Raw(query, l.instance, string(levels), string(inventory), l.lifetime.Milliseconds()).Row().Scan(&result)
+	err = tx.WithContext(ctx).Raw(query, l.instance, string(levels), inventory, l.lifetime.Milliseconds()).Row().Scan(&result)
+	return decodeInventoryResult(result, err)
+}
+
+func marshalInventory(processes []Process) (string, error) {
+	if processes == nil {
+		processes = []Process{}
+	}
+	inventory, err := json.Marshal(processes)
+	return string(inventory), err
+}
+
+func decodeInventoryResult(result string, err error) ([]Blocker, error) {
 	if postgresCode(err, "P0F02") {
 		return nil, fmt.Errorf("%w: %w", ErrLowerFloor, err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("rollout fence: evaluate process inventory: %w", err)
+		return nil, fmt.Errorf("rollout fence: evaluate process inventory: %w", epochError(err))
 	}
 	var blockers []Blocker
 	if err := json.Unmarshal([]byte(result), &blockers); err != nil {

@@ -105,6 +105,7 @@ func (e *BlockedError) Unwrap() error { return ErrBlocked }
 
 type Status struct {
 	Floors   map[string]int64
+	Pending  map[string]PendingRaise
 	Blockers []Blocker
 }
 

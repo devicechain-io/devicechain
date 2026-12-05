@@ -70,6 +70,7 @@ func TestEverySelectorInstanceFlagComesWithServer(t *testing.T) {
 		"dcctl secrets escrow verify":           "names the instance an escrow artifact is checked against",
 		"dcctl rollout-fence":                   "names a Kubernetes Instance and handles errors for its cluster commands",
 		"dcctl rollout-fence help":              "inherits the Kubernetes Instance flag from rollout-fence",
+		"dcctl rollout-fence abort":             "names the Kubernetes Instance whose pending fence operation is aborted",
 		"dcctl rollout-fence raise":             "names the Kubernetes Instance whose control database holds the fence",
 		"dcctl rollout-fence status":            "names the Kubernetes Instance whose control database and workloads are inspected",
 	}

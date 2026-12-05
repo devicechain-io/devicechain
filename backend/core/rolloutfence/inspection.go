@@ -45,7 +45,7 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 	var report Inspection
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		report.Floors, err = l.floors(tx, nil)
+		report.Floors, report.Pending, err = l.floorState(tx, nil)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,9 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 		allAreas := slices.Sorted(maps.Keys(report.Floors))
 		report.NextLevels = make(map[string]int64, len(allAreas))
 		for area, floor := range report.Floors {
-			if floor < math.MaxInt64 {
+			if pending, ok := report.Pending[area]; ok {
+				report.NextLevels[area] = pending.Target
+			} else if floor < math.MaxInt64 {
 				report.NextLevels[area] = floor + 1
 			}
 		}

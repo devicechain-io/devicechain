@@ -28,6 +28,7 @@ const (
 	fenceBlocked         = 3
 	fenceWritersBusy     = 4
 	fenceLowerFloor      = 5
+	fenceGuardsMissing   = 6
 )
 
 type fenceCommandError struct {
@@ -51,7 +52,7 @@ func newRolloutFenceCommand(
 	var level int64
 	var legacyJSON bool
 	const statusExitHelp = "Exit code 0 means success, 1 an operational failure, and 2 invalid arguments."
-	const raiseExitHelp = statusExitHelp + " A raise exits with 3 when process evidence blocks it, 4 when writers are busy, and 5 when the database refuses the floor update."
+	const raiseExitHelp = statusExitHelp + " A raise exits with 3 when process evidence blocks it, 4 when writers are busy, 5 when the database refuses a floor decrease, and 6 when guards have not acknowledged the pending epoch."
 	root := &cobra.Command{
 		Use:   "rollout-fence",
 		Short: "Inspect an instance's protocol floors",
@@ -126,7 +127,7 @@ func newRolloutFenceCommand(
 	advance := &cobra.Command{
 		Use:    "raise",
 		Short:  "Preview. Commit an area's protocol floor",
-		Long:   "Preview. Commit an area's protocol floor once its process evidence qualifies.\n\n" + raiseExitHelp,
+		Long:   "Preview. Prepare or resume an epoch and commit its protocol floor after process and database guard checks pass.\n\n" + raiseExitHelp,
 		Hidden: true,
 	}
 	advance.Flags().StringVar(&area, "area", "", "Functional area to advance")
@@ -171,6 +172,30 @@ func newRolloutFenceCommand(
 		}{result, failure})
 	})
 	root.AddCommand(advance)
+
+	var epoch int64
+	abort := &cobra.Command{
+		Use:    "abort",
+		Short:  "Preview. Abort a pending rollout fence epoch",
+		Hidden: true,
+	}
+	abort.Flags().Int64Var(&epoch, "epoch", 0, "Pending epoch to abort")
+	_ = abort.MarkFlagRequired("epoch")
+	configure(abort, func(cmd *cobra.Command, machine bool, args []string) error {
+		if err := validateFenceCommandArgs(cmd, args, instance); err != nil {
+			return reportFenceArgumentError(cmd, machine, err)
+		}
+		if err := bootstrap.AbortRolloutFence(cmd.Context(), instance, kubeContext, epoch); err != nil {
+			failure, code, _ := classifyFenceFailure(err)
+			return reportFenceFailure(cmd, machine, err, code, failure)
+		}
+		if machine {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"instance": instance, "epoch": epoch, "outcome": "aborted"})
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Instance %s rollout fence epoch %d aborted.\n", instance, epoch)
+		return err
+	})
+	root.AddCommand(abort)
 	return root
 }
 
@@ -217,6 +242,8 @@ func classifyFenceFailure(err error) (fenceFailure, int, string) {
 		return fenceFailure{"BLOCKED", err.Error()}, fenceBlocked, "blocked"
 	case errors.Is(err, rolloutfence.ErrWritersBusy):
 		return fenceFailure{"WRITERS_BUSY", err.Error()}, fenceWritersBusy, "writers_busy"
+	case errors.Is(err, rolloutfence.ErrGuardsNotAcknowledged):
+		return fenceFailure{"GUARDS_NOT_ACKNOWLEDGED", err.Error()}, fenceGuardsMissing, "guards_not_acknowledged"
 	case errors.Is(err, rolloutfence.ErrLowerFloor):
 		return fenceFailure{"LOWER_FLOOR", err.Error()}, fenceLowerFloor, "lower_floor"
 	default:
@@ -244,6 +271,9 @@ func printFenceStatus(w io.Writer, report bootstrap.RolloutFenceReport) error {
 			fmt.Fprintf(&text, "%s  floor %d (maximum)\n", area.Area, area.Floor)
 		} else {
 			fmt.Fprintf(&text, "%s  floor %d  next level %d  blockers %d\n", area.Area, area.Floor, *area.NextLevel, len(area.Blockers))
+		}
+		if area.Pending != nil {
+			fmt.Fprintf(&text, "  pending epoch %d  target %d\n", area.Pending.Epoch, area.Pending.Target)
 		}
 		for _, p := range area.Processes {
 			protocol, heartbeat := "missing", "missing"

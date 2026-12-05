@@ -31,11 +31,12 @@ type RolloutFenceReport struct {
 }
 
 type RolloutFenceArea struct {
-	Area      string                `json:"area"`
-	Floor     int64                 `json:"floor"`
-	NextLevel *int64                `json:"nextLevel"`
-	Processes []RolloutFenceProcess `json:"processes"`
-	Blockers  []RolloutFenceBlocker `json:"blockers"`
+	Area      string                     `json:"area"`
+	Floor     int64                      `json:"floor"`
+	NextLevel *int64                     `json:"nextLevel"`
+	Pending   *rolloutfence.PendingRaise `json:"pending,omitempty"`
+	Processes []RolloutFenceProcess      `json:"processes"`
+	Blockers  []RolloutFenceBlocker      `json:"blockers"`
 }
 
 type RolloutFenceProcess struct {
@@ -111,6 +112,20 @@ func RaiseRolloutFence(ctx context.Context, instance, kubeContext, area string, 
 	return result, err
 }
 
+func AbortRolloutFence(ctx context.Context, instance, kubeContext string, epoch int64) error {
+	if epoch <= 0 {
+		return fmt.Errorf("%w: abort requires a positive epoch", ErrInvalidRolloutFenceArgument)
+	}
+	return withRolloutFence(ctx, instance, kubeContext, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+		leaseCtx, cancel := context.WithTimeout(ctx, fenceLeaseCheckTimeout)
+		defer cancel()
+		if err := inventory.checkHeld(leaseCtx); err != nil {
+			return err
+		}
+		return ledger.AbortRaise(ctx, epoch)
+	})
+}
+
 func raiseRolloutFence(ctx context.Context, instance, area string, level int64, ledger fenceLedger, inventory *fenceInventory) (RolloutFenceRaiseResult, error) {
 	result := RolloutFenceRaiseResult{Instance: instance, Area: area, Level: level, Blockers: []RolloutFenceBlocker{}}
 	err := ledger.Raise(ctx, map[string]int64{area: level}, inventory.observe)
@@ -126,6 +141,8 @@ func raiseRolloutFence(ctx context.Context, instance, area string, level int64, 
 		}
 	case errors.Is(err, rolloutfence.ErrWritersBusy):
 		result.Outcome = "writers_busy"
+	case errors.Is(err, rolloutfence.ErrGuardsNotAcknowledged):
+		result.Outcome = "guards_not_acknowledged"
 	case errors.Is(err, rolloutfence.ErrLowerFloor):
 		result.Outcome = "lower_floor"
 	default:
@@ -271,6 +288,9 @@ func inspectRolloutFence(ctx context.Context, instance string, areas []string, l
 		}
 		if next, ok := inspection.NextLevels[area]; ok {
 			row.NextLevel = &next
+		}
+		if pending, ok := inspection.Pending[area]; ok {
+			row.Pending = &pending
 		}
 		index[area] = len(report.Areas)
 		report.Areas = append(report.Areas, row)

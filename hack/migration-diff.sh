@@ -289,7 +289,8 @@ if [ "$MODE" = "verify" ]; then
     echo "core's rollout fence PostgreSQL suite SKIPPED against a live server" >&2
     exit 1
   fi
-  if ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion (' <<<"$fence_pg_out"; then
+  if ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion (' <<<"$fence_pg_out" ||
+     ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements (' <<<"$fence_pg_out"; then
     echo "core's rollout fence PostgreSQL suite did not run its ownership and writer checks" >&2
     exit 1
   fi

@@ -107,7 +107,8 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.NoError(t, ownerDB.Raw(`SELECT count(*) FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'dc_rollout_fence' AND c.relkind = 'r' AND c.relowner = current_user::regrole`).Row().Scan(&owned))
-	require.Equal(t, 4, owned)
+	require.Equal(t, 6, owned)
+	require.NoError(t, ownerDB.Exec("CREATE SCHEMA fence_fixtures").Error)
 	require.NoError(t, ownerDB.Exec("INSERT INTO dc_rollout_fence.rollout_protocol_floors VALUES (?, ?, 2)",
 		instance, eventArea).Error)
 
@@ -191,7 +192,7 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed()), ErrBlocked)
 	require.NoError(t, reader.Refresh(ctx))
 	require.False(t, reader.Allows(map[string]int64{eventArea: 3}))
-	require.NoError(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed(pod)))
+	raiseWithPostgresGuard(t, ops, ownerDB, pod, 3, observed(pod))
 	t.Run("already committed skips inventory", func(t *testing.T) {
 		var result string
 		require.NoError(t, opsDB.Raw("SELECT dc_rollout_fence.evaluate_inventory(current_database(), ?::jsonb, '[]', 60000)::text",
@@ -231,6 +232,9 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 		require.False(t, exists)
 	})
 	testPostgresFenceEvidence(t, instance, ops, ownerDB, registrarDB, legacy)
+	t.Run("pending operation and guard acknowledgements", func(t *testing.T) {
+		testPostgresFenceEpoch(t, instance, ownerDB, registrarDB, legacy, open, writer)
+	})
 
 	require.NoError(t, ownerDB.Exec(`INSERT INTO dc_rollout_fence.writer_generations VALUES
 		(?, ?::regrole::oid, ?, 2), (?, ?::regrole::oid, ?, 3)`,
@@ -293,16 +297,14 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 		other := process("device-management", "other-area")
 		require.NoError(t, registrarDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, true)",
 			instance, other.Area, other.PodUID, other.PodName, other.Incarnation, other.ImageDigest, 4).Error)
-		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		require.NoError(t, ops.Raise(bounded, map[string]int64{other.Area: 4}, observed(other)))
+		raiseWithPostgresGuard(t, ops, ownerDB, other, 4, observed(other))
 	})
 	require.NoError(t, held.Commit().Error)
 
 	previous := builder.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	defer previous.Rollback()
 	require.NoError(t, previous.Exec("SELECT 1").Error)
-	require.NoError(t, ops.Raise(ctx, map[string]int64{eventArea: 4}, observed(pod)))
+	raiseWithPostgresGuard(t, ops, ownerDB, pod, 4, observed(pod))
 	require.True(t, postgresCode(CheckWriter(ctx, previous, eventArea), "40001"))
 	require.ErrorIs(t, builder.Transaction(func(tx *gorm.DB) error {
 		return CheckWriter(ctx, tx, eventArea)
@@ -400,7 +402,7 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 		advertise(current, 2)
 		target := map[string]int64{current.Area: 2}
 		assertBlocked(t, target, job, JobStillActive, current, job)
-		require.NoError(t, ops.Raise(ctx, target, observed(current)))
+		raiseWithPostgresGuard(t, ops, ownerDB, current, 2, observed(current))
 	})
 	t.Run("departed process requires two heartbeat lifetimes", func(t *testing.T) {
 		current, old := process("departure", "replacement"), process("departure", "original")
@@ -423,7 +425,7 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 		wrongName := old
 		wrongName.PodName = "unrelated"
 		assertBlocked(t, target, wrongName, UnconfirmedDeparture, current, wrongName)
-		require.NoError(t, ops.Raise(ctx, target, observed(current, old)))
+		raiseWithPostgresGuard(t, ops, ownerDB, current, 2, observed(current, old))
 		require.ErrorIs(t, checkLegacy(), ErrWriterBelowFloor)
 		evidence, err := ops.readEvidence(ops.db, []string{old.Area})
 		require.NoError(t, err)

@@ -17,7 +17,7 @@ import (
 )
 
 func TestRolloutFenceCommandsRegistered(t *testing.T) {
-	for _, name := range []string{"status", "raise"} {
+	for _, name := range []string{"status", "raise", "abort"} {
 		command, args, err := rootCmd.Find([]string{"rollout-fence", name})
 		if err != nil || len(args) != 0 || command.CommandPath() != "dcctl rollout-fence "+name {
 			t.Fatalf("rollout-fence %s is unavailable: args=%v err=%v", name, args, err)
@@ -105,10 +105,34 @@ func TestRolloutFenceRaisePrintsBlockingProcess(t *testing.T) {
 }
 
 func TestRolloutFenceRaiseIsHiddenPreview(t *testing.T) {
-	command, _, err := rootCmd.Find([]string{"rollout-fence", "raise"})
-	require.NoError(t, err)
-	require.True(t, command.Hidden)
-	require.Contains(t, command.Long, "Preview")
+	for _, name := range []string{"raise", "abort"} {
+		command, _, err := rootCmd.Find([]string{"rollout-fence", name})
+		require.NoError(t, err)
+		require.True(t, command.Hidden)
+		require.Contains(t, command.Short, "Preview")
+	}
+}
+
+func TestRolloutFenceReportsPendingAndMissingGuards(t *testing.T) {
+	cmd := newRolloutFenceCommand(nil, func(context.Context, string, string, string, int64) (bootstrap.RolloutFenceRaiseResult, error) {
+		return bootstrap.RolloutFenceRaiseResult{}, fmt.Errorf("%w for epoch 31", rolloutfence.ErrGuardsNotAcknowledged)
+	})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "4", "-o", "json"})
+	err := cmd.ExecuteContext(t.Context())
+	require.ErrorIs(t, err, rolloutfence.ErrGuardsNotAcknowledged)
+	require.Equal(t, 6, exitCode(err))
+	require.JSONEq(t, `{"instance":"lab","area":"event-management","level":4,"outcome":"guards_not_acknowledged","blockers":[],"reason":"GUARDS_NOT_ACKNOWLEDGED","message":"rollout fence: guards not acknowledged for epoch 31"}`, out.String())
+
+	out.Reset()
+	level := int64(4)
+	require.NoError(t, printFenceStatus(&out, bootstrap.RolloutFenceReport{Instance: "lab", Areas: []bootstrap.RolloutFenceArea{{
+		Area: "event-management", Floor: 2, NextLevel: &level,
+		Pending: &rolloutfence.PendingRaise{Epoch: 31, Target: 4},
+	}}}))
+	require.Contains(t, out.String(), "floor 2")
+	require.Contains(t, out.String(), "pending epoch 31  target 4")
 }
 
 func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {

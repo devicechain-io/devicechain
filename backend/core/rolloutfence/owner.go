@@ -63,6 +63,9 @@ func Install(ctx context.Context, tx pgx.Tx, instance string) error {
 	if err := execFenceSQL(ctx, tx, fenceSchemaV1); err != nil {
 		return err
 	}
+	if err := execFenceSQL(ctx, tx, fenceSchemaV2); err != nil {
+		return err
+	}
 	if err := execFenceSQL(ctx, tx, fenceGrants(instance, operator, registrar)); err != nil {
 		return err
 	}
@@ -135,7 +138,7 @@ var fenceSchemaV1 = []string{
 	"DROP FUNCTION IF EXISTS dc_rollout_fence.read_evidence(text,jsonb)",
 	readEvidenceSQL,
 	inventoryBlockersSQL,
-	evaluateInventorySQL,
+	recordInventorySQL,
 	preserveFloorSQL,
 	`CREATE OR REPLACE TRIGGER preserve_floor BEFORE UPDATE OR DELETE
 		ON dc_rollout_fence.rollout_protocol_floors
@@ -161,12 +164,18 @@ func fenceGrants(servingRole, operatorRole, registrarRole string) []string {
 		"GRANT USAGE ON SCHEMA dc_rollout_fence TO " + operator,
 		"GRANT USAGE ON SCHEMA dc_rollout_fence TO " + registrar,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO " + serving,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floor_state(text) TO " + serving,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(text) TO " + serving,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floor_state(text) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.advertise(text,text,text,text,text,text,bigint,boolean) TO " + registrar,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_evidence(text,jsonb) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint) TO " + operator,
 		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.prepare_raise(text,jsonb,jsonb,bigint) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.commit_raise(text,bigint,jsonb,bigint) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.abort_raise(bigint) TO " + operator,
+		"GRANT EXECUTE ON FUNCTION dc_rollout_fence.guard_gaps(bigint) TO " + operator,
 	}
 }
 
@@ -210,13 +219,19 @@ SELECT NOT roles.owner_can_login
 			WHERE acl.grantee <> roles.owner AND (acl.is_grantable OR NOT (
 				(acl.grantee = roles.serving AND p.oid IN (
 					'dc_rollout_fence.read_floors(text)'::regprocedure,
+					'dc_rollout_fence.read_floor_state(text)'::regprocedure,
 					'dc_rollout_fence.check_writer(text)'::regprocedure
 				))
 				OR (acl.grantee = roles.operator AND p.oid IN (
 					'dc_rollout_fence.read_floors(text)'::regprocedure,
+					'dc_rollout_fence.read_floor_state(text)'::regprocedure,
 					'dc_rollout_fence.read_evidence(text,jsonb)'::regprocedure,
 					'dc_rollout_fence.inventory_blockers(text,jsonb,jsonb,bigint)'::regprocedure,
-					'dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint)'::regprocedure
+					'dc_rollout_fence.evaluate_inventory(text,jsonb,jsonb,bigint)'::regprocedure,
+					'dc_rollout_fence.prepare_raise(text,jsonb,jsonb,bigint)'::regprocedure,
+					'dc_rollout_fence.commit_raise(text,bigint,jsonb,bigint)'::regprocedure,
+					'dc_rollout_fence.abort_raise(bigint)'::regprocedure,
+					'dc_rollout_fence.guard_gaps(bigint)'::regprocedure
 				))
 				OR (acl.grantee = roles.registrar AND
 					p.oid = 'dc_rollout_fence.advertise(text,text,text,text,text,text,bigint,boolean)'::regprocedure)

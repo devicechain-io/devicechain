@@ -13,6 +13,7 @@ import (
 
 type snapshot struct {
 	floors    map[string]int64
+	pending   map[string]PendingRaise
 	expiresAt time.Time
 }
 
@@ -31,12 +32,12 @@ func (r *Reader) Refresh(ctx context.Context) error {
 	defer r.refresh.Unlock()
 
 	expiresAt := time.Now().Add(r.ledger.lifetime)
-	floors, err := r.ledger.floors(r.ledger.db.WithContext(ctx), nil)
+	floors, pending, err := r.ledger.floorState(r.ledger.db.WithContext(ctx), nil)
 	if err != nil {
 		r.current.Store(nil)
 		return err
 	}
-	r.current.Store(&snapshot{floors: floors, expiresAt: expiresAt})
+	r.current.Store(&snapshot{floors: floors, pending: pending, expiresAt: expiresAt})
 	return nil
 }
 
@@ -46,11 +47,21 @@ func (r *Reader) Allows(required map[string]int64) bool {
 		return false
 	}
 	for area, level := range required {
-		if s.floors[area] < level {
+		if s.pending[area].Epoch != 0 || s.floors[area] < level {
 			return false
 		}
 	}
 	return true
+}
+
+// Pending reports a prepared but uncommitted raise from the current snapshot.
+func (r *Reader) Pending(area string) (PendingRaise, bool) {
+	s := r.current.Load()
+	if s == nil || !time.Now().Before(s.expiresAt) {
+		return PendingRaise{}, false
+	}
+	pending, ok := s.pending[area]
+	return pending, ok
 }
 
 // RunParticipant refreshes the reader and renews the startup registration

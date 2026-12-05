@@ -34,6 +34,9 @@ BEGIN
 	IF NOT FOUND THEN
 		RAISE EXCEPTION 'rollout fence state is unavailable' USING ERRCODE = 'P0F01';
 	END IF;
+	IF EXISTS (SELECT FROM dc_rollout_fence.raise_operations WHERE state = 'pending' AND targets ? p_area) THEN
+		RAISE EXCEPTION 'rollout fence raise is pending for %', p_area USING ERRCODE = 'P0F05';
+	END IF;
 
 	SELECT w.protocol INTO v_level FROM dc_rollout_fence.writer_generations AS w
 	JOIN pg_catalog.pg_roles AS r ON r.oid = w.principal AND r.rolname = w.role_name
@@ -251,9 +254,9 @@ $fence$`, Departed, UnknownController, Running, UnconfirmedDeparture, UnexpiredD
 	UnrecognizedOwner, ProcessNotRunning, MissingAdvertisement, StaleAdvertisement, ChangedImage,
 	ProtocolTooLow, NoObservedProcess, ActiveJob, JobStillActive, DefaultHeartbeatLifetime.Milliseconds())
 
-// A raise records the verified inventory and commits every eligible floor together.
-var evaluateInventorySQL = fmt.Sprintf(`
-CREATE OR REPLACE FUNCTION dc_rollout_fence.evaluate_inventory(
+// Both raise phases record inventory under the instance and area locks.
+var recordInventorySQL = fmt.Sprintf(`
+CREATE OR REPLACE FUNCTION dc_rollout_fence.record_inventory(
 	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint
 )
 RETURNS jsonb
@@ -263,7 +266,6 @@ SET lock_timeout = '250ms'
 AS $fence$
 DECLARE
 	v_now bigint;
-	v_blockers jsonb;
 BEGIN
 	IF p_instance IS DISTINCT FROM current_database()::text
 		OR coalesce(jsonb_typeof(p_required), '') <> 'object' OR p_required = '{}'::jsonb
@@ -278,16 +280,6 @@ BEGIN
 		RAISE EXCEPTION 'rollout fence inventory requires read committed isolation';
 	END IF;
 
-	-- Recheck under the lock for concurrent raises and for callers of the SQL routine.
-	SELECT coalesce(jsonb_object_agg(r.area, r.level), '{}'::jsonb) INTO p_required
-	FROM jsonb_each(p_required) AS r(area, level)
-	WHERE NOT EXISTS (
-		SELECT FROM dc_rollout_fence.rollout_protocol_floors AS f
-		WHERE f.instance = p_instance AND f.area = r.area AND f.level >= r.level::bigint
-	);
-	IF p_required = '{}'::jsonb THEN
-		RETURN '[]'::jsonb;
-	END IF;
 	IF EXISTS (
 		SELECT FROM jsonb_to_recordset(p_inventory) AS p("State" integer)
 		WHERE p."State" IS NULL OR p."State" NOT IN (%[1]d, %[2]d, %[3]d, %[4]d, %[5]d, %[6]d)
@@ -329,13 +321,6 @@ BEGIN
 		AND a.last_seen < v_now - p_lifetime - p_lifetime
 		AND NOT EXISTS (SELECT FROM observed AS live WHERE live."PodUID" = a.pod_uid AND live."State" <> %[4]d);
 
-	v_blockers := dc_rollout_fence.inventory_blockers(p_instance, p_required, p_inventory, p_lifetime);
-	IF v_blockers = '[]'::jsonb THEN
-		INSERT INTO dc_rollout_fence.rollout_protocol_floors AS f (instance, area, level)
-		SELECT p_instance, area, level::bigint FROM jsonb_each_text(p_required) AS r(area, level)
-		ON CONFLICT (instance, area) DO UPDATE SET level = EXCLUDED.level
-		WHERE f.level < EXCLUDED.level;
-	END IF;
-	RETURN v_blockers;
+	RETURN dc_rollout_fence.inventory_blockers(p_instance, p_required, p_inventory, p_lifetime);
 END
 $fence$`, Pending, Running, Terminating, Departed, UnknownController, ActiveJob, DefaultHeartbeatLifetime.Milliseconds())
