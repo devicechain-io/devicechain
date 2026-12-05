@@ -84,7 +84,7 @@ func ProvisionProjectionFeeds(ctx context.Context, js nats.JetStreamContext, sou
 		_, err := js.StreamInfo(feed.Stream, nats.Context(ctx))
 		if errors.Is(err, nats.ErrStreamNotFound) {
 			_, err = js.AddStream(&nats.StreamConfig{
-				Name: feed.Stream, Subjects: []string{feed.Filter}, Retention: projectionBucketRetention,
+				Name: feed.Stream, Subjects: []string{feed.Filter, ProjectionBucketFenceFilter(feed)}, Retention: projectionBucketRetention,
 				Storage: nats.FileStorage, Discard: nats.DiscardNew, MaxBytes: maxBytes, Replicas: replicas,
 				MaxMsgs: -1, MaxMsgsPerSubject: -1, MaxMsgSize: limits.maxMsgSize, MaxAge: limits.maxAge,
 			}, nats.Context(ctx))
@@ -123,16 +123,16 @@ func verifyProjectionStream(ctx context.Context, js nats.JetStreamContext, feed 
 	if bucket && cfg.Retention == nats.WorkQueuePolicy && projectionBucketRetention == nats.LimitsPolicy {
 		return nil, fmt.Errorf("projection stream %s uses WorkQueue retention, which JetStream cannot convert in place to Limits", feed.Stream)
 	}
-	if !projectionStreamSubjectsMatch(cfg, feed) ||
+	subjects := []string{feed.Filter}
+	if bucket {
+		subjects = append(subjects, ProjectionBucketFenceFilter(feed))
+	}
+	if !slices.Equal(cfg.Subjects, subjects) || cfg.Mirror != nil || len(cfg.Sources) != 0 ||
 		(bucket && (cfg.Retention != projectionBucketRetention || cfg.MaxAge <= 0 || !projectionStorageBoundsMatch(cfg, -1))) ||
 		(!bucket && cfg.Retention != nats.LimitsPolicy) {
 		return nil, fmt.Errorf("projection stream %s has incompatible subjects or retention", feed.Stream)
 	}
 	return info, nil
-}
-
-func projectionStreamSubjectsMatch(cfg nats.StreamConfig, feed ProjectionFeed) bool {
-	return slices.Equal(cfg.Subjects, []string{feed.Filter}) && cfg.Mirror == nil && len(cfg.Sources) == 0
 }
 
 func projectionStorageBoundsMatch(cfg nats.StreamConfig, messagesPerSubject int64) bool {

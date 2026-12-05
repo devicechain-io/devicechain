@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 )
 
 const (
@@ -72,8 +75,8 @@ func verifyProjectionPurgeLedger(ctx context.Context, js nats.JetStreamContext, 
 	return nil
 }
 
-// A ledger entry covers one positively identified source sequence. The subject
-// binds the entry to the physical stream and its creation time.
+// The ledger's original one-sequence format is still readable on an existing
+// broker. A pending entry names a sequence observed on the tenant's subject.
 type projectionPurgeRecord struct {
 	Tenant string `json:"tenant"`
 	First  uint64 `json:"first"`
@@ -81,142 +84,242 @@ type projectionPurgeRecord struct {
 	Erased bool   `json:"erased"`
 }
 
-func readProjectionPurge(ctx context.Context, js nats.JetStreamContext, stream, subject string, seq uint64) (projectionPurgeRecord, *nats.RawStreamMsg, error) {
-	var record projectionPurgeRecord
-	msg, err := js.GetLastMsg(stream, subject, nats.Context(ctx))
-	if err != nil {
-		return record, nil, err
-	}
-	if err := json.Unmarshal(msg.Data, &record); err != nil {
-		return record, nil, fmt.Errorf("read projection purge proof %s: %w", subject, err)
-	}
-	if core.ValidateToken(record.Tenant) != nil || record.First != seq || record.Last != seq {
-		return record, nil, fmt.Errorf("invalid projection purge proof %s", subject)
-	}
-	return record, msg, nil
+const (
+	projectionProofWidth = 4096
+	projectionScanBatch  = 1024
+	// ProjectionPurgeScanConsumer is reserved exclusively for the eraser.
+	ProjectionPurgeScanConsumer = "state-projection-purge-scan-v1"
+)
+
+type projectionProof [projectionProofWidth / 8]byte
+
+func projectionProofLocation(source ProjectionFeed, created time.Time, seq uint64) (string, string) {
+	instance, _, _ := strings.Cut(source.Filter, ".")
+	stream, filter := ProjectionPurgeLedger(instance)
+	return stream, fmt.Sprintf("%s%s.%d.block.%d", strings.TrimSuffix(filter, ">"), source.Stream,
+		created.UnixNano(), (seq-1)/projectionProofWidth)
 }
 
-// ProjectionSourcePurged reports whether tenant erasure proved it removed this
-// sequence from this incarnation of the source. A concurrent erase can be retried.
-func ProjectionSourcePurged(ctx context.Context, js nats.JetStreamContext, source ProjectionFeed, created time.Time, seq uint64) (bool, error) {
-	stream, subject := projectionPurgeLocation(source, created, seq)
-	record, msg, err := readProjectionPurge(ctx, js, stream, subject, seq)
+func (p *projectionProof) add(seq uint64) {
+	index := (seq - 1) % projectionProofWidth
+	p[index/8] |= 1 << (index % 8)
+}
+
+func (p *projectionProof) contains(seq uint64) bool {
+	index := (seq - 1) % projectionProofWidth
+	return p[index/8]&(1<<(index%8)) != 0
+}
+
+func readProjectionProof(ctx context.Context, js nats.JetStreamContext, ledger, subject string) (projectionProof, uint64, error) {
+	var proof projectionProof
+	msg, err := js.GetLastMsg(ledger, subject, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return proof, 0, nil
+	}
+	if err != nil {
+		return proof, 0, err
+	}
+	if len(msg.Data) != len(proof) {
+		return proof, 0, fmt.Errorf("invalid projection purge proof %s", subject)
+	}
+	copy(proof[:], msg.Data)
+	return proof, msg.Sequence, nil
+}
+
+func legacyProjectionProof(ctx context.Context, js nats.JetStreamContext, source ProjectionFeed, created time.Time, seq uint64) (bool, error) {
+	ledger, subject := projectionPurgeLocation(source, created, seq)
+	msg, err := js.GetLastMsg(ledger, subject, nats.Context(ctx))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if !record.Erased && time.Since(msg.Time) < PurgeTimeout {
-		return false, fmt.Errorf("projection tenant erasure is pending for %s/%d", source.Stream, seq)
+	var record projectionPurgeRecord
+	if err := json.Unmarshal(msg.Data, &record); err != nil {
+		return false, fmt.Errorf("read projection purge proof %s: %w", subject, err)
 	}
-	return record.Erased, nil
+	if core.ValidateToken(record.Tenant) != nil || record.First != seq || record.Last != seq {
+		return false, fmt.Errorf("invalid projection purge proof %s", subject)
+	}
+	return true, nil
 }
 
-func writeProjectionPurge(ctx context.Context, js nats.JetStreamContext, stream, subject string, record projectionPurgeRecord, opts ...nats.PubOpt) error {
-	raw, err := json.Marshal(record)
+// ProjectionSourcePurged reports whether erasure authorized removal of this
+// exact source sequence and the sequence is gone. The authorization precedes
+// the destructive request, so it can be used after a lost reply or crash.
+// Retention alone cannot authorize skipping a sequence.
+func ProjectionSourcePurged(ctx context.Context, js nats.JetStreamContext, source ProjectionFeed, created time.Time, seq uint64) (bool, error) {
+	if seq == 0 {
+		return false, errors.New("projection purge proof requires a nonzero sequence")
+	}
+	ledger, subject := projectionProofLocation(source, created, seq)
+	proof, _, err := readProjectionProof(ctx, js, ledger, subject)
+	if err != nil {
+		return false, err
+	}
+	if !proof.contains(seq) {
+		legacy, err := legacyProjectionProof(ctx, js, source, created, seq)
+		if err != nil || !legacy {
+			return false, err
+		}
+	}
+	if err := verifyProjectionPurgeSource(ctx, js, source.Stream, created); err != nil {
+		return false, err
+	}
+	_, err = js.GetMsg(source.Stream, seq, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
+func verifyProjectionPurgeSource(ctx context.Context, js nats.JetStreamContext, stream string, created time.Time) error {
+	info, err := js.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
 		return err
 	}
-	_, err = js.Publish(subject, raw, append(opts, nats.Context(ctx), nats.ExpectStream(stream))...)
-	return err
+	if created.IsZero() || !created.Equal(info.Created) {
+		return fmt.Errorf("projection purge source %s changed incarnation", stream)
+	}
+	return nil
 }
 
-func purgeProjectionSource(ctx context.Context, nc *nats.Conn, source ProjectionFeed, tenant, filter string) (int64, error) {
-	js, err := nc.JetStream()
-	if err != nil {
-		return 0, err
+func saveProjectionProof(ctx context.Context, js nats.JetStreamContext, source ProjectionFeed, created time.Time, sequences []uint64) error {
+	for len(sequences) > 0 {
+		ledger, subject := projectionProofLocation(source, created, sequences[0])
+		proof, revision, err := readProjectionProof(ctx, js, ledger, subject)
+		if err != nil {
+			return err
+		}
+		block := (sequences[0] - 1) / projectionProofWidth
+		end := 0
+		for end < len(sequences) && (sequences[end]-1)/projectionProofWidth == block {
+			proof.add(sequences[end])
+			end++
+		}
+		if _, err := js.Publish(subject, proof[:], nats.Context(ctx), nats.ExpectStream(ledger),
+			nats.ExpectLastSequencePerSubject(revision)); err != nil {
+			return fmt.Errorf("record projection purge proof %s: %w", subject, err)
+		}
+		sequences = sequences[end:]
 	}
-	info, err := js.StreamInfo(source.Stream, nats.Context(ctx))
+	return nil
+}
+
+func purgeProjectionSource(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, source ProjectionFeed, filter string) (int64, error) {
+	info, err := verifyProjectionStream(ctx, js, source, false)
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
+	if info.Config.MaxAge <= 0 {
+		return 0, fmt.Errorf("projection purge source %s has no finite retention", source.Stream)
+	}
+	if err := verifyProjectionPurgeLedger(ctx, js, source, info.Config.MaxAge); err != nil {
+		return 0, err
+	}
+	last, err := js.GetLastMsg(source.Stream, filter, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last.Subject != filter || last.Sequence == 0 || last.Sequence == math.MaxUint64 {
+		return 0, fmt.Errorf("invalid projection purge endpoint for %s", filter)
+	}
+	// Reserve a private cursor without granting the eraser access to any
+	// serving durable. Each attempt has distinct metadata, so create-only
+	// cannot join another attempt's cursor, including after a lost reply.
+	scanner, err := jetstream.New(nc)
+	if err != nil {
+		return 0, err
+	}
+	const name = ProjectionPurgeScanConsumer
+	_, err = scanner.CreateConsumer(ctx, source.Stream, jetstream.ConsumerConfig{
+		Name: name, FilterSubject: filter, AckPolicy: jetstream.AckNonePolicy,
+		DeliverPolicy: jetstream.DeliverAllPolicy, HeadersOnly: true, InactiveThreshold: time.Minute,
+		Metadata: map[string]string{"devicechain.purge.attempt": nuid.Next()},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("open projection purge scan on %s: %w", source.Stream, err)
+	}
+	defer func() { _ = js.DeleteConsumer(source.Stream, name, nats.Context(ctx)) }()
+	sub, err := js.PullSubscribe(filter, "", nats.Bind(source.Stream, name))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
 	var count int64
-	for {
-		// Find the tenant's oldest surviving sequence and cap this filtered
-		// purge immediately after it. A positive broker count proves this
-		// exact sequence was erased even if retention runs concurrently.
-		msg, err := nextProjectionPurgeMessage(ctx, nc, source.Stream, filter)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return count, nil
-		}
+	var scanned uint64
+	for scanned < last.Sequence {
+		cursor, err := js.ConsumerInfo(source.Stream, name, nats.Context(ctx))
 		if err != nil {
 			return count, err
 		}
-		if msg.Subject != filter {
-			return count, fmt.Errorf("unexpected projection purge subject %q, expected %q", msg.Subject, filter)
+		if cursor.NumPending == 0 {
+			break
 		}
-		seq := msg.Sequence
-		record := projectionPurgeRecord{Tenant: tenant, First: seq, Last: seq}
-		ledger, subject := projectionPurgeLocation(source, info.Created, seq)
-		if err := writeProjectionPurge(ctx, js, ledger, subject, record, nats.ExpectLastSequencePerSubject(0)); err != nil {
-			prior, stored, readErr := readProjectionPurge(ctx, js, ledger, subject, seq)
-			if readErr != nil || prior != record {
-				return count, fmt.Errorf("record pending projection purge for %s/%d: %w", source.Stream, seq, err)
-			}
-			if err := writeProjectionPurge(ctx, js, ledger, subject, record, nats.ExpectLastSequencePerSubject(stored.Sequence)); err != nil {
-				return count, fmt.Errorf("refresh pending projection purge for %s/%d: %w", source.Stream, seq, err)
-			}
-		}
-		removed, err := purgeSubjectBefore(ctx, nc, source.Stream, filter, seq+1)
+		pull, cancel := context.WithTimeout(ctx, time.Second)
+		batch, err := sub.Fetch(int(min(cursor.NumPending, projectionScanBatch)), nats.Context(pull))
+		cancel()
 		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
 			return count, err
 		}
-		if removed == 0 {
-			continue
+		sequences := make([]uint64, 0, len(batch))
+		for _, msg := range batch {
+			meta, err := msg.Metadata()
+			if err != nil {
+				return count, err
+			}
+			seq := meta.Sequence.Stream
+			if msg.Subject != filter || meta.Stream != source.Stream || meta.Consumer != name || seq <= scanned {
+				return count, fmt.Errorf("invalid projection purge scan position on %s/%d", source.Stream, seq)
+			}
+			scanned = seq
+			if seq > last.Sequence {
+				break
+			}
+			sequences = append(sequences, seq)
+		}
+		if len(sequences) == 0 {
+			break
+		}
+		if err := verifyProjectionPurgeSource(ctx, js, source.Stream, info.Created); err != nil {
+			return count, err
+		}
+		if err := saveProjectionProof(ctx, js, source, info.Created, sequences); err != nil {
+			return count, err
+		}
+		removed, err := purgeSubjectBefore(ctx, nc, source.Stream, filter, sequences[len(sequences)-1]+1)
+		if err != nil {
+			return count, err
 		}
 		count += removed
-		current, err := js.StreamInfo(source.Stream, nats.Context(ctx))
-		if err != nil {
-			return count, err
-		}
-		if removed != 1 || !info.Created.Equal(current.Created) {
-			return count, fmt.Errorf("cannot prove the projection purge of %s/%d", source.Stream, seq)
-		}
-		record.Erased = true
-		if err := writeProjectionPurge(ctx, js, ledger, subject, record); err != nil {
-			return count, fmt.Errorf("confirm projection purge for %s/%d: %w", source.Stream, seq, err)
+		if removed > int64(len(sequences)) {
+			return count, fmt.Errorf("projection purge removed unrecorded sequences on %s", source.Stream)
 		}
 	}
-}
-
-// The legacy JetStream context has no subject-filtered scan from a sequence.
-// Use the stream leader's message-get API and read only the routing metadata.
-type projectionPurgeMessage struct {
-	Subject  string `json:"subject"`
-	Sequence uint64 `json:"seq"`
-}
-
-func nextProjectionPurgeMessage(ctx context.Context, nc *nats.Conn, stream, filter string) (projectionPurgeMessage, error) {
-	payload, err := json.Marshal(struct {
-		Sequence uint64 `json:"seq"`
-		Next     string `json:"next_by_subj"`
-	}{Sequence: 1, Next: filter})
-	var resp struct {
-		Error   *jsAPIError            `json:"error"`
-		Message projectionPurgeMessage `json:"message"`
+	if err := verifyProjectionPurgeSource(ctx, js, source.Stream, info.Created); err != nil {
+		return count, err
 	}
-	if err != nil {
-		return resp.Message, err
+	remaining, err := js.GetLastMsg(source.Stream, filter, nats.Context(ctx))
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return count, nil
+	case err != nil:
+		return count, err
+	case remaining.Sequence > last.Sequence:
+		// A late append leaves another pass for the tenant erasure coordinator.
+		return count, fmt.Errorf("new projection purge work appeared on %s", source.Stream)
+	default:
+		return count, fmt.Errorf("projection purge scan ended before erasing %s/%d", source.Stream, remaining.Sequence)
 	}
-	msg, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+stream, payload)
-	if err != nil {
-		return resp.Message, err
-	}
-	if err := json.Unmarshal(msg.Data, &resp); err != nil {
-		return resp.Message, err
-	}
-	if resp.Error != nil {
-		if resp.Error.ErrCode == jsErrNoMessageFound {
-			return resp.Message, nats.ErrMsgNotFound
-		}
-		return resp.Message, fmt.Errorf("read tenant messages from %s: %s", stream, resp.Error.Description)
-	}
-	if resp.Message.Sequence == 0 {
-		return resp.Message, fmt.Errorf("read tenant messages from %s: missing sequence", stream)
-	}
-	return resp.Message, nil
 }

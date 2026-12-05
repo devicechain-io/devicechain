@@ -39,6 +39,9 @@ func (t *relayTestEntry) progress(_, identity string) (relayProgress, error) {
 }
 
 func (t *relayTestEntry) reserve(identity string, first, last uint64) error {
+	if t.window.Source == "" {
+		t.window.Committed = first - 1
+	}
 	t.window.Source, t.window.First, t.window.Last = identity, first, last
 	return nil
 }
@@ -344,6 +347,105 @@ func TestRelayOnlySkipsRecordedTenantErasure(t *testing.T) {
 			require.EqualValues(t, 3, journal[source.Stream].window.Committed)
 		})
 	}
+}
+
+func TestRelayStartsAtTheFirstRetainedSequenceInItsBootstrapMarker(t *testing.T) {
+	topology := NewRelayTopology("relay", nil)
+	source := topology.Sources[0]
+	js := relayBroker(t, topology)
+	for range 3 {
+		_, err := js.Publish(relaySubject(source, "tenant"), relayTestEvent(t, "device"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, js.PurgeStream(source.Stream, &nats.StreamPurgeRequest{Sequence: 3}))
+	marker, err := topology.FreshMarker(t.Context(), "relay", js)
+	require.NoError(t, err)
+	var pinned map[string]relaySourcePosition
+	require.NoError(t, json.Unmarshal(marker.SourcePositions, &pinned))
+	require.EqualValues(t, 2, pinned[source.Stream].Committed)
+	journal := relayTestJournal{}
+	worker, err := openRelay(t.Context(), topology, js, pinned, nil, journal.transact)
+	require.NoError(t, err)
+	t.Cleanup(worker.Close)
+	require.NoError(t, worker.Step(t.Context(), 0))
+	require.EqualValues(t, 3, journal[source.Stream].window.Committed)
+}
+
+func TestRelayDoesNotRepublishADeliveryReservedBeforeTenantErasure(t *testing.T) {
+	topology := NewRelayTopology("relay", nil)
+	source := topology.Sources[0]
+	nc, js := relayBrokerWithConn(t, topology)
+	const tenant, device = "victim", "device"
+	_, err := js.Publish(relaySubject(source, tenant), relayTestEvent(t, device))
+	require.NoError(t, err)
+	journal := relayTestJournal{}
+	pinned, err := topology.captureSources(t.Context(), js)
+	require.NoError(t, err)
+	transactions := 0
+	tenantErased := false
+	placement := func(string) (int, error) {
+		if tenantErased {
+			return 0, errors.New("tenant placement was erased")
+		}
+		return 0, nil
+	}
+	transact := func(ctx context.Context, stream string, run func(relayTx) error) error {
+		transactions++
+		if transactions == 2 {
+			_, err := messaging.PurgeTenant(ctx, nc, "relay", tenant, nil)
+			require.NoError(t, err)
+			tenantErased = true
+		}
+		return journal.transact(ctx, stream, run)
+	}
+	worker, err := openRelay(t.Context(), topology, js, pinned, placement, transact)
+	require.NoError(t, err)
+	t.Cleanup(worker.Close)
+	t.Setenv(messaging.EnvProjectionFeeds, "true")
+	require.NoError(t, worker.Step(t.Context(), 0))
+	require.EqualValues(t, 1, journal[source.Stream].window.Committed)
+	bucket, err := Bucket(tenant, device)
+	require.NoError(t, err)
+	feed := topology.Buckets[bucket]
+	_, err = js.GetLastMsg(feed.Stream, relaySubject(feed, tenant))
+	require.ErrorIs(t, err, nats.ErrMsgNotFound)
+}
+
+type relayBeforePublish struct {
+	nats.JetStreamContext
+	before func()
+}
+
+func (j *relayBeforePublish) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	j.before()
+	return j.JetStreamContext.PublishMsg(msg, opts...)
+}
+
+func TestRelayBucketPublishRejectsAFenceAdvancedAfterTheSourceCheck(t *testing.T) {
+	topology := NewRelayTopology("relay", nil)
+	source := topology.Sources[0]
+	nc, js := relayBrokerWithConn(t, topology)
+	const tenant, device = "victim", "device"
+	_, err := js.Publish(relaySubject(source, tenant), relayTestEvent(t, device))
+	require.NoError(t, err)
+	t.Setenv(messaging.EnvProjectionFeeds, "true")
+	broker := &relayBeforePublish{JetStreamContext: js, before: func() {
+		_, err := messaging.PurgeTenant(t.Context(), nc, "relay", tenant, nil)
+		require.NoError(t, err)
+	}}
+	journal := relayTestJournal{}
+	worker, err := openTestRelay(t, topology, broker, nil, journal)
+	require.NoError(t, err)
+	t.Cleanup(worker.Close)
+	require.Error(t, worker.Step(t.Context(), 0))
+	require.Zero(t, journal[source.Stream].window.Committed)
+	bucket, err := Bucket(tenant, device)
+	require.NoError(t, err)
+	feed := topology.Buckets[bucket]
+	_, err = js.GetLastMsg(feed.Stream, relaySubject(feed, tenant))
+	require.ErrorIs(t, err, nats.ErrMsgNotFound)
+	require.NoError(t, worker.Step(t.Context(), 0))
+	require.EqualValues(t, 1, journal[source.Stream].window.Committed)
 }
 
 func TestRelayStallsOnExpiredPartiallyPublishedEnvelope(t *testing.T) {

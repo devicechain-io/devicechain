@@ -138,8 +138,8 @@ func (r markerRow) mismatch(instance string) string {
 }
 
 // WriteMarker records m as the instance's marker, as the schema owner (the bootstrap job). It is
-// idempotent: a marker that already binds exactly m is accepted, and one that binds anything else
-// is refused (ErrMarkerMismatch), never rewritten.
+// idempotent: it keeps the original source positions when retention advances,
+// and refuses a different topology or source incarnation.
 func WriteMarker(ctx context.Context, owner *gorm.DB, m Marker) error {
 	if m.Instance == "" {
 		return errors.New("affinity: the marker needs the instance id")
@@ -168,12 +168,13 @@ func WriteMarker(ctx context.Context, owner *gorm.DB, m Marker) error {
 	if why := rows[0].mismatch(m.Instance); why != "" {
 		return fmt.Errorf("%w: %s; the bootstrap job does not rewrite a marker", ErrMarkerMismatch, why)
 	}
-	if !jsonEqual(rows[0].Topology, topology) || !jsonEqual(rows[0].SourcePositions, positions) {
-		if err := verifyRelaySourcePositions(rows[0].SourcePositions, positions); errors.Is(err, ErrRelaySourceRecreated) {
+	if !jsonEqual(rows[0].Topology, topology) {
+		return fmt.Errorf("%w: it binds another topology", ErrMarkerMismatch)
+	}
+	if !jsonEqual(rows[0].SourcePositions, positions) {
+		if err := verifyRelaySourcePositions(rows[0].SourcePositions, positions); err != nil {
 			return fmt.Errorf("%w: %w", ErrMarkerMismatch, err)
 		}
-		return fmt.Errorf("%w: it binds another topology or other source positions; the bootstrap job does "+
-			"not rewrite a marker", ErrMarkerMismatch)
 	}
 	return nil
 }

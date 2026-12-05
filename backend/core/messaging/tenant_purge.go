@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -107,18 +108,6 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 			}
 		}
 	}
-	// Sweep the projection copies after their sources. This opt-in follows
-	// the broker grants, so default instances send no bucket purge requests.
-	projectionSources := map[string]ProjectionFeed{}
-	if os.Getenv(EnvProjectionFeeds) == "true" {
-		sources, _ := ProjectionFeeds(instanceId, shardGroups)
-		for _, source := range sources {
-			projectionSources[source.Stream] = source
-		}
-		for bucket := range ProjectionBucketCount {
-			suffixes = append(suffixes, projectionBucketSuffix(bucket))
-		}
-	}
 	// 🔴 THE TOKEN IS VALIDATED HERE EVEN THOUGH IT CANNOT REACH STORAGE INVALID.
 	// ADR-042's grammar callback rejects a NATS metacharacter at create/update, so this
 	// should be unreachable — but "should be unreachable" is a claim about every write path
@@ -159,6 +148,33 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	ctx, cancel := context.WithTimeout(ctx, PurgeTimeout)
 	defer cancel()
 
+	js, err := nc.JetStream()
+	if err != nil {
+		return res, err
+	}
+	ledger, _ := ProjectionPurgeLedger(instanceId)
+	_, err = js.StreamInfo(ledger, nats.Context(ctx))
+	projectionSources := make(map[string]ProjectionFeed)
+	projectionBuckets := make(map[string]ProjectionFeed)
+	switch {
+	case err == nil:
+		sources, buckets := ProjectionFeeds(instanceId, shardGroups)
+		if err := verifyProjectionPurgeLedger(ctx, js, sources[0], 0); err != nil {
+			return res, err
+		}
+		for _, source := range sources {
+			projectionSources[source.Stream] = source
+		}
+		for i, bucket := range buckets {
+			projectionBuckets[bucket.Stream] = bucket
+			suffixes = append(suffixes, projectionBucketSuffix(i))
+		}
+	case errors.Is(err, nats.ErrStreamNotFound) && os.Getenv(EnvProjectionFeeds) != "true":
+		// The broker has no affinity ledger. Keep the ordinary filtered sweep.
+	default:
+		return res, fmt.Errorf("determine projection erasure mode: %w", err)
+	}
+
 	// The declared suffixes already include dead-letter streams.
 	for _, suffix := range suffixes {
 		// The advisory capture holds the BROKER'S notices, whose subjects carry no tenant:
@@ -172,7 +188,9 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 			var n int64
 			var err error
 			if source, found := projectionSources[stream]; found {
-				n, err = purgeProjectionSource(ctx, nc, source, tenant, filter)
+				n, err = purgeProjectionSource(ctx, nc, js, source, filter)
+			} else if bucket, found := projectionBuckets[stream]; found {
+				n, err = purgeProjectionBucket(ctx, nc, js, bucket, tenant, filter)
 			} else {
 				n, err = purgeSubject(ctx, nc, stream, filter)
 			}

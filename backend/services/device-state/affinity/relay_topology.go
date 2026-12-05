@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -46,13 +47,23 @@ func (t RelayTopology) captureSources(ctx context.Context, js nats.JetStreamCont
 		if info.Created.IsZero() {
 			return nil, fmt.Errorf("projection source %s has no creation timestamp", source.Stream)
 		}
-		positions[source.Stream] = relaySourcePosition{Created: info.Created.UTC()}
+		var committed uint64
+		if info.State.Msgs == 0 {
+			committed = info.State.LastSeq
+		} else if info.State.FirstSeq > 0 {
+			committed = info.State.FirstSeq - 1
+		}
+		if committed > info.State.LastSeq || committed >= uint64(math.MaxInt64) {
+			return nil, fmt.Errorf("projection source %s has invalid initial position %d", source.Stream, committed)
+		}
+		positions[source.Stream] = relaySourcePosition{Created: info.Created.UTC(), Committed: committed}
 	}
 	return positions, nil
 }
 
-// FreshMarker pins the current physical source identities and an empty committed
-// prefix. Recording a nonempty prefix belongs to the later cutover.
+// FreshMarker pins each physical source and the prefix already absent at
+// bootstrap. Every sequence still retained at bootstrap needs ordinary relay
+// processing or erasure evidence, even if it expires before the first Step.
 func (t RelayTopology) FreshMarker(ctx context.Context, instance string, js nats.JetStreamContext) (Marker, error) {
 	positions, err := t.captureSources(ctx, js)
 	if err != nil {
@@ -70,44 +81,58 @@ func (t RelayTopology) marker(instance string, positions map[string]relaySourceP
 // VerifyRelayMarker checks the operation-specific marker fields after the
 // database boundary has been verified.
 func VerifyRelayMarker(ctx context.Context, db *gorm.DB, want Marker) error {
-	rows, err := readMarker(db.WithContext(ctx))
-	if err != nil {
-		return fmt.Errorf("read projection relay topology: %w", err)
-	}
-	if len(rows) != 1 {
-		return ErrMarkerMismatch
-	}
-	return verifyRelayMarkerRow(rows[0], want)
+	_, err := readRelayMarker(ctx, db, want)
+	return err
 }
 
-func verifyRelayMarkerRow(row markerRow, want Marker) error {
+func readRelayMarker(ctx context.Context, db *gorm.DB, want Marker) (map[string]relaySourcePosition, error) {
+	rows, err := readMarker(db.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("read projection relay topology: %w", err)
+	}
+	if len(rows) != 1 {
+		return nil, ErrMarkerMismatch
+	}
+	return relayMarkerPositions(rows[0], want)
+}
+
+func relayMarkerPositions(row markerRow, want Marker) (map[string]relaySourcePosition, error) {
 	topology, err := jsonObject("topology", want.Topology)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	positions, err := jsonObject("source positions", want.SourcePositions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if row.mismatch(want.Instance) != "" || !jsonEqual(row.Topology, topology) {
-		return fmt.Errorf("%w: physical relay topology differs", ErrMarkerMismatch)
+		return nil, fmt.Errorf("%w: physical relay topology differs", ErrMarkerMismatch)
 	}
-	return verifyRelaySourcePositions(row.SourcePositions, positions)
+	return pinnedRelaySourcePositions(row.SourcePositions, positions)
 }
 
 func verifyRelaySourcePositions(stored string, positions json.RawMessage) error {
+	_, err := pinnedRelaySourcePositions(stored, positions)
+	return err
+}
+
+func pinnedRelaySourcePositions(stored string, positions json.RawMessage) (map[string]relaySourcePosition, error) {
 	var pinned, live map[string]relaySourcePosition
-	if json.Unmarshal([]byte(stored), &pinned) != nil || json.Unmarshal(positions, &live) != nil || len(pinned) != len(live) {
-		return fmt.Errorf("%w: source identities are missing or invalid", ErrMarkerMismatch)
+	if json.Unmarshal([]byte(stored), &pinned) != nil || json.Unmarshal(positions, &live) != nil ||
+		len(pinned) == 0 || len(pinned) != len(live) {
+		return nil, fmt.Errorf("%w: source identities are missing or invalid", ErrMarkerMismatch)
 	}
 	for stream, pos := range live {
 		old, found := pinned[stream]
-		if !found || old.Created.IsZero() || old.Committed != pos.Committed {
-			return fmt.Errorf("%w: initial position for %s differs", ErrMarkerMismatch, stream)
+		if !found || old.Created.IsZero() {
+			return nil, fmt.Errorf("%w: initial position for %s is missing", ErrMarkerMismatch, stream)
 		}
 		if !old.Created.Equal(pos.Created) {
-			return fmt.Errorf("%w: %s (bootstrap %s, broker %s)", ErrRelaySourceRecreated, stream, old.Created, pos.Created)
+			return nil, fmt.Errorf("%w: %s (bootstrap %s, broker %s)", ErrRelaySourceRecreated, stream, old.Created, pos.Created)
+		}
+		if old.Committed > pos.Committed {
+			return nil, fmt.Errorf("%w: initial position for %s exceeds the unavailable prefix", ErrMarkerMismatch, stream)
 		}
 	}
-	return nil
+	return pinned, nil
 }

@@ -71,8 +71,8 @@ func (t sqlRelayTx) progress(physical, identity string) (relayProgress, error) {
 
 func (t sqlRelayTx) reserve(identity string, first, last uint64) error {
 	return t.db.Exec(`INSERT INTO `+relayWindows+` (source_stream, window_first_seq, window_last_seq, committed_seq)
-		VALUES (?, ?, ?, 0) ON CONFLICT (source_stream) DO UPDATE SET window_first_seq = EXCLUDED.window_first_seq,
-		window_last_seq = EXCLUDED.window_last_seq, updated_at = clock_timestamp()`, identity, first, last).Error
+		VALUES (?, ?, ?, ?) ON CONFLICT (source_stream) DO UPDATE SET window_first_seq = EXCLUDED.window_first_seq,
+		window_last_seq = EXCLUDED.window_last_seq, updated_at = clock_timestamp()`, identity, first, last, first-1).Error
 }
 
 func (t sqlRelayTx) dispose(member RelayMember, tenant, reason string) error {

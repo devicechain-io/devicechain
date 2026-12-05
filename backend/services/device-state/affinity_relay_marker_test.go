@@ -68,7 +68,7 @@ func TestAffinityBootstrapProvisionsFeedsWithInstalledLogins(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, msgs[0].Data, stored.Data)
 
-	t.Setenv(messaging.EnvProjectionFeeds, "true")
+	t.Setenv(messaging.EnvProjectionFeeds, "")
 	result, err := messaging.PurgeTenant(ctx, b.Connect(t, "user-management"), instance, "victim", nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.PerStream[source.Stream])

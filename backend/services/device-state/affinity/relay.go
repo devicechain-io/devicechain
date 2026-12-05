@@ -89,11 +89,12 @@ func OpenRelay(ctx context.Context, db *gorm.DB, instance, legacy string, topolo
 	if err := VerifyStartup(ctx, db, instance, legacy); err != nil {
 		return nil, err
 	}
-	pinned, err := topology.captureSources(ctx, js)
+	live, err := topology.FreshMarker(ctx, instance, js)
 	if err != nil {
 		return nil, err
 	}
-	if err := VerifyRelayMarker(ctx, db, topology.marker(instance, pinned)); err != nil {
+	pinned, err := readRelayMarker(ctx, db, live)
+	if err != nil {
 		return nil, err
 	}
 	store := relayStore{db: db, owner: rand.Text()}
@@ -169,6 +170,9 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 		progress, err := tx.progress(source.Stream, identity)
 		if err != nil {
 			return err
+		}
+		if progress.Source == "" {
+			progress.Committed = r.pinned[source.Stream].Committed
 		}
 		expected := progress.Committed + 1
 		if info.State.LastSeq < progress.Committed {
@@ -304,8 +308,12 @@ func (r *Relay) commitPurgedRange(ctx context.Context, tx relayTx, source messag
 }
 
 func (r *Relay) relayDelivery(ctx context.Context, tx relayTx, group int, identity string, seq uint64, msg *nats.Msg) error {
-	tenant, ok := messaging.ParseTenantFromSubject(msg.Subject)
 	source := r.topology.Sources[group]
+	live, err := r.sourceDeliveryLive(ctx, source, seq, msg.Subject)
+	if err != nil || !live {
+		return err
+	}
+	tenant, ok := messaging.ParseTenantFromSubject(msg.Subject)
 	if !ok || core.ValidateToken(tenant) != nil ||
 		strings.Replace(source.Filter, ".*.", "."+tenant+".", 1) != msg.Subject {
 		return fmt.Errorf("projection relay %s/%d has invalid subject %q", identity, seq, msg.Subject)
@@ -330,21 +338,36 @@ func (r *Relay) relayDelivery(ctx context.Context, tx relayTx, group int, identi
 		return tx.dispose(member, tenant, "invalid-envelope")
 	}
 	if !marked {
-		return r.relayMember(ctx, tx, tenant, member, raw.Value)
+		return r.relayMember(ctx, tx, source, msg.Subject, tenant, member, raw.Value)
 	}
 	if len(units) == 0 {
 		return tx.dispose(member, tenant, "empty-envelope")
 	}
 	for _, unit := range units {
 		member.Index, _ = unit.Msg.MemberIndex()
-		if err := r.relayMember(ctx, tx, tenant, member, unit.Msg.Value); err != nil {
+		if err := r.relayMember(ctx, tx, source, msg.Subject, tenant, member, unit.Msg.Value); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *Relay) relayMember(ctx context.Context, tx relayTx, tenant string, member RelayMember, payload []byte) error {
+func (r *Relay) sourceDeliveryLive(ctx context.Context, source messaging.ProjectionFeed, seq uint64, subject string) (bool, error) {
+	current, err := r.js.GetMsg(source.Stream, seq, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return false, r.verifyDeletedRange(ctx, source, seq, seq+1)
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.Subject != subject {
+		return false, fmt.Errorf("projection relay %s/%d has changed subjects", source.Stream, seq)
+	}
+	return true, nil
+}
+
+func (r *Relay) relayMember(ctx context.Context, tx relayTx, source messaging.ProjectionFeed, sourceSubject, tenant string,
+	member RelayMember, payload []byte) error {
 	token, err := relayDeviceToken(payload)
 	if err != nil || core.ValidateToken(token) != nil {
 		return tx.dispose(member, tenant, "invalid-member")
@@ -354,6 +377,18 @@ func (r *Relay) relayMember(ctx context.Context, tx relayTx, tenant string, memb
 		return err
 	}
 	feed := r.topology.Buckets[bucket]
+	fenceSubject, fenceSequence, err := messaging.ProjectionBucketPublishFence(ctx, r.js, feed, tenant)
+	if err != nil {
+		return err
+	}
+	if fenceSequence != 0 {
+		// If erasure advanced the fence after the delivery check, a later
+		// source check prevents us from using the new fence for stale data.
+		live, err := r.sourceDeliveryLive(ctx, source, member.Seq, sourceSubject)
+		if err != nil || !live {
+			return err
+		}
+	}
 	subject := strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1)
 	stored, err := r.js.GetLastMsg(feed.Stream, subject, nats.Context(ctx))
 	if err == nil {
@@ -375,7 +410,8 @@ func (r *Relay) relayMember(ctx context.Context, tx relayTx, tenant string, memb
 	msg.Header.Set(relaySequenceHeader, strconv.FormatUint(member.Seq, 10))
 	msg.Header.Set(relayIndexHeader, strconv.FormatUint(uint64(member.Index), 10))
 	id := member.Source + "/" + msg.Header.Get(relaySequenceHeader) + "/" + msg.Header.Get(relayIndexHeader)
-	_, err = r.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(feed.Stream), nats.MsgId(id))
+	_, err = r.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(feed.Stream), nats.MsgId(id),
+		messaging.WithProjectionBucketFence(msg, fenceSubject, fenceSequence))
 	return err
 }
 

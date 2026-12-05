@@ -64,6 +64,28 @@ func TestOnlyTheTenantPurgeLoginCanPublishProjectionPurgeProof(t *testing.T) {
 	}
 }
 
+func TestOnlyTheRelayCanPublishOnProjectionBucketSubjects(t *testing.T) {
+	users, err := ServiceUsersWithSharedLogin(permInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, nil, true)
+	_, buckets := messaging.ProjectionFeeds(permInstance, nil)
+	app := users[AppAccount]
+	shared := app[ServiceUser].Publish
+	require.Empty(t, shared.Allow)
+	for _, bucket := range buckets {
+		// The transitional login can publish outside its deny list.
+		require.Contains(t, shared.Deny, bucket.Filter)
+		require.Contains(t, shared.Deny, messaging.ProjectionBucketFenceFilter(bucket))
+		subject := strings.Replace(bucket.Filter, ".*.", ".victim.", 1)
+		for login, permissions := range app {
+			if login == ServiceUser {
+				continue
+			}
+			require.Equal(t, login == LoginUser("device-state"), permissions.publishes(subject), "%s: %s", login, subject)
+		}
+	}
+}
+
 func TestOrdinaryAreaLoginsCannotInvokeReplay(t *testing.T) {
 	for area, p := range allAreaPermissions(t) {
 		require.False(t, p.publishes(messaging.ReplayResolveSubject(permInstance)), area)
