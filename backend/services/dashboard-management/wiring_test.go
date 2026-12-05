@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,9 +17,29 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestShareLinksRequireDeviceManagement(t *testing.T) {
+	prev := Microservice
+	t.Cleanup(func() { Microservice = prev })
+	Microservice = &core.Microservice{FunctionalArea: "dashboard-management"}
+	infra := mscfg.InfrastructureConfiguration{
+		UserManagement: mscfg.UserManagementConfiguration{Hostname: "user-management", Port: 8080},
+		ServiceAuth:    mscfg.ServiceAuthConfiguration{Secret: "test-secret"},
+	}
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv(core.ShareLinkTenantsEnv, "")
+	require.NoError(t, wireShareLinks(infra))
+
+	t.Setenv(core.ShareLinkTenantsEnv, "acme")
+	err := wireShareLinks(infra)
+	require.ErrorIs(t, err, svcclient.ErrPeerNotConfigured)
+	require.ErrorContains(t, err, "dashboard share links require device-management")
+	require.ErrorContains(t, err, "infrastructure.deviceManagement")
+}
 
 // callsIn returns the calls made inside the named top-level function of main.go, spelled as
 // the selector they are written with ("Svc.Start", "service.New").

@@ -31,7 +31,7 @@ import (
 
 func TestPGShareLinkRevocationSurvivesResharing(t *testing.T) {
 	api := pgApi(t)
-	ctx := shareTestContext("acme", auth.AuthorityAll)
+	ctx := shareLinkAdminContext("acme")
 	peers := &linkTestPeers{generation: 4, customerID: "11"}
 	api.ShareLinkPolicy = &ShareLinkPolicy{
 		AllowedTenants: map[string]bool{"acme": true},
@@ -60,7 +60,7 @@ func TestPGShareLinkRevocationSurvivesResharing(t *testing.T) {
 
 func TestPGShareLinkRevocationOnDashboardDelete(t *testing.T) {
 	api := pgApi(t)
-	ctx := shareTestContext("acme", auth.AuthorityAll)
+	ctx := shareLinkAdminContext("acme")
 	peers := &linkTestPeers{generation: 4, customerID: "11"}
 	api.ShareLinkPolicy = &ShareLinkPolicy{
 		AllowedTenants: map[string]bool{"acme": true},
@@ -114,7 +114,7 @@ func (p pausedShareLinkTargets) EligibleDevice(ctx context.Context, tenant, cust
 
 func TestPGShareLinkConcurrentIssueAndUnshare(t *testing.T) {
 	api := pgApi(t)
-	ctx, cancel := context.WithTimeout(shareTestContext("acme", auth.AuthorityAll), 10*time.Second)
+	ctx, cancel := context.WithTimeout(shareLinkAdminContext("acme"), 10*time.Second)
 	defer cancel()
 	peers := &linkTestPeers{generation: 4, customerID: "11"}
 	targets := pausedShareLinkTargets{linkTestPeers: peers, entered: make(chan struct{}), release: make(chan struct{})}

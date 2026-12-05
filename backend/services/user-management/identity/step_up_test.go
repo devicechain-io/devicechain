@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +17,61 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestMembershipGrantSurvivesTenantTokenMinting(t *testing.T) {
+	e := newMfaEnv(t)
+	ctx := context.Background()
+	const email, password = "pat@example.com", "pw-1"
+	e.createMember(t, email, password)
+	seed, codes := e.enroll(t, email, password)
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+	want := &auth.MembershipGrant{ID: mem.ID, Generation: mem.GrantGeneration}
+	factor, err := e.store.ActiveMfaFactorFor(ctx, id.ID)
+	require.NoError(t, err)
+	now := time.Unix((factor.LastStep+1)*30, 0).UTC()
+	e.m.now = func() time.Time { return now }
+
+	const source = "203.0.113.5"
+	signedIn, err := e.m.VerifyMfa(ctx, e.challenge(t, email, password).Challenge, codes[0], source)
+	require.NoError(t, err)
+	pair, err := e.m.SelectTenant(ctx, signedIn.IdentityToken, "acme")
+	require.NoError(t, err)
+	access, err := e.validator.Validate(pair.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, want, access.MembershipGrant, "SelectTenant")
+
+	pair, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.NoError(t, err)
+	access, err = e.validator.Validate(pair.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, want, access.MembershipGrant, "Refresh")
+
+	// Keep the real TOTP check and replay update in this SQLite fixture. The
+	// PostgreSQL lockout intervals are exercised by the integration tests.
+	lockout := regexp.MustCompile(`CASE WHEN .+? ELSE NULL END`)
+	sqliteTOTP := func(db *gorm.DB) {
+		query := db.Statement.SQL.String()
+		if !strings.Contains(query, "iam_mfa_") || !strings.Contains(query, "now()") {
+			return
+		}
+		query = lockout.ReplaceAllString(query, "NULL")
+		db.Statement.SQL.Reset()
+		db.Statement.SQL.WriteString(strings.ReplaceAll(query, "now()", "CURRENT_TIMESTAMP"))
+	}
+	require.NoError(t, e.db().Callback().Row().Before("gorm:row").Register("test:sqlite_totp", sqliteTOTP))
+	require.NoError(t, e.db().Callback().Raw().Before("gorm:raw").Register("test:sqlite_totp", sqliteTOTP))
+
+	pair, err = e.m.StepUp(ctx, access, pair.RefreshToken, credential.GenerateTOTP(seed, now), source)
+	require.NoError(t, err)
+	access, err = e.validator.Validate(pair.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, want, access.MembershipGrant, "StepUp")
+}
 
 func TestStepUpBindsOnlyHumanAccessToConsoleRefresh(t *testing.T) {
 	e := newMfaEnv(t)

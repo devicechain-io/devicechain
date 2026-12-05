@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -107,6 +108,9 @@ func (api *Api) shareLinkAdmin(ctx context.Context) (string, *auth.Claims, error
 		}
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
+	if !slices.Contains(claims.Authorities, string(auth.DashboardShareLink)) {
+		return "", nil, auth.ErrForbidden
+	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || claims.Tenant != tenant || claims.TokenType != auth.TokenTypeAccess ||
 		claims.Email == "" || claims.MembershipGrant == nil || claims.MembershipGrant.ID == 0 ||
@@ -119,6 +123,9 @@ func (api *Api) shareLinkAdmin(ctx context.Context) (string, *auth.Claims, error
 func (api *Api) CreateDashboardShareLink(ctx context.Context, dashboard, customer string, version int32, ttlSeconds *int32) (*DashboardShareLink, string, error) {
 	tenant, claims, err := api.shareLinkAdmin(ctx)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := api.refuseDeletedTenant(ctx); err != nil {
 		return nil, "", err
 	}
 	ttl := shareLinkDefaultTTL

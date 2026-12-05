@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -15,7 +16,6 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
-	"github.com/rs/zerolog/log"
 )
 
 func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
@@ -30,8 +30,7 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	devices, err := peers.Seam(infra.DeviceManagement.Endpoint(), auth.DeviceRead)
 	if err != nil {
-		log.Warn().Err(err).Msg("Dashboard share links unavailable")
-		return nil
+		return fmt.Errorf("dashboard share links require device-management: %w", err)
 	}
 	issuers := sharecheck.NewIssuers(peers.Client(auth.MemberVerify),
 		"http://"+infra.UserManagement.InternalAddr()+auth.MemberVerifyPath)

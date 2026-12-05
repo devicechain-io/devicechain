@@ -73,6 +73,10 @@ func shareTestContext(tenant string, granted ...auth.Authority) context.Context 
 	})
 }
 
+func shareLinkAdminContext(tenant string) context.Context {
+	return shareTestContext(tenant, auth.DashboardShareLink, auth.MemberWrite, auth.DashboardWrite)
+}
+
 func newShareLinkTestAPI(t *testing.T) (*Api, *linkTestPeers) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -104,7 +108,7 @@ func plantSharedBoard(t *testing.T, api *Api, ctx context.Context) {
 
 func TestDashboardShareLinkLifecycle(t *testing.T) {
 	api, peers := newShareLinkTestAPI(t)
-	ctx := shareTestContext("acme", auth.AuthorityAll)
+	ctx := shareLinkAdminContext("acme")
 	plantSharedBoard(t, api, ctx)
 
 	_, _, err := api.CreateDashboardShareLink(ctx, "board", "works", 2, nil)
@@ -176,7 +180,7 @@ func TestDashboardShareLinkLifecycle(t *testing.T) {
 	require.ErrorIs(t, err, ErrShareLinkUnavailable)
 	require.NoError(t, db.Model(link).Update("expires_at", time.Now().UTC().Add(time.Hour)).Error)
 
-	other := shareTestContext("globex", auth.AuthorityAll)
+	other := shareLinkAdminContext("globex")
 	plantSharedBoard(t, api, other)
 	list, err := api.DashboardShareLinks(other, "board", 0)
 	require.NoError(t, err)
@@ -206,7 +210,7 @@ func TestDashboardShareLinkLifecycle(t *testing.T) {
 
 func TestShareLinkUnshare(t *testing.T) {
 	api, _ := newShareLinkTestAPI(t)
-	ctx := shareTestContext("acme", auth.AuthorityAll)
+	ctx := shareLinkAdminContext("acme")
 	plantSharedBoard(t, api, ctx)
 	_, url, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
 	require.NoError(t, err)
@@ -223,7 +227,12 @@ func TestShareLinkRequiresPolicyAndExplicitAuthority(t *testing.T) {
 	_, _, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
 	require.ErrorIs(t, err, auth.ErrForbidden)
 
-	ctx = shareTestContext("acme", auth.AuthorityAll)
+	ctx = shareLinkAdminContext("acme")
+	plantSharedBoard(t, api, ctx)
+	wildcard := shareTestContext("acme", auth.AuthorityAll)
+	_, _, err = api.CreateDashboardShareLink(wildcard, "board", "works", 1, nil)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+
 	claims, _ := auth.ClaimsFromContext(ctx)
 	scoped := *claims
 	scoped.ScopeAnchors = []string{"customer:works"}
@@ -233,6 +242,18 @@ func TestShareLinkRequiresPolicyAndExplicitAuthority(t *testing.T) {
 	delete(api.ShareLinkPolicy.AllowedTenants, "acme")
 	_, _, err = api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
 	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestCreateDashboardShareLinkRefusesDeletedTenant(t *testing.T) {
+	api, _ := newShareLinkTestAPI(t)
+	ctx := shareLinkAdminContext("acme")
+	plantSharedBoard(t, api, ctx)
+	api.TenantDeleted = func(tenant string) bool { return tenant == "acme" }
+
+	_, _, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
+	var deleted *TenantDeletedError
+	require.ErrorAs(t, err, &deleted)
+	require.Equal(t, "acme", deleted.Tenant)
 }
 
 func TestSharePayloadRefusesDynamicAndRemoteContent(t *testing.T) {
