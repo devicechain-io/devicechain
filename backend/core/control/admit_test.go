@@ -157,6 +157,10 @@ func TestAdmitPinnedClassVectors(t *testing.T) {
 						effect.Stamp.Writer = "principal:crew"
 						claim.Holder = effect.Stamp.Writer
 						wantVerdict = Verdict{Outcome: outcomes[ownHolder[i][j]]}
+						if kind == KindBulk && purpose == PurposeHold && effectClass == claimClass &&
+							(effectClass == ClassManual || effectClass == ClassEmergency) {
+							wantVerdict.Outcome = OutcomeWouldRefuse
+						}
 						if wantVerdict.Outcome == OutcomeWouldRefuse {
 							wantVerdict.Claim, wantVerdict.Code = claim, CodeControlClaim
 							if purpose == PurposeHold {

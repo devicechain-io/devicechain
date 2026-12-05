@@ -139,10 +139,13 @@ func TestEveryDuplicateWindowCoversItsRepublishInterval(t *testing.T) {
 		streams.DetectionRulesPublished: noID,
 		streams.DeviceRoster:            noID,
 		streams.DeviceOwnership:         noID,
-		streams.GeoFenceSetManifest:     noID,
-		streams.EntityDeleted:           noID,
-		streams.FailedDecode:            noID,
-		streams.MaxDeliveries:           noID,
+		// device-management's claim-floor relay publishes a committed floor with no Nats-Msg-Id
+		// until it acknowledges it; a repeat restates the same floor fact.
+		streams.ControlClaimHeads:   noID,
+		streams.GeoFenceSetManifest: noID,
+		streams.EntityDeleted:       noID,
+		streams.FailedDecode:        noID,
+		streams.MaxDeliveries:       noID,
 	}
 
 	for _, suffix := range streams.Suffixes() {

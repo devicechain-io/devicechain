@@ -241,6 +241,40 @@ a container in this instance was restarted
 
 **Qué significa y qué hacer.** Kubernetes restarted the container named by the pod and container labels in the last 15 minutes. A DeviceChain service exits on purpose when it cannot do its job, and the reason is in the log of the container that exited: run kubectl logs --previous on the pod and read the last error line, usually after 'A component has declared this process unfit to continue'. A read loop that failed for two minutes with no answer from the message broker names its stream and its last error there. Several services restarting together point at the broker: check that its servers are running and run dcctl ha verify. If the restarted container is a broker server (dc-nats-*), read its previous log too; its streams take a few minutes to be current again. A container whose last state is OOMKilled needs a higher memory limit. Restarts in the first minutes of an install or upgrade are expected. Messages the container had read from the broker but not acknowledged are delivered again, but requests a device or client had in flight to it fail and must be retried, and every restart lengthens the outage it happened in.
 
+## `devicechain.control-admission`
+
+### CommandControlFloorStale {#commandcontrolfloorstale}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
+
+Un fragmento de comandos tiene evidencias de admisión de control ausentes o desactualizadas
+
+**Qué significa y qué hacer.** Un fragmento de comandos está despachando sin evidencias actuales del nivel de reclamaciones: hay niveles pendientes de aplicar (`devicechain_commanddelivery_control_floor_pending` mayor que cero) o la sincronización de niveles del fragmento lleva más del doble de su intervalo sin completarse (`devicechain_commanddelivery_control_floor_sync_age_seconds` por `shard`). Los comandos se siguen despachando; su etapa de despacho registra una decisión `UNKNOWN` hasta que el nivel se ponga al día. Comprueba que la gestión de dispositivos publique en el flujo `control-claim-heads` y que la distribución de comandos lo consuma; después revisa el registro de la distribución de comandos y la base de datos del fragmento indicado en busca de errores o consultas lentas.
+
+### ControlAdmissionAuditDropped {#controladmissionauditdropped}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
+
+Se están descartando registros del diario de admisión de control
+
+**Qué significa y qué hacer.** El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, revisa el volumen de observaciones. Para `shutdown`, revisa las réplicas que se están deteniendo.
+
+### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
+
+La admisión de control no pudo obtener repetidamente las evidencias o la política del inquilino
+
+**Qué significa y qué hacer.** Fallaron repetidamente las lecturas de reclamaciones o de modo. Para `result="UNKNOWN"`, desglosa `control_admission_decisions_total` por `stage` y `reason`. Si aumenta el contador de errores de lectura de modo, comprueba que ambas bases de datos hayan completado sus migraciones. Para `TIMEOUT` o `CLAIM_STORE_UNAVAILABLE`, revisa la disponibilidad de la gestión de dispositivos y la latencia de las consultas.
+
+### ControlAdmissionUnexpectedEnforcement {#controladmissionunexpectedenforcement}
+
+**Gravedad:** `critical` · **Grupo de reglas:** `devicechain.control-admission`
+
+Un adaptador de admisión de control devolvió una acción de aplicación en modo sombra
+
+**Qué significa y qué hacer.** El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}

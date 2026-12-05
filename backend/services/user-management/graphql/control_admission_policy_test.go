@@ -1,0 +1,112 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/stretchr/testify/require"
+)
+
+func TestControlAdmissionPolicyWire(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	mgrDB := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(mgrDB)
+	mgr := identity.NewManager(nil, mgrDB, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	require.NoError(t, store.CreateTenant(context.Background(), &iam.Tenant{Token: "acme", Enabled: true}))
+	adminSchema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	caller := &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator", Authorities: []string{string(auth.TenantWrite)}}
+	operator := context.WithValue(auth.WithClaims(context.Background(), caller), ContextAdminSsoKey, mgr)
+	const mutation = `mutation($mode: String!) {
+		setTenantControlAdmissionPolicy(tenant: "acme", requestedMode: $mode, expectedRevision: "0", reason: "test policy") {
+			requestedMode effectiveMode activationRevision
+		}
+	}`
+	refused := adminSchema.Exec(operator, mutation, "", map[string]any{"mode": "ENFORCE"})
+	require.NotEmpty(t, refused.Errors)
+	changed := adminSchema.Exec(operator, mutation, "", map[string]any{"mode": "SHADOW"})
+	require.Empty(t, changed.Errors)
+	require.JSONEq(t, `{"setTenantControlAdmissionPolicy":{"requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1"}}`, string(changed.Data))
+
+	const instanceQuery = `{ instanceControlAdmissionPolicy { requestedMode effectiveMode activationRevision } }`
+	const instanceMutation = `mutation($mode: String!) {
+		setInstanceControlAdmissionPolicy(requestedMode: $mode, expectedRevision: "0", reason: "instance review") {
+			requestedMode effectiveMode activationRevision
+		}
+	}`
+	platform := &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator", Authorities: []string{string(auth.SettingsRead), string(auth.SettingsWrite)}}
+	platformCtx := context.WithValue(auth.WithClaims(context.Background(), platform), ContextAdminSsoKey, mgr)
+	before := adminSchema.Exec(platformCtx, instanceQuery, "", nil)
+	require.Empty(t, before.Errors)
+	require.JSONEq(t, `{"instanceControlAdmissionPolicy":{"requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"0"}}`, string(before.Data))
+	require.NotEmpty(t, adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "ENFORCE"}).Errors)
+	require.NotEmpty(t, adminSchema.Exec(operator, instanceMutation, "", map[string]any{"mode": "SHADOW"}).Errors)
+	saved := adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "SHADOW"})
+	require.Empty(t, saved.Errors)
+	require.NotEmpty(t, adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "SHADOW"}).Errors)
+	audit, err := store.InstanceControlAdmissionPolicy(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, audit.Revision)
+	require.Equal(t, "operator", audit.Actor)
+	require.Equal(t, "instance review", audit.Reason)
+
+	serviceSchema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const query = `{ tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
+	for _, subject := range []string{"event-processing", "device-management", "command-delivery"} {
+		claims := principalStandingServiceClaims()
+		claims.Subject = subject
+		ctx := context.WithValue(core.WithTenant(auth.WithClaims(context.Background(), claims), "acme"), ContextIdentityKey, mgr)
+		got := serviceSchema.Exec(ctx, query, "", nil)
+		if subject == "event-processing" {
+			require.NotEmpty(t, got.Errors)
+			continue
+		}
+		require.Empty(t, got.Errors)
+		require.JSONEq(t, `{"tenantControlAdmissionPolicy":{"tenant":"acme","requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1","effectiveRevision":"2"}}`, string(got.Data))
+	}
+}
+
+func TestNewerInstanceControlAdmissionPolicyFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	mgrDB := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(mgrDB)
+	mgr := identity.NewManager(nil, mgrDB, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	require.NoError(t, store.CreateTenant(ctx, &iam.Tenant{Token: "acme", Enabled: true}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).
+		Create(&iam.ControlAdmissionPolicyRevision{Revision: 1, Requested: "FUTURE_MODE"}).Error)
+
+	admin := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	operator := &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator",
+		Authorities: []string{string(auth.SettingsRead), string(auth.TenantRead)}}
+	adminCtx := context.WithValue(auth.WithClaims(ctx, operator), ContextAdminSsoKey, mgr)
+	for _, query := range []string{
+		`{ instanceControlAdmissionPolicy { effectiveMode } }`,
+		`{ tenantControlAdmissionPolicy(tenant: "acme") { effectiveMode } }`,
+	} {
+		got := admin.Exec(adminCtx, query, "", nil)
+		require.Len(t, got.Errors, 1)
+		require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
+		require.Contains(t, got.Errors[0].Message, "FUTURE_MODE")
+		require.NotContains(t, string(got.Data), "SHADOW")
+	}
+
+	service := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	claims := principalStandingServiceClaims()
+	claims.Subject = "command-delivery"
+	serviceCtx := context.WithValue(core.WithTenant(auth.WithClaims(ctx, claims), "acme"), ContextIdentityKey, mgr)
+	got := service.Exec(serviceCtx, `{ tenantControlAdmissionPolicy { requestedMode effectiveMode } }`, "", nil)
+	require.Len(t, got.Errors, 1)
+	require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
+	require.NotContains(t, string(got.Data), "SHADOW")
+}

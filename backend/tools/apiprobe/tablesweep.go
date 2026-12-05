@@ -369,6 +369,14 @@ var tableSweepExemptions = map[string]string{
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
 
+	// ---- written only by the instance operator ----------------------------------
+	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +
+		"control admission policy. Only setTenantControlAdmissionPolicy on the admin plane writes it, " +
+		"and that requires the instance-level tenant:write a tenant administrator, the principal this " +
+		"probe runs as, does not hold; a tenant with no row reads the instance default (SHADOW), which " +
+		"is every tenant's state on an instance nobody has changed. The table's tenant column is " +
+		"proved by the purge coverage gate.",
+
 	// ---- written only by a decode that runs --------------------------------------
 	"device-management.profile_decoder_healths": "per-replica decode tallies, written by the resolver's " +
 		"accounting flusher when an integration uplink is decoded by a profile's published decoder. The " +

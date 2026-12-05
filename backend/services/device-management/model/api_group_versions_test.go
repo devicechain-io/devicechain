@@ -41,7 +41,7 @@ func newGroupVersionTestApi(t *testing.T) (*Api, context.Context) {
 
 // createDynamicGroup is a test helper that creates a dynamic group with a valid,
 // lowerable selector.
-func createDynamicGroup(t *testing.T, api *Api, ctx context.Context, token, selector string) *EntityGroup {
+func createDynamicGroup(t testing.TB, api *Api, ctx context.Context, token, selector string) *EntityGroup {
 	t.Helper()
 	dynamic := string(MembershipDynamic)
 	g, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{
