@@ -179,6 +179,15 @@ func (l *lruSet[V]) put(key string, value V) {
 	l.setLocked(key, value)
 }
 
+func (l *lruSet[V]) remove(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.entries[key]; ok {
+		l.order.Remove(el)
+		delete(l.entries, key)
+	}
+}
+
 // putIfAbsent stores a value only if the key is absent, returning true when it did.
 // The check and the insert happen under one lock, which is what makes it usable as a
 // "claim exactly once" primitive across the worker pool — a get-then-put pair would

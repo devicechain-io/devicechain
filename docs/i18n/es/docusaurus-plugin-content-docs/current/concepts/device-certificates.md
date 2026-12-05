@@ -104,11 +104,28 @@ Límites actuales: una respuesta `revoked` rechaza esa conexión, pero todavía 
 
 Un rechazo por lista o por revocación manual se cuenta como `cert_revoked`, y uno por `REQUIRE_CURRENT` como `revocation_unknown`, en `callout_x509_total`. Los certificados de corta duración siguen siendo la revocación más barata; usa las listas y la revocación manual para el certificado que no puedes esperar a que caduque.
 
+## Restablecimiento y recuperación de certificados {#certificate-reset-and-recovery}
+
+Para volver a inscribir un dispositivo, conserve su registro. Revoque el certificado que va a
+retirar con `revokeDeviceCertificate` y ejecute `resetDeviceCertificates(deviceToken: ...)`
+con permiso `device:write`. Se eliminan las credenciales de certificado y se cierran las
+sesiones. Se conservan el token, el historial y el perfil de aprovisionamiento. El dispositivo
+puede volver a inscribirse con un certificado válido para la misma identidad. Si el
+certificado se fijó manualmente, agregue la nueva credencial al mismo dispositivo.
+
+Si se eliminó el registro, la [cuarentena del token](../user-guide/devices.md#reusing-a-deleted-device-token)
+también se aplica al registro automático con el mismo nombre común. Para autorizar una
+recuperación anticipada, consulte `deviceTokenQuarantine(token: ...) { deletionGeneration }`.
+Indique ese identificador y la huella SHA-256 del certificado final en
+`recoverDeletedCertificateToken`, o ejecute `dcctl device recover-token <token>` con
+`--deletion-generation <id> --certificate-fingerprint <sha256>`. La solicitud auditada permite un registro coincidente y sigue
+exigiendo el vaciado de la cola MQTT estricta y las comprobaciones del certificado.
+
 ## Lo que no se admite {#not-supported}
 
 - **Restricciones de nombre.** Una CA con restricciones de nombre se rechaza, como se explicó arriba.
 - **Descargar una CRL por cuenta propia, y OCSP que termine sesiones.** Las listas se suben al ancla de confianza; la plataforma nunca descarga una. Existe una comprobación OCSP en la conexión, por ancla y desactivada por defecto, pero una respuesta revocada todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](#revocation).
-- **Adoptar un dispositivo tras restablecer su aprovisionamiento.** Fija un certificado manualmente para restaurar el acceso por certificado de ese dispositivo.
+- **Presentar otro certificado sin autorización.** Un dispositivo con un certificado fijado que presenta otro durante el registro recibe `ALREADY_PROVISIONED`. Agregue el nuevo certificado antes de que caduque el anterior o restablezca los certificados para autorizar la reinscripción.
 - **Claves Ed25519 en el SDK de C#.** El SDK presenta un certificado de cliente, pero .NET no tiene Ed25519, así que no puede presentar uno con ese tipo de clave.
 - **Ingesta HTTP y LwM2M.** Ninguna se autentica con un certificado de cliente. Los dispositivos HTTP usan un token o una credencial básica, y los de LwM2M usan claves precompartidas. Un certificado presentado por MQTT con un usuario distinto de `{tenant}:@x509` se ignora, y la conexión se juzga por su token o contraseña como antes.
 - **Otros brokers.** Solo el broker propio de la plataforma autentica por certificado. Un dispositivo que se conecta a través de un broker externo del operador no está cubierto.

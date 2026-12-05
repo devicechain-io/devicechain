@@ -149,6 +149,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		return false, err
 	}
 	var trackingSources ownershipQueued
+	var deletedTenant string
 	err = api.runAttributeEntityTx(ctx, string(etype), "delete", func(tx *gorm.DB) error {
 		trackingSources = ownershipQueued{}
 		// LOCK ORDER: creation holds the gateway before family/membership work.
@@ -173,6 +174,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		if err != nil {
 			return err
 		}
+		deletedTenant = tenant
 		// Before the delete removes the relationship edges, capture the devices that
 		// track this entity as a target — their cached tracked-relationship set turns
 		// stale once the edge is gone (ADR-044 F2), and each may have lost an owner, so
@@ -240,6 +242,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			return errEntityGoneBeforeDelete
 		}
 		deletedTime := api.deletionNow()
+		if etype == entity.TypeDevice {
+			if err := api.recordDeviceTokenDeletion(tx, tenant, token, deletedTime); err != nil {
+				return err
+			}
+		}
 		var alarmEvents []*AlarmStateChangeEvent
 		for _, alarm := range alarms {
 			if alarm.State == "CLEARED" {
@@ -253,7 +260,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			}
 			alarmEvents = append(alarmEvents, event)
 		}
-		if err := tx.Unscoped().Where("token = ?", token).Delete(model).Error; err != nil {
+		deleteRow := tx.Unscoped().Where("token = ?", token)
+		if etype == entity.TypeDevice {
+			deleteRow = deleteRow.Where("id = ? AND tenant_id = ?", id, tenant)
+		}
+		if err := deleteRow.Delete(model).Error; err != nil {
 			return err
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.
@@ -270,6 +281,9 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	if err != nil {
 		return false, err
 	}
+	if etype == entity.TypeDevice {
+		api.invalidateDeviceGeneration(deletedTenant, token)
+	}
 	// Drop the hot-path caches this delete invalidated so ingest stops resolving the
 	// removed entity and re-creating its anchors within the cache TTL (ADR-044 F2).
 	api.evictEntityDelete(ctx, etype, id, token, trackingSources)
@@ -277,6 +291,12 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	// the cascade above, so a stale positive stamp must not survive. A no-op for an entity
 	// that was never a member.
 	api.evictMemberships(ctx, string(etype), []uint{id})
+	if etype == entity.TypeDevice && api.TokenQuarantine != nil {
+		// The token is quarantined now. Read the retention window here, outside every lock, so a
+		// create refused on this replica can name when the token is available without asking the
+		// broker under its own locks.
+		api.tokenWindow.get(ctx, api.TokenQuarantine, deletedTenant, true)
+	}
 	return true, nil
 }
 
@@ -491,6 +511,24 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 // The credentials it removes are evicted from the credential cache after the commit, by
 // the tenant and device each row RETURNED, so a device with no credential evicts nothing.
 func (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {
+	lock := api.replayDeviceLock.Load()
+	if lock == nil {
+		return api.deleteDevice(ctx, token)
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return false, core.ErrNoTenant
+	}
+	var deleted bool
+	err := (*lock)(ctx, messaging.ReplayDeviceLock(tenant, token), func(locked context.Context) error {
+		var err error
+		deleted, err = api.deleteDevice(locked, token)
+		return err
+	})
+	return deleted, err
+}
+
+func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 	var credentials []DeviceCredential
 	// kickTenant is the tenant the device's row names, read inside the transaction: a system
 	// context carries no tenant of its own, and the kick must name the one that owns the device.
@@ -512,8 +550,10 @@ func (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {
 				}
 				if len(tenants) == 1 && tenants[0] != "" {
 					kickTenant = tenants[0]
-					if err := api.queueSessionKicksOnTx(tx, kickTenant, kickOriginDeviceDeleted, []string{token}); err != nil {
-						return nil, err
+					if api.TokenQuarantine == nil {
+						if err := api.queueSessionKicksOnTx(tx, kickTenant, kickOriginDeviceDeleted, []string{token}); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
@@ -574,6 +614,11 @@ func (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {
 		for _, t := range tenants {
 			if t == "" {
 				continue
+			}
+			if api.TokenQuarantine != nil && api.SessionKicker != nil {
+				if err := api.confirmFirstTokenSweep(ctx, t, token); err != nil {
+					return deleted, err
+				}
 			}
 			if kerr := api.drainSessionKicks(ctx, t, 0, func(db *gorm.DB) *gorm.DB {
 				return db.Where("origin = ? AND device_token = ?", kickOriginDeviceDeleted, token)

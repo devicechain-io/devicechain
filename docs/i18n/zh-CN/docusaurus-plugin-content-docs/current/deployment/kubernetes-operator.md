@@ -52,7 +52,9 @@ Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密
 
 Chart 需要连接到集群才能将提供的密钥与已部署的副本进行比较。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes API 也会拒绝修改其中的密钥。旧版配置存放在另一个 Secret 中，仍可能被修改。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 重启所需的旧版副本。如果配置仍由 Helm 管理，请保留原来的内联值。
 
-若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。滚动升级期间，请保留含有原密钥的旧 `instance` 文档，供旧 Pod 使用。
+若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。在 v1.12 中，请让两个条目都保持最新：使用根密钥的区域会永久挂载 `instance`，删除它会导致这些区域的下一个 Pod 无法启动，而不更新它则会让它们沿用过期的配置。后续版本会说明何时可以移除 `instance`。
+
+由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 dcctl 或 Helm 管理的配置，建议使用 `dcctl upgrade` 或 `helm upgrade` 重新生成这两个条目并滚动更新 Pod。
 
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it

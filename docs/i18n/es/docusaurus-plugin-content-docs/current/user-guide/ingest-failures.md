@@ -9,6 +9,8 @@ La página **Fallos de ingesta** lista los eventos que la plataforma rechazó o 
 
 Es un informe, no una cola. No se reenvía nada y los eventos originales no se guardan en los datos de tu tenant. Corrige la causa y los siguientes eventos del dispositivo se aceptan.
 
+Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido).
+
 ## Quién puede verla {#who}
 
 La página requiere la autorización `device:write`, la que tienen los miembros que gestionan dispositivos y por tanto pueden actuar ante un rechazo. No forma parte de la base de solo lectura que tiene todo miembro y no se ofrece a un miembro cuyo acceso está limitado a algunos clientes. Un miembro sin la autorización que abre la página ve una nota que lo indica, y la página no pide nada a la plataforma.
@@ -64,6 +66,10 @@ Una flota con una credencial equivocada puede sufrir miles de rechazos por segun
 `dcctl events failed` lee los mismos registros como miembro del tenant, con el mismo requisito `device:write`, y `--summary` los cuenta por motivo como hacen las etiquetas. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-events-failed).
 
 Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado en la entrada, y el registro es tuyo para leerlo. Una dead letter es un mensaje del que un servicio de la plataforma desistió después de aceptarlo y se conserva para los operadores; se lee con `dcctl dead-letters` y no aparece aquí.
+
+## Vista previa de la reproducción de eventos fallidos {#replay}
+
+La vista previa de la reproducción de eventos fallidos no está disponible en v1.12 y está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
 
 ## Relacionado {#related}
 

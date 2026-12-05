@@ -99,6 +99,12 @@ func TestResolvedWireMatchesTheBytesWrittenBeforeTheMove(t *testing.T) {
 	got, err := MarshalFailedEvent(&FailedEvent{Reason: 3, Service: "svc", Message: "m", Error: "e", Payload: []byte{1, 2, 3}})
 	require.NoError(t, err)
 	require.Equal(t, failed, got)
+	legacy, err := UnmarshalFailedEvent(failed)
+	require.NoError(t, err)
+	require.Nil(t, legacy.Provenance)
+	eligible, reason := ReplayEligible(legacy.Provenance, ReplayDevice{Token: "dev-001", Incarnation: 1})
+	require.False(t, eligible)
+	require.Equal(t, ReplayUnknownProvenance, reason)
 }
 
 // A gateway token on a resolved event adds exactly one field to the bytes the release before
@@ -130,4 +136,36 @@ func TestGatewayTokenAppendsOneFieldAndNothingElseMoves(t *testing.T) {
 		require.Equal(t, "gw1", decoded.GatewayToken, "%s: the decoder lost the gateway token", formatName)
 		require.Equal(t, "d", decoded.SourceDeviceToken, "%s: attribution stays the child", formatName)
 	}
+}
+
+func TestResolvedProvenanceDistinguishesAbsentFromUnknown(t *testing.T) {
+	event := mainWireFixtures()["bare"]
+	for _, format := range []eventtime.WireFormat{eventtime.WireLegacy, eventtime.WireCompact} {
+		event.SenderPrincipalKind = nil
+		legacy, err := MarshalResolvedEventAs(event, format)
+		require.NoError(t, err)
+		old, err := UnmarshalResolvedEvent(legacy)
+		require.NoError(t, err)
+		require.Nil(t, old.SenderPrincipalKind)
+
+		unknown := PrincipalKind_UNKNOWN
+		event.SenderPrincipalKind = &unknown
+		current, err := MarshalResolvedEventAs(event, format)
+		require.NoError(t, err)
+		require.Equal(t, append(legacy, 0xb0, 0x01, 0x00), current, "field 22 is present even for UNKNOWN")
+		resolved, err := UnmarshalResolvedEvent(current)
+		require.NoError(t, err)
+		require.NotNil(t, resolved.SenderPrincipalKind)
+		require.Equal(t, PrincipalKind_UNKNOWN, *resolved.SenderPrincipalKind)
+	}
+}
+
+func TestRecoverySourceSurvivesResolvedWireRoundTrip(t *testing.T) {
+	event := mainWireFixtures()["bare"]
+	event.RecoverySource = "inbound-events:1:2:0"
+	wire, err := MarshalResolvedEvent(event)
+	require.NoError(t, err)
+	decoded, err := UnmarshalResolvedEvent(wire)
+	require.NoError(t, err)
+	require.Equal(t, event.RecoverySource, decoded.RecoverySource)
 }

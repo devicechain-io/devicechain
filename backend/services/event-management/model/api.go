@@ -203,11 +203,7 @@ func (api *Api) EventsExistByAltId(ctx context.Context, db *gorm.DB, keys []AltI
 			hi = k.OccurredTime
 		}
 	}
-	var found []struct {
-		DeviceToken  string
-		AltId        string
-		OccurredTime time.Time
-	}
+	var found []AltIdKey
 	if err := db.WithContext(ctx).Model(&Event{}).Select("device_token", "alt_id", "occurred_time").
 		Where("(device_token, alt_id, occurred_time) IN ? AND occurred_time >= ? AND occurred_time <= ?", pairs, lo, hi).
 		Find(&found).Error; err != nil {
@@ -215,7 +211,7 @@ func (api *Api) EventsExistByAltId(ctx context.Context, db *gorm.DB, keys []AltI
 	}
 	stored := make(map[AltIdMatch]struct{}, len(found))
 	for _, f := range found {
-		stored[AltIdKey{DeviceToken: f.DeviceToken, AltId: f.AltId, OccurredTime: f.OccurredTime}.Match()] = struct{}{}
+		stored[f.Match()] = struct{}{}
 	}
 	for i, k := range keys {
 		_, out[i] = stored[k.Match()]

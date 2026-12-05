@@ -9,6 +9,8 @@ The **Ingest failures** page lists the events the platform refused or could not 
 
 It is a report, not a queue. Nothing is re-sent, and the original events are not kept in your tenant's data. Fix the cause and the device's next events are accepted.
 
+Use `dcctl events failed --provenance` to see the principal kind and target device when that information was recorded. Failures recorded before or during a rolling upgrade may have no provenance. These records show `unknown`.
+
 ## Who can see it {#who}
 
 The page needs the `device:write` grant, the one held by the members who manage devices and so can act on a refusal. It is not part of the read-only baseline every member holds, and it is not offered to a member whose access is limited to some customers. A member without the grant who opens the page sees a note saying so, and the page asks the platform for nothing.
@@ -64,6 +66,10 @@ A fleet with one wrong credential can be refused thousands of events a second, a
 `dcctl events failed` reads the same records as a member of the tenant, with the same `device:write` requirement, and `--summary` counts them per reason as the chips do. See the [command reference](../reference/dcctl.md#dcctl-events-failed).
 
 These records are not dead letters. An ingest failure is an event refused at the door, and the record is yours to read. A dead letter is a message that a platform service gave up on after accepting it, and it is kept for operators; it is read with `dcctl dead-letters` and is not listed here.
+
+## Failed-event replay Preview {#replay}
+
+The failed-event replay Preview is unavailable in v1.12 and is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
 
 ## Related {#related}
 

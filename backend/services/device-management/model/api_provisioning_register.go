@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -348,7 +350,7 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 		}
 	}
 	if err != nil {
-		return nil, mapProvisionError(err)
+		return nil, mapProvisionError(mapTokenQuarantineError(ProvisionedDeviceToken(request.ExternalId), err))
 	}
 
 	result := &ProvisionResult{
@@ -365,6 +367,9 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 			return nil, mapProvisionError(err)
 		}
 		return result, nil
+	}
+	if done.outcome == ProvisionCreated {
+		api.invalidateDeviceGeneration(tenant, done.device.Token)
 	}
 
 	// CREATED, ADOPTED and RENEWED are audited, once each. A REPLAYED is counter-only: a device that
@@ -491,6 +496,13 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		if err := checkProfileCapacity(tx, &profile); err != nil {
 			return err
 		}
+		var fingerprint string
+		if request.Certificate != nil {
+			fingerprint = x509trust.Fingerprint(request.Certificate.Leaf)
+		}
+		if err := api.checkDeviceTokenOnTx(tx, tenant, ProvisionedDeviceToken(request.ExternalId), 0, fingerprint); err != nil {
+			return err
+		}
 		created, err := createProvisionedDevice(tx, &profile, request)
 		if err != nil {
 			return err
@@ -535,8 +547,30 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	if err := query.Find(&held).Error; err != nil {
 		return nil, err
 	}
+	var reset int64
+	if request.Certificate != nil {
+		// Retirement remains in force after operators disable renewal or reset the pins.
+		var retired int64
+		if err := tx.Model(&DeviceCertificateRenewal{}).
+			Where("tenant_id = ? AND device_id = ? AND predecessor_fingerprint = ? AND retired_at IS NOT NULL",
+				device.TenantId, device.ID, x509trust.Fingerprint(request.Certificate.Leaf)).
+			Limit(1).Count(&retired).Error; err != nil {
+			return nil, err
+		}
+		if retired != 0 {
+			return nil, ErrProvisioningRevoked
+		}
+		if err := deviceCertificateResetOnTx(tx.Model(&DeviceCertificateReset{}), device).Count(&reset).Error; err != nil {
+			return nil, err
+		}
+	}
+	if reset != 0 {
+		held = slices.DeleteFunc(held, func(c DeviceCredential) bool {
+			return CredentialType(c.CredentialType) != CredentialX509Certificate
+		})
+	}
 	if renewal {
-		return api.decideX509Renewal(tx, profile, device, request, held)
+		return api.decideX509Renewal(tx, profile, device, request, held, reset != 0)
 	}
 	now := time.Now()
 	var live []DeviceCredential
@@ -553,7 +587,7 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	}
 
 	if request.Certificate != nil {
-		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign)
+		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign, reset != 0)
 	}
 
 	// An exact replay of this profile's own issuance. The compare is the Checker's, under the
@@ -678,7 +712,10 @@ func classifyProvisionConflict(tenant string, request *ProvisionRequest, err err
 // authentication failure; anything else is an internal error for the caller to report as such.
 func mapProvisionError(err error) error {
 	var refusal *ProvisioningRefusal
+	var quarantined *TokenQuarantinedError
 	switch {
+	case errors.As(err, &quarantined):
+		return &ProvisioningRefusal{Code: TokenQuarantinedCode, HTTPStatus: 409, msg: quarantined.Error()}
 	case errors.As(err, &refusal):
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):

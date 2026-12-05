@@ -81,6 +81,7 @@ func EnvelopeDedupID(kind, tenant string, source uint64, round uint32) string {
 
 // StoredMessage is a message read back from a stream by sequence.
 type StoredMessage struct {
+	Time     time.Time
 	Sequence uint64
 	Subject  string
 	Value    []byte

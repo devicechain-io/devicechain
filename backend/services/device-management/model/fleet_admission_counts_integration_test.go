@@ -9,11 +9,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -70,55 +72,76 @@ func TestCreateAdmissionInstanceRetainedLinesCountsOtherTenantsOnPostgres(t *tes
 // Admission's retained-lines budget is read from the operation headers, and its evidence-open
 // budget along the partial index of exactly the lines it counts: neither reads the settled history.
 func TestFleetAdmissionCountsDoNotReadTheRetainedLedgerOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkFleetAdmissionCountsWork)
+}
+
+func checkFleetAdmissionCountsWork(t *testing.T, pageCost string) {
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	// The tenant's AMBIGUOUS backlog (6 x 1480 open lines), one RUNNING change (740 open, 1260
 	// planned), and settled history across noise tenants, many times larger than either.
 	f.addOperations(t, f.active, "history", 6, 1)
 	f.addOperations(t, f.active, "running", 1, 1)
-	for i := 0; i < 12; i++ {
-		f.addOperations(t, f.prefix+"noise"+string(rune('a'+i)), "noise", 2, 1)
-	}
-	// Every fixture change went through create step two.
-	require.NoError(t, f.db.Exec(`UPDATE "device-management".fleet_operations SET plan_digest = 'sha256:p' WHERE tenant_id LIKE ?`, f.prefix+"%").Error)
-	vacuumLedger(t, f)
-	var retainedAll, open, planned int64
-	require.NoError(t, f.db.Raw(`SELECT count(*) FROM "device-management".fleet_operation_lines`).Scan(&retainedAll).Error)
-	require.NoError(t, f.db.Raw(`SELECT count(*) FROM "device-management".fleet_operation_lines WHERE posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'`).Scan(&open).Error)
-	require.NoError(t, f.db.Raw(`SELECT count(*) FROM "device-management".fleet_operation_lines WHERE posting = 'PLANNED'`).Scan(&planned).Error)
-	require.Greater(t, retainedAll, 3*(open+planned), "the fixture's settled history dominates the ledger")
-
 	tenant := core.WithTenant(context.Background(), f.active)
-	// The answers first: exactly the counts of the lines.
-	for _, c := range []context.Context{tenant, core.WithSystemContext(tenant)} {
-		got, err := fleetRetainedLines(api.RDB.DB(c))
-		require.NoError(t, err)
-		require.Equal(t, retainedLinesOracleForTest(t, api.RDB.DB(c)), got)
-	}
-
-	// Create admission, tenant and instance scopes, on one transaction as create runs it.
-	admit, statements := linesRead(t, api, func(a *Api) error {
-		return a.RDB.DB(tenant).Transaction(func(tx *gorm.DB) error { return a.fleetAdmit(tenant, tx, 1) })
-	})
-	t.Logf("create admission: %d line rows read over %d statements; ledger %d lines, %d planned", admit, len(statements), retainedAll, planned)
-	// The two planned-line counts (tenant, instance) are all it reads of the lines table.
-	require.LessOrEqual(t, admit, 2*planned+64, "admission reads the planned lines, never the retained ledger")
-
-	// Start/resume admission's evidence-open count, tenant and instance.
 	var running FleetOperation
 	require.NoError(t, api.RDB.DB(tenant).Where("dispatch = 'RUNNING'").First(&running).Error)
-	var tenantOpen int64
-	require.NoError(t, f.db.Raw(`SELECT count(*) FROM "device-management".fleet_operation_lines WHERE tenant_id = ? AND posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'`, f.active).Scan(&tenantOpen).Error)
-	read, _ := linesRead(t, api, func(a *Api) error {
+	var small, controlSmall [6]planWork
+	for i, noise := range []int{6, 24} {
+		f.addOperations(t, f.active, "noise", noise, 1)
+		f.addOperations(t, f.prefix+"noise", "noise", noise, 1)
+		// Every fixture change went through create step two.
+		require.NoError(t, f.db.Exec(`UPDATE "device-management".fleet_operations
+ SET plan_digest = 'sha256:p', created_at = now() - interval '2 days'
+ WHERE tenant_id LIKE ? AND plan_digest IS DISTINCT FROM 'sha256:p'`, f.prefix+"%").Error)
+		// The visibility map lets the count use covering partial indexes without heap visits.
+		vacuumLedger(t, f)
+		session, capture := capturing(api.RDB.Database)
+		probe := NewApi(&rdb.RdbManager{Database: session})
 		for _, c := range []context.Context{tenant, core.WithSystemContext(tenant)} {
-			if _, err := fleetEvidenceOpenCount(a.RDB.DB(c), &running); err != nil {
-				return err
+			got, err := fleetRetainedLines(probe.RDB.DB(c))
+			require.NoError(t, err)
+			require.Equal(t, retainedLinesOracleForTest(t, api.RDB.DB(c)), got)
+		}
+		require.Len(t, capture.statements, 2)
+		for _, query := range capture.statements {
+			require.NotContains(t, query, "fleet_operation_lines", "the retained total comes from headers")
+		}
+		capture.statements = nil
+		require.NoError(t, probe.RDB.DB(tenant).Transaction(func(tx *gorm.DB) error {
+			return probe.fleetAdmit(tenant, tx, 1)
+		}))
+		const wantOpenAndPlanned = int64(6*costPostedPerOp + costLinesPerOp)
+		for _, c := range []context.Context{tenant, core.WithSystemContext(tenant)} {
+			got, err := fleetEvidenceOpenCount(probe.RDB.DB(c), &running)
+			require.NoError(t, err)
+			require.Equal(t, wantOpenAndPlanned, got)
+		}
+		var counts []string
+		for _, statement := range capture.statements {
+			if strings.HasPrefix(statement, "SELECT") && strings.Contains(statement, "fleet_operation_lines") {
+				counts = append(counts, statement)
 			}
 		}
-		return nil
-	})
-	t.Logf("evidence-open counts: %d line rows read; %d open (%d the tenant's), %d planned, ledger %d", read, open, tenantOpen, planned, retainedAll)
-	// Each count reads its own lines: the open lines (twice: tenant, instance) and, at most, the
-	// candidate's own lines for its plans.
-	require.LessOrEqual(t, read, tenantOpen+open+2*costLinesPerOp, "the evidence-open counts read the open lines, not the ledger")
+		require.Len(t, counts, len(small), "two planned counts and two pairs of open/candidate counts")
+		for j, query := range counts {
+			work := measureWorkAtPageCost(t, f.db, pageCost, query, "fleet_operation_lines")
+			if i == 0 {
+				small[j] = work
+			} else {
+				require.Empty(t, work.growth(small[j], 64, 96), query)
+			}
+			// The same predicate with posting hidden behind an expression
+			// cannot use a partial index on posting.
+			control := strings.Replace(query, "posting = ", "(posting::text || '') = ", 1)
+			require.NotEqual(t, query, control)
+			bad := measureWorkAtPageCost(t, f.db, pageCost, control, "fleet_operation_lines")
+			if i == 0 {
+				controlSmall[j] = bad
+			} else if !strings.Contains(query, "operation_id") {
+				// Candidate counts already seek by operation. The query's
+				// other counts must cross the additional settled operations.
+				require.NotEmpty(t, bad.growth(controlSmall[j], 64, 96), query)
+			}
+		}
+	}
 }

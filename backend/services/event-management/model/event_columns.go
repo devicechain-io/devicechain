@@ -32,6 +32,7 @@ var eventColumns = rdb.NewColumnTable(
 	[]string{"tenant_id", "event_id", "occurred_time"},
 	rdb.BytesColumn("event_id", func(e *Event) []byte { return e.EventId }),
 	rdb.TextColumn("device_token", func(e *Event) string { return e.DeviceToken }),
+	rdb.Int64Column("device_incarnation", func(e *Event) int64 { return int64(e.DeviceIncarnation) }),
 	rdb.Int64Column("event_type", func(e *Event) int64 { return int64(e.EventType) }),
 	rdb.TimeColumn("occurred_time", func(e *Event) time.Time { return e.OccurredTime }),
 	rdb.TextColumn("source", func(e *Event) string { return e.Source }),

@@ -6,6 +6,7 @@ package failedevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // scriptedClient answers each Query from a queue of canned bodies and records the
@@ -22,6 +25,31 @@ type scriptedClient struct {
 	bodies []string
 	vars   []map[string]any
 	err    error
+}
+
+func TestProvenanceColumnsShowPrincipalAndResolvedTarget(t *testing.T) {
+	client := &scriptedClient{bodies: []string{`{"failedEvents":{"results":[
+		{"id":"legacy","reason":"DEVICE_NOT_FOUND","provenance":null},
+		{"id":"refused","reason":"UNAUTHENTICATED","provenance":{"principalKind":"UNKNOWN","stage":"PRE_AUTH"}},
+		{"id":"decoded","reason":"DECODE_FAILED","provenance":{"principalKind":"DEVICE_DIRECT","stage":"POST_AUTH_DECODE","targetDeviceToken":"device","targetDeviceIncarnation":"42"}}
+	],"pagination":{"totalRecords":3}}}`}}
+	opts := Options{Limit: 3, ShowProvenance: true}
+	list, err := List(context.Background(), client, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	PrintList(&out, opts, list)
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 4 || !strings.Contains(lines[0], "PRINCIPAL KIND") || !strings.Contains(lines[0], "TARGET DEVICE") {
+		t.Fatalf("expected principal and target columns and three records, got:\n%s", out.String())
+	}
+	for i, want := range []string{"unknown - -", "unknown - -", "DEVICE_DIRECT device 42"} {
+		fields := strings.Fields(lines[i+1])
+		if len(fields) < 3 || strings.Join(fields[len(fields)-3:], " ") != want {
+			t.Fatalf("record %d should show %q, got:\n%s", i+1, want, out.String())
+		}
+	}
 }
 
 func (c *scriptedClient) Query(_ context.Context, _ string, _ string, variables map[string]any, out any) error {
@@ -35,6 +63,52 @@ func (c *scriptedClient) Query(_ context.Context, _ string, _ string, variables 
 		c.bodies = c.bodies[1:]
 	}
 	return json.Unmarshal([]byte(body), out)
+}
+
+type oldFailedEventsPod struct {
+	scriptedClient
+	provenanceRequests int
+	provenanceError    error
+}
+
+func (c *oldFailedEventsPod) Query(ctx context.Context, url, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, "provenance {") {
+		c.provenanceRequests++
+		return c.provenanceError
+	}
+	return c.scriptedClient.Query(ctx, url, query, vars, out)
+}
+
+func TestProvenanceFallsBackOnAnOldPod(t *testing.T) {
+	const missing = `Cannot query field "provenance" on type "FailedEvent".`
+	for name, err := range map[string]error{
+		"POST reached old pod":    &userclient.GraphQLError{Messages: []string{missing}},
+		"OPTIONS reached old pod": &userclient.UnsupportedFeatureError{Detail: missing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &oldFailedEventsPod{
+				scriptedClient:  scriptedClient{bodies: []string{page(1, 2), page(1, 2)}},
+				provenanceError: err,
+			}
+			opts := Options{Limit: 2, ShowProvenance: true}
+			list, err := List(context.Background(), client, opts)
+			if err != nil || len(list.Events) != 2 || client.provenanceRequests != 1 {
+				t.Fatalf("list = %+v, error = %v, provenance requests = %d", list, err, client.provenanceRequests)
+			}
+			var out strings.Builder
+			PrintList(&out, opts, list)
+			if !strings.Contains(out.String(), "PRINCIPAL KIND") || strings.Count(out.String(), "unknown") != 2 {
+				t.Fatalf("expected unknown principal on both legacy results, got:\n%s", out.String())
+			}
+		})
+	}
+
+	other := &userclient.GraphQLError{Messages: []string{missing, "permission denied"}}
+	client := &oldFailedEventsPod{provenanceError: other}
+	_, err := List(context.Background(), client, Options{Limit: 1, ShowProvenance: true})
+	if !errors.Is(err, other) || len(client.vars) != 0 {
+		t.Fatalf("expected the full GraphQL error without fallback, got err=%v legacy requests=%d", err, len(client.vars))
+	}
 }
 
 var pageSeq int

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ type EventPersistenceWorker struct {
 	Api         model.EventManagementApi
 	Unpersisted <-chan messaging.Message
 	Invalid     func(error, messaging.Message)
+
+	replayEnabled    bool
+	incarnationFloor uint64
 	// Failed records a terminal failure; dedupID is the failed-events record's broker dedup id
 	// ("" for none: a legacy message), which names an envelope member so a whole-envelope
 	// redelivery does not record the same member twice.
@@ -403,9 +407,16 @@ func (ep *EventPersistenceWorker) PersistEvent(ctx context.Context, event resolv
 	// fires on every batched insert.
 	var results *EventPersistenceResults
 	err = ep.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
-		var werr error
-		results, werr = ep.writeEvent(ctx, tx, pevent, event)
-		return werr
+		won, err := ep.claimLiveTrackedSource(ctx, tx, event)
+		if err != nil {
+			return err
+		}
+		if !won {
+			results = &EventPersistenceResults{Deduped: true}
+			return nil
+		}
+		results, err = ep.writeEvent(ctx, tx, pevent, event)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -423,6 +434,15 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 		AltId:         rdb.NullStrOf(event.AltId),
 		ProcessedTime: event.ProcessedTime,
 		EventType:     event.EventType,
+	}
+	// Identity follows the authenticated sender's allocation at activation.
+	// Source coverage can advance independently as broker streams are recreated.
+	if ep.replayEnabled && event.DeviceIncarnation > ep.incarnationFloor && event.SenderPrincipalKind != nil &&
+		*event.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+		if event.DeviceIncarnation > math.MaxInt64 {
+			return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)
+		}
+		pevent.DeviceIncarnation = event.DeviceIncarnation
 	}
 	// Give the event an identity of its own, derived from its content, BEFORE anything is
 	// written — the base event, its payload rows and its anchors all key off it, so it has
@@ -457,6 +477,11 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 // redelivery, or a batch that rolled back and is written again — adds nothing twice.
 func (ep *EventPersistenceWorker) writeEvent(ctx context.Context, tx *gorm.DB, pevent model.Event,
 	event resolvedevent.ResolvedEvent) (*EventPersistenceResults, error) {
+	return ep.writeEventWithParent(ctx, tx, pevent, event, false)
+}
+
+func (ep *EventPersistenceWorker) writeEventWithParent(ctx context.Context, tx *gorm.DB, pevent model.Event,
+	event resolvedevent.ResolvedEvent, parentReserved bool) (*EventPersistenceResults, error) {
 	var results *EventPersistenceResults
 	err := func() error {
 		// Idempotent ingestion: a redelivered resolved event carrying an
@@ -465,10 +490,10 @@ func (ep *EventPersistenceWorker) writeEvent(ctx context.Context, tx *gorm.DB, p
 		// shortcut, not the guard: without an alternateId (or racing a concurrent
 		// redelivery) the content-derived event id and the ON CONFLICT arbiters are
 		// what keep a replay from writing twice.
-		if event.AltId != nil {
-			exists, derr := ep.Api.EventExistsByAltId(ctx, tx, event.SourceDeviceToken, *event.AltId, event.OccurredTime)
-			if derr != nil {
-				return derr
+		if event.AltId != nil && !parentReserved {
+			exists, err := ep.Api.EventExistsByAltId(ctx, tx, pevent.DeviceToken, *event.AltId, pevent.OccurredTime)
+			if err != nil {
+				return err
 			}
 			if exists {
 				log.Info().Str("altId", *event.AltId).

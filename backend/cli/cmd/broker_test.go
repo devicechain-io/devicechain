@@ -28,6 +28,21 @@ func TestBrokerPermissionsPrintsWhatTheInstallGivesTheBroker(t *testing.T) {
 	require.True(t, bytes.Contains(printed, []byte("dc-device-management-g1")))
 }
 
+func TestBrokerPermissionsRequiresDedicatedReplayLogins(t *testing.T) {
+	const subject = "acme.internal.event-replay.resolve"
+	disabled, err := brokerPermissionsDocument("acme", "", nil, false)
+	require.NoError(t, err)
+	require.Contains(t, string(disabled), "dc-event-replay-g1")
+	require.NotContains(t, string(disabled), subject)
+
+	enabled, err := brokerPermissionsDocument("acme", "", nil, false, true)
+	require.NoError(t, err)
+	require.Contains(t, string(enabled), subject)
+
+	_, err = brokerPermissionsDocument("acme", "", nil, true, true)
+	require.ErrorContains(t, err, "transitional shared broker login to be retired")
+}
+
 func TestBrokerPermissionsProfileLimitsTheLogins(t *testing.T) {
 	full, err := brokerPermissionsDocument("acme", "full", nil, false)
 	require.NoError(t, err)

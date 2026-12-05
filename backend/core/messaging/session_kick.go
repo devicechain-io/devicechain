@@ -79,6 +79,10 @@ type SessionKickRequest struct {
 	// "ended 3 sessions" would not let anyone tell a revocation from a misuse.
 	Reason string   `json:"reason"`
 	Tokens []string `json:"tokens"`
+	// Quarantine requests name one deletion and expire before the token can be
+	// reused. A responder that predates this reason refuses the whole request.
+	Generation int64      `json:"generation,omitempty"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 }
 
 // The reasons a session kick may carry. A closed set, refused otherwise, so the log the
@@ -89,6 +93,7 @@ const (
 	SessionKickDeviceDisabled    = "device-disabled"
 	SessionKickDeviceDeleted     = "device-deleted"
 	SessionKickDeviceReplaced    = "device-replaced"
+	SessionKickQuarantinedToken  = "quarantined-token"
 	// SessionKickCertificateRevoked: an X.509 certificate the device's session was admitted on has
 	// been revoked (a CA's list or the platform's own entry).
 	SessionKickCertificateRevoked = "certificate-revoked"
@@ -98,7 +103,7 @@ const (
 var sessionKickReasons = []string{
 	SessionKickCredentialChanged, SessionKickCredentialDeleted,
 	SessionKickDeviceDisabled, SessionKickDeviceDeleted, SessionKickDeviceReplaced,
-	SessionKickCertificateRevoked, SessionKickCertificateRetired,
+	SessionKickCertificateRevoked, SessionKickCertificateRetired, SessionKickQuarantinedToken,
 }
 
 // SessionKickReply is the responder's answer. OK is true only when every server of the
@@ -134,6 +139,10 @@ func ValidateSessionKick(req SessionKickRequest) error {
 	if len(req.Tokens) == 0 || len(req.Tokens) > MaxSessionKickTokens {
 		return fmt.Errorf("session kick names %d devices, want 1 to %d", len(req.Tokens), MaxSessionKickTokens)
 	}
+	if req.Reason == SessionKickQuarantinedToken &&
+		(len(req.Tokens) != 1 || req.Generation <= 0 || req.ExpiresAt == nil || req.ExpiresAt.IsZero()) {
+		return errors.New("quarantine kick must name one deletion generation and an expiry")
+	}
 	for _, t := range req.Tokens {
 		if err := core.ValidateToken(t); err != nil {
 			return fmt.Errorf("session kick names an invalid device token: %w", err)
@@ -166,7 +175,19 @@ func NewSessionKickRequester(nc *nats.Conn, instanceId string) *SessionKickReque
 // failed attempt, and returns nil ONLY on a confirmed reply. Any other outcome is an error
 // wrapping ErrSessionKickUnavailable: nothing here ever reports success it did not observe.
 func (r *SessionKickRequester) KickDeviceSessions(ctx context.Context, tenant, reason string, tokens []string) error {
-	req := SessionKickRequest{Tenant: tenant, Reason: reason, Tokens: tokens}
+	return r.kick(ctx, SessionKickRequest{Tenant: tenant, Reason: reason, Tokens: tokens})
+}
+
+func (r *SessionKickRequester) KickQuarantinedDevice(ctx context.Context, tenant, token string, generation int64, expiresAt time.Time) error {
+	ctx, cancel := context.WithDeadline(ctx, expiresAt)
+	defer cancel()
+	return r.kick(ctx, SessionKickRequest{
+		Tenant: tenant, Reason: SessionKickQuarantinedToken, Tokens: []string{token},
+		Generation: generation, ExpiresAt: &expiresAt,
+	})
+}
+
+func (r *SessionKickRequester) kick(ctx context.Context, req SessionKickRequest) error {
 	if err := ValidateSessionKick(req); err != nil {
 		return err
 	}

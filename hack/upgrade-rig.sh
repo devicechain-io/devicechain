@@ -4328,8 +4328,9 @@ bc_protocol_of() {
 }
 
 # bc_erasure_of <source tree> prints `redacts` when that tree's device delete redacts a bulk change's lines in
-# its own transaction (DeleteDevice, in a file that is not a test, calls redactFleetDevice...OnTx), `keeps`
-# when it does not. A comment naming the call is not the call. Pure.
+# its own transaction (DeleteDevice, or the deleteDevice it delegates to under the replay lifecycle lock, in a
+# file that is not a test, calls redactFleetDevice...OnTx), `keeps` when it does not. A comment naming the call
+# is not the call. Pure.
 bc_erasure_of() {
   local src="$1" dir body f code
   dir="$src/backend/services/device-management/model"
@@ -4337,7 +4338,7 @@ bc_erasure_of() {
   body=""
   for f in "$dir"/*.go; do
     [[ -f "$f" && "$f" != *_test.go ]] || continue
-    body+="$(awk '/^func \(api \*Api\) DeleteDevice\(/ { on = 1 } on { print } on && /^}/ { exit }' "$f")"
+    body+="$(awk '/^func \(api \*Api\) [Dd]eleteDevice\(/ { on = 1 } on { print } on && /^}/ { on = 0 }' "$f")"
   done
   [[ -n "$body" ]] || { echo "no DeleteDevice in $dir" >&2; return 1; }
   code="$(grep -vE '^[[:space:]]*//' <<<"$body" || true)"

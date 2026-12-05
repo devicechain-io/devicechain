@@ -935,7 +935,14 @@ type MessagingConfiguration struct {
 	// second time MORE than ten minutes after its first copy; event-management and device-state
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
+
+	// FailedEventReplay is recognized in mounted documents so this release can
+	// report a stale setting while keeping replay off.
+	FailedEventReplay bool
 }
+
+// FailedEventReplayUnavailableMessage is the refusal shown for replay in this release.
+const FailedEventReplayUnavailableMessage = "Failed-event replay is not available in this release; it is planned for a later release."
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.
 type EnvelopesConfiguration struct {

@@ -104,6 +104,7 @@ jobs:
       # What this run executes, from hack/ci-select.py: a subset on a pull request, none of it on a
       # push to main (a cache warm-up), all of it otherwise.
       integration: ${{ steps.select.outputs.integration }}
+      integration_device_pg17: ${{ steps.select.outputs.integration_device_pg17 }}
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       # Whether the two `migrations` jobs run: true unless no changed file reaches a package
@@ -377,6 +378,8 @@ jobs:
           sel="$(printf '%s\n' "$sel" | python3 hack/ci-go-batch.py select)"
           go_legs="$(jq -c '.go' <<<"$sel")"
           integ="$(jq -c '.integration' <<<"$sel")"
+          integ_device_pg17="$(jq -c '[.[] | select(.modules == "backend/services/device-management")]' <<<"$integ")"
+          echo "integration_device_pg17=$integ_device_pg17" >> "$GITHUB_OUTPUT"
           frontend="$(jq -r '.frontend' <<<"$sel")"
           case "$frontend" in true|false) ;; *) echo "::error::frontend verdict is '$frontend'"; exit 1 ;; esac
           migrations="$(jq -r '.migrations' <<<"$sel")"
@@ -1720,6 +1723,63 @@ jobs:
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
+
+  integration-pg17:
+    name: integration (${{ matrix.leg.name }} on PostgreSQL 17)
+    needs: discover
+    if: needs.discover.outputs.integration_device_pg17 != '[]'
+    runs-on: ubuntu-latest
+    # Informational during rollout. Add this to ci-complete after 10 consecutive green runs.
+    continue-on-error: true
+    strategy:
+      matrix:
+        leg: ${{ fromJson(needs.discover.outputs.integration_device_pg17) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-tags: true
+
+      - name: Resolve the fleet-operation baseline tag
+        run: echo "DC_BASELINE_TAG=$(hack/fleet-baseline-tag.sh)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        id: setup-go
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - name: Restore the Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ matrix.leg.cache_group }}]-
+
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - name: Build the PostgreSQL 17 operand used by migration-diff verify
+        run: |
+          for attempt in 1 2 3; do
+            if deploy/images/timescaledb/build.sh operand:ci; then
+              exit 0
+            fi
+            echo "::warning::operand image build attempt ${attempt}/3 failed"
+            sleep $((attempt * 15))
+          done
+          exit 1
+
+      - name: Integration tests against PostgreSQL 17
+        env:
+          DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
+          LEG_MODULES: ${{ matrix.leg.modules }}
+        run: |
+          source deploy/images/timescaledb/standalone.sh
+          container=dc-integration-pg17
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          DC_IT_PGPORT="$(dc_operand_start operand:ci "$container" '127.0.0.1::5432')"
+          export DC_IT_PGPORT
+          hack/integration-tests.sh --no-container --modules "$LEG_MODULES"
 
   license:
     runs-on: ubuntu-latest
@@ -4232,6 +4292,7 @@ jobs:
       - migrations
       - migrations-timescaledb-next
       - integration
+      - integration-pg17
       - license
       - actions
       - docs
@@ -4293,6 +4354,7 @@ jobs:
               | if $d.result != "success" then empty
                 elif $job == "go" and $d.outputs.go_legs == "[]" then "discover planned no Go legs"
                 elif $job == "integration" and $d.outputs.integration == "[]" then "discover planned no integration legs"
+                elif $job == "integration-pg17" and $d.outputs.integration_device_pg17 == "[]" then "discover planned no PostgreSQL 17 integration legs"
                 elif $job == "image-smoke" and $d.outputs.smoke == "[]" then "discover planned no image-smoke legs"
                 elif $job == "frontend" and $d.outputs.frontend == "false" then "the diff reaches nothing the frontend reads"
                 elif $job == "fleet-runner" and $d.outputs.fleet_runner == "false" then "the diff reaches nothing the fleet runner builds from or runs against"

@@ -257,6 +257,9 @@ type Message struct {
 	// whose broker metadata is unavailable (non-JetStream), so consumers that don't
 	// checkpoint are unaffected.
 	StreamSeq uint64
+	// StreamGeneration is the creation time of the stream that delivered this
+	// message. It travels with buffered messages and envelope members.
+	StreamGeneration time.Time
 	// NumPending is how many messages the broker still had queued for this consumer, not yet
 	// delivered, when it delivered this one (the JetStream delivery metadata). Zero means the reader
 	// was caught up as of this delivery. It is meaningful only on a message read through a durable

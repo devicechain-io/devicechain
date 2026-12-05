@@ -139,7 +139,8 @@ type InboundEventsProcessor struct {
 	AuthMode                 string
 	secretTransit            *credential.SecretTransit
 	// gatewayNoticer tells a gateway its publish for a child was refused; nil sends no notice.
-	gatewayNoticer GatewayNoticer
+	gatewayNoticer   GatewayNoticer
+	deviceGeneration deviceGenerationCheck
 	// MaxFutureSkew bounds how far a device-reported instant may lead the server's
 	// own clock before resolution replaces it with the ceiling. It is the platform's
 	// ONE event-time knob and it lives here because resolution is the one place the
@@ -417,6 +418,17 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 	return func(iproc *InboundEventsProcessor) { iproc.gatewayNoticer = n }
 }
 
+// WithDeviceGenerationCheck refuses an event admitted before its device's incarnation opened.
+// The resolver pool shares a bounded memo of settled incarnations and the local
+// mutation paths evict it after commit.
+func WithDeviceGenerationCheck(api *dmodel.Api, entries int, ttl time.Duration) InboundOption {
+	return func(iproc *InboundEventsProcessor) {
+		memo := newDeviceGenerationMemo(api.DeviceTokenGeneration, api.DeviceTokenIsCurrent, entries, ttl)
+		api.SetDeviceGenerationInvalidator(memo.evict)
+		iproc.deviceGeneration = memo.check
+	}
+}
+
 // WithSplitWriter hands the processor the writer it republishes an event-envelope member on
 // when that member alone cannot be resolved yet (a device not registered, a transient
 // lookup failure): the member is published to inbound-events by itself, in the legacy shape,
@@ -478,6 +490,9 @@ func (iproc *InboundEventsProcessor) splitOut(src messaging.Message, tenant stri
 		DedupID: src.MemberDedupID(messaging.DedupKindSplit, tenant),
 		Headers: map[string]string{messaging.HeaderRetry: messaging.RetryHeader(seq, member, max(src.NumDelivered-1, 0))},
 	}.WithCorrelationID(src.CorrelationID())
+	if source := iproc.recoverySource(src); source != "" {
+		msg.Headers[messaging.HeaderReplaySource] = source
+	}
 	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), splitTimeout)
 	defer cancel()
 	if err := iproc.splitWriter.WriteMessages(ctx, msg); err != nil {
@@ -628,6 +643,14 @@ func (iproc *InboundEventsProcessor) ProcessFailedEvent(ctx context.Context) boo
 		// A source produces one record, so its fan-out position is always 0.
 		DedupID: sourceDedupID(dedupKindFailed, item.tenant, item.src, 0),
 	}.WithCorrelationID(item.correlation)
+	if item.event.Provenance.GetPrincipalKind() == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+		if source := iproc.recoverySource(item.src); source != "" {
+			if msg.Headers == nil {
+				msg.Headers = make(map[string]string)
+			}
+			msg.Headers[messaging.HeaderReplaySource] = source
+		}
+	}
 	src := item.src
 	iproc.FailedEventsWriter.Publish(core.WithTenant(ctx, item.tenant), msg, func(err error) {
 		if err == nil {
@@ -737,13 +760,14 @@ func (iproc *InboundEventsProcessor) OnInvalidEvent(err error, msg messaging.Mes
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), iproc.Microservice.FunctionalArea,
 		"message could not be parsed; payload not retained ("+locator+")", err, nil)
 	failed.Error = bounded
+	failed.Provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
 	iproc.failed <- failedItem{tenant: tenant, event: *failed, src: msg, correlation: msg.CorrelationID()}
 }
 
 // Called when an event can not be resolved. src is the inbound message, acked once the
 // failed-event record is stored; its correlation id is carried onto that record for
 // traceability (E15).
-func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, tenant string, reason uint, unrez esmodel.UnresolvedEvent, rezerr error) {
+func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, tenant string, reason uint, unrez esmodel.UnresolvedEvent, rezerr error, provenance *resolvedevent.PFailureProvenance) {
 	correlation := src.CorrelationID()
 	// Drop the presented credential before the event is archived. The dead-letter
 	// record is durable — it outlives the request by the stream's retention and is
@@ -785,6 +809,7 @@ func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, te
 			Msg("event could not be resolved; dead-lettering")
 		failed := resolvedevent.NewFailedEvent(reason, iproc.Microservice.FunctionalArea,
 			"event could not be resolved", rezerr, bytes)
+		failed.Provenance = provenance
 		iproc.failed <- failedItem{tenant: tenant, event: *failed, src: src, correlation: correlation}
 	}
 }
@@ -1051,7 +1076,11 @@ func (iproc *InboundEventsProcessor) OnResolvedEvent(src messaging.Message, tena
 		coord.holds.watch(coord)
 	}
 	for i, event := range events {
-		iproc.resolved <- resolvedItem{tenant: tenant, event: *event.Resolved, coord: coord, index: i, correlation: correlation}
+		output := *event.Resolved
+		if len(events) == 1 && output.SenderPrincipalKind != nil && *output.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+			output.RecoverySource = iproc.recoverySource(src)
+		}
+		iproc.resolved <- resolvedItem{tenant: tenant, event: output, coord: coord, index: i, correlation: correlation}
 	}
 }
 
@@ -1111,6 +1140,7 @@ func (iproc *InboundEventsProcessor) initializeEventResolvers(ctx context.Contex
 		resolver.relationshipRefused = iproc.metrics.relationshipRefused
 		resolver.integrationAliasMismatch = iproc.metrics.integrationAliasMismatch
 		resolver.gateway = gateway
+		resolver.deviceGeneration = iproc.deviceGeneration
 		resolver.hold = iproc.hold
 		resolver.holdCtx = iproc.holdCtx
 		resolver.calcObs.metrics = iproc.metrics.calc

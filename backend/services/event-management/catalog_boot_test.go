@@ -68,6 +68,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}, &model.ReplayReceipt{}))
 	Api = model.NewApi(&rdb.RdbManager{Database: db})
 
 	// The real dead-letter recorder core/service installs is kept: it is catalog-checked too.

@@ -211,6 +211,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			adapter.IngestLimiterMetrics{SamplesShed: Microservice.NewCounter("ingest_samples_shed_total",
 				"Sparkplug readings dropped at the tenant's ingest ceiling (counted in readings).")},
 			governance.NewUnresolvedAdmissions(Microservice, governance.Ingest))
+		if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+			limiter.SetSharedReadingAdmission(NatsManager.AdmitIngestReadings)
+		}
 	}
 
 	clients, err := resolveSources(Configuration, Microservice.InstanceId, ingester, limiter, reconciler, metrics,

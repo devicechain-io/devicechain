@@ -143,6 +143,18 @@ func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	}
 }
 
+func TestDigestSQLResolvesProfilesPerDistinctMemberType(t *testing.T) {
+	q, _, err := intentseam.DigestSQL("tenant-a", "dim", `attr["zone"] == "quay"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(q, "type_profiles AS MATERIALIZED (") ||
+		!strings.Contains(q, "FROM (SELECT DISTINCT device_type_id FROM m WHERE device_type_id IS NOT NULL) mt") ||
+		!strings.Contains(q, "LEFT JOIN type_profiles tp ON tp.device_type_id = m.device_type_id") {
+		t.Fatalf("the digest must resolve the profile chain once per selected device type and preserve every member: %s", q)
+	}
+}
+
 func TestIntersectSQLComparesFullMemberSets(t *testing.T) {
 	q, _, err := intentseam.IntersectSQL("tenant-a", `attr["zone"] == "a"`, `attr["zone"] == "b"`)
 	if err != nil {

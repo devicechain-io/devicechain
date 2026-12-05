@@ -85,6 +85,7 @@ backend/core/graphql/schemaplane/schemaplane_test.go
 backend/core/httptransport/nodefault_test.go
 backend/core/messaging/database_free_test.go
 backend/core/messaging/dedup_window_test.go
+backend/core/messaging/failed_replay.go
 backend/core/messaging/rebalanceable_streams_test.go
 backend/core/natsauth/identity_account_test.go
 backend/core/rdb/partialupdatetest/savescan_test.go
@@ -214,6 +215,7 @@ backend/tools/apiprobe/bulkchange_test.go
 backend/tools/apiprobe/documents_test.go
 backend/tools/apiprobe/entities_test.go
 backend/tools/apiprobe/readsweep_test.go
+backend/tools/apiprobe/seed_device_lifecycle_test.go
 backend/tools/apiprobe/signer_baseline_test.go
 backend/tools/apiprobe/sso_receipt_test.go
 backend/tools/apiprobe/sso_test.go
@@ -233,6 +235,7 @@ backend/tools/docsgql/sdlcompat/sdlcompat_test.go
 backend/tools/docsgql/sdldesc/fleet_operation_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
 backend/tools/migrationdiff/chaincheck/main.go
+backend/tools/migrationdiff/harness_test.go
 backend/tools/playground/playground_test.go
 backend/tools/promqlguard/dashboard_leases_test.go
 backend/tools/rdbguard/rawsql_test.go

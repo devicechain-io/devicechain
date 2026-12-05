@@ -75,11 +75,12 @@ func unmarshalEntryTime(nanos *int64, raw *string, envelope time.Time) (time.Tim
 func MarshalFailedEvent(event *FailedEvent) ([]byte, error) {
 	// Encode protobuf event.
 	pbevent := &PFailedEvent{
-		Reason:  FailureReason(event.Reason),
-		Service: event.Service,
-		Message: event.Message,
-		Error:   event.Error,
-		Payload: event.Payload,
+		Reason:     FailureReason(event.Reason),
+		Service:    event.Service,
+		Message:    event.Message,
+		Error:      event.Error,
+		Payload:    event.Payload,
+		Provenance: event.Provenance,
 	}
 
 	// Marshal event to bytes.
@@ -101,11 +102,12 @@ func UnmarshalFailedEvent(encoded []byte) (*FailedEvent, error) {
 	}
 
 	event := &FailedEvent{
-		Reason:  uint(pbevent.Reason),
-		Service: pbevent.Service,
-		Message: pbevent.Message,
-		Error:   pbevent.Error,
-		Payload: pbevent.Payload,
+		Reason:     uint(pbevent.Reason),
+		Service:    pbevent.Service,
+		Message:    pbevent.Message,
+		Error:      pbevent.Error,
+		Payload:    pbevent.Payload,
+		Provenance: pbevent.Provenance,
 	}
 
 	return event, nil
@@ -453,6 +455,9 @@ func resolvedFromWire(pbevent *PResolvedEvent, deviceTypeToken, profileVersionTo
 		AltId:                pbevent.AltId,
 		SourceDeviceToken:    pbevent.SourceDeviceToken,
 		DeviceIncarnation:    pbevent.DeviceIncarnation,
+		RecoverySource:       pbevent.RecoverySource,
+		SenderPrincipalKind:  pbevent.SenderPrincipalKind,
+		SenderPrincipalId:    pbevent.SenderPrincipalId,
 		Anchors:              anchors,
 		DeviceTypeToken:      deviceTypeToken,
 		ProfileVersionToken:  profileVersionToken,

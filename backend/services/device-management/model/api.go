@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -22,6 +23,14 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
+
+type replayDeviceLock func(context.Context, string, func(context.Context) error) error
+
+// SetReplayDeviceLock installs the broker lifecycle fence used by device changes.
+func (api *Api) SetReplayDeviceLock(lock func(context.Context, string, func(context.Context) error) error) {
+	fence := replayDeviceLock(lock)
+	api.replayDeviceLock.Store(&fence)
+}
 
 // GeoFenceCapsResolver reads a tenant's three RESOLVED geofence caps — the per-tenant
 // override, else the tenant's tier, else the platform default, folded into three live
@@ -107,7 +116,14 @@ type Api struct {
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
-	RDB *rdb.RdbManager
+	RDB              *rdb.RdbManager
+	TokenQuarantine  TokenQuarantineBroker
+	tokenPruneTenant string
+	tokenPruneToken  string
+	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
+	tokenWindow tokenWindowCache
+
+	deviceGenerationInvalidator atomic.Pointer[deviceGenerationInvalidator]
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.
@@ -142,6 +158,8 @@ type Api struct {
 	// keeps queued events queued and makes the alarm-event drain fail closed. Wiring that may
 	// run while relay passes do (a broker restart) sets it through SetAlarmPublisher.
 	AlarmPublisher AlarmEventPublisher
+
+	replayDeviceLock atomic.Pointer[replayDeviceLock]
 	// AlarmEventObserver, when set, is told the backlog on every periodic alarm-event drain
 	// pass: transitions still owed to the broker, how long the oldest has waited, and how many
 	// are quarantined. Wired to the service gauges.
@@ -707,4 +725,13 @@ type DeviceManagementApi interface {
 	ClaimDevice(ctx context.Context, request *DeviceClaimRequest, now time.Time) (*EntityRelationship, error)
 	CancelDeviceClaim(ctx context.Context, deviceToken string) (bool, error)
 	DeviceClaimByDeviceToken(ctx context.Context, deviceToken string) (*DeviceClaim, error)
+}
+
+// ReplayDeviceIDWatermark includes IDs allocated by in-flight, failed and
+// deleted registrations. The device sequence increments by one with CACHE 1.
+func (api *Api) ReplayDeviceIDWatermark(ctx context.Context) (uint64, error) {
+	var last uint64
+	err := api.RDB.DB(core.WithSystemContext(ctx)).Raw(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END
+		FROM "device-management".devices_id_seq`).Scan(&last).Error
+	return last, err
 }

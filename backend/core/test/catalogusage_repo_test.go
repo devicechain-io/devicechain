@@ -48,6 +48,10 @@ var catalogAliases = map[string]string{
 var indirectCatalogUses = []catalogUse{
 	{Area: "event-sources", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/mqtt_failclosed.go: the fail-closed store loop takes the shared lock itself"},
+	{Area: "event-management", Role: useBucket, Name: kv.BucketLocks,
+		Pos: "core/messaging/failed_replay.go: opens the device lifecycle fence for the replay worker"},
+	{Area: "device-management", Role: useBucket, Name: kv.BucketLocks,
+		Pos: "core/messaging/failed_replay.go: OpenReplayDeviceLifecycleLock opens the lifecycle fence's lock on the manager device-management hands it"},
 	// The subscription allowance: core/service opens the bucket for every service whose schema
 	// has a Subscription root, so that none can leave it out. Which services those are is held
 	// to the bucket's declaration by TestSubscriptionOccupancyBucketNamesEveryAreaThatServesSubscriptions.

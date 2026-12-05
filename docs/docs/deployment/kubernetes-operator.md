@@ -83,8 +83,18 @@ to restart. If Helm still manages the configuration, retain the original inline 
 
 If you also set `instance.existingSecret`, add `instance-runtime` to `dci-<id>-config`.
 Store the instance JSON there with `infrastructure.secrets.rootKey` omitted, and set
-`instance.existingSecretChecksum` to the SHA-256 of that document. During a rolling upgrade,
-retain the old `instance` document and its key for older pods.
+`instance.existingSecretChecksum` to the SHA-256 of that document. In v1.12, keep both entries
+current: the areas that use the root key still mount `instance` permanently, so removing it
+stops their next pod from starting, and leaving it stale keeps them on old configuration. A
+later release will say when `instance` can go.
+
+When dcctl or Helm manages `dci-<id>-config`, it keeps the two entries in sync. If you edit
+the shared Secret by hand, apply the same configuration changes to both entries. Areas that
+use the root key read `instance`, and the other areas that mount the shared Secret read
+`instance-runtime`, which contains the same configuration with the root key omitted. An area
+with its own reduced config Secret, such as `automation`, is configured separately. A manual
+edit does not restart pods, so restart the affected Deployments. For managed configuration,
+prefer `dcctl upgrade` or `helm upgrade` to re-render both entries and roll the pods.
 
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it

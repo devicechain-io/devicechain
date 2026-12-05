@@ -48,6 +48,9 @@ type EventPersistenceProcessor struct {
 	FailedEventsWriter   messaging.MessageWriter
 	Api                  emmodel.EventManagementApi
 
+	replayEnabled    bool
+	incarnationFloor uint64
+
 	messages chan messaging.Message
 	failed   chan failedItem
 	workers  []*EventPersistenceWorker
@@ -235,6 +238,14 @@ func WithPersistence(cfg emconfig.PersistenceConfiguration) ProcessorOption {
 	}
 }
 
+// WithReplayTracking claims live receipts and preserves legacy keys for previously allocated device IDs.
+func WithReplayTracking(floor uint64) ProcessorOption {
+	return func(eproc *EventPersistenceProcessor) {
+		eproc.replayEnabled = true
+		eproc.incarnationFloor = floor
+	}
+}
+
 // Create a new inbound events processor.
 //
 // metrics is built once in the initialize phase (see NewPersistMetrics) and shared by
@@ -324,6 +335,8 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	}
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), eproc.Microservice.FunctionalArea,
 		"message could not be parsed", err, msg.Value)
+	// The bytes came from the resolved stream. Upstream authority is unknown.
+	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
 		dedupID: msg.MemberDedupID(messaging.DedupKindFailed, tenant)}
 }
@@ -338,6 +351,11 @@ func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint
 	} else {
 		failed := resolvedevent.NewFailedEvent(reason, eproc.Microservice.FunctionalArea,
 			"event could not be processed", perr, bytes)
+		if event.SenderPrincipalKind != nil {
+			failed.Provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
+			failed.Provenance.BindTarget(*event.SenderPrincipalKind, event.SenderPrincipalId,
+				tenant, event.SourceDeviceToken, event.DeviceIncarnation)
+		}
 		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID}
 	}
 }
@@ -350,6 +368,8 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
+		resolver.replayEnabled = eproc.replayEnabled
+		resolver.incarnationFloor = eproc.incarnationFloor
 		resolver.MaxBatch = eproc.persistence.MaxBatch
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()
