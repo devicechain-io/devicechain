@@ -335,7 +335,6 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	event.SenderPrincipalKind, event.SenderPrincipalId = &p.PrincipalKind, p.PrincipalId
 	if row.SourceArea == areaDeviceManagement {
 		event.RecoverySource = peerRequest.Source
-		clearReplayCustomerEvidence(event.Anchors)
 	} else {
 		if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok {
 			return finish(model.ReplayNotReplayable, "SOURCE_ID_UNAVAILABLE")
@@ -371,17 +370,6 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		return finish(model.ReplayWouldReplay, "ELIGIBLE")
 	}
 	return item, event
-}
-
-// The failed device-management event had no resolved ownership. A replay
-// can resolve the live graph for the ordinary event store, but those edges
-// cannot prove ownership when the original reading was recorded.
-func clearReplayCustomerEvidence(anchors []resolvedevent.ResolvedAnchor) {
-	for i := range anchors {
-		if anchors[i].AnchorType == "customer" {
-			anchors[i].EntityId = 0
-		}
-	}
 }
 
 func (r *FailedReplay) Run(ctx context.Context) {

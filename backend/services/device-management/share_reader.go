@@ -4,11 +4,18 @@
 package main
 
 import (
+	"net/http"
 	"os"
 
 	"github.com/devicechain-io/dc-device-management/internal/shareaccess"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/sharelink"
+)
+
+var (
+	shareReaderMux     *http.ServeMux
+	shareReaderServer  *core.HttpServer
+	shareReaderTenants map[string]bool
 )
 
 func wireShareReader() error {
@@ -17,7 +24,10 @@ func wireShareReader() error {
 		return err
 	}
 	reader := shareaccess.Reader{RDB: Api.RDB}
-	Microservice.Mux().Handle(sharelink.EligibilityPath, sharelink.Peer(sharelink.Validator(Microservice.Readiness),
+	shareReaderTenants = tenants
+	shareReaderMux = http.NewServeMux()
+	shareReaderMux.Handle(sharelink.EligibilityPath, sharelink.Peer(sharelink.Validator(Microservice.Readiness),
 		tenants, sharelink.VerifyDocument, "eligible", sharelink.Eligibility.Valid, reader.Eligible))
+	shareReaderServer = core.NewHttpServerForHandler(sharelink.InternalPort, shareReaderMux)
 	return nil
 }

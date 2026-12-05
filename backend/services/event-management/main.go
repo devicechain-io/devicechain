@@ -682,6 +682,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Start(); err != nil {
+			return err
+		}
+	}
 
 	// Start event persistence processor.
 	err := EventPersistenceProcessor.Start(ctx)
@@ -768,6 +773,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	if replayBroker != nil {
 		defer replayBroker.Close()
 	}

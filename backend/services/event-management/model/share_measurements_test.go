@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestPublicReadFiltersBeforeLatestAndHistory(t *testing.T) {
@@ -43,9 +44,13 @@ func TestPublicReadFiltersBeforeLatestAndHistory(t *testing.T) {
 		{"other", "pump", "flow", "works", "customer", number, 21, 11, time.Minute, 100},
 		{"acme", "pump", "flow", "works", "customer", number, 21, 11, 25 * time.Hour, 100},
 		{"acme", "pump", "flow", "works", "customer", number, 21, 11, -time.Minute, 100},
+		{"acme", "pump", "flow", "works", "customer", number, 21, 11, 10 * time.Second, 101},
 	} {
-		baseAt := now.Add(time.Duration(i) * time.Second)
 		at := now.Add(-row.age)
+		baseAt := at.Add(5 * time.Second)
+		if row.value == 101 {
+			baseAt = now.Add(-25 * time.Hour)
+		}
 		tenantCtx := core.WithTenant(context.Background(), row.tenant)
 		parent := Event{EventId: []byte{byte(i)}, DeviceToken: row.device, EventType: eventtype.Measurement,
 			OccurredTime: baseAt, Source: "mqtt", ProcessedTime: baseAt}
@@ -73,4 +78,17 @@ func TestPublicReadFiltersBeforeLatestAndHistory(t *testing.T) {
 	require.Equal(t, [][]sharelink.Point{{{Time: now.Truncate(time.Hour), Value: 4}}}, points)
 	_, err = shareMeasurements(api.RDB.DB(context.Background()), input, now, "CAST(strftime('%s', occurred_time) AS INTEGER) / ?")
 	require.ErrorIs(t, err, core.ErrNoTenant)
+}
+
+func TestShareHistoryBindsParentTimeForChunkPruning(t *testing.T) {
+	api := newPersistenceTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	db := api.RDB.DB(ctx).Session(&gorm.Session{DryRun: true})
+	end := time.Date(2026, 12, 5, 12, 4, 0, 0, time.UTC)
+	start := end.Add(-24 * time.Hour)
+	rows := shareMeasurementRows(db, sharelink.Identity{ID: 11, Token: "works"},
+		sharelink.Series{Device: sharelink.Identity{ID: 21, Token: "pump"}, Measurement: "flow"}, start, end).
+		Find(&[]MeasurementEvent{})
+	require.NoError(t, rows.Error)
+	require.Contains(t, rows.Statement.SQL.String(), "events.occurred_time BETWEEN ? AND ?")
 }

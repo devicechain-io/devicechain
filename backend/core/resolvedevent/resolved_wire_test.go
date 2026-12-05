@@ -106,10 +106,11 @@ func referenceMarshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFo
 	anchors := make([]*PResolvedAnchor, 0, len(event.Anchors))
 	for _, a := range event.Anchors {
 		anchors = append(anchors, &PResolvedAnchor{
-			AnchorType:     a.AnchorType,
-			AnchorToken:    a.AnchorToken,
-			RelationshipId: uint64(a.RelationshipId),
-			AnchorEntityId: uint64(a.EntityId),
+			AnchorType:             a.AnchorType,
+			AnchorToken:            a.AnchorToken,
+			RelationshipId:         uint64(a.RelationshipId),
+			AnchorEntityId:         uint64(a.EntityId),
+			ShareOwnershipVerified: a.ShareOwnershipVerified,
 		})
 	}
 	memberships := make([]*PScopeMembership, 0, len(event.ScopeMemberships))
@@ -321,6 +322,26 @@ func TestResolvedEventWireMatchesProtoMarshal(t *testing.T) {
 				assertResolvedWireMatchesReference(t, event, format)
 			})
 		}
+	}
+}
+
+func TestShareOwnershipEvidenceSurvivesResolvedEventWire(t *testing.T) {
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	event := &ResolvedEvent{
+		EventType: eventtype.Measurement, Payload: &ResolvedMeasurementsPayload{},
+		OccurredTime: at, ProcessedTime: at,
+		Anchors: []ResolvedAnchor{
+			{AnchorType: "customer", AnchorToken: "current", EntityId: 11, ShareOwnershipVerified: true},
+			{AnchorType: "customer", AnchorToken: "legacy", EntityId: 12},
+		},
+	}
+	for _, format := range bothFormats {
+		assertResolvedWireMatchesReference(t, event, format)
+		wire, err := MarshalResolvedEventAs(event, format)
+		require.NoError(t, err)
+		decoded, err := UnmarshalResolvedEvent(wire)
+		require.NoError(t, err)
+		require.Equal(t, event.Anchors, decoded.Anchors)
 	}
 }
 

@@ -120,6 +120,10 @@ type failedItem struct {
 
 type InboundEventsProcessor struct {
 	Microservice *core.Microservice
+
+	shareTenants       map[string]bool
+	shareRelationships func(context.Context, uint) (*dmodel.EntityRelationshipSearchResults, error)
+
 	// InboundEventsReaders are the pull readers on the inbound-events durable, one read loop
 	// each (resolution.inboundReaders). They read ONE consumer, so the broker hands each
 	// message to exactly one of them, and everything after the read is shared: the resolver
@@ -420,6 +424,13 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 
 func WithDeviceGenerationCheck(check func(context.Context, *dmodel.Device, time.Time) (bool, error)) InboundOption {
 	return func(iproc *InboundEventsProcessor) { iproc.deviceGeneration = check }
+}
+
+// WithShareOwnership uses an uncached relationship lookup for opted-in tenants.
+func WithShareOwnership(tenants map[string]bool, relationships func(context.Context, uint) (*dmodel.EntityRelationshipSearchResults, error)) InboundOption {
+	return func(p *InboundEventsProcessor) {
+		p.shareTenants, p.shareRelationships = tenants, relationships
+	}
 }
 
 // WithSplitWriter hands the processor the writer it republishes an event-envelope member on
@@ -1127,6 +1138,7 @@ func (iproc *InboundEventsProcessor) initializeEventResolvers(ctx context.Contex
 			locationMemo)
 		resolver.slow = slow
 		resolver.SecretTransit = iproc.secretTransit
+		resolver.shareTenants, resolver.shareRelationships = iproc.shareTenants, iproc.shareRelationships
 		resolver.tenantDeleted = iproc.tenantDeleted
 		resolver.splitOut = iproc.splitOut
 		resolver.deviceDisabled = iproc.metrics.deviceDisabled

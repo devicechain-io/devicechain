@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/devicechain-io/dc-dashboard-management/model"
@@ -23,6 +25,10 @@ import (
 func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	tenants, err := core.ParseShareLinkTenants(os.Getenv(core.ShareLinkTenantsEnv))
 	if err != nil || len(tenants) == 0 {
+		return err
+	}
+	trusted, err := infra.Http.TrustedProxyPrefixes()
+	if err != nil {
 		return err
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(os.Getenv("DC_DASHBOARD_SHARE_LINK_KEY")))
@@ -44,8 +50,9 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	Api.ShareLinkPolicy = &model.ShareLinkPolicy{
 		AllowedTenants: tenants, Key: key, Issuers: issuers, Targets: sharecheck.New(devices.Client, devices.URL),
 	}
+	internalDeviceAddr := net.JoinHostPort(infra.DeviceManagement.Hostname, strconv.Itoa(sharelink.InternalPort))
 	reader := sharecheck.NewPublicReader(peers.Client(auth.ShareLinkRead),
-		strings.TrimSuffix(devices.URL, "/graphql")+sharelink.EligibilityPath, events.String())
-	Microservice.Mux().Handle(sharelink.PublicPath, Api.PublicShareHandler(reader))
+		"http://"+internalDeviceAddr+sharelink.EligibilityPath, events.String())
+	Microservice.Mux().Handle(sharelink.PublicPath, Api.PublicShareHandler(reader, trusted))
 	return nil
 }

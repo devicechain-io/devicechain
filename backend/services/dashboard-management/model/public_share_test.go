@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,10 +79,10 @@ func TestPublicShareWireUsesPinnedGrantAcrossReplicas(t *testing.T) {
 	f := &publicTestReader{eligible: true, points: [][]sharelink.Point{{{
 		Time: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC), Value: 23,
 	}}}}
-	handler := api.PublicShareHandler(f)
+	handler := api.PublicShareHandler(f, nil)
 	replica := NewApi(api.RDB)
 	replica.ShareLinkPolicy = api.ShareLinkPolicy
-	other := replica.PublicShareHandler(f)
+	other := replica.PublicShareHandler(f, nil)
 	board := `{"id":"sharedDashboard"}`
 	latest := `{"id":"sharedLatest","variables":{"seriesIds":["` + id + `"]}}`
 	history := `{"id":"sharedHistory","variables":{"seriesIds":["` + id + `"],"preset":"DAY"}}`
@@ -201,7 +202,7 @@ func TestPublicShareProjectionBoundsAndUniformRefusal(t *testing.T) {
 	require.NoError(t, err)
 	secret := strings.TrimPrefix(url, "/dash#share=")
 	f := &publicTestReader{eligible: true}
-	handler := api.PublicShareHandler(f)
+	handler := api.PublicShareHandler(f, nil)
 	get := httptest.NewRecorder()
 	handler.ServeHTTP(get, httptest.NewRequest(http.MethodGet, sharelink.PublicPath, nil))
 	require.Equal(t, http.StatusMethodNotAllowed, get.Code)
@@ -251,7 +252,7 @@ func TestPublicBudgetsAreSharedAndHistoryCostsMore(t *testing.T) {
 
 	require.NoError(t, api.chargeShareBudget(ctx, "ingress", 600, 600))
 	require.NoError(t, api.RDB.Database.Exec("UPDATE dashboard_share_budgets SET window_minute = window_minute + 1 WHERE bucket = 'ingress'").Error)
-	res := postPublic(t, replica.PublicShareHandler(nil), "", "invalid body")
+	res := postPublic(t, replica.PublicShareHandler(nil, nil), "", "invalid body")
 	require.Equal(t, http.StatusTooManyRequests, res.Code)
 	require.NotEmpty(t, res.Header().Get("Retry-After"))
 }
@@ -267,7 +268,7 @@ func TestPublicUsesIPTenantAndLinkBudgets(t *testing.T) {
 	require.NoError(t, err)
 	secret := strings.TrimPrefix(url, "/dash#share=")
 	other := strings.TrimPrefix(otherURL, "/dash#share=")
-	handler := api.PublicShareHandler(&publicTestReader{eligible: true})
+	handler := api.PublicShareHandler(&publicTestReader{eligible: true}, nil)
 	body := `{"id":"sharedDashboard"}`
 	fill := func(bucket string, ceiling int) {
 		t.Helper()
@@ -281,11 +282,90 @@ func TestPublicUsesIPTenantAndLinkBudgets(t *testing.T) {
 	fill("tenant:acme", 1200)
 	require.Equal(t, http.StatusTooManyRequests, postPublic(t, handler, other, body).Code)
 	req := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, strings.NewReader("invalid body"))
-	fill(shareIPBucket(req.RemoteAddr), 120)
+	fill(shareIPBucket(gqlcore.TrustedSourceAddr(req, nil)), 120)
+	require.NoError(t, api.RDB.Database.Exec("DELETE FROM dashboard_share_budgets WHERE bucket = 'ingress'").Error)
 	req.Header.Set("X-Forwarded-For", "203.0.113.1")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	var globalCharges int64
+	require.NoError(t, api.RDB.Database.Raw("SELECT count(*) FROM dashboard_share_budgets WHERE bucket = 'ingress'").Scan(&globalCharges).Error)
+	require.Zero(t, globalCharges, "a refused client must not spend the global budget")
+}
+
+type pausedShareBody struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+type shareDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	readDeadline time.Time
+}
+
+func (w *shareDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	w.readDeadline = deadline
+	return nil
+}
+
+func TestPublicBodyReadHasShortDeadline(t *testing.T) {
+	api, _ := newShareLinkTestAPI(t)
+	shareBudgetFixture(t, api)
+	w := &shareDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	handler := api.PublicShareHandler(nil, nil)
+	var remaining time.Duration
+	req := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, nil)
+	req.Body = shareBodyReadFunc{
+		ReadCloser: io.NopCloser(strings.NewReader("invalid")),
+		firstRead:  func() { remaining = time.Until(w.readDeadline) },
+	}
+	handler.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Greater(t, remaining, time.Duration(0))
+	require.Less(t, remaining, sharelink.RequestTimeout/2)
+}
+
+type shareBodyReadFunc struct {
+	io.ReadCloser
+	firstRead func()
+}
+
+func (b shareBodyReadFunc) Read(p []byte) (int, error) {
+	b.firstRead()
+	return b.ReadCloser.Read(p)
+}
+
+func (b pausedShareBody) Read([]byte) (int, error) {
+	b.started <- struct{}{}
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestPublicReadsBodyBeforeTakingWorkSlot(t *testing.T) {
+	api, _ := newShareLinkTestAPI(t)
+	shareBudgetFixture(t, api)
+	admin := shareLinkAdminContext("acme")
+	plantSharedBoard(t, api, admin)
+	_, url, err := api.CreateDashboardShareLink(admin, "board", "works", 1, nil)
+	require.NoError(t, err)
+	handler := api.PublicShareHandler(&publicTestReader{eligible: true}, nil)
+	started, release := make(chan struct{}, 8), make(chan struct{})
+	var work sync.WaitGroup
+	defer func() {
+		close(release)
+		work.Wait()
+	}()
+	for range 8 {
+		req := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, pausedShareBody{started, release})
+		work.Go(func() { handler.ServeHTTP(httptest.NewRecorder(), req) })
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start reading its body")
+		}
+	}
+	res := postPublic(t, handler, strings.TrimPrefix(url, "/dash#share="), `{"id":"sharedDashboard"}`)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 }
 
 type blockingShareReader struct {
@@ -320,7 +400,7 @@ func TestPublicShareConcurrencyIsBounded(t *testing.T) {
 		close(f.release)
 		work.Wait()
 	})
-	handler := api.PublicShareHandler(f)
+	handler := api.PublicShareHandler(f, nil)
 	secret := strings.TrimPrefix(url, "/dash#share=")
 	responses := make(chan int, 9)
 	start := func() {

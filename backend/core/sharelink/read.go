@@ -17,6 +17,7 @@ const (
 	PublicPath       = "/public/graphql"
 	EligibilityPath  = "/internal/share-eligibility"
 	MeasurementsPath = "/internal/share-measurements"
+	InternalPort     = 8082
 
 	MaxSeries        = 50
 	MaxBuckets       = 25

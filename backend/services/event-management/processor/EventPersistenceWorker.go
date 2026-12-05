@@ -603,7 +603,7 @@ func anchorRows(eventId []byte, event resolvedevent.ResolvedEvent) []*model.Even
 			AnchorType:   a.AnchorType,
 			AnchorToken:  a.AnchorToken,
 		}
-		if a.AnchorType == "customer" && a.EntityId > 0 && uint64(a.EntityId) <= math.MaxInt64 &&
+		if a.AnchorType == "customer" && a.ShareOwnershipVerified && a.EntityId > 0 && uint64(a.EntityId) <= math.MaxInt64 &&
 			event.DeviceIncarnation > 0 && event.DeviceIncarnation <= math.MaxInt64 {
 			deviceID, customerID := int64(event.DeviceIncarnation), int64(a.EntityId)
 			row.ShareDeviceID, row.ShareCustomerID = &deviceID, &customerID

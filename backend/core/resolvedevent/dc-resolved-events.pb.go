@@ -313,8 +313,11 @@ type PResolvedAnchor struct {
 	// target), so a consumer can tell a deleted anchor from one re-created at the same token.
 	// 0 means unknown.
 	AnchorEntityId uint64 `protobuf:"varint,4,opt,name=anchor_entity_id,json=anchorEntityId,proto3" json:"anchor_entity_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The tracked customer edge covered all measurement instants in this event.
+	// Older producers omit this evidence.
+	ShareOwnershipVerified bool `protobuf:"varint,5,opt,name=share_ownership_verified,json=shareOwnershipVerified,proto3" json:"share_ownership_verified,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *PResolvedAnchor) Reset() {
@@ -373,6 +376,13 @@ func (x *PResolvedAnchor) GetAnchorEntityId() uint64 {
 		return x.AnchorEntityId
 	}
 	return 0
+}
+
+func (x *PResolvedAnchor) GetShareOwnershipVerified() bool {
+	if x != nil {
+		return x.ShareOwnershipVerified
+	}
+	return false
 }
 
 // *
@@ -1511,13 +1521,14 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12\x18\n" +
 	"\apayload\x18\x05 \x01(\fR\apayload\x12S\n\nprovenance\x18\x06 \x01(\v23." +
 	"io.devicechain.devicemanagement.PFailureProven" +
-	"anceR\nprovenance\"\xa8\x01\n" +
+	"anceR\nprovenance\"\xe2\x01\n" +
 	"\x0fPResolvedAnchor\x12\x1f\n" +
 	"\vanchor_type\x18\x01 \x01(\tR\n" +
 	"anchorType\x12!\n" +
 	"\fanchor_token\x18\x02 \x01(\tR\vanchorToken\x12'\n" +
 	"\x0frelationship_id\x18\x03 \x01(\x04R\x0erelationshipId\x12(\n" +
-	"\x10anchor_entity_id\x18\x04 \x01(\x04R\x0eanchorEntityId\"M\n" +
+	"\x10anchor_entity_id\x18\x04 \x01(\x04R\x0eanchorEntityId\x12\x38\n" +
+	"\x18share_ownership_verified\x18\x05 \x01(\bR\x16shareOwnershipVerified\"M\n" +
 	"\x10PScopeMembership\x12\x1f\n" +
 	"\vgroup_token\x18\x01 \x01(\tR\n" +
 	"groupToken\x12\x18\n" +

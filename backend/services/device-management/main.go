@@ -440,6 +440,7 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
 		processor.WithDeviceGenerationCheck(Api.EventInDeviceGeneration),
+		processor.WithShareOwnership(shareReaderTenants, Api.TrackedRelationshipsForDevice),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -1464,6 +1465,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Start(); err != nil {
+			return err
+		}
+	}
 
 	// Post-migration, insert-only backstop. Run in the background so a large
 	// tenant or a peer holding the startup lock never delays readiness. Partial
@@ -1664,6 +1670,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	// Stop the auth-callout responder first (before the NATS connection closes) so
 	// no in-flight device connect is left unanswered.
 	if CalloutResponder != nil {

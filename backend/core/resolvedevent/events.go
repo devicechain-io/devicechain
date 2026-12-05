@@ -320,6 +320,8 @@ type ResolvedAnchor struct {
 	AnchorToken    string
 	RelationshipId uint
 	EntityId       uint
+	// ShareOwnershipVerified covers every measurement instant in the event.
+	ShareOwnershipVerified bool
 }
 
 // Captures failure information for events that could not be processed.

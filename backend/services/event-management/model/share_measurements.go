@@ -60,14 +60,18 @@ func shareMeasurementRows(db *gorm.DB, customer sharelink.Identity, series share
 	start, end time.Time) *gorm.DB {
 	// An anchor's instant is the parent event's instant. Buffered readings
 	// have their own instants, so the payload joins to the content-derived ID,
-	// while the anchor matches the parent's full key.
+	// while the anchor matches the parent's full key. Bound both hypertables
+	// explicitly so their chunks can be pruned before the join.
 	anchor := db.Model(&EventAnchor{}).Select("1").
-		Where("event_anchors.event_id = events.event_id AND event_anchors.occurred_time = events.occurred_time").
+		Where("event_anchors.tenant_id = events.tenant_id AND event_anchors.event_id = events.event_id").
+		Where("event_anchors.occurred_time = events.occurred_time AND event_anchors.occurred_time BETWEEN ? AND ?", start, end).
 		Where("event_anchors.device_token = events.device_token").
 		Where("anchor_type = ? AND anchor_token = ?", auth.AnchorKindCustomer, customer.Token).
 		Where("share_device_id = ?", series.Device.ID).
 		Where("share_customer_id = ?", customer.ID)
-	parent := db.Model(&Event{}).Select("1").Where("events.event_id = measurement_events.event_id").
+	parent := db.Model(&Event{}).Select("1").
+		Where("events.tenant_id = measurement_events.tenant_id AND events.event_id = measurement_events.event_id").
+		Where("events.occurred_time BETWEEN ? AND ?", start, end).
 		Where("events.device_token = ?", series.Device.Token).Where("EXISTS (?)", anchor)
 	return db.Model(&MeasurementEvent{}).
 		Where("device_token = ? AND name = ?", series.Device.Token, series.Measurement).

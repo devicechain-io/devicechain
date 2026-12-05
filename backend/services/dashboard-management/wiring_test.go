@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-dashboard-management/graphql"
@@ -21,9 +22,48 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/glebarez/sqlite"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestShareBudgetUsesConfiguredTrustedProxy(t *testing.T) {
+	prevMS, prevAPI := Microservice, Api
+	t.Cleanup(func() { Microservice, Api = prevMS, prevAPI })
+	Microservice = &core.Microservice{FunctionalArea: "dashboard-management"}
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.Exec(`CREATE TABLE dashboard_share_budgets (
+		bucket text PRIMARY KEY, window_minute bigint NOT NULL, spent bigint NOT NULL,
+		admitted bigint NOT NULL, throttled bigint NOT NULL, allowed boolean NOT NULL)`).Error)
+	Api = model.NewApi(&rdb.RdbManager{Database: db})
+	infra := mscfg.InfrastructureConfiguration{}
+	infra.UserManagement.Hostname, infra.UserManagement.Port = "user-management", 8080
+	infra.DeviceManagement.Hostname, infra.DeviceManagement.Port = "device-management", 8080
+	infra.ServiceAuth.Secret = "test-secret"
+	infra.Http.TrustedProxies = []string{"10.0.0.0/8"}
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_EVENT_URL", "http://event-management:8082/internal/share-measurements")
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv(core.ShareLinkTenantsEnv, "acme")
+	require.NoError(t, wireShareLinks(infra))
+
+	status := func(forwarded string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/public/graphql", strings.NewReader("invalid"))
+		req.RemoteAddr = "10.1.2.3:41234"
+		req.Header.Set("X-Forwarded-For", forwarded)
+		Microservice.Mux().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusBadRequest, status("198.51.100.7"))
+	require.NoError(t, db.Exec("UPDATE dashboard_share_budgets SET spent = 120, window_minute = window_minute + 1 WHERE bucket LIKE 'ip:%'").Error)
+	require.Equal(t, http.StatusTooManyRequests, status("203.0.113.1, 198.51.100.7"))
+	require.Equal(t, http.StatusBadRequest, status("198.51.100.8"))
+}
 
 func TestPublicShareRouteRequiresOptInAndRejectsGet(t *testing.T) {
 	prevMs, prevAPI := Microservice, Api
@@ -34,7 +74,7 @@ func TestPublicShareRouteRequiresOptInAndRejectsGet(t *testing.T) {
 	infra.UserManagement.Hostname, infra.UserManagement.Port = "user-management", 8080
 	infra.DeviceManagement.Hostname, infra.DeviceManagement.Port = "device-management", 8080
 	infra.ServiceAuth.Secret = "test-secret"
-	t.Setenv("DC_DASHBOARD_SHARE_LINK_EVENT_URL", "http://event-management:8080/internal/share-measurements")
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_EVENT_URL", "http://event-management:8082/internal/share-measurements")
 	t.Setenv("DC_DASHBOARD_SHARE_LINK_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	t.Setenv(core.ShareLinkTenantsEnv, "")
 	require.NoError(t, wireShareLinks(infra))

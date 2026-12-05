@@ -542,6 +542,53 @@ func (suite *EventResolverTestSuite) TestMeasurementValidationPasses() {
 	assert.Equal(suite.T(), uint64(1), results[0].Resolved.DeviceIncarnation)
 }
 
+func (suite *EventResolverTestSuite) TestShareOwnershipCoversEveryReadingInstant() {
+	now := time.Now().UTC().Truncate(time.Second)
+	assigned := now.Add(-time.Hour)
+	edge := dmodel.EntityRelationship{
+		Model:       gorm.Model{ID: 30, CreatedAt: assigned, UpdatedAt: assigned},
+		TargetType:  "customer",
+		TargetToken: "works",
+		TargetId:    11,
+		RelationshipType: dmodel.EntityRelationshipType{
+			Model: gorm.Model{UpdatedAt: assigned}, Tracked: true,
+		},
+	}
+	current := &dmodel.EntityRelationshipSearchResults{Results: []dmodel.EntityRelationship{edge}}
+	suite.API.Mock.On("TrackedRelationshipsForDevice").Return(current, nil)
+	rez := suite.resolver(config.AuthModeOptional)
+	rez.shareTenants = map[string]bool{"acme": true}
+	rez.shareRelationships = func(context.Context, uint) (*dmodel.EntityRelationshipSearchResults, error) {
+		return current, nil
+	}
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"same owner throughout the batch", assigned.Add(time.Minute), true},
+		{"batch includes a reading from before the reassignment", assigned.Add(-time.Minute), false},
+		{"explicitly missing reading instant", time.Time{}, false},
+		{"reading after the ownership observation", now.Add(time.Hour), false},
+	} {
+		suite.Run(tc.name, func() {
+			event := measurementEvent("temp", "42")
+			event.OccurredTime, event.ProcessedTime = now, now
+			body := event.Payload.(*esmodel.UnresolvedMeasurementsPayload)
+			body.Entries = append(body.Entries, esmodel.UnresolvedMeasurementsEntry{
+				OccurredTime: &tc.at, Measurements: map[string]string{"temp": "43"},
+			})
+			out, _, err := rez.HandleStandardEvent(credCtx(), deviceWithToken("pump"), event)
+			suite.Require().NoError(err)
+			suite.Require().Len(out, 1)
+			suite.Require().Len(out[0].Resolved.Anchors, 1)
+			anchor := out[0].Resolved.Anchors[0]
+			suite.Equal("works", anchor.AnchorToken)
+			suite.Equal(tc.want, anchor.ShareOwnershipVerified)
+		})
+	}
+}
+
 // A declared metric binds its definition id as the classifier and denormalizes the
 // definition's unit + data type onto the entry, so the persisted value is
 // self-describing on read without a cross-service hop (ADR-016).

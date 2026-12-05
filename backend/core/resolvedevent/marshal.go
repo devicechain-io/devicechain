@@ -436,10 +436,11 @@ func resolvedFromWire(pbevent *PResolvedEvent, deviceTypeToken, profileVersionTo
 	anchors := make([]ResolvedAnchor, 0, len(pbevent.Anchors))
 	for _, a := range pbevent.Anchors {
 		anchors = append(anchors, ResolvedAnchor{
-			AnchorType:     a.AnchorType,
-			AnchorToken:    a.AnchorToken,
-			RelationshipId: uint(a.RelationshipId),
-			EntityId:       uint(a.AnchorEntityId),
+			AnchorType:             a.AnchorType,
+			AnchorToken:            a.AnchorToken,
+			RelationshipId:         uint(a.RelationshipId),
+			EntityId:               uint(a.AnchorEntityId),
+			ShareOwnershipVerified: a.ShareOwnershipVerified,
 		})
 	}
 	memberships := make([]GroupRef, 0, len(pbevent.ScopeMemberships))

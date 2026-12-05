@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -79,6 +80,12 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 			return model.ReplayDuplicate, nil
 		}
 		return "", fmt.Errorf("event identity conflict could not be verified")
+	}
+	// Recovery may have used the current graph to restore ordinary history.
+	// Replayed anchors never count as evidence for a public share.
+	event.Anchors = slices.Clone(event.Anchors)
+	for i := range event.Anchors {
+		event.Anchors[i].ShareOwnershipVerified = false
 	}
 	written, err := ep.writeEventWithParent(ctx, tx, base, event, true)
 	if err != nil {

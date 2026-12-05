@@ -12,18 +12,21 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/google/uuid"
 )
 
 const (
-	sharedDashboard = "sharedDashboard"
-	sharedLatest    = "sharedLatest"
-	sharedHistory   = "sharedHistory"
+	sharedDashboard  = "sharedDashboard"
+	sharedLatest     = "sharedLatest"
+	sharedHistory    = "sharedHistory"
+	shareBodyTimeout = time.Second
 
 	sharedDashboardDocument = "query sharedDashboard { sharedDashboard { payload series { id } } }"
 	sharedLatestDocument    = "query sharedLatest($seriesIds: [ID!]!) { sharedLatest(seriesIds: $seriesIds) { seriesId sample { time value } } }"
@@ -68,7 +71,7 @@ type publicHistory struct {
 
 // PublicShareHandler serves only the registered selections using the public
 // share credential. Its mux is independent of authenticated GraphQL.
-func (api *Api) PublicShareHandler(reader PublicShareReader) http.Handler {
+func (api *Api) PublicShareHandler(reader PublicShareReader, trustedProxies []netip.Prefix) http.Handler {
 	inflight := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -80,25 +83,20 @@ func (api *Api) PublicShareHandler(reader PublicShareReader) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		select {
-		case inflight <- struct{}{}:
-			defer func() { <-inflight }()
-		default:
-			writeShareError(w, http.StatusTooManyRequests, "request limit exceeded")
-			return
-		}
-		deadline := time.Now().Add(sharelink.RequestTimeout)
+		start := time.Now()
+		deadline := start.Add(sharelink.RequestTimeout)
 		controller := http.NewResponseController(w)
-		_ = controller.SetReadDeadline(deadline)
+		_ = controller.SetReadDeadline(start.Add(shareBodyTimeout))
 		_ = controller.SetWriteDeadline(deadline)
 		ctx, cancel := context.WithDeadline(r.Context(), deadline)
 		defer cancel()
 
-		if err := api.chargeShareBudget(ctx, "ingress", 1, 600); err != nil {
+		client := graphql.TrustedSourceAddr(r, trustedProxies)
+		if err := api.chargeShareBudget(ctx, shareIPBucket(client), 1, 120); err != nil {
 			writeShareBudgetError(w, err)
 			return
 		}
-		if err := api.chargeShareBudget(ctx, shareIPBucket(r.RemoteAddr), 1, 120); err != nil {
+		if err := api.chargeShareBudget(ctx, "ingress", 1, 600); err != nil {
 			writeShareBudgetError(w, err)
 			return
 		}
@@ -109,9 +107,17 @@ func (api *Api) PublicShareHandler(reader PublicShareReader) http.Handler {
 			writeShareError(w, http.StatusBadRequest, "invalid share operation")
 			return
 		}
+		_ = controller.SetReadDeadline(time.Time{})
 		credential, ok := auth.BearerToken(r.Header)
 		if !ok {
 			writeShareError(w, http.StatusNotFound, ErrShareLinkUnavailable.Error())
+			return
+		}
+		select {
+		case inflight <- struct{}{}:
+			defer func() { <-inflight }()
+		default:
+			writeShareError(w, http.StatusTooManyRequests, "request limit exceeded")
 			return
 		}
 		link, err := api.ValidateDashboardShareLink(ctx, credential)
@@ -144,11 +150,8 @@ func (api *Api) PublicShareHandler(reader PublicShareReader) http.Handler {
 }
 
 func shareIPBucket(address string) string {
-	host, _, _ := net.SplitHostPort(address)
-	ip := net.ParseIP(host)
+	ip := net.ParseIP(address)
 	// A fixed set of buckets bounds storage, including under address rotation.
-	// Only the connection peer is trusted. Ingress may apply a more specific
-	// client-address budget before forwarding.
 	sum := sha256.Sum256(ip)
 	bucket := binary.BigEndian.Uint16(sum[:2]) % 4096
 	return "ip:" + strconv.Itoa(int(bucket))
