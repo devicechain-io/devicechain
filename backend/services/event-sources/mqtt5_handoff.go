@@ -86,7 +86,8 @@ func startPreviewHandoff(ctx context.Context) error {
 		return err
 	}
 	routes := processor.MQTT5HandoffRoutes{
-		Event: events, Responses: responses, Reports: reports, Terminal: writePreviewDisposition, TenantGone: TenantGone,
+		Event: events, Responses: responses, Reports: reports, Terminal: writePreviewDisposition,
+		TenantGone: TenantGone, TenantErased: TenantErased,
 	}
 	var workers *processor.MQTT5Handoff
 	if drain {
@@ -131,7 +132,7 @@ func reportPreviewBacklog(workers *processor.MQTT5Handoff, drain bool) func() {
 				empty = empty && backlog[lane] == 0
 			}
 			if drain && empty && !announced {
-				log.Info().Msg("MQTT 5 Preview queues are drained: every accepted uplink has been handed off. " +
+				log.Info().Msg("MQTT 5 Preview queues are drained: no accepted uplinks remain queued. " +
 					"The drain setting can now be turned off.")
 				announced = true
 			}

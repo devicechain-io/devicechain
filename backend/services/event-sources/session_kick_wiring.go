@@ -46,9 +46,10 @@ var errNoSystemLoginForSessionKick = errors.New("the platform MQTT broker authen
 const sessionKickTimeout = 15 * time.Second
 
 type sessionKickRuntime struct {
-	conn *nats.Conn
-	sub  *nats.Subscription
-	once sync.Once
+	conn    *nats.Conn
+	sub     *nats.Subscription
+	preview *nats.Subscription
+	once    sync.Once
 }
 
 var sessionKick *sessionKickRuntime
@@ -91,20 +92,30 @@ func startSessionKickOn(ctx context.Context, dataConn func() *nats.Conn) error {
 	gather := Configuration.BrokerPresence.InventoryGatherWindow()
 	requester := presence.NewRequester(conn)
 	instance := Microservice.InstanceId
-	subject := messaging.SessionKickSubject(instance)
+	nc := dataConn()
 	var preview *nats.Conn
-	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
-		subject = messaging.MQTT5SessionKickSubject(instance)
-		preview = dataConn()
+	if os.Getenv(envPreviewEnabled) == "true" {
+		preview = nc
 	}
-	sub, err := messaging.QueueSubscribeSynced(dataConn(), subject, messaging.SessionKickQueue, func(msg *nats.Msg) {
+	answer := func(msg *nats.Msg) {
 		answerSessionKick(msg, requester, instance, gather, preview)
-	})
+	}
+	// Older device-management pods keep using this subject during the rollout.
+	sub, err := messaging.QueueSubscribeSynced(nc, messaging.SessionKickSubject(instance), messaging.SessionKickQueue, answer)
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("subscribing to device session kick requests: %w", err)
 	}
-	sessionKick = &sessionKickRuntime{conn: conn, sub: sub}
+	rt := &sessionKickRuntime{conn: conn, sub: sub}
+	if preview != nil {
+		rt.preview, err = messaging.QueueSubscribeSynced(nc, messaging.MQTT5SessionKickSubject(instance), messaging.SessionKickQueue, answer)
+		if err != nil {
+			_ = sub.Unsubscribe()
+			conn.Close()
+			return fmt.Errorf("subscribing to MQTT 5 device session kick requests: %w", err)
+		}
+	}
+	sessionKick = rt
 	return nil
 }
 
@@ -112,7 +123,7 @@ func startSessionKickOn(ctx context.Context, dataConn func() *nats.Conn) error {
 // broker cluster was consulted and every session found was ended: the requester reports any
 // other answer to its caller as a failed revocation.
 func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gather time.Duration, preview *nats.Conn) {
-	if preview != nil {
+	if msg.Subject == messaging.MQTT5SessionKickSubject(instance) {
 		suffix, ok := strings.CutPrefix(msg.Reply, messaging.MQTT5SessionKickInbox(instance, ""))
 		if !ok || suffix == "" || strings.ContainsAny(suffix, ".*> ") {
 			return
@@ -184,6 +195,9 @@ func stopSessionKick() {
 	sessionKick = nil
 	rt.once.Do(func() {
 		_ = rt.sub.Unsubscribe()
+		if rt.preview != nil {
+			_ = rt.preview.Unsubscribe()
+		}
 		rt.conn.Close()
 	})
 }

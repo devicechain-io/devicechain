@@ -95,7 +95,7 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 		if perms.Subscribe != nil {
 			sub = *perms.Subscribe
 		}
-		pub.Deny = append(slices.Clone(pub.Deny), door, health, presence, messaging.SessionKickSubject(instanceId),
+		pub.Deny = append(slices.Clone(pub.Deny), door, health, presence,
 			messaging.MQTT5MemberSubject(instanceId, "*"), messaging.MQTT5OwnerSubject(instanceId), messaging.MQTT5ControlReply(instanceId, "*"))
 		pub.Deny = append(pub.Deny, legacyDoors...)
 		if user == LoginUser(sessionKickResponderArea) || user == LoginUser(calloutArea) {
@@ -117,11 +117,12 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 		} else {
 			pub.Deny = append(pub.Deny, kickInbox)
 		}
+		// Older device-management pods still use the legacy subject during rollout.
 		if user == LoginUser(sessionKickRequesterArea) {
 			sub.Allow = append(sub.Allow, kickInbox)
 			slices.Sort(sub.Allow)
 		} else {
-			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId))
+			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId), messaging.SessionKickSubject(instanceId))
 			sub.Deny = append(slices.Clone(sub.Deny), kickInbox)
 		}
 		sub.Deny = append(slices.Clone(sub.Deny), inbox, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
@@ -156,7 +157,7 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			sub.Deny = append(sub.Deny, handoff)
 		}
 		if user == ServiceUser {
-			// This broad transitional login could otherwise discard what the listener acknowledged,
+			// This broad transitional login could otherwise read or discard what the listener acknowledged,
 			// drop the session leases, or create a stream that captures a protected subject.
 			locks := messaging.KvStreamName(messaging.LockBucketName(instanceId))
 			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>",
@@ -164,6 +165,7 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instanceId, lane)
 				pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
+					"$JS.API.STREAM.MSG.GET."+q, "$JS.API.DIRECT.GET."+q, "$JS.API.DIRECT.GET."+q+".>",
 					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>",
 					"$JS.API.CONSUMER.CREATE."+q+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+q+".>",
 					"$JS.API.CONSUMER.MSG.NEXT."+q+".>", "$JS.ACK."+q+".>")

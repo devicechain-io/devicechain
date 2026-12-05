@@ -161,6 +161,9 @@ func TestPreviewACLsFenceLegacyAndFreshLogins(t *testing.T) {
 			if user == ServiceUser {
 				for _, lane := range messaging.MQTT5Lanes() {
 					q := messaging.MQTT5QueueStream(instance, lane)
+					require.Contains(t, p.Publish.Deny, "$JS.API.STREAM.MSG.GET."+q)
+					require.Contains(t, p.Publish.Deny, "$JS.API.DIRECT.GET."+q)
+					require.Contains(t, p.Publish.Deny, "$JS.API.DIRECT.GET."+q+".>")
 					for _, op := range []string{"STREAM.PURGE.", "STREAM.DELETE.", "STREAM.MSG.DELETE."} {
 						require.Contains(t, p.Publish.Deny, "$JS.API."+op+q, "the shared login may not discard an acknowledged uplink")
 					}

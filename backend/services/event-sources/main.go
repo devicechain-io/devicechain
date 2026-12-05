@@ -137,6 +137,8 @@ var (
 	// envelope walks so an evicted round is not stepped past for an erased tenant: true unless a
 	// fresh answer says the tenant is active. Nil when user-management is unconfigured.
 	TenantGone func(string) bool
+	// TenantErased requires a confirmed deletion before a Preview queue record is discarded.
+	TenantErased func(string) bool
 	// ShedPriorityResolver resolves a tenant's ADR-063 shed priority (band) from
 	// user-management, cached like the ingest ceiling. It is what turns the contention
 	// floor into a per-tenant shed factor and what labels a shed by its class. nil when
@@ -1099,8 +1101,8 @@ func buildEventSources(peers *svcclient.Peers) error {
 	// resolve devices through the Registrar's gate and never come here, MQTT/NATS
 	// CONNECTS are stopped at the broker callout (but an established session keeps its
 	// minted JWT for its full TTL), and HTTP ingest has no transport auth at all.
-	tenantGate, tenantGoneStrict := ingestTenantGates(peers, safetyGates)
-	TenantGone = tenantGoneStrict
+	tenantGate, tenantGoneStrict, tenantErased := ingestTenantGates(peers, safetyGates)
+	TenantGone, TenantErased = tenantGoneStrict, tenantErased
 	legacyGate := processor.NewRateGate(RateLimiter, BacklogRateLimiter, HttpRateLimiter, IntegrationRateLimiter, onRateShed)
 	// The live/backlog routing decision the capture source makes once per message, sized to
 	// the tenant's live burst (see processor.NewMeterAt).
@@ -2022,8 +2024,8 @@ var safetyGates *governance.SafetyGates
 // when user-management is unconfigured, with the tenant_lifecycle safety gate recorded either way)
 // plus the strict (fail-closed) reading of the same cache,
 // which the envelope walks ask before stepping past a missing round (see TenantGone).
-func ingestTenantGates(peers *svcclient.Peers, gates *governance.SafetyGates) (gate, strict func(string) bool) {
-	return governance.NewTenantLifecycleGatesFor(peers, gates)
+func ingestTenantGates(peers *svcclient.Peers, gates *governance.SafetyGates) (gate, strict, erased func(string) bool) {
+	return governance.NewTenantLifecycleGatesAndErasedFor(peers, gates)
 }
 
 func afterMicroserviceInitialized(ctx context.Context) error {

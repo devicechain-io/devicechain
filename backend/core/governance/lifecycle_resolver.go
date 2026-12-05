@@ -116,18 +116,25 @@ func NewTenantLifecycleGateFor(p *svcclient.Peers, gates *SafetyGates) func(stri
 // NewTenantLifecycleGatesFor adds the strict reading of the same cache. Both closures
 // are nil when user-management is not configured and share one resolver.
 func NewTenantLifecycleGatesFor(p *svcclient.Peers, gates *SafetyGates) (gate, strict func(string) bool) {
+	gate, strict, _ = NewTenantLifecycleGatesAndErasedFor(p, gates)
+	return gate, strict
+}
+
+// NewTenantLifecycleGatesAndErasedFor returns the two lifecycle gates and the confirmed
+// erasure check from one resolver. All three are nil when user-management is not configured.
+func NewTenantLifecycleGatesAndErasedFor(p *svcclient.Peers, gates *SafetyGates) (gate, strict, erased func(string) bool) {
 	seam, err := p.UserManagement(auth.TenantRead)
 	if err != nil {
 		log.Warn().Str("service", p.Area()).
 			Msg("user-management endpoint or service secret not configured — this service will NOT refuse work for tenants that have been deleted.")
 		gates.Set(GateTenantLifecycle, false)
-		return nil, nil
+		return nil, nil, nil
 	}
 	gates.Set(GateTenantLifecycle, true)
 	log.Info().Str("service", p.Area()).Str("userManagement", seam.URL).
 		Msg("Work for tenants that have been deleted will be refused (tenant deletion lifecycle).")
 	r := NewTenantLifecycleResolver(seam.Client, seam.URL)
-	return r.Deleted, r.GoneOrUnverified
+	return r.Deleted, r.GoneOrUnverified, r.Erased
 }
 
 // GoneOrUnverified is the FAIL-CLOSED reading of the lifecycle: it reports true unless a fresh,
@@ -140,6 +147,13 @@ func NewTenantLifecycleGatesFor(p *svcclient.Peers, gates *SafetyGates) (gate, s
 func (r *TenantLifecycleResolver) GoneOrUnverified(tenant string) bool {
 	state, fresh := r.resolveFresh(tenant)
 	return !fresh || state != LifecycleActive
+}
+
+// Erased reports a confirmed deletion when a fresh user-management answer says
+// the tenant has crossed the delete boundary. It is safe to discard that tenant's data.
+func (r *TenantLifecycleResolver) Erased(tenant string) bool {
+	state, fresh := r.resolveFresh(tenant)
+	return fresh && lifecycleDeleted(state)
 }
 
 // Deleted reports whether the tenant has been through the delete door and must no longer

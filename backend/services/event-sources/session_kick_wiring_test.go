@@ -136,6 +136,18 @@ func TestAMalformedKickRequestIsAnsweredNotDropped(t *testing.T) {
 	require.NotContains(t, string(msg.Data), `"ok":true`)
 }
 
+func TestPreviewResponderAnswersLegacyKickRequests(t *testing.T) {
+	t.Setenv(envPreviewEnabled, "true")
+	cfg, _ := kickBroker(t)
+	withKickService(t, cfg, "mqtt1")
+	nc := dataConn(t, cfg)
+	require.NoError(t, startSessionKickOn(t.Context(), func() *nats.Conn { return nc }))
+
+	reply, err := nc.Request(messaging.SessionKickSubject("inst-1"), []byte("{}"), time.Second)
+	require.NoError(t, err, "the legacy request must reach the Preview responder and get a reply")
+	require.Contains(t, string(reply.Data), `"error"`)
+}
+
 // FAIL CLOSED AT START. Where the broker runs the device auth callout, device-management asks
 // this service to end sessions, so without a system-account login it does not start, whether
 // or not it reads a platform-broker source (a device holds a session for its commands too). A

@@ -23,12 +23,19 @@ const (
 	handoffRetryDelay = time.Second
 	handoffOperation  = 5 * time.Second
 	handoffFreshness  = 2 * handoffOperation
+
+	handoffRawDeferDelay = 5 * time.Second
 )
+
+// Raw-off workers give recent records ten minutes to reach a raw-capable worker.
+var handoffRawFence = 10 * time.Minute
 
 var (
 	errHandoffRoute     = errors.New("malformed MQTT 5 queue route")
 	errHandoffRawOff    = errors.New("MQTT 5 raw uplinks are disabled")
+	errHandoffRawDefer  = errors.New("MQTT 5 raw uplink deferred for a raw-capable worker")
 	errHandoffTenant    = errors.New("MQTT 5 handoff tenant is fenced or unavailable")
+	errHandoffErased    = errors.New("MQTT 5 handoff tenant deletion is confirmed")
 	errHandoffMetadata  = errors.New("missing MQTT 5 queue record identity")
 	errHandoffRecreated = errors.New("MQTT 5 queue or reader was recreated")
 	errHandoffAbsent    = errors.New("MQTT 5 queue is absent: nothing to drain")
@@ -66,6 +73,8 @@ type MQTT5HandoffRoutes struct {
 	Reports    messaging.MessageWriter
 	Terminal   func(context.Context, string, messaging.Message, error) error
 	TenantGone func(string) bool
+	// TenantErased reports a confirmed deletion from user-management.
+	TenantErased func(string) bool
 }
 
 // MQTT5Handoff drains the three accepted QoS 1 work queues through one pull loop per lane.
@@ -261,7 +270,10 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 		}
 		if len(msgs) != 0 {
 			msg := msgs[0]
-			if err := w.settle(attempt, lane, epoch, msg); err != nil {
+			if err := w.settle(attempt, lane, epoch, msg); errors.Is(err, errHandoffRawDefer) {
+				// A raw-capable replica can settle the next delivery. This lane remains healthy.
+				_ = msg.NakWithDelay(handoffRawDeferDelay)
+			} else if err != nil {
 				w.fresh[lane].Store(nil)
 				var sequence uint64
 				if md, mdErr := msg.Metadata(); mdErr == nil {
@@ -298,7 +310,7 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 }
 
 func (w *MQTT5Handoff) settle(ctx context.Context, lane messaging.MQTT5Lane, epoch time.Time, msg *nats.Msg) error {
-	if err := w.forward(ctx, lane, epoch, msg); err != nil {
+	if err := w.forward(ctx, lane, epoch, msg); err != nil && !errors.Is(err, errHandoffErased) {
 		return err
 	}
 	return msg.AckSync(nats.Context(ctx))
@@ -317,8 +329,11 @@ func (w *MQTT5Handoff) forward(ctx context.Context, lane messaging.MQTT5Lane, ep
 		return errHandoffRoute
 	}
 	if w.routes.TenantGone != nil && w.routes.TenantGone(tenant) {
-		// The erasure sweep owns removal of these records. Keep payloads out of
-		// both data and dead-letter streams once the tenant fence closes.
+		// An older purge coordinator may have skipped these queues. ACK a confirmed
+		// deletion to remove the record without writing it to a downstream stream.
+		if w.routes.TenantErased != nil && w.routes.TenantErased(tenant) {
+			return errHandoffErased
+		}
 		return errHandoffTenant
 	}
 	ctx = core.WithTenant(ctx, tenant)
@@ -339,6 +354,11 @@ func (w *MQTT5Handoff) forward(ctx context.Context, lane messaging.MQTT5Lane, ep
 		return w.routes.Terminal(ctx, tenant, in, errHandoffRoute)
 	}
 	if _, raw := messaging.ParseDeviceUplinkSubject(subject); raw && !w.raw {
+		// A recent append was accepted by a listener serving raw uplinks. Give a
+		// raw-capable replica time to take it before recording a disabled disposition.
+		if time.Since(md.Timestamp) < handoffRawFence {
+			return errHandoffRawDefer
+		}
 		return w.routes.Terminal(ctx, tenant, in, errHandoffRawOff)
 	}
 	switch lane {

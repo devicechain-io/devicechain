@@ -105,6 +105,11 @@ func TestMQTT5HandoffRedeliveryAfterCommit(t *testing.T) {
 }
 
 func TestMQTT5HandoffKeepsSourceUntilTerminalRecordCommits(t *testing.T) {
+	// Exercise the raw-disabled disposition after the deferral window expires.
+	fence := handoffRawFence
+	handoffRawFence = 0
+	t.Cleanup(func() { handoffRawFence = fence })
+
 	_, js := handoffBroker(t)
 	ctx := t.Context()
 	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, handoffInstance, messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}))
@@ -144,6 +149,5 @@ func TestMQTT5HandoffKeepsSourceUntilTerminalRecordCommits(t *testing.T) {
 		restored = true
 		require.NoError(t, w.settle(ctx, lane, epoch, msg))
 	}
-	require.Len(t, decisions, 2)
-	require.NotEqual(t, decisions[0], decisions[1])
+	require.Equal(t, []string{errHandoffRawOff.Error(), errHandoffRoute.Error()}, decisions)
 }

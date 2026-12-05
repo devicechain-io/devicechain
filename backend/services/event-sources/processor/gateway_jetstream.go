@@ -933,6 +933,7 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 		return nil, errors.New("MQTT 5 handoff requires the device uplink decoder route")
 	}
 	uplinks := newUplinkRunner(es.uplinks, es.readings, es.failed)
+	paid := newAdmittedSet(mqtt5AdmittedRemembered)
 	return func(ctx context.Context, msg messaging.Message) error {
 		tenant, _ := core.TenantFromContext(ctx)
 		discard := func(reason string) error {
@@ -943,7 +944,9 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 		if core.ValidateToken(device) != nil || (gateway != "" && core.ValidateToken(gateway) != nil) {
 			return discard("invalid device or gateway in MQTT 5 handoff route")
 		}
-		redelivery := msg.NumDelivered > 1
+		// A delivery can repeat because a rejected record's disposition failed to
+		// commit. Only retries of records this worker admitted skip charging again.
+		redelivery := msg.NumDelivered > 1 && paid.has(msg.DedupID)
 		if !redelivery && !es.shares.allowMessage(tenant, gateway, device, deviceSharePreview, msg.AppendTime) {
 			return discard("device message ceiling exceeded")
 		}
@@ -954,6 +957,7 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 		if es.allow != nil && !es.allow(es.Id, tenant, meterAt, redelivery, OriginAuthenticated) {
 			return discard("tenant message ceiling exceeded")
 		}
+		paid.add(msg.DedupID)
 		es.received(es.Id, msg.Value)
 		_, isUplink := messaging.ParseDeviceUplinkSubject(msg.Subject)
 		var remote trace.SpanContext

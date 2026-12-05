@@ -308,6 +308,22 @@ func TestGoneOrUnverifiedDistrustsAStaleOrFailedEntry(t *testing.T) {
 	assert.False(t, r.GoneOrUnverified("acme"), "a fresh active answer after the outage reads active")
 }
 
+func TestErasedRequiresAFreshDeletionAnswer(t *testing.T) {
+	f := &fixedLifecycle{state: "purging"}
+	r, clock := lifecycleOnClock(f.fetch)
+	require.False(t, r.Erased("acme"), "a cold cache cannot confirm deletion")
+	quiesce(t, r)
+	require.True(t, r.Erased("acme"))
+
+	f.mu.Lock()
+	f.err = errors.New("user-management unavailable")
+	f.mu.Unlock()
+	clock.Advance(2 * time.Minute)
+	require.False(t, r.Erased("acme"), "a stale answer cannot confirm deletion")
+	quiesce(t, r)
+	require.False(t, r.Erased("acme"), "a failed refresh cannot confirm deletion")
+}
+
 func lifecyclePeersFixture(t *testing.T, user config.UserManagementConfiguration, secret string) *svcclient.Peers {
 	t.Helper()
 	return svcclient.NewPeers(config.InfrastructureConfiguration{
