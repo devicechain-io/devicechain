@@ -452,16 +452,58 @@ var rawSQLAllowList = []siteEntry{
 			"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
 			"CRL-writer lock.",
 	},
-	// --- erasure ---
+	// --- device-state affinity (projection.deviceAffinity, off by default) ---
 	{
-		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 1,
-		Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +
-			"tenant is a bound parameter",
+		Path: "backend/core/rdb/affinity_purge.go", Func: "InstallAffinityPurge", Count: 3,
+		Why: "DDL and grants in the affinity bootstrap transaction, run as the device-state schema owner: " +
+			"CREATE/REVOKE/GRANT on the three fixed purge routines, GRANT USAGE on the schema, and GRANT " +
+			"SELECT on a fixed list of device-state tables to the instance login, every identifier a " +
+			"package constant quoted by QuoteIdentifier. No statement reads or writes a tenant row",
 	},
 	{
-		Path: "backend/core/tenantpurge/fence.go", Func: "LiftFence", Count: 1,
+		Path: "backend/core/tenantpurge/affinity.go", Func: "affinityPurgeEnabled", Count: 1,
+		Why: "SELECT EXISTS over the instance-wide affinity bootstrap marker (classified ClassExempt: no " +
+			"tenant bindings), named by the plan entry that matched the constant marker table and quoted " +
+			"by Table.quoted. It reads no tenant row",
+	},
+	{
+		Path: "backend/core/tenantpurge/affinity.go", Func: "sweepAffinity", Count: 1,
+		Why: "the erasure sweep on an affinity instance: calls the owner-held sweep_tenant routine (a " +
+			"constant name) with the purged tenant as its only, bound, argument; every DELETE in the " +
+			"routine is WHERE tenant_id = $1 and the core purge checks the returned counts against its plan",
+	},
+	{
+		Path: "backend/services/device-state/affinity/relay_store.go", Func: "sqlRelayTx.dispose", Count: 1,
+		Why: "the affinity relay's poison-member record: INSERT ... ON CONFLICT DO NOTHING of one row whose " +
+			"tenant_id is the tenant the relay read from that member's own envelope, bound as a parameter. " +
+			"The relay serves every tenant on a source shard by design; it writes, never reads, tenant rows " +
+			"here, and the tenant purge deletes them by tenant_id",
+	},
+	{
+		Path: "backend/services/device-state/affinity/affinitytest/fixture.go", Func: "New", Count: 3,
+		Why: "integration-test fixture only (imported by _test files): creates and drops a throwaway " +
+			"database and its three roles, every identifier from a random it-dsaff-* instance id quoted by " +
+			"QuoteIdentifier. Role and database DDL; no tenant row",
+	},
+	{
+		Path: "backend/services/device-state/affinity/affinitytest/fixture.go", Func: "Fixture.Exec", Count: 1,
+		Why: "integration-test fixture only: runs the setup statements its own tests pass in, failing the " +
+			"test on the first error. It is the fixture's statement runner, not a data path",
+	},
+
+	// --- erasure ---
+	{
+		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 2,
+		Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +
+			"tenant is a bound parameter. The second site is the same write on a device-state affinity " +
+			"instance, through the owner-held plant_tenant_fence routine, whose only argument is that " +
+			"bound tenant token",
+	},
+	{
+		Path: "backend/core/tenantpurge/fence.go", Func: "LiftFence", Count: 2,
 		Why: "lifts the erasure fence for the tenant being purged, under a system context; the tenant " +
-			"is a bound parameter",
+			"is a bound parameter. The second site is the same lift on a device-state affinity instance, " +
+			"through the owner-held lift_tenant_fence routine, whose only argument is that bound tenant token",
 	},
 	{
 		Path: "backend/core/tenantpurge/sweep.go", Func: "Sweep", Count: 2,

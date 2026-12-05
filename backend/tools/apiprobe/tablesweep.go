@@ -183,6 +183,17 @@ var tableSweepExemptions = map[string]string{
 	"device-state.latest_locations": "the latest-location projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.latest_measurement_texts": "Long latest STRING values, written from device traffic; covered by the device-state projection tests.",
+	"device-state.projection_affinity_source_dedup": "the device-state affinity applied-member ledger, which " +
+		"only the fenced affinity bucket writers write: they are not in this build, and an affinity instance " +
+		"refuses to serve without them. It is also off on the drill instance (projection.deviceAffinity defaults " +
+		"to off), where the migration creates the table empty. Its tenant column is proved by the purge " +
+		"coverage gate and the affinity purge integration test.",
+	"device-state.projection_affinity_source_dispositions": "the affinity relay's poison-member record " +
+		"(backend/services/device-state/affinity/relay_store.go, sqlRelayTx.dispose), written only by the " +
+		"relay, which runs only with projection.deviceAffinity on, on an instance provisioned for it by the " +
+		"affinity bootstrap Job. The drill instance runs with it off (the default), where the migration " +
+		"creates the table empty. Its tenant column is proved by the purge coverage gate and the affinity " +
+		"purge integration test.",
 	"device-state.latest_measurements": "the latest-measurement projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.dropped_measurements": "the record of measurement keys the platform discarded at resolution, " +

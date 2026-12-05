@@ -649,6 +649,14 @@ device-state is discarding events it could not apply to live device state
 
 **What it means and what to do.** In the last 15 minutes, device-state gave up on events after their last delivery attempt and discarded them. Each one was not applied to its device's live state, so that device's connectivity, latest readings or last position can be out of date until a newer event for it arrives. The event history is unaffected. The usual cause is device-state's database refusing or failing its writes for longer than the redelivery window: check its database, and the device-state log for 'Giving up on', which names the write and the device.
 
+### ProjectionRelaySourceDataLoss {#projectionrelaysourcedataloss}
+
+**Severity:** `critical` · **Rule group:** `devicechain.device-state`
+
+Device-state affinity relay found missing source work on ‹value›
+
+**What it means and what to do.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+
 ## `devicechain.edge`
 
 ### Lwm2mIngestDroppingNotifications {#lwm2mingestdroppingnotifications}

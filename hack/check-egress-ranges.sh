@@ -262,8 +262,16 @@ assert_no_render_context_branches() {
   #
   # The root-key template emits no resources. These API reads feed refusals
   # covered by deploy's Helm client render tests.
+  #
+  # The device-state affinity bootstrap Job passes .Release.IsUpgrade through as an env VALUE,
+  # not a branch: the line renders on install and upgrade alike, the Job carries no egress rule,
+  # and the bootstrap reads it to refuse a FIRST affinity bootstrap during an upgrade (a previous
+  # release's user-management pod may still be purging). It renders only with
+  # projection.deviceAffinity "on", and TestDeviceAffinityChartPassesUpgradeContext (backend/cli)
+  # renders it under both contexts. Exactly that one line is exempt; any other use still fails.
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
-    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' || true)"
+    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' |
+    grep -vE '/device-state-affinity-job\.yaml:[0-9]+:              value: \{\{ \$root\.Release\.IsUpgrade \| quote \}\}$' || true)"
   if [ -n "$hits" ]; then
     echo "The egress policy template branches on render CONTEXT, which the golden cannot see:" >&2
     echo "$hits" | sed 's/^/  /' >&2
