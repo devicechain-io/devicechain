@@ -58,6 +58,13 @@ func TestPublisherLoadsMountedIdentityAndFundsOnlyItsSource(t *testing.T) {
 	require.ErrorIs(t, err, ErrPermission)
 	publisher, err = LoadPublisher("dc")
 	require.NoError(t, err)
+	restarted, err := LoadPublisher("dc")
+	require.NoError(t, err)
+	source := sourceKey{tenant: "acme", scope: "capture"}
+	first := publisher.sources[source].client.Source()
+	next := restarted.sources[source].client.Source()
+	require.Equal(t, first.Holder, next.Holder)
+	require.NotEqual(t, first.Incarnation, next.Incarnation, "loading the same credentials must create a new process incarnation")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -82,6 +89,7 @@ func TestPublisherLoadsMountedIdentityAndFundsOnlyItsSource(t *testing.T) {
 	require.Len(t, authority.requests, 1)
 	require.Equal(t, "acme", authority.issued.Tenant)
 	require.Equal(t, "capture", authority.issued.Scope)
+	require.Equal(t, first.Incarnation, authority.issued.Incarnation)
 	require.EqualValues(t, 2, authority.closed.Generation)
 	require.EqualValues(t, 1, authority.closed.Spent)
 }
@@ -178,12 +186,76 @@ func TestPublisherBacksOffControlAfterRefusal(t *testing.T) {
 	}
 }
 
+func TestPublisherJittersControlRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		delays := make(map[time.Duration]struct{})
+		for range 4 {
+			var probes []time.Time
+			p := publisherWithControl(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/probe" {
+					probes = append(probes, time.Now())
+					if len(probes) == 1 {
+						return &http.Response{StatusCode: http.StatusTooManyRequests}, nil
+					}
+				}
+				return fakeQuotaPolicy(r, MaxGrant), nil
+			})
+			stop := startTestPublisher(t, p)
+			time.Sleep(2 * minControlBackoff)
+			stop()
+			require.Len(t, probes, 2)
+			delay := probes[1].Sub(probes[0])
+			require.GreaterOrEqual(t, delay, minControlBackoff)
+			require.Less(t, delay, minControlBackoff+minControlBackoff/2)
+			delays[delay] = struct{}{}
+		}
+		require.Greater(t, len(delays), 1, "independent workers must vary their retry delay")
+	})
+}
+
 func fakeQuotaPolicy(r *http.Request, burst int) *http.Response {
 	if r.URL.Path != "/probe" {
 		return &http.Response{StatusCode: http.StatusNoContent}
 	}
 	body, _ := json.Marshal(Policy{Generation: 2, Burst: burst})
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body)))}
+}
+
+func TestPublisherRequestsEnoughForAnInBurstSpend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const burst = 100
+		const readings = 90
+		requests := make(chan Issue, 1)
+		p := publisherWithControl(t, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/issue" {
+				return fakeQuotaPolicy(r, burst), nil
+			}
+			var req Issue
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			select {
+			case requests <- req:
+			default:
+			}
+			body, err := json.Marshal(Grant{ID: "grant", RequestID: req.RequestID, Generation: 2,
+				Tokens: req.Tokens, Burst: burst, Open: true})
+			if err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+		})
+		defer startTestPublisher(t, p)()
+		require.NoError(t, p.Debit("acme", "capture", readings))
+		select {
+		case req := <-requests:
+			require.EqualValues(t, readings, req.MinTokens)
+			require.GreaterOrEqual(t, req.Tokens, int64(readings))
+			require.LessOrEqual(t, req.Tokens, int64(burst))
+		default:
+			t.Fatal("the publisher spent credit without requesting a grant")
+		}
+	})
 }
 
 func TestPublisherRejectsOversizeWithoutRequestingAGrant(t *testing.T) {
