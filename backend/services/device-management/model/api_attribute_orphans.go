@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const attributeOrphanBatchSize = 1000
@@ -52,7 +53,7 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 		}
 		var heads int64
 		if err := tx.Model(&AttributeGeneration{}).
-			Where(generationOwnerMissing).
+			Where(clause.Expr{SQL: generationOwnerMissing}).
 			Count(&heads).Error; err != nil {
 			return err
 		}
@@ -69,8 +70,8 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 // The digest's attribute join uses its ordinary, scope-and-key index paths.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
 	return [2]*gorm.DB{
-		deviceAttributes(tx.Model(&EntityAttribute{})).Where(attributeOwnerMissing),
-		deviceAttributes(tx.Unscoped().Model(&EntityAttribute{})).Where("deleted_at IS NOT NULL").Where(attributeOwnerMissing),
+		deviceAttributes(tx.Model(&EntityAttribute{})).Where(clause.Expr{SQL: attributeOwnerMissing}),
+		deviceAttributes(tx.Unscoped().Model(&EntityAttribute{})).Where("deleted_at IS NOT NULL").Where(clause.Expr{SQL: attributeOwnerMissing}),
 	}
 }
 
@@ -83,7 +84,8 @@ func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
 // picks reads only the asking tenant's devices, through ix_devices_tenant_owner_probe: a merge or
 // hash anti-join reads its device ids once, a nested loop seeks one per row. Uncorrelated, a
 // merge or hash anti-join reads every tenant's devices. Probe and delete share each predicate, so
-// a row the probe reports is a row the sweep removes.
+// a row the probe reports is a row the sweep removes. Each is passed as a clause.Expr: an
+// explicit SQL predicate, never a bare value gorm could read as an empty condition.
 const (
 	attributeOwnerMissing  = "NOT EXISTS (SELECT 1 FROM devices WHERE devices.tenant_id = entity_attributes.tenant_id AND devices.id = entity_attributes.entity_id)"
 	generationOwnerMissing = "NOT EXISTS (SELECT 1 FROM devices WHERE devices.tenant_id = entity_attribute_generations.tenant_id AND devices.id = entity_attribute_generations.device_id)"
@@ -140,7 +142,7 @@ func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
 		}
 	}
 	if err := tx.Model(&AttributeGeneration{}).
-		Where(generationOwnerMissing).
+		Where(clause.Expr{SQL: generationOwnerMissing}).
 		Limit(1).Pluck("id", &hits).Error; err != nil {
 		return false, err
 	}
@@ -284,10 +286,10 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion
 		// too, so a device that now survives cannot lose its attributes from a stale candidate.
 		result = tx.Unscoped().Where("id IN ?", ids).
-			Where(attributeOwnerMissing).Delete(&EntityAttribute{})
+			Where(clause.Expr{SQL: attributeOwnerMissing}).Delete(&EntityAttribute{})
 	case "entity_attribute_generations":
 		ids := tx.Model(&AttributeGeneration{}).Select("id").
-			Where(generationOwnerMissing).
+			Where(clause.Expr{SQL: generationOwnerMissing}).
 			Order("id").Limit(attributeOrphanBatchSize)
 		result = tx.Where("id IN (?)", ids).Delete(&AttributeGeneration{})
 	default:
