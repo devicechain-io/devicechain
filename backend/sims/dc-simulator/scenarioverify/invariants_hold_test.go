@@ -1,0 +1,98 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package scenarioverify
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/devicechain-io/dc-simulator/sim"
+)
+
+const holdCampaignBatch = "night-dim-batch"
+
+func cleanHarborpulseHold(o Observations) *shadowNight {
+	lamp, pull, pump := sim.HarborpulseIntentLamp, sim.HarborpulseHoldPullLamp, sim.HarborpulseAirLockPump
+	s := cleanHarborpulseShadow(o)
+	s.RequireHold = true
+	for _, cycle := range o.S4.Cycles[testNightDim] {
+		elements := o.S4.Elements[elementsKey(testNightDim, cycle.Key)]
+		for i := range elements {
+			elements[i].BatchToken = holdCampaignBatch
+		}
+	}
+	s.Ledger.Hold = &sim.ScenarioHoldRun{Claims: map[string]string{lamp: "lamp-hold", pull: "pull-hold", pump: "pump-hold"}}
+	row := func(stage, device, point, effect, related, baseline, route string) holdJournalRow {
+		return holdJournalRow{Stage: stage, Device: device, Point: point, EffectID: effect, RelatedEffect: related,
+			Mode: "SHADOW", Action: "CONTINUE", Baseline: baseline, Route: route,
+			Result: "WOULD_REFUSE", Reason: "CONTROL_HOLD", ClaimToken: s.Ledger.Hold.Claims[device]}
+	}
+	preHold := row("command_enqueue", pull, sim.HarborpulseSetDimKey, "queued", "", "COMMITTED", "")
+	preHold.Result, preHold.Reason, preHold.ClaimToken = "ADMITTED", "", ""
+	s.Storage.Hold = &holdStorage{
+		Commands: []heldEffectCommand{
+			{"dim", holdCampaignBatch, lamp, sim.HarborpulseSetDimKey, "SUCCESSFUL", "SCHEDULE", ""},
+			{"pump", "", pump, sim.HarborpulseStartPumpKey, "SUCCESSFUL", "SCHEDULE", "ALARM"},
+			{"queued", sim.HarborpulseHoldBatch, pull, sim.HarborpulseSetDimKey, "SUCCESSFUL", "MANUAL", ""},
+		},
+		Lines: []heldEffectLine{{"fleet/1", lamp, "POSTED", sim.HarborpulseHoldBulkDim, 2}},
+		Rows: []holdJournalRow{
+			row("campaign_firing", lamp, sim.HarborpulseSetDimKey, "123", "dim", "DISPATCHED", ""),
+			row("command_enqueue", lamp, sim.HarborpulseSetDimKey, "dim", "", "COMMITTED", ""),
+			row("command_dispatch", lamp, sim.HarborpulseSetDimKey, "dim/nonce", "dim", "COMMITTED", ""),
+			row("command_enqueue", pump, sim.HarborpulseStartPumpKey, "pump", "", "COMMITTED", ""),
+			row("command_dispatch", pump, sim.HarborpulseStartPumpKey, "pump/nonce", "pump", "COMMITTED", ""),
+			preHold,
+			row("command_dispatch", pull, sim.HarborpulseSetDimKey, "queued/nonce", "queued", "COMMITTED", "PULL_CLAIM"),
+			row("attribute_observation", lamp, sim.HarborpulseIntentDim, "fleet/1", "", "COMMITTED", ""),
+		},
+	}
+	return s
+}
+
+func TestHarborpulseHoldMatchesEffectsAndStages(t *testing.T) {
+	o := cleanDay().observe()
+	s := cleanHarborpulseHold(o)
+	if err := matchHoldEvidence(s, holdCampaignBatch); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range s.Storage.Hold.Rows {
+		t.Run("missing "+r.Stage+"/"+r.EffectID, func(t *testing.T) {
+			rows := s.Storage.Hold.Rows
+			s.Storage.Hold.Rows = slices.Delete(slices.Clone(rows), i, i+1)
+			t.Cleanup(func() { s.Storage.Hold.Rows = rows })
+			if err := matchHoldEvidence(s, holdCampaignBatch); err == nil {
+				t.Fatal("the same effects passed with a missing stage decision")
+			}
+		})
+	}
+	t.Run("push wins before its verdict is ready", func(t *testing.T) {
+		rows := slices.Clone(s.Storage.Hold.Rows)
+		t.Cleanup(func() { s.Storage.Hold.Rows = rows })
+		for i := range s.Storage.Hold.Rows {
+			r := &s.Storage.Hold.Rows[i]
+			if r.Stage == "command_dispatch" && r.RelatedEffect == "dim" {
+				r.Result, r.Reason, r.ClaimToken = "WOULD_DEFER", "VERDICT_EXPIRED", ""
+			}
+		}
+		if err := matchHoldEvidence(s, holdCampaignBatch); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("wrong claim", func(t *testing.T) {
+		r := &s.Storage.Hold.Rows[0]
+		r.ClaimToken = "some-other-hold"
+		t.Cleanup(func() { r.ClaimToken = "lamp-hold" })
+		if err := matchHoldEvidence(s, holdCampaignBatch); err == nil {
+			t.Fatal("stage decision matched a different hold")
+		}
+	})
+	t.Run("bulk did not post", func(t *testing.T) {
+		s.Storage.Hold.Lines[0].Posting = "REFUSED"
+		if err := matchHoldEvidence(s, holdCampaignBatch); err == nil || !strings.Contains(err.Error(), "did not post") {
+			t.Fatalf("expected the bulk effect check to fail, got %v", err)
+		}
+	})
+}

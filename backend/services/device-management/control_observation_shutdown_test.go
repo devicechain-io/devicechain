@@ -15,6 +15,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -41,7 +43,7 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 		&model.AlarmSuppressionWindow{}, &model.DetectionRule{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{},
 		&model.DeviceProfileActivation{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{},
 		&model.AutomationReviewBreakGlass{}, &model.AutomationReview{}, &model.DetectionRuleScopeRef{},
-		&model.ControlClaim{}, &model.ControlClaimHead{}, &model.ControlClaimEvent{}))
+		&model.ControlClaim{}, &model.ControlClaimHead{}, &model.ControlClaimEvent{}, &controljournal.Row{}, &controljournal.Policy{}))
 	require.NoError(t, rdb.CreatePartialUniqueIndex(db, &model.EntityAttribute{}, "uix_entity_attributes_key",
 		"tenant_id", "entity_type", "entity_id", "scope", "attr_key"))
 
@@ -60,7 +62,8 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	device, err := api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "pump", DeviceTypeToken: "sensor"})
 	require.NoError(t, err)
 
-	// A live hold on the device, held by somebody else, so the write's count names it.
+	// A live hold on the device. The SQLite fixture has no isolated claim reader,
+	// so its committed observation carries the boundary evidence gap through shutdown.
 	now := time.Now().UTC()
 	facts := db.WithContext(core.WithTenant(context.Background(), "acme"))
 	require.NoError(t, facts.Create(&model.ControlClaimHead{Generation: 1, RequiredProtocol: 1, UpdatedAt: now}).Error)
@@ -70,6 +73,8 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 		MaxUntil: now.Add(24 * time.Hour), AcquiredGeneration: 1, CreatedBy: "holder"}
 	require.NoError(t, facts.Create(&hold).Error)
 
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
 	api.StartControlObservation() // as the service's start does
 	t.Cleanup(func() { api.StopControlObservation(context.Background()) })
 
@@ -85,12 +90,20 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	require.True(t, committed, "the fixture: a write committed while the GraphQL server drained")
 
 	var events []model.ControlClaimEvent
-	require.NoError(t, facts.Where("claim_token = ?", hold.Token).Find(&events).Error)
+	require.NoError(t, facts.Where("path = ?", model.ControlPathSet).Find(&events).Error)
 	var effects int64
 	for _, e := range events {
-		require.Equal(t, model.ControlPathSet, e.Path)
+		require.Equal(t, model.ControlOutcomeUnavailable, e.Outcome)
 		effects += e.Effects
 	}
 	require.Equal(t, int64(1), effects,
 		"a write that committed while the service drained was not counted: the observer made its last flush before its producers had stopped")
+
+	var decisions []controljournal.Row
+	require.NoError(t, facts.Find(&decisions).Error)
+	require.Len(t, decisions, 1)
+	require.Equal(t, control.OutcomeUnknown, decisions[0].Decision.Result)
+	require.Equal(t, control.ReasonWriteBoundaryUnverified, decisions[0].Decision.Reason)
+	require.Equal(t, control.ActionContinue, decisions[0].Action)
+	require.Equal(t, controljournal.BaselineCommitted, decisions[0].Baseline)
 }

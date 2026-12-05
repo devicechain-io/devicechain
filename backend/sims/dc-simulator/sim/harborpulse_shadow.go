@@ -43,6 +43,7 @@ type ScenarioShadowNight struct {
 	PublishedAt time.Time                     `json:"publishedAt"`
 	DriftFrom   time.Time                     `json:"driftFrom"`
 	Heads       map[string]ScenarioShadowHead `json:"heads"`
+	Hold        *ScenarioHoldRun              `json:"hold,omitempty"`
 	draftDigest string
 	posted      bool
 }
@@ -92,6 +93,11 @@ func (s *harborpulse) bootstrapShadowNight(ctx context.Context, rt *Runtime) err
 			return err
 		}
 		night.Heads[lamp] = head
+	}
+	if os.Getenv("DC_SIM_HARBORPULSE_HOLDS") == "1" {
+		if err := setupHarborpulseHolds(ctx, rt, night); err != nil {
+			return err
+		}
 	}
 	night.draftDigest, err = createHarborpulsePin(ctx, rt, endpoint, slices.Contains(s.defects.names, HarborpulseDefectIntentWrongGroup))
 	if err != nil {

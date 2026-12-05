@@ -92,6 +92,18 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
+	// The control-admission journal is instance-wide evidence on each shard: append takes the
+	// journal's capacity lock and counts and age-prunes rows across tenants (counts and an
+	// inserted_at delete only, no row content is read) before inserting rows that each carry their
+	// own tenant; pruneStores runs the same age-only delete per shard. EvidenceShardDB hands
+	// command-delivery's dispatch floor and evidence sweeps a shard handle whose reads list tenant
+	// IDs and (tenant, command id) candidates; every per-tenant read and write after them names
+	// that tenant in its predicate.
+	"backend/core/controljournal/journal.go": {"Journal.EvidenceShardDB", "Journal.append", "Journal.pruneStores"},
+	// The claim-floor relay lists at most 64 tenant IDs per shard whose committed head is ahead of
+	// its published floor (no row content is read), then reads and publishes each floor under that
+	// tenant's own core.WithTenant.
+	"backend/services/device-management/model/control_floor.go": {"Api.RelayControlFloors"},
 	// The lapsed-claim sweep discovers at most ten tenant IDs (no claim is read); each tenant's claims are then marked under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_control_claims_sweep.go": {"Api.controlClaimSweepTenants"},
 	// The target snapshot sweep discovers at most twenty expired snapshots' ids and tenants (no member row is read); every delete then runs under that tenant's own core.WithTenant.

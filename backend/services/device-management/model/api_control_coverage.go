@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
 )
@@ -59,15 +60,20 @@ var ErrControlProtocolUnsupported = errors.New("the tenant's control claims need
 type ControlCoverage struct {
 	// Generation is the tenant's claim generation at the observation; 0 for a tenant that has
 	// never held a claim.
-	Generation int64
+	Generation    int64
+	CoverageEpoch int64
 	// At is the database's clock at the observation. Leases were judged against it.
 	At time.Time
 	// Devices has one entry for every device id asked about.
-	Devices map[uint]*ControlDeviceCoverage
+	Devices       map[uint]*ControlDeviceCoverage
+	dynamicGroups bool
+	groupScopes   []string
+	groupClaims   []ControlClaim
 }
 
 // ControlDeviceCoverage is what covers one device.
 type ControlDeviceCoverage struct {
+	MembershipVersion *int64
 	// Claims are the live claims whose SCOPE covers the device: placed on the device itself, or
 	// on a group version the device is a materialized member of. Their points are not matched
 	// yet; Admit matches them against an effect's key.
@@ -95,12 +101,16 @@ type ControlAdmission struct {
 	// resolved names the key: the raw answer might have been a refusal. A refusal from a
 	// resolved claim stands on its own and is never undecided.
 	Undecided bool
+	// ValidUntil bounds the observation by its freshness window and any live
+	// lease transition among the covering claims.
+	ValidUntil time.Time
 }
 
 // Admit judges one effect on one key against the coverage, on the observation's clock. A claim
 // whose stored points cannot be read is an error: the answer is unavailable, not "not covered".
 func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time.Time) (ControlAdmission, error) {
 	covering := make([]control.Claim, 0, len(d.Claims))
+	validUntil := at.Add(controlObservationReadTimeout)
 	for i := range d.Claims {
 		covers, err := d.Claims[i].Covers(key)
 		if err != nil {
@@ -108,9 +118,12 @@ func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time
 		}
 		if covers {
 			covering = append(covering, d.Claims[i].Claim())
+			if until := d.Claims[i].LeaseUntil; until.After(at) && until.Before(validUntil) {
+				validUntil = until
+			}
 		}
 	}
-	out := ControlAdmission{Verdict: control.Admit(effect, covering, at)}
+	out := ControlAdmission{Verdict: control.Admit(effect, covering, at), ValidUntil: validUntil}
 	if out.Verdict.Outcome == control.OutcomeWouldRefuse {
 		return out, nil
 	}
@@ -152,109 +165,212 @@ func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*Contr
 	}
 	var out *ControlCoverage
 	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
-		out = &ControlCoverage{Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
-		refs := make([]string, 0, len(deviceIDs))
-		for _, id := range deviceIDs {
-			if _, seen := out.Devices[id]; !seen {
-				out.Devices[id] = &ControlDeviceCoverage{}
-				refs = append(refs, controlDeviceScopeRef(id))
+		var err error
+		out, err = controlCoverageOn(tx, deviceIDs)
+		return err
+	})
+	return out, err
+}
+
+func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) {
+	// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
+	// are judged at the instant the claims are read.
+	now, err := controlClaimNow(tx)
+	if err != nil {
+		return nil, err
+	}
+	var heads []ControlClaimHead
+	if err := tx.Limit(1).Find(&heads).Error; err != nil {
+		return nil, err
+	}
+	if len(heads) == 0 {
+		return controlCoverageForHead(tx, deviceIDs, now, nil)
+	}
+	return controlCoverageForHead(tx, deviceIDs, now, &heads[0])
+}
+
+// commandControlCoverage reads the visible devices, claim head and lease clock in the first
+// statement of one snapshot. The left joins give an authoritative observation even when neither
+// a device nor a head exists. Held tenants read claims and group membership in the same snapshot.
+func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, versioned ...bool) (map[string]uint, *ControlCoverage, error) {
+	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return nil, nil, errors.New("command control coverage requires a tenant")
+	}
+	var coverage *ControlCoverage
+	ids := make(map[string]uint, len(tokens))
+	err := api.commandControlReadTx(ctx, func(tx *gorm.DB) error {
+		devices := tx.WithContext(ctx).Model(&Device{}).Select("id", "token").Where("token IN ?", tokens)
+		head := tx.Model(&ControlClaimHead{}).Select("generation", "required_protocol", "coverage_epoch")
+		clock := gorm.Expr("NULL")
+		if tx.Dialector.Name() == "postgres" {
+			clock = gorm.Expr("statement_timestamp()")
+		}
+		var rows []struct {
+			DeviceID         *uint
+			DeviceToken      string
+			Generation       int64
+			CoverageEpoch    int64
+			RequiredProtocol *int32
+			ObservedAt       *time.Time
+		}
+		if err := tx.Raw(`SELECT devices.id AS device_id, devices.token AS device_token,
+			head.generation, head.required_protocol, head.coverage_epoch, snapshot.observed_at
+			FROM (SELECT ? AS observed_at) AS snapshot
+			LEFT JOIN (?) AS head ON TRUE LEFT JOIN (?) AS devices ON TRUE`, clock, head, devices).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return errors.New("command control coverage returned no snapshot")
+		}
+		first := rows[0]
+		now := fleetClock().UTC()
+		if first.ObservedAt != nil {
+			now = first.ObservedAt.UTC()
+		}
+		var claimHead *ControlClaimHead
+		if first.RequiredProtocol != nil {
+			claimHead = &ControlClaimHead{Generation: first.Generation, RequiredProtocol: *first.RequiredProtocol, CoverageEpoch: first.CoverageEpoch}
+		}
+		deviceIDs := make([]uint, 0, len(rows))
+		for _, row := range rows {
+			if row.DeviceID != nil {
+				ids[row.DeviceToken] = *row.DeviceID
+				deviceIDs = append(deviceIDs, *row.DeviceID)
 			}
 		}
-		// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
-		// are judged at the instant the claims are read.
-		now, err := controlClaimNow(tx)
-		if err != nil {
+		var err error
+		coverage, err = controlCoverageForHead(tx, deviceIDs, now, claimHead)
+		if err != nil || len(versioned) == 0 || !versioned[0] {
 			return err
 		}
-		out.At = now
-		var heads []ControlClaimHead
-		if err := tx.Limit(1).Find(&heads).Error; err != nil {
+		return commandMembershipVersions(tx, coverage, deviceIDs)
+	})
+	return ids, coverage, err
+}
+
+// The SHARED mutation maintains its attribute heads and membership under the
+// same per-device writer lock. The maximum survives UNSET. The device ID
+// fences token reuse and the tenant epoch covers rematerialization.
+func commandMembershipVersions(tx *gorm.DB, coverage *ControlCoverage, deviceIDs []uint) error {
+	if coverage.dynamicGroups && len(deviceIDs) != 0 {
+		var versions []struct {
+			DeviceId   uint
+			Generation int64
+		}
+		if err := tx.Model(&AttributeGeneration{}).Select("device_id, MAX(generation) AS generation").
+			Where("device_id IN ? AND scope = ?", deviceIDs, "SHARED").Group("device_id").Scan(&versions).Error; err != nil {
 			return err
 		}
-		if len(heads) == 0 {
-			return nil // never held a claim: nothing to read
+		for _, row := range versions {
+			coverage.Devices[row.DeviceId].MembershipVersion = &row.Generation
 		}
-		if heads[0].RequiredProtocol > controlClaimProtocol {
-			return fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, heads[0].RequiredProtocol, controlClaimProtocol)
+	}
+	for _, device := range coverage.Devices {
+		if device.MembershipVersion == nil {
+			device.MembershipVersion = new(int64)
 		}
-		out.Generation = heads[0].Generation
-		if len(refs) == 0 {
-			return nil
+	}
+	return nil
+}
+
+func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *ControlClaimHead) (*ControlCoverage, error) {
+	out := &ControlCoverage{At: now, Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
+	for _, id := range deviceIDs {
+		out.Devices[id] = &ControlDeviceCoverage{}
+	}
+	if head == nil {
+		return out, nil
+	}
+	if head.RequiredProtocol > controlClaimProtocol {
+		return nil, fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, head.RequiredProtocol, controlClaimProtocol)
+	}
+	out.Generation = head.Generation
+	out.CoverageEpoch = head.CoverageEpoch
+	if len(out.Devices) == 0 {
+		return out, nil
+	}
+	refs := make([]string, 0, len(out.Devices))
+	for id := range out.Devices {
+		refs = append(refs, controlDeviceScopeRef(id))
+	}
+	// Device claims by reference; every claim of any other scope kind, because whether one
+	// covers a device is decided below (or cannot be).
+	var claims []ControlClaim
+	if err := tx.Where("released_at IS NULL AND lease_until > ?", now).
+		Where("((scope_kind = ? AND scope_ref IN ?) OR scope_kind <> ?)", string(ControlScopeDevice), refs, string(ControlScopeDevice)).
+		Order("id").Find(&claims).Error; err != nil {
+		return nil, err
+	}
+	var tokens []string
+	for _, c := range claims {
+		if c.ScopeKind != string(ControlScopeGroupVersion) {
+			continue
 		}
-		// Device claims by reference; every claim of any other scope kind, because whether one
-		// covers a device is decided below (or cannot be).
-		var claims []ControlClaim
-		if err := tx.Where("released_at IS NULL AND lease_until > ?", now).
-			Where("((scope_kind = ? AND scope_ref IN ?) OR scope_kind <> ?)", string(ControlScopeDevice), refs, string(ControlScopeDevice)).
-			Order("id").Find(&claims).Error; err != nil {
-			return err
-		}
-		var tokens []string
-		for _, c := range claims {
-			if c.ScopeKind != string(ControlScopeGroupVersion) {
-				continue
+		out.dynamicGroups = true
+		out.groupClaims = append(out.groupClaims, c)
+		if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok {
+			if !slices.Contains(out.groupScopes, c.ScopeRef) {
+				out.groupScopes = append(out.groupScopes, c.ScopeRef)
 			}
-			if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
+			if !slices.Contains(tokens, token) {
 				tokens = append(tokens, token)
 			}
 		}
-		member := map[uint]map[string]bool{}
-		materialized := map[string]bool{}
-		if len(tokens) > 0 {
-			var rows []EntityGroupMembership
-			if err := tx.Select("entity_id", "group_token", "selector_version").
-				Where("entity_type = ? AND entity_id IN ? AND group_token IN ?", string(entity.TypeDevice), keysOf(out.Devices), tokens).
-				Find(&rows).Error; err != nil {
-				return err
-			}
-			for _, r := range rows {
-				if member[r.EntityId] == nil {
-					member[r.EntityId] = map[string]bool{}
-				}
-				member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
-			}
-			if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
-				return err
-			}
+	}
+	member := map[uint]map[string]bool{}
+	materialized := map[string]bool{}
+	if len(tokens) > 0 {
+		var rows []EntityGroupMembership
+		if err := tx.Select("entity_id", "group_token", "selector_version").
+			Where("entity_type = ? AND entity_id IN ? AND group_token IN ?", string(entity.TypeDevice), keysOf(out.Devices), tokens).
+			Find(&rows).Error; err != nil {
+			return nil, err
 		}
-		for i := range claims {
-			c := claims[i]
-			switch ControlScopeKind(c.ScopeKind) {
-			case ControlScopeDevice:
-				for id, d := range out.Devices {
-					if controlDeviceScopeRef(id) == c.ScopeRef {
-						d.Claims = append(d.Claims, c)
-					}
+		for _, r := range rows {
+			if member[r.EntityId] == nil {
+				member[r.EntityId] = map[string]bool{}
+			}
+			member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
+		}
+		resolved, err := controlMaterializedScopes(tx, tokens)
+		if err != nil {
+			return nil, err
+		}
+		materialized = resolved
+	}
+	for i := range claims {
+		c := claims[i]
+		switch ControlScopeKind(c.ScopeKind) {
+		case ControlScopeDevice:
+			for id, d := range out.Devices {
+				if controlDeviceScopeRef(id) == c.ScopeRef {
+					d.Claims = append(d.Claims, c)
 				}
-			case ControlScopeGroupVersion:
-				// 🔴 A group version with no member rows is NOT thereby unresolved: a
-				// materialized version nobody belongs to has none either. Only the reverse
-				// index says whether the membership is there to be read.
-				if !materialized[c.ScopeRef] {
-					for _, d := range out.Devices {
-						d.Unresolved = append(d.Unresolved, c)
-					}
-					continue
-				}
-				for id, d := range out.Devices {
-					if member[id][c.ScopeRef] {
-						d.Claims = append(d.Claims, c)
-					}
-				}
-			default:
-				// A scope kind this build cannot resolve: it may cover any device.
+			}
+		case ControlScopeGroupVersion:
+			// 🔴 A group version with no member rows is NOT thereby unresolved: a
+			// materialized version nobody belongs to has none either. Only the reverse
+			// index says whether the membership is there to be read.
+			if !materialized[c.ScopeRef] {
 				for _, d := range out.Devices {
 					d.Unresolved = append(d.Unresolved, c)
 				}
+				continue
+			}
+			for id, d := range out.Devices {
+				if member[id][c.ScopeRef] {
+					d.Claims = append(d.Claims, c)
+				}
+			}
+		default:
+			// A scope kind this build cannot resolve: it may cover any device.
+			for _, d := range out.Devices {
+				d.Unresolved = append(d.Unresolved, c)
 			}
 		}
-		if controlCoverageReadHook != nil {
-			controlCoverageReadHook(tx)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	if controlCoverageReadHook != nil {
+		controlCoverageReadHook(tx)
 	}
 	return out, nil
 }

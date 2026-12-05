@@ -42,7 +42,7 @@ func newPublishEmitTestApi(t *testing.T) *Api {
 	return NewApi(&rdb.RdbManager{Database: db})
 }
 
-func seedProfileWithRule(t *testing.T, api *Api, ctx context.Context, profileToken, ruleToken string, enabled bool) *DeviceProfile {
+func seedProfileWithRule(t testing.TB, api *Api, ctx context.Context, profileToken, ruleToken string, enabled bool) *DeviceProfile {
 	t.Helper()
 	p := &DeviceProfile{}
 	p.Token = profileToken
