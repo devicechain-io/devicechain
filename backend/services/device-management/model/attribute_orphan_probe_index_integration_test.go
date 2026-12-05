@@ -91,7 +91,7 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
 
 		var queries []string
 		for _, query := range capture.statements {
-			if strings.HasPrefix(query, "SELECT") && strings.Contains(query, "entity_attributes") {
+			if isProbeStatement(query) && strings.Contains(query, "entity_attributes") {
 				queries = append(queries, query)
 			}
 		}
@@ -195,7 +195,7 @@ func TestOrphanProbeFindsATombstoneOnlyOrphanOnPostgres(t *testing.T) {
 	var deleted []string
 	for _, s := range capture.statements {
 		require.NotContains(t, s, "entity_attribute_generations", "the soft-deleted half answered; no head was asked")
-		if strings.HasPrefix(s, "SELECT") && strings.Contains(s, "entity_attributes") && strings.Contains(s, "deleted_at IS NOT NULL") {
+		if isProbeStatement(s) && strings.Contains(s, "entity_attributes") && strings.Contains(s, "deleted_at IS NOT NULL") {
 			deleted = append(deleted, s)
 		}
 	}
@@ -213,4 +213,94 @@ func TestOrphanProbeFindsATombstoneOnlyOrphanOnPostgres(t *testing.T) {
 	require.NotNil(t, ready)
 	require.True(t, *ready, "another tenant is not answered by this one's orphan")
 	require.NoError(t, api.fleetCheckOrphans(other))
+}
+
+// isProbeStatement is an existence probe or a count as the orphan code issues them: a SELECT, or
+// the existence probe's MATERIALIZED CTE.
+func isProbeStatement(s string) bool {
+	return strings.HasPrefix(s, "SELECT") || strings.HasPrefix(s, "WITH")
+}
+
+// The existence probe is planned for every row it may have to read, not for its first. A no-hit
+// probe reads all of the tenant's rows, and planned for its first row a LIMIT 1 anti-join is a
+// near tie between a merge anti-join (each device once) and a nested loop (a device lookup per
+// attribute row): on the 1,000,000-device acceptance fixture the two LIMIT 1 plans cost 0.92 and
+// 1.54, and the nested loop took 8 s against 0.8 s, past the readiness statement's 5 s budget, on
+// a host whose statistics sample tipped it. Here the merge join is switched off, as that tie
+// tipping the other way does, and each probe must still read every device at most once; the
+// first-row spelling, under the same switch, must not (the control).
+func TestOrphanProbeIsPlannedForEveryRowOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkOrphanProbePlannedForEveryRow)
+}
+
+func checkOrphanProbePlannedForEveryRow(t *testing.T, pageCost string) {
+	api := NewApi(driverPGManager(t))
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	const asking, noise = "orphanplan-asking", "orphanplan-noise"
+	const askingDevices, askingKeys = 200, 10
+	for tenant, base := range map[string]int{asking: 920000000, noise: 930000000} {
+		devices := askingDevices
+		if tenant == noise {
+			devices = 4000
+		}
+		require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (id, tenant_id, token, created_at, updated_at)
+ SELECT ?::bigint + d, ?, 'orphanplan-' || d, now(), now() FROM generate_series(1, ?::integer) d`, base, tenant, devices).Error)
+		require.NoError(t, protocolTx(t, db, true, func(tx *gorm.DB) error {
+			return tx.Exec(`INSERT INTO "device-management".entity_attributes
+ (created_at, updated_at, deleted_at, tenant_id, entity_type, entity_id, scope, attr_key, value_type, value, last_updated)
+ SELECT now(), now(), CASE WHEN k > ? THEN now() END, ?, 'device', ?::bigint + d, 'SHARED', 'k' || k, 'STRING', 'v', now()
+ FROM generate_series(1, ?::integer) d CROSS JOIN generate_series(1, ? + 1) k`, askingKeys, tenant, base, devices, askingKeys).Error
+		}))
+	}
+	require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".entity_attributes`).Error)
+	require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".devices`).Error)
+
+	ctx := core.WithTenant(context.Background(), asking)
+	session, capture := capturing(api.RDB.Database)
+	found, err := NewApi(&rdb.RdbManager{Database: session}).HasOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+	require.False(t, found)
+	var probes []string
+	for _, s := range capture.statements {
+		if isProbeStatement(s) && strings.Contains(s, "entity_attributes") {
+			probes = append(probes, s)
+		}
+	}
+	require.Len(t, probes, 2, "both attribute halves are asked")
+
+	const budget = askingDevices + 24
+	for _, probe := range probes {
+		require.True(t, strings.HasPrefix(probe, "WITH "), "the existence probe is planned for every row: %s", probe)
+		require.Contains(t, probe, asking, "the probe is the asking tenant's")
+		for _, settings := range []string{"", "enable_mergejoin"} {
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				setPlanPageCost(t, tx, pageCost)
+				if settings != "" {
+					require.NoError(t, tx.Exec("SELECT set_config(?, 'off', true)", settings).Error)
+				}
+				devices := measureWork(t, tx, probe, "devices")
+				require.LessOrEqual(t, max(devices.scanRows, devices.bitmapEntries), int64(budget),
+					"%s off: the probe reads a device per attribute row\n%s", settings, devices.explain)
+				return nil
+			}))
+		}
+	}
+
+	// The control: the live half spelled as a first-row LIMIT 1, under the same switch, is the
+	// nested loop, and exceeds the same budget.
+	live := probes[0]
+	if strings.Contains(live, "deleted_at IS NOT NULL") {
+		live = probes[1]
+	}
+	open, end := strings.Index(live, "MATERIALIZED ("), strings.LastIndex(live, ") SELECT ")
+	require.True(t, open > 0 && end > open, live)
+	firstRow := live[open+len("MATERIALIZED ("):end] + " LIMIT 1"
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		setPlanPageCost(t, tx, pageCost)
+		require.NoError(t, tx.Exec("SELECT set_config('enable_mergejoin', 'off', true)").Error)
+		devices := measureWork(t, tx, firstRow, "devices")
+		require.Greater(t, max(devices.scanRows, devices.bitmapEntries), int64(budget),
+			"the first-row spelling must exceed the device budget\n%s", devices.explain)
+		return nil
+	}))
 }
