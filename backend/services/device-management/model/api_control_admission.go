@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 // treat an answer as a refusal: control.Enforced is a constant false in this build.
 //
 // 🔴 IT IS A READ. It takes no lock, writes no row, moves no counter and repairs nothing. The
-// generation, the clock and every entry come from ONE ControlCoverageOf observation; the
+// generation, the clock and every entry come from one coverage snapshot; the
 // generation is never read separately and paired with entries.
 
 // MaxControlAdmissionDevices bounds the devices one evidence request names.
@@ -41,7 +43,9 @@ var ErrInvalidControlAdmission = integrity.NewRefusal(integrity.ClassInvalid, "i
 //
 // The cause is logged and deliberately not part of the chain or the message: it is a database
 // failure, and what the caller needs is the one code.
-type ControlAdmissionUnavailableError struct{}
+type ControlAdmissionUnavailableError struct{ Cause error }
+
+func (e *ControlAdmissionUnavailableError) Unwrap() error { return e.Cause }
 
 func (*ControlAdmissionUnavailableError) Error() string {
 	return "control admission evidence is unavailable; nothing was refused and nothing was changed"
@@ -54,7 +58,7 @@ func (*ControlAdmissionUnavailableError) Extensions() map[string]any {
 
 func controlAdmissionUnavailable(what string, cause error) error {
 	log.Warn().Err(cause).Str("read", what).Msg("control admission evidence is unavailable")
-	return &ControlAdmissionUnavailableError{}
+	return &ControlAdmissionUnavailableError{Cause: cause}
 }
 
 // ControlAdmissionState is what kind of answer one entry is. Stored nowhere, served as a string.
@@ -74,6 +78,8 @@ const (
 
 // ControlAdmissionRequest asks what admission would say about one effect on each device.
 type ControlAdmissionRequest struct {
+	IncludeCoverageEpoch     bool
+	IncludeMembershipVersion bool
 	// DeviceTokens: 1 to MaxControlAdmissionDevices distinct device tokens.
 	DeviceTokens []string
 	// PointKey is the attribute key or command key the effect acts on.
@@ -91,6 +97,7 @@ type ControlAdmissionRequest struct {
 // ControlAdmissionEvidence is one coherent answer: every entry was judged against the claims
 // as they stood at Generation, on the clock At.
 type ControlAdmissionEvidence struct {
+	CoverageEpoch int64
 	// Generation is the tenant's claim generation at the observation. It is meaningful only
 	// when GenerationTold is true.
 	Generation int64
@@ -107,11 +114,14 @@ type ControlAdmissionEvidence struct {
 // EVALUATED; Code is set only with WOULD_REFUSE; ClaimToken names the deciding claim of a
 // WOULD_REFUSE or MANUAL_OVER_HOLD, and is empty when the caller may not read that claim.
 type ControlAdmissionEvidenceEntry struct {
-	DeviceToken string
-	State       ControlAdmissionState
-	Outcome     control.Outcome
-	Code        string
-	ClaimToken  string
+	CoverageEpoch     string
+	MembershipVersion string
+	ValidUntil        time.Time
+	DeviceToken       string
+	State             ControlAdmissionState
+	Outcome           control.Outcome
+	Code              string
+	ClaimToken        string
 }
 
 // controlAdmissionEffect derives the effect to judge from the request and the caller.
@@ -243,10 +253,8 @@ func (api *Api) controlCoverageInScope(ctx context.Context, coverage *ControlCov
 // What of the tenant's claims the answer is made from depends on the caller: see
 // controlAdmissionView.
 //
-// Devices are resolved under the CALLER's context, so a device outside a limited member's part
-// of the tenant is DEVICE_NOT_FOUND exactly as a missing one. That resolution happens before
-// the observation and is not part of its snapshot: a device deleted in between is simply
-// covered by nothing.
+// Devices are resolved under the caller's scope. Preview resolves devices before taking the
+// coverage snapshot. The command-delivery read gets both from the same snapshot.
 //
 // A request that cannot be judged as asked is ErrInvalidControlAdmission. A read that fails is
 // *ControlAdmissionUnavailableError for the whole request. One device whose covering claim
@@ -277,19 +285,9 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		return nil, err
 	}
 
-	var devices []Device
-	if err := api.RDB.DB(ctx).Select("id", "token").Where("token IN ?", req.DeviceTokens).Find(&devices).Error; err != nil {
-		return nil, controlAdmissionUnavailable("devices", err)
-	}
-	ids := make(map[string]uint, len(devices))
-	deviceIDs := make([]uint, 0, len(devices))
-	for _, d := range devices {
-		ids[d.Token] = d.ID
-		deviceIDs = append(deviceIDs, d.ID)
-	}
-	coverage, err := api.ControlCoverageOf(ctx, deviceIDs)
+	ids, coverage, err := api.admissionCoverage(ctx, req)
 	if err != nil {
-		return nil, controlAdmissionUnavailable("coverage", err)
+		return nil, err
 	}
 
 	view := controlAdmissionViewOf(ctx)
@@ -299,7 +297,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 
-	out := &ControlAdmissionEvidence{Generation: coverage.Generation, GenerationTold: view.everyClaim, At: coverage.At,
+	out := &ControlAdmissionEvidence{Generation: coverage.Generation, CoverageEpoch: coverage.CoverageEpoch, GenerationTold: view.everyClaim, At: coverage.At,
 		Entries: make([]ControlAdmissionEvidenceEntry, 0, len(req.DeviceTokens))}
 	var deciding []string
 	for _, token := range req.DeviceTokens {
@@ -314,6 +312,12 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 			// "nothing covers".
 			entry.State = ControlAdmissionEntryUnavailable
 		default:
+			if req.IncludeCoverageEpoch {
+				entry.CoverageEpoch = controlCoverageEpoch(covered)
+			}
+			if req.IncludeMembershipVersion && covered.MembershipVersion != nil {
+				entry.MembershipVersion = fmt.Sprintf("%d:%d", id, *covered.MembershipVersion)
+			}
 			admission, err := covered.Admit(effect, req.PointKey, coverage.At)
 			switch {
 			case err != nil:
@@ -323,6 +327,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 			default:
 				entry.State = ControlAdmissionEvaluated
 				entry.Outcome = admission.Verdict.Outcome
+				entry.ValidUntil = admission.ValidUntil
 				entry.Code = admission.Verdict.Code
 				if entry.Outcome != control.OutcomeAdmitted {
 					entry.ClaimToken = admission.Verdict.Claim.Token
@@ -347,4 +352,41 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 	return out, nil
+}
+
+func (api *Api) admissionCoverage(ctx context.Context, req *ControlAdmissionRequest) (map[string]uint, *ControlCoverage, error) {
+	if req.IncludeCoverageEpoch {
+		ids, coverage, err := api.commandControlCoverage(ctx, req.DeviceTokens, req.IncludeMembershipVersion)
+		if err != nil {
+			return nil, nil, controlAdmissionUnavailable("command coverage", err)
+		}
+		return ids, coverage, nil
+	}
+	var devices []Device
+	if err := api.RDB.DB(ctx).Select("id", "token").Where("token IN ?", req.DeviceTokens).Find(&devices).Error; err != nil {
+		return nil, nil, controlAdmissionUnavailable("devices", err)
+	}
+	ids := make(map[string]uint, len(devices))
+	deviceIDs := make([]uint, 0, len(devices))
+	for _, d := range devices {
+		ids[d.Token] = d.ID
+		deviceIDs = append(deviceIDs, d.ID)
+	}
+	coverage, err := api.ControlCoverageOf(ctx, deviceIDs)
+	if err != nil {
+		return nil, nil, controlAdmissionUnavailable("coverage", err)
+	}
+	return ids, coverage, nil
+}
+
+func controlCoverageEpoch(coverage *ControlDeviceCoverage) string {
+	// Claims are ordered by row ID in the coverage snapshot.
+	h := sha256.New()
+	for _, claim := range coverage.Claims {
+		_, _ = fmt.Fprintf(h, "resolved:%q\n", claim.Token)
+	}
+	for _, claim := range coverage.Unresolved {
+		_, _ = fmt.Fprintf(h, "unresolved:%q\n", claim.Token)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

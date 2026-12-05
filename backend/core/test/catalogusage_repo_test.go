@@ -48,6 +48,8 @@ var catalogAliases = map[string]string{
 var indirectCatalogUses = []catalogUse{
 	{Area: "event-sources", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/mqtt_failclosed.go: the fail-closed store loop takes the shared lock itself"},
+	{Area: "event-sources", Role: useBucket, Name: kv.BucketMqttCaptureGap,
+		Pos: "core/messaging/mqtt_capture_gap.go: captureGapMetrics.takeTerm opens the estimator checkpoint bucket using the event-sources NATS manager"},
 	{Area: "event-management", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/failed_replay.go: opens the device lifecycle fence for the replay worker"},
 	{Area: "device-management", Role: useBucket, Name: kv.BucketLocks,

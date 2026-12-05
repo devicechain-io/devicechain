@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +34,10 @@ func mapTokenQuarantineError(token string, err error) error {
 }
 
 type TokenQuarantinedError struct {
-	Token       string
-	AvailableAt time.Time
-	Draining    bool
+	Token              string
+	AvailableAt        time.Time
+	Draining           bool
+	DeletionGeneration int64
 }
 
 func (e *TokenQuarantinedError) Error() string {
@@ -51,6 +53,9 @@ func (e *TokenQuarantinedError) Error() string {
 
 func (e *TokenQuarantinedError) Extensions() map[string]any {
 	result := map[string]any{"code": TokenQuarantinedCode, "draining": e.Draining}
+	if e.DeletionGeneration > 0 {
+		result["deletionGeneration"] = strconv.FormatInt(e.DeletionGeneration, 10)
+	}
 	if !e.AvailableAt.IsZero() {
 		result["availableAt"] = e.AvailableAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -266,7 +271,7 @@ func (row *DeviceTokenTombstone) reuseDeadline(window time.Duration) time.Time {
 // A tombstone always refuses ordinary creation. A fresh cached window can give the
 // caller a future retry time while the prune pass verifies expiry against live retention.
 func (api *Api) tokenReuseRefusal(ctx context.Context, row *DeviceTokenTombstone) *TokenQuarantinedError {
-	refusal := &TokenQuarantinedError{Token: row.Token}
+	refusal := &TokenQuarantinedError{Token: row.Token, DeletionGeneration: row.Generation}
 	if row.draining() {
 		refusal.Draining = true
 		return refusal
@@ -391,25 +396,31 @@ func (api *Api) RecoverDeletedCertificateToken(ctx context.Context, token, finge
 // DeviceTokenQuarantine reports the generation an operator can name in a
 // recovery request and whether ordinary creation would still be refused.
 func (api *Api) DeviceTokenQuarantine(ctx context.Context, token string) (*DeviceTokenTombstone, bool, error) {
+	row, refusal, err := api.DeviceTokenQuarantineStatus(ctx, token)
+	return row, refusal != nil, err
+}
+
+// DeviceTokenQuarantineStatus reports the deletion record and the current refusal, if any.
+func (api *Api) DeviceTokenQuarantineStatus(ctx context.Context, token string) (*DeviceTokenTombstone, *TokenQuarantinedError, error) {
 	if api.TokenQuarantine == nil {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	tenant, err := ctxTenant(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	var row DeviceTokenTombstone
 	err = tokenTombstone(api.RDB.DB(ctx), tenant, token).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	if !row.draining() {
 		api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
 	}
-	return &row, true, nil
+	return &row, api.tokenReuseRefusal(ctx, &row), nil
 }
 
 // PruneDeviceTokenTombstones advances broker confirmations and removes expired rows under

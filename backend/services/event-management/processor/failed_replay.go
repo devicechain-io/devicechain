@@ -354,7 +354,7 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 			return finish(model.ReplayDuplicate, "RECOVERY_RECEIPT")
 		}
 	}
-	worker := EventPersistenceWorker{Api: r.API, incarnationFloor: r.IncarnationFloor}
+	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true, incarnationFloor: r.IncarnationFloor}
 	parent, err := worker.baseEvent(ctx, *event)
 	if err == nil {
 		var exists bool
@@ -558,7 +558,7 @@ func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, rea
 }
 
 func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
-	worker := EventPersistenceWorker{Api: r.API, incarnationFloor: r.IncarnationFloor}
+	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true, incarnationFloor: r.IncarnationFloor}
 	var writeErr error
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if event != nil {

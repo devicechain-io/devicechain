@@ -7,9 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"github.com/devicechain-io/dc-microservice/intent"
 )
+
+// implicitDigestBound is the v1.12 observation bound when the request omits observationBound.
+const implicitDigestBound = 10_000
 
 // The target codes device-management's observation seam answers a rejected target with. A
 // rejection is a decided answer about the target, not a failure. Any other code is a seam this
@@ -107,7 +108,7 @@ type boundedDigester interface {
 }
 
 func digestAtBound(ctx context.Context, seam Seam, target Target, key string, bound int64) (DigestAnswer, error) {
-	if bound == intent.MaxDevicesPerIntent {
+	if bound == implicitDigestBound {
 		return seam.Digest(ctx, target, key)
 	}
 	bounded, ok := seam.(boundedDigester)

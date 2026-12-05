@@ -20,6 +20,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeviceTokenQuarantine(t *testing.T) {
+	registered, remaining, err := rootCmd.Find([]string{"device", "token-quarantine"})
+	require.NoError(t, err)
+	require.Empty(t, remaining)
+	require.Equal(t, "token-quarantine", registered.Name())
+
+	for _, tc := range []struct {
+		name, status string
+	}{
+		{"known reuse time", `{"deletionGeneration":"9007199254740993","quarantined":true,"availableAt":"2027-01-12T16:00:00Z"}`},
+		{"unknown reuse time", `{"deletionGeneration":"42","quarantined":true,"availableAt":null}`},
+		{"elapsed quarantine", `{"deletionGeneration":"42","quarantined":false,"availableAt":null}`},
+		{"no deletion record", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRelationshipFixture(t)
+			f.respond = func(query string, variables map[string]any) string {
+				assert.Contains(t, query, "deviceTokenQuarantine(token: $token)")
+				assert.Contains(t, query, "deletionGeneration")
+				assert.Contains(t, query, "quarantined")
+				assert.Contains(t, query, "availableAt")
+				assert.Equal(t, map[string]any{"token": "meter"}, variables)
+				return `{"data":{"deviceTokenQuarantine":` + tc.status + `}}`
+			}
+			var out bytes.Buffer
+			cmd := newDeviceTokenQuarantineCmd()
+			cmd.SetOut(&out)
+			cmd.SetArgs(append(f.credentials(), "meter", "--tls=false"))
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, 1, f.calls)
+			assert.JSONEq(t, tc.status, out.String())
+		})
+	}
+}
+
 func TestDeviceCredentialsShowsPinsAndRenewalHistory(t *testing.T) {
 	registered, remaining, err := rootCmd.Find([]string{"device", "credentials"})
 	require.NoError(t, err)

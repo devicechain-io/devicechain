@@ -96,8 +96,13 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// approver whose token this request carries. It returns no error and decides nothing. The
 	// enqueue validator does not run on this path, so the question is always asked.
 	const proposalClass = control.ClassOptimization
+	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
+	receipt := api.controlEnqueueReceipt(ctx, effect)
+	if receipt != nil {
+		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
+	}
 	evidence := api.controlEvidenceFor(ctx, evidencePathProposal, []string{f.Intent.DeviceToken}, f.Intent.Command,
-		ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}, false)
+		effect, false, receipt)
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
 	tenant, err := requireProposalTenant(ctx)
 	if err != nil {
@@ -159,7 +164,9 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
-			OriginClass: originClassOf(proposalClass)}
+			OriginClass:   originClassOf(proposalClass),
+			ControlWriter: effect.writerValue(),
+			ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true}}
 		stampControlEvidence(created, evidence)
 		if f.Intent.PayloadPresent {
 			payload := datatypes.JSON(append([]byte(nil), f.Intent.Payload...))
@@ -268,6 +275,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// Only the successful OUTER COMMIT permits a dispatch hint. Never nudge on
 	// rollback, token collision, refusal, or a lost/ambiguous COMMIT response.
 	api.nudgeDispatch(ctx, created)
+	api.journalCommandEnqueue(ctx, receipt, created)
 	return api.AgentProposalByToken(ctx, p.Token, nil)
 }
 

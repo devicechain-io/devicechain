@@ -1,0 +1,160 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package controljournal
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/svcclient"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const policyRefreshInterval = 30 * time.Second
+
+type PolicySource func(context.Context, string) (Policy, error)
+
+type policyCapture struct {
+	tenant      string
+	placement   rdb.EvidencePlacement
+	incarnation rdb.TenantIncarnation
+}
+
+// PolicySourceFromSeam reads a tenant's control admission policy from user-management
+// through seam. The caller mints the seam (peers.UserManagement(auth.TenantRead)) in its
+// own service so the service-token ceiling guard attributes the mint to that service; a
+// mint error is returned by every read.
+func PolicySourceFromSeam(seam svcclient.Seam, err error) PolicySource {
+	return func(ctx context.Context, tenant string) (Policy, error) {
+		if err != nil {
+			return Policy{}, err
+		}
+		var out struct {
+			TenantControlAdmissionPolicy *struct {
+				Tenant             string
+				RequestedMode      control.Mode
+				EffectiveMode      control.Mode
+				ActivationRevision string
+				EffectiveRevision  string
+			}
+		}
+		const query = `query { tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
+		if queryErr := seam.Client.Query(ctx, seam.URL, tenant, query, nil, &out); queryErr != nil {
+			return Policy{}, queryErr
+		}
+		answer := out.TenantControlAdmissionPolicy
+		if answer == nil || answer.Tenant != tenant {
+			return Policy{}, control.ErrInvalidPolicyMode
+		}
+		revisionText := answer.EffectiveRevision
+		if revisionText == "" {
+			revisionText = answer.ActivationRevision
+		}
+		revision, parseErr := strconv.ParseInt(revisionText, 10, 64)
+		if parseErr != nil || revision < 0 {
+			return Policy{}, control.ErrInvalidPolicyMode
+		}
+		return Policy{TenantId: tenant, Requested: answer.RequestedMode, Effective: answer.EffectiveMode, Revision: revision}, nil
+	}
+}
+
+// refreshPolicy is called by the evidence worker only. A replica may race to
+// refresh a tenant's projection, but a stale answer cannot lower its revision.
+func (j *Journal) refreshPolicy(ctx context.Context, tenant string) error {
+	return j.refreshPolicyFor(ctx, Row{TenantId: tenant})
+}
+
+func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
+	if j.source == nil || row.CapturedAt.IsZero() {
+		return
+	}
+	now := time.Now()
+	key := policyCapture{row.TenantId, row.Placement, row.Incarnation}
+	j.policyMu.Lock()
+	defer j.policyMu.Unlock()
+	if now.Before(j.policyNext[key]) {
+		return
+	}
+	if len(j.policyNext) >= queueSize {
+		for tenant, next := range j.policyNext {
+			if !now.Before(next) {
+				delete(j.policyNext, tenant)
+			}
+		}
+		if len(j.policyNext) >= queueSize {
+			return
+		}
+	}
+	select {
+	case j.policySlots <- struct{}{}:
+	default:
+		return
+	}
+	j.policyNext[key] = now.Add(policyRefreshInterval)
+	j.policyWG.Add(1)
+	go func() {
+		defer j.policyWG.Done()
+		defer func() { <-j.policySlots }()
+		if err := j.refreshPolicyFor(ctx, row); err != nil {
+			j.metrics.modeError(row.Stage)
+		}
+	}()
+}
+
+func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
+	if j.source == nil {
+		return nil
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	tenant := row.TenantId
+	db := j.EvidenceDB(refreshCtx, row.Placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	var current Policy
+	err := db.Where("tenant_id = ?", tenant).Take(&current).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if age := time.Since(current.SyncedAt); age >= 0 && age < policyRefreshInterval {
+		return nil
+	}
+	next, err := j.source(refreshCtx, tenant)
+	if err != nil {
+		return err
+	}
+	if next.TenantId != tenant || next.Requested == "" || next.Revision < 0 {
+		return control.ErrInvalidPolicyMode
+	}
+	if _, err := control.ResolveV112Mode(next.Requested, next.Effective); err != nil {
+		return err
+	}
+	next.SyncedAt = time.Now().UTC()
+	db = j.EvidenceDB(refreshCtx, row.Placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if !row.CapturedAt.IsZero() {
+			if time.Since(row.CapturedAt) >= receiptLifetime {
+				return nil
+			}
+			latest, err := captureFence(tx, tenant)
+			if err != nil || !captureSurvives(latest, row.CapturedAt, row.Incarnation) {
+				return err
+			}
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "tenant_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"requested", "effective", "revision", "synced_at"}),
+			Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "control_admission_policies.revision <= excluded.revision"}}},
+		}).Create(&next).Error
+	})
+}

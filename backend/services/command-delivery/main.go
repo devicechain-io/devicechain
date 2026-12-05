@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -137,6 +138,11 @@ func newDeadLetterSink(nmgr *messaging.NatsManager) (*deadletter.Sink, error) {
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	var floorErr error
+	controlFloorReader, floorErr = nmgr.NewReader(streams.ControlClaimHeads, messaging.ReaderWithDeliverNew())
+	if floorErr != nil {
+		log.Warn().Err(floorErr).Msg("Claim floor facts are unavailable; corrective sync will continue")
+	}
 	// Create reader for inbound device responses (wildcard across tenants).
 	responses, err := nmgr.NewReader(streams.CommandResponses)
 	if err != nil {
@@ -187,6 +193,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	CommandDeliveryProcessor.Hold = newStoreHold("command-responses")
 	CommandDeliveryProcessor.SweepInterval = time.Duration(Configuration.SweepIntervalSeconds) * time.Second
 	CommandDeliveryProcessor.DisabledSource = disabledSource(infra, servicePeers)
+	if source := CommandDeliveryProcessor.DisabledSource; source != nil {
+		Api.ControlFloorTenants = source.Tenants
+	}
 	// The re-stamp pass reads windows from the same owner enqueue asked. Set here for the
 	// reason the line above is: the processor does not exist until this callback runs.
 	CommandDeliveryProcessor.WindowOpenings = Api.WindowOpenings
@@ -606,6 +615,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// What the control-admission evidence reads came back with. Built here for the same
 			// reason, and seeded at zero.
 			Api.ControlEvidenceMetrics = model.NewControlEvidenceMetrics(Microservice)
+			// The claim floor sync gauges, built here once for the same reason; every start of the
+			// dispatch evidence workers reuses them.
+			DispatchFloorMetrics = model.NewDispatchFloorMetrics(Microservice)
+			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in
@@ -672,6 +685,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 }
 
 // Called after microservice has been started.
+var stopDispatchEvidence func()
+
+// DispatchFloorMetrics holds the claim floor sync gauges, built once in the initializer.
+var DispatchFloorMetrics *model.DispatchFloorMetrics
+
 func afterMicroserviceStarted(ctx context.Context) error {
 	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
@@ -708,7 +726,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// Last: a pass creates batches, which hand commands to the processor started above.
-	return CampaignScheduler.Start(ctx)
+	if err := CampaignScheduler.Start(ctx); err != nil {
+		return err
+	}
+	stopWorkers := Api.StartDispatchEvidence(context.WithoutCancel(ctx), DispatchFloorMetrics)
+	stopFacts := startControlFloorFacts(context.WithoutCancel(ctx), controlFloorReader)
+	stopDispatchEvidence = func() {
+		stopFacts()
+		stopWorkers()
+	}
+	return nil
 }
 
 // Called before microservice has been stopped.
@@ -767,7 +794,18 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	//
 	// core/service stops them in exactly that order, for every service. Pinned next door in
 	// graphql_shutdown_order_test.go, which drives this function.
-	return Svc.Stop(ctx)
+	if stopDispatchEvidence != nil {
+		stopDispatchEvidence()
+	}
+	err = Svc.Stop(ctx)
+	if Api != nil {
+		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if journalErr := Api.ControlJournal.Close(journalCtx); journalErr != nil {
+			log.Warn().Err(journalErr).Msg("Control admission journal drain ended")
+		}
+	}
+	return err
 }
 
 // Called before microservice has been terminated.

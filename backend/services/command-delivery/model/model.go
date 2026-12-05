@@ -330,7 +330,9 @@ type Command struct {
 	// NEVER ENFORCED, and no caller can set it. NULL is a row that predates the column or that a
 	// previous-release pod inserted during a rolling upgrade: read it with control.Parse, which
 	// reports it unrecorded. BeforeCreate refuses an insert that does not carry a valid class.
-	OriginClass sql.NullString `gorm:"size:16"`
+	OriginClass   sql.NullString `gorm:"size:16"`
+	ControlWriter sql.NullString
+	ControlKind   sql.NullString
 
 	// ControlWouldRefuse and ControlGeneration are the CONTROL-ADMISSION EVIDENCE of the command:
 	// what device-management's control admission said it would do with this effect when the

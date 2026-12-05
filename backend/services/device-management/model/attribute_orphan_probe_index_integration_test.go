@@ -24,8 +24,21 @@ func TestAttributeDeletedEntityIndexSchemaReplaysOnPostgres(t *testing.T) {
 	}
 }
 
-// A no-hit probe has to exhaust the asking tenant's live and deleted rows.
-// Grow unrelated attributes and devices while holding the asking tenant fixed.
+func TestDeviceOwnerProbeIndexSchemaReplaysOnPostgres(t *testing.T) {
+	db := driverPGManager(t).Database.WithContext(core.WithSystemContext(context.Background()))
+	for range 2 {
+		require.NoError(t, schema.NewDeviceOwnerProbeIndexSchema().Migrate(db), "replay")
+	}
+	var valid []bool
+	require.NoError(t, db.Raw(`SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+ JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'device-management' AND c.relname = 'ix_devices_tenant_owner_probe'`).Scan(&valid).Error)
+	require.Equal(t, []bool{true}, valid)
+}
+
+// A no-hit probe has to exhaust the asking tenant's live and deleted rows, and reads each of the
+// tenant's devices at most once while doing so. Grow unrelated attributes and devices while
+// holding the asking tenant fixed.
 func TestOrphanProbeReadsOnlyTheAskingTenantIndexOnlyOnPostgres(t *testing.T) {
 	forPlanPageCosts(t, checkOrphanProbeWork)
 }
@@ -97,7 +110,19 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
 				}
 				require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap+24, explain)
 				require.LessOrEqual(t, work.heapRows, heapSlack, explain)
-				require.LessOrEqual(t, max(devices.scanRows, devices.bitmapEntries), rowCap+24, explain)
+				// The owner check reads each of the asking tenant's devices at most once, not one
+				// device per attribute row: the live half holds ten rows per device.
+				require.LessOrEqual(t, max(devices.scanRows, devices.bitmapEntries), int64(askingDevices+24), explain)
+				if !strings.Contains(query, "deleted_at IS NOT NULL") {
+					// The planted per-row owner lookup (the v1.12 spelling) reads a device for
+					// every attribute row, ten times the tenant's devices, and must fail the bound.
+					perRow := strings.Replace(query, orphanAttributeOwnerMissing,
+						"(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL", 1)
+					require.NotEqual(t, query, perRow)
+					badPerRow := measureWork(t, tx, perRow, "devices")
+					require.Greater(t, max(badPerRow.scanRows, badPerRow.bitmapEntries), int64(askingDevices+24),
+						"a per-row owner lookup must exceed the device budget")
+				}
 
 				// Hide the tenant condition from the index and require a heap-only column.
 				attributeControl := strings.Replace(query, `"tenant_id" = `, `"tenant_id" || '' = `, 1)

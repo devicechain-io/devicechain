@@ -16,6 +16,9 @@ that way instead of skipping it.
 
 THE URL IS A FUNCTION OF THE NAME: <BASE>#<lowercased name>. One definition, used by the rule
 text, by the generated headings and by the checker, so a rename moves all three or fails.
+
+Localized runbook prose uses runbook_summary_<locale> and runbook_description_<locale>
+comments beside the alert annotations. Other entries use the alert's own wording.
 """
 import json
 import os
@@ -32,6 +35,7 @@ PAGES = {
 
 ALERT = re.compile(r"^(\s*)- alert:\s*([A-Za-z0-9_]+)\s*$")
 GROUP = re.compile(r"^\s*- name:\s*(devicechain\.[A-Za-z0-9_.-]+)\s*$")
+LOCALIZED = re.compile(r"^# runbook_(summary|description)_(es|zh-CN):\s*(.*)$")
 
 
 def url(name):
@@ -109,6 +113,9 @@ def read_alerts(repo):
                         a["description"] = unwrap(" ".join(p for p in parts if p))
                         continue
                     a["description"] = unwrap(v.strip('"'))
+                elif localized := LOCALIZED.match(s):
+                    field, loc, text = localized.groups()
+                    a.setdefault("localized", {}).setdefault(loc, {})[field] = text
                 k += 1
             alerts.append(a)
             i = j
@@ -158,10 +165,13 @@ def render(alerts, loc):
         for a in sorted(groups[g], key=lambda x: x["name"]):
             out += ["### %s {#%s}" % (a["name"], a["name"].lower()), "",
                     "**%s:** `%s` · **%s:** `%s`" % (sev, a["severity"] or "unset", grp, g), ""]
-            if a["summary"]:
-                out += [md(a["summary"]), ""]
-            if a["description"]:
-                out += ["**%s.** %s" % (what, md(a["description"])), ""]
+            localized = a.get("localized", {}).get(loc, {})
+            summary = localized.get("summary", a["summary"])
+            description = localized.get("description", a["description"])
+            if summary:
+                out += [md(summary), ""]
+            if description:
+                out += ["**%s.** %s" % (what, md(description)), ""]
     return "\n".join(out).rstrip("\n") + "\n"
 
 

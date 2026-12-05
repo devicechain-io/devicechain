@@ -12,13 +12,360 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"gorm.io/gorm"
 )
+
+func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	migration := NewControlJournalSchema()
+	require.NoError(t, migration.Rollback(db))
+	// Recreate the first table only, as if the process stopped after its first DDL.
+	require.NoError(t, db.Exec(commandControlPolicyDDL).Error)
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, newControlJournalRetention().Migrate(db))
+	require.NoError(t, newControlJournalRetention().Migrate(db))
+	require.NoError(t, newCommandDispatchFloorSchema().Migrate(db))
+	require.NoError(t, newCommandDispatchFloorSchema().Migrate(db))
+	require.NoError(t, NewDispatchGuardSchema().Migrate(db))
+
+	for _, tenant := range []string{"purged-claim-journal", "remaining-claim-journal"} {
+		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Policy{
+			TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: 1,
+		}).Error)
+		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Row{
+			TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: "same-command",
+			Decision: controljournal.ClaimReadFailure(context.DeadlineExceeded), Baseline: controljournal.BaselineCommitted,
+			Action: control.ActionContinue, Mode: control.ModeShadow,
+		}).Error)
+	}
+	require.Error(t, db.Exec(`UPDATE "command-delivery".control_admission_policies SET effective = 'ENFORCE'`).Error)
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "purged-claim-journal", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var rows []controljournal.Row
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "remaining-claim-journal", rows[0].TenantId)
+	require.Equal(t, control.ReasonTimeout, rows[0].Decision.Reason)
+	var policies []controljournal.Policy
+	require.NoError(t, db.Find(&policies).Error)
+	require.Len(t, policies, 1)
+	require.Equal(t, "remaining-claim-journal", policies[0].TenantId)
+}
+
+func TestDispatchFloorReplayAndPurgeOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	migration := newCommandDispatchFloorSchema()
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	for _, tenant := range []string{"purged-dispatch-floor", "remaining-dispatch-floor"} {
+		tctx := core.WithTenant(context.Background(), tenant)
+		now := time.Now().UTC()
+		require.NoError(t, api.RDB.DB(tctx).Create(&commandControlFloor{TenantId: tenant, Presence: control.FloorAbsent,
+			ObservedAt: now, SyncedAt: &now}).Error)
+		require.NoError(t, api.RDB.DB(tctx).Create(&commandControlVerdict{TenantId: tenant, CommandId: 1, Token: "same",
+			CreatedAt: now, Status: CommandQueued.String(), Device: "pump", Point: "reboot", ReadAt: now,
+			RefreshAfter: now.Add(time.Second), Decision: control.UnknownDecision(control.ReasonClaimStoreUnavailable)}).Error)
+	}
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "purged-dispatch-floor", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var floors []commandControlFloor
+	require.NoError(t, db.Find(&floors).Error)
+	require.Len(t, floors, 1)
+	require.Equal(t, "remaining-dispatch-floor", floors[0].TenantId)
+	var verdicts []commandControlVerdict
+	require.NoError(t, db.Find(&verdicts).Error)
+	require.Len(t, verdicts, 1)
+	require.Equal(t, "remaining-dispatch-floor", verdicts[0].TenantId)
+}
+
+func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *testing.T) {
+	// The floor worker scans the whole database. Give the two replicas their own
+	// database so the fixture reader only has to answer for the tenant it serves.
+	first := newPostgresApiOn(t, "dccmdreverdict")
+	second := &Api{RDB: first.RDB}
+	ctx := as(core.WithTenant(context.Background(), "s4-dispatch-floor"), personClaims())
+	for _, api := range []*Api{first, second} {
+		api.PullChannels = pullResolver{pull: map[string]bool{"pull-device": true}}
+	}
+	run := func(label string) map[string]string {
+		req := func(route, device string) *Command {
+			cmd, err := first.CreateCommand(ctx, &CommandCreateRequest{Token: label + "-" + route, DeviceToken: device, Name: "reboot"})
+			require.NoError(t, err)
+			return cmd
+		}
+		sweep := req("sweep", "sweep-device")
+		nudge := req("nudge", "nudge-device")
+		drain := req("drain", "drain-device")
+		heldDrain, err := first.HoldCommand(ctx, drain.ID)
+		require.NoError(t, err)
+		require.True(t, heldDrain)
+		pull := req("pull", "pull-device")
+		if label == "shadow" {
+			for _, api := range []*Api{first, second} {
+				api.ControlJournal = controljournal.New(nil, first.RDB, controljournal.StageCommandEnqueue, nil)
+				t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			}
+			// The hold fact is dropped. Replica one sees the current primary
+			// and writes the first verdicts after the sweep has already claimed.
+			read := readerFunc(func(_ context.Context, devices []string) (ControlEvidenceAnswer, error) {
+				now, end, generation := time.Now(), time.Now().Add(time.Minute), int64(1)
+				decisions := make(map[string]control.Decision, len(devices))
+				for _, device := range devices {
+					decisions[device] = control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold,
+						ClaimToken: "placed-after-enqueue", Generation: &generation, ObservedAt: &now, ValidUntil: &end,
+						CoverageEpoch: "held"}
+				}
+				return ControlEvidenceAnswer{Decisions: decisions}, nil
+			})
+			first.ControlEvidence = dispatchTestReader{ControlEvidenceReader: read, floor: control.ClaimFloor{
+				Tenant: "s4-dispatch-floor", Presence: control.FloorPresent, Generation: 1, ObservedAt: time.Now(),
+			}}
+			second.ControlEvidence = first.ControlEvidence
+		}
+		claim, won, err := first.MarkSent(WithDispatchRoute(ctx, "sweep"), sweep.ID)
+		require.NoError(t, err)
+		require.True(t, won)
+		if label == "shadow" {
+			var after string
+			_, _, ok := first.syncControlFloors(context.Background(), 0, &after)
+			require.True(t, ok)
+			var cursor uint
+			first.syncDispatchEvidence(context.Background(), 0, &cursor)
+			cursor = 0
+			second.syncDispatchEvidence(context.Background(), 0, &cursor)
+		}
+		confirmed, won, err := second.ConfirmDispatch(ctx, sweep.Token, claim)
+		require.NoError(t, err)
+		require.True(t, won)
+		nudged, won, err := second.MarkSent(WithDispatchRoute(ctx, "nudge"), nudge.ID)
+		require.NoError(t, err)
+		require.True(t, won)
+		candidates, err := first.DrainableCommands(ctx, drain.DeviceToken, 1)
+		require.NoError(t, err)
+		require.Len(t, candidates, 1)
+		drained, won, err := first.MarkSentByToken(ctx, candidates[0].Token)
+		require.NoError(t, err)
+		require.True(t, won)
+		pulled, err := first.PullCommands(ctx, pull.DeviceToken, 1)
+		require.NoError(t, err)
+		require.Len(t, pulled, 1)
+		ageSent(t, first, ctx, pull.Token, time.Hour)
+		reclaimed, err := second.PullCommands(ctx, pull.DeviceToken, 1)
+		require.NoError(t, err)
+		require.Len(t, reclaimed, 1)
+		require.Equal(t, 1, pulled[0].Attempt)
+		require.Equal(t, 2, reclaimed[0].Attempt)
+		return map[string]string{
+			"sweep": sweep.Token + "/" + claim, "CONFIRM_DISPATCH": sweep.Token + "/" + confirmed,
+			"nudge": nudge.Token + "/" + nudged, "MARK_SENT_BY_TOKEN": drain.Token + "/" + drained,
+			"PULL_CLAIM":   pull.Token + "/" + pulled[0].Command.DispatchNonce.String,
+			"PULL_RECLAIM": pull.Token + "/" + reclaimed[0].Command.DispatchNonce.String,
+		}
+	}
+	require.Len(t, run("baseline"), 6)
+	want := run("shadow")
+	for _, api := range []*Api{first, second} {
+		require.NoError(t, api.ControlJournal.Close(context.Background()))
+	}
+	for route, effect := range want {
+		var receipt controljournal.Row
+		require.NoError(t, first.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch, effect).
+			Take(&receipt).Error)
+		require.Equal(t, route, receipt.BaselineReason)
+		require.Contains(t, []control.Outcome{control.OutcomeWouldRefuse, control.OutcomeWouldDefer}, receipt.Decision.Result)
+		require.Equal(t, control.ActionContinue, receipt.Action)
+		if route == "sweep" {
+			require.Equal(t, control.ReasonFloorUninitialized, receipt.Decision.Reason)
+		}
+	}
+}
+
+func TestLockedControlJournalCannotDelayEffectsOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	live, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	live.SetMaxOpenConns(1)
+	locker, pool, err := rdb.OpenAuxiliaryPostgres(api.RDB.Database, 1)
+	require.NoError(t, err)
+	defer pool.Close()
+	tx := locker.WithContext(core.WithSystemContext(context.Background())).Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	require.True(t, api.ControlJournal.Try(controljournal.Row{
+		TenantId: "blocked-audit", Stage: controljournal.StageCommandEnqueue, EffectID: "blocked",
+	}))
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE relation = '"command-delivery".control_admission_journal'::regclass AND NOT granted)`).Scan(&waiting).Error == nil && waiting
+	}, 2*time.Second, 10*time.Millisecond)
+	ctx := as(core.WithTenant(context.Background(), "blocked-audit"), personClaims())
+	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "with-locked-journal", DeviceToken: "pump", Name: "reboot"})
+	require.NoError(t, err)
+	_, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+}
+
+func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	epoch := time.Now().UTC().Truncate(time.Microsecond)
+	tenant := fmt.Sprintf("audit-reuse-%d", epoch.UnixMicro())
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	j := controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	parked, resume := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(resume)
+		}
+	}()
+	require.True(t, j.TryWork(controljournal.StageCommandEnqueue, 1, func(_ context.Context, _ func(controljournal.Row)) {
+		close(parked)
+		<-resume
+	}))
+	<-parked
+	row := controljournal.Row{TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: "old",
+		CapturedAt: time.Now(), Incarnation: rdb.TenantIncarnation{Known: true}}
+	_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now(), nil))
+	require.True(t, j.Try(row))
+	row.EffectID, row.Incarnation.Epoch = "new", epoch
+	row.CapturedAt = time.Now()
+	require.True(t, j.Try(row))
+	close(resume)
+	released = true
+	closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, j.Close(closeCtx))
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("tenant_id = ?", tenant).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].EffectID)
+}
+
+func TestLegacyEnqueueScanCannotRecreateErasedEvidenceOnPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dccmdlegacyscanerase")
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	tenant := fmt.Sprintf("legacy-race-%d", time.Now().UnixNano())
+	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string) {
+		epoch := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
+		require.NoError(t, err)
+		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
+		require.NoError(t, err)
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
+	})
+}
+
+type controlEvidenceShard string
+
+func (tenant controlEvidenceShard) ShardGroup(token string) (int, error) {
+	if token == string(tenant) {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestShardedCommandEvidenceAndPolicyRefreshRespectTenantReuseOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	shard := newPostgresApiOn(t, "dccmdclaimshard")
+	epoch := time.Now().UTC().Truncate(time.Microsecond)
+	tenant := fmt.Sprintf("shard-evidence-%d", epoch.UnixMicro())
+	require.NoError(t, api.RDB.EnableSharding(controlEvidenceShard(tenant), map[int]*gorm.DB{1: shard.RDB.Database}))
+	ctx := as(core.WithTenant(context.Background(), tenant), personClaims())
+	system := core.WithSystemContext(context.Background())
+	sourceStarted, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue,
+		func(ctx context.Context, token string) (controljournal.Policy, error) {
+			revision := int64(2)
+			if calls.Add(1) == 1 {
+				revision = 100
+				close(sourceStarted)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return controljournal.Policy{}, ctx.Err()
+				}
+			}
+			return controljournal.Policy{TenantId: token, Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: revision}, nil
+		})
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+
+	send := func(token string) {
+		cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: token, DeviceToken: "pump", Name: "reboot"})
+		require.NoError(t, err)
+		_, won, err := api.MarkSent(ctx, cmd.ID)
+		require.NoError(t, err)
+		require.True(t, won)
+	}
+	send("old-command")
+	select {
+	case <-sourceStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the old tenant's policy refresh never started")
+	}
+	db := shard.RDB.Database.WithContext(system)
+	plan, err := tenantpurge.Classify(system, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.PlantFence(system, db, plan, tenant, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(system, db, plan, tenant, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(system, db, plan, tenant, time.Now().UTC(), nil))
+	close(resume)
+	send("new-command")
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	routed := api.RDB.DB(ctx)
+	var rows []controljournal.Row
+	require.NoError(t, routed.Order("stage").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, "pump", rows[0].Device)
+	require.Equal(t, "new-command", rows[0].RelatedEffectID)
+	require.Equal(t, "new-command", rows[1].EffectID)
+	var policy controljournal.Policy
+	require.NoError(t, routed.Take(&policy).Error)
+	require.EqualValues(t, 2, policy.Revision)
+	var count int64
+	require.NoError(t, api.RDB.Database.WithContext(system).Model(&controljournal.Row{}).Where("tenant_id = ?", tenant).Count(&count).Error)
+	require.Zero(t, count)
+}
 
 // TestControlEvidenceColumnsOnPostgres: both columns exist as the migration declares them
 // (nullable, no default, varchar(32) and bigint), and running the migration again changes
@@ -92,6 +439,30 @@ func TestAnInsertThatNamesNeitherEvidenceColumnLandsWithNoEvidence(t *testing.T)
 		WHERE tenant_id = 'evidence-old-pod' AND token = 'old-cmd'`).Scan(&row).Error)
 	require.Nil(t, row.ControlWouldRefuse)
 	require.Nil(t, row.ControlGeneration)
+}
+
+func TestCampaignFiringEvidenceMigrationReplaysWithLegacyBatchWriterOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	migration := newCampaignFiringEvidenceSchema()
+	for range 2 {
+		require.NoError(t, migration.Migrate(db))
+	}
+	var dataType, nullable string
+	row := db.Raw(`SELECT data_type, is_nullable FROM information_schema.columns
+		WHERE table_schema = 'command-delivery' AND table_name = 'command_batches'
+		AND column_name = 'control_firing_evidence'`).Row()
+	require.NoError(t, row.Scan(&dataType, &nullable))
+	require.Equal(t, "jsonb", dataType)
+	require.Equal(t, "YES", nullable)
+	var absent bool
+	row = db.Raw(`INSERT INTO "command-delivery".command_batches
+		(tenant_id, token, name, target_kind, allow_partial, resolved, accepted)
+		VALUES ('evidence-old-pod', 'legacy-campaign-batch', 'reboot', 'DEVICE_LIST', true, 1, 1)
+		RETURNING control_firing_evidence IS NULL`).Row()
+	require.NoError(t, row.Scan(&absent))
+	require.True(t, absent)
 }
 
 // TestEvidenceIsStampedAndChangesNothingOnPostgres runs the two enqueue shapes on the deployed

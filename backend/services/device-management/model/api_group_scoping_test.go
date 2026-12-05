@@ -70,7 +70,7 @@ func seedDevice(t *testing.T, api *Api, ctx context.Context, token string) uint 
 
 // publishAridGroup creates a dynamic device group scoped to climate == "arid", publishes
 // it, and returns the group + its version.
-func publishAridGroup(t *testing.T, api *Api, ctx context.Context, token string) (*EntityGroup, int32) {
+func publishAridGroup(t testing.TB, api *Api, ctx context.Context, token string) (*EntityGroup, int32) {
 	t.Helper()
 	g := createDynamicGroup(t, api, ctx, token, `attr["climate"] == "arid"`)
 	v, err := api.PublishEntityGroup(ctx, token, nil, nil, "tester")

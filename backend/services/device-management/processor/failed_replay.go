@@ -203,6 +203,9 @@ func prepareReplayInput(req resolvedevent.ReplayResolveRequest) (*esmodel.Unreso
 }
 
 func (iproc *InboundEventsProcessor) recoverySource(msg messaging.Message) string {
+	if iproc.Microservice == nil || !iproc.Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+		return ""
+	}
 	if fromUplinkStream(msg) {
 		return messaging.ReplaySource(msg, streams.IntegrationUplinks)
 	}

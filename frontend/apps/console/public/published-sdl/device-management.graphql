@@ -2894,8 +2894,8 @@ type Device implements Model & TokenReference & NamedEntity & MetadataEntity & E
     When this device's claim on its token began, as an RFC 3339 timestamp, for a device whose
     token earlier belonged to a device that was deleted. A message the platform received for the
     token before this instant was sent for that earlier device, never for this one. Null when every
-    message received for the token belongs to this device. Requires device:read. Null, too, for
-    a caller limited to part of the tenant: it is not shown to one.
+    message received for the token belongs to this device. Requires tenant-wide device:read.
+    A scoped caller receives a field error.
     """
     tokenIncarnationOpenedAt: String
     """
@@ -7060,12 +7060,66 @@ type ControlAdmissionEntry {
     claimToken: String
 }
 
+"""The command admission snapshot served to command delivery."""
+type CommandControlEvidence {
+    """The decimal coverage epoch of the tenant claim floor the snapshot was read against."""
+    floorCoverageEpoch: String
+    """The reason the snapshot could not be obtained, when the read failed."""
+    reason: String
+    """The decimal generation of the tenant claim head, or zero for an absent head."""
+    claimGeneration: String
+    """The time at which the database snapshot was taken."""
+    observedAt: String
+    """One evidence entry per requested device when the snapshot is available."""
+    entries: [CommandControlEvidenceEntry!]
+}
+
+"""A service-only observation of the claim store for the tenant's current placement."""
+type CommandControlFloor {
+    """PRESENT when the tenant has a committed claim head, ABSENT when it has none."""
+    presence: String!
+    """The decimal generation of the tenant claim head, or zero when it is absent."""
+    generation: String!
+    """The decimal coverage epoch of the tenant claim head, or zero when it is absent."""
+    coverageEpoch: String!
+    """The database time at which the floor was read."""
+    observedAt: String!
+    """The evidence shard group that holds the tenant's claim store."""
+    group: Int!
+    """The decimal generation of the tenant's placement on that shard."""
+    placement: String!
+    """The decimal tenant incarnation the floor was read in."""
+    incarnation: String!
+}
+
+"""The evidence for one device and command point within a snapshot."""
+type CommandControlEvidenceEntry {
+    """The requested device token."""
+    deviceToken: String!
+    """Whether the device and relevant claim coverage could be evaluated."""
+    state: String!
+    """The shadow verdict, when available."""
+    outcome: String
+    """The reason that the verdict would refuse the command."""
+    wouldRefuseCode: String
+    """The token of the claim that determined the verdict, when applicable."""
+    claimToken: String
+    """The earliest known time at which the verdict may expire."""
+    validUntil: String
+    """A fingerprint of resolved and unresolved coverage for this device."""
+    coverageEpoch: String
+    """The device incarnation and committed version of the membership inputs."""
+    membershipVersion: String
+}
+
 """Deletion and reuse status for a device token in the caller's tenant."""
 type DeviceTokenQuarantine {
     """The deletion generation to supply when authorizing certificate recovery."""
     deletionGeneration: ID!
     """Whether ordinary creation is currently refused for this token."""
     quarantined: Boolean!
+    """UTC RFC 3339 time when ordinary creation can retry, or null if unknown or already allowed."""
+    availableAt: String
 }
 
 """
@@ -7089,6 +7143,15 @@ type Query {
         """Preview. Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
+    """Service-only command admission evidence with freshness and bounded read failure codes."""
+    commandControlEvidence(
+        """The devices, command point, and origin of the command to evaluate."""
+        input: ControlAdmissionInput!
+        """Include current membership version provenance for dispatch evidence."""
+        dispatch: Boolean
+    ): CommandControlEvidence!
+    """The tenant's current claim floor, for command delivery's dispatch evidence. Served to command delivery's service token only."""
+    commandControlFloor: CommandControlFloor!
     """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
     controlAdmission(
         """Preview. The devices, the point and the effect to ask about."""
