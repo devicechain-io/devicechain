@@ -24,6 +24,16 @@ func wireShareReader() error {
 	shareReaderMux = http.NewServeMux()
 	shareReaderMux.Handle(sharelink.MeasurementsPath, sharelink.Peer(sharelink.Validator(Microservice.Readiness),
 		tenants, sharelink.ReadDocument, "readings", sharelink.Read.Valid, Api.ShareMeasurements))
-	shareReaderServer = core.NewHttpServerForHandler(sharelink.InternalPort, shareReaderMux)
 	return nil
+}
+
+// startShareReader builds the peer listener and starts it. It is called from the start path,
+// never from initialize: an HttpServer cannot be restarted after Shutdown, so each start builds
+// its own around the mux wireShareReader registered once.
+func startShareReader() error {
+	if shareReaderMux == nil {
+		return nil
+	}
+	shareReaderServer = core.NewHttpServerForHandler(sharelink.InternalPort, shareReaderMux)
+	return shareReaderServer.Start()
 }

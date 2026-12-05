@@ -495,6 +495,19 @@ var rawSQLAllowList = []siteEntry{
 			"for its own plane (a catalogue role on the admin plane, the caller's own tenant role on the tenant " +
 			"plane), so the statements cannot reach another tenant's rows",
 	},
+	{
+		Path: "backend/services/dashboard-management/model/share_budget.go", Func: "Api.chargeShareBudget", Count: 1,
+		Why: "the public share endpoint's fixed-window budget: one atomic upsert on dashboard_share_budgets, keyed by a server-derived bucket name, " +
+			"holding only counters and no tenant data and no tenant_id column. The statement is concatenated only to swap the dialect's clock expression " +
+			"(a constant chosen by the dialector name, never request input); every value, including the bucket, is a bound parameter",
+	},
+	{
+		Path: "backend/services/user-management/iam/membership_grant.go", Func: "Store.VerifyMembershipGrant", Count: 1,
+		Why: "the share-link membership check, under the system context because the verifier is a service call with no tenant context of its own: one " +
+			"EXISTS over the single membership named by the grant, with its own m.tenant_id = ? bound to the tenant the caller names and the grant's exact id " +
+			"and generation, the joined identity and tenant rows required live and enabled. It reads nothing but a boolean and writes nothing; a miss and a " +
+			"foreign tenant look the same",
+	},
 }
 
 // rawJoinAllowList is the complete set of functions permitted to join a tenant-scoped

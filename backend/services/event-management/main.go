@@ -679,10 +679,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
-	if shareReaderServer != nil {
-		if err := shareReaderServer.Start(); err != nil {
-			return err
-		}
+	if err := startShareReader(); err != nil {
+		return err
 	}
 
 	// Start event persistence processor.

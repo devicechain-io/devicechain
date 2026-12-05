@@ -135,6 +135,7 @@ backend/services/command-delivery/model/authored_sim_command_wire_test.go
 backend/services/command-delivery/model/control_evidence_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
+backend/services/dashboard-management/sharecheck/link_checks_test.go
 backend/services/device-management/config/chart_floor_test.go
 backend/services/device-management/graphql/console_picker_documents_test.go
 backend/services/device-management/graphql/profile_configuration_declaration_test.go
