@@ -66,7 +66,7 @@ func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
 	require.Len(t, probes, 3)
 	for i, query := range probes {
 		require.True(t, strings.HasPrefix(query, "WITH orphan_probe AS MATERIALIZED (SELECT "), query)
-		require.True(t, strings.HasSuffix(query, " FROM orphan_probe LIMIT 1"), query)
+		require.True(t, strings.HasSuffix(query, ") SELECT * FROM orphan_probe LIMIT 1"), query)
 		require.Equal(t, 1, strings.Count(query, "LIMIT"), "the probe body is planned for every row: %s", query)
 		require.Regexp(t, `"tenant_id" = \$\d+`, query, "the tenant callback scoped the body")
 		if i < 2 {

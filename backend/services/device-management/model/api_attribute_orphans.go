@@ -173,10 +173,14 @@ func firstOrphan(tx *gorm.DB, rows *gorm.DB, column string) (bool, error) {
 	if probe.Statement.SQL.Len() == 0 {
 		return false, errors.New("the orphan probe built no statement")
 	}
-	err := tx.Raw("WITH orphan_probe AS MATERIALIZED (?) SELECT "+column+" FROM orphan_probe LIMIT 1", probe).
-		Find(&hits).Error
+	// The raw text names no table of its own: its one source is the CTE, whose body is the
+	// typed statement above, already scoped by the tenant callback. It selects the body's one
+	// column.
+	err := tx.Raw(orphanProbeFirstRow, probe).Find(&hits).Error
 	return len(hits) != 0, err
 }
+
+const orphanProbeFirstRow = "WITH orphan_probe AS MATERIALIZED (?) SELECT * FROM orphan_probe LIMIT 1"
 
 // attributeOrphanSweepLockKey is the fixed session advisory lock that admits ONE replica to a
 // sweep pass at a time. It is unrelated to the per-device attribute lock's key space.
