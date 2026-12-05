@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # S7/S8 legs. The main rig supplies the sampler and the S5/S6 drivers.
+#
+# This file is sourced by hack/tokceil-rig.sh, never run on its own. The globals it reads
+# (root, dcctl, instance, out, state, sites, exempt, ...) are set by that rig before it sources
+# this file, so a standalone check reports them as unassigned.
+# shellcheck shell=bash disable=SC2154
 
 deployment_images() {
   ns get deployments -o json | jq -ce --argjson areas "$1" '
@@ -63,6 +68,8 @@ exercise_judge() {
   local record="$1" rc=0
   printf 'Evidence %s\n' "$out"
   show_judgement "$record" "$sites" "$exempt" || rc=$?
+  # judged_status is a tokceil-rig.sh global it reads after the judge returns.
+  # shellcheck disable=SC2034
   judged_status="$rc"
   return "$rc"
 }
@@ -193,6 +200,8 @@ restore_overlap_rollout() {
 
 record_overlap() {
   local tag="$1" old_images="$2" head_images image ip="" deadline workflows
+  # The rig's sampler reads interval through dynamic scope; this leg samples every 2 s.
+  # shellcheck disable=SC2034
   local interval=2
   # scrape in tokceil-rig.sh reads this dynamically scoped switch for terminating pods.
   # shellcheck disable=SC2034

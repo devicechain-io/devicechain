@@ -634,7 +634,7 @@ jobs:
           DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG }}
         run: >-
           go test -count=1 -v -run '^TestServiceMintSkew'
-          servicemint.go systemcontext.go servicemint_skew_repo_test.go
+          servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go
 
   # ---------------------------------------------------------------------------
   # Go validation: small modules share jobs; split/envtest/slow modules keep their legs.
