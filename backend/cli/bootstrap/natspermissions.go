@@ -94,19 +94,17 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		return nil
 	}
 	values := authoringValues(st)
+	if err := refuseFailedReplayValues(values); err != nil {
+		return err
+	}
 	vars := map[string]any{}
 	if auth {
 		shards, err := shardGroupsFromValues(values)
 		if err != nil {
 			return err
 		}
-		value, _ := lookupPath(values, splitPath("instance.config.infrastructure.messaging.failedEventReplay"))
-		replay, _ := value.(bool)
-		sharedLogin := sharedLoginRetainedFor(st)
-		if replay && sharedLogin {
-			return fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
-		}
-		doc, err := brokerPermissionsJSON(st.Instance, sharedLogin, shards, replay, affinity)
+		// Failed-event replay is locked off (refused above), so its grants are never rendered.
+		doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
 		if err != nil {
 			return err
 		}

@@ -47,7 +47,7 @@ An area-bound area asked for a service token it may never have
 
 The message broker accepted a connection that presented no credential
 
-**What it means and what to do.** The automation pod ‹pod› opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients.
+**What it means and what to do.** Prometheus scraped a nonzero anonymous-admission counter for automation pod ‹pod› in the last 15 minutes. The broker accepted a connection from that pod without credentials. The automation area holds no broker login and relies on the broker authenticating every client. A pod whose startup probe is admitted exposes metrics for 90 seconds while unready, then exits. It keeps restarting while the broker admits its startup probe. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears 15 minutes after the last nonzero scrape. A running process that saw an admission keeps its counter above zero. Once the broker refuses anonymous clients, restart affected automation pods to reset their counters.
 
 ### IntentEvaluationClaimsLost {#intentevaluationclaimslost}
 
@@ -79,7 +79,7 @@ Due intent evaluations are falling behind
 
 An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients
 
-**What it means and what to do.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused.
+**What it means and what to do.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. Intent status and plans stop being refreshed. Evaluation resumes when a fresh refused or unreachable result restores the pod's broker boundary check. The broker-anonymous check in dcctl doctor requires an explicit refusal.
 
 ## `devicechain.broker`
 
@@ -240,6 +240,40 @@ LoRaWAN commands cannot be tracked or answered reliably
 a container in this instance was restarted
 
 **What it means and what to do.** Kubernetes restarted the container named by the pod and container labels in the last 15 minutes. A DeviceChain service exits on purpose when it cannot do its job, and the reason is in the log of the container that exited: run kubectl logs --previous on the pod and read the last error line, usually after 'A component has declared this process unfit to continue'. A read loop that failed for two minutes with no answer from the message broker names its stream and its last error there. Several services restarting together point at the broker: check that its servers are running and run dcctl ha verify. If the restarted container is a broker server (dc-nats-*), read its previous log too; its streams take a few minutes to be current again. A container whose last state is OOMKilled needs a higher memory limit. Restarts in the first minutes of an install or upgrade are expected. Messages the container had read from the broker but not acknowledged are delivered again, but requests a device or client had in flight to it fail and must be retried, and every restart lengthens the outage it happened in.
+
+## `devicechain.control-admission`
+
+### CommandControlFloorStale {#commandcontrolfloorstale}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+A command shard has missing or stale control admission evidence
+
+**What it means and what to do.** A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries.
+
+### ControlAdmissionAuditDropped {#controladmissionauditdropped}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+Control admission journal records are being dropped
+
+**What it means and what to do.** The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`.
+
+### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+Control admission repeatedly could not obtain evidence or tenant policy
+
+**What it means and what to do.** Repeated claim or mode reads failed. Break down the `control_admission_decisions_total` series by `stage` and `reason` for `result="UNKNOWN"`. If the mode-read error counter rises, check that both area databases have completed their migrations. For `TIMEOUT` or `CLAIM_STORE_UNAVAILABLE`, check device management’s availability and database query latency.
+
+### ControlAdmissionUnexpectedEnforcement {#controladmissionunexpectedenforcement}
+
+**Severity:** `critical` · **Rule group:** `devicechain.control-admission`
+
+A control admission adapter returned an enforcement action in shadow mode
+
+**What it means and what to do.** The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action.
 
 ## `devicechain.database-backup`
 
@@ -547,7 +581,7 @@ A certificate provisioning profile cannot register devices because it is misconf
 
 Devices are being refused registration on first connect because registration is over its limit
 
-**What it means and what to do.** For 15m device-management has refused certificate registrations at ‹value›/s, from the ‹result› limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. A device that keeps retrying with a rotated certificate, before certificate renewal is available, spends the same allowance: every attempt that passes chain verification is charged to the tenant, including one refused afterwards.
+**What it means and what to do.** For 15m device-management has refused certificate registrations at ‹value›/s, from the ‹result› limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward.
 
 ### MqttStoreBackoffEngaged {#mqttstorebackoffengaged}
 
@@ -1211,13 +1245,21 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 **What it means and what to do.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
 
+### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
+
+**Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
+
+Fail-open MQTT capture accounting is uncovered
+
+**What it means and what to do.** Event-sources is serving on a clustered broker, but no sampler has reported a covered checkpoint in the last minute, and that condition has persisted for five minutes. Check the Ingest dashboard for the sampler status and event-sources logs for 'MQTT capture accounting sampler unavailable' or 'MQTT capture leader advisories unavailable'. Check leadership and quorum for the capture stream and MQTT message store, and verify that the sampler can acquire its lease and read and conditionally update its checkpoint bucket. The alert clears when a sampler reports a fresh covered checkpoint.
+
 ### MqttCaptureGapSuspected {#mqttcapturegapsuspected}
 
 **Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
 
 MQTT capture sequence gap suspected
 
-**What it means and what to do.** The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
+**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

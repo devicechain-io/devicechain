@@ -6,7 +6,6 @@ package intentseam
 import (
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/intent"
 	"gorm.io/gorm"
 )
 
@@ -54,9 +53,9 @@ func lowered(tenant, source string) (*frozenTarget, error) {
 	return &frozenTarget{frag: frag, args: args}, nil
 }
 
-// DigestSQL is the digest statement for a selector source, bounded as production bounds it.
+// DigestSQL is the digest statement for a selector source with the implicit observation bound.
 func DigestSQL(tenant, key, source string) (string, []any, error) {
-	return DigestSQLBounded(tenant, key, source, intent.MaxDevicesPerIntent)
+	return DigestSQLBounded(tenant, key, source, implicitDigestBound)
 }
 
 // DigestSQLBounded is the digest statement for a selector source, observing up to maxMembers
@@ -100,9 +99,7 @@ const GroupSQL, GroupVersionSQL = groupSQL, groupVersionSQL
 // The stored vocabulary this package repeats from the model.
 const DynamicMode, SharedScope, DeviceMemberType = dynamicMode, sharedScope, deviceMemberType
 
-// SetMaxMembers sets the member bound a digest refuses above: lower, so the refusal is exercised
-// on a small fixture, or higher, so the cost gate measures targets larger than the launch
-// ceiling. Production holds it at intent.MaxDevicesPerIntent.
+// SetMaxMembers overrides the implicit digest bound for a test fixture.
 func SetMaxMembers(s *Seam, n int) { s.maxMembers = n }
 
 // MaxMembers reports the bound.

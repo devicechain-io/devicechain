@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -744,6 +745,35 @@ instance:
 `
 	if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "bad.yaml", bad)}); err == nil {
 		t.Error("a non-boolean opt-in was accepted")
+	}
+}
+
+// The service-token ceiling mode is an operator switch on user-management: an overlay may set it,
+// it reaches the rendered pod, and a value the chart does not name, the same key on another area,
+// or an unknown sibling are all still refused.
+func TestTheServiceTokenCeilingModeIsTunable(t *testing.T) {
+	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "ceiling.yaml",
+		"functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: enforce\n")})
+	if err != nil {
+		t.Fatalf("serviceTokenCeilingMode was refused: %v", err)
+	}
+	st := compactState(false)
+	st.ValuesOverlay = overlay
+	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "enforce"`).MatchString(renderFor(t, st)) {
+		t.Error("the enforce mode did not reach user-management's environment")
+	}
+	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "observe"`).MatchString(renderFor(t, compactState(false))) {
+		t.Error("without an overlay the mode is not the chart's observe default")
+	}
+	for name, body := range map[string]string{
+		"an unnamed mode":    "functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: permissive\n",
+		"an explicit null":   "functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: null\n",
+		"another area":       "functionalAreas:\n  device-management:\n    serviceTokenCeilingMode: enforce\n",
+		"an unknown sibling": "functionalAreas:\n  user-management:\n    serviceTokenCeilingModes: enforce\n",
+	} {
+		if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "bad.yaml", body)}); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }
 

@@ -99,6 +99,7 @@ func TestDeletedDeviceTokenQuarantine(t *testing.T) {
 				require.ErrorAs(t, err, &refusal, "JIT re-registered a deleted token")
 				require.Equal(t, TokenQuarantinedCode, refusal.Code)
 				*now = now.Add(broker.window)
+				require.NoError(t, jit.api.PruneDeviceTokenTombstones(jit.ctx))
 				_, err = jit.register509("pp-x", registration)
 				require.NoError(t, err)
 				return
@@ -126,6 +127,7 @@ func TestDeletedDeviceTokenQuarantine(t *testing.T) {
 					require.Equal(t, TokenQuarantinedCode, *result.Rows[0].Code)
 				}
 				*now = now.Add(broker.window)
+				require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 				result, err := f.api.ImportDevices(f.ctx, rows, DeviceImportModeNone, false)
 				require.NoError(t, err)
 				require.Equal(t, int32(1), result.Created)
@@ -161,6 +163,7 @@ func TestDeletedDeviceTokenQuarantine(t *testing.T) {
 				require.True(t, refusal.AvailableAt.Equal(now.Add(broker.window)))
 			}
 			*now = now.Add(broker.window)
+			require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 			require.NoError(t, create())
 		})
 	}
@@ -176,7 +179,13 @@ func TestDeviceTokenOverrideRequiresAuthorityAndCommitsAudit(t *testing.T) {
 	f := newProvFixture(t)
 	quarantineTestSetup(t, f, false)
 	f.device("retired", "serial", "dt-a", "")
+	var invalidated []string
+	f.api.SetDeviceGenerationInvalidator(func(tenant, token string) {
+		invalidated = append(invalidated, tenant+"/"+token)
+	})
+	tenant, _ := core.TenantFromContext(f.ctx)
 	quarantineTestDelete(t, f, "retired")
+	require.Equal(t, []string{tenant + "/retired"}, invalidated)
 	request := &DeviceCreateRequest{Token: "retired", DeviceTypeToken: "dt-a"}
 	row, _, err := f.api.DeviceTokenQuarantine(f.ctx, request.Token)
 	require.NoError(t, err)
@@ -186,6 +195,7 @@ func TestDeviceTokenOverrideRequiresAuthorityAndCommitsAudit(t *testing.T) {
 	require.ErrorContains(t, err, "deletion generation has changed")
 	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request, row.Generation)
 	require.NoError(t, err)
+	require.Equal(t, []string{tenant + "/retired", tenant + "/retired"}, invalidated)
 	var audit rdb.AuditEvent
 	require.NoError(t, f.api.RDB.DB(f.ctx).Where("operation = ?", "device.token-quarantine-override").Take(&audit).Error)
 	require.Equal(t, "operator", audit.Actor)
@@ -205,6 +215,8 @@ func TestDeviceTokenBarrierAndPruning(t *testing.T) {
 	var refusal *TokenQuarantinedError
 	require.ErrorAs(t, err, &refusal)
 	require.True(t, refusal.Draining)
+	require.Equal(t, row.Generation, refusal.DeletionGeneration)
+	require.IsType(t, "", refusal.Extensions()["deletionGeneration"])
 	require.NotContains(t, refusal.Extensions(), "availableAt")
 	require.ErrorContains(t, err, "waiting for queued messages to drain")
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
@@ -214,6 +226,7 @@ func TestDeviceTokenBarrierAndPruning(t *testing.T) {
 	require.ErrorAs(t, err, &refusal)
 	require.False(t, refusal.Draining)
 	require.True(t, refusal.AvailableAt.Equal(now.Add(broker.window)))
+	require.Equal(t, now.Add(broker.window).Format(time.RFC3339Nano), refusal.Extensions()["availableAt"])
 	*now = now.Add(broker.window)
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 	var tombstones int64

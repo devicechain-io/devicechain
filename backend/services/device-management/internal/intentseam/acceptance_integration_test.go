@@ -351,7 +351,7 @@ func (r *accRun) evaluate(f *accFixture, api *model.Api, in *accIntent, changed 
 	took, err := timedCall(func() error {
 		busy, err := retryBusy(func() error {
 			var derr error
-			d, derr = api.ConfigurationKeyStateDigest(ctx, in.target, accKey)
+			d, derr = api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), in.target, accKey, intent.MaxDevicesPerIntent)
 			return derr
 		})
 		r.busyAdd(busy)
@@ -649,7 +649,7 @@ func TestCostAcceptance(t *testing.T) {
 			run.m.intersects = append(run.m.intersects, took)
 		}
 		for _, in := range []*accIntent{mine[0], last} {
-			q, args, err := intentseam.DigestSQL(f.tenant[ti], accKey, accSelector(in.slot))
+			q, args, err := intentseam.DigestSQLBounded(f.tenant[ti], accKey, accSelector(in.slot), intent.MaxDevicesPerIntent)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -726,7 +726,8 @@ func TestCostAcceptance(t *testing.T) {
 				defer wg.Done()
 				<-gate
 				if _, err := retryBusy(func() error {
-					_, err := api.ConfigurationKeyStateDigest(f.ctx[small.tenant], small.target, accKey)
+					ctx := f.ctx[small.tenant]
+					_, err := api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), small.target, accKey, intent.MaxDevicesPerIntent)
 					return err
 				}); err != nil {
 					t.Errorf("control burst: %v", err)

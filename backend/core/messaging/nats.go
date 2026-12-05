@@ -3690,6 +3690,13 @@ func (nmgr *NatsManager) ExecuteStart(ctx context.Context) error {
 		nmgr.samplerCancel = cancel
 		nmgr.samplerWg.Add(1)
 		go nmgr.runStreamMetrics(sctx)
+		if g := nmgr.metrics.captureGap; g != nil && g.stream != "" {
+			nmgr.samplerWg.Add(1)
+			go func() {
+				defer nmgr.samplerWg.Done()
+				g.run(sctx, nmgr)
+			}()
+		}
 	}
 	// Leader affinity starts with the sampler, after oncreate: its census answers name the
 	// durables the readers just built, and its loop dials for the writers just built.
@@ -3722,9 +3729,8 @@ func (nmgr *NatsManager) Stop(ctx context.Context) error {
 //   - samplerCancel ends the sampler's own context, which is threaded into the
 //     StreamInfo calls, so a request in flight is aborted rather than waited out;
 //   - the select below, so that even a sampler which somehow does not return still
-//     cannot hold the stop past the caller's deadline. Continuing without it is safe:
-//     the sampler only reads, and the reader unsubscribes and the drain that follow
-//     are what a terminating pod actually owes its peers.
+//     cannot hold the stop past the caller's deadline. The capture-gap sampler's
+//     optional checkpoint writes are fenced and its lease expires if release fails.
 func (nmgr *NatsManager) ExecuteStop(ctx context.Context) error {
 	nmgr.endRunContext()
 	if nmgr.samplerCancel != nil {

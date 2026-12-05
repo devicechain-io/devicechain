@@ -45,7 +45,6 @@ func TestSweepDeletesLateIncarnationRatherThanAdoptingIt(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "late-orphan")
 			ctx := core.WithTenant(context.Background(), "a")
 			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", time.Now())), 17)}))
-			seedStoredLongTexts(t, api, ctx)
 			requireSiblings(t, api, ctx, "d", 1)
 			var row DeviceState
 			require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
@@ -65,7 +64,6 @@ func TestOrphanReconcileSkipsAnIncarnationResetAfterScan(t *testing.T) {
 			ctx := core.WithTenant(context.Background(), "a")
 			at := time.Now().UTC().Add(-time.Hour)
 			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 17)}))
-			seedStoredLongTexts(t, api, ctx)
 			requireSiblings(t, api, ctx, "d", 1)
 			var scanned DeviceState
 			require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
@@ -94,7 +92,6 @@ func TestOrphanReconcileDeletesARowTheAuthorityNamesASmallerIdFor(t *testing.T) 
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
 	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)}))
-	seedStoredLongTexts(t, api, ctx)
 	requireSiblings(t, api, ctx, "d", 1)
 	var scanned DeviceState
 	require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
@@ -209,7 +206,6 @@ func TestOwnershipIncarnationRules(t *testing.T) {
 			ctx := core.WithTenant(context.Background(), "a")
 			at := time.Now().UTC().Add(-time.Hour)
 			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), tc.r)}))
-			seedStoredLongTexts(t, api, ctx)
 			changedAt := at.Add(time.Minute)
 			if tc.gone {
 				changedAt = at.Add(-time.Hour)

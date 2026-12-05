@@ -20,7 +20,7 @@ type SearchResultsPagination {
     pageEnd: Int
     """Number of records matching the criteria across all pages."""
     totalRecords: Int
-    """Whether another page follows this one. Always set by event list queries; with the default includeTotal it equals pageEnd < totalRecords."""
+    """Whether another page follows this one. Always set by event list queries; with OFFSET paging and the default includeTotal it equals pageEnd < totalRecords."""
     hasMore: Boolean
 }
 
@@ -297,6 +297,13 @@ type EventSearchResults {
     results: [Event!]!
     """Where this page sits within all matching events."""
     pagination: SearchResultsPagination!
+    """
+    Opaque continuation after the last event, or null on an empty page. Pass as events(after:)
+    with the same filters. Validated against a visible matching event in the same tenant;
+    malformed, deleted or no-longer-visible boundaries are errors. Not a snapshot: delayed
+    events ahead of the boundary are excluded from continuation; older arrivals may appear.
+    """
+    endCursor: String
 }
 
 """One page of location events."""
@@ -723,6 +730,56 @@ type FailedEvent {
     overflow: Boolean!
     """Whether the original event was kept and is still held on the failure stream; see FailedEventPayloadStatus."""
     payloadStatus: FailedEventPayloadStatus!
+    """Recorded failure provenance. Null for records without provenance."""
+    provenance: FailedEventProvenance
+}
+
+"""The stage where the platform failed to process the event."""
+enum FailedEventStage {
+    """The platform had yet to establish the sender's authority for the event."""
+    PRE_AUTH
+    """A decoder refused input after the platform established the sender's authority."""
+    POST_AUTH_DECODE
+    """Resolution failed after the platform established the sender's authority."""
+    POST_AUTH_RESOLVE
+    """Resolution failed without authenticating a device or delegate."""
+    RESOLVE_WITHOUT_AUTH
+    """The resolved event reached event persistence."""
+    PERSISTENCE
+    """The failure stage is unknown."""
+    UNKNOWN
+}
+
+"""The authority under which the target device was resolved."""
+enum FailedEventPrincipalKind {
+    """The platform did not record the authority."""
+    UNKNOWN
+    """The device authenticated as itself."""
+    DEVICE_DIRECT
+    """A gateway authenticated and reported on behalf of the device."""
+    GATEWAY_DELEGATED
+    """An inbound integration authenticated and reported on behalf of the device."""
+    INTEGRATION_DELEGATED
+    """The device was identified only by the topic the broker accepted the message on."""
+    BROKER_TOPIC_ASSERTED
+    """The platform itself produced the event."""
+    PLATFORM
+}
+
+"""Principal and target recorded by the platform for this failure."""
+type FailedEventProvenance {
+    """The authority under which the target device was resolved."""
+    principalKind: FailedEventPrincipalKind!
+    """Authenticated device token, gateway token, or integration id, when available."""
+    principalId: String
+    """The stage where the platform failed to process the event."""
+    stage: FailedEventStage!
+    """The tenant of the resolved target device, when known."""
+    tenantId: String
+    """The resolved target device token, when known."""
+    targetDeviceToken: String
+    """The resolved target device's incarnation, as a decimal string."""
+    targetDeviceIncarnation: String
 }
 
 """One page of failed-event records."""
@@ -765,6 +822,13 @@ type Query {
     events(
         """Filters and page to return."""
         criteria: EventSearchCriteria!
+        """
+        Continue strictly after an endCursor in newest-first (occurred time, event ID) order.
+        Omit for existing OFFSET paging. When supplied, pageNumber is ignored, pageSize still
+        applies, pageStart/pageEnd describe this continuation window (1..returned count), and
+        totalRecords still counts all matching events unless includeTotal is false.
+        """
+        after: String
     ): EventSearchResults!
     """
     Searches stored location fixes, newest first by occurred time, one page at a time. Requires
@@ -1004,4 +1068,108 @@ schema {
     query: Query
     mutation: Mutation
     subscription: Subscription
+}
+
+extend type Query {
+    """Preview. Reads a replay job in the caller's tenant. Requires tenant-wide device:write."""
+    failedEventReplay(
+        """The job id returned by a live replayFailedEvents submission."""
+        id: ID!
+    ): FailedEventReplay
+}
+
+extend type Mutation {
+    """
+    Preview. Previews or queues failed-event recovery. All supplied selectors intersect. A live submission
+    replays the archived event with its authenticated provenance and records the outcome in the job.
+    Requires tenant-wide device:write.
+    """
+    replayFailedEvents(
+        """The selectors and options for this recovery."""
+        input: ReplayFailedEventsInput!
+    ): FailedEventReplay!
+}
+
+"""Preview. Selects failed events to recover. At least one selector is required, and all supplied selectors intersect."""
+input ReplayFailedEventsInput {
+    """Preview. Only these failure ids are selected. At most 100, duplicates are ignored."""
+    ids: [ID!]
+    """Preview. Only failed events with this reason are selected."""
+    reason: FailedEventReason
+    """Preview. Only failed events for this device token are selected."""
+    deviceToken: String
+    """Preview. Only failed events recorded by this service area (for example device-management) are selected."""
+    sourceArea: String
+    """Preview. Only failed events recorded at or after this RFC 3339 instant are selected. Must not be later than until."""
+    since: String
+    """Preview. Only failed events recorded at or before this RFC 3339 instant are selected. Must not be earlier than since."""
+    until: String
+    """Preview. The most events to select, from 1 to 100."""
+    limit: Int = 100
+    """Preview. When true, reports what would be replayed and changes nothing."""
+    dryRun: Boolean = false
+    """Required for live submissions. Reusing it with the same selectors returns the original job."""
+    requestId: ID
+}
+
+"""Preview. The outcome of one failed event in a replay."""
+enum FailedEventReplayStatus {
+    """Accepted and waiting to be replayed."""
+    PENDING
+    """The replay path could not be reached, so the event was not replayed."""
+    UNAVAILABLE
+    """A dry run found the event eligible for replay."""
+    WOULD_REPLAY
+    """The event was replayed and stored."""
+    REPLAYED
+    """An event with the same identity was already stored, so nothing new was written."""
+    DUPLICATE
+    """The failure is not one the platform can replay."""
+    NOT_REPLAYABLE
+    """The event was replayed and failed again."""
+    STILL_FAILING
+    """The original event is no longer held on the failure stream."""
+    PAYLOAD_GONE
+}
+
+"""Preview. A replay job: a dry-run preview or a queued recovery in the caller's tenant."""
+type FailedEventReplay {
+    """The job id for a live submission. Null for a dry run."""
+    id: ID
+    """True when this was a dry run."""
+    dryRun: Boolean!
+    """True when more events matched than the limit allowed, so some were not selected."""
+    truncated: Boolean!
+    """True once no selected event is still pending."""
+    complete: Boolean!
+    """How many selected events are in each outcome."""
+    counts: [FailedEventReplayCount!]!
+    """The selected events and their outcomes."""
+    items: [FailedEventReplayItem!]!
+}
+
+"""Preview. The number of events in one replay outcome."""
+type FailedEventReplayCount {
+    """The outcome."""
+    status: FailedEventReplayStatus!
+    """How many events have this outcome."""
+    count: Int!
+}
+
+"""Preview. One selected failed event and what replay did with it."""
+type FailedEventReplayItem {
+    """The failure id of the selected event."""
+    failureId: ID!
+    """The outcome for this event."""
+    status: FailedEventReplayStatus!
+    """The reason the event originally failed."""
+    originalReason: FailedEventReason
+    """The numeric code of the original reason."""
+    originalReasonCode: Int
+    """A short code explaining the outcome."""
+    detailCode: String!
+    """The reason the event failed again, when it is still failing."""
+    newReason: FailedEventReason
+    """The numeric code of the new reason."""
+    newReasonCode: Int
 }

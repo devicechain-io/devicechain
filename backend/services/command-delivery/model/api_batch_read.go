@@ -13,7 +13,7 @@ import (
 // CommandBatchesById gets command batches by id. Zero ids means zero rows — see
 // rdb.FindByIds for why that takes a guard rather than falling out of the query.
 func (api *Api) CommandBatchesById(ctx context.Context, ids []uint) ([]*CommandBatch, error) {
-	return rdb.FindByIds[CommandBatch](api.RDB.DB(ctx), ids)
+	return rdb.FindByIds[CommandBatch](api.RDB.DB(ctx).Omit("control_firing_evidence"), ids)
 }
 
 // CommandBatchesByToken gets command batches by token.
@@ -28,7 +28,7 @@ func (api *Api) CommandBatchesByToken(ctx context.Context, tokens []string) ([]*
 	if len(tokens) == 0 {
 		return found, nil
 	}
-	if err := rdb.FindByKeys(api.RDB.DB(ctx), &found, "token", tokens); err != nil {
+	if err := rdb.FindByKeys(api.RDB.DB(ctx).Omit("control_firing_evidence"), &found, "token", tokens); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -76,7 +76,7 @@ func (api *Api) CommandBatches(ctx context.Context, criteria CommandBatchSearchC
 		}
 		return db
 	}, criteria.Pagination)
-	db.Find(&results)
+	db = db.Omit("control_firing_evidence").Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
 	}

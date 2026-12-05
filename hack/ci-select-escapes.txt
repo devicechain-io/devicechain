@@ -99,6 +99,7 @@ backend/core/test/authendpoints_repo_test.go
 backend/core/test/bearerparse_repo_test.go
 backend/core/test/frontend/state_test.go
 backend/core/test/globallogger_repo_test.go
+backend/core/test/servicemint_skew_repo_test.go
 backend/core/test/storagegrowth_repo_test.go
 backend/core/webhooksig/keys.go
 backend/edge/dc-edge-agent/agent/dashboard_test.go
@@ -131,6 +132,7 @@ backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
 backend/services/command-delivery/model/ao4_coverage_test.go
 backend/services/command-delivery/model/authored_sim_command_wire_test.go
+backend/services/command-delivery/model/control_evidence_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
 backend/services/device-management/config/chart_floor_test.go

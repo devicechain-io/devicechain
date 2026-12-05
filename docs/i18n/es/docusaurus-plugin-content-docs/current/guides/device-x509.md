@@ -120,7 +120,9 @@ La plataforma verifica la cadena al crear la credencial y rechaza una que no pod
 2. Fija `maxDevices`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla con un nombre común que ningún dispositivo haya usado registra un dispositivo nuevo, así que el tope y un ancla estrecha son lo que acota el daño de un error.
 3. Pon en marcha la flota. La primera vez que un dispositivo se conecta, la plataforma lo crea con el nombre común del certificado como id externo, le fija el certificado y lo deja entrar. Las conexiones posteriores usan la huella fijada.
 
-El token del dispositivo se deriva de su nombre común, lo que importa para el client id de abajo. El registro en la primera conexión solo crea dispositivos nuevos. Un dispositivo que creaste y reservaste para el perfil todavía no puede registrarse por certificado, ni tampoco uno cuyo aprovisionamiento se restableció; dales una credencial fijada (opción A). Para dispositivos existentes, consulta [cómo renovar](#renewal).
+El token del dispositivo se deriva de su nombre común, lo que importa para el ID de cliente de abajo. El registro habitual en la primera conexión crea un dispositivo nuevo. Para un dispositivo precreado y reservado para el perfil, o cuyo aprovisionamiento se haya restablecido, usa una credencial fijada (opción A).
+
+Para volver a inscribir un dispositivo con certificado que cumpla los requisitos en su registro existente, sigue el [procedimiento de `resetDeviceCertificates`](../concepts/device-certificates.md#certificate-reset-and-recovery). Vuelve a conectar con un certificado válido para la misma identidad para registrar el nuevo pin. Para la renovación habitual en un perfil que la tenga habilitada, consulta la [renovación en el mismo dispositivo](#renewal).
 
 ## Conectar {#connect}
 

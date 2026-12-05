@@ -18,13 +18,53 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := mgr.DB(ctx)
+	migration := schema.NewControlJournalSchema()
+	require.NoError(t, db.Exec(`DROP TABLE IF EXISTS "device-management".control_admission_journal`).Error)
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
+	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
+	require.NoError(t, schema.NewControlFloorSchema().Migrate(db))
+	require.NoError(t, schema.NewControlFloorSchema().Migrate(db))
+	for _, tenant := range []string{"purge-journal", "keep-journal"} {
+		tenantDB := mgr.DB(core.WithTenant(context.Background(), tenant))
+		require.NoError(t, tenantDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&controljournal.Policy{
+			TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow,
+		}).Error)
+		require.NoError(t, tenantDB.Create(&controljournal.Row{
+			TenantId: tenant, Stage: controljournal.StageAttributeObservation, EffectID: "attribute-observation",
+			Point: "setpoint", Decision: control.DecisionFromVerdict(control.Verdict{Outcome: control.OutcomeAdmitted}),
+			Mode: control.ModeShadow, Action: control.ActionContinue, Baseline: controljournal.BaselineCommitted,
+		}).Error)
+	}
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "purge-journal", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var observations []controljournal.Row
+	require.NoError(t, db.Where("tenant_id IN ?", []string{"purge-journal", "keep-journal"}).Find(&observations).Error)
+	require.Len(t, observations, 1)
+	require.Equal(t, "keep-journal", observations[0].TenantId)
+	var policies []controljournal.Policy
+	require.NoError(t, db.Where("tenant_id IN ?", []string{"purge-journal", "keep-journal"}).Find(&policies).Error)
+	require.Len(t, policies, 1)
+	require.Equal(t, "keep-journal", policies[0].TenantId)
+}
 
 // controlPG is the control-claim fixture on a real server, through the real migration chain: a
 // fresh tenant with two devices and the group "arid" (climate == "arid", published at v1,
@@ -48,6 +88,33 @@ func controlPG(t *testing.T) (*Api, context.Context, string) {
 func pgDeviceHold(token string) *ControlHoldPlaceRequest {
 	return &ControlHoldPlaceRequest{Scope: ControlScope{Kind: ControlScopeDevice, Token: token},
 		Points: []control.Point{{Kind: control.PointAll}}, Reason: "pump service", ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	liveClaimReads := countAttributeClaimReads(t, api.RDB.Database)
+	lock := api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	writeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	value := "new-value"
+	got, err := api.SetEntityAttribute(writeCtx, &EntityAttributeSetRequest{EntityType: "device",
+		Entity: "d-humid", Scope: "SHARED", AttrKey: "climate", ValueType: "STRING", Value: &value})
+	require.NoError(t, err)
+	require.Equal(t, value, got.Value.String)
+	require.NoError(t, api.FlushControlObservations(ctx))
+	closeCtx, end := context.WithTimeout(ctx, 5*time.Second)
+	defer end()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	require.Zero(t, liveClaimReads.Load(), "the attribute write must not query claim coverage on its live connection")
+	var row controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("point = ?", "climate").Take(&row).Error)
+	require.Equal(t, control.OutcomeUnknown, row.Decision.Result)
+	require.Contains(t, []control.Reason{control.ReasonWriteBoundaryUnverified, control.ReasonTimeout}, row.Decision.Reason)
+	require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
 }
 
 func pgGroupHold(token string, version int32) *ControlHoldPlaceRequest {
@@ -130,6 +197,10 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 		"control_claim_events.path":        "varchar(32) not null", "control_claim_events.class": "varchar(16) not null",
 		"control_claim_events.outcome": "varchar(24) not null", "control_claim_events.bucket_hour": "timestamptz not null",
 		"control_claim_events.effects": "int8 not null", "control_claim_events.updated_at": "timestamptz",
+
+		"control_claim_heads.coverage_epoch":           "int8 not null default 0",
+		"control_claim_heads.published_generation":     "int8 not null default 0",
+		"control_claim_heads.published_coverage_epoch": "int8 not null default 0",
 	}
 	require.Equal(t, want, shape())
 
@@ -177,6 +248,7 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 		"uix_control_claims_tenant_token": " USING btree (tenant_id, token)",
 		"idx_control_claims_live_scope":   " USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL)",
 		"control_claim_heads_pkey":        " USING btree (tenant_id)",
+		"idx_control_claim_heads_pending": " USING btree (tenant_id) WHERE ((published_generation < generation) OR (published_coverage_epoch < coverage_epoch))",
 		"control_claim_events_pkey":       " USING btree (id)",
 		"uix_control_claim_events_bucket": " USING btree (tenant_id, claim_token, path, class, outcome, bucket_hour)",
 	}
@@ -495,6 +567,11 @@ func TestControlHoldLapsesOnTheDatabaseClockOnPostgres(t *testing.T) {
 	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
 	require.Zero(t, members)
 	require.False(t, enrolled)
+}
+
+func TestControlFloorOutboxCoalescesAndRepairsHeldCoverageOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	checkControlFloorOutbox(t, api, ctx, pgGroupHold("arid", 1))
 }
 
 // Claim changes run beside everything else that takes the membership family: attribute writes

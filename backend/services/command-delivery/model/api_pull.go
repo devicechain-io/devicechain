@@ -261,6 +261,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
+	ctx, capture := api.beginDispatchCapture(ctx, now)
 	claim := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: c.ID}}).
 		Where("id = ? AND device_token = ?", c.ID, deviceToken).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
@@ -277,10 +278,11 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	} else {
 		claim = claim.Where("status = ?", c.Status)
 	}
+	nonce := newDispatchNonce()
 	upd := claim.Updates(map[string]any{
 		"status":            CommandSent.String(),
 		"sent_time":         sql.NullTime{Time: now, Valid: true},
-		"dispatch_nonce":    sql.NullString{String: newDispatchNonce(), Valid: true},
+		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
 	})
 	if upd.Error != nil {
@@ -289,6 +291,11 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	if upd.RowsAffected == 0 {
 		return nil, nil
 	}
+	route := "PULL_CLAIM"
+	if c.Status == CommandSent.String() {
+		route = "PULL_RECLAIM"
+	}
+	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
 	return api.loadCommand(ctx, c.ID)
 }
 

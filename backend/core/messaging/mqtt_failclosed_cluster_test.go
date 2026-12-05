@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-microservice/messaging/internal/capturegap"
 	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -76,12 +77,30 @@ func TestMqttCaptureGapThreeNode(t *testing.T) {
 	const batch = 10
 	publish("warm", 1)
 	waitForCapture(info.State.LastSeq + 1)
-	nmgr.sampleNow(context.Background())
 	g := nmgr.metrics.captureGap
+	var tracker capturegap.Tracker
+	at := time.Now()
+	sample := func() {
+		t.Helper()
+		snapshot, reason := readCaptureGap(context.Background(), js, capture)
+		require.Empty(t, reason)
+		at = at.Add(time.Second)
+		snapshot.Started, snapshot.At = at.Add(-time.Millisecond), at
+		comparable, status := applyCaptureGapRead(&tracker, snapshot, reason)
+		g.publish(&tracker, comparable, status)
+	}
+	settle := func() {
+		// Advance through the guard and recovery polls with real broker sequences.
+		at = at.Add(2 * time.Second)
+		for range 3 {
+			sample()
+		}
+	}
+	sample()
 	leader := move(leaderOfStream(info))
 	publish("intact", batch)
 	waitForCapture(info.State.LastSeq + 1 + batch)
-	nmgr.sampleNow(context.Background())
+	settle()
 	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
 	require.Zero(t, testutil.ToFloat64(g.gaps), "an election with every publish captured has no gap")
 
@@ -96,7 +115,7 @@ func TestMqttCaptureGapThreeNode(t *testing.T) {
 	_, err = js.UpdateStream(&config)
 	require.NoError(t, err)
 	waitForCapture(info.State.LastSeq + 1 + batch)
-	nmgr.sampleNow(context.Background())
+	settle()
 	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
 	require.EqualValues(t, batch, testutil.ToFloat64(g.gaps), "PUBACK ledger and sequence gap agree at drained boundaries")
 }

@@ -268,8 +268,8 @@ func TestSkillsOnDiskAreExactlyWhatIsEmbedded(t *testing.T) {
 	if _, problems := loadSkills(disk); len(problems) > 0 {
 		t.Errorf("the skills directory breaks the format:\n  %s", strings.Join(problems, "\n  "))
 	}
-	if len(platformSkills) != 3 {
-		t.Errorf("%d platform skills, want 3", len(platformSkills))
+	if len(platformSkills) != 5 {
+		t.Errorf("%d platform skills, want 5", len(platformSkills))
 	}
 }
 

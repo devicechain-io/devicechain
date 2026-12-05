@@ -1,0 +1,638 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package controljournal stores shadow observations in the effect owner's database.
+package controljournal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type Stage string
+
+const (
+	StageCommandEnqueue       Stage = "command_enqueue"
+	StageCommandDispatch      Stage = "command_dispatch"
+	StageCampaignFiring       Stage = "campaign_firing"
+	StageAttributeObservation Stage = "attribute_observation"
+)
+
+const BaselineCommitted = "COMMITTED"
+
+var (
+	ErrUnsupportedProtocol = errors.New("control admission evidence protocol is unsupported")
+	ErrStoreUnavailable    = errors.New("control admission claim store is unavailable")
+	ErrInvalidEvidence     = errors.New("control admission evidence is invalid")
+)
+
+func ClaimReadFailure(err error) control.Decision {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return control.UnknownDecision(control.ReasonTimeout)
+	case errors.Is(err, ErrUnsupportedProtocol):
+		return control.UnknownDecision(control.ReasonUnsupportedProtocol)
+	case errors.Is(err, ErrInvalidEvidence):
+		return control.UnknownDecision(control.ReasonInvalidEvidence)
+	default:
+		return control.UnknownDecision(control.ReasonClaimStoreUnavailable)
+	}
+}
+
+// Row holds one observation of a tenant effect. The composite key also makes
+// retrying an append safe when the first insert's acknowledgement was lost.
+// TenantId is consumed by tenant scoping, the erasure fence and catalog purge.
+type Row struct {
+	TenantId             string `gorm:"primaryKey;size:128"`
+	Stage                Stage  `gorm:"primaryKey;size:32"`
+	EffectID             string `gorm:"column:effect_id;primaryKey;size:256"`
+	Attempt              int64  `gorm:"primaryKey;autoIncrement:false"`
+	Point                string `gorm:"primaryKey;size:256"`
+	Device               string
+	Class                control.Class
+	Kind                 control.Kind
+	Writer               string
+	Decision             control.Decision `gorm:"embedded"`
+	Mode                 control.Mode
+	PolicyRevision       int64
+	PolicyRevisionSource string
+	Action               control.Action
+	Baseline             string
+	BaselineReason       string
+	RelatedEffectID      string
+	FloorCoverageEpoch   *int64
+	FloorObservedAt      *time.Time
+	FloorSyncedAt        *time.Time
+	InsertedAt           *time.Time            `gorm:"default:CURRENT_TIMESTAMP"`
+	CapturedAt           time.Time             `gorm:"-"`
+	ExpiresAt            time.Time             `gorm:"-"`
+	Incarnation          rdb.TenantIncarnation `gorm:"-"`
+	Placement            rdb.EvidencePlacement `gorm:"-"`
+	Duration             time.Duration         `gorm:"-"`
+}
+
+func (Row) TableName() string { return "control_admission_journal" }
+func (Row) AuditExempt() bool { return true }
+
+// Policy is the local tenant policy projection. A missing row inherits the
+// v1.13 instance default, SHADOW.
+type Policy struct {
+	TenantId  string `gorm:"primaryKey;size:128"`
+	Requested control.Mode
+	Effective control.Mode
+	Revision  int64
+	SyncedAt  time.Time
+}
+
+func (Policy) TableName() string { return "control_admission_policies" }
+func (Policy) AuditExempt() bool { return true }
+
+func readPolicy(ctx context.Context, db *rdb.RdbManager) (control.Mode, int64, error) {
+	return readPolicyOn(ctx, db.DB(ctx))
+}
+
+func readPolicyOn(ctx context.Context, db *gorm.DB) (control.Mode, int64, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return control.ModeShadow, 0, core.ErrNoTenant
+	}
+	var policy Policy
+	err := db.Where("tenant_id = ?", tenant).Take(&policy).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return control.ModeShadow, 0, nil
+	}
+	if err != nil {
+		return control.ModeShadow, 0, err
+	}
+	if policy.Requested == "" || policy.Revision < 0 {
+		return control.ModeShadow, 0, control.ErrInvalidPolicyMode
+	}
+	mode, err := control.ResolveV112Mode(policy.Requested, policy.Effective)
+	if err != nil {
+		return mode, 0, err
+	}
+	return mode, policy.Revision, nil
+}
+
+const (
+	queueSize       = 4096
+	writeBatch      = 64
+	dbTimeout       = time.Second
+	retryDelay      = 25 * time.Millisecond
+	receiptLifetime = 30 * time.Second
+	retention       = 7 * 24 * time.Hour
+	durableLimit    = 100_000
+)
+
+type Journal struct {
+	db           *rdb.RdbManager
+	live         *rdb.RdbManager
+	storesMu     sync.Mutex
+	stores       map[int]*gorm.DB
+	storesClosed bool
+	pools        []*sql.DB
+	source       PolicySource
+	metrics      *metrics
+	queue        chan Row
+	done         chan struct{}
+	cancel       context.CancelFunc
+	maxRows      int64
+	jobs         chan func(context.Context, func(Row))
+	dispatch     chan func(context.Context, func(Row))
+	expanded     chan []Row
+	dispatchRows chan Row
+	policySlots  chan struct{}
+	policyMu     sync.Mutex
+	policyNext   map[policyCapture]time.Time
+	policyWG     sync.WaitGroup
+
+	mu     sync.RWMutex
+	closed bool
+}
+
+func New(ms *core.Microservice, db *rdb.RdbManager, stage Stage, source PolicySource) *Journal {
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &Journal{live: db, stores: make(map[int]*gorm.DB), source: source, metrics: newMetrics(ms, stage), queue: make(chan Row, queueSize),
+		done: make(chan struct{}), cancel: cancel, maxRows: durableLimit, jobs: make(chan func(context.Context, func(Row)), 16),
+		dispatch: make(chan func(context.Context, func(Row)), queueSize), expanded: make(chan []Row, 1), dispatchRows: make(chan Row, queueSize),
+		policySlots: make(chan struct{}, 4), policyNext: make(map[policyCapture]time.Time)}
+	go j.run(ctx)
+	return j
+}
+
+// Try offers a receipt after the baseline outcome is known. The caller never
+// waits for a database connection, a mode read, a retry or queue capacity.
+func (j *Journal) Try(row Row) bool {
+	if j == nil {
+		return false
+	}
+	if row.CapturedAt.IsZero() {
+		row.CapturedAt = time.Now()
+	}
+	row = j.prepare(row)
+	if !j.mu.TryRLock() {
+		j.metrics.drop(row.Stage, "shutdown")
+		return false
+	}
+	defer j.mu.RUnlock()
+	if j.closed {
+		j.metrics.drop(row.Stage, "shutdown")
+		return false
+	}
+	return j.offer(row, j.queue)
+}
+
+func (j *Journal) prepare(row Row) Row {
+	if row.CapturedAt.IsZero() {
+		row.CapturedAt = time.Now()
+	}
+	if !row.Placement.Known && j.live != nil {
+		row.Placement = j.live.EvidencePlacementOf(core.WithTenant(context.Background(), row.TenantId))
+	}
+	row.ExpiresAt = row.CapturedAt.Add(receiptLifetime)
+	j.metrics.record(row)
+	return row
+}
+
+func (j *Journal) offer(row Row, queue chan<- Row) bool {
+	select {
+	case queue <- row:
+		return true
+	default:
+		j.metrics.drop(row.Stage, "queue_full")
+		return false
+	}
+}
+
+// TryWork queues a bounded receipt expansion over immutable inputs.
+func (j *Journal) TryWork(stage Stage, count int, work func(context.Context, func(Row))) bool {
+	if j == nil || count == 0 {
+		return false
+	}
+	if !j.mu.TryRLock() {
+		j.metrics.drops(stage, "shutdown", count)
+		return false
+	}
+	defer j.mu.RUnlock()
+	if !j.closed {
+		jobs := j.jobs
+		if stage == StageCommandDispatch {
+			jobs = j.dispatch
+		}
+		select {
+		case jobs <- work:
+			return true
+		default:
+		}
+	}
+	j.metrics.drops(stage, "queue_full", count)
+	return false
+}
+
+func (j *Journal) run(ctx context.Context) {
+	defer close(j.done)
+	defer j.cancel()
+	defer func() {
+		j.storesMu.Lock()
+		defer j.storesMu.Unlock()
+		j.storesClosed = true
+		for _, pool := range j.pools {
+			_ = pool.Close()
+		}
+	}()
+	defer j.policyWG.Wait()
+	go func() {
+		defer close(j.expanded)
+		for work := range j.jobs {
+			j.expand(ctx, work)
+		}
+	}()
+	go func() {
+		defer close(j.dispatchRows)
+		for work := range j.dispatch {
+			work(ctx, func(row Row) { j.offer(j.prepare(row), j.dispatchRows) })
+		}
+	}()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	queue, dispatch, expanded := j.queue, j.dispatchRows, j.expanded
+	for queue != nil || dispatch != nil || expanded != nil {
+		var rows []Row
+		select {
+		case row, ok := <-dispatch:
+			if !ok {
+				dispatch = nil
+				continue
+			}
+			rows = drainRows(row, dispatch)
+		default:
+			select {
+			case row, ok := <-dispatch:
+				if !ok {
+					dispatch = nil
+					continue
+				}
+				rows = drainRows(row, dispatch)
+			case row, ok := <-queue:
+				if !ok {
+					queue = nil
+					continue
+				}
+				rows = drainRows(row, queue)
+			case batch, ok := <-expanded:
+				if !ok {
+					expanded = nil
+					continue
+				}
+				rows = batch
+			case <-tick.C:
+				j.pruneStores(ctx)
+				continue
+			}
+		}
+		j.persistTurn(ctx, rows)
+	}
+}
+
+func drainRows(first Row, queue <-chan Row) []Row {
+	rows := make([]Row, 1, writeBatch)
+	rows[0] = first
+	for remaining := min(len(queue), writeBatch-1); remaining > 0; remaining-- {
+		rows = append(rows, <-queue)
+	}
+	return rows
+}
+
+func (j *Journal) persistTurn(ctx context.Context, rows []Row) {
+	turn, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	type tenantPlacement struct {
+		tenant    string
+		placement rdb.EvidencePlacement
+	}
+	byTenant := make(map[tenantPlacement][]Row)
+	for _, row := range rows {
+		key := tenantPlacement{row.TenantId, row.Placement}
+		byTenant[key] = append(byTenant[key], row)
+	}
+	for key, rows := range byTenant {
+		if turn.Err() != nil {
+			for _, row := range rows {
+				j.metrics.drop(row.Stage, "write_failed")
+			}
+			continue
+		}
+		j.schedulePolicy(core.WithTenant(ctx, key.tenant), rows[0])
+		j.persist(turn, key.tenant, rows)
+	}
+}
+
+func (j *Journal) pruneStores(ctx context.Context) {
+	if j.live == nil || j.maxRows <= 0 {
+		return
+	}
+	for group := range j.live.EvidenceStores() {
+		pruneCtx, cancel := context.WithTimeout(core.WithSystemContext(ctx), dbTimeout)
+		if db := j.evidenceStore(pruneCtx, group); db != nil {
+			_ = prune(db, time.Now())
+		}
+		cancel()
+	}
+}
+
+func (j *Journal) expand(ctx context.Context, work func(context.Context, func(Row))) {
+	rows := make([]Row, 0, writeBatch)
+	flush := func() {
+		if len(rows) > 0 {
+			select {
+			case j.expanded <- rows:
+			case <-ctx.Done():
+				j.metrics.drops(rows[0].Stage, "shutdown", len(rows))
+			}
+			rows = make([]Row, 0, writeBatch)
+		}
+	}
+	work(ctx, func(row Row) {
+		if len(rows) == writeBatch || (len(rows) > 0 && rows[0].TenantId != row.TenantId) {
+			flush()
+		}
+		rows = append(rows, j.prepare(row))
+	})
+	flush()
+}
+
+// EvidenceDB is for the observational worker only.
+func (j *Journal) EvidenceDB(ctx context.Context, captured ...rdb.EvidencePlacement) *gorm.DB {
+	if j == nil {
+		return nil
+	}
+	if j.live == nil {
+		if j.db == nil {
+			return nil
+		}
+		return j.db.DB(ctx)
+	}
+	current := j.live.EvidencePlacementOf(ctx)
+	if current.Group < 0 || (len(captured) > 0 && captured[0].Known && current != captured[0]) {
+		return nil
+	}
+	return j.evidenceStore(ctx, current.Group)
+}
+
+func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
+	j.storesMu.Lock()
+	defer j.storesMu.Unlock()
+	if j.storesClosed {
+		return nil
+	}
+	if db := j.stores[group]; db != nil {
+		return db.WithContext(ctx)
+	}
+	base := j.live.EvidenceStores()[group]
+	if base == nil {
+		return nil
+	}
+	if base.Dialector.Name() == "sqlite" {
+		j.stores[group] = base
+		return base.WithContext(ctx)
+	}
+	db, pool, err := rdb.OpenAuxiliaryPostgres(base, 1)
+	if err != nil {
+		return nil
+	}
+	j.stores[group] = db
+	j.pools = append(j.pools, pool)
+	return db.WithContext(ctx)
+}
+
+// EvidenceShardDB supplies a system-context observational scan on one shard.
+func (j *Journal) EvidenceShardDB(ctx context.Context, group int) *gorm.DB {
+	return j.evidenceStore(core.WithSystemContext(ctx), group)
+}
+
+func (j *Journal) Close(ctx context.Context) error {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	if !j.closed {
+		j.closed = true
+		close(j.queue)
+		if j.jobs != nil {
+			close(j.jobs)
+			close(j.dispatch)
+		}
+	}
+	j.mu.Unlock()
+	select {
+	case <-j.done:
+		return nil
+	case <-ctx.Done():
+		j.cancel()
+		return ctx.Err()
+	}
+}
+
+func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
+	ctx = core.WithTenant(ctx, tenant)
+	readCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	db := j.EvidenceDB(readCtx, rows[0].Placement)
+	if db == nil {
+		cancel()
+		for _, row := range rows {
+			j.metrics.drop(row.Stage, "write_failed")
+		}
+		return
+	}
+	mode, revision, err := readPolicyOn(readCtx, db)
+	cancel()
+	if err != nil {
+		j.metrics.modeError(rows[0].Stage)
+	}
+	for i := range rows {
+		row := &rows[i]
+		row.Mode, row.PolicyRevision = mode, revision
+		row.PolicyRevisionSource = "FLUSH"
+		if row.Action == "" {
+			row.Action = control.V112Action(mode, row.Decision)
+		}
+	}
+	err = retryAppend(ctx, func(writeCtx context.Context) error {
+		return j.append(writeCtx, tenant, rows)
+	})
+	if err != nil {
+		for _, row := range rows {
+			j.metrics.drop(row.Stage, "write_failed")
+		}
+	}
+}
+
+func prune(tx *gorm.DB, now time.Time) error {
+	return tx.Where("inserted_at < ?", now.Add(-retention)).Delete(&Row{}).Error
+}
+
+func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
+	db := j.EvidenceDB(ctx, rows[0].Placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		var latest *rdb.PurgedTenant
+		for _, row := range rows {
+			if !row.CapturedAt.IsZero() {
+				var err error
+				latest, err = captureFence(tx, tenant)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
+		eligible := make([]Row, 0, len(rows))
+		for _, row := range rows {
+			if !row.ExpiresAt.IsZero() && !now.Before(row.ExpiresAt) {
+				j.metrics.drop(row.Stage, "expired")
+				continue
+			}
+			if !row.CapturedAt.IsZero() && !captureSurvives(latest, row.CapturedAt, row.Incarnation) {
+				j.metrics.drop(row.Stage, "erased")
+				continue
+			}
+			inserted := now.UTC()
+			row.InsertedAt = &inserted
+			eligible = append(eligible, row)
+		}
+		if len(eligible) == 0 {
+			return nil
+		}
+		if j.maxRows > 0 {
+			system := tx.WithContext(core.WithSystemContext(ctx))
+			if tx.Dialector.Name() == "postgres" {
+				var won bool
+				if err := system.Raw("SELECT pg_try_advisory_xact_lock(hashtext(current_schema()), 2473821)").Scan(&won).Error; err != nil {
+					return err
+				}
+				if !won {
+					return errors.New("control journal capacity is busy")
+				}
+			}
+			var count int64
+			if err := system.Table((Row{}).TableName()).Count(&count).Error; err != nil {
+				return err
+			}
+			if count+int64(len(eligible)) > j.maxRows {
+				if err := prune(system, now); err != nil {
+					return err
+				}
+				if err := system.Table((Row{}).TableName()).Count(&count).Error; err != nil {
+					return err
+				}
+				room := min(int64(len(eligible)), max(0, j.maxRows-count))
+				for _, row := range eligible[room:] {
+					j.metrics.drop(row.Stage, "retention_limit")
+				}
+				eligible = eligible[:room]
+			}
+		}
+		if len(eligible) == 0 {
+			return nil
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&eligible).Error
+	})
+}
+
+// A completed purge is the durable incarnation boundary for reuse of a token.
+// A NOWAIT lock serializes with planting and lifting the fence.
+func captureFence(tx *gorm.DB, tenant string) (*rdb.PurgedTenant, error) {
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error; err != nil {
+			return nil, err
+		}
+	} else if !tx.Migrator().HasTable(&rdb.PurgedTenant{}) {
+		return nil, nil
+	}
+	var latest rdb.PurgedTenant
+	res := tx.Where("token = ?", tenant).Order("(completed_at IS NULL) DESC").Order("epoch DESC").Limit(1).Find(&latest)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, res.Error
+	}
+	return &latest, nil
+}
+
+func captureSurvives(latest *rdb.PurgedTenant, capturedAt time.Time, incarnation rdb.TenantIncarnation) bool {
+	if latest == nil {
+		return !incarnation.Known || incarnation.Epoch.IsZero()
+	}
+	if latest.CompletedAt == nil {
+		return false
+	}
+	if incarnation.Known {
+		return latest.Epoch.Equal(incarnation.Epoch) && (capturedAt.IsZero() || capturedAt.After(*latest.CompletedAt))
+	}
+	return capturedAt.After(*latest.CompletedAt)
+}
+
+// WithCapture lets a legacy aggregate share the isolated sink and atomically
+// apply its conservative capture cutoff against tenant erasure.
+func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
+	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	db := j.EvidenceDB(ctx, placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		latest, err := captureFence(tx, tenant)
+		if err != nil {
+			return err
+		}
+		return run(tx, func(at time.Time, incarnation rdb.TenantIncarnation) bool {
+			return captureSurvives(latest, at, incarnation)
+		})
+	})
+}
+
+// EvidenceIncarnation resolves a capture on an auxiliary store. Callers use
+// this to associate independently sampled observations with the tenant epoch.
+func EvidenceIncarnation(db *gorm.DB, tenant string, at time.Time) (rdb.TenantIncarnation, error) {
+	var latest rdb.PurgedTenant
+	if db.Dialector.Name() == "sqlite" && !db.Migrator().HasTable(&latest) {
+		return rdb.TenantIncarnation{}, nil
+	}
+	res := db.Where("token = ?", tenant).Order("(completed_at IS NULL) DESC").Order("epoch DESC").Limit(1).Find(&latest)
+	if res.Error != nil {
+		return rdb.TenantIncarnation{}, res.Error
+	}
+	if res.RowsAffected != 0 && (latest.CompletedAt == nil || !at.After(*latest.CompletedAt)) {
+		return rdb.TenantIncarnation{}, rdb.ErrTenantPurged
+	}
+	return rdb.TenantIncarnation{Known: true, Epoch: latest.Epoch}, nil
+}
+
+func retryAppend(ctx context.Context, appendRow func(context.Context) error) error {
+	attempt := func() error {
+		writeCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+		defer cancel()
+		return appendRow(writeCtx)
+	}
+	if err := attempt(); err == nil {
+		return nil
+	}
+	timer := time.NewTimer(retryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return attempt()
+	}
+}

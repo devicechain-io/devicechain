@@ -118,6 +118,11 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, reques
 		if err := tx.Create(created).Error; err != nil {
 			return err
 		}
+		// The unique pin insert can wait for a concurrent retirement to remove the
+		// old pin. Recheck after that wait while the new pin can still roll back.
+		if err := refuseRetiredCertificate(tx, device.TenantId, verified.Fingerprint); err != nil {
+			return err
+		}
 		// The path it was created through, for a later revocation to find its sessions by. A
 		// hint, in the credential's own transaction so a credential never exists without it.
 		return identity.WriteChainLinks(tx, created.ID, anchor.ID, verified.Chain)

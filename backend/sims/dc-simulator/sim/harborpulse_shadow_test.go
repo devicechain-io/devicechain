@@ -25,6 +25,21 @@ func TestHarborpulseShadowDocuments(t *testing.T) {
 			"configSet":    map[string]any{"key": HarborpulseIntentDim, "value": HarborpulseIntentPin, "valueType": "LONG"},
 			"deviceTokens": []string{HarborpulseIntentLamp},
 		}}},
+		{"pre-hold batch", "command-delivery", enqueueHoldBatch, map[string]any{"r": map[string]any{
+			"token": HarborpulseHoldBatch, "name": HarborpulseSetDimKey, "payload": `{"level_pct":35}`,
+			"deviceTokens": []string{HarborpulseHoldPullLamp}, "allowPartial": false, "expiresAt": "2027-01-01T00:00:00Z",
+		}}},
+		{"place hold", "device-management", placeRigHold, map[string]any{"r": map[string]any{
+			"scope": map[string]any{"kind": "DEVICE", "token": HarborpulseIntentLamp}, "points": []any{map[string]any{"kind": "ALL"}},
+			"reason": "rehearsal", "expiresAt": "2027-01-01T00:00:00Z",
+		}}},
+		{"held bulk create", "device-management", createHeldBulk, map[string]any{"r": map[string]any{
+			"token": HarborpulseHoldBulk, "name": "East Quay held bulk change", "kind": "config.set",
+			"configSet":    map[string]any{"key": HarborpulseIntentDim, "value": HarborpulseHoldBulkDim, "valueType": "LONG"},
+			"deviceTokens": []string{HarborpulseIntentLamp},
+		}}},
+		{"held bulk start", "device-management", startHeldBulk, map[string]any{"t": HarborpulseHoldBulk, "d": "digest"}},
+		{"held bulk read", "device-management", readHeldBulk, map[string]any{"t": HarborpulseHoldBulk}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if errs := servedSchema(t, tc.area).ValidateWithVariables(tc.doc, tc.vars); len(errs) != 0 {
