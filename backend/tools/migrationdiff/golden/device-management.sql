@@ -168,7 +168,7 @@ ALTER TABLE ONLY "device-management".device_aliases ALTER COLUMN id SET DEFAULT 
 ALTER TABLE ONLY "device-management".device_certificate_renewals
  ADD CONSTRAINT device_certificate_renewals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_certificate_renewals
- ADD CONSTRAINT fk_device_certificate_renewals_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
+ ADD CONSTRAINT fk_device_certificate_renewals_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".device_certificate_resets
  ADD CONSTRAINT device_certificate_resets_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".device_claims
@@ -602,6 +602,7 @@ CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims
 CREATE INDEX idx_device_certificate_renewals_device ON "device-management".device_certificate_renewals USING btree (device_id, tenant_id, id DESC);
 CREATE INDEX idx_device_certificate_renewals_fingerprint ON "device-management".device_certificate_renewals USING btree (tenant_id, trust_anchor_id, predecessor_fingerprint);
 CREATE INDEX idx_device_certificate_renewals_predecessor ON "device-management".device_certificate_renewals USING btree (predecessor_credential_id);
+CREATE INDEX idx_device_certificate_renewals_retired_fingerprint ON "device-management".device_certificate_renewals USING btree (tenant_id, predecessor_fingerprint) WHERE (retired_at IS NOT NULL);
 CREATE INDEX idx_device_certificate_renewals_serial ON "device-management".device_certificate_renewals USING btree (tenant_id, trust_anchor_id, predecessor_issuer_key, predecessor_issuer_name, predecessor_serial);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
@@ -1532,7 +1533,7 @@ CREATE TABLE "device-management".device_aliases (
 CREATE TABLE "device-management".device_certificate_renewals (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
- device_id bigint NOT NULL,
+ device_id bigint,
  predecessor_credential_id bigint NOT NULL,
  predecessor_token character varying(128) NOT NULL,
  replacement_token character varying(128) NOT NULL,
