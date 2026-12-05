@@ -146,9 +146,9 @@ A tenant with a live hold normally incurs one evidence request to device-managem
 
 The record is kept for a later release to act on and is not yet a field of the GraphQL API. To see how much evidence is being gathered, read `control_evidence_devices_total{path, outcome}` in the [metrics reference](../deployment/metrics-reference.md#command-delivery): a standing `unavailable` share after the upgrade has finished means command delivery cannot read device management's answers, and `shortcircuit` counts the devices recorded without asking.
 
-## Shadow journal in v1.12 {#shadow-journal}
+## Shadow journal in v1.13 {#shadow-journal}
 
-All tenants use `SHADOW` in v1.12. An equal-class hold records `WOULD_REFUSE / CONTROL_HOLD` for a person's bulk effects, including the placer’s own command batch and retry. Existing checks still determine whether those commands are queued.
+All tenants use `SHADOW` in v1.13. An equal-class hold records `WOULD_REFUSE / CONTROL_HOLD` for a person's bulk effects, including the placer’s own command batch and retry. Existing checks still determine whether those commands are queued.
 
 Platform operators can read the requested mode, effective mode, and revision with `tenantControlAdmissionPolicy` on the admin GraphQL endpoint. `setTenantControlAdmissionPolicy` accepts `INHERIT` or `SHADOW` with the current revision and a reason. The evidence workers refresh their local policy copies while processing observations.
 

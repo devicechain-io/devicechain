@@ -18,7 +18,7 @@ const commandControlPolicyDDL = `CREATE TABLE IF NOT EXISTS control_admission_po
 	synced_at timestamptz
 )`
 
-// NewControlJournalSchema adds the v1.12 shadow policy and journal. Each DDL
+// NewControlJournalSchema adds the v1.13 shadow policy and journal. Each DDL
 // statement is a frozen snapshot and survives replay after an interrupted upgrade.
 func NewControlJournalSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{

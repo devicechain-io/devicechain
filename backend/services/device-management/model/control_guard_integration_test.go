@@ -87,7 +87,7 @@ func TestPostgresControlGuardEnforcingFixture(t *testing.T) {
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	t.Cleanup(func() { _ = tx.Rollback().Error })
-	// Only this rolled-back fixture may remove the v1.12 constraints and arm a tenant.
+	// Only this rolled-back fixture may remove the v1.13 constraints and arm a tenant.
 	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
 	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write`).Error)

@@ -91,7 +91,7 @@ const (
 	ModeShadow  Mode = "SHADOW"
 )
 
-var ErrInvalidPolicyMode = errors.New("invalid v1.12 control admission policy mode")
+var ErrInvalidPolicyMode = errors.New("invalid v1.13 control admission policy mode")
 
 // ResolveV112Mode resolves the instance default for a missing policy and
 // guards against a value left by a newer writer or an invalid policy row.

@@ -146,9 +146,9 @@ Para un inquilino con una retención activa, se suele enviar a device-management
 
 El registro se conserva para que una versión posterior actúe sobre él y todavía no es un campo de la API de GraphQL. Para ver cuánta evidencia se está recogiendo, lee `control_evidence_devices_total{path, outcome}` en la [referencia de métricas](../deployment/metrics-reference.md#command-delivery): una proporción sostenida de `unavailable` una vez terminada la actualización significa que la entrega de comandos no puede leer las respuestas de la gestión de dispositivos, y `shortcircuit` cuenta los dispositivos registrados sin preguntar.
 
-## Registro en modo sombra en v1.12 {#shadow-journal}
+## Registro en modo sombra en v1.13 {#shadow-journal}
 
-En v1.12, todos los inquilinos usan `SHADOW`. Una retención de la misma clase registra `WOULD_REFUSE / CONTROL_HOLD` para los efectos masivos de una persona, incluidos sus propios lotes y reintentos de comandos. Las comprobaciones existentes siguen determinando si los comandos se ponen en cola.
+En v1.13, todos los inquilinos usan `SHADOW`. Una retención de la misma clase registra `WOULD_REFUSE / CONTROL_HOLD` para los efectos masivos de una persona, incluidos sus propios lotes y reintentos de comandos. Las comprobaciones existentes siguen determinando si los comandos se ponen en cola.
 
 Los operadores de la plataforma pueden consultar el modo solicitado, el efectivo y la revisión con `tenantControlAdmissionPolicy` en el endpoint GraphQL de administración. `setTenantControlAdmissionPolicy` acepta `INHERIT` o `SHADOW`, junto con la revisión actual y un motivo. Los procesos de evidencias actualizan sus copias locales de la política al procesar las observaciones.
 

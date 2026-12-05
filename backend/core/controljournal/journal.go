@@ -84,7 +84,7 @@ func (Row) TableName() string { return "control_admission_journal" }
 func (Row) AuditExempt() bool { return true }
 
 // Policy is the local tenant policy projection. A missing row inherits the
-// v1.12 instance default, SHADOW.
+// v1.13 instance default, SHADOW.
 type Policy struct {
 	TenantId  string `gorm:"primaryKey;size:128"`
 	Requested control.Mode

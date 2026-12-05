@@ -56,7 +56,7 @@ const deviceControlGuardTrigger = `CREATE OR REPLACE TRIGGER dc_enforce_control_
 ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write`
 
 // NewControlGuardSchema installs the claim guard independently of the attribute writer protocol.
-// The trigger stays disabled in v1.12 so attribute writes never acquire a policy-table lock.
+// The trigger stays disabled in v1.13 so attribute writes never acquire a policy-table lock.
 func NewControlGuardSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270120000004",
