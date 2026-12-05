@@ -7058,6 +7058,8 @@ type DeviceTokenQuarantine {
     deletionGeneration: ID!
     """Whether ordinary creation is currently refused for this token."""
     quarantined: Boolean!
+    """UTC RFC 3339 time when ordinary creation can retry, or null if unknown or already allowed."""
+    availableAt: String
 }
 
 """

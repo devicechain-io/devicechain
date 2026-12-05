@@ -48,6 +48,7 @@ type EventPersistenceProcessor struct {
 	FailedEventsWriter   messaging.MessageWriter
 	Api                  emmodel.EventManagementApi
 
+	replayEnabled    bool
 	incarnationFloor uint64
 
 	messages chan messaging.Message
@@ -237,9 +238,10 @@ func WithPersistence(cfg emconfig.PersistenceConfiguration) ProcessorOption {
 	}
 }
 
-// WithReplayIncarnationFloor preserves legacy keys for previously allocated device IDs.
-func WithReplayIncarnationFloor(floor uint64) ProcessorOption {
+// WithReplayTracking claims live receipts and preserves legacy keys for previously allocated device IDs.
+func WithReplayTracking(floor uint64) ProcessorOption {
 	return func(eproc *EventPersistenceProcessor) {
+		eproc.replayEnabled = true
 		eproc.incarnationFloor = floor
 	}
 }
@@ -366,6 +368,7 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
+		resolver.replayEnabled = eproc.replayEnabled
 		resolver.incarnationFloor = eproc.incarnationFloor
 		resolver.MaxBatch = eproc.persistence.MaxBatch
 		resolver.Linger = eproc.persistence.Linger()

@@ -27,6 +27,8 @@ github.com/devicechain-io/dc-microservice/schedule TestRigEveryWallTimeEveryDayO
 github.com/devicechain-io/dc-microservice/schedule TestRigCatchesAPlantedWrongTimeZone # -short excludes the year-long zone rig.
 github.com/devicechain-io/dc-microservice/selfreg TestAMaterialFileOthersCanReadIsRefused # Windows has no POSIX permission modes.
 github.com/devicechain-io/dc-microservice/selfreg TestADanglingSymlinkDoesNotLoop # Windows symlinks require privileges.
+github.com/devicechain-io/dc-microservice/test TestServiceMintSitesDump # Export requires a caller-supplied DC_MINT_SITES_OUT path. TestServiceMintSitesDumpOptIn always checks it.
+github.com/devicechain-io/dc-microservice/test TestServiceMintSkewRelease # The dedicated self-tests step checks skew with full release history.
 github.com/devicechain-io/dcctl/bootstrap TestDestroyInProgressSeparatesPresentAbsentAndCouldNotTell/could_not_tell # Host permission semantics cannot simulate an unstatable marker (Windows or privileged user).
 github.com/devicechain-io/dcctl/bootstrap TestRefuseUnfinishedDestroyRefusesAMarkedInstanceAndFailsClosed/a_marker_that_could_not_be_checked_is_refused_too # Host permission semantics cannot simulate an unstatable marker (Windows or privileged user).
 github.com/devicechain-io/dcctl/bootstrap TestDestroyReportsWhatItSparedEvenWhenItFails # Host permission semantics cannot simulate an unreadable directory.

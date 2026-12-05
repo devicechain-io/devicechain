@@ -105,6 +105,8 @@ var (
 	// issued that an operator has since disabled. Revocation sticks until an explicit reset.
 	ErrProvisioningRevoked = &ProvisioningRefusal{Code: ProvisioningCodeAlreadyProvisioned, HTTPStatus: 409, Reason: "revoked",
 		msg: "the device's credential was revoked; an operator must reset its provisioning"}
+	errProvisioningRetiredCertificate = &ProvisioningRefusal{Code: ProvisioningCodeAlreadyProvisioned, HTTPStatus: 409, Reason: "revoked",
+		msg: "the device certificate was retired. Enroll with a different certificate."}
 	// ErrProvisioningLimitExceeded is a registration that would take the profile past its
 	// maxDevices.
 	ErrProvisioningLimitExceeded = &ProvisioningRefusal{Code: ProvisioningCodeLimitExceeded, HTTPStatus: 422,
@@ -550,15 +552,8 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	var reset int64
 	if request.Certificate != nil {
 		// Retirement remains in force after operators disable renewal or reset the pins.
-		var retired int64
-		if err := tx.Model(&DeviceCertificateRenewal{}).
-			Where("tenant_id = ? AND device_id = ? AND predecessor_fingerprint = ? AND retired_at IS NOT NULL",
-				device.TenantId, device.ID, x509trust.Fingerprint(request.Certificate.Leaf)).
-			Limit(1).Count(&retired).Error; err != nil {
+		if err := refuseRetiredCertificate(tx, tenant, x509trust.Fingerprint(request.Certificate.Leaf)); err != nil {
 			return nil, err
-		}
-		if retired != 0 {
-			return nil, ErrProvisioningRevoked
 		}
 		if err := deviceCertificateResetOnTx(tx.Model(&DeviceCertificateReset{}), device).Count(&reset).Error; err != nil {
 			return nil, err

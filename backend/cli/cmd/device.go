@@ -33,7 +33,7 @@ use an operator's tenant credentials; recovery is recorded in the audit log.`,
 }
 
 func init() {
-	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceCredentialsCmd(), newDeviceRecoverTokenCmd())
+	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceCredentialsCmd(), newDeviceRecoverTokenCmd(), newDeviceTokenQuarantineCmd())
 	rootCmd.AddCommand(deviceCmd)
 }
 

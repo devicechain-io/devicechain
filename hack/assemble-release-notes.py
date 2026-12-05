@@ -631,6 +631,77 @@ def docs_url_finder(root):
     return find
 
 
+HEAD_ANCHOR_RE = re.compile(r"\{#([^}\s]+)\}")
+SITE_DIRS = ("docs/docs", "docs/src", "docs/blog", "docs/i18n")
+
+
+def frozen_url(root, locale, anchor):
+    """The URL of `anchor` in the newest frozen snapshot that heads it, or None.
+
+    Docusaurus's broken-anchor check collects ids from headings only, so a stub's <a id> keeps a
+    reader's bookmark working but NOT an in-site link: such a link fails the build, and has to
+    point at the frozen page that still carries the anchor as a heading."""
+    path = os.path.join(root, "docs", "versions.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        versions = json.load(f)
+    for name in versions:
+        if locale == "en":
+            frozen = os.path.join(root, "docs", "versioned_docs", f"version-{name}", PAGE_REL)
+        else:
+            frozen = os.path.join(root, "docs", "i18n", locale, "docusaurus-plugin-content-docs",
+                                  f"version-{name}", PAGE_REL)
+        if os.path.isfile(frozen) and f"{{#{anchor}}}" in read_utf8(frozen)[1]:
+            base = "" if versions[0] == name else f"/{name}"
+            return f"{base}/deployment/releases-and-upgrades#{anchor}"
+    return None
+
+
+def retarget_links(root, locale, text, moved, in_page):
+    """`text` with each in-site link to a `moved` anchor pointed at its frozen page.
+
+    in_page: the text is the release-notes page itself, so a bare (#anchor) link counts too."""
+    for a in sorted(moved):
+        url = frozen_url(root, locale, a)
+        pat = (r"\]\(((?:[^)\s#]*releases-and-upgrades(?:\.md)?)" +
+               (r"|" if in_page else r"") + r")#" + re.escape(a) + r"\)")
+        if url is None:
+            if re.search(pat, text):
+                raise Refusal(f"a link to {{#{a}}} would break: no frozen page carries it as a "
+                              f"heading")
+            continue
+        text = re.sub(pat, lambda m: f"]({url})", text)
+    return text
+
+
+def retarget_site_links(root, rendered):
+    """Apply retarget_links to every other page of the site; return [(path, bom, text)]."""
+    moved = set()
+    for page, text in rendered:
+        moved |= set(HEAD_ANCHOR_RE.findall(page.text)) - set(HEAD_ANCHOR_RE.findall(text))
+    own = {os.path.normcase(os.path.abspath(p.path)) for p, _ in rendered}
+    out = []
+    for d in SITE_DIRS:
+        for dirpath, dirs, files in os.walk(os.path.join(root, d)):
+            dirs[:] = [x for x in dirs if not x.startswith("version-") and x != "node_modules"
+                       and x != "versioned_docs"]
+            for fn in files:
+                if not fn.endswith((".md", ".mdx")):
+                    continue
+                full = os.path.join(dirpath, fn)
+                if os.path.normcase(os.path.abspath(full)) in own:
+                    continue
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                m = re.match(r"docs/i18n/([^/]+)/", rel)
+                loc = m.group(1) if m else "en"
+                bom, txt = read_utf8(full)
+                new = retarget_links(root, loc, txt, moved, False)
+                if new != txt:
+                    out.append((full, bom, new))
+    return moved, out
+
+
 def open_line(root, version):
     m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version or "")
     if not m:
@@ -645,8 +716,13 @@ def open_line(root, version):
         text = page.opened(v, find)
         after = Page(root, page.locale, text)   # the result must hold the layout it was built for
         rendered.append((page, text))
+    moved, others = retarget_site_links(root, rendered)
+    rendered = [(page, retarget_links(root, page.locale, text, moved, True))
+                for page, text in rendered]
     for page, text in rendered:
         write_utf8(page.path, page.had_bom, text)
+    for full, bom, txt in others:
+        write_utf8(full, bom, txt)
     print(f"Opened {vstr(v)} in {len(pages)} page(s).")
     kept = {l for l, _ in after.lines_in_full}
     for l, _ in pages[0].lines_in_full:

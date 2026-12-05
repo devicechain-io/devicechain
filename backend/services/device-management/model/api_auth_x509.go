@@ -97,6 +97,14 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if !cred.Enabled && !cred.CertificateRenewalPending {
 		return nil, ErrCredentialRevoked
 	}
+	// A certificate with a retirement record never connects again, whatever pin a writer that
+	// predates the record (a v1.12 pod mid-rollout) restored for it on another live device.
+	if err := refuseRetiredCertificate(api.RDB.DB(ctx), cred.TenantId, fingerprint); err != nil {
+		if errors.Is(err, errProvisioningRetiredCertificate) {
+			return nil, ErrCredentialRevoked
+		}
+		return nil, err
+	}
 	if err := checkExpiry(cred, now); err != nil {
 		return nil, err
 	}

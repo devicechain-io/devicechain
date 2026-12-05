@@ -63,9 +63,8 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 			q = q.Where("created_at <= ? AND updated_at <= ?", cutoff, cutoff)
 			if _, text := child.(*LatestMeasurementText); text {
 				// Unchanged text keeps its old timestamps even when the main row
-				// advances. Never erase a sibling that a retained long reading uses —
-				// whether or not that reading still carries its dual-written inline copy.
-				// Lock candidates before checking references in the next statement:
+				// advances. Never erase a sibling a reading is served from (see
+				// servingReading). Lock candidates before checking references in the next statement:
 				// after waiting for a writer, that check must see its committed main
 				// row. A writer waiting on us will insert its sibling after we commit.
 				order := "tenant_id ASC, name ASC"
@@ -77,7 +76,7 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error; err != nil {
 					return n, err
 				}
-				q = q.Where("name NOT IN (?)", retainedLongTexts(tx, token))
+				q = q.Where("NOT EXISTS (?)", servingReading(tx))
 			}
 		}
 		res := q.Delete(child)
@@ -89,14 +88,44 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 	return n, nil
 }
 
-// retainedLongTexts names the readings of token that may be served from a sibling: a
-// STRING reading (value NULL) whose main row carries a digest. Every sibling deletion that
-// can race a writer keeps these. "Carries" is a non-empty digest, the test hydration uses: a
-// short reading's cleared digest is bound as an empty byte string, which SQLite stores as an
-// empty blob rather than NULL.
-func retainedLongTexts(tx *gorm.DB, token string) *gorm.DB {
-	return tx.Unscoped().Model(&LatestMeasurement{}).Select("name").
-		Where("device_token = ? AND value IS NULL AND length(text_digest) > 0", token)
+// servingReading is the reading a latest_measurement_texts row is served for, correlated with
+// that row: a main row of the same tenant, device and name with no number, NO INLINE TEXT, and
+// the sibling's own digest. That is exactly the condition under which a reader serves the
+// sibling — hydrateLatestText (and the frozen v1.12 copy of it) hydrates only a row whose
+// inline text and value are NULL, and only from a sibling whose digest equals the row's — so
+// every sibling deletion that can race a writer keeps a sibling while, and only while, some
+// reader may serve it. A sibling whose reading is gone, numeric, inline, or names another
+// digest is served by nobody.
+//
+// Why it is not looser (any NULL-value row with a non-empty digest, as before): a pod of an
+// earlier release replaces a reading without clearing that digest. v1.10 does not know the
+// column and leaves this writer's digest under its own inline text; v1.12 writes inline text
+// with a plain SHA-256. Readers serve that inline text, so a looser test would keep the old
+// sibling for as long as the reading stays as the old pod left it.
+//
+// Why it cannot delete a sibling a reader may still serve:
+//   - this writer never commits a long reading that still carries inline text: it clears the
+//     inline copy before the main upsert and writes the sibling it names in the SAME
+//     transaction, after that upsert (upsertLatestMeasurements), so no committed state holds
+//     an off-row main row whose sibling lacks its digest, or an inline copy beside an
+//     off-row digest. The deleters' reference check is a statement of its own, after their
+//     lock, so it judges committed rows only, and the lock protocol on each deleter covers
+//     the writer that is mid-transaction;
+//   - during a rolling upgrade the old pods never serve a sibling this test releases: v1.10
+//     never reads the sibling table, and v1.12 runs the same serving condition. Their own
+//     sibling deletions test the looser predicate, which keeps a superset of what this keeps,
+//     so mixed releases never delete more than either release alone.
+//
+// "No digest" stays an empty test too: a short reading's cleared digest is bound as an empty
+// byte string, which SQLite stores as an empty blob rather than NULL, and it equals no sibling
+// digest, which is always a full HMAC.
+func servingReading(tx *gorm.DB) *gorm.DB {
+	return tx.Unscoped().Model(&LatestMeasurement{}).Select("1").
+		Where("latest_measurements.tenant_id = latest_measurement_texts.tenant_id" +
+			" AND latest_measurements.device_token = latest_measurement_texts.device_token" +
+			" AND latest_measurements.name = latest_measurement_texts.name" +
+			" AND latest_measurements.value IS NULL AND latest_measurements.text_value IS NULL" +
+			" AND latest_measurements.text_digest = latest_measurement_texts.text_digest")
 }
 
 // unreferencedTextBatch is the most siblings one reconciliation transaction locks. It is
@@ -104,15 +133,19 @@ func retainedLongTexts(tx *gorm.DB, token string) *gorm.DB {
 const unreferencedTextBatch = 500
 
 // ReconcileUnreferencedTexts deletes, within the context's tenant, every long-text sibling
-// that no retained reading names (see retainedLongTexts), and reports how many it deleted.
+// that no reading is served from (see servingReading), and reports how many it deleted.
 //
-// It exists for the rolling upgrade. A pod that predates the sibling deletes a device's
-// parent row and every child it knows of, but not latest_measurement_texts, so a sibling a
-// new pod wrote survives the device. The orphan sweep pages device_states, so a sibling
-// whose parent is gone is invisible to it; this pass pages the sibling table instead.
-// A sibling that outlived its reading in any other way (the reading turned numeric under an
-// old writer, a replacement device never reported that name) is just as unservable and goes
-// the same way.
+// It is the sibling table's garbage collection. The writer stores long text off-row and
+// never deletes a sibling itself, so a reading that turns short or numeric leaves its sibling
+// unreferenced, and so does a replacement by a pod that predates the writer (it writes inline
+// text, leaving a digest behind that no reader follows), and a device deleted by a pod that
+// predates the sibling (it deletes
+// the parent row and every child it knows of, but not latest_measurement_texts). The orphan
+// sweep pages device_states, so a sibling whose parent is gone is invisible to it; this pass
+// pages the sibling table instead. A sibling that outlived its reading in any other way (a
+// replacement device never reported that name) is just as unservable and goes the same way.
+// Each transaction handles at most unreferencedTextBatch siblings, and a pass that finds
+// nothing deletes nothing, so it is bounded per transaction and idempotent.
 //
 // It keeps the parentless deletion's two-statement protocol: candidates are locked first,
 // and the reference check is a SEPARATE later statement, so it sees a writer that committed
@@ -132,14 +165,9 @@ func (api *Api) ReconcileUnreferencedTexts(ctx context.Context) (int64, error) {
 	for {
 		var locked, deleted int64
 		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			referenced := tx.Unscoped().Model(&LatestMeasurement{}).Select("1").
-				Where("latest_measurements.device_token = latest_measurement_texts.device_token" +
-					" AND latest_measurements.name = latest_measurement_texts.name" +
-					" AND latest_measurements.tenant_id = latest_measurement_texts.tenant_id" +
-					" AND latest_measurements.value IS NULL AND length(latest_measurements.text_digest) > 0")
 			var candidates []LatestMeasurementText
 			if err := tx.Unscoped().Model(&LatestMeasurementText{}).Select("device_token", "name").
-				Where("NOT EXISTS (?)", referenced).Order("device_token ASC, name ASC").Limit(unreferencedTextBatch).
+				Where("NOT EXISTS (?)", servingReading(tx)).Order("device_token ASC, name ASC").Limit(unreferencedTextBatch).
 				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&candidates).Error; err != nil {
 				return err
 			}
@@ -154,7 +182,7 @@ func (api *Api) ReconcileUnreferencedTexts(ctx context.Context) (int64, error) {
 			}
 			for _, token := range order {
 				res := tx.Unscoped().Where("device_token = ? AND name IN ?", token, byDevice[token]).
-					Where("name NOT IN (?)", retainedLongTexts(tx, token)).Delete(&LatestMeasurementText{})
+					Where("NOT EXISTS (?)", servingReading(tx)).Delete(&LatestMeasurementText{})
 				if res.Error != nil {
 					return res.Error
 				}

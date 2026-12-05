@@ -5,12 +5,18 @@ package messaging
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/kv"
+	"github.com/devicechain-io/dc-microservice/messaging/internal/capturegap"
 	"github.com/devicechain-io/dc-microservice/streams"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	nats "github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -20,6 +26,7 @@ import (
 type captureGapTestJS struct {
 	nats.JetStreamContext
 	capture, mqtt *nats.StreamInfo
+	captureErr    error
 	calls         []string
 }
 
@@ -28,7 +35,7 @@ func (js *captureGapTestJS) StreamInfo(name string, _ ...nats.JSOpt) (*nats.Stre
 	if name == MqttMessageStore {
 		return js.mqtt, nil
 	}
-	return js.capture, nil
+	return js.capture, js.captureErr
 }
 
 func TestMqttCaptureGapSamplerUsesOnlyFailOpen(t *testing.T) {
@@ -42,7 +49,7 @@ func TestMqttCaptureGapSamplerUsesOnlyFailOpen(t *testing.T) {
 			ms.InstanceConfiguration.Infrastructure.Nats.MqttFailClosed = failClosed
 			reg := prometheus.NewRegistry()
 			ms.UseMetricsRegistry(reg)
-			m := newStreamMetrics(ms)
+			g := newCaptureGapMetrics(ms)
 			const gaps = "devicechain_eventsources_mqtt_capture_gap_estimated_total"
 			const enabled = "devicechain_eventsources_mqtt_capture_accounting_enabled"
 			require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
@@ -53,37 +60,377 @@ devicechain_eventsources_mqtt_capture_gap_estimated_total 0
 # TYPE devicechain_eventsources_mqtt_capture_accounting_enabled gauge
 devicechain_eventsources_mqtt_capture_accounting_enabled 0
 `), gaps, enabled))
-			epoch := time.Unix(1000, 0)
-			js := &captureGapTestJS{
-				capture: &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "nats-0"}},
-				mqtt:    &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "nats-2"}},
-			}
-			captureName := StreamName(ms.InstanceId, streams.DeviceEventsCapture)
-			sample := func() {
-				m.sample(context.Background(), js, []string{captureName}, nil, nil, nil, 3, true, nil)
-			}
-			sample()
-			require.Zero(t, testutil.ToFloat64(m.captureGap.enabled))
-			js.capture.Cluster.Leader = "nats-1"
-			js.capture.State.LastSeq = 30
-			// The MQTT store may also elect a new leader between brackets.
-			js.mqtt.Cluster.Leader = "nats-3"
-			js.mqtt.State.LastSeq = 50
-			sample()
 			if failClosed {
-				require.Equal(t, []string{captureName, captureName}, js.calls)
-				require.Zero(t, testutil.ToFloat64(m.captureGap.gaps))
-				require.Zero(t, testutil.ToFloat64(m.captureGap.enabled))
-				return
+				require.Empty(t, g.stream)
+			} else {
+				require.Equal(t, StreamName(ms.InstanceId, streams.DeviceEventsCapture), g.stream)
 			}
-			require.Equal(t, []string{MqttMessageStore, captureName, MqttMessageStore, MqttMessageStore, captureName, MqttMessageStore}, js.calls)
-			require.EqualValues(t, 20, testutil.ToFloat64(m.captureGap.gaps))
-			require.EqualValues(t, 1, testutil.ToFloat64(m.captureGap.enabled))
-
-			js.mqtt.Config.Metadata = map[string]string{mqttFailClosedOwnerKey: ms.InstanceId}
-			sample()
-			require.Zero(t, testutil.ToFloat64(m.captureGap.enabled), "a store marked by a fail-closed pod invalidates accounting")
-			require.EqualValues(t, 20, testutil.ToFloat64(m.captureGap.gaps))
 		})
 	}
+}
+
+func TestMqttCaptureGapRetainsPreElectionCheckpointOnReadFailure(t *testing.T) {
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	g := newCaptureGapMetrics(ms)
+	epoch := time.Unix(1000, 0)
+	js := &captureGapTestJS{
+		capture: &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "old"}},
+		mqtt:    &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "mqtt"}},
+	}
+	var tracker capturegap.Tracker
+	sample := func(second int64) {
+		snapshot, reason := readCaptureGap(context.Background(), js, g.stream)
+		snapshot.At = epoch.Add(time.Duration(second) * time.Second)
+		snapshot.Started = snapshot.At.Add(-time.Millisecond)
+		comparable, status := applyCaptureGapRead(&tracker, snapshot, reason)
+		g.publish(&tracker, comparable, status)
+	}
+	sample(1)
+	require.Equal(t, []string{MqttMessageStore, g.stream, MqttMessageStore}, js.calls)
+	js.captureErr = errors.New("capture election in progress")
+	sample(4)
+	require.Zero(t, testutil.ToFloat64(g.enabled))
+	require.Equal(t, "capture_unavailable", g.report.Load().status)
+	js.captureErr = nil
+	js.capture.Cluster.Leader = "new"
+	js.mqtt.Cluster.Leader = "new-mqtt"
+	for i := int64(0); i < 3; i++ {
+		js.capture.State.LastSeq = uint64(1514 + 1000*i)
+		js.mqtt.State.LastSeq = uint64(2000 + 1000*i)
+		sample(5 + i)
+	}
+	require.EqualValues(t, 486, testutil.ToFloat64(g.gaps))
+	require.EqualValues(t, 486, g.report.Load().positive.Lower)
+	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
+
+	js.mqtt.Config.Metadata = map[string]string{mqttFailClosedOwnerKey: ms.InstanceId}
+	sample(8)
+	require.Zero(t, testutil.ToFloat64(g.enabled))
+	require.Equal(t, capturegap.ModeChanged, g.report.Load().status)
+	require.Empty(t, tracker.History)
+	require.EqualValues(t, 486, testutil.ToFloat64(g.gaps))
+}
+
+type captureGapTestKV struct {
+	nats.KeyValue
+	revision uint64
+	value    []byte
+	lostAck  bool
+}
+
+type captureGapTestEntry struct {
+	nats.KeyValueEntry
+	revision uint64
+	value    []byte
+}
+
+func (e captureGapTestEntry) Revision() uint64 { return e.revision }
+func (e captureGapTestEntry) Value() []byte    { return e.value }
+func (kv *captureGapTestKV) Get(string) (nats.KeyValueEntry, error) {
+	if kv.revision == 0 {
+		return nil, nats.ErrKeyNotFound
+	}
+	return captureGapTestEntry{revision: kv.revision, value: kv.value}, nil
+}
+
+func (kv *captureGapTestKV) Create(key string, v []byte) (uint64, error) {
+	return kv.Update(key, v, 0)
+}
+
+func (kv *captureGapTestKV) Update(key string, v []byte, revision uint64) (uint64, error) {
+	if kv.revision != revision {
+		return 0, nats.ErrKeyRevisionMismatch
+	}
+	return kv.Put(key, v)
+}
+
+func (kv *captureGapTestKV) Put(_ string, v []byte) (uint64, error) {
+	kv.revision++
+	kv.value = v
+	if kv.lostAck {
+		kv.lostAck = false
+		return 0, context.DeadlineExceeded
+	}
+	return kv.revision, nil
+}
+
+func TestMqttCaptureGapCommitFencesStaleSampler(t *testing.T) {
+	var kv captureGapTestKV
+	now := time.Now()
+	old, err := claimCaptureGapState(&kv, "capture", now, 1)
+	require.NoError(t, err)
+
+	incident := capturegap.Result{At: now, Lower: 374, Estimate: 486, Upper: 598, Width: 224}
+	old.record.Tracker.LastCovered, old.record.Tracker.LastPositive = incident, incident
+	old.record.Tracker.CoveredThrough = now
+	old.record.Tracker.Total = incident.Lower
+	kv.lostAck = true
+	require.ErrorIs(t, old.save(), context.DeadlineExceeded)
+
+	current, err := claimCaptureGapState(&kv, "capture", now, 2)
+	require.NoError(t, err)
+	require.True(t, current.record.Tracker.CoveredThrough.Equal(now))
+	require.EqualValues(t, 374, current.record.Tracker.Total)
+	require.EqualValues(t, 374, current.record.Tracker.LastPositive.Lower)
+	require.ErrorIs(t, old.save(), nats.ErrKeyRevisionMismatch)
+	_, err = claimCaptureGapState(&kv, "capture", now, 1)
+	require.ErrorIs(t, err, ErrStaleEpoch)
+
+	reg := prometheus.NewRegistry()
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+	ms.UseMetricsRegistry(reg)
+	g := newCaptureGapMetrics(ms)
+	g.publish(&current.record.Tracker, false, "waiting")
+	g.publish(&current.record.Tracker, true, "covered")
+	require.EqualValues(t, 374, testutil.ToFloat64(g.gaps), "recovered result is exposed once")
+}
+
+func TestMqttCaptureGapSamplerResumesOpenIncident(t *testing.T) {
+	owner, broker := newJetStreamToggleManager(t)
+	standby := newManagerOn(t, broker)
+	owner.Microservice.FunctionalArea = "event-sources"
+	standby.Microservice.FunctionalArea = "event-sources"
+	const ttl = 3 * time.Second
+	partition := "mqtt-capture-gap:" + StreamName("test", streams.DeviceEventsCapture)
+	first, err := owner.NewDistributedLease(ttl)
+	require.NoError(t, err)
+	second, err := standby.NewDistributedLease(ttl)
+	require.NoError(t, err)
+	generation, err := owner.js.StreamInfo(KvStreamName(LeaseBucketName("test")))
+	require.NoError(t, err)
+	lease, err := first.Acquire(partition)
+	require.NoError(t, err)
+	var current *Lease
+	bucket := captureGapTestBucket(t, owner)
+	key := MqttCaptureGapCheckpointKey("test")
+	state, err := claimCaptureGapState(bucket, key, generation.Created, lease.Epoch())
+	require.NoError(t, err)
+	now := time.Now()
+	electedAt := now.Add(-18 * time.Second)
+	pre := capturegap.Snapshot{
+		Started: electedAt.Add(-4 * time.Second), At: electedAt.Add(-3 * time.Second),
+		CaptureGeneration: generation.Created, MQTTGeneration: generation.Created,
+		CaptureLeader: "old", CaptureSeq: 600, MQTTBefore: 1000, MQTTAfter: 1000,
+	}
+	state.record.Tracker.Observe(pre)
+	require.True(t, state.record.Tracker.Election("election", "new", electedAt, electedAt))
+	state.record.Tracker.Reject(electedAt.Add(5 * time.Second))
+	require.NoError(t, state.save())
+	_, err = second.Acquire(partition)
+	require.ErrorIs(t, err, ErrLeaseHeld)
+	require.Less(t, time.Since(electedAt), 20*time.Second)
+	owner.nc.Close()
+	require.Eventually(t, func() bool {
+		current, err = second.Acquire(partition)
+		return err == nil
+	}, 5*time.Second, 25*time.Millisecond, "successor must wait for broker lease expiry")
+	t.Cleanup(func() { _ = current.Release() })
+	require.False(t, current.HandoverClean())
+	require.Greater(t, time.Since(electedAt), 20*time.Second)
+
+	successor, err := claimCaptureGapState(captureGapTestBucket(t, standby), key, generation.Created, current.Epoch())
+	require.NoError(t, err)
+	tracker := &successor.record.Tracker
+	require.NotNil(t, tracker.Incident)
+	post := pre
+	post.CaptureLeader = "new"
+	for i := range 3 {
+		post.Started = time.Now().Add(time.Duration(i) * time.Second)
+		post.At = post.Started.Add(time.Millisecond)
+		post.CaptureSeq = uint64(2164 + 1000*i)
+		post.MQTTBefore, post.MQTTAfter = uint64(3050+1000*i), uint64(3050+1000*i)
+		require.Equal(t, i == 2, tracker.Observe(post))
+	}
+	require.NoError(t, successor.save())
+	entry, err := successor.kv.Get(key)
+	require.NoError(t, err)
+	var committed captureGapRecord
+	require.NoError(t, json.Unmarshal(entry.Value(), &committed))
+	require.EqualValues(t, 486, committed.Tracker.LastPositive.Lower)
+	require.True(t, committed.Tracker.LastPositive.At.Equal(electedAt))
+}
+
+func captureGapTestBucket(t *testing.T, nmgr *NatsManager) nats.KeyValue {
+	t.Helper()
+	bucket, err := nmgr.KeyValueStore(kv.BucketMqttCaptureGap, MqttCaptureGapBucketName(nmgr.Microservice.InstanceId), 0)
+	require.NoError(t, err)
+	return bucket
+}
+
+type captureGapAdvisoryTestJS struct {
+	nats.JetStreamContext
+	stream string
+	before time.Time
+	mqtt   atomic.Uint64
+}
+
+func (js *captureGapAdvisoryTestJS) StreamInfo(name string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	switch name {
+	case MqttMessageStore:
+		return &nats.StreamInfo{Created: js.before, Cluster: &nats.ClusterInfo{Leader: "nats-0"},
+			State: nats.StreamState{LastSeq: js.mqtt.Load()}}, nil
+	case js.stream:
+		return &nats.StreamInfo{Created: js.before, Cluster: &nats.ClusterInfo{Leader: "nats-0"},
+			State: nats.StreamState{LastSeq: 600}}, nil
+	default:
+		return js.JetStreamContext.StreamInfo(name, opts...)
+	}
+}
+
+func TestMqttCaptureGapSameLeaderBrokerAdvisory(t *testing.T) {
+	nmgr, _ := newJetStreamToggleManager(t)
+	nmgr.Microservice.FunctionalArea = "event-sources"
+	nmgr.Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+	g := newCaptureGapMetrics(nmgr.Microservice)
+	js := &captureGapAdvisoryTestJS{JetStreamContext: nmgr.js, stream: g.stream, before: time.Now().Add(-time.Hour)}
+	js.mqtt.Store(1000)
+	nmgr.js = js
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.takeTerm(ctx, nmgr) }()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Error("sampler did not stop")
+		}
+	})
+	started := time.Now()
+	require.Eventually(t, func() bool {
+		return g.report.Load().status == "covered" && time.Since(started) >= 3*time.Second
+	}, 5*time.Second, 10*time.Millisecond)
+	// The broker publishes this wire type. The sampled leader name is unchanged.
+	js.mqtt.Store(1010)
+	data, err := json.Marshal(natsserver.JSStreamLeaderElectedAdvisory{
+		TypedEvent: natsserver.TypedEvent{
+			Type: natsserver.JSStreamLeaderElectedAdvisoryType, ID: "nats-election-1", Time: time.Now().UTC(),
+		},
+		Stream: g.stream, Leader: "nats-0",
+	})
+	require.NoError(t, err)
+	require.NoError(t, nmgr.nc.Publish(StreamLeaderElectedSubject(g.stream), data))
+	require.Eventually(t, func() bool {
+		return g.report.Load().positive.Lower == 10
+	}, 5*time.Second, 10*time.Millisecond, "the sampler must see the election between same-leader brackets")
+	require.EqualValues(t, 10, testutil.ToFloat64(g.gaps))
+}
+
+type captureGapLostAckKV struct {
+	nats.KeyValue
+}
+
+func (store captureGapLostAckKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if _, err := store.KeyValue.Update(key, value, revision); err != nil {
+		return 0, err
+	}
+	return 0, context.DeadlineExceeded
+}
+
+func TestMqttCaptureGapRecoversLostAckOnTermStartup(t *testing.T) {
+	owner, broker := newJetStreamToggleManager(t)
+	owner.Microservice.FunctionalArea = "event-sources"
+	standby := newManagerOn(t, broker)
+	standby.Microservice.FunctionalArea = "event-sources"
+	standby.Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+	g := newCaptureGapMetrics(standby.Microservice)
+	leases, err := owner.NewDistributedLease(DefaultLeaseTTL)
+	require.NoError(t, err)
+	lease, err := leases.Acquire("mqtt-capture-gap:" + g.stream)
+	require.NoError(t, err)
+	info, err := owner.js.StreamInfo(KvStreamName(LeaseBucketName("test")))
+	require.NoError(t, err)
+	store := captureGapTestBucket(t, owner)
+	state, err := claimCaptureGapState(store, MqttCaptureGapCheckpointKey("test"), info.Created, lease.Epoch())
+	require.NoError(t, err)
+	result := capturegap.Result{At: time.Now(), Lower: 10, Estimate: 15, Upper: 20, Width: 10}
+	state.record.Tracker.LastCovered = result
+	state.record.Tracker.LastPositive = result
+	state.record.Tracker.Total = result.Lower
+	state.kv = captureGapLostAckKV{store}
+	require.ErrorIs(t, state.save(), context.DeadlineExceeded)
+	require.NoError(t, lease.Release())
+
+	runOnce := func(nmgr *NatsManager, metrics *captureGapMetrics, want float64) {
+		t.Helper()
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		done := make(chan error, 1)
+		go func() { done <- metrics.takeTerm(ctx, nmgr) }()
+		require.Eventually(t, func() bool {
+			return metrics.report.Load().positive.Lower == 10
+		}, 5*time.Second, 10*time.Millisecond)
+		stop()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Fatal("sampler did not stop")
+		}
+		require.EqualValues(t, want, testutil.ToFloat64(metrics.gaps))
+	}
+	runOnce(standby, g, 10)
+	owner.Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+	runOnce(owner, newCaptureGapMetrics(owner.Microservice), 0)
+}
+
+func TestMqttCaptureGapSamplerHasOneLeasePerAccountStream(t *testing.T) {
+	owner, broker := newJetStreamToggleManager(t)
+	standby := newManagerOn(t, broker)
+	owner.Microservice.FunctionalArea = "event-sources"
+	standby.Microservice.FunctionalArea = "event-sources"
+	g1 := newCaptureGapMetrics(owner.Microservice)
+	g2 := newCaptureGapMetrics(standby.Microservice)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- g1.takeTerm(ctx, owner) }()
+	require.Eventually(t, func() bool {
+		return g1.report.Load().status == "mqtt_before_unavailable"
+	}, 5*time.Second, 10*time.Millisecond, "the owner took the lease and started sampling")
+
+	probe, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	require.ErrorIs(t, g2.takeTerm(probe, standby), ErrLeaseHeld)
+	require.Zero(t, testutil.ToFloat64(g2.gaps))
+
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("sampler did not release on cancellation")
+	}
+}
+
+func TestMqttCaptureGapCoverageHeartbeatRequiresAdvisoriesAndComparableRead(t *testing.T) {
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+	reg := prometheus.NewRegistry()
+	ms.UseMetricsRegistry(reg)
+	g := newCaptureGapMetrics(ms)
+	const heartbeat = "devicechain_eventsources_mqtt_capture_gap_coverage_timestamp_seconds"
+	check := func(want float64) {
+		t.Helper()
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() == heartbeat {
+				require.Len(t, family.Metric, 1)
+				require.Equal(t, want, family.Metric[0].GetGauge().GetValue())
+				return
+			}
+		}
+		t.Fatalf("missing %s", heartbeat)
+	}
+	tracker := capturegap.Tracker{LastRead: capturegap.Snapshot{At: time.Unix(1000, 0)}}
+	check(0)
+	g.publish(&tracker, true, "covered")
+	check(1000)
+	tracker.LastRead.At = time.Unix(1001, 0)
+	g.publish(&tracker, true, "advisory_unavailable")
+	check(1000)
+	g.publish(&tracker, false, "capture_unavailable")
+	check(1000)
 }

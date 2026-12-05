@@ -125,15 +125,16 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ### 何时可以重用设备令牌 {#reusing-a-deleted-device-token}
 
-删除设备后，必须等平台确认在途流量已处理完毕，才能在同一租户内重用该令牌。在此期间，创建、导入、
-批量创建和自动注册会返回 `TOKEN_QUARANTINED`。等待时间取决于摄取流当前的保留设置，默认最长约
-21 天。启用严格 MQTT 交付时，保留期从消息代理确认 MQTT 队列已清空后开始计算。平台验证保留设置期间，
-拒绝响应可能不包含可重试的时间。
+删除设备后，清理任务移除删除记录时，同一租户内才能按常规流程重用该令牌。删除记录仍存在时，
+创建、导入、批量创建和自动注册都会返回 `TOKEN_QUARANTINED`。清理任务会等待会话关闭，并根据
+摄取流当前的保留设置核实到期时间。默认保留期最长约 21 天。启用严格 MQTT 交付时，保留期从消息
+代理确认 MQTT 队列已清空后开始计算。响应中显示的重试时间是根据缓存的保留设置估算的，
+拒绝响应可能省略该估计时间。
 
 拥有 `device:write` 权限的操作员可以查询 `deviceTokenQuarantine`，将其返回的 `deletionGeneration`
 与 `overrideQuarantine: true` 一起传给 `createDevice`，也可以运行
 `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`。操作会记入审计日志，
-并且仍需要先完成 MQTT 队列处理。对于证书设备，请参阅[证书恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
+并且仍需等待会话关闭，若严格 MQTT 交付有要求，还需等待队列清空。对于证书设备，请参阅[证书恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
 
 ### 限制 {#deleting-a-device-limits}
 

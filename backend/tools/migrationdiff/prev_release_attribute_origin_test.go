@@ -14,9 +14,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Source commit: 5f1d27802f13e2543fcfada38c2f170f0b369a09 (v1.11.0).
-// SNAPSHOT v1.11.0:backend/services/device-management/model/api_attribute_generation.go
-// AttributeGeneration, as the v1.11 bump writes it: with the origin columns (class, writer and the
+// Source commit: 5d456888e78693484358c72728a348f1f8299495 (v1.12.0).
+// SNAPSHOT v1.12.0:backend/services/device-management/model/api_attribute_generation.go
+// AttributeGeneration, as the v1.12 bump writes it: with the origin columns (class, writer and the
 // generation they were written for). Never replace this with the live model.
 type attributeGenerationPrev struct {
 	ID               uint   `gorm:"primaryKey"`
@@ -35,9 +35,9 @@ func (attributeGenerationPrev) TableName() string {
 	return "device-management.entity_attribute_generations"
 }
 
-// TestPrevReleaseAttributeBumpWritesItsOwnOrigin: during a rolling upgrade a v1.11 pod bumps a head
-// the current release (or an earlier v1.11 pod) stamped. Its upsert writes the origin on the insert
-// and on the conflict arm alike (v1.11.0 bumpAttributeGenerationTx): a stamped bump sets the class,
+// TestPrevReleaseAttributeBumpWritesItsOwnOrigin: during a rolling upgrade a v1.12 pod bumps a head
+// the current release (or an earlier v1.12 pod) stamped. Its upsert writes the origin on the insert
+// and on the conflict arm alike (v1.12.0 bumpAttributeGenerationTx): a stamped bump sets the class,
 // writer and origin_generation = the new generation, and an UNSTAMPED bump sets all three NULL
 // explicitly, so a head it moved never keeps the class of the value it replaced.
 //
@@ -50,7 +50,7 @@ func TestPrevReleaseAttributeBumpWritesItsOwnOrigin(t *testing.T) {
 	defer tx.Rollback()
 	const tenant = "prev-release-attribute-origin"
 
-	// The v1.11 bump, exactly as that release's gorm upsert sends it (nil class = unstamped).
+	// The v1.12 bump, exactly as that release's gorm upsert sends it (nil class = unstamped).
 	bump := func(key string, next int64, class, writer string) {
 		head := attributeGenerationPrev{TenantId: tenant, DeviceId: 1, Scope: "SHARED", AttrKey: key, Generation: next}
 		if class != "" {

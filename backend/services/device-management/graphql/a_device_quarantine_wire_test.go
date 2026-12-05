@@ -48,7 +48,9 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 	const create = `mutation($request: DeviceCreateRequest) { createDevice(request: $request) { token } }`
 	const bulk = `mutation { createDevices(request: {deviceTypeToken: "sensor", tokenTemplate: "meter-{n}", count: 1}) { token } }`
 	at := time.Now().UTC()
-	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceTokenTombstone{Token: "meter-1", DeletedAt: at}).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceTokenTombstone{
+		Token: "meter-1", DeletedAt: at, Generation: 9007199254740993,
+	}).Error)
 	// A create decides from the row and the replica's copy of the retention window, which a
 	// delete, the prune pass or this read fills; the rows here are written directly.
 	_, _, err := api.DeviceTokenQuarantine(ctx, "meter-1")
@@ -61,7 +63,8 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 		result := schema.Exec(ctx, query, "", vars)
 		require.Len(t, result.Errors, 1)
 		require.Equal(t, model.TokenQuarantinedCode, result.Errors[0].Extensions["code"])
-		require.Contains(t, result.Errors[0].Extensions, "availableAt")
+		require.Equal(t, at.Add(time.Hour).Format(time.RFC3339Nano), result.Errors[0].Extensions["availableAt"])
+		require.Equal(t, "9007199254740993", result.Errors[0].Extensions["deletionGeneration"])
 	}
 
 	client := registrarGraphQL(func(ctx context.Context, query string, variables map[string]any, out any) error {
@@ -132,4 +135,38 @@ func TestQuarantineRecoveryRejectsAnApprovalForAnOlderDeletion(t *testing.T) {
 	current := schema.Exec(ctx, recover, "", map[string]any{"generation": "42"})
 	require.Empty(t, current.Errors)
 	require.JSONEq(t, `{"recoverDeletedCertificateToken":true}`, string(current.Data))
+}
+
+func TestDeviceTokenQuarantineReuseTime(t *testing.T) {
+	ctx := withAuthorities(importWireCtx(t), auth.DeviceWrite)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenTombstone{}))
+	api.TokenQuarantine = wireQuarantineBroker{}
+	now := time.Now().UTC()
+	deleted, drained := now.Add(-20*time.Minute), now.Add(-10*time.Minute)
+	rows := []model.DeviceTokenTombstone{
+		{Token: "retained", DeletedAt: deleted, DrainedAt: &drained, Generation: 42},
+		{Token: "draining", DeletedAt: deleted, AwaitingSessionEnd: true, Generation: 43},
+		{Token: "elapsed", DeletedAt: now.Add(-2 * time.Hour), Generation: 44},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const query = `query($token: String!) {
+		deviceTokenQuarantine(token: $token) { deletionGeneration quarantined availableAt }
+	}`
+	for token, status := range map[string]string{
+		"retained": `{"deletionGeneration":"42","quarantined":true,"availableAt":"` + drained.Add(time.Hour).Format(time.RFC3339Nano) + `"}`,
+		"draining": `{"deletionGeneration":"43","quarantined":true,"availableAt":null}`,
+		// A tombstone refuses until the prune pass, reading live retention, removes it; an
+		// elapsed window therefore reports no retry time but is still quarantined.
+		"elapsed": `{"deletionGeneration":"44","quarantined":true,"availableAt":null}`,
+		"missing": `null`,
+	} {
+		t.Run(token, func(t *testing.T) {
+			result := schema.Exec(ctx, query, "", map[string]any{"token": token})
+			require.Empty(t, result.Errors)
+			require.JSONEq(t, `{"deviceTokenQuarantine":`+status+`}`, string(result.Data))
+		})
+	}
 }

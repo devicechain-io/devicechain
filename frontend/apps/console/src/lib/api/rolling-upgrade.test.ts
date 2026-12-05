@@ -163,10 +163,28 @@ describe.each([
 });
 
 describe('checking device token availability', () => {
-  it('uses the existing-device lookup when the previous release refuses the quarantine query', async () => {
-    const previous = readFileSync(resolve(process.cwd(),
-      '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
-    serve({ 'device-management': buildASTSchema(parse(previous)) });
+  const previous = () => readFileSync(resolve(process.cwd(),
+    '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
+
+  it('asks the previous release, which serves the quarantine query', async () => {
+    serve({ 'device-management': buildASTSchema(parse(previous())) });
+    await expect(isDeviceTokenAvailable('meter')).resolves.toBe(false);
+    expect(gqlMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the existing-device lookup when a pod refuses the quarantine query', async () => {
+    // A pod older than the quarantine query: the previous release with that query removed.
+    // The removal is counted, so a renamed query fails here instead of testing nothing.
+    let removed = 0;
+    const older = visit(parse(previous()), {
+      FieldDefinition(node, _k, _p, _path, ancestors) {
+        if (ownerName(ancestors, Kind.OBJECT_TYPE_DEFINITION) !== 'Query' || node.name.value !== 'deviceTokenQuarantine') return undefined;
+        removed++;
+        return null;
+      },
+    });
+    expect(removed).toBe(1);
+    serve({ 'device-management': buildASTSchema(older) });
     await expect(isDeviceTokenAvailable('meter')).resolves.toBe(true);
     expect(gqlMock).toHaveBeenCalledTimes(2);
   });
