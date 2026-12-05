@@ -32,8 +32,12 @@ var (
 )
 
 var relaySourceDataLoss = promauto.NewCounterVec(prometheus.CounterOpts{
-	Name: "devicechain_projection_relay_source_data_loss_total",
-	Help: "Projection relay source gaps with no recorded tenant erasure, by physical source stream.",
+	// Namespace and subsystem as core.Microservice.NewCounterVec would set them, so the series is
+	// devicechain_devicestate_projection_relay_source_data_loss_total, under the device-state area.
+	Namespace: "devicechain",
+	Subsystem: "devicestate",
+	Name:      "projection_relay_source_data_loss_total",
+	Help:      "Projection relay source gaps with no recorded tenant erasure, by physical source stream.",
 }, []string{"stream"})
 
 const (

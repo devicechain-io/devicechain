@@ -505,7 +505,7 @@ func relayDataLossCount(t *testing.T, stream string) float64 {
 	families, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
 	for _, family := range families {
-		if family.GetName() != "devicechain_projection_relay_source_data_loss_total" {
+		if family.GetName() != "devicechain_devicestate_projection_relay_source_data_loss_total" {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
