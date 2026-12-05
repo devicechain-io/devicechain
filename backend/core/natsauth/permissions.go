@@ -672,6 +672,11 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 	}
 	sources, buckets := messaging.ProjectionFeeds(instance, shards)
 	admin, relay, purge := newGrant(), newGrant(), newGrant()
+	ledgerStream, ledgerFilter := messaging.ProjectionPurgeLedger(instance)
+	admin.api("STREAM.INFO."+ledgerStream, "STREAM.CREATE."+ledgerStream)
+	relay.api("STREAM.INFO."+ledgerStream, "STREAM.MSG.GET."+ledgerStream)
+	purge.api("STREAM.MSG.GET." + ledgerStream)
+	purge.publish(ledgerFilter)
 	for _, feed := range slices.Concat(sources, buckets) {
 		consumer := feed.Stream + "." + feed.Durable
 		admin.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer,
@@ -680,8 +685,9 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 	}
 	for _, source := range sources {
 		consumer := source.Stream + "." + source.Durable
-		relay.api("CONSUMER.MSG.NEXT." + consumer)
+		relay.api("CONSUMER.MSG.NEXT."+consumer, "STREAM.MSG.GET."+source.Stream)
 		relay.publish("$JS.ACK." + consumer + ".>")
+		purge.api("STREAM.INFO."+source.Stream, "STREAM.MSG.GET."+source.Stream)
 	}
 	for _, bucket := range buckets {
 		admin.api("STREAM.CREATE." + bucket.Stream)
@@ -690,6 +696,11 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 		purge.api("STREAM.PURGE." + bucket.Stream)
 	}
 	app := users[AppAccount]
+	if shared, present := app[ServiceUser]; present {
+		// The transitional login has a deny list and otherwise publishes
+		// anywhere. Tenant erasure writes evidence with its dedicated login.
+		shared.Publish.Deny = append(shared.Publish.Deny, ledgerFilter)
+	}
 	for user, g := range map[string]*grant{AdminUser: admin, LoginUser("device-state"): relay, LoginUser(tenantPurgeArea): purge} {
 		p, present := app[user]
 		if !present {

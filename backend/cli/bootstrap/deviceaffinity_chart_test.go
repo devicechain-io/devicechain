@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v3/pkg/releaseutil"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -128,48 +130,79 @@ func assertDeviceAffinityEnv(t *testing.T, env []corev1.EnvVar, secret string) {
 	}
 }
 
+// This golden comes from the unmodified origin/main chart at the branch point,
+// be116ca312a361f739062e5d9fe857eefa3e1410. Render it with the values below,
+// split into resources (including hooks), remove Helm's generated Source
+// comments, trim each resource, sort, then hash the NUL-delimited bytes.
+const (
+	preAffinityDefaultDigest = "846e342251a731f46047753e67388e02c0f22680a88e37995202fb6dbe424b32"
+	preAffinityOffDigest     = "699d8a09d3adebb2a936c8edac1f55fa94c9d81edbeaafe8a4114b978c6eea02"
+)
+
 func TestDeviceAffinityOffPreservesChartBytes(t *testing.T) {
 	ch := shippedChart(t)
-	// Reconstruct the pre-provisioning templates by removing the affinity job and
-	// the affinity addition to the shared deployment template. Helpers emit no bytes.
-	before := *ch
-	before.Templates = nil
-	const start = "{{- /* device-state signs in as a login of its own"
-	const end = "{{- $singleServingAreas :="
-	for _, template := range ch.Templates {
-		switch template.Name {
-		case "templates/device-state-affinity-job.yaml":
-			continue
-		case "templates/deployment.yaml":
-			data := string(template.Data)
-			prefix, tail, found := strings.Cut(data, start)
-			_, suffix, closed := strings.Cut(tail, end)
-			if !found || !closed {
-				t.Fatal("deployment template no longer matches the pre-affinity comparison")
-			}
-			template = &chart.File{Name: template.Name, Data: []byte(prefix + end + suffix)}
-		}
-		before.Templates = append(before.Templates, template)
-	}
-	for _, mode := range []string{"default", "off"} {
-		t.Run(mode, func(t *testing.T) {
-			st := automationChartState(t, "default")
-			if mode == "off" {
-				st.ValuesOverlay = deviceAffinityOverlay(map[string]interface{}{"projection": map[string]interface{}{"deviceAffinity": "off"}})
-			}
-			vals := authoringValues(st)
-			want, got := renderReleaseOf(t, &before, vals), renderReleaseOf(t, ch, vals)
-			if got.Manifest != want.Manifest {
-				t.Errorf("manifest hash = %x, pre-affinity hash = %x", sha256.Sum256([]byte(got.Manifest)), sha256.Sum256([]byte(want.Manifest)))
-			}
-			if len(got.Hooks) != len(want.Hooks) {
-				t.Fatalf("rendered %d hook resources, want %d", len(got.Hooks), len(want.Hooks))
-			}
-			for i, hook := range got.Hooks {
-				if hook.Manifest != want.Hooks[i].Manifest {
-					t.Errorf("hook %s differs from the pre-affinity chart", hook.Name)
-				}
+	for _, tc := range []struct{ mode, digest string }{
+		{"default", preAffinityDefaultDigest},
+		{"off", preAffinityOffDigest},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			if got := affinityParityRenderDigest(t, ch, tc.mode); got != tc.digest {
+				t.Errorf("render hash = %s, origin/main chart hash = %s", got, tc.digest)
 			}
 		})
 	}
+}
+
+func TestDeviceAffinityDefaultParityCatchesUnconditionalPurgeFlag(t *testing.T) {
+	ch := mutatedChart(t, shippedChart(t), func(src string) string {
+		return strings.Replace(src, `if and (eq $area "user-management") (include "devicechain.deviceAffinityOn" $root)`,
+			`if eq $area "user-management"`, 1)
+	})
+	if affinityParityRenderDigest(t, ch, "default") == preAffinityDefaultDigest {
+		t.Fatal("default-render parity accepted the affinity purge flag on every user-management pod")
+	}
+}
+
+func affinityParityRenderDigest(t *testing.T, ch *chart.Chart, mode string) string {
+	t.Helper()
+	values := map[string]interface{}{
+		"instance": map[string]interface{}{
+			"id": "parity",
+			"config": map[string]interface{}{
+				"infrastructure": map[string]interface{}{
+					"secrets": map[string]interface{}{
+						"rootKey": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=",
+					},
+				},
+			},
+		},
+	}
+	if mode == "off" {
+		values["functionalAreas"] = deviceAffinityOverlay(map[string]interface{}{
+			"projection": map[string]interface{}{"deviceAffinity": "off"},
+		})["functionalAreas"]
+	}
+	caps := chartutil.DefaultCapabilities.Copy()
+	caps.APIVersions = append(slices.Clone(caps.APIVersions), "monitoring.coreos.com/v1")
+	renderValues, err := chartutil.ToRenderValues(ch, values, chartutil.ReleaseOptions{
+		Name: "dc-affinity-parity", Namespace: "default", IsInstall: true, Revision: 1,
+	}, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifests, err := engine.Render(ch, renderValues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resources []string
+	for name, manifest := range manifests {
+		if strings.HasSuffix(name, "/NOTES.txt") {
+			continue
+		}
+		for _, resource := range releaseutil.SplitManifests(manifest) {
+			resources = append(resources, strings.TrimSpace(resource))
+		}
+	}
+	slices.Sort(resources)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(resources, "\x00"))))
 }

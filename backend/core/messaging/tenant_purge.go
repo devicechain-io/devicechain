@@ -109,7 +109,12 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	}
 	// Sweep the projection copies after their sources. This opt-in follows
 	// the broker grants, so default instances send no bucket purge requests.
+	projectionSources := map[string]ProjectionFeed{}
 	if os.Getenv(EnvProjectionFeeds) == "true" {
+		sources, _ := ProjectionFeeds(instanceId, shardGroups)
+		for _, source := range sources {
+			projectionSources[source.Stream] = source
+		}
 		for bucket := range ProjectionBucketCount {
 			suffixes = append(suffixes, projectionBucketSuffix(bucket))
 		}
@@ -164,7 +169,13 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 		}
 		stream := StreamName(instanceId, suffix)
 		for _, filter := range TenantSubjectFilters(instanceId, tenant, suffix) {
-			n, err := purgeSubject(ctx, nc, stream, filter)
+			var n int64
+			var err error
+			if source, found := projectionSources[stream]; found {
+				n, err = purgeProjectionSource(ctx, nc, source, tenant, filter)
+			} else {
+				n, err = purgeSubject(ctx, nc, stream, filter)
+			}
 			if err != nil {
 				return res, err
 			}
@@ -215,12 +226,16 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 // not a failed purge, it is a purge with NO filter — which JetStream executes happily,
 // against every tenant on the stream.
 func purgeSubject(ctx context.Context, nc *nats.Conn, stream, filter string) (int64, error) {
+	return purgeSubjectBefore(ctx, nc, stream, filter, 0)
+}
+
+func purgeSubjectBefore(ctx context.Context, nc *nats.Conn, stream, filter string, before uint64) (int64, error) {
 	if strings.TrimSpace(filter) == "" {
 		return 0, fmt.Errorf("refusing to purge %s with an empty subject filter: JetStream would "+
 			"delete every tenant's messages on that stream", stream)
 	}
 
-	payload, err := json.Marshal(&nats.StreamPurgeRequest{Subject: filter})
+	payload, err := json.Marshal(&nats.StreamPurgeRequest{Subject: filter, Sequence: before})
 	if err != nil {
 		return 0, err
 	}

@@ -12,9 +12,16 @@ import (
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/spf13/cobra"
+)
+
+var (
+	brokerPermissionsAffinity       bool
+	brokerPermissionsResolvedGroups int
 )
 
 var (
@@ -64,7 +71,11 @@ not been through the upgrade that retires it, passes --with-shared-login to keep
 dc_service block until then.
 
 --profile (or --enable-area) limits the output to the areas that installation deploys. A login with
-no block must not be created: nats-server reads a user with no permissions as unrestricted.`,
+no block must not be created: nats-server reads a user with no permissions as unrestricted.
+
+Pass --device-state-affinity for a chart with projection.deviceAffinity=on. The required broker
+max_payload is printed to stderr. If the resolved-event source is sharded, pass its group count
+with --resolved-event-shard-groups.`,
 	Example: `  dcctl broker permissions --instance-id acme > permissions.json
   dcctl broker permissions --instance-id acme --profile telemetry`,
 	Args:         cobra.NoArgs,
@@ -208,6 +219,8 @@ func init() {
 	brokerPermissionsCmd.Flags().StringArrayVar(&brokerPermissionsAreas, "enable-area", nil, "also include this area's login on top of --profile; repeat for more")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsShared, "with-shared-login", false, "also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsReplay, "failed-event-replay", false, "include the dedicated broker grants for failed-event replay")
+	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsAffinity, "device-state-affinity", false, "include the broker grants for device-state affinity")
+	brokerPermissionsCmd.Flags().IntVar(&brokerPermissionsResolvedGroups, "resolved-event-shard-groups", 0, "include grants for this many resolved-event shard groups (default: unsharded)")
 	brokerCmd.AddCommand(brokerPermissionsCmd)
 	rootCmd.AddCommand(brokerCmd)
 }
@@ -216,17 +229,32 @@ func runBrokerPermissions(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(brokerPermissionsInstance) == "" {
 		return fmt.Errorf("--instance-id is required: it is part of every subject and stream name, so there is no default")
 	}
-	doc, err := brokerPermissionsDocument(brokerPermissionsInstance, brokerPermissionsProfile, brokerPermissionsAreas, brokerPermissionsShared, brokerPermissionsReplay)
+	options := brokerPermissionOptions{
+		replay: brokerPermissionsReplay, affinity: brokerPermissionsAffinity, resolvedGroups: brokerPermissionsResolvedGroups,
+	}
+	doc, err := brokerPermissionsDocument(brokerPermissionsInstance, brokerPermissionsProfile, brokerPermissionsAreas, brokerPermissionsShared, options)
 	if err != nil {
 		return err
 	}
-	_, err = cmd.OutOrStdout().Write(doc)
-	return err
+	if _, err := cmd.OutOrStdout().Write(doc); err != nil {
+		return err
+	}
+	if options.affinity {
+		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Set the broker max_payload to at least %d bytes for the default resolved-event size, or %d bytes above the largest configured resolved-event stream's maximum message size.\n",
+			config.DefaultStreamMaxMsgSize+messaging.ProjectionHeaderRoom, messaging.ProjectionHeaderRoom)
+		return err
+	}
+	return nil
+}
+
+type brokerPermissionOptions struct {
+	replay, affinity bool
+	resolvedGroups   int
 }
 
 // brokerPermissionsDocument renders the document for an instance and the areas a deployment runs
 // (every area when neither profile nor extra areas are given), indented for a reader.
-func brokerPermissionsDocument(instance, profile string, extra []string, withSharedLogin bool, replay ...bool) ([]byte, error) {
+func brokerPermissionsDocument(instance, profile string, extra []string, withSharedLogin bool, options ...brokerPermissionOptions) ([]byte, error) {
 	var areas []string
 	if strings.TrimSpace(profile) != "" || len(extra) > 0 {
 		resolved, err := functionalarea.ResolveEnabled(profile, nil)
@@ -262,11 +290,24 @@ func brokerPermissionsDocument(instance, profile string, extra []string, withSha
 	if err != nil {
 		return nil, err
 	}
-	replayEnabled := len(replay) > 0 && replay[0]
-	if replayEnabled && withSharedLogin {
+	var opts brokerPermissionOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	if opts.replay && withSharedLogin {
 		return nil, fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
 	}
-	natsauth.AddReplayPermissions(instance, users, replayEnabled)
+	var shards *config.NatsShardGroupsConfiguration
+	if opts.resolvedGroups != 0 {
+		shards = &config.NatsShardGroupsConfiguration{
+			Count: opts.resolvedGroups, Suffixes: []string{streams.ResolvedEvents},
+		}
+		if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
+			return nil, fmt.Errorf("--resolved-event-shard-groups: %w", err)
+		}
+	}
+	natsauth.AddReplayPermissions(instance, users, opts.replay)
+	natsauth.AddProjectionFeedPermissions(instance, users, shards, opts.affinity)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

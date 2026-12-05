@@ -19,6 +19,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
 )
 
@@ -26,12 +28,19 @@ var (
 	ErrRelayGap             = errors.New("projection relay source gap")
 	ErrRelayBusy            = errors.New("projection relay source is owned by another worker")
 	ErrRelaySourceRecreated = errors.New("ProjectionRelaySourceRecreated")
+	ErrRelaySourceDataLoss  = errors.New("ProjectionRelaySourceDataLoss")
 )
+
+var relaySourceDataLoss = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "devicechain_projection_relay_source_data_loss_total",
+	Help: "Projection relay source gaps with no recorded tenant erasure, by physical source stream.",
+}, []string{"stream"})
 
 const (
 	relaySourceHeader   = "Dc-Relay-Source"
 	relaySequenceHeader = "Dc-Relay-Sequence"
 	relayIndexHeader    = "Dc-Relay-Index"
+	relayPurgeBatch     = 128
 )
 
 // RelayMember identifies a member of a source delivery.
@@ -150,6 +159,7 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 	var seq uint64
 	var first uint64
 	var committed bool
+	var skipped bool
 	err := r.transact(ctx, source.Stream, func(tx relayTx) error {
 		info, err := r.sourceInfo(ctx, source.Stream)
 		if err != nil {
@@ -165,10 +175,23 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 			return fmt.Errorf("%w: %s expected %d, stream range %d..%d", ErrRelayGap,
 				source.Stream, expected, info.State.FirstSeq, info.State.LastSeq)
 		}
+		if expected < info.State.FirstSeq && (info.State.Msgs == 0 || info.State.FirstSeq-expected > relayPurgeBatch) {
+			last := min(info.State.FirstSeq-1, expected+relayPurgeBatch-1)
+			return r.commitPurgedRange(ctx, tx, source, identity, expected, last)
+		}
 		pull, stop := context.WithTimeout(ctx, time.Second)
 		defer stop()
 		msgs, err := r.sources[group].Fetch(1, nats.Context(pull))
 		if err != nil {
+			if expected <= info.State.LastSeq && (errors.Is(err, nats.ErrTimeout) || errors.Is(pull.Err(), context.DeadlineExceeded)) {
+				_, readErr := r.js.GetMsg(source.Stream, expected, nats.Context(ctx))
+				if errors.Is(readErr, nats.ErrMsgNotFound) {
+					return r.commitPurgedRange(ctx, tx, source, identity, expected, expected)
+				}
+				if readErr != nil {
+					return readErr
+				}
+			}
 			return err
 		}
 		if len(msgs) != 1 {
@@ -189,7 +212,11 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 			return nil
 		}
 		if seq > expected {
-			if err := r.verifyDeletedRange(ctx, source.Stream, expected, seq); err != nil {
+			if seq-expected > relayPurgeBatch {
+				skipped = true
+				return r.commitPurgedRange(ctx, tx, source, identity, expected, expected+relayPurgeBatch-1)
+			}
+			if err := r.verifyDeletedRange(ctx, source, expected, seq); err != nil {
 				return err
 			}
 		}
@@ -198,6 +225,12 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 	})
 	if err != nil {
 		return err
+	}
+	if msg == nil {
+		return nil // The transaction advanced over a recorded purge without a delivery.
+	}
+	if skipped {
+		return msg.Nak(nats.Context(ctx))
 	}
 	if !committed {
 		err = r.transact(ctx, source.Stream, func(tx relayTx) error {
@@ -226,8 +259,8 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 	return msg.AckSync(nats.Context(ctx))
 }
 
-func (r *Relay) sourceInfo(ctx context.Context, stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := r.js.StreamInfo(stream, append(opts, nats.Context(ctx))...)
+func (r *Relay) sourceInfo(ctx context.Context, stream string) (*nats.StreamInfo, error) {
+	info, err := r.js.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -237,27 +270,37 @@ func (r *Relay) sourceInfo(ctx context.Context, stream string, opts ...nats.JSOp
 	return info, nil
 }
 
-// Verify the half-open range [first, next) against the stream leader. Below
-// FirstSeq the prefix has been removed, while interior holes must be listed.
-func (r *Relay) verifyDeletedRange(ctx context.Context, stream string, first, next uint64) error {
-	info, err := r.sourceInfo(ctx, stream, &nats.StreamInfoRequest{DeletedDetails: true})
-	if err != nil {
-		return err
-	}
-	first = max(first, info.State.FirstSeq)
-	if first >= next {
-		return nil
-	}
-	var deleted uint64
-	for _, seq := range info.State.Deleted {
-		if first <= seq && seq < next {
-			deleted++
+// Verify the half-open range [first, next) against the tenant-erasure ledger.
+// JetStream reports holes for both retention and erasure.
+func (r *Relay) verifyDeletedRange(ctx context.Context, source messaging.ProjectionFeed, first, next uint64) error {
+	for seq := first; seq < next; seq++ {
+		purged, err := messaging.ProjectionSourcePurged(ctx, r.js, source, r.pinned[source.Stream].Created, seq)
+		if err != nil {
+			return err
+		}
+		if !purged {
+			relaySourceDataLoss.WithLabelValues(source.Stream).Inc()
+			return fmt.Errorf("%w: %w: %s/%d is missing without a recorded tenant erasure",
+				ErrRelaySourceDataLoss, ErrRelayGap, source.Stream, seq)
 		}
 	}
-	if deleted != next-first {
-		return fmt.Errorf("%w: %s has unexplained sequences in %d..%d", ErrRelayGap, stream, first, next-1)
-	}
 	return nil
+}
+
+func (r *Relay) commitPurgedRange(ctx context.Context, tx relayTx, source messaging.ProjectionFeed, identity string, first, last uint64) error {
+	if last > uint64(math.MaxInt64) {
+		return fmt.Errorf("%w: %s has an invalid sequence %d", ErrRelayGap, source.Stream, last)
+	}
+	if err := r.verifyDeletedRange(ctx, source, first, last+1); err != nil {
+		return err
+	}
+	if _, err := r.sourceInfo(ctx, source.Stream); err != nil {
+		return err
+	}
+	if err := tx.reserve(identity, first, last); err != nil {
+		return err
+	}
+	return tx.commit(identity, last)
 }
 
 func (r *Relay) relayDelivery(ctx context.Context, tx relayTx, group int, identity string, seq uint64, msg *nats.Msg) error {

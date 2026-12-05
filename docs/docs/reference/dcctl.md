@@ -500,6 +500,10 @@ dc_service block until then.
 --profile (or --enable-area) limits the output to the areas that installation deploys. A login with
 no block must not be created: nats-server reads a user with no permissions as unrestricted.
 
+Pass --device-state-affinity for a chart with projection.deviceAffinity=on. The required broker
+max_payload is printed to stderr. If the resolved-event source is sharded, pass its group count
+with --resolved-event-shard-groups.
+
 ```
 dcctl broker permissions [flags]
 ```
@@ -514,12 +518,14 @@ dcctl broker permissions [flags]
 ### Options
 
 ```
-      --enable-area stringArray   also include this area's login on top of --profile; repeat for more
-      --failed-event-replay       include the dedicated broker grants for failed-event replay
-  -h, --help                      help for permissions
-      --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
-      --profile string            limit the output to the areas of this deployment profile (default: every area)
-      --with-shared-login         also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
+      --device-state-affinity             include the broker grants for device-state affinity
+      --enable-area stringArray           also include this area's login on top of --profile; repeat for more
+      --failed-event-replay               include the dedicated broker grants for failed-event replay
+  -h, --help                              help for permissions
+      --instance-id string                the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
+      --profile string                    limit the output to the areas of this deployment profile (default: every area)
+      --resolved-event-shard-groups int   include grants for this many resolved-event shard groups (default: unsharded)
+      --with-shared-login                 also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
 ```
 
 ### SEE ALSO

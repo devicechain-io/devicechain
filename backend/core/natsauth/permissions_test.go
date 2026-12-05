@@ -51,6 +51,19 @@ func TestProjectionFeedPermissionsAreOptIn(t *testing.T) {
 	}
 }
 
+func TestOnlyTheTenantPurgeLoginCanPublishProjectionPurgeProof(t *testing.T) {
+	users, err := ServiceUsersWithSharedLogin(permInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, nil, true)
+	_, filter := messaging.ProjectionPurgeLedger(permInstance)
+	// The shared login has no allow list, so its protection is the explicit deny.
+	require.Contains(t, users[AppAccount][ServiceUser].Publish.Deny, filter)
+	subject := strings.TrimSuffix(filter, ">") + "source.123.1"
+	for login, permissions := range users[AppAccount] {
+		require.Equal(t, login == LoginUser(tenantPurgeArea), permissions.publishes(subject), login)
+	}
+}
+
 func TestOrdinaryAreaLoginsCannotInvokeReplay(t *testing.T) {
 	for area, p := range allAreaPermissions(t) {
 		require.False(t, p.publishes(messaging.ReplayResolveSubject(permInstance)), area)

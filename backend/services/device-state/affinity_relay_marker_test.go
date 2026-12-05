@@ -71,7 +71,11 @@ func TestAffinityBootstrapProvisionsFeedsWithInstalledLogins(t *testing.T) {
 	t.Setenv(messaging.EnvProjectionFeeds, "true")
 	result, err := messaging.PurgeTenant(ctx, b.Connect(t, "user-management"), instance, "victim", nil)
 	require.NoError(t, err)
+	require.EqualValues(t, 1, result.PerStream[source.Stream])
 	require.EqualValues(t, 1, result.PerStream[bucket.Stream])
+	proven, err := messaging.ProjectionSourcePurged(ctx, js, source, positions[source.Stream].Created, 1)
+	require.NoError(t, err)
+	require.True(t, proven)
 	b.RequireNoViolations(t)
 }
 
