@@ -227,6 +227,17 @@ type Command implements Model & TokenReference & MetadataEntity {
     causeDetails: CommandCauseDetails
     """(Preview: may change in a minor release.) The originating proposal, visible only to unscoped human command readers. A link grants no read authority."""
     proposal: AgentProposalReference
+    """
+    (Preview: may change in a minor release.) How the platform classified this command's arrival:
+    MANUAL for a person acting under their own sign-in, SCHEDULE for a rule reacting to a detection
+    or a campaign firing on its schedule, OPTIMIZATION for an agent (including an approved agent
+    proposal), a service account, or anything that cannot be shown to be one of those. It is derived from the
+    token the platform verified, never from the request, and no caller can set it. It is recorded
+    only: nothing in this release acts on it. Null means it was not recorded, as for a command
+    written before this field existed or by a previous-release server during an upgrade. Anyone
+    who can read the command can read it.
+    """
+    originClass: OriginClass
 }
 
 """(Preview: may change in a minor release.) The recorded detection or proposal that caused a command."""
@@ -675,6 +686,15 @@ type CommandBatch implements Model & TokenReference & MetadataEntity {
     Tokens of the batches that retried this one, oldest first, at most 100. Empty when none did.
     """
     retries: [String!]!
+    """
+    (Preview: may change in a minor release.) How the platform classified this batch's arrival,
+    stamped on every command it sent: MANUAL for a person acting under their own sign-in, SCHEDULE
+    for a campaign's cycle, OPTIMIZATION for an agent, a service account or anything that cannot
+    be shown to be one of those. A retry records the retrying caller's class. It is recorded only:
+    nothing in this release acts on it. Null means it was not recorded, as for a batch created
+    before this field existed or by a previous-release server during an upgrade.
+    """
+    originClass: OriginClass
 }
 
 """
@@ -1846,4 +1866,21 @@ type AgentProposalSearchResults {
     results: [AgentProposal!]!
     """(Preview: may change in a minor release.) Where this page sits in the full result set."""
     pagination: SearchResultsPagination!
+}
+
+"""
+(Preview: may change in a minor release.) How an effect arrived at the platform, highest first. It
+is recorded, not enforced.
+"""
+enum OriginClass {
+    """(Preview: may change in a minor release.) Reserved for an emergency request. Nothing produces it in this release."""
+    EMERGENCY
+    """(Preview: may change in a minor release.) Reserved for a protection function. Nothing produces it in this release."""
+    SAFETY
+    """(Preview: may change in a minor release.) A person acting under their own sign-in."""
+    MANUAL
+    """(Preview: may change in a minor release.) The platform acting with a recorded reason: a rule reacting to a detection, or a campaign firing on its schedule."""
+    SCHEDULE
+    """(Preview: may change in a minor release.) An agent, a service account, a service acting without a recorded reason, or any origin that cannot be shown to be one of the above."""
+    OPTIMIZATION
 }
