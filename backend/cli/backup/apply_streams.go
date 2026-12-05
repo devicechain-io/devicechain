@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -59,7 +60,9 @@ func StreamRestorePermissions(instance string, shards *config.NatsShardGroupsCon
 
 // RestoreStreams preflights the complete input and target before the first
 // restore request. A nil save function selects the read-only plan.
-// A retry can skip only the same incarnation with matching archive evidence.
+// A retry rechecks archive evidence for each journaled live stream and
+// requires the recorded incarnation whenever one was confirmed.
+// Workload release requires independent database and tenant-erasure evidence.
 func (p *RestorePlan) RestoreStreams(ctx context.Context, nc *nats.Conn, shards *config.NatsShardGroupsConfiguration, areas []string,
 	generation string, journal StreamJournal, save func(StreamJournal) error) ([]Action, error) {
 	if p == nil || p.manifest == nil || p.manifest.Instance != p.instance || p.manifest.Tenant != "*" || generation == "" {
@@ -138,35 +141,53 @@ func (p *RestorePlan) RestoreStreams(ctx context.Context, nc *nats.Conn, shards 
 	if err != nil {
 		return nil, err
 	}
+	liveNames := make(map[string]struct{}, len(live))
 	for _, name := range live {
-		if journal.Streams[name] == "" {
+		if _, attempted := journal.Streams[name]; !attempted {
 			return nil, fmt.Errorf("held broker contains stream %q without verified restore evidence", name)
 		}
+		liveNames[name] = struct{}{}
 	}
 	var actions []Action
+	promotions := make(map[string]string)
 	for _, e := range p.manifest.Entries {
 		archive, ok := archives[e.Name]
 		if e.Kind != "stream" || !ok {
 			continue
 		}
 		action := Action{Kind: "stream", Name: e.Name, Action: "create"}
-		if incarnation := journal.Streams[e.Name]; incarnation != "" {
+		incarnation := journal.Streams[e.Name]
+		if _, exists := liveNames[e.Name]; exists || incarnation != "" {
 			info, err := js.StreamInfo(e.Name, nats.Context(ctx))
 			if err != nil {
 				return nil, fmt.Errorf("verify journaled stream %q: %w", e.Name, err)
 			}
-			if streamIncarnation(info) != incarnation {
+			if info.Created.IsZero() {
+				return nil, fmt.Errorf("journaled stream %q has no incarnation", e.Name)
+			}
+			if incarnation != "" && streamIncarnation(info) != incarnation {
 				return nil, fmt.Errorf("journaled stream %q has a different incarnation", e.Name)
 			}
 			if err := archive.verify(ctx, nc, e.Name); err != nil {
 				return nil, err
 			}
 			action.Action, action.Reason = "skip", "verified against the journal and backup"
+			if incarnation == "" {
+				promotions[e.Name] = streamIncarnation(info)
+				action.Reason = "verified against the backup after an interrupted restore"
+			}
 		}
 		actions = append(actions, action)
 	}
 	if save == nil {
 		return actions, nil
+	}
+	journal.Streams = maps.Clone(journal.Streams)
+	if len(promotions) != 0 {
+		maps.Copy(journal.Streams, promotions)
+		if err := save(journal); err != nil {
+			return nil, err
+		}
 	}
 	for _, action := range actions {
 		if action.Action == "skip" {

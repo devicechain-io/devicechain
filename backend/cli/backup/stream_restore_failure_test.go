@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNativeStreamRestoreRejectsExpired(t *testing.T) {
+func TestNativeStreamRestoreVerifiesAfterExpiry(t *testing.T) {
 	source, target := restoreTestBroker(t, 1), restoreTestBroker(t, 1)
 	js, err := source.JetStream()
 	require.NoError(t, err)
@@ -44,27 +44,15 @@ func TestNativeStreamRestoreRejectsExpired(t *testing.T) {
 				info, err := js.StreamInfo("aging")
 				return err == nil && info.State.Msgs == 0
 			}, 5*time.Second, 20*time.Millisecond)
-			err = restoreStreamBundle(t.Context(), target, "aging", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil)
-			require.ErrorContains(t, err, "1 archived message(s) expired")
-			_, err = restored.StreamInfo("aging")
-			require.ErrorIs(t, err, nats.ErrStreamNotFound)
-		})
-	}
-}
-
-func TestNativeStreamRestoreRejectsCheckpointAheadOfEitherDatabase(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		cut  string
-	}{
-		{"relational", `{"stream_checkpoint_at":"2026-12-04T12:00:01Z","rdb_recovery_at":"2026-12-04T12:00:00Z","tsdb_recovery_at":"2026-12-04T12:00:02Z"}`},
-		{"timescale", `{"stream_checkpoint_at":"2026-12-04T12:00:01Z","rdb_recovery_at":"2026-12-04T12:00:02Z","tsdb_recovery_at":"2026-12-04T12:00:00Z"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var cut streamRecoveryCut
-			require.NoError(t, json.Unmarshal([]byte(tc.cut), &cut))
-			err := restoreStreamBundle(t.Context(), nil, "events", bytes.NewReader(nil), 0, &cut)
-			require.ErrorContains(t, err, "stream checkpoint is newer than the "+tc.name+" recovery point")
+			prepared, err := prepareStreamBundle(t.Context(), "aging", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
+			require.NoError(t, err)
+			require.NoError(t, prepared.restore(t.Context(), target, "aging"))
+			t.Cleanup(func() { require.NoError(t, restored.DeleteStream("aging")) })
+			require.Eventually(t, func() bool {
+				info, err := restored.StreamInfo("aging")
+				return err == nil && info.State.Msgs == 0
+			}, 5*time.Second, 20*time.Millisecond)
+			require.NoError(t, prepared.verify(t.Context(), target, "aging"))
 		})
 	}
 }
@@ -127,7 +115,7 @@ func TestNativeStreamRestoreRequiresAcknowledgementsAndReadBack(t *testing.T) {
 			require.NoError(t, target.Flush())
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			err = restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil)
+			err = restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
 			require.ErrorContains(t, err, tc.want)
 			require.Equal(t, tc.wantEOF, eof.Load(), "an interrupted upload must leave the transfer open for the server timeout")
 		})
@@ -173,8 +161,7 @@ func TestNativeStreamReadBackRejectsDifferences(t *testing.T) {
 	sourceMetadata := []byte(`{"config":{"name":"events","subjects":["events"]},"state":{"first_seq":1,"last_seq":3,"messages":2}}`)
 	request, err := readRestoreMetadata(bytes.NewReader(sourceMetadata), "events")
 	require.NoError(t, err)
-	want, err := readStreamArchive(t.Context(), bytes.NewReader(makeArchive(t, "matching")), 0)
-	require.NoError(t, err)
+	archived := makeArchive(t, "matching")
 	for _, tc := range []struct {
 		name, wantError string
 	}{
@@ -207,7 +194,7 @@ func TestNativeStreamReadBackRejectsDifferences(t *testing.T) {
 			require.NoError(t, target.Flush())
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			err = verifyRestoredStream(ctx, target, "events", request, want)
+			err = verifyRestoredStream(ctx, target, "events", request, bytes.NewReader(archived))
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {

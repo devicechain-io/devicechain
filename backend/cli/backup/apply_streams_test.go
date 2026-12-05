@@ -4,17 +4,24 @@
 package backup
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/klauspost/compress/s2"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats-server/v2/server/archive"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
@@ -120,6 +127,159 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	require.NoError(t, live.PurgeStream(first))
 	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
 	require.ErrorContains(t, err, "archived messages or sequences differ")
+}
+
+func TestRestoreStreamsAllowsMessagesAgedOutSinceBackup(t *testing.T) {
+	const name = "sample_device-roster"
+	source, target := restoreTestBroker(t, 1), restoreTestBroker(t, 1)
+	js, err := source.JetStream()
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: name, MaxAge: streams.StreamMaxAge})
+	require.NoError(t, err)
+	for _, data := range []string{"aged out during recovery", "still within retention"} {
+		_, err = js.Publish(name, []byte(data))
+		require.NoError(t, err)
+	}
+	newer, err := js.GetMsg(name, 2)
+	require.NoError(t, err)
+	// Model a backup taken two hours before restore, when the oldest
+	// message was still inside the platform's seven-day retention window.
+	bundle := ageFirstStreamMessage(t, source, name, time.Now().Add(-streams.StreamMaxAge-time.Hour))
+	areas := restoreTestAreas(t)
+	p := &RestorePlan{instance: "sample", dir: t.TempDir(), manifest: &Manifest{
+		Instance: "sample", Tenant: "*", EnabledAreas: areas,
+	}}
+	p.manifest.Entries = []Entry{writeStreamEntry(t, p.dir, name, bundle)}
+	var journal StreamJournal
+	save := func(next StreamJournal) error {
+		journal = next
+		return nil
+	}
+
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	require.NoError(t, err)
+	require.True(t, journal.Complete)
+	live, err := target.JetStream()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		_, err := live.GetMsg(name, 1)
+		return errors.Is(err, nats.ErrMsgNotFound)
+	}, 5*time.Second, 20*time.Millisecond)
+	got, err := live.GetMsg(name, 2)
+	require.NoError(t, err)
+	require.Equal(t, newer, got)
+
+	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	require.NoError(t, err)
+	require.Equal(t, "skip", actions[0].Action)
+	require.NoError(t, live.DeleteMsg(name, 2))
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil)
+	require.ErrorContains(t, err, "archived messages or sequences differ")
+}
+
+func ageFirstStreamMessage(t *testing.T, nc *nats.Conn, name string, at time.Time) []byte {
+	t.Helper()
+	var native, bundle bytes.Buffer
+	var metadata []byte
+	require.NoError(t, snapshot(t.Context(), nc, name, &native, &metadata))
+	z := zip.NewWriter(&bundle)
+	entry, err := z.Create("metadata.json")
+	require.NoError(t, err)
+	_, err = entry.Write(metadata)
+	require.NoError(t, err)
+	entry, err = z.Create("snapshot.s2")
+	require.NoError(t, err)
+	compressed := s2.NewWriter(entry)
+	writer := archive.NewWriter(compressed)
+	reader := archive.NewReader(s2.NewReader(&native))
+	for {
+		h, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if h.Sequence == 1 {
+			h.Timestamp = at.UnixNano()
+		}
+		require.NoError(t, writer.WriteHeader(h))
+		_, err = io.Copy(writer, reader)
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	require.NoError(t, compressed.Close())
+	require.NoError(t, z.Close())
+	return bundle.Bytes()
+}
+
+func TestRestoreStreamsReverifiesLiveStreamAfterJournalSaveFailure(t *testing.T) {
+	const name = "sample_inbound-events"
+	source, target := restoreTestBroker(t, 3), restoreTestBroker(t, 3)
+	js, err := source.JetStream(nats.MaxWait(10 * time.Second))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: name, Replicas: 3})
+	require.NoError(t, err)
+	for _, durable := range []string{"worker-a", "worker-b", "worker-c"} {
+		_, err = js.AddConsumer(name, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy})
+		require.NoError(t, err)
+	}
+	_, err = js.Publish(name, []byte("checkpoint payload"))
+	require.NoError(t, err)
+	areas := restoreTestAreas(t)
+	p := &RestorePlan{instance: "sample", dir: t.TempDir(), manifest: &Manifest{
+		Instance: "sample", Tenant: "*", EnabledAreas: areas,
+	}}
+	var bundle bytes.Buffer
+	require.NoError(t, streamBundle(t.Context(), source, name, &bundle))
+	p.manifest.Entries = []Entry{writeStreamEntry(t, p.dir, name, bundle.Bytes())}
+	var journal StreamJournal
+	writes := 0
+	failVerificationSave := true
+	save := func(next StreamJournal) error {
+		writes++
+		if failVerificationSave && next.Streams[name] != "" {
+			return fmt.Errorf("transient journal save failure")
+		}
+		raw, err := json.Marshal(next)
+		require.NoError(t, err)
+		var persisted StreamJournal
+		require.NoError(t, json.Unmarshal(raw, &persisted))
+		journal = persisted
+		return nil
+	}
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	require.ErrorContains(t, err, "transient journal save failure")
+	require.Equal(t, map[string]string{name: ""}, journal.Streams)
+	require.False(t, journal.Complete)
+	require.Equal(t, 2, writes)
+	live, err := target.JetStream(nats.MaxWait(10 * time.Second))
+	require.NoError(t, err)
+	info, err := live.StreamInfo(name)
+	require.NoError(t, err)
+	failVerificationSave = false
+
+	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil)
+	require.NoError(t, err)
+	require.Equal(t, "skip", actions[0].Action)
+	require.Equal(t, map[string]string{name: ""}, journal.Streams)
+	require.Equal(t, 2, writes)
+
+	drifted := info.Config
+	drifted.Description = "changed after failed save"
+	_, err = live.UpdateStream(&drifted)
+	require.NoError(t, err)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	require.ErrorContains(t, err, "restored configuration differs")
+	require.Equal(t, 2, writes)
+	require.Equal(t, map[string]string{name: ""}, journal.Streams)
+	_, err = live.UpdateStream(&info.Config)
+	require.NoError(t, err)
+
+	actions, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	require.NoError(t, err)
+	require.Equal(t, "skip", actions[0].Action)
+	require.Equal(t, streamIncarnation(info), journal.Streams[name])
+	require.True(t, journal.Complete)
+	require.Equal(t, 4, writes)
 }
 
 func TestStreamRestorePermissionsAreScoped(t *testing.T) {

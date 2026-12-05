@@ -25,44 +25,6 @@ const (
 	restoreCompleteType = "io.nats.jetstream.api.v1.stream_create_response"
 )
 
-// streamRecoveryCut is optional checkpoint evidence supplied to this internal
-// engine. It is separate from the legacy backup envelope. The cutoff check
-// only rules out newer stream checkpoints. A live restore also needs the
-// verified database archive identities, actual recovered points and held target.
-type streamRecoveryCut struct {
-	StreamAt time.Time `json:"stream_checkpoint_at"`
-	RDBAt    time.Time `json:"rdb_recovery_at"`
-	TSDBAt   time.Time `json:"tsdb_recovery_at"`
-}
-
-// restoreStreamBundle is the native v2 transport for one stream on a held
-// broker. Its caller supplies the verified backup entry. It does not clean up
-// an ambiguous attempt: JetStream can create a partial stream before EOF.
-func restoreStreamBundle(ctx context.Context, nc *nats.Conn, name string, src io.ReaderAt, size int64, cut *streamRecoveryCut) error {
-	if cut != nil {
-		if cut.StreamAt.IsZero() || cut.RDBAt.IsZero() || cut.TSDBAt.IsZero() {
-			return fmt.Errorf("stream checkpoint and both database recovery points are required")
-		}
-		if cut.StreamAt.After(cut.RDBAt) {
-			return fmt.Errorf("stream checkpoint is newer than the relational recovery point")
-		}
-		if cut.StreamAt.After(cut.TSDBAt) {
-			return fmt.Errorf("stream checkpoint is newer than the timescale recovery point")
-		}
-	}
-	if !restoreSubjectToken(name) {
-		return fmt.Errorf("invalid restore stream name %q", name)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-
-	archive, err := prepareStreamBundle(ctx, name, src, size)
-	if err != nil {
-		return err
-	}
-	return archive.restore(ctx, nc, name)
-}
-
 type preparedStreamBundle struct {
 	native  *zip.File
 	request streamRestoreRequest
@@ -101,16 +63,13 @@ func prepareStreamBundle(ctx context.Context, name string, src io.ReaderAt, size
 		return prepared, err
 	}
 	digest := sha256.New()
-	want, err := readStreamArchive(ctx, io.TeeReader(native, digest), request.MaxAge)
+	want, err := readStreamArchive(ctx, io.TeeReader(native, digest))
 	native.Close()
 	if err != nil {
 		return prepared, fmt.Errorf("stream %q archive: %w", name, err)
 	}
 	if want.bounds != request.bounds {
 		return prepared, fmt.Errorf("stream %q archive and metadata disagree on sequence bounds or message count", name)
-	}
-	if want.expired != 0 {
-		return prepared, fmt.Errorf("stream %q: %d archived message(s) expired under its retention settings", name, want.expired)
 	}
 	return preparedStreamBundle{native: nativeFile, request: request, want: want, digest: digest.Sum(nil)}, nil
 }
@@ -133,7 +92,19 @@ func (b preparedStreamBundle) verify(ctx context.Context, nc *nats.Conn, name st
 	if err := waitForRestoredConsumers(ctx, nc, name, b.request.replicas, b.want); err != nil {
 		return fmt.Errorf("read back stream %q: %w", name, err)
 	}
-	return verifyRestoredStream(ctx, nc, name, b.request, b.want)
+	native, err := b.native.Open()
+	if err != nil {
+		return err
+	}
+	defer native.Close()
+	digest := sha256.New()
+	if err := verifyRestoredStream(ctx, nc, name, b.request, io.TeeReader(native, digest)); err != nil {
+		return err
+	}
+	if !bytes.Equal(digest.Sum(nil), b.digest) {
+		return fmt.Errorf("stream %q archive changed after preflight", name)
+	}
+	return nil
 }
 
 type streamRestoreRequest struct {
@@ -141,8 +112,9 @@ type streamRestoreRequest struct {
 	State  json.RawMessage `json:"state"`
 	MaxAge time.Duration   `json:"-"`
 
-	bounds   streamBounds
-	replicas int
+	bounds      streamBounds
+	replicas    int
+	allowMsgTTL bool
 }
 
 func readRestoreMetadata(r io.Reader, name string) (streamRestoreRequest, error) {
@@ -183,6 +155,7 @@ func readRestoreMetadata(r io.Reader, name string) (streamRestoreRequest, error)
 	request.MaxAge = config.MaxAge
 	request.bounds = streamBounds{state.FirstSeq, state.LastSeq, state.Msgs}
 	request.replicas = config.Replicas
+	request.allowMsgTTL = config.AllowMsgTTL
 	return request, nil
 }
 
@@ -326,9 +299,14 @@ func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string,
 	return nil
 }
 
-func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, request streamRestoreRequest, want streamArchiveEvidence) error {
-	// A fresh broker snapshot verifies sequence gaps and original message
-	// bytes in one streaming read.
+func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, request streamRestoreRequest, original io.Reader) error {
+	want, err := openStreamArchive(ctx, original)
+	if err != nil {
+		return fmt.Errorf("read archived stream %q: %w", name, err)
+	}
+	// Use one cutoff before requesting the broker snapshot. A record that
+	// expires during the read can be re-verified on the next attempt.
+	snapshotAt := time.Now()
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	var metadata []byte
@@ -337,7 +315,10 @@ func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, reque
 		writer.CloseWithError(err)
 		done <- err
 	}()
-	got, err := readStreamArchive(ctx, reader, request.MaxAge)
+	got, err := openStreamArchive(ctx, reader)
+	if err == nil {
+		err = compareRestoredMessages(ctx, want, got, request, snapshotAt)
+	}
 	reader.CloseWithError(err)
 	snapshotErr := <-done
 	if err != nil {
@@ -353,11 +334,58 @@ func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, reque
 	if !bytes.Equal(request.Config, live.Config) {
 		return fmt.Errorf("read back stream %q: restored configuration differs", name)
 	}
-	if !sameRestoredBounds(got.bounds, want.bounds) || !sameRestoredBounds(live.bounds, got.bounds) || got.messageDigest != want.messageDigest || got.expired != 0 {
-		return fmt.Errorf("read back stream %q: archived messages or sequences differ (saved %d, restored %d; check retention and expiry)", name, want.bounds.messages, got.bounds.messages)
+	if !sameRestoredBounds(live.bounds, got.bounds) {
+		return fmt.Errorf("read back stream %q: snapshot archive and metadata disagree on sequence bounds or message count", name)
 	}
 	if !maps.Equal(got.consumers, want.consumers) {
 		return fmt.Errorf("read back stream %q: restored consumer configuration or progress differs", name)
+	}
+	return nil
+}
+
+func compareRestoredMessages(ctx context.Context, want, got *streamArchiveReader, request streamRestoreRequest, snapshotAt time.Time) error {
+	mismatch := func() error {
+		return fmt.Errorf("archived messages or sequences differ (saved %d, restored %d; check retention and expiry)", want.bounds.messages, got.bounds.messages)
+	}
+	if got.bounds.last != want.bounds.last {
+		return mismatch()
+	}
+	// Match every live message against its original bytes. A missing record
+	// is acceptable only if its archived timestamp and retention permit it.
+	actual, actualErr := got.next(ctx)
+	first := actual.sequence
+	for {
+		if actualErr != nil && actualErr != io.EOF {
+			return actualErr
+		}
+		expected, err := want.next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if actualErr == nil && actual.sequence == expected.sequence {
+			if actual.digest != expected.digest {
+				return mismatch()
+			}
+			actual, actualErr = got.next(ctx)
+			continue
+		}
+		if (actualErr == nil && actual.sequence < expected.sequence) || !expected.expiredAt(snapshotAt, request) {
+			return mismatch()
+		}
+	}
+	if actualErr != io.EOF {
+		return mismatch()
+	}
+	if want.bounds.messages == got.bounds.messages {
+		first = want.bounds.first
+	} else if first == 0 {
+		first = want.bounds.last + 1
+	}
+	if !sameRestoredBounds(got.bounds, streamBounds{first, want.bounds.last, got.bounds.messages}) {
+		return mismatch()
 	}
 	return nil
 }

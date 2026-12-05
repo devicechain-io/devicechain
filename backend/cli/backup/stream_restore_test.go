@@ -6,6 +6,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"io"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -40,6 +41,14 @@ func restoreTestBroker(t *testing.T, nodes int, configure ...func(*server.Option
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	return nc
+}
+
+func restoreStreamBundle(ctx context.Context, nc *nats.Conn, name string, src io.ReaderAt, size int64) error {
+	bundle, err := prepareStreamBundle(ctx, name, src, size)
+	if err != nil {
+		return err
+	}
+	return bundle.restore(ctx, nc, name)
 }
 
 func TestNativeStreamRestoreRoundTrip(t *testing.T) {
@@ -78,7 +87,7 @@ func TestNativeStreamRestoreRoundTrip(t *testing.T) {
 			defer cancel()
 			var bundle bytes.Buffer
 			require.NoError(t, streamBundle(ctx, source, "events", &bundle))
-			require.NoError(t, restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil))
+			require.NoError(t, restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len())))
 			info, err := restored.StreamInfo("events")
 			require.NoError(t, err)
 			require.Equal(t, tc.nodes, info.Config.Replicas)
@@ -96,7 +105,7 @@ func TestNativeStreamRestoreRoundTrip(t *testing.T) {
 			require.Equal(t, uint64(1), consumer.AckFloor.Stream)
 			require.Equal(t, uint64(1), consumer.AckFloor.Consumer)
 			require.Zero(t, consumer.NumAckPending)
-			require.Error(t, restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil))
+			require.Error(t, restoreStreamBundle(ctx, target, "events", bytes.NewReader(bundle.Bytes()), int64(bundle.Len())))
 			stillThere, err := restored.GetMsg("events", 3)
 			require.NoError(t, err)
 			require.Equal(t, got, stillThere)
@@ -108,7 +117,7 @@ func TestNativeStreamRestoreRoundTrip(t *testing.T) {
 			require.NoError(t, js.PurgeStream("empty"))
 			bundle.Reset()
 			require.NoError(t, streamBundle(ctx, source, "empty", &bundle))
-			require.NoError(t, restoreStreamBundle(ctx, target, "empty", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil))
+			require.NoError(t, restoreStreamBundle(ctx, target, "empty", bytes.NewReader(bundle.Bytes()), int64(bundle.Len())))
 			info, err = restored.StreamInfo("empty")
 			require.NoError(t, err)
 			require.Zero(t, info.State.Msgs)
@@ -142,7 +151,7 @@ func TestNativeStreamRestoreNeverWritten(t *testing.T) {
 			defer cancel()
 			var bundle bytes.Buffer
 			require.NoError(t, streamBundle(ctx, source, "unused", &bundle))
-			restoreErr := restoreStreamBundle(ctx, target, "unused", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil)
+			restoreErr := restoreStreamBundle(ctx, target, "unused", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
 			info, err = restored.StreamInfo("unused")
 			require.NoError(t, err)
 			require.Equal(t, uint64(1), info.State.FirstSeq)
@@ -158,10 +167,8 @@ func TestNativeStreamRestoreNeverWritten(t *testing.T) {
 			require.NoError(t, snapshot(ctx, source, "unused", &native, &metadata))
 			request, err := readRestoreMetadata(bytes.NewReader(metadata), "unused")
 			require.NoError(t, err)
-			want, err := readStreamArchive(ctx, &native, request.MaxAge)
-			require.NoError(t, err)
-			require.Equal(t, uint64(1), want.bounds.messages)
-			require.ErrorContains(t, verifyRestoredStream(ctx, target, "unused", request, want), "archived messages or sequences differ")
+			require.Equal(t, uint64(1), request.bounds.messages)
+			require.ErrorContains(t, verifyRestoredStream(ctx, target, "unused", request, &native), "archived messages or sequences differ")
 		})
 	}
 }
