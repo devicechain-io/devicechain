@@ -3823,6 +3823,30 @@ type DeviceCredentialSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""A certificate replacement pinned on an existing device."""
+type DeviceCertificateRenewal {
+    """Cursor for reading older renewals."""
+    id: ID!
+    """Token of the credential being replaced."""
+    predecessorToken: String!
+    """Token of the replacement credential pinned beside it."""
+    replacementToken: String!
+    """Certificate fingerprint of the predecessor."""
+    predecessorFingerprint: String!
+    """Certificate fingerprint of the replacement."""
+    replacementFingerprint: String!
+    """When the predecessor's certificate expires, as an RFC 3339 timestamp."""
+    predecessorExpiresAt: String!
+    """When the replacement was pinned, as an RFC 3339 timestamp."""
+    createdAt: String!
+    """When the device first connected with the replacement, as an RFC 3339 timestamp; null until it has."""
+    firstUsedAt: String
+    """When the predecessor's credential was retired."""
+    retiredAt: String
+    """When this unused replacement was removed."""
+    supersededAt: String
+}
+
 """
 One append-only record of a physical unit swap: the failed hardware was retired and a new unit bound
 to the same logical device identity, so the device's events, alarms, relationships, group membership
@@ -4129,6 +4153,12 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     profile that authenticates by secret. A certificate profile has no provision secret.
     """
     trustAnchor: DeviceTrustAnchor
+    """Preview. Whether this certificate profile allows in-place renewal."""
+    x509RenewalEnabled: Boolean!
+    """Preview. Seconds after expiry during which a predecessor may authorize renewal."""
+    x509RenewalGraceSeconds: Int!
+    """Preview. Whether the first successful grant retires the predecessor before its expiry."""
+    x509RetireOnFirstUse: Boolean!
 }
 
 """
@@ -4247,6 +4277,19 @@ input ProvisioningProfileUpdateRequest {
     an anchor on a profile that authenticates by secret.
     """
     trustAnchorToken: String
+}
+
+"""
+Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+their stored values. Explicit nulls are refused.
+"""
+input X509RenewalPolicyInput {
+    """Enable or disable in-place certificate renewal. New profiles default to disabled."""
+    enabled: Boolean
+    """Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero."""
+    graceSeconds: Int
+    """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
+    retireOnFirstUse: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -6997,12 +7040,25 @@ type ControlAdmissionEntry {
     claimToken: String
 }
 
+"""Deletion and reuse status for a device token in the caller's tenant."""
+type DeviceTokenQuarantine {
+    """The deletion generation to supply when authorizing certificate recovery."""
+    deletionGeneration: ID!
+    """Whether ordinary creation is currently refused for this token."""
+    quarantined: Boolean!
+}
+
 """
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """The token's current deletion generation and quarantine state, or null when no deletion record exists. Requires device:write."""
+    deviceTokenQuarantine(
+        """The device token whose deletion record to look up."""
+        token: String!
+    ): DeviceTokenQuarantine
     """Preview. One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
     controlClaim(
         """Preview. The token of the claim."""
@@ -7082,6 +7138,28 @@ type Query {
         """Preview. Maximum number of devices on the page, from 1 to 5000."""
         first: Int!
     ): FleetTargetMemberPage!
+    """
+    Preview. Counts the devices of a target by one dimension. The target is a fleet target snapshot
+    or a device group; the devices counted are the ones in it that the caller can read now, so a
+    scoped member is counted only the devices its access reaches. A snapshot device that has since
+    been deleted is not counted. At most first buckets are returned, largest first; the devices of
+    every further value are added up in otherCount, so the counts always sum to deviceCount. A
+    target with no devices returns no buckets, not an error. The devices are read in chunks, not
+    at one instant. Refused with INVALID_REQUEST when the target does not name exactly one source,
+    with SNAPSHOT_NOT_FOUND or SNAPSHOT_INCOMPLETE for a snapshot that is not a readable set, with
+    the group codes (GROUP_NOT_FOUND, GROUP_NOT_PUBLISHED and the others) for a group that cannot
+    be read as a device set, and with TARGET_TOO_LARGE for a group of more than 100000 devices.
+    Requires device:read. A large target reads every device; call it when you need the answer and
+    do not poll it.
+    """
+    fleetStateSummary(
+        """Preview. The devices to count."""
+        target: FleetStateTargetInput!
+        """Preview. What to count the devices by."""
+        groupBy: FleetStateDimension!
+        """Preview. Maximum number of buckets, from 1 to 200. Omitted or null is 50."""
+        first: Int
+    ): FleetStateSummary!
     """(Preview: may change in a minor release.) Read automation protection settings. Requires device:read and an unscoped caller; an unknown profile returns NOT_FOUND."""
     automationReviewPolicy(
         """(Preview: may change in a minor release.) The profile token."""
@@ -7377,6 +7455,8 @@ type Query {
         target: IntentSeamTargetInput!
         """Preview. The configuration key."""
         key: String!
+        """Preview. Maximum devices to observe, from 1 to 100,000. If omitted, the bound is 10,000."""
+        observationBound: Int
     ): ConfigurationKeyStateDigest!
     """
     Preview. For platform services only, as configurationKeyStateDigest. One page of the rows
@@ -7923,6 +8003,15 @@ type Query {
         """The facets the listed device credentials must match, and the page to return."""
         criteria: DeviceCredentialSearchCriteria!
     ): DeviceCredentialSearchResults!
+    """A device's certificate renewals, newest first. Requires device:write."""
+    deviceCertificateRenewals(
+        """Token of the device whose renewals are listed."""
+        deviceToken: String!
+        """Exclusive cursor returned by a previous page."""
+        beforeId: ID
+        """Defaults to 100 and is capped at 1000."""
+        pageSize: Int
+    ): [DeviceCertificateRenewal!]!
     """
     Lists device replacement records, newest first, optionally narrowed to one device. There is no
     by-id or by-token query: a replacement is never addressed on its own, only read as part of a
@@ -9032,7 +9121,30 @@ type Mutation {
     createDevice(
         """The new device's fields. Although the schema lets it be omitted, a call without it fails."""
         request: DeviceCreateRequest
+        """Allows early reuse after the broker drain, when a token is still in quarantine. Audited and requires device:write."""
+        overrideQuarantine: Boolean
+        """The deletion generation to override. Required with overrideQuarantine."""
+        deletionGeneration: ID
     ): Device!
+
+    """
+    Authorizes one early re-registration for the exact deleted token and certificate.
+    Requires device:write. The broker drain must still finish before registration.
+    """
+    recoverDeletedCertificateToken(
+        """The deleted device token to authorize for re-registration."""
+        deviceToken: String!
+        """The hexadecimal SHA-256 fingerprint of the certificate allowed to re-register."""
+        certificateFingerprint: String!
+        """The generation returned by deviceTokenQuarantine for this deletion."""
+        deletionGeneration: ID!
+    ): Boolean!
+
+    """Removes certificate pins and ends sessions while keeping the device row. Requires device:write."""
+    resetDeviceCertificates(
+        """The token of the existing device whose certificate pins to remove."""
+        deviceToken: String!
+    ): Int!
     """
     Creates up to 1000 devices of one type from templates, in one transaction: every
     device is created, or none is (an invalid template, a rendered token that repeats or is
@@ -9311,6 +9423,16 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: ProvisioningProfileUpdateRequest!
+    ): ProvisioningProfile!
+    """
+    Preview. Updates the in-place renewal policy for a certificate provisioning profile.
+    Requires device:write.
+    """
+    setProvisioningProfileRenewal(
+        """Token of the certificate provisioning profile."""
+        token: String!
+        """The renewal settings to change."""
+        input: X509RenewalPolicyInput!
     ): ProvisioningProfile!
     """
     Deletes a provisioning profile outright. Refused while any credential it issued still exists,
@@ -10270,6 +10392,59 @@ input FleetTargetSnapshotRequest {
   groupToken: String
   """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group."""
   groupVersion: Int
+}
+
+# Fleet state summaries (Preview)
+"""Preview. What a fleet state summary counts devices by. More dimensions may be added."""
+enum FleetStateDimension {
+  """
+  Preview. How the configuration a device last reported compares with the configuration currently
+  desired of it, which is its newest configuration revision. The values are IN_SYNC (it reported
+  APPLIED for the current revision and digest), PENDING (it has reported, but not a verdict on the
+  current revision: its report is about an older revision, says RECEIVED, or carries another
+  digest), REJECTED (it reported REJECTED for the current revision and digest), NEVER_REPORTED (a
+  revision is desired and the device has reported on none) and NOT_CONFIGURED (no configuration
+  revision exists for the device). A device that applied an older revision is PENDING, not IN_SYNC.
+  """
+  CONFIG_SYNC
+  """Preview. The token of the device's type."""
+  DEVICE_TYPE
+}
+
+"""Preview. The devices a fleet state summary counts. Exactly one of snapshotToken and groupToken is given."""
+input FleetStateTargetInput {
+  """Preview. Token of a complete fleet target snapshot: the devices frozen in it."""
+  snapshotToken: String
+  """Preview. Token of a device group: the devices it contains now."""
+  groupToken: String
+  """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group and with snapshotToken."""
+  groupVersion: Int
+}
+
+"""Preview. One value of the dimension and the number of devices that have it."""
+type FleetStateBucket {
+  """Preview. The value: a CONFIG_SYNC value, or a device type token."""
+  value: String!
+  """Preview. Number of counted devices with this value. Never zero."""
+  count: Int!
+}
+
+"""Preview. The devices of a target counted by one dimension."""
+type FleetStateSummary {
+  """Preview. The dimension the devices were counted by."""
+  groupBy: FleetStateDimension!
+  """Preview. When the count began, RFC 3339."""
+  asOf: String!
+  """Preview. The published group version the devices were read from: the snapshot's, or the one a group target was read at. Null for a static group."""
+  groupVersion: Int
+  """Preview. Number of devices counted: the sum of every bucket's count and otherCount."""
+  deviceCount: Int!
+  """Preview. The values with the most devices, by count descending and then by value. Empty when no device was counted."""
+  buckets: [FleetStateBucket!]!
+  """Preview. Number of counted devices whose value is not in buckets because of the bucket limit. Zero when truncatedBuckets is false."""
+  otherCount: Int!
+  """Preview. True when more values exist than buckets holds; their devices are counted in otherCount."""
+  truncatedBuckets: Boolean!
 }
 
 # Fleet operation readiness (Preview)
