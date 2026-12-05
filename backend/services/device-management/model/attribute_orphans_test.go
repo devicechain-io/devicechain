@@ -17,8 +17,8 @@ import (
 
 // The owner checks exactly as the orphan probes spell them.
 const (
-	orphanAttributeOwnerMissing  = "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"
-	orphanGenerationOwnerMissing = "(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL"
+	orphanAttributeOwnerMissing  = attributeOwnerMissing
+	orphanGenerationOwnerMissing = generationOwnerMissing
 )
 
 func testAttributeOrphanSweep(t *testing.T, api *Api, ctx context.Context, dev *Device) {
@@ -163,7 +163,7 @@ func TestAttributeOrphanSweepMixedCandidatesSQLite(t *testing.T) {
 	live, deleted := false, false
 	for _, q := range candidates {
 		require.Contains(t, q, "LIMIT")
-		require.Contains(t, q, "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL")
+		require.Contains(t, q, orphanAttributeOwnerMissing)
 		if strings.Contains(q, "deleted_at IS NOT NULL") {
 			deleted = true
 		} else {
