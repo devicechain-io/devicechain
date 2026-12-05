@@ -8,26 +8,32 @@ import (
 	"crypto/rand"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // LocalCreditHolder owns the requests and counters for one publishing incarnation.
 // Only replies to requests issued by this holder can install counters.
 type LocalCreditHolder struct {
-	api    *Api
 	name   string
 	mu     sync.Mutex
-	open   map[string]*LocalCredits
+	open   map[string]localCreditRequest
 	closed map[string]struct{}
 	fenced bool
 }
 
-const localClosedLimit = 1024
-
-func NewLocalCreditHolder(api *Api, holder string) *LocalCreditHolder {
-	return &LocalCreditHolder{api: api, name: holder, open: make(map[string]*LocalCredits), closed: make(map[string]struct{})}
+type localCreditRequest struct {
+	deadline time.Time
+	credits  *LocalCredits
 }
 
-// Request registers a fresh issue ID. Retries use the returned request unchanged.
+const localClosedLimit = 1024
+
+func NewLocalCreditHolder(_ *Api, holder string) *LocalCreditHolder {
+	return &LocalCreditHolder{name: holder, open: make(map[string]localCreditRequest), closed: make(map[string]struct{})}
+}
+
+// Request registers a fresh issue ID and starts its monotonic lease timer before the
+// authority can issue it. Retries reuse the request and its original deadline.
 func (h *LocalCreditHolder) Request(scope string, tokens int64) ReplayQuotaIssue {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -35,7 +41,7 @@ func (h *LocalCreditHolder) Request(scope string, tokens int64) ReplayQuotaIssue
 		return ReplayQuotaIssue{}
 	}
 	id := rand.Text()
-	h.open[id] = nil
+	h.open[id] = localCreditRequest{deadline: time.Now().Add(replayQuotaLeaseTTL)}
 	return ReplayQuotaIssue{RequestID: id, Holder: h.name, Scope: scope, Tokens: tokens}
 }
 
@@ -43,7 +49,7 @@ func (h *LocalCreditHolder) Request(scope string, tokens int64) ReplayQuotaIssue
 func (h *LocalCreditHolder) CancelRequest(req ReplayQuotaIssue) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.open[req.RequestID] == nil {
+	if h.open[req.RequestID].credits == nil {
 		delete(h.open, req.RequestID)
 	}
 }
@@ -64,11 +70,12 @@ func (h *LocalCreditHolder) Accept(r ReplayQuotaReservation) *LocalCredits {
 	c := &LocalCredits{Reservation: r, holder: h}
 	c.remaining.Store(stoppedCredits)
 
-	active, requested := h.open[r.RequestID]
+	request, requested := h.open[r.RequestID]
 	_, closed := h.closed[r.ID]
 	if h.fenced || !requested || closed || r.Holder != h.name || r.ID == "" {
 		return c
 	}
+	active := request.credits
 	if active != nil && r.ID != active.Reservation.ID {
 		return c
 	}
@@ -84,8 +91,10 @@ func (h *LocalCreditHolder) Accept(r ReplayQuotaReservation) *LocalCredits {
 	if active != nil {
 		return active
 	}
+	c.deadline = request.deadline
 	c.remaining.Store(r.Tokens)
-	h.open[r.RequestID] = c
+	request.credits = c
+	h.open[r.RequestID] = request
 	return c
 }
 
@@ -94,9 +103,9 @@ func (h *LocalCreditHolder) Fence() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.fenced = true
-	for _, c := range h.open {
-		if c != nil {
-			c.stopLocked()
+	for _, request := range h.open {
+		if request.credits != nil {
+			request.credits.stopLocked()
 		}
 	}
 	clear(h.open)
@@ -108,44 +117,41 @@ func (h *LocalCreditHolder) Fence() {
 type LocalCredits struct {
 	Reservation ReplayQuotaReservation
 	holder      *LocalCreditHolder
+	deadline    time.Time
 	remaining   atomic.Int64
 	spent       int64 // guarded by holder.mu
 }
 
 const stoppedCredits = -1
 
-// Spend takes n tokens, or none if the grant cannot be used. Check the primary before
-// spending so an idle holder learns of promotion even if its grant was lost in failover.
-// This read does not mutate the ledger or take the tenant quota lock.
-func (c *LocalCredits) Spend(ctx context.Context, n int64) bool {
-	if n < 0 || c.remaining.Load() < n {
-		return false
-	}
-	epoch, err := replayQuotaEpoch(c.holder.api.RDB.DB(ctx))
-	if err != nil {
-		return false
-	}
-	if epoch != c.Reservation.Epoch {
-		c.Stop()
+// Spend admits n tokens using the local counter and lease deadline.
+func (c *LocalCredits) Spend(_ context.Context, n int64) bool {
+	if n < 0 {
 		return false
 	}
 	for {
 		left := c.remaining.Load()
-		if left < n || left == stoppedCredits {
+		if left < n || !c.leaseActive() {
 			return false
 		}
 		if c.remaining.CompareAndSwap(left, left-n) {
-			return true
+			// Burn the debit if the lease expired during the attempt.
+			return c.leaseActive()
 		}
 	}
 }
 
-// Remaining reports what can still be spent. It is zero once spending has stopped.
+func (c *LocalCredits) leaseActive() bool { return time.Now().Before(c.deadline) }
+
+// Remaining reports what can still be spent before the lease expires.
 func (c *LocalCredits) Remaining() int64 {
+	if !c.leaseActive() {
+		return 0
+	}
 	return max(c.remaining.Load(), 0)
 }
 
-// Stop ends spending and reports how many tokens were spent. Every later Spend fails, and a
+// Stop ends spending and reports how many tokens were debited. Every later Spend fails, and a
 // later Stop reports the same total.
 func (c *LocalCredits) Stop() int64 {
 	c.holder.mu.Lock()

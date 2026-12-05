@@ -22,18 +22,18 @@ import (
 //
 //   - Refill adds R per second of store-clock time to F, capped at B − E. Only refill creates
 //     tokens.
-//   - Issuing a live reservation moves tokens from F to E. The holder spends them locally
-//     (LocalCredits) after checking that the grant's database epoch is still current.
+//   - Issuing a live reservation checks the database epoch and moves tokens from F to E.
+//     The holder spends them locally until its lease expires.
 //   - Closing a reservation reduces E and burns whatever the holder did not spend. Nothing is
 //     ever returned to F. A reservation closes only when its holder says it has irreversibly
 //     stopped spending it, or when the holder's publishing identity has been fenced. An
 //     expired timer, a crashed holder or an ambiguous acknowledgement alone never closes one.
 //   - Replay debits F in the same transaction as its event write and its claim settlement.
 //
-// F plus everything a holder can still spend is at most B. A database epoch change fences
-// outstanding grants and starts with F = E = 0. That discards both the elapsed time across
-// the change and any free balance recovered from a replica that missed acknowledged grants.
-// Within an epoch, admissions are bounded by B + R × elapsed according to the store clock.
+// Within an epoch, F plus everything a holder can still spend is at most B. A database epoch
+// change fences prior reservations in the ledger and starts with F = E = 0. Local leases
+// may still be in use, including leases whose debits were lost in promotion. Refill starts
+// after those leases are guaranteed to expire, preserving B + R × elapsed across the change.
 
 const (
 	ReplayQuotaOpen   = "OPEN"
@@ -48,6 +48,9 @@ const (
 
 	// ReplayLiveReserveFraction of the burst is held back from replay for live demand.
 	ReplayLiveReserveFraction = 0.1
+
+	// replayQuotaLeaseTTL bounds local spending and sets the minimum hold after promotion.
+	replayQuotaLeaseTTL = 5 * time.Second
 
 	// ReplayQuotaReservationRetention is the minimum age for pruning after close.
 	// The request binding also remains until its holder is fenced.
@@ -99,8 +102,8 @@ type ReplayQuotaAccount struct {
 
 func (ReplayQuotaAccount) AuditExempt() bool { return true }
 
-// ReplayQuotaReservation binds tokens to one process incarnation, tenant, source scope and
-// quota generation.
+// ReplayQuotaReservation leases tokens to one process incarnation, tenant, source scope and
+// quota generation. An expired lease remains accounted for until closed.
 type ReplayQuotaReservation struct {
 	TenantId    string `gorm:"primaryKey;size:128"`
 	ID          string `gorm:"primaryKey;size:32"`
@@ -270,14 +273,12 @@ func updateReplayQuotaLocked(ctx context.Context, tx *gorm.DB, ceiling ReplayQuo
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if account.Generation == 0 {
-		account.Generation, account.RatePerSecond, account.Burst = 1, ceiling.RatePerSecond, float64(ceiling.Burst)
-		account.Epoch, account.RefillAt = epoch, now
+	if account.Generation == 0 && strings.HasPrefix(epoch, replayQuotaInitialTimeline) {
 		// A promoted primary may have lost the account along with the first debit
 		// or grant. Only an initial timeline can safely seed an unobserved burst.
-		if strings.HasPrefix(epoch, replayQuotaInitialTimeline) {
-			account.Free = account.Burst
-		}
+		account.Generation, account.RatePerSecond, account.Burst = 1, ceiling.RatePerSecond, float64(ceiling.Burst)
+		account.Epoch, account.RefillAt = epoch, now
+		account.Free = account.Burst
 	} else if account.Epoch != epoch {
 		if err := db.Model(&ReplayQuotaReservation{}).
 			Where("tenant_id = ? AND state = ?", tenant, ReplayQuotaOpen).
@@ -285,7 +286,9 @@ func updateReplayQuotaLocked(ctx context.Context, tx *gorm.DB, ceiling ReplayQuo
 			return nil, time.Time{}, err
 		}
 		account.Generation++
-		account.Epoch, account.RefillAt = epoch, now
+		// Persist the end of the hold as the refill origin. Both issuance and replay
+		// have zero free credits until after that time, even across retries or replicas.
+		account.Epoch, account.RefillAt = epoch, now.Add(replayQuotaLeaseTTL)
 		account.Free, account.Reserved = 0, 0
 	} else {
 		account.refill(now)

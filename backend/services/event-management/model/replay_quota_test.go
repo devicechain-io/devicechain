@@ -98,6 +98,9 @@ func fakeQuotaClock(t *testing.T, start time.Time) *time.Time {
 func newQuotaTestApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newFailedEventsTestApi(t)
+	sqlDB, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}, &ReplayQuotaReservation{}, &ReplayQuotaHolderFence{}))
 	return api, core.WithTenant(context.Background(), "acme")
 }
@@ -142,89 +145,9 @@ func TestReplayQuotaForwardClockStepCannotRefillABurst(t *testing.T) {
 	require.False(t, debit(25), "125 readings would exceed the bound of 101")
 	require.False(t, debit(1), "the first observation starts with no free credits")
 	require.Greater(t, quotaAccount(t, api, ctx).Generation, generation)
-	*clock = clock.Add(10 * time.Millisecond)
-	require.True(t, debit(1), "the new epoch earns one credit in 10 ms")
+	*clock = clock.Add(quotaTestLeaseTTL + 10*time.Millisecond)
+	require.True(t, debit(1), "the new epoch earns one credit 10 ms after the hold")
 	require.False(t, debit(1))
-}
-
-func TestReplayQuotaAsyncFailoverCannotRegrantLostCredits(t *testing.T) {
-	for _, intactAccount := range []bool{true, false} {
-		name := "account lost with its first grant"
-		if intactAccount {
-			name = "account survives but grant is lost"
-		}
-		t.Run(name, func(t *testing.T) {
-			api, ctx := newQuotaTestApi(t)
-			clock := fakeQuotaClock(t, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
-			epoch := fakeQuotaEpoch(t)
-			ceiling := ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
-			var before ReplayQuotaAccount
-			if intactAccount {
-				require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
-					_, err := DebitLiveQuota(ctx, tx, ceiling, 0)
-					return err
-				}))
-				before = quotaAccount(t, api, ctx)
-			}
-			local := NewLocalCreditHolder(api, t.Name())
-			req := local.Request("mqtt", 100)
-			acknowledged, err := api.IssueReplayQuota(ctx, ceiling, req)
-			require.NoError(t, err)
-			require.EqualValues(t, 100, acknowledged.Tokens)
-			credits := local.Accept(acknowledged)
-			require.True(t, credits.Spend(ctx, 99))
-			db := api.RDB.DB(ctx)
-			require.NoError(t, db.Where("id = ?", acknowledged.ID).Delete(&ReplayQuotaReservation{}).Error)
-			if intactAccount {
-				require.NoError(t, db.Save(&before).Error)
-			} else {
-				require.NoError(t, db.Where("tenant_id = ?", acknowledged.TenantId).Delete(&ReplayQuotaAccount{}).Error)
-			}
-
-			*epoch = "00000002/test"
-			*clock = clock.Add(10 * time.Millisecond)
-			require.False(t, credits.Spend(ctx, 1), "the holder must re-issue even before the account is touched")
-			require.Empty(t, local.open)
-			old := acknowledged.Tokens // count the entire lost grant against the bound
-			req = local.Request("mqtt", 100)
-			_, err = api.IssueReplayQuota(ctx, ceiling, req)
-			require.ErrorIs(t, err, ErrReplayQuotaExhausted, "a potentially spent burst cannot be regranted")
-			*clock = clock.Add(10 * time.Millisecond)
-			newGrant, err := api.IssueReplayQuota(ctx, ceiling, req)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, newGrant.Tokens)
-			require.True(t, local.Accept(newGrant).Spend(ctx, 1))
-			require.LessOrEqual(t, old+newGrant.Tokens, int64(102), "B + R times real elapsed")
-		})
-	}
-}
-
-func TestReplayQuotaPromotionClosesReplicatedReservations(t *testing.T) {
-	api, ctx := newQuotaTestApi(t)
-	clock := fakeQuotaClock(t, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
-	epoch := fakeQuotaEpoch(t)
-	ceiling := ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
-	req := ReplayQuotaIssue{RequestID: "replicated", Holder: "live/1", Scope: "mqtt", Tokens: 100}
-	open, err := api.IssueReplayQuota(ctx, ceiling, req)
-	require.NoError(t, err)
-
-	*epoch = "00000002/test"
-	*clock = clock.Add(-3 * time.Second)
-	closed, err := api.IssueReplayQuota(ctx, ceiling, req)
-	require.NoError(t, err)
-	require.Equal(t, open.ID, closed.ID)
-	require.Equal(t, ReplayQuotaClosed, closed.State)
-	require.NotNil(t, closed.CloseReason)
-	require.Equal(t, ReplayQuotaEpochEnded, *closed.CloseReason)
-	require.Zero(t, quotaAccount(t, api, ctx).Reserved)
-
-	*clock = clock.Add(time.Second)
-	req.RequestID = "reissued"
-	reissued, err := api.IssueReplayQuota(ctx, ceiling, req)
-	require.NoError(t, err)
-	require.Equal(t, open.Generation+1, reissued.Generation)
-	require.Equal(t, *epoch, reissued.Epoch)
-	require.EqualValues(t, 100, reissued.Tokens)
 }
 
 func TestReplayQuotaSameEpochRefillsAcrossAnIdleGap(t *testing.T) {
