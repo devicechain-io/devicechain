@@ -122,6 +122,10 @@ type Api struct {
 	tokenPruneToken  string
 	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
 	tokenWindow tokenWindowCache
+	// tokenDownstream tracks each deleting generation's stream cuts on this replica.
+	tokenDownstream tokenDownstreamProgress
+	// Tests can exercise early release before the instance-wide fence is implemented.
+	tokenQuarantineFenceForTest bool
 
 	deviceGenerationInvalidator atomic.Pointer[deviceGenerationInvalidator]
 

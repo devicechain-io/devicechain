@@ -99,11 +99,14 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 	if _, _, err := c.DeviceOf(ctx, "tenant", "device"); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, _, err := c.TokenIncarnationOpened(ctx, "tenant", "device"); err != nil {
+		t.Fatal(err)
+	}
 	version := int32(2)
 	for _, v := range []*int32{nil, &version} {
 		if _, err := c.ResolveGroupTargets(core.WithTenant(ctx, "tenant"), "group", v, "cursor", 10); err != nil {
 			t.Fatal(err)
 		}
 	}
-	validateDocuments(t, r.calls, map[string]int{"device-management": 3})
+	validateDocuments(t, r.calls, map[string]int{"device-management": 4})
 }

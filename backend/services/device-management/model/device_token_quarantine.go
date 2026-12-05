@@ -430,6 +430,7 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	if len(rows) > 0 {
 		api.tokenWindow.get(ctx, api.TokenQuarantine, rows[0].TenantId, true)
 	}
+	fenced := api.tokenQuarantineRolloutFenceRaised()
 	var failures error
 	for _, key := range rows {
 		if err := ctx.Err(); err != nil {
@@ -437,17 +438,24 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 		}
 		api.tokenPruneTenant, api.tokenPruneToken = key.TenantId, key.Token
 		var liveWindow time.Duration
+		var drainedEarly bool
 		if !key.draining() {
-			if window, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, key.TenantId, false); !ok ||
-				api.deletionNow().Before(key.reuseDeadline(window)) {
+			window, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, key.TenantId, false)
+			if !ok {
 				continue
 			}
-			// Read retention immediately before attempting expiry, outside the token lock
-			// so a create for this token can still refuse while the broker is slow.
-			var ok bool
-			liveWindow, ok = api.tokenWindow.refresh(ctx, api.TokenQuarantine, key.TenantId, true)
-			if !ok || api.deletionNow().Before(key.reuseDeadline(liveWindow)) {
-				continue
+			if api.deletionNow().Before(key.reuseDeadline(window)) {
+				drainedEarly = fenced && api.downstreamDrainedEarly(ctx, &key)
+				if !drainedEarly {
+					continue
+				}
+			} else {
+				// Read retention immediately before attempting expiry, outside the token lock
+				// so a create for this token can still refuse while the broker is slow.
+				liveWindow, ok = api.tokenWindow.refresh(ctx, api.TokenQuarantine, key.TenantId, true)
+				if !ok || api.deletionNow().Before(key.reuseDeadline(liveWindow)) {
+					continue
+				}
 			}
 		}
 		err := db.Transaction(func(tx *gorm.DB) error {
@@ -467,7 +475,11 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 			if row.draining() {
 				return api.advanceTokenDrain(tx, &row, true)
 			}
-			if liveWindow == 0 || api.deletionNow().Before(row.reuseDeadline(liveWindow)) {
+			if drainedEarly {
+				if !row.reuseDeadline(0).Equal(key.reuseDeadline(0)) {
+					return nil
+				}
+			} else if liveWindow == 0 || api.deletionNow().Before(row.reuseDeadline(liveWindow)) {
 				return nil
 			}
 			return tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
@@ -477,6 +489,9 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	}
 	if len(rows) < 100 {
 		api.tokenPruneTenant, api.tokenPruneToken = "", ""
+		if fenced {
+			api.tokenDownstream.forgetUnseen(api.deletionNow().Add(-tokenDownstreamForgetAfter))
+		}
 	}
 	return failures
 }

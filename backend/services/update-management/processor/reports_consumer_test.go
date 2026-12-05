@@ -148,6 +148,20 @@ func TestProgressReportsAreAppliedForTheDeviceTheSubjectNames(t *testing.T) {
 	require.EqualValues(t, 1, counter(c, "reports", "REGRESSION"))
 }
 
+func TestInventoryWithoutAnIncarnationIsLeftUnacked(t *testing.T) {
+	api := &fakeApi{applyErr: fmt.Errorf("lookup failed: %w", model.ErrInventoryIncarnationUnavailable)}
+	c, reg := newConsumerWithRegistry(t, api)
+	ack := &ackRecorder{}
+	body := []byte(`{"v":1,"kind":"update.inventory","component":"firmware","bootId":"b","running":{"version":"1.0.0"}}`)
+	c.handle(context.Background(), messaging.NewConsumedMessage(reportsSubject, body, 100, nil, ack))
+	require.Zero(t, ack.acks)
+	require.EqualValues(t, 1, handled(t, reg, core.ResultRetry))
+
+	api.applyErr = nil
+	c.handle(context.Background(), messaging.NewConsumedMessage(reportsSubject, body, 2, nil, ack))
+	require.Equal(t, 1, ack.acks)
+}
+
 func TestMessagesThatAreNotThisServicesAreAcknowledgedAndLeftAlone(t *testing.T) {
 	api := &fakeApi{}
 	c := newConsumer(t, api)
