@@ -96,7 +96,6 @@ import (
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -104,7 +103,6 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
 // RdbSpec is what a service supplies to get a relational database manager.
@@ -175,6 +173,10 @@ type GraphQLSpec struct {
 	// starts and serves — failing at the first query rather than at startup.
 	Resolver  func() interface{}
 	Providers func() map[gqlcore.ContextKey]interface{}
+
+	// SubscriptionAllowance reads the tenant's tier ceiling. Subscription-serving services
+	// with tenant:read wire their own resolver. Nil uses the instance allowance.
+	SubscriptionAllowance func(tenant string) int
 
 	// ExecTimeout raises the execution deadline of the /graphql handler above the platform
 	// bound; zero keeps the platform bound. It is a plain value, unlike the two above,
@@ -392,10 +394,7 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 			if s.Nats != nil {
 				s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
 			}
-			peers := svcclient.NewPeers(s.Microservice.InstanceConfiguration.Infrastructure, s.Microservice.FunctionalArea)
-			if seam, err := peers.UserManagement(auth.TenantRead); err == nil {
-				s.GraphQL.SubscriptionAllowance = governance.NewSubscriptionAllowanceResolver(seam.Client, seam.URL)
-			}
+			s.GraphQL.SubscriptionAllowance = s.spec.GraphQL.SubscriptionAllowance
 		}
 		if err := s.GraphQL.Initialize(ctx); err != nil {
 			return fmt.Errorf("initializing the GraphQL manager: %w", err)

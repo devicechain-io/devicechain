@@ -5,18 +5,11 @@ package service
 
 import (
 	"context"
-	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/occupancy"
@@ -102,35 +95,13 @@ func TestTheServiceHandsTheBrokersOccupancyStoreToASubscriptionSchema(t *testing
 	})
 }
 
-func TestTheServiceReadsTheSubscriptionAllowanceFromUserManagement(t *testing.T) {
+func TestTheServiceDoesNotCreateASubscriptionAllowanceResolver(t *testing.T) {
 	ephemeralProbes(t)
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "reading request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == auth.ServiceTokenPath && strings.Contains(string(body), "tenant:read"):
-			_, _ = io.WriteString(w, `{"token":"fixture-token","access_token":"fixture-token","expiresIn":3600,"expires_in":3600}`)
-		case r.URL.Path == "/graphql" && r.Header.Get("Authorization") == "Bearer fixture-token" &&
-			r.Header.Get("X-DC-Tenant") == "acme" && strings.Contains(string(body), "tenantGovernance { subscriptionsPerTenant }"):
-			_, _ = io.WriteString(w, `{"data":{"tenantGovernance":{"subscriptionsPerTenant":17}}}`)
-		default:
-			http.Error(w, "unexpected governance request", http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(peer.Close)
-	host, rawPort, err := net.SplitHostPort(strings.TrimPrefix(peer.URL, "http://"))
-	require.NoError(t, err)
-	port, err := strconv.Atoi(rawPort)
-	require.NoError(t, err)
 	ms := testMicroservice(t)
 	ms.InstanceConfiguration.Infrastructure.UserManagement = mscfg.UserManagementConfiguration{
-		Hostname:     host,
-		Port:         uint32(port),
-		InternalPort: uint32(port),
+		Hostname:     "127.0.0.1",
+		Port:         8080,
+		InternalPort: 8080,
 	}
 	ms.InstanceConfiguration.Infrastructure.ServiceAuth.Secret = "fixture-secret"
 	svc := New(ms, Spec{GraphQL: &GraphQLSpec{
@@ -138,7 +109,21 @@ func TestTheServiceReadsTheSubscriptionAllowanceFromUserManagement(t *testing.T)
 		Resolver: func() interface{} { return &subscriptionResolver{} },
 	}})
 	require.NoError(t, svc.Initialize(context.Background()))
-	resolve := svc.GraphQL.SubscriptionAllowance
-	require.NotNil(t, resolve)
-	require.Eventually(t, func() bool { return resolve("acme") == 17 }, 3*time.Second, 10*time.Millisecond)
+	require.Nil(t, svc.GraphQL.SubscriptionAllowance, "only the calling service may supply a tier resolver")
+}
+
+func TestTheServiceUsesTheSuppliedSubscriptionAllowanceResolver(t *testing.T) {
+	ephemeralProbes(t)
+	svc := New(testMicroservice(t), Spec{GraphQL: &GraphQLSpec{
+		Schema:   subscriptionSchema,
+		Resolver: func() interface{} { return &subscriptionResolver{} },
+
+		SubscriptionAllowance: func(tenant string) int {
+			require.Equal(t, "acme", tenant)
+			return 17
+		},
+	}})
+	require.NoError(t, svc.Initialize(context.Background()))
+	require.NotNil(t, svc.GraphQL.SubscriptionAllowance)
+	require.Equal(t, 17, svc.GraphQL.SubscriptionAllowance("acme"))
 }
