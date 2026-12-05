@@ -130,7 +130,7 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 每个自动化 Pod 每 15 秒评估一次到期的已发布意图，同时最多评估两个。评估只读取 device-management：目标的成员及其对该键持有的值、意图的所有者能否执行其将创建的批量变更，以及租户内是否可以启动批量变更。当读取的内容与上一次评估不同时，评估会记录一个**计划**：按结果统计的设备，以及该意图将创建的批量变更的规模。不会向任何设备发送内容，也不会创建任何批量变更。意图的评估频率不会高于其 `reconcile.minIntervalSeconds`，评估较慢时频率会更低。
 
-三个 GraphQL 读取操作提供评估记录的内容。每个都需要 `intent:read`；仅限租户部分范围的成员和服务令牌会被拒绝。
+可以通过 GraphQL 或[上面的 dcctl 命令](#read-shadow-evaluations)读取评估记录。这些读取操作要求 `intent:read` 权限。仅限租户部分范围的成员和服务令牌会被拒绝。
 
 - `Intent.status` 是该意图如果执行操作将处于的状态：一个状态（`SATISFIED`、`CONVERGING`、`PARTIAL` 或 `BLOCKED`）、在有原因时说明原因的代码，以及该状态所依据的计划。意图处于草稿、已暂停或已退役状态时，以及从每次发布、回滚或恢复起直到此后的第一次评估完成之前，它为 null。null 绝不表示已满足。
 - `intentPlans(token, criteria)` 按从新到旧的顺序列出意图在其所有已发布版本中记录的计划。超过 90 天或超出最新 5,000 条的计划会被删除，但状态所依据的那一条除外。
@@ -147,11 +147,9 @@ query Report($token: String!, $from: String!) {
 }
 ```
 
-此版本中 `dcctl intent` 命令不会输出状态、计划或报告；请通过 GraphQL 读取。
-
 ## 数字的含义 {#what-the-numbers-mean}
 
-**期望记录**是 DeviceChain 为每台设备保存的配置，而非设备报告的状态。`driftedCount` 为 0 表示该记录符合意图，并不证明设备已应用配置。`dcctl intent` 命令不输出设备计数；`Intent.status`、`intentPlans` 和 `intentShadowReport` 通过 GraphQL 提供这些计数，每个计数的描述都说明它按期望记录统计。列表总数统计意图或版本记录，版本号和 epoch 用于标识修订。带有总数的表格末尾显示 `Counts are from the desired record, not from device reports.` JSON 列表在顶层包含 `"countBasis": "desired-record"`。
+**期望记录**是 DeviceChain 为每台设备保存的配置。`driftedCount` 为 0 表示该记录符合意图。`dcctl intent plans`、`dcctl intent shadow-report` 和对应的 GraphQL 评估字段中的设备计数均来自期望记录。要确认设备是否已应用配置，请查看设备报告的状态。列表总数统计的是意图、版本或计划等记录。版本号和纪元用于标识修订。`list` 和 `versions` 的 JSON 输出将 `countBasis` 标记为 `desired-record`。
 
 ## 通过 GraphQL 编写和发布 {#author-and-publish}
 

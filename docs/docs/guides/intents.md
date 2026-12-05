@@ -130,7 +130,7 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 Every 15 seconds each automation pod evaluates the published intents that are due, at most two at a time. An evaluation only reads device-management: the members of the target and what they hold for the key, whether the intent's owner could run the bulk change it would create, and whether a bulk change could start in the tenant. When what it read differs from the last evaluation, it records a **plan**: the devices by outcome and the size of the bulk change the intent would create. Nothing is sent to a device and no bulk change is created. An intent is evaluated no more often than its `reconcile.minIntervalSeconds`, and less often when its evaluations are slow.
 
-Three GraphQL reads serve what the evaluations recorded. Each needs `intent:read`; members limited to part of the tenant and service tokens are refused.
+Read what the evaluations recorded through GraphQL or the [dcctl commands above](#read-shadow-evaluations). These reads require `intent:read`. Members limited to part of the tenant and service tokens are refused.
 
 - `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
 - `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
@@ -147,11 +147,9 @@ query Report($token: String!, $from: String!) {
 }
 ```
 
-The `dcctl intent` commands do not print the status, the plans or the report in this release; read them through GraphQL.
-
 ## What the numbers mean {#what-the-numbers-mean}
 
-The **desired record** is the configuration DeviceChain holds for each device, not what the device has reported. A `driftedCount` of 0 means that record matches the intent; it does not prove devices applied it. The `dcctl intent` commands print no device counts; `Intent.status`, `intentPlans` and `intentShadowReport` serve them through GraphQL, and each count's description says it is counted from the desired record. Their listing totals count intent or version records, and version numbers and epoch identify revisions. Tables with totals end with `Counts are from the desired record, not from device reports.` JSON listings carry `"countBasis": "desired-record"` at the top level.
+The **desired record** is the configuration DeviceChain holds for each device. A `driftedCount` of 0 means that record matches the intent. The device counts in `dcctl intent plans`, `dcctl intent shadow-report` and the corresponding GraphQL evaluation fields come from the desired record. To check whether devices applied the configuration, use their reported state. Listing totals count records, such as intents, versions or plans. Version numbers and epochs identify revisions. The `list` and `versions` JSON outputs label `countBasis` as `desired-record`.
 
 ## Author and publish through GraphQL {#author-and-publish}
 

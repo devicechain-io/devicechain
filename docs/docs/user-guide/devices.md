@@ -198,19 +198,20 @@ older than the device that now holds its token.
 
 ### When the device token can be used again {#reusing-a-deleted-device-token}
 
-After a device is deleted, its token cannot be reused in the same tenant until the platform
-has verified that in-flight traffic has drained. Creates, imports, bulk creates, and automatic
-registrations return `TOKEN_QUARANTINED` during that time. The wait follows the ingest streams'
-live retention settings and can last up to about 21 days by default. With strict MQTT delivery,
-the retention window starts after the broker confirms that the MQTT queue has drained.
-A refusal may omit the retry time while the platform verifies retention.
+After a device is deleted, ordinary reuse in the same tenant opens when a cleanup pass removes
+the deletion record. Creates, imports, bulk creates, and automatic registrations return
+`TOKEN_QUARANTINED` while the record exists. Cleanup waits for session shutdown and verifies the
+deadline against the ingest streams' live retention settings. The retention window can last up to
+about 21 days by default. With strict MQTT delivery, the window starts after the broker confirms
+that the MQTT queue has drained. Any retry time shown is an estimate based on cached retention.
+The refusal may omit that estimate.
 
 Use a different token for an immediate create. If you intend to reuse this exact token early,
 an operator with `device:write` can read `deletionGeneration` from `deviceTokenQuarantine`
 and pass it with `overrideQuarantine: true` to `createDevice`. With dcctl, run
 `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>` with the instance and tenant sign-in
-flags. The override is audited and still requires any MQTT drain to finish. For a deleted
-certificate device, see [certificate recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
+flags. The override is audited and still waits for session shutdown and any required strict MQTT drain.
+For a deleted certificate device, see [certificate recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
 
 ### Limits {#deleting-a-device-limits}
 
