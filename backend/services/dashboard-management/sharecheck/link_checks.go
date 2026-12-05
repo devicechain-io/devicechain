@@ -22,31 +22,24 @@ func NewIssuers(client Querier, url string) *Issuers {
 }
 
 const verifyMembership = `query($tenant: String!, $membership: ID!, $generation: String!) {
-	verifyMembership(tenant: $tenant, membership: $membership, generation: $generation) { active generation }
+	verifyMembership(tenant: $tenant, membership: $membership, generation: $generation)
 }`
 
-func (v *Issuers) VerifyMembershipGrant(ctx context.Context, tenant string, grant auth.MembershipGrant) (bool, int64, error) {
+func (v *Issuers) VerifyMembershipGrant(ctx context.Context, tenant string, grant auth.MembershipGrant) (bool, error) {
 	var out struct {
-		VerifyMembership *struct {
-			Active     *bool
-			Generation string
-		}
+		VerifyMembership *bool
 	}
 	err := v.client.Query(ctx, v.url, tenant, verifyMembership, map[string]any{
 		"tenant": tenant, "membership": strconv.FormatUint(uint64(grant.ID), 10),
 		"generation": strconv.FormatInt(grant.Generation, 10),
 	}, &out)
 	if err != nil {
-		return false, 0, err
+		return false, err
 	}
-	if out.VerifyMembership == nil || out.VerifyMembership.Active == nil {
-		return false, 0, errors.New("membership verification answer is incomplete")
+	if out.VerifyMembership == nil {
+		return false, errors.New("membership verification answer is incomplete")
 	}
-	current, err := strconv.ParseInt(out.VerifyMembership.Generation, 10, 64)
-	if err != nil || current < 0 {
-		return false, 0, errors.New("membership verification answer has an invalid generation")
-	}
-	return *out.VerifyMembership.Active, current, nil
+	return *out.VerifyMembership, nil
 }
 
 const customerIdentity = `query($tokens: [String!]!) { customersByToken(tokens: $tokens) { id token } }`

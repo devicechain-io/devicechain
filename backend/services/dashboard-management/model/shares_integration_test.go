@@ -58,6 +58,44 @@ func TestPGShareLinkRevocationSurvivesResharing(t *testing.T) {
 	require.Equal(t, "customer-unshared", audit.Reason)
 }
 
+func TestPGShareLinkRevocationOnDashboardDelete(t *testing.T) {
+	api := pgApi(t)
+	ctx := shareTestContext("acme", auth.AuthorityAll)
+	peers := &linkTestPeers{generation: 4, customerID: "11"}
+	api.ShareLinkPolicy = &ShareLinkPolicy{
+		AllowedTenants: map[string]bool{"acme": true},
+		Key:            bytes.Repeat([]byte{1}, 32),
+		Issuers:        peers,
+		Targets:        peers,
+	}
+	plantSharedBoard(t, api, ctx)
+	link, url, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
+	require.NoError(t, err)
+	secret := strings.TrimPrefix(url, "/dash#share=")
+	_, err = api.ValidateDashboardShareLink(ctx, secret)
+	require.NoError(t, err)
+
+	// Leave the share in place. Check inside the transaction so the deferred
+	// trigger for cascading share deletes cannot mask a missing dashboard trigger.
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var share DashboardShare
+		require.NoError(t, tx.Where("dashboard_id = ?", link.DashboardID).Take(&share).Error)
+		result := tx.Unscoped().Where("id = ?", link.DashboardID).Delete(&Dashboard{})
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+		var revoked DashboardShareLink
+		require.NoError(t, tx.Where("id = ?", link.ID).Take(&revoked).Error)
+		require.NotNil(t, revoked.RevokedAt)
+		var audit DashboardShareLinkAudit
+		require.NoError(t, tx.Where("link_id = ? AND action = ?", link.ID, "revoked").Take(&audit).Error)
+		require.Equal(t, "dashboard-deleted", audit.Reason)
+		return nil
+	}))
+	plantSharedBoard(t, api, ctx)
+	_, err = api.ValidateDashboardShareLink(ctx, secret)
+	require.ErrorIs(t, err, ErrShareLinkUnavailable)
+}
+
 type pausedShareLinkTargets struct {
 	*linkTestPeers
 	entered chan struct{}

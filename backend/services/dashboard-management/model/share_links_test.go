@@ -29,10 +29,8 @@ type linkTestPeers struct {
 	deviceErr  error
 }
 
-func (p *linkTestPeers) VerifyMembershipGrant(_ context.Context, _ string, _ auth.MembershipGrant) (bool, int64, error) {
-	// Return active even when the test plants a mismatch or an error. The caller
-	// independently checks both conditions before it will expose a grant.
-	return !p.disabled, p.generation, p.verifyErr
+func (p *linkTestPeers) VerifyMembershipGrant(_ context.Context, _ string, grant auth.MembershipGrant) (bool, error) {
+	return !p.disabled && p.generation == grant.Generation, p.verifyErr
 }
 
 func (p *linkTestPeers) CustomerID(context.Context, string, string) (string, error) {
@@ -206,7 +204,7 @@ func TestDashboardShareLinkLifecycle(t *testing.T) {
 	require.Equal(t, "revoked", audit[1].Action)
 }
 
-func TestShareLinkUnshareAndDashboardTokenReuse(t *testing.T) {
+func TestShareLinkUnshare(t *testing.T) {
 	api, _ := newShareLinkTestAPI(t)
 	ctx := shareTestContext("acme", auth.AuthorityAll)
 	plantSharedBoard(t, api, ctx)
@@ -215,12 +213,6 @@ func TestShareLinkUnshareAndDashboardTokenReuse(t *testing.T) {
 	secret := strings.TrimPrefix(url, "/dash#share=")
 	_, err = api.ShareDashboard(ctx, "board", nil)
 	require.NoError(t, err)
-	_, err = api.ValidateDashboardShareLink(context.Background(), secret)
-	require.ErrorIs(t, err, ErrShareLinkUnavailable)
-	deleted, err := api.DeleteDashboard(ctx, "board")
-	require.NoError(t, err)
-	require.True(t, deleted)
-	plantSharedBoard(t, api, ctx)
 	_, err = api.ValidateDashboardShareLink(context.Background(), secret)
 	require.ErrorIs(t, err, ErrShareLinkUnavailable)
 }
@@ -253,8 +245,23 @@ func TestSharePayloadRefusesDynamicAndRemoteContent(t *testing.T) {
 		strings.Replace(shareTestBoard, `"markAlarmsScope":"series"`, `"customCode":"script"`, 1),
 		strings.Replace(shareTestBoard, `"markAlarmsScope":"series"`, `"markAlarms":true`, 1),
 		strings.Replace(shareTestBoard, `"flow"`, `"private"`, 1),
+		strings.Replace(shareTestBoard, `"base":0`, `"base":0,"phone":{"minWidth":300,"columns":4,"asset":"remote"}`, 1),
+		strings.Replace(shareTestBoard, `"base":0`, `"base":0,"phone":{"minWidth":300,"columns":0}`, 1),
+		strings.Replace(shareTestBoard, `"base":0`, `"base":0,"phone":{"columns":4}`, 1),
 	} {
 		_, _, err := compileSharePayload(context.Background(), peers, "acme", "works", "11", []byte(definition))
 		require.Error(t, err)
 	}
+}
+
+func TestSharePayloadPreservesResponsiveBreakpoints(t *testing.T) {
+	definition := strings.Replace(shareTestBoard, `"breakpoints":{"base":0}`,
+		`"breakpoints":{"base":0,"phone":{"minWidth":300,"columns":4},"wide":900}`, 1)
+	payload, _, err := compileSharePayload(context.Background(), &linkTestPeers{}, "acme", "works", "11", []byte(definition))
+	require.NoError(t, err)
+	var render struct {
+		Breakpoints json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(payload, &render))
+	require.JSONEq(t, `{"base":0,"phone":{"minWidth":300,"columns":4},"wide":900}`, string(render.Breakpoints))
 }

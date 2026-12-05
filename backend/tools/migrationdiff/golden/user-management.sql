@@ -160,6 +160,38 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".advance_assigned_membership_grant() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF TG_OP = 'DELETE' THEN
+ UPDATE "user-management".iam_memberships SET grant_generation = grant_generation + 1 WHERE id = OLD.membership_id;
+CREATE FUNCTION "user-management".advance_identity_membership_grants() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ UPDATE "user-management".iam_memberships SET grant_generation = grant_generation + 1 WHERE identity_id = OLD.id;
+CREATE FUNCTION "user-management".advance_membership_grant() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ NEW.grant_generation := OLD.grant_generation + 1;
+CREATE FUNCTION "user-management".advance_role_membership_grants() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ UPDATE "user-management".iam_memberships SET grant_generation = grant_generation + 1
+ WHERE id IN (SELECT membership_id FROM "user-management".iam_membership_tenant_roles WHERE role_id = OLD.id);
+CREATE FUNCTION "user-management".advance_tenant_membership_grants() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ UPDATE "user-management".iam_memberships SET grant_generation = grant_generation + 1 WHERE tenant_id = OLD.token;
+CREATE FUNCTION "user-management".lock_assigned_membership_role() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ PERFORM 1 FROM "user-management".iam_roles WHERE id = NEW.role_id FOR SHARE;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -487,7 +519,8 @@ CREATE TABLE "user-management".iam_memberships (
  enabled boolean DEFAULT true NOT NULL,
  managed_by bigint,
  scope jsonb,
- admits_invited_password boolean DEFAULT false NOT NULL
+ admits_invited_password boolean DEFAULT false NOT NULL,
+ grant_generation bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_mfa_factors (
  id bigint NOT NULL,
@@ -720,6 +753,12 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER advance_assigned_membership_grant AFTER INSERT OR DELETE ON "user-management".iam_membership_tenant_roles FOR EACH ROW EXECUTE FUNCTION "user-management".advance_assigned_membership_grant();
+CREATE TRIGGER advance_identity_membership_grants AFTER UPDATE OF enabled, deleted_at ON "user-management".iam_identities FOR EACH ROW WHEN (((old.enabled IS DISTINCT FROM new.enabled) OR (old.deleted_at IS DISTINCT FROM new.deleted_at))) EXECUTE FUNCTION "user-management".advance_identity_membership_grants();
+CREATE TRIGGER advance_membership_grant BEFORE UPDATE OF enabled, scope, deleted_at, identity_id, tenant_id ON "user-management".iam_memberships FOR EACH ROW WHEN (((old.enabled IS DISTINCT FROM new.enabled) OR (old.scope IS DISTINCT FROM new.scope) OR (old.deleted_at IS DISTINCT FROM new.deleted_at) OR (old.identity_id IS DISTINCT FROM new.identity_id) OR ((old.tenant_id)::text IS DISTINCT FROM (new.tenant_id)::text))) EXECUTE FUNCTION "user-management".advance_membership_grant();
+CREATE TRIGGER advance_role_membership_grants AFTER UPDATE OF authorities, deleted_at ON "user-management".iam_roles FOR EACH ROW WHEN (((old.authorities IS DISTINCT FROM new.authorities) OR (old.deleted_at IS DISTINCT FROM new.deleted_at))) EXECUTE FUNCTION "user-management".advance_role_membership_grants();
+CREATE TRIGGER advance_tenant_membership_grants AFTER UPDATE OF enabled, purge_state, deleted_at ON "user-management".iam_tenants FOR EACH ROW WHEN (((old.enabled IS DISTINCT FROM new.enabled) OR ((old.purge_state)::text IS DISTINCT FROM (new.purge_state)::text) OR (old.deleted_at IS DISTINCT FROM new.deleted_at))) EXECUTE FUNCTION "user-management".advance_tenant_membership_grants();
+CREATE TRIGGER lock_assigned_membership_role BEFORE INSERT ON "user-management".iam_membership_tenant_roles FOR EACH ROW EXECUTE FUNCTION "user-management".lock_assigned_membership_role();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
@@ -744,3 +783,18 @@ CREATE UNIQUE INDEX idx_iam_tenants_token ON "user-management".iam_tenants USING
 CREATE UNIQUE INDEX idx_tenant_purge_stores_purge_store ON "user-management".iam_tenant_purge_stores USING btree (tenant_purge_id, store);
 CREATE UNIQUE INDEX idx_tenant_purges_token_epoch ON "user-management".iam_tenant_purges USING btree (token, epoch);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "user-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
+ELSE
+ UPDATE "user-management".iam_memberships SET grant_generation = grant_generation + 1 WHERE id = NEW.membership_id;
+END $$;
+END $$;
+END $$;
+END $$;
+END $$;
+END $$;
+END IF;
+RETURN NEW;
+RETURN NEW;
+RETURN NULL;
+RETURN NULL;
+RETURN NULL;
+RETURN NULL;

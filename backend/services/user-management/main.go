@@ -149,6 +149,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	shareLinkTenants, err := core.ParseShareLinkTenants(os.Getenv(core.ShareLinkTenantsEnv))
+	if err != nil {
+		return err
+	}
 
 	// Parse configuration.
 	if err := parseConfiguration(); err != nil {
@@ -357,6 +361,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// Serve the service-token mint endpoint (ADR-044 amendment) so a caller can
 	// exchange the shared service secret for a short-lived machine token.
 	registerServiceTokenHandler(ceilingMode)
+	registerMemberVerifyHandler(shareLinkTenants)
 
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,
@@ -761,6 +766,21 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 	}
 }
 
+// registerMemberVerifyHandler serves the share-link issuer check on the internal listener.
+func registerMemberVerifyHandler(shareLinkTenants map[string]bool) {
+	internalAuthMux().Handle(auth.MemberVerifyPath, identity.MemberVerifyHandler(
+		func(token string) (*auth.Claims, error) {
+			validator := IdentityManager.Validator()
+			if validator == nil {
+				return nil, auth.ErrUnauthenticated
+			}
+			return validator.ValidateService(token)
+		},
+		newIAMStore(),
+		shareLinkTenants,
+	))
+}
+
 // registerServiceTokenHandler serves the service-token mint endpoint (ADR-044
 // amendment). A caller presents the shared service secret (compared constant-time
 // against this instance's configured copy) and receives a short-lived service
@@ -772,16 +792,6 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 // It registers on the INTERNAL mux only (see InternalAuthMux): the public port does not
 // serve the mint, whatever sits in front of it.
 func registerServiceTokenHandler(mode identity.ServiceTokenCeilingMode) {
-	internalAuthMux().Handle(auth.MemberVerifyPath, identity.MemberVerifyHandler(
-		func(token string) (*auth.Claims, error) {
-			validator := IdentityManager.Validator()
-			if validator == nil {
-				return nil, auth.ErrUnauthenticated
-			}
-			return validator.ValidateService(token)
-		},
-		newIAMStore(),
-	))
 	log.Info().Str("mode", string(mode)).Msg("shared-secret service-token ceiling mode")
 	Microservice.NewGaugeVec("service_token_ceiling_mode",
 		"Effective startup mode for the shared-secret service-token authority ceiling.", []string{"mode"}).

@@ -13,51 +13,51 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/graph-gophers/graphql-go/relay"
+	"github.com/rs/zerolog/log"
 )
 
 const memberVerifySchema = `
 	type Query {
-		verifyMembership(tenant: String!, membership: ID!, generation: String!): MembershipVerification!
-	}
-	type MembershipVerification {
-		active: Boolean!
-		generation: String!
+		verifyMembership(tenant: String!, membership: ID!, generation: String!): Boolean!
 	}
 `
 
 type membershipGrantVerifier interface {
-	VerifyMembershipGrant(context.Context, string, auth.MembershipGrant) (bool, int64, error)
+	VerifyMembershipGrant(context.Context, string, auth.MembershipGrant) (bool, error)
 }
 
-type memberVerifyResolver struct{ verifier membershipGrantVerifier }
-
-type memberVerifyResult struct {
-	Active     bool
-	Generation string
+type memberVerifyResolver struct {
+	verifier       membershipGrantVerifier
+	allowedTenants map[string]bool
 }
 
 func (r *memberVerifyResolver) VerifyMembership(ctx context.Context, args struct {
 	Tenant     string
 	Membership gql.ID
 	Generation string
-}) (*memberVerifyResult, error) {
+}) bool {
 	id, idErr := strconv.ParseUint(string(args.Membership), 10, strconv.IntSize)
 	generation, genErr := strconv.ParseInt(args.Generation, 10, 64)
 	if core.ValidateToken(args.Tenant) != nil || idErr != nil || genErr != nil || id == 0 || generation <= 0 {
-		return &memberVerifyResult{Generation: "0"}, nil
+		return false
 	}
-	active, current, err := r.verifier.VerifyMembershipGrant(ctx, args.Tenant, auth.MembershipGrant{
+	active, err := r.verifier.VerifyMembershipGrant(ctx, args.Tenant, auth.MembershipGrant{
 		ID: uint(id), Generation: generation,
 	})
 	if err != nil {
-		return nil, err
+		log.Error().Err(err).Msg("Membership grant verification failed")
+		return false
 	}
-	return &memberVerifyResult{Active: active, Generation: strconv.FormatInt(current, 10)}, nil
+	// Do the same single lookup for every well-formed question, including for
+	// tenants outside the opt-in.
+	return r.allowedTenants[args.Tenant] && active
 }
 
 // MemberVerifyHandler authenticates the service before executing membership verification.
-func MemberVerifyHandler(validate func(string) (*auth.Claims, error), verifier membershipGrantVerifier) http.Handler {
-	schema := gql.MustParseSchema(memberVerifySchema, &memberVerifyResolver{verifier: verifier}, gql.UseFieldResolvers())
+func MemberVerifyHandler(validate func(string) (*auth.Claims, error), verifier membershipGrantVerifier, allowedTenants map[string]bool) http.Handler {
+	schema := gql.MustParseSchema(memberVerifySchema, &memberVerifyResolver{
+		verifier: verifier, allowedTenants: allowedTenants,
+	})
 	handler := &relay.Handler{Schema: schema}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

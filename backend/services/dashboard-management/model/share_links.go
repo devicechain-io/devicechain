@@ -65,7 +65,7 @@ type DashboardShareLinkAudit struct {
 
 // IssuerVerifier checks the issuer's recorded membership grant with user-management.
 type IssuerVerifier interface {
-	VerifyMembershipGrant(context.Context, string, auth.MembershipGrant) (bool, int64, error)
+	VerifyMembershipGrant(context.Context, string, auth.MembershipGrant) (bool, error)
 }
 
 // ShareLinkTargets resolves the exact entity incarnations and validates declared numeric
@@ -93,8 +93,8 @@ func (p *ShareLinkPolicy) digest(secret []byte) []byte {
 }
 
 func (p *ShareLinkPolicy) issuerActive(ctx context.Context, tenant string, grant auth.MembershipGrant) bool {
-	active, current, err := p.Issuers.VerifyMembershipGrant(ctx, tenant, grant)
-	return err == nil && active && grant.Generation > 0 && current == grant.Generation
+	active, err := p.Issuers.VerifyMembershipGrant(ctx, tenant, grant)
+	return err == nil && active && grant.Generation > 0
 }
 
 func (api *Api) shareLinkAdmin(ctx context.Context) (string, *auth.Claims, error) {

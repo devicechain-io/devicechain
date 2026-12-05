@@ -35,6 +35,8 @@ func tenantRowCounts() []seededLocation {
 		{"device-management.geo_fence_set_versions", `"device-management".geo_fence_set_versions`, "tenant_id = ?", 1},
 		{"dashboard-management.dashboards", `"dashboard-management".dashboards`, "tenant_id = ?", 1},
 		{"dashboard-management.dashboard_versions", `"dashboard-management".dashboard_versions`, "tenant_id = ?", 1},
+		{"dashboard-management.dashboard_share_links", `"dashboard-management".dashboard_share_links`, "tenant_id = ?", 1},
+		{"dashboard-management.dashboard_share_link_audits", `"dashboard-management".dashboard_share_link_audits`, "tenant_id = ?", 1},
 		{"outbound-connectors.connectors", `"outbound-connectors".connectors`, "tenant_id = ?", 1},
 		{"outbound-connectors.connector_versions", `"outbound-connectors".connector_versions`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},

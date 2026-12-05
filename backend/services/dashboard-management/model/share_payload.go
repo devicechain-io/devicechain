@@ -83,6 +83,11 @@ type shareInputGrid struct {
 	Padding     json.RawMessage `json:"padding"`
 }
 
+type shareBreakpoint struct {
+	MinWidth *float64 `json:"minWidth"`
+	Columns  int      `json:"columns"`
+}
+
 type shareBackground struct {
 	Color    *string `json:"color"`
 	ImageURL *string `json:"imageUrl"`
@@ -125,23 +130,39 @@ func compileSharePayload(ctx context.Context, targets ShareLinkTargets, tenant, 
 		SchemaVersion int            `json:"schemaVersion"`
 		Title         string         `json:"title"`
 		Columns       int            `json:"columns"`
-		Breakpoints   map[string]int `json:"breakpoints"`
+		Breakpoints   map[string]any `json:"breakpoints"`
 		Widgets       []shareWidget  `json:"widgets"`
 	}{
 		SchemaVersion: 1, Title: definition.Title, Columns: definition.Canvas.Grid.Columns,
-		Breakpoints: map[string]int{"base": 0}, Widgets: make([]shareWidget, 0, len(definition.Widgets)),
+		Breakpoints: map[string]any{"base": 0}, Widgets: make([]shareWidget, 0, len(definition.Widgets)),
 	}
 	// Parse the breakpoints as data before copying them. The public renderer
 	// receives neither raw theme properties nor arbitrary URLs.
-	var breakpoints map[string]int
+	var breakpoints map[string]json.RawMessage
 	if err := json.Unmarshal(definition.Canvas.Breakpoints, &breakpoints); err != nil && len(definition.Canvas.Breakpoints) != 0 {
 		return nil, nil, invalid()
 	}
-	for label, width := range breakpoints {
-		if width < 0 || width > 10000 || len(label) > 32 {
+	for label, raw := range breakpoints {
+		if len(label) > 32 {
 			return nil, nil, invalid()
 		}
-		payload.Breakpoints[label] = width
+		if raw[0] == '{' {
+			var breakpoint shareBreakpoint
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&breakpoint); err != nil || !validShareBreakpointWidth(breakpoint.MinWidth) ||
+				breakpoint.Columns < 1 || breakpoint.Columns > 100 ||
+				(label == "base" && breakpoint.Columns != payload.Columns) {
+				return nil, nil, invalid()
+			}
+			payload.Breakpoints[label] = breakpoint
+			continue
+		}
+		var width *float64
+		if err := json.Unmarshal(raw, &width); err != nil || !validShareBreakpointWidth(width) {
+			return nil, nil, invalid()
+		}
+		payload.Breakpoints[label] = *width
 	}
 	for _, slot := range definition.Slots {
 		if slot.Type != "device" || slot.DefaultBinding.Kind != "device" || core.ValidateToken(slot.DefaultBinding.DeviceToken) != nil {
@@ -252,6 +273,10 @@ func compileSharePayload(ctx context.Context, targets ShareLinkTargets, tenant, 
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	return renderJSON, manifestJSON, err
+}
+
+func validShareBreakpointWidth(width *float64) bool {
+	return width != nil && *width >= 0 && *width <= 10000
 }
 
 func shareWidgetVersionSupported(widget shareInputWidget) bool {

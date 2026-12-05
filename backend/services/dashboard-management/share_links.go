@@ -19,17 +19,9 @@ import (
 )
 
 func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
-	configured := strings.TrimSpace(os.Getenv("DC_DASHBOARD_SHARE_LINK_TENANTS"))
-	if configured == "" {
-		return nil
-	}
-	tenants := make(map[string]bool)
-	for _, tenant := range strings.Split(configured, ",") {
-		tenant = strings.TrimSpace(tenant)
-		if core.ValidateToken(tenant) != nil {
-			return errors.New("DC_DASHBOARD_SHARE_LINK_TENANTS must contain comma-separated tenant tokens")
-		}
-		tenants[tenant] = true
+	tenants, err := core.ParseShareLinkTenants(os.Getenv(core.ShareLinkTenantsEnv))
+	if err != nil || len(tenants) == 0 {
+		return err
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(os.Getenv("DC_DASHBOARD_SHARE_LINK_KEY")))
 	if err != nil || len(key) != 32 {
