@@ -155,3 +155,38 @@ func TestReplayOffDoesNotTrackInboundStreamGeneration(t *testing.T) {
 		require.False(t, reader.tracksRecoverySource())
 	}
 }
+
+func TestReplayDeliveryChangesGenerationAfterStreamRecreation(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	t.Cleanup(cleanup)
+	// Exercise the reader's generation tracking independently of the startup release lock.
+	manager.Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = true
+	reader, stream, _ := readerFor(t, manager, streams.InboundEvents)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	subject := ScopedSubject(manager.Microservice.InstanceId, "tenant1", streams.InboundEvents)
+	read := func(data string) Message {
+		t.Helper()
+		_, err := manager.js.Publish(subject, []byte(data), nats.Context(ctx))
+		require.NoError(t, err)
+		msg, err := reader.ReadMessage(ctx)
+		require.NoError(t, err)
+		require.Equal(t, data, string(msg.Value))
+		require.NoError(t, msg.Ack())
+		return msg
+	}
+	old := read("first")
+	info, err := manager.js.StreamInfo(stream)
+	require.NoError(t, err)
+	require.NoError(t, manager.js.DeleteStream(stream))
+	recreated, err := manager.js.AddStream(&info.Config)
+	require.NoError(t, err)
+	require.NotEqual(t, info.Created, recreated.Created)
+	next := read("after recreation")
+	require.Equal(t, old.StreamSeq, next.StreamSeq)
+	first := ReplaySource(old, streams.InboundEvents)
+	second := ReplaySource(next, streams.InboundEvents)
+	require.NotEmpty(t, first)
+	require.NotEmpty(t, second)
+	require.NotEqual(t, first, second)
+}

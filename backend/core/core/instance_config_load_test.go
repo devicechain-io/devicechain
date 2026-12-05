@@ -14,7 +14,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -382,16 +381,14 @@ func TestMountedFailedReplayIsLockedOff(t *testing.T) {
 			keepGlobalLevel(t)
 			zerolog.SetGlobalLevel(zerolog.InfoLevel)
 			var logs bytes.Buffer
-			oldLogger := log.Logger
-			log.Logger = zerolog.New(&logs)
-			t.Cleanup(func() { log.Logger = oldLogger })
+			logger := zerolog.New(&logs)
 			reg := prometheus.NewRegistry()
 			ms := &Microservice{FunctionalArea: area}
 			ms.UseMetricsRegistry(reg)
 			raw := strings.Replace(minimalInstanceDoc, `"nats":`, `"MESSAGING":{"FailedEventReplay":true},"nats":`, 1)
 			path := instanceDoc(t, raw)
 			for range 2 {
-				require.NoError(t, ms.LoadInstanceConfigurationFrom(path))
+				require.NoError(t, ms.loadInstanceConfiguration(path, config.PurposeRuntime, &logger))
 				require.False(t, ms.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay)
 			}
 			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay is not available in this release; it is planned for a later release."`))

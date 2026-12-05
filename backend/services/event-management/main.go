@@ -641,7 +641,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GraphQL: &service.GraphQLSpec{
 			Schema: graphql.SchemaContent,
 			Resolver: func() interface{} {
-				return &graphql.SchemaResolver{Replay: failedReplay}
+				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS

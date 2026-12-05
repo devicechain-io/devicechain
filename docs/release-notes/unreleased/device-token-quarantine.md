@@ -4,6 +4,8 @@ section: before-upgrade
 
 ## en
 
+- If you use an external broker, apply the current per-area grants before upgrading device-management. Token quarantine needs permission to read the capture stream retention settings and, with strict MQTT delivery, to confirm that queued messages have drained. Without these permissions, deleted tokens remain quarantined indefinitely.
+
 - Early token recovery requires the deletion generation returned by `deviceTokenQuarantine`. With dcctl, supply it as `--deletion-generation`.
 
 - **Reusing a deleted device token.** Creating or automatically registering a device with a recently deleted token can return `TOKEN_QUARANTINED`. Retry at the time shown or, with strict MQTT delivery, after queued messages drain and the retention window passes. For routine certificate re-enrollment, reset the certificates on the existing device. Operators with device write access can request an audited early recovery for a deleted token.
@@ -12,6 +14,8 @@ section: before-upgrade
 
 ## es
 
+- Si usa un broker externo, aplique los permisos vigentes de cada servicio antes de actualizar device-management. La cuarentena de tokens necesita permiso para consultar la configuración de retención del flujo de captura y, con la entrega MQTT estricta, para confirmar el vaciado de la cola de mensajes. Sin estos permisos, los tokens eliminados permanecen en cuarentena indefinidamente.
+
 - Para recuperar un token antes de tiempo, indique la generación de eliminación devuelta por `deviceTokenQuarantine`. En dcctl, use `--deletion-generation`.
 
 - **Reutilización de un token de dispositivo eliminado.** Al crear o registrar automáticamente un dispositivo con un token eliminado recientemente, la operación puede devolver `TOKEN_QUARANTINED`. Vuelva a intentarlo en el momento indicado o, con la entrega MQTT estricta, después de que se vacíe la cola y termine el período de retención. Para volver a inscribir un certificado de forma habitual, restablezca los certificados del dispositivo existente. Los operadores con permiso de escritura de dispositivos pueden solicitar una recuperación anticipada y auditada del token eliminado.
@@ -19,6 +23,8 @@ section: before-upgrade
 - Después de una recuperación anticipada del token, se rechaza la telemetría pendiente del dispositivo eliminado y su reemplazo puede sincronizar la configuración en la primera conexión. El restablecimiento de certificados conserva las credenciales de token y contraseña y sigue bloqueando los certificados retirados cuando se desactiva la renovación.
 
 ## zh-CN
+
+- 如果使用外部消息代理，请在升级 device-management 前应用各服务的最新服务权限。令牌隔离需要读取捕获流保留设置的权限。启用严格 MQTT 交付时，还需要确认消息队列已清空的权限。缺少这些权限时，已删除的令牌将被无限期隔离。
 
 - 提前恢复令牌时，请提供 `deviceTokenQuarantine` 返回的删除代次。在 dcctl 中使用 `--deletion-generation`。
 
