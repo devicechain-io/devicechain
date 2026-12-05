@@ -44,8 +44,9 @@ func TestX509RetirementPostgresSurvivesDeviceDeleteAndQuarantine(t *testing.T) {
 	deleted, err := f.api.DeleteDevice(f.ctx, created.DeviceToken)
 	require.NoError(t, err)
 	require.True(t, deleted)
+	systemCtx := core.WithSystemContext(f.ctx)
 	for range 2 {
-		require.NoError(t, schema.NewX509RetirementSchema().Migrate(f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))))
+		require.NoError(t, schema.NewX509RetirementSchema().Migrate(f.mgr.Database.WithContext(systemCtx)))
 	}
 	var retained int64
 	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceCertificateRenewal{}).
@@ -53,7 +54,7 @@ func TestX509RetirementPostgresSurvivesDeviceDeleteAndQuarantine(t *testing.T) {
 		Count(&retained).Error)
 	require.EqualValues(t, 1, retained)
 
-	_, err = f.registerLeaf(next)
+	_, err = f.registerLeaf(first)
 	var refusal *ProvisioningRefusal
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, TokenQuarantinedCode, refusal.Code)
@@ -68,7 +69,15 @@ func TestX509RetirementPostgresSurvivesDeviceDeleteAndQuarantine(t *testing.T) {
 		return f.api.advanceTokenDrain(tx, &tombstone, true)
 	}))
 	require.NotNil(t, tombstone.DrainedAt)
-	f.api.ownershipNow = func() time.Time { return tombstone.DrainedAt.Add(window + time.Second) }
+	_, quarantined, err := f.api.DeviceTokenQuarantine(f.ctx, created.DeviceToken)
+	require.NoError(t, err)
+	require.True(t, quarantined)
+
+	// Reuse requires the prune pass to remove the tombstone after both timestamps age out.
+	expiredAt := time.Now().UTC().Add(-2 * window)
+	require.NoError(t, tokenTombstone(f.api.RDB.DB(f.ctx).Model(&DeviceTokenTombstone{}), f.tenant, created.DeviceToken).
+		UpdateColumns(map[string]any{"deleted_at": expiredAt, "drained_at": expiredAt}).Error)
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(systemCtx))
 
 	_, err = f.registerLeaf(first)
 	require.ErrorIs(t, err, ErrProvisioningRevoked)
