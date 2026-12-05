@@ -130,13 +130,12 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 		return errors.New("rollout fence: named areas, positive levels and inventory required")
 	}
 	areas := slices.Sorted(maps.Keys(required))
+	if l.db.Dialector.Name() == "postgres" {
+		blockers, err := l.raisePostgres(ctx, required, areas, observe)
+		return raiseOutcome(blockers, err)
+	}
 	var blockers []Blocker
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			var err error
-			blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, true)
-			return err
-		}
 		if err := l.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
 		}
@@ -170,6 +169,10 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 		}
 		return nil
 	})
+	return raiseOutcome(blockers, err)
+}
+
+func raiseOutcome(blockers []Blocker, err error) error {
 	if err != nil {
 		return err
 	}

@@ -9,19 +9,29 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestFenceLoginsAreProvisionedOutsidePodValues(t *testing.T) {
-	st := &State{Instance: "pg", EnabledAreas: []string{"user-management"}}
+	st := &State{Instance: "pg", InstanceUID: "fence-test-uid", EnabledAreas: []string{"user-management"}}
 	serving, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
 	provisioned, err := relationalProvisioningNeed(st)
 	require.NoError(t, err)
-	require.Equal(t, serving.total()+2, provisioned.total())
+	require.Equal(t, serving.total()+1, provisioned.total())
+	require.NotContains(t, provisioned.Areas, areaLimit{Area: rolloutfence.OwnerRoleKey, Limit: 1})
+	require.Contains(t, provisioned.Areas, areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 1})
+	typed := fake.NewSimpleClientset()
+	_, err = ensureAreaDatabaseSecrets(t.Context(), typed, st, provisioned.Areas)
+	require.NoError(t, err)
+	secrets := typed.CoreV1().Secrets(InstanceNamespace(st.Instance))
+	_, err = secrets.Get(t.Context(), areaDatabaseSecretName(st.Instance, rolloutfence.OwnerRoleKey), metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "%v", err)
 
 	secretValues := areaDatabaseSecretValues(st)
-	for _, key := range []string{rolloutfence.OwnerLoginKey, rolloutfence.OperatorLoginKey} {
-		require.Contains(t, provisioned.Areas, areaLimit{Area: key, Limit: 1})
+	for _, key := range []string{rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey} {
 		require.NotContains(t, secretValues, key)
 		require.NoError(t, validateAreaRoleName(st.Instance, key))
 		require.NoError(t, validateAreaRoleName(strings.Repeat("a", maxInstanceNameLen), key))

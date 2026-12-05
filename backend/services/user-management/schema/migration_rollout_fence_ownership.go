@@ -4,7 +4,7 @@
 package schema
 
 import (
-	"fmt"
+	"errors"
 
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
@@ -12,33 +12,9 @@ import (
 
 var _ = MigrationChain.Register(NewRolloutFenceOwnershipMigration())
 
-type legacyFenceFloorSnapshot struct {
-	Instance string `gorm:"primaryKey"`
-	Area     string `gorm:"primaryKey"`
-	Level    int64
-}
-
-func (legacyFenceFloorSnapshot) TableName() string {
-	return `"user-management".rollout_protocol_floors`
-}
-
-type legacyFenceAdvertisementSnapshot struct {
-	Instance    string `gorm:"primaryKey"`
-	Area        string `gorm:"primaryKey"`
-	PodUID      string `gorm:"primaryKey"`
-	Incarnation string `gorm:"primaryKey"`
-	ImageDigest string
-	Level       int64
-	LastSeen    int64
-}
-
-func (legacyFenceAdvertisementSnapshot) TableName() string {
-	return `"user-management".rollout_protocol_advertisements`
-}
-
-// NewRolloutFenceOwnershipMigration retires empty slice 1 tables created by
-// the earlier migration on fresh installs. dcctl installs the private schema
-// before the release and moves any existing tables in its owner transaction.
+// NewRolloutFenceOwnershipMigration verifies the schema created by dcctl before
+// the user-management migration job. External PostgreSQL installs may omit the
+// private schema until they provision the fence.
 func NewRolloutFenceOwnershipMigration() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20261204010000",
@@ -46,41 +22,23 @@ func NewRolloutFenceOwnershipMigration() *gormigrate.Migration {
 			if db.Dialector.Name() != "postgres" {
 				return nil
 			}
-			return db.Transaction(func(tx *gorm.DB) error {
-				var provisioned bool
-				row := tx.Raw("SELECT to_regnamespace('dc_rollout_fence') IS NOT NULL").Row()
-				if err := row.Scan(&provisioned); err != nil || !provisioned {
-					return err
-				}
-				for _, table := range []string{
-					legacyFenceFloorSnapshot{}.TableName(), legacyFenceAdvertisementSnapshot{}.TableName(),
-				} {
-					if err := retireEmptyFenceTable(tx, table); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
+			var owned bool
+			err := db.Raw(`SELECT NOT EXISTS (
+				SELECT FROM pg_catalog.pg_namespace AS n
+				WHERE n.nspname = 'dc_rollout_fence' AND (
+					SELECT count(*) FROM pg_catalog.pg_class AS c
+					WHERE c.relnamespace = n.oid AND c.relowner = n.nspowner AND c.relkind = 'r'
+						AND c.relname IN ('rollout_protocol_floors', 'rollout_protocol_advertisements',
+							'fence_state', 'writer_generations')
+				) <> 4
+			)`).Row().Scan(&owned)
+			if err != nil {
+				return err
+			}
+			if !owned {
+				return errors.New("rollout fence: private tables must be created by the fence schema owner")
+			}
+			return nil
 		},
 	}
-}
-
-func retireEmptyFenceTable(tx *gorm.DB, table string) error {
-	var exists bool
-	if err := tx.Raw("SELECT to_regclass(?) IS NOT NULL", table).Row().Scan(&exists); err != nil || !exists {
-		return err
-	}
-	lock := "LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE"
-	if err := tx.Exec(lock).Error; err != nil {
-		return err
-	}
-	var empty bool
-	query := "SELECT NOT EXISTS (SELECT FROM " + table + ")"
-	if err := tx.Raw(query).Row().Scan(&empty); err != nil {
-		return err
-	}
-	if !empty {
-		return fmt.Errorf("rollout fence: %s still holds data; provision the fence owner before migrating", table)
-	}
-	return tx.Exec("DROP TABLE " + table).Error
 }

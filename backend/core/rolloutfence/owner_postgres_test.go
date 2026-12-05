@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -35,13 +36,17 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 
 	instance := "fence-" + strings.ToLower(rand.Text()[:12])
-	owner := LoginRoleName(instance, OwnerLoginKey)
+	owner := LoginRoleName(instance, OwnerRoleKey)
 	operator := LoginRoleName(instance, OperatorLoginKey)
 	writer := instance + "_writer"
 	provisioner := instance + "_provisioner"
 	for _, role := range []string{instance, owner, operator, writer, provisioner} {
 		ident := pgx.Identifier{role}.Sanitize()
-		require.NoError(t, execOn(t, admin, "CREATE ROLE "+ident+" LOGIN NOINHERIT PASSWORD 'fence-test-password'"))
+		attributes := " LOGIN NOINHERIT PASSWORD 'fence-test-password'"
+		if role == owner {
+			attributes = " NOLOGIN NOINHERIT"
+		}
+		require.NoError(t, execOn(t, admin, "CREATE ROLE "+ident+attributes))
 		t.Cleanup(func() {
 			_, err := admin.Exec(context.Background(), "DROP ROLE "+ident)
 			require.NoError(t, err)
@@ -65,6 +70,11 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 		roleConfig.Database = instance
 		roleConfig.User = role
 		roleConfig.Password = "fence-test-password"
+		if role == owner {
+			roleConfig.User = cfg.User
+			roleConfig.Password = cfg.Password
+			roleConfig.RuntimeParams["role"] = owner
+		}
 		pool := stdlib.OpenDB(*roleConfig)
 		t.Cleanup(func() { _ = pool.Close() })
 		db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{
@@ -75,17 +85,7 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	}
 
 	legacy := open(instance)
-	require.NoError(t, legacy.Exec(`CREATE SCHEMA "user-management"`).Error)
-	require.NoError(t, legacy.Exec(`CREATE TABLE "user-management".rollout_protocol_floors
-		(instance text, area text, level bigint, PRIMARY KEY (instance, area))`).Error)
-	require.NoError(t, legacy.Exec(`CREATE TABLE "user-management".rollout_protocol_advertisements
-		(instance text, area text, pod_uid text, incarnation text, image_digest text,
-		level bigint, last_seen bigint, PRIMARY KEY (instance, area, pod_uid, incarnation))`).Error)
-	require.NoError(t, legacy.Exec(`INSERT INTO "user-management".rollout_protocol_floors VALUES (?, ?, 2)`,
-		instance, eventArea).Error)
 	pod := process(eventArea, "current-pod")
-	require.NoError(t, legacy.Exec(`INSERT INTO "user-management".rollout_protocol_advertisements
-		VALUES (?, ?, ?, ?, ?, 4, ?)`, instance, pod.Area, pod.PodUID, pod.Incarnation, pod.ImageDigest, time.Now().UnixMilli()).Error)
 
 	provisionerConfig := cfg.Copy()
 	provisionerConfig.Database = instance
@@ -101,6 +101,15 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	}
 	require.NoError(t, install())
 
+	ownerDB := open(owner)
+	var owned int
+	require.NoError(t, ownerDB.Raw(`SELECT count(*) FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'dc_rollout_fence' AND c.relkind = 'r' AND c.relowner = current_user::regrole`).Row().Scan(&owned))
+	require.Equal(t, 4, owned)
+	require.NoError(t, ownerDB.Exec("INSERT INTO dc_rollout_fence.rollout_protocol_floors VALUES (?, ?, 2)",
+		instance, eventArea).Error)
+
 	oldLedger, err := NewLedger(legacy, instance, time.Minute)
 	require.NoError(t, err)
 	reader := oldLedger.NewReader()
@@ -113,12 +122,11 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 			"UPDATE dc_rollout_fence.rollout_protocol_floors SET level = 999",
 			"TRUNCATE dc_rollout_fence.rollout_protocol_floors",
 			"DELETE FROM dc_rollout_fence.rollout_protocol_advertisements",
-			"SELECT dc_rollout_fence.evaluate_inventory(current_database(), '{}', '[]', 60000, true)",
+			"SELECT dc_rollout_fence.evaluate_inventory(current_database(), '{}', '[]', 60000)",
 		} {
 			require.True(t, postgresCode(db.Exec(statement).Error, "42501"), statement)
 		}
 	}
-	ownerDB := open(owner)
 	require.True(t, postgresCode(ownerDB.Exec(
 		"UPDATE dc_rollout_fence.rollout_protocol_floors SET level = 1").Error, "P0F02"))
 
@@ -137,6 +145,20 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed(pod)), ErrBlocked)
 	require.NoError(t, registrar.Register(ctx, "proof"))
 	require.NoError(t, registrar.Heartbeat(ctx, "proof"))
+	t.Run("read-only status", func(t *testing.T) {
+		unregistered := process(eventArea, "status-only")
+		require.NoError(t, opsDB.Transaction(func(tx *gorm.DB) error {
+			readOnly, err := NewLedger(tx, instance, time.Minute)
+			if err != nil {
+				return err
+			}
+			status, err := readOnly.Status(ctx, map[string]int64{eventArea: 3}, observed(pod, unregistered))
+			if err == nil {
+				require.Contains(t, status.Blockers, Blocker{eventArea, unregistered.PodUID, unregistered.Incarnation, MissingAdvertisement})
+			}
+			return err
+		}, &sql.TxOptions{ReadOnly: true}))
+	})
 	require.ErrorIs(t, ops.Raise(ctx, map[string]int64{eventArea: 3}, observed()), ErrBlocked)
 	require.NoError(t, reader.Refresh(ctx))
 	require.False(t, reader.Allows(map[string]int64{eventArea: 3}))
@@ -156,6 +178,22 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.NoError(t, ownerDB.Exec("GRANT INSERT ON dc_rollout_fence.test_protected TO "+dbIdent+", "+writerIdent).Error)
 
 	builder := open(writer)
+	t.Run("savepoints", func(t *testing.T) {
+		require.ErrorIs(t, builder.Transaction(func(tx *gorm.DB) error {
+			return tx.Transaction(func(nested *gorm.DB) error {
+				return CheckWriter(ctx, nested, eventArea)
+			})
+		}), ErrWriterTransaction)
+		require.ErrorIs(t, builder.Transaction(func(tx *gorm.DB) error {
+			if err := CheckWriter(ctx, tx, eventArea); err != nil {
+				return err
+			}
+			if err := tx.SavePoint("fixture").Error; err != nil {
+				return err
+			}
+			return CheckWriter(ctx, tx, eventArea)
+		}), ErrWriterTransaction)
+	})
 	err = legacy.Transaction(func(tx *gorm.DB) error { return CheckWriter(ctx, tx, eventArea) })
 	require.ErrorIs(t, err, ErrWriterBelowFloor)
 	require.True(t, postgresCode(legacy.Exec("INSERT INTO dc_rollout_fence.test_protected VALUES (1)").Error, "P0F01"))
@@ -173,16 +211,25 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	held := builder.Begin()
 	defer held.Rollback()
 	require.NoError(t, CheckWriter(ctx, held, eventArea))
-	require.True(t, postgresCode(opsDB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SET LOCAL lock_timeout = '100ms'").Error; err != nil {
-			return err
-		}
-		locked, err := NewLedger(tx, instance, time.Minute)
-		if err != nil {
-			return err
-		}
-		return locked.Raise(ctx, map[string]int64{eventArea: 4}, observed(pod))
-	}), "55P03"))
+	t.Run("overlapping writers", func(t *testing.T) {
+		overlap := builder.Begin()
+		defer overlap.Rollback()
+		require.NoError(t, CheckWriter(ctx, overlap, eventArea))
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := ops.Raise(bounded, map[string]int64{eventArea: 4}, observed(pod))
+		require.ErrorIs(t, err, ErrWritersBusy)
+		require.ErrorContains(t, err, "writers busy, retry")
+		require.NoError(t, bounded.Err())
+	})
+	t.Run("independent area", func(t *testing.T) {
+		other := process("device-management", "other-area")
+		require.NoError(t, opsDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, true)",
+			instance, other.Area, other.PodUID, other.Incarnation, other.ImageDigest, 4).Error)
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, ops.Raise(bounded, map[string]int64{other.Area: 4}, observed(other)))
+	})
 	require.NoError(t, held.Commit().Error)
 
 	previous := builder.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
@@ -193,6 +240,28 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 	require.ErrorIs(t, builder.Transaction(func(tx *gorm.DB) error {
 		return CheckWriter(ctx, tx, eventArea)
 	}), ErrWriterBelowFloor)
+
+	t.Run("floor change invalidates a stale writer snapshot", func(t *testing.T) {
+		stale := builder.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+		defer stale.Rollback()
+		require.NoError(t, stale.Exec("SELECT 1").Error)
+		require.NoError(t, ownerDB.Exec("UPDATE dc_rollout_fence.rollout_protocol_floors SET level = 5 WHERE area = ?", eventArea).Error)
+		require.True(t, postgresCode(CheckWriter(ctx, stale, eventArea), "40001"))
+	})
+
+	for _, tc := range []struct{ object, create, grant, drop string }{
+		{"view", "CREATE VIEW dc_rollout_fence.extra AS SELECT 1", "GRANT SELECT ON dc_rollout_fence.extra TO %s", "DROP VIEW dc_rollout_fence.extra"},
+		{"sequence", "CREATE SEQUENCE dc_rollout_fence.extra", "GRANT USAGE ON SEQUENCE dc_rollout_fence.extra TO %s", "DROP SEQUENCE dc_rollout_fence.extra"},
+		{"partitioned table", "CREATE TABLE dc_rollout_fence.extra (a int) PARTITION BY RANGE (a)", "GRANT SELECT ON dc_rollout_fence.extra TO %s", "DROP TABLE dc_rollout_fence.extra"},
+		{"routine overload", "CREATE FUNCTION dc_rollout_fence.check_writer(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'", "GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(integer) TO %s", "DROP FUNCTION dc_rollout_fence.check_writer(integer)"},
+	} {
+		t.Run(tc.object, func(t *testing.T) {
+			require.NoError(t, ownerDB.Exec(tc.create).Error)
+			defer func() { require.NoError(t, ownerDB.Exec(tc.drop).Error) }()
+			require.NoError(t, ownerDB.Exec(fmt.Sprintf(tc.grant, writerIdent)).Error)
+			require.ErrorContains(t, install(), "ownership or grants exceed")
+		})
+	}
 }
 
 func execOn(t *testing.T, conn *pgx.Conn, query string) error {

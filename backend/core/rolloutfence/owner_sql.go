@@ -21,16 +21,15 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, dc_rollout_fence, pg_temp
 AS $fence$
 DECLARE
-	v_instance text;
 	v_level bigint;
 	v_floor bigint;
 BEGIN
 	-- A raise updates this row in the same transaction as the floors. It
 	-- waits for admitted writers, and an older repeatable-read snapshot
 	-- receives a serialization failure when it tries to lock the new row.
-	SELECT instance INTO v_instance
-	FROM dc_rollout_fence.fence_state WHERE singleton FOR SHARE;
-	IF v_instance IS DISTINCT FROM current_database()::text THEN
+	PERFORM
+	FROM dc_rollout_fence.fence_state WHERE area = p_area FOR SHARE;
+	IF NOT FOUND THEN
 		RAISE EXCEPTION 'rollout fence state is unavailable' USING ERRCODE = 'P0F01';
 	END IF;
 
@@ -39,7 +38,7 @@ BEGIN
 	WHERE w.area = p_area AND r.rolname = session_user;
 	SELECT coalesce((
 		SELECT level FROM dc_rollout_fence.rollout_protocol_floors
-		WHERE instance = v_instance AND area = p_area
+		WHERE instance = current_database() AND area = p_area
 	), 0) INTO v_floor;
 	IF v_level IS NULL OR v_level < v_floor THEN
 		RAISE EXCEPTION 'authenticated writer generation is below the floor for %', p_area
@@ -63,6 +62,20 @@ BEGIN
 END
 $fence$`
 
+// Register the area's lock row before any transactions can use that generation.
+const seedWriterAreaSQL = `
+CREATE OR REPLACE FUNCTION dc_rollout_fence.seed_writer_area()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, dc_rollout_fence, pg_temp
+AS $fence$
+BEGIN
+	INSERT INTO dc_rollout_fence.fence_state (area) VALUES (NEW.area)
+	ON CONFLICT (area) DO NOTHING;
+	RETURN NEW;
+END
+$fence$`
+
 const preserveFloorSQL = `
 CREATE OR REPLACE FUNCTION dc_rollout_fence.preserve_floor()
 RETURNS trigger
@@ -71,12 +84,23 @@ SET search_path = pg_catalog, dc_rollout_fence, pg_temp
 AS $fence$
 BEGIN
 	IF TG_OP = 'UPDATE' THEN
-		IF NEW.instance = OLD.instance AND NEW.area = OLD.area AND NEW.level >= OLD.level THEN
+		IF NEW.instance IS DISTINCT FROM OLD.instance OR NEW.area IS DISTINCT FROM OLD.area
+			OR NEW.level < OLD.level THEN
+			RAISE EXCEPTION 'committed rollout fence floors cannot be removed or lowered'
+				USING ERRCODE = 'P0F02';
+		END IF;
+		IF NEW.level = OLD.level THEN
 			RETURN NEW;
 		END IF;
+	ELSIF TG_OP <> 'INSERT' THEN
+		RAISE EXCEPTION 'committed rollout fence floors cannot be removed or lowered'
+			USING ERRCODE = 'P0F02';
 	END IF;
-	RAISE EXCEPTION 'committed rollout fence floors cannot be removed or lowered'
-		USING ERRCODE = 'P0F02';
+
+	INSERT INTO dc_rollout_fence.fence_state AS s (area, revision)
+	VALUES (NEW.area, 1)
+	ON CONFLICT (area) DO UPDATE SET revision = s.revision + 1;
+	RETURN NEW;
 END
 $fence$`
 
@@ -120,14 +144,13 @@ BEGIN
 END
 $fence$`
 
-// The authenticated control principal supplies the observed inventory. The database
-// independently joins it with registration and drain history and decides whether to raise.
-const evaluateInventorySQL = `
-CREATE OR REPLACE FUNCTION dc_rollout_fence.evaluate_inventory(
-	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint, p_raise boolean
+// The status path evaluates an inventory against a single read-only snapshot.
+const inventoryBlockersSQL = `
+CREATE OR REPLACE FUNCTION dc_rollout_fence.inventory_blockers(
+	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint
 )
 RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER
+LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, dc_rollout_fence, pg_temp
 AS $fence$
 DECLARE
@@ -138,43 +161,13 @@ BEGIN
 	IF p_instance IS DISTINCT FROM current_database()::text
 		OR coalesce(jsonb_typeof(p_required), '') <> 'object' OR p_required = '{}'::jsonb
 		OR coalesce(jsonb_typeof(p_inventory), '') <> 'array'
-		OR coalesce(p_lifetime, 0) <= 0 OR p_raise IS NULL
+		OR coalesce(p_lifetime, 0) <= 0
 		OR EXISTS (SELECT FROM jsonb_each_text(p_required) AS r(area, level)
 			WHERE area = '' OR coalesce(level::bigint, 0) <= 0) THEN
 		RAISE EXCEPTION 'invalid rollout fence inventory or requirements';
 	END IF;
-	PERFORM pg_advisory_xact_lock(hashtextextended('devicechain/rollout-fence/' || p_instance, 0));
-	IF current_setting('transaction_isolation') <> 'read committed' THEN
-		RAISE EXCEPTION 'rollout fence inventory requires read committed isolation';
-	END IF;
-	IF p_raise AND EXISTS (
-		SELECT FROM dc_rollout_fence.rollout_protocol_floors AS f
-		JOIN jsonb_each_text(p_required) AS r(area, level) ON r.area = f.area
-		WHERE f.instance = p_instance AND f.level > r.level::bigint
-	) THEN
-		RAISE EXCEPTION 'committed rollout fence floor cannot be lowered' USING ERRCODE = 'P0F02';
-	END IF;
-	IF p_raise THEN
-		PERFORM FROM dc_rollout_fence.fence_state
-		WHERE singleton AND instance = p_instance FOR UPDATE;
-		IF NOT FOUND THEN
-			RAISE EXCEPTION 'rollout fence state is unavailable';
-		END IF;
-	END IF;
-
 	v_now := floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint;
 	v_cutoff := v_now - p_lifetime;
-	INSERT INTO dc_rollout_fence.rollout_protocol_advertisements AS a
-		(instance, area, pod_uid, incarnation, image_digest, level, last_seen, drain_trusted)
-	SELECT p_instance, p."Area", p."PodUID", p."Incarnation",
-		CASE WHEN p."State" = 3 THEN 'drained' ELSE '' END, 1, 1, p."State" = 3
-	FROM jsonb_to_recordset(p_inventory)
-		AS p("Area" text, "PodUID" text, "Incarnation" text, "State" integer)
-	WHERE p_required ? p."Area" AND (p."State" <> 0 OR p."Incarnation" <> '')
-	ON CONFLICT (instance, area, pod_uid, incarnation) DO UPDATE
-		SET image_digest = 'drained', drain_trusted = true
-		WHERE EXCLUDED.drain_trusted;
-
 	WITH required AS (
 		SELECT area, level::bigint AS level FROM jsonb_each_text(p_required) AS r(area, level)
 	), observed AS (
@@ -224,15 +217,67 @@ BEGIN
 	) ORDER BY area, pod_uid, incarnation, reason), ARRAY[]::jsonb[])
 	INTO v_blockers FROM blockers WHERE reason IS NOT NULL;
 
-	IF cardinality(v_blockers) = 0 AND p_raise THEN
-		-- The writer's FOR SHARE lock keeps the floor stable through its commit.
-		UPDATE dc_rollout_fence.fence_state SET revision = revision + 1
-		WHERE singleton AND instance = p_instance;
+	RETURN to_jsonb(v_blockers);
+END
+$fence$`
+
+// A raise records the trusted inventory and commits every eligible floor together.
+const evaluateInventorySQL = `
+CREATE OR REPLACE FUNCTION dc_rollout_fence.evaluate_inventory(
+	p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, dc_rollout_fence, pg_temp
+SET lock_timeout = '250ms'
+AS $fence$
+DECLARE
+	v_blockers jsonb;
+BEGIN
+	IF p_instance IS DISTINCT FROM current_database()::text
+		OR coalesce(jsonb_typeof(p_required), '') <> 'object' OR p_required = '{}'::jsonb
+		OR coalesce(jsonb_typeof(p_inventory), '') <> 'array'
+		OR coalesce(p_lifetime, 0) <= 0
+		OR EXISTS (SELECT FROM jsonb_each_text(p_required) AS r(area, level)
+			WHERE area = '' OR coalesce(level::bigint, 0) <= 0) THEN
+		RAISE EXCEPTION 'invalid rollout fence inventory or requirements';
+	END IF;
+	PERFORM pg_advisory_xact_lock(hashtextextended('devicechain/rollout-fence/' || p_instance, 0));
+	IF current_setting('transaction_isolation') <> 'read committed' THEN
+		RAISE EXCEPTION 'rollout fence inventory requires read committed isolation';
+	END IF;
+	IF EXISTS (
+		SELECT FROM dc_rollout_fence.rollout_protocol_floors AS f
+		JOIN jsonb_each_text(p_required) AS r(area, level) ON r.area = f.area
+		WHERE f.instance = p_instance AND f.level > r.level::bigint
+	) THEN
+		RAISE EXCEPTION 'committed rollout fence floor cannot be lowered' USING ERRCODE = 'P0F02';
+	END IF;
+
+	INSERT INTO dc_rollout_fence.fence_state (area)
+	SELECT area FROM jsonb_object_keys(p_required) AS r(area) ORDER BY area
+	ON CONFLICT (area) DO NOTHING;
+	PERFORM FROM dc_rollout_fence.fence_state AS s
+	WHERE p_required ? s.area ORDER BY s.area FOR UPDATE;
+
+	INSERT INTO dc_rollout_fence.rollout_protocol_advertisements AS a
+		(instance, area, pod_uid, incarnation, image_digest, level, last_seen, drain_trusted)
+	SELECT p_instance, p."Area", p."PodUID", p."Incarnation",
+		CASE WHEN p."State" = 3 THEN 'drained' ELSE '' END, 1, 1, p."State" = 3
+	FROM jsonb_to_recordset(p_inventory)
+		AS p("Area" text, "PodUID" text, "Incarnation" text, "State" integer)
+	WHERE p_required ? p."Area" AND (p."State" <> 0 OR p."Incarnation" <> '')
+	ON CONFLICT (instance, area, pod_uid, incarnation) DO UPDATE
+		SET image_digest = 'drained', drain_trusted = true
+		WHERE EXCLUDED.drain_trusted;
+
+	v_blockers := dc_rollout_fence.inventory_blockers(p_instance, p_required, p_inventory, p_lifetime);
+	IF v_blockers = '[]'::jsonb THEN
 		INSERT INTO dc_rollout_fence.rollout_protocol_floors AS f (instance, area, level)
 		SELECT p_instance, area, level::bigint FROM jsonb_each_text(p_required) AS r(area, level)
 		ON CONFLICT (instance, area) DO UPDATE SET level = EXCLUDED.level
 		WHERE f.level < EXCLUDED.level;
 	END IF;
-	RETURN to_jsonb(v_blockers);
+	RETURN v_blockers;
 END
 $fence$`

@@ -13,7 +13,7 @@ import (
 )
 
 func isFenceLogin(area string) bool {
-	return area == rolloutfence.OwnerLoginKey || area == rolloutfence.OperatorLoginKey
+	return area == rolloutfence.OperatorLoginKey
 }
 
 // relationalProvisioningNeed includes the logins used by dcctl and the trusted
@@ -23,25 +23,27 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 	if err != nil {
 		return connectionNeed{}, err
 	}
-	need.Areas = append(need.Areas,
-		areaLimit{Area: rolloutfence.OwnerLoginKey, Limit: 1},
-		areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 1},
-	)
+	need.Areas = append(need.Areas, areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 1})
 	return need, nil
 }
 
 // Indirected so provisioning tests can use their disposable PostgreSQL server.
 var fenceProvisionerSession = withProvisionerSessionOn
 
-// installRolloutFence runs after the two logins have been provisioned and before
-// the release reaches the instance. The operation lease covers the database
-// connection grant and the transaction that moves the slice 1 tables.
+// installRolloutFence runs after the operator login is provisioned and before
+// the release. The operation lease covers the temporary CONNECT grant and
+// creation of the ledger under its NOLOGIN owner.
 func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err error) {
 	ident := pgx.Identifier{st.Instance}.Sanitize()
 	provisioner := pgx.Identifier{rdbProvisionerUsername}.Sanitize()
 
 	connect := func(ctx context.Context, statement string, want bool) error {
 		return fenceProvisionerSession(ctx, st.KubeContext, rdb, "postgres", func(q instanceDBQuerier) error {
+			if want {
+				if err := ensureFenceOwner(ctx, q, st.Instance); err != nil {
+					return err
+				}
+			}
 			if err := asInstanceLogin(ctx, q, ident, st.Instance, statement); err != nil {
 				return err
 			}
@@ -78,4 +80,33 @@ func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err er
 		}
 		return nil
 	})
+}
+
+func ensureFenceOwner(ctx context.Context, q instanceDBQuerier, instance string) error {
+	role := areaRoleName(instance, rolloutfence.OwnerRoleKey)
+	ident := pgx.Identifier{role}.Sanitize()
+	db := pgx.Identifier{instance}.Sanitize()
+	have, found, err := readInstanceLogin(ctx, q, role)
+	if err != nil {
+		return err
+	}
+	if found {
+		if err := have.refuseIfNotDcctlsAreaLogin(role); err != nil {
+			return err
+		}
+		if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, "ALTER ROLE "+ident+" NOLOGIN PASSWORD NULL"); err != nil {
+			return fmt.Errorf("disabling authentication for the rollout fence owner: %w", err)
+		}
+	} else {
+		if _, err := q.Exec(ctx, "CREATE ROLE "+ident+" NOLOGIN NOINHERIT PASSWORD NULL"); err != nil {
+			return fmt.Errorf("creating the rollout fence owner: %w", err)
+		}
+	}
+	if err := asInstanceLogin(ctx, q, db, instance, "GRANT CREATE ON DATABASE "+db+" TO "+ident); err != nil {
+		return err
+	}
+	return asInstanceLogin(ctx, q, db, instance, "REVOKE CONNECT ON DATABASE "+db+" FROM "+ident)
 }

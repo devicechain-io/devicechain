@@ -67,24 +67,18 @@ type Status struct {
 	Blockers []Blocker
 }
 
-// Status records the inventory and reports persisted floors and blockers.
+// Status reports persisted floors and blockers. PostgreSQL uses a read-only snapshot.
 func (l *Ledger) Status(ctx context.Context, required map[string]int64, observe Observe) (Status, error) {
 	required = maps.Clone(required)
 	if !validRequirements(required) || observe == nil {
 		return Status{}, errors.New("rollout fence: named areas, positive levels and inventory required")
 	}
 	areas := slices.Sorted(maps.Keys(required))
+	if l.db.Dialector.Name() == "postgres" {
+		return l.statusPostgres(ctx, required, areas, observe)
+	}
 	var status Status
 	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			var err error
-			status.Blockers, err = l.evaluateInventory(ctx, tx, required, areas, observe, false)
-			if err != nil {
-				return err
-			}
-			status.Floors, err = l.floors(tx, areas)
-			return err
-		}
 		if err := l.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
 		}

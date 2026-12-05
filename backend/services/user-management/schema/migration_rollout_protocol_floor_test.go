@@ -4,39 +4,23 @@
 package schema
 
 import (
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
-	"github.com/devicechain-io/dc-microservice/rolloutfence"
-	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRolloutProtocolMigrationReplaysAfterPartialApply(t *testing.T) {
+func TestRolloutFenceUsesOneAppendedMigrationAndLeavesServingSchemaUntouched(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
-	migration := NewRolloutProtocolFloorMigration()
-	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID }))
-	require.NoError(t, db.AutoMigrate(&rolloutProtocolFloorSnapshot{}))
-	require.NoError(t, db.Create(&rolloutProtocolFloorSnapshot{Instance: "dc", Area: "event-management", Level: 2}).Error)
-	require.NoError(t, migration.Migrate(db))
-
-	require.NoError(t, db.Create(&rolloutProtocolAdvertisementSnapshot{
-		Instance: "dc", Area: "event-management", PodUID: "pod", Incarnation: "container",
-		ImageDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Level:       2,
-		LastSeen:    time.Now().UnixMilli(),
-	}).Error)
-	require.NoError(t, migration.Migrate(db))
-
-	ledger, err := rolloutfence.NewLedger(db, "dc", time.Minute)
-	require.NoError(t, err)
-	reader := ledger.NewReader()
-	require.NoError(t, reader.Refresh(t.Context()))
-	require.True(t, reader.Allows(map[string]int64{"event-management": 2}))
-
-	var count int64
-	require.NoError(t, db.Model(&rolloutProtocolAdvertisementSnapshot{}).Count(&count).Error)
-	require.EqualValues(t, 1, count)
+	var ids []string
+	for _, migration := range Migrations {
+		if migration.ID >= "20261204000000" && migration.ID < "20261204090000" {
+			ids = append(ids, migration.ID)
+			require.NoError(t, migration.Migrate(db))
+			require.NoError(t, migration.Migrate(db))
+		}
+	}
+	require.Equal(t, []string{"20261204010000"}, ids)
+	require.False(t, db.Migrator().HasTable("rollout_protocol_floors"))
+	require.False(t, db.Migrator().HasTable("rollout_protocol_advertisements"))
 }

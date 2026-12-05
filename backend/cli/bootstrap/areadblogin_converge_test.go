@@ -281,6 +281,15 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	if err := provisionInstanceDatabase(ctx, st, st.Install.Outputs.Rdb); err != nil {
 		t.Fatal(err)
 	}
+	var canLogin, passwordless bool
+	var limit int
+	if err := su.QueryRow(ctx, `SELECT rolcanlogin, rolpassword IS NULL, rolconnlimit
+		FROM pg_authid WHERE rolname = $1`, areaRoleName(inst, "fence-own")).Scan(&canLogin, &passwordless, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if canLogin || !passwordless || limit != -1 {
+		t.Fatalf("fence owner has LOGIN=%t, passwordless=%t, connection limit=%d", canLogin, passwordless, limit)
+	}
 	role := areaRoleName(inst, standInArea)
 	if !roleExists(t, q, role) {
 		t.Fatalf("the bootstrap step made no login for area %s", standInArea)
