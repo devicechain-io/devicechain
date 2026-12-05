@@ -104,6 +104,10 @@ const (
 	// identity. Neither is in the viewer baseline.
 	MemberRead  Authority = "member:read"
 	MemberWrite Authority = "member:write"
+	// MemberVerify is reserved for dashboard-management's internal query. It has no role tier.
+	MemberVerify Authority = "member:verify"
+	// ShareLinkRead is reserved for dashboard-management's share-link peers.
+	ShareLinkRead Authority = "share-link:read"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -600,8 +604,15 @@ func ValidAuthority(s string) bool {
 	if Authority(s) == AuthorityAll {
 		return true
 	}
+
 	_, ok := vocabulary[Authority(s)]
 	return ok
+}
+
+// ValidServiceAuthority includes capabilities reserved to inter-service tokens.
+// The mint ceiling separately limits which caller may name each capability.
+func ValidServiceAuthority(s string) bool {
+	return Authority(s) == MemberVerify || Authority(s) == ShareLinkRead || ValidAuthority(s)
 }
 
 // TiersOf returns the set of tiers an authority belongs to. It reports ok=false for
