@@ -99,7 +99,9 @@ func Admit(effect Effect, covering []Claim, now time.Time) Verdict {
 		// A missing writer is never the holder. Sharing a person's writer ref
 		// does not exempt a lower-class origin (such as their agent) from a claim.
 		// Invalid claim classes must still fail closed below.
-		if effect.Stamp.Writer != "" && claim.Holder == effect.Stamp.Writer && claim.Class.Valid() && claim.Class.Rank() <= class.Rank() {
+		ownBulkHold := effect.Kind == KindBulk && claim.Purpose == PurposeHold &&
+			claim.Class == class && (class == ClassManual || class == ClassEmergency)
+		if !ownBulkHold && effect.Stamp.Writer != "" && claim.Holder == effect.Stamp.Writer && claim.Class.Valid() && claim.Class.Rank() <= class.Rank() {
 			continue
 		}
 		outcome := OutcomeAdmitted

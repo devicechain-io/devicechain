@@ -30,26 +30,30 @@ const subscriptionsPerTenant = "subscriptions per tenant"
 // is what a dropped assignment, a hand-built handler and an instance document that never ran
 // ApplyDefaults all produce, and a ledger given zero refuses every subscription of every
 // tenant.
-//
-// The allowance is one number for every tenant today. It is resolved per admission through
-// a function of the tenant on purpose: a tenant tier that carries its own number changes
-// what that function answers and nothing else here.
 func NewSubscriptionLedger(store occupancy.Store, maxPerTenant int) *occupancy.Ledger {
-	return newSubscriptionLedger(store, maxPerTenant, 0)
+	return newSubscriptionLedger(store, maxPerTenant, 0, nil)
 }
 
 // newSubscriptionLedger is NewSubscriptionLedger with the lease a test may shorten; zero
 // is the bucket's entry lifetime.
-func newSubscriptionLedger(store occupancy.Store, maxPerTenant int, lease time.Duration) *occupancy.Ledger {
+func newSubscriptionLedger(store occupancy.Store, maxPerTenant int, lease time.Duration, resolve func(string) int) *occupancy.Ledger {
 	if lease <= 0 {
 		lease = kv.SubscriptionOccupancyTTL
 	}
 	if maxPerTenant <= 0 {
 		maxPerTenant = config.DefaultGraphQLMaxSubscriptionsPerTenant
 	}
+	limitFor := func(tenant string) int {
+		if resolve != nil {
+			if tierLimit := resolve(tenant); tierLimit > 0 {
+				return tierLimit
+			}
+		}
+		return maxPerTenant
+	}
 	return occupancy.New(occupancy.Config{
 		What:     subscriptionsPerTenant,
-		Limit:    func(string) int { return maxPerTenant },
+		Limit:    limitFor,
 		Store:    store,
 		LeaseTTL: lease,
 		OnAdmission: func(o occupancy.Outcome) {

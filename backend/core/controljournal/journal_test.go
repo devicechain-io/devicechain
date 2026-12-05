@@ -1,0 +1,332 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package controljournal
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/glebarez/sqlite"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func journalDB(t *testing.T) *rdb.RdbManager {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&Policy{}, &Row{}))
+	return &rdb.RdbManager{Database: db}
+}
+
+type evidenceShardResolver struct{}
+
+func (evidenceShardResolver) ShardGroup(string) (int, error) { return 1, nil }
+
+func TestJournalUsesTenantShard(t *testing.T) {
+	home, shard := journalDB(t), journalDB(t)
+	require.NoError(t, rdb.RegisterTenantScoping(home.Database))
+	require.NoError(t, shard.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	require.NoError(t, home.EnableSharding(evidenceShardResolver{}, map[int]*gorm.DB{1: shard.Database}))
+	j := New(nil, home, StageCommandEnqueue, nil)
+	require.True(t, j.Try(Row{TenantId: "remote", Stage: StageCommandEnqueue, EffectID: "before-move",
+		Placement: rdb.EvidencePlacement{Group: 0, Known: true}}))
+	require.True(t, j.Try(Row{TenantId: "remote", Stage: StageCommandEnqueue, EffectID: "remote-command"}))
+	require.NoError(t, j.Close(context.Background()))
+	ctx := core.WithTenant(context.Background(), "remote")
+	var rows []Row
+	require.NoError(t, home.DB(ctx).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "remote-command", rows[0].EffectID)
+	var count int64
+	require.NoError(t, home.Database.WithContext(core.WithSystemContext(ctx)).Model(&Row{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestParkedExpansionDoesNotStarveBoundaryReceipts(t *testing.T) {
+	db := journalDB(t)
+	j := New(nil, db, StageCommandEnqueue, nil)
+	parked, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(resume)
+		require.NoError(t, j.Close(context.Background()))
+	}()
+	require.True(t, j.TryWork(StageCommandEnqueue, 1000, func(_ context.Context, emit func(Row)) {
+		close(parked)
+		<-resume
+	}))
+	<-parked
+	require.True(t, j.TryWork(StageCommandDispatch, 1, func(_ context.Context, emit func(Row)) {
+		emit(Row{TenantId: "second", Stage: StageCommandDispatch, EffectID: "boundary"})
+	}))
+	require.Eventually(t, func() bool {
+		var count int64
+		return db.Database.Model(&Row{}).Where("effect_id = ?", "boundary").Count(&count).Error == nil && count == 1
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestJournalKeepsTimeoutAndBaselineOutcome(t *testing.T) {
+	db := journalDB(t)
+	journal := &Journal{db: db}
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, EffectID: "cmd-a", Point: "dim",
+		Decision: ClaimReadFailure(context.DeadlineExceeded), Baseline: BaselineCommitted}
+	journal.persist(context.Background(), row.TenantId, []Row{row})
+	// Retrying the same append after losing its acknowledgement must not change the record.
+	row.Decision = control.DecisionFromVerdict(control.Verdict{Outcome: control.OutcomeAdmitted})
+	journal.persist(context.Background(), row.TenantId, []Row{row})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	got := rows[0]
+	require.Equal(t, control.OutcomeUnknown, got.Decision.Result)
+	require.Equal(t, control.ReasonTimeout, got.Decision.Reason)
+	require.Empty(t, got.Decision.ClaimToken)
+	require.Nil(t, got.Decision.Generation)
+	require.Equal(t, control.ModeShadow, got.Mode)
+	require.Equal(t, control.ActionContinue, got.Action)
+	require.Equal(t, BaselineCommitted, got.Baseline)
+	require.Equal(t, control.UnknownDecision(control.ReasonClaimStoreUnavailable), ClaimReadFailure(errors.New("offline")))
+}
+
+func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
+	db := journalDB(t)
+	for _, p := range []Policy{
+		{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 3},
+		{TenantId: "b", Requested: control.Mode("ENFORCE"), Effective: control.Mode("ENFORCE"), Revision: 8},
+		{TenantId: "blank", Revision: 1},
+	} {
+		require.NoError(t, db.Database.Create(&p).Error)
+	}
+	for _, tc := range []struct {
+		tenant string
+		rev    int64
+		fails  bool
+	}{{"a", 3, false}, {"b", 0, true}, {"blank", 0, true}, {"absent", 0, false}} {
+		mode, revision, err := readPolicy(core.WithTenant(context.Background(), tc.tenant), db)
+		require.Equal(t, control.ModeShadow, mode, tc.tenant)
+		require.Equal(t, tc.rev, revision, tc.tenant)
+		require.Equal(t, tc.fails, err != nil, tc.tenant)
+	}
+	require.NoError(t, db.Database.Migrator().DropTable(&Policy{}))
+	mode, _, err := readPolicy(core.WithTenant(context.Background(), "a"), db)
+	require.Error(t, err)
+	require.Equal(t, control.ModeShadow, mode)
+}
+
+func TestJournalMaterializesCurrentPolicyWithoutDowngrading(t *testing.T) {
+	db := journalDB(t)
+	ctx := core.WithTenant(context.Background(), "a")
+	source := func(context.Context, string) (Policy, error) {
+		return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+	}
+	j := &Journal{db: db, source: source}
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	mode, revision, err := readPolicy(ctx, db)
+	require.NoError(t, err)
+	require.Equal(t, control.ModeShadow, mode)
+	require.Equal(t, int64(7), revision)
+	j.source = func(context.Context, string) (Policy, error) {
+		return Policy{TenantId: "a", Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: 6}, nil
+	}
+	require.NoError(t, db.Database.Model(&Policy{}).Where("tenant_id = ?", "a").Update("synced_at", time.Time{}).Error)
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	_, revision, err = readPolicy(ctx, db)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), revision)
+}
+
+func TestAuditQueueSaturationAndRetryAreBounded(t *testing.T) {
+	queue := make(chan Row, 1)
+	done := make(chan struct{})
+	close(done)
+	journal := &Journal{queue: queue, done: done}
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, EffectID: "first"}
+	require.True(t, journal.Try(row))
+	row.EffectID = "second"
+	require.False(t, journal.Try(row))
+	require.Equal(t, "first", (<-queue).EffectID)
+
+	attempts := 0
+	err := retryAppend(context.Background(), func(context.Context) error {
+		attempts++
+		return errors.New("offline")
+	})
+	require.Error(t, err)
+	require.Equal(t, 2, attempts)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, journal.Close(ctx))
+	require.False(t, journal.Try(row))
+}
+
+func TestDelayedReceiptCannotCrossCompletedPurge(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	j := &Journal{db: db, queue: make(chan Row, 2)}
+	require.True(t, j.Try(Row{TenantId: "reused", Stage: StageCommandEnqueue, EffectID: "before-purge"}))
+	old := <-j.queue
+	time.Sleep(time.Millisecond)
+	now := time.Now().UTC()
+	require.NoError(t, db.Database.Create(&rdb.PurgedTenant{Token: "reused", Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+	time.Sleep(time.Millisecond)
+	require.True(t, j.Try(Row{TenantId: "reused", Stage: StageCommandEnqueue, EffectID: "after-purge"}))
+	j.persist(context.Background(), "reused", []Row{old, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "after-purge", rows[0].EffectID)
+}
+
+func TestRetentionUsesInsertionTimeAndCapsDurableRows(t *testing.T) {
+	db := journalDB(t)
+	old := Row{TenantId: "retention", Stage: StageCommandEnqueue, EffectID: "expired"}
+	require.NoError(t, db.Database.Create(&old).Error)
+	require.NoError(t, db.Database.Exec("UPDATE control_admission_journal SET inserted_at = ?", time.Now().Add(-8*24*time.Hour)).Error)
+	j := &Journal{db: db, maxRows: 1, queue: make(chan Row, 2)}
+	require.True(t, j.Try(Row{TenantId: old.TenantId, Stage: old.Stage, EffectID: "new"}))
+	require.True(t, j.Try(Row{TenantId: old.TenantId, Stage: old.Stage, EffectID: "over-cap"}))
+	j.persist(context.Background(), old.TenantId, []Row{<-j.queue, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].EffectID)
+}
+
+func TestRetentionCapacityAndAppendPruneAreTenantLocal(t *testing.T) {
+	for _, test := range []string{"capacity", "prune"} {
+		t.Run(test, func(t *testing.T) {
+			db := journalDB(t)
+			require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+			j := &Journal{db: db, maxRows: 2, metrics: &metrics{
+				dropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dropped"}, []string{"stage", "reason"}),
+			}}
+			a := core.WithTenant(context.Background(), "A")
+			b := core.WithTenant(context.Background(), "B")
+			appendRows := func(ctx context.Context, tenant string, stage Stage, ids ...string) {
+				t.Helper()
+				var rows []Row
+				for _, id := range ids {
+					rows = append(rows, Row{TenantId: tenant, Stage: stage, EffectID: id})
+				}
+				require.NoError(t, j.append(ctx, tenant, rows))
+			}
+			effects := func(ctx context.Context) []string {
+				t.Helper()
+				var ids []string
+				require.NoError(t, db.DB(ctx).Model(&Row{}).Order("effect_id").Pluck("effect_id", &ids).Error)
+				return ids
+			}
+			if test == "prune" {
+				old := time.Now().Add(-8 * 24 * time.Hour)
+				for _, tenant := range []string{"A", "B"} {
+					require.NoError(t, db.DB(core.WithTenant(context.Background(), tenant)).
+						Create(&Row{TenantId: tenant, Stage: StageCommandEnqueue, EffectID: "old", InsertedAt: &old}).Error)
+				}
+			}
+			appendRows(a, "A", StageCommandEnqueue, "a1", "a2", "a3")
+			require.Equal(t, []string{"a1", "a2"}, effects(a))
+			require.Equal(t, float64(1), testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandEnqueue), "retention_limit")))
+			if test == "prune" {
+				require.Equal(t, []string{"old"}, effects(b), "A's append prunes only A")
+				return
+			}
+			appendRows(b, "B", StageCommandDispatch, "b1")
+			require.Equal(t, []string{"b1"}, effects(b), "B retains capacity even after A fills its own")
+			require.Zero(t, testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandDispatch), "retention_limit")))
+		})
+	}
+}
+
+func TestJournalUsesSeparateBoundedPostgresPool(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=localhost user=postgres dbname=shadow_fixture"), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	live, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = live.Close() })
+	live.SetMaxOpenConns(1)
+	j := New(nil, &rdb.RdbManager{Database: db}, StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	db = j.EvidenceDB(core.WithTenant(context.Background(), "tenant"))
+	require.NotNil(t, db)
+	audit, err := db.DB()
+	require.NoError(t, err)
+	require.NotSame(t, live, audit)
+	require.Equal(t, 1, audit.Stats().MaxOpenConnections)
+}
+
+func TestCaptureChecksIncarnationAndExpiryIndependently(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	now := time.Now().UTC()
+	cut := now.Add(-time.Minute).Truncate(time.Microsecond)
+	require.NoError(t, db.Database.Create(&rdb.PurgedTenant{Token: "a", Epoch: cut, PlantedAt: cut, CompletedAt: &cut}).Error)
+	j := &Journal{db: db, queue: make(chan Row, 3)}
+	base := Row{TenantId: "a", Stage: StageCommandEnqueue, CapturedAt: now}
+	row := base
+	row.EffectID, row.Incarnation = "old-incarnation", rdb.TenantIncarnation{Known: true}
+	require.True(t, j.Try(row), "the timestamp deliberately looks newer than the purge")
+	row.EffectID, row.Incarnation.Epoch = "new-incarnation", cut
+	require.True(t, j.Try(row))
+	row.EffectID, row.CapturedAt = "expired", now.Add(-2*receiptLifetime)
+	require.True(t, j.Try(row))
+	j.persist(context.Background(), "a", []Row{<-j.queue, <-j.queue, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new-incarnation", rows[0].EffectID)
+}
+
+func TestPolicyLookupIsIndependentAndBacksOff(t *testing.T) {
+	db := journalDB(t)
+	started := make(chan string, 4)
+	block := make(chan struct{})
+	j := New(nil, db, StageCommandEnqueue, func(ctx context.Context, tenant string) (Policy, error) {
+		started <- tenant
+		if tenant == "slow" {
+			select {
+			case <-block:
+			case <-ctx.Done():
+			}
+			return Policy{}, errors.New("unavailable")
+		}
+		return Policy{TenantId: tenant, Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 1}, nil
+	})
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	defer close(block)
+	require.True(t, j.Try(Row{TenantId: "slow", EffectID: "one"}))
+	select {
+	case tenant := <-started:
+		require.Equal(t, "slow", tenant)
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow lookup did not start")
+	}
+	require.True(t, j.Try(Row{TenantId: "slow", EffectID: "two"}))
+	require.True(t, j.Try(Row{TenantId: "fast", EffectID: "three"}))
+	select {
+	case tenant := <-started:
+		require.Equal(t, "fast", tenant)
+	case <-time.After(700 * time.Millisecond):
+		t.Fatal("another tenant's policy lookup waited behind the slow tenant")
+	}
+}
+
+func TestBoundaryCountsEnforcementWithNoAuditStore(t *testing.T) {
+	vec := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "unexpected_fixture_total"}, []string{"stage"})
+	j := &Journal{metrics: &metrics{unexpected: vec}}
+	j.RecordBoundaryAction(StageCommandDispatch, control.Action("REFUSE"))
+	j.RecordBoundaryAction(StageCommandDispatch, control.ActionContinue)
+	require.Equal(t, float64(1), testutil.ToFloat64(vec.WithLabelValues(string(StageCommandDispatch))))
+}

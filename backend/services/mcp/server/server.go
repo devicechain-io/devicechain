@@ -333,6 +333,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Discloses: "a page of the named intent's published configurations, version numbers and publishers",
 	}, t.GetIntentVersions)
 	register(s, c, &mcp.Tool{
+		Name:        "list_intent_plans",
+		Description: "Preview. List one automation intent's recorded plans by token, newest first and paged, across its published versions. Each plan is one shadow evaluation: the published version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome, and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. Counts come from the desired configuration record, and a null count was not read: treat it as unknown, never as zero. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScalePage,
+		Discloses: "a page of the named intent's recorded evaluations: how many devices its target held and how many did not hold the intended configuration, kept for up to 90 days",
+	}, t.ListIntentPlans)
+	register(s, c, &mcp.Tool{
 		Name:        "get_intent_shadow_report",
 		Description: "Preview. Read a shadow evaluation report for one automation intent. Pass RFC 3339 timestamps for from (inclusive) and optional to (exclusive). Omit to to end at the time of the answer. Returns would-be changes based on the desired configuration record. Requires the intents OAuth scope and tenant-wide intent:read.",
 	}, ToolRisk{

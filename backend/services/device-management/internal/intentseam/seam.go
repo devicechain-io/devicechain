@@ -3,8 +3,8 @@
 
 // Package intentseam is device-management's read-only observation seam for the automation area:
 // what the members of a frozen device-group version hold for one configuration key, as one
-// digest or as keyset pages of fixed-size rows, and whether two frozen targets share a device.
-// It knows nothing about intents. It stores nothing and writes nothing.
+// digest or as keyset pages of fixed-size rows, what their reports confirm, and whether two frozen targets share a device.
+// It stores nothing and writes nothing.
 //
 // Every statement here is hand-written SQL, so the gorm tenant callback, which reaches only a
 // typed statement's own table, does not apply. The statements therefore obey these rules
@@ -12,7 +12,7 @@
 //
 //   - the outer devices row carries devices.tenant_id = $tenant AND devices.deleted_at IS NULL,
 //     written in the statement;
-//   - every joined table carries its own tenant_id = $tenant and deleted_at IS NULL;
+//   - every joined table carries its own tenant_id = $tenant and, if soft-deleted, deleted_at IS NULL;
 //   - the lowered selector fragment is always AND-ed inside that scoped outer row;
 //   - membership is decided by the outer devices row and the selector alone: every other table is
 //     a LEFT JOIN whose predicates sit in its ON clause, so a missing or soft-deleted right-hand
@@ -21,7 +21,7 @@
 // And what the seam may cost device-management is enforced here, so a misbehaving caller cannot
 // exceed it: each statement runs in its own read-only REPEATABLE READ transaction under SET LOCAL
 // statement_timeout, at most MaxConcurrentStatements run at once per process (MaxDigestStatements
-// of them digests or intersections), a statement that cannot get a slot within BusyWait is
+// of them whole-target reads), a statement that cannot get a slot within BusyWait is
 // refused SEAM_BUSY, and a stored value longer than intent.MaxIntentValueBytes is never read.
 package intentseam
 
@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -56,8 +55,8 @@ const (
 	// MaxConcurrentStatements is the most seam statements one process runs at once, so the
 	// seam never holds more of its database connections than this.
 	MaxConcurrentStatements = 4
-	// MaxDigestStatements is how many of those may be digests or intersections, the two
-	// statements that evaluate a whole target.
+	// MaxDigestStatements is how many of those may be whole-target observations
+	// (digests, intersections and counts).
 	MaxDigestStatements = 2
 	// BusyWait is how long a statement waits for a slot before it is refused SEAM_BUSY.
 	BusyWait = 2 * time.Second
@@ -72,6 +71,9 @@ const (
 	// budget ends a page early only if a row ever grows.
 	PageByteBudget = 512 << 10
 )
+
+// implicitDigestBound is the v1.12 default when observationBound is omitted.
+const implicitDigestBound = 10_000
 
 // Codes a seam answer or refusal carries. A rejection is a decided answer about the target; an
 // error with one of the Seam* codes means no answer was produced and none may be inferred.
@@ -106,6 +108,7 @@ var ErrPostgresOnly = errors.New("the intent observation seam requires PostgreSQ
 
 // The statement kinds, as metric labels.
 const (
+	OpCounts    = "counts"
 	OpDigest    = "digest"
 	OpPage      = "page"
 	OpIntersect = "intersect"
@@ -141,8 +144,7 @@ type Seam struct {
 	busyWait   time.Duration
 	timeouts   map[string]time.Duration
 	pageBytes  int
-	// maxMembers is the most members a digest observes before it refuses TARGET_TOO_LARGE:
-	// intent.MaxDevicesPerIntent.
+	// maxMembers is the bound for a digest that omits observationBound.
 	maxMembers int
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
@@ -171,14 +173,14 @@ func New() *Seam {
 		busyWait: BusyWait,
 		timeouts: map[string]time.Duration{
 			OpDigest: DigestTimeout, OpPage: PageTimeout, OpIntersect: IntersectTimeout, OpPreview: PreviewTimeout,
-			OpReadiness: ReadinessTimeout,
+			OpReadiness: ReadinessTimeout, OpCounts: CountTimeout,
 		},
 		pageBytes:  PageByteBudget,
-		maxMembers: intent.MaxDevicesPerIntent,
+		maxMembers: implicitDigestBound,
 	}
 }
 
-func heavyOp(op string) bool { return op == OpDigest || op == OpIntersect }
+func heavyOp(op string) bool { return op == OpDigest || op == OpIntersect || op == OpCounts }
 
 // acquire takes a statement slot (and a digest slot for a heavy statement) or refuses SEAM_BUSY
 // once busyWait has passed. What it took is released by the returned function.

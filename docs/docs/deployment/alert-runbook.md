@@ -241,6 +241,40 @@ a container in this instance was restarted
 
 **What it means and what to do.** Kubernetes restarted the container named by the pod and container labels in the last 15 minutes. A DeviceChain service exits on purpose when it cannot do its job, and the reason is in the log of the container that exited: run kubectl logs --previous on the pod and read the last error line, usually after 'A component has declared this process unfit to continue'. A read loop that failed for two minutes with no answer from the message broker names its stream and its last error there. Several services restarting together point at the broker: check that its servers are running and run dcctl ha verify. If the restarted container is a broker server (dc-nats-*), read its previous log too; its streams take a few minutes to be current again. A container whose last state is OOMKilled needs a higher memory limit. Restarts in the first minutes of an install or upgrade are expected. Messages the container had read from the broker but not acknowledged are delivered again, but requests a device or client had in flight to it fail and must be retried, and every restart lengthens the outage it happened in.
 
+## `devicechain.control-admission`
+
+### CommandControlFloorStale {#commandcontrolfloorstale}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+A command shard has missing or stale control admission evidence
+
+**What it means and what to do.** A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries.
+
+### ControlAdmissionAuditDropped {#controladmissionauditdropped}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+Control admission journal records are being dropped
+
+**What it means and what to do.** The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`.
+
+### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+Control admission repeatedly could not obtain evidence or tenant policy
+
+**What it means and what to do.** Repeated claim or mode reads failed. Break down the `control_admission_decisions_total` series by `stage` and `reason` for `result="UNKNOWN"`. If the mode-read error counter rises, check that both area databases have completed their migrations. For `TIMEOUT` or `CLAIM_STORE_UNAVAILABLE`, check device management’s availability and database query latency.
+
+### ControlAdmissionUnexpectedEnforcement {#controladmissionunexpectedenforcement}
+
+**Severity:** `critical` · **Rule group:** `devicechain.control-admission`
+
+A control admission adapter returned an enforcement action in shadow mode
+
+**What it means and what to do.** The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action.
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}
@@ -1032,6 +1066,14 @@ MQTT messages were dropped at the ingest ceiling after the device was told they 
 The connectors service is shedding outbound actions the detection engine admitted
 
 **What it means and what to do.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
+
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**Severity:** `warning` · **Rule group:** `devicechain.governance`
+
+GraphQL subscriptions were admitted without a shared count
+
+**What it means and what to do.** ‹job› admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant's allowance until shared counting recovers.
 
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 

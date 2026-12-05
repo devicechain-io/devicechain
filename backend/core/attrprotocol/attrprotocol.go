@@ -27,6 +27,9 @@ import (
 // Setting is the transaction-local setting a protocol transaction sets to "1".
 const Setting = "devicechain.attr_protocol"
 
+// PurgeTenantSetting marks the tenant whose rows the purge transaction may delete.
+const PurgeTenantSetting = "devicechain.attr_purge_tenant"
+
 // MarkerSQL marks the current transaction. The third argument (is_local = true) scopes it to the
 // transaction: it is gone after commit or rollback, and a ROLLBACK TO SAVEPOINT taken before it
 // undoes it.
@@ -91,6 +94,11 @@ func RegisterPurge(plan *tenantpurge.Plan) {
 			}
 			if err := Mark(tx); err != nil {
 				return err
+			}
+			if tx.Dialector.Name() == "postgres" {
+				if err := tx.Exec("SELECT set_config(?, ?, true)", PurgeTenantSetting, tenant).Error; err != nil {
+					return err
+				}
 			}
 			return lockTenantDevices(tx, tenant)
 		}

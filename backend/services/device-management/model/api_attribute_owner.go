@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
@@ -60,6 +61,8 @@ type AttributeChange struct {
 	Generation   int64
 }
 type AttributeReceipt struct {
+	controlRows  []controljournal.Row
+	controlProof *attributeControlProof
 	Changes      []AttributeChange
 	Duplicates   bool
 	RowsAffected int64
@@ -335,12 +338,14 @@ func lockAttributeOwnerTx(ctx context.Context, tx *gorm.DB, entityType string, i
 // SHARED op the patch bumps; every other op's bump (another scope; a patch can mix them) clears
 // the head's origin. A patch with a device SHARED op and an invalid stamp is refused before
 // anything is read or written: the class is recorded, never guessed.
-func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint, patch AttributePatch, stamp control.Stamp) (*AttributeReceipt, error) {
+func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint, patch AttributePatch, stamp control.Stamp, attempts ...attributeControlAttempt) (*AttributeReceipt, error) {
+	shared := false
 	for _, op := range patch {
 		if attributeOriginStamped(entityType, op.Scope) {
 			if err := stamp.Validate(); err != nil {
 				return nil, fmt.Errorf("a device SHARED attribute write needs a valid origin stamp: %w", err)
 			}
+			shared = true
 			break
 		}
 	}
@@ -376,11 +381,38 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			receipt.Duplicates = true
 		}
 	}
+	effect := control.Effect{Kind: control.KindDirect, Stamp: stamp}
+	var capture attributeControlCapture
+	var incarnation *rdb.TenantIncarnation
+	if shared && api.ControlJournal != nil {
+		var read *attributeControlRead
+		if len(attempts) > 0 {
+			effect.Kind, read = attempts[0].kind, attempts[0].read
+		}
+		capture = api.captureAttributeControl(ctx, tx, read)
+		if capture.snapshot.version.incarnation.Known {
+			receipt.controlProof = &attributeControlProof{placement: capture.placement,
+				version: capture.snapshot.version, scopes: capture.snapshot.coverage.groupScopes}
+		}
+		var writeCtx context.Context
+		writeCtx, incarnation = rdb.ObserveTenantIncarnation(tx.Statement.Context)
+		tx = tx.WithContext(writeCtx)
+	}
 	for _, op := range ops {
 		key := [2]string{op.Scope, op.Key}
 		change := AttributeChange{Scope: op.Scope, Key: op.Key, Before: slices.Clone(images[key])}
+		value := rdb.NullStrOf(op.Value)
+		apply := !op.SkipUnchanged || len(change.Before) > 0
+		if !op.Unset {
+			apply = !op.SkipUnchanged || len(change.Before) != 1 || change.Before[0].ValueType != op.ValueType || change.Before[0].Value != value
+		}
+		var decision control.Decision
+		observe := apply && incarnation != nil && op.Scope == string(AttributeScopeShared)
+		if observe {
+			decision = capture.decision(entityId, op.Key, effect)
+		}
 		if op.Unset {
-			if !op.SkipUnchanged || len(change.Before) > 0 {
+			if apply {
 				result := tx.Where("entity_type = ? AND entity_id = ? AND scope = ? AND attr_key = ?", entityType, entityId, op.Scope, op.Key).Delete(&EntityAttribute{})
 				if result.Error != nil {
 					return nil, result.Error
@@ -389,8 +421,7 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			}
 			images[key] = nil
 		} else {
-			value := rdb.NullStrOf(op.Value)
-			if op.SkipUnchanged && len(change.Before) == 1 && change.Before[0].ValueType == op.ValueType && change.Before[0].Value == value {
+			if !apply {
 				row := change.Before[0]
 				change.After = &row
 			} else {
@@ -417,6 +448,12 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			if err != nil {
 				return nil, err
 			}
+		}
+		if observe && (!op.SkipUnchanged || change.RowsAffected > 0) {
+			row := attributeControlRow(entityId, change.Key, effect, decision, capture)
+			row.EffectID = attributeControlID(entityId, change.Scope, change.Generation)
+			row.Incarnation = *incarnation
+			receipt.controlRows = append(receipt.controlRows, row)
 		}
 		receipt.RowsAffected += change.RowsAffected
 		receipt.Changes = append(receipt.Changes, change)

@@ -486,7 +486,7 @@ Prefijo: `devicechain_mcp_`.
 
 | Métrica | Significado |
 | --- | --- |
-| `skill_reads_total{skill,kind}` | Lecturas correctas de habilidades incluidas. `skill` es `alarm-storm-triage`, `device-anomaly-investigation` o `propose-change-for-approval`; `kind` es `prompt` para `prompts/get` o `resource` para `resources/read`, incluidos los archivos de apoyo. Los listados y los nombres o URI desconocidos no incrementan el contador ni crean series. Sin etiquetas de inquilino, dispositivo ni usuario. |
+| `skill_reads_total{skill,kind}` | Lecturas correctas de habilidades incluidas. `skill` es `alarm-storm-triage`, `device-anomaly-investigation`, `draft-intent-spec`, `intent-shadow-review` o `propose-change-for-approval`; `kind` es `prompt` para `prompts/get` o `resource` para `resources/read`, incluidos los archivos de apoyo. Los listados y los nombres o URI desconocidos no incrementan el contador ni crean series. Sin etiquetas de inquilino, dispositivo ni usuario. |
 
 ## Todos los servicios {#every-service}
 

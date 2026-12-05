@@ -124,3 +124,16 @@ func TestHarborpulseShadowControls(t *testing.T) {
 		}
 	}
 }
+
+func TestHarborpulseHoldRequiresEvidence(t *testing.T) {
+	o := cleanDay().observe()
+	o.Shadow = cleanHarborpulseShadow(o)
+	o.Shadow.RequireHold = true
+	// A selected hold run must fail closed even when the intent observation passes.
+	for _, failure := range failing(Evaluate(o)) {
+		if strings.HasPrefix(failure, InvEastQuayHold+": ") {
+			return
+		}
+	}
+	t.Fatal("the selected hold run passed without a hold or any stage evidence")
+}

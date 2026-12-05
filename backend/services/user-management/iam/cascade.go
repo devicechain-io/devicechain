@@ -321,3 +321,11 @@ func (t *Tenant) EffectiveRulesPerTenant() (*int, SettingSource) {
 	}
 	return nil, SourcePlatformDefault
 }
+
+// EffectiveSubscriptionsPerTenant returns the tier value or defers to the instance fallback.
+func (t *Tenant) EffectiveSubscriptionsPerTenant() (*int, SettingSource) {
+	if v := t.Tier.SubscriptionsPerTenant(); v != nil {
+		return v, SourceTier
+	}
+	return nil, SourcePlatformDefault
+}

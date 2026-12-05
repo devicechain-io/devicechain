@@ -33,6 +33,64 @@ func controlObservationTables(t *testing.T, api *Api, ctx context.Context) {
 		&ControlClaim{}, &ControlClaimHead{}, &ControlClaimEvent{}, &EntityGroupMembership{}, &EntityGroupFacetRef{}))
 }
 
+func TestCommandEvidenceRefusesOverflowBeforeAcquiringConnection(t *testing.T) {
+	api := newEnqueueTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(commandEvidenceSlots)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	ctx := core.WithTenant(context.Background(), "device-evidence-cap")
+	entered, release := make(chan struct{}, commandEvidenceSlots), make(chan struct{})
+	done := make(chan error, commandEvidenceSlots)
+	var finish sync.Once
+	unblock := func() { finish.Do(func() { close(release) }) }
+	defer unblock()
+	for range commandEvidenceSlots {
+		go func() {
+			done <- api.commandControlReadTx(ctx, func(*gorm.DB) error {
+				entered <- struct{}{}
+				<-release
+				return nil
+			})
+		}()
+	}
+	for range commandEvidenceSlots {
+		select {
+		case <-entered:
+		case err := <-done:
+			t.Fatalf("a read inside the cap could not start: %v", err)
+		case <-time.After(time.Second):
+			t.Fatal("a read inside the cap did not start")
+		}
+	}
+	probe, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, api.commandControlReadTx(probe, func(*gorm.DB) error { return nil }), errCommandEvidenceBusy)
+	unblock()
+	for range commandEvidenceSlots {
+		require.NoError(t, <-done)
+	}
+}
+
+func TestCommandCoverageRejectsSystemAndScopesBothProjections(t *testing.T) {
+	api := newEnqueueTestApi(t)
+	a := core.WithTenant(context.Background(), "evidence-a")
+	b := core.WithTenant(context.Background(), "evidence-b")
+	controlObservationTables(t, api, a)
+	seedDeviceWithCommands(t, api, a, "shared", nil)
+	seedDeviceWithCommands(t, api, b, "shared", nil)
+	seedDeviceWithCommands(t, api, b, "b-only", nil)
+	bOnly := controlDeviceID(t, api, b, "b-only")
+	plantHold(t, api, b, ControlScopeDevice, controlDeviceScopeRef(bOnly), "operator", pointsAll)
+
+	ids, observed, err := api.commandControlCoverage(a, []string{"shared", "b-only"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]uint{"shared": controlDeviceID(t, api, a, "shared")}, ids)
+	require.Zero(t, observed.Generation)
+	_, _, err = api.commandControlCoverage(core.WithSystemContext(a), []string{"b-only"})
+	require.Error(t, err)
+}
+
 // controlWriterCtx is tenant's context for a named person, or for a service when service is true (a
 // service acting with no cause is the lowest class).
 func controlWriterCtx(tenant, name string, service bool) context.Context {
@@ -289,6 +347,14 @@ func TestControlDeviceCoverageAdmit(t *testing.T) {
 	require.Equal(t, control.CodeControlHold, a.Verdict.Code)
 	require.Equal(t, held.Token, a.Verdict.Claim.Token)
 	require.Equal(t, control.OutcomeAdmitted, a.Verdict.Effective(), "the raw verdict is evidence; nothing is refused")
+	lease := d.Claims[0].LeaseUntil
+	a, err = d.Admit(direct(control.ClassOptimization, "service:agent"), "setpoint", lease.Add(-time.Nanosecond))
+	require.NoError(t, err)
+	require.Equal(t, lease, a.ValidUntil)
+	require.Equal(t, control.OutcomeWouldRefuse, a.Verdict.Outcome)
+	a, err = d.Admit(direct(control.ClassOptimization, "service:agent"), "setpoint", lease)
+	require.NoError(t, err)
+	require.Equal(t, control.OutcomeAdmitted, a.Verdict.Outcome)
 
 	a, err = d.Admit(direct(control.ClassManual, "principal:someone"), "setpoint", got.At)
 	require.NoError(t, err)

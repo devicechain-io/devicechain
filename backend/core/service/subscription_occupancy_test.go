@@ -94,3 +94,36 @@ func TestTheServiceHandsTheBrokersOccupancyStoreToASubscriptionSchema(t *testing
 		require.Nil(t, build(t, subscriptionSchema, false).GraphQL.SubscriptionOccupancy)
 	})
 }
+
+func TestTheServiceDoesNotCreateASubscriptionAllowanceResolver(t *testing.T) {
+	ephemeralProbes(t)
+	ms := testMicroservice(t)
+	ms.InstanceConfiguration.Infrastructure.UserManagement = mscfg.UserManagementConfiguration{
+		Hostname:     "127.0.0.1",
+		Port:         8080,
+		InternalPort: 8080,
+	}
+	ms.InstanceConfiguration.Infrastructure.ServiceAuth.Secret = "fixture-secret"
+	svc := New(ms, Spec{GraphQL: &GraphQLSpec{
+		Schema:   subscriptionSchema,
+		Resolver: func() interface{} { return &subscriptionResolver{} },
+	}})
+	require.NoError(t, svc.Initialize(context.Background()))
+	require.Nil(t, svc.GraphQL.SubscriptionAllowance, "only the calling service may supply a tier resolver")
+}
+
+func TestTheServiceUsesTheSuppliedSubscriptionAllowanceResolver(t *testing.T) {
+	ephemeralProbes(t)
+	svc := New(testMicroservice(t), Spec{GraphQL: &GraphQLSpec{
+		Schema:   subscriptionSchema,
+		Resolver: func() interface{} { return &subscriptionResolver{} },
+
+		SubscriptionAllowance: func(tenant string) int {
+			require.Equal(t, "acme", tenant)
+			return 17
+		},
+	}})
+	require.NoError(t, svc.Initialize(context.Background()))
+	require.NotNil(t, svc.GraphQL.SubscriptionAllowance)
+	require.Equal(t, 17, svc.GraphQL.SubscriptionAllowance("acme"))
+}

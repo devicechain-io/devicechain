@@ -464,6 +464,12 @@ func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB,
 	if err != nil {
 		return nil, false, err
 	}
+	if changed {
+		if err := tx.Model(&ControlClaimHead{}).Where("generation > 0").
+			UpdateColumn("coverage_epoch", gorm.Expr("coverage_epoch + 1")).Error; err != nil {
+			return nil, false, err
+		}
+	}
 	// LAST: no more locks after taking ownership outbox row locks.
 	if err := api.queueAccessMembershipChangesOnTx(tx, before); err != nil {
 		return nil, false, err
@@ -776,7 +782,7 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 // selector key, the creation marker, the backfilled members), under the family lock and then
 // the claims lock. It is step 2 of SweepExpiredControlClaims without step 1, for the startup
 // enrollment repair, which must not rebuild a held version by its own marker-only path. It
-// marks nothing and moves no generation. It returns how many held versions it found torn down.
+// moves only the coverage epoch. It returns how many held versions it found torn down.
 func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
 	var restored int
 	var evictions []membershipEviction

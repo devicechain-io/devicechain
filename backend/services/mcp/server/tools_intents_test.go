@@ -106,7 +106,7 @@ func TestIntentToolsExplainWhenAutomationIsNotEnabled(t *testing.T) {
 		return nil, &net.DNSError{Name: req.URL.Hostname(), IsNotFound: true}
 	})
 	cs, _ := servedToolSessionWithScopes(t, gql, "read-only intents", []string{"intent:read"})
-	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report", "list_intent_events"} {
+	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions", "list_intent_plans", "get_intent_shadow_report", "list_intent_events"} {
 		t.Run(name, func(t *testing.T) {
 			args := map[string]any{}
 			if name != "list_intents" {
