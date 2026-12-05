@@ -4,8 +4,6 @@
 package bootstrap
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +11,6 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
-	"helm.sh/helm/v3/pkg/releaseutil"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -130,27 +127,44 @@ func assertDeviceAffinityEnv(t *testing.T, env []corev1.EnvVar, secret string) {
 	}
 }
 
-// This golden comes from the unmodified origin/main chart at the branch point,
-// be116ca312a361f739062e5d9fe857eefa3e1410. Render it with the values below,
-// split into resources (including hooks), remove Helm's generated Source
-// comments, trim each resource, sort, then hash the NUL-delimited bytes.
-const (
-	preAffinityDefaultDigest = "846e342251a731f46047753e67388e02c0f22680a88e37995202fb6dbe424b32"
-	preAffinityOffDigest     = "699d8a09d3adebb2a936c8edac1f55fa94c9d81edbeaafe8a4114b978c6eea02"
-)
+// affinityRenderMarkers are the strings that only an affinity render may contain: the user-management
+// purge flag, the bootstrap Job and its config Secret (both named device-state-affinity), the relay's
+// data-loss alert, and the device-state runtime and owner login Secrets.
+//
+// 🔴 WHY MARKERS AND NOT A PINNED DIGEST OF THE PRE-AFFINITY CHART. A digest of the whole render
+// broke on every later chart change anywhere in the chart, so it would have turned every chart PR
+// on main red for a reason unrelated to affinity. The markers are checked in BOTH directions: an
+// `off` or default render must hold none of them, and an `on` render must hold every one, so a
+// marker that stopped matching what the chart renders fails here instead of passing over nothing.
+// The default render's byte-identity with main's chart was proved by hand when this landed.
+var affinityRenderMarkers = []string{
+	"DC_NATS_PROJECTION_FEEDS",
+	"device-state-affinity",
+	"ProjectionRelaySourceDataLoss",
+	"parity-rdb-device-state",
+	"parity-rdb-device-state-owner",
+}
 
-func TestDeviceAffinityOffPreservesChartBytes(t *testing.T) {
+func TestDeviceAffinityOffRendersNothingOfAffinity(t *testing.T) {
 	ch := shippedChart(t)
-	for _, tc := range []struct{ mode, digest string }{
-		{"default", preAffinityDefaultDigest},
-		{"off", preAffinityOffDigest},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			if got := affinityParityRenderDigest(t, ch, tc.mode); got != tc.digest {
-				t.Errorf("render hash = %s, origin/main chart hash = %s", got, tc.digest)
+	for _, mode := range []string{"default", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			render := affinityParityRender(t, ch, mode)
+			for _, marker := range affinityRenderMarkers {
+				if strings.Contains(render, marker) {
+					t.Errorf("the %s render contains the affinity marker %q", mode, marker)
+				}
 			}
 		})
 	}
+	t.Run("on renders every marker", func(t *testing.T) {
+		render := affinityParityRender(t, ch, "on")
+		for _, marker := range affinityRenderMarkers {
+			if !strings.Contains(render, marker) {
+				t.Errorf("the on render lacks %q, so its absence from an off render proves nothing", marker)
+			}
+		}
+	})
 }
 
 func TestDeviceAffinityDefaultParityCatchesUnconditionalPurgeFlag(t *testing.T) {
@@ -158,29 +172,36 @@ func TestDeviceAffinityDefaultParityCatchesUnconditionalPurgeFlag(t *testing.T) 
 		return strings.Replace(src, `if and (eq $area "user-management") (include "devicechain.deviceAffinityOn" $root)`,
 			`if eq $area "user-management"`, 1)
 	})
-	if affinityParityRenderDigest(t, ch, "default") == preAffinityDefaultDigest {
+	if !strings.Contains(affinityParityRender(t, ch, "default"), "DC_NATS_PROJECTION_FEEDS") {
 		t.Fatal("default-render parity accepted the affinity purge flag on every user-management pod")
 	}
 }
 
-func affinityParityRenderDigest(t *testing.T, ch *chart.Chart, mode string) string {
+// affinityParityRender renders the chart with Helm's engine, as `helm template` would, for the
+// default values, an explicit `off`, or `on` with the two login Secrets named.
+func affinityParityRender(t *testing.T, ch *chart.Chart, mode string) string {
 	t.Helper()
-	values := map[string]interface{}{
-		"instance": map[string]interface{}{
-			"id": "parity",
-			"config": map[string]interface{}{
-				"infrastructure": map[string]interface{}{
-					"secrets": map[string]interface{}{
-						"rootKey": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=",
-					},
+	instance := map[string]interface{}{
+		"id": "parity",
+		"config": map[string]interface{}{
+			"infrastructure": map[string]interface{}{
+				"secrets": map[string]interface{}{
+					"rootKey": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=",
 				},
 			},
 		},
 	}
-	if mode == "off" {
+	values := map[string]interface{}{"instance": instance}
+	if mode != "default" {
 		values["functionalAreas"] = deviceAffinityOverlay(map[string]interface{}{
-			"projection": map[string]interface{}{"deviceAffinity": "off"},
+			"projection": map[string]interface{}{"deviceAffinity": mode},
 		})["functionalAreas"]
+	}
+	if mode == "on" {
+		instance["areaDatabaseSecrets"] = map[string]interface{}{
+			"device-state":       "parity-rdb-device-state",
+			"device-state-owner": "parity-rdb-device-state-owner",
+		}
 	}
 	caps := chartutil.DefaultCapabilities.Copy()
 	caps.APIVersions = append(slices.Clone(caps.APIVersions), "monitoring.coreos.com/v1")
@@ -199,10 +220,8 @@ func affinityParityRenderDigest(t *testing.T, ch *chart.Chart, mode string) stri
 		if strings.HasSuffix(name, "/NOTES.txt") {
 			continue
 		}
-		for _, resource := range releaseutil.SplitManifests(manifest) {
-			resources = append(resources, strings.TrimSpace(resource))
-		}
+		resources = append(resources, manifest)
 	}
 	slices.Sort(resources)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(resources, "\x00"))))
+	return strings.Join(resources, "\n---\n")
 }
