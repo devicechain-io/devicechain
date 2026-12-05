@@ -1,0 +1,66 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if and .Values.metrics.enabled .Values.metrics.alerts }}
+{{- $ns := include "devicechain.instanceNamespace" . }}
+{{- $id := .Values.instance.id }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: control-admission
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+spec:
+  groups:
+    - name: devicechain.control-admission
+      rules:
+        - alert: ControlAdmissionEvidenceUnavailable
+          expr: |
+            ((sum(rate(devicechain_commanddelivery_control_admission_decisions_total{namespace="{{ $ns }}",result="UNKNOWN"}[5m])) or vector(0))
+             + (sum(rate(devicechain_commanddelivery_control_admission_mode_read_errors_total{namespace="{{ $ns }}"}[5m])) or vector(0))
+             + (sum(rate(devicechain_devicemanagement_control_admission_decisions_total{namespace="{{ $ns }}",result="UNKNOWN"}[5m])) or vector(0))
+             + (sum(rate(devicechain_devicemanagement_control_admission_mode_read_errors_total{namespace="{{ $ns }}"}[5m])) or vector(0))) > 0
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable"
+            summary: "Control admission repeatedly could not obtain evidence or tenant policy"
+        - alert: ControlAdmissionAuditDropped
+          expr: |
+            ((sum(rate(devicechain_commanddelivery_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))
+             + (sum(rate(devicechain_devicemanagement_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))
+             + (sum(rate(dc_control_admission_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))) > 0
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped"
+            summary: "Control admission journal records are being dropped"
+        - alert: CommandControlFloorStale
+          expr: |
+            (max (devicechain_commanddelivery_control_floor_pending{namespace="{{ $ns }}"}) > 0)
+            or (max by (shard) (devicechain_commanddelivery_control_floor_sync_age_seconds{namespace="{{ $ns }}"})
+                > 2 * scalar(max (devicechain_commanddelivery_control_floor_sync_interval_seconds{namespace="{{ $ns }}"})))
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale"
+            summary: "A command shard has missing or stale control admission evidence"
+        - alert: ControlAdmissionUnexpectedEnforcement
+          expr: |
+            ((sum(increase(devicechain_commanddelivery_control_admission_unexpected_enforcement_total{namespace="{{ $ns }}"}[30m])) or vector(0))
+             + (sum(increase(devicechain_devicemanagement_control_admission_unexpected_enforcement_total{namespace="{{ $ns }}"}[30m])) or vector(0))) > 0
+          labels:
+            severity: critical
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionunexpectedenforcement"
+            summary: "A control admission adapter returned an enforcement action in shadow mode"
+{{- end }}

@@ -301,7 +301,7 @@ func (api *Api) refreshNeverHeld(ctx context.Context, cancel context.CancelFunc,
 	var answer ControlEvidenceAnswer
 	err := ctx.Err()
 	if err == nil {
-		answer, err = reader.ReadControlEvidence(ctx, chunk, pointKey, effect)
+		answer, err = callControlEvidenceReader(ctx, reader, chunk, pointKey, effect, false)
 	}
 	clean := err == nil && neverHeldProof(chunk, answer)
 	c := api.neverHeld

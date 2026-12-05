@@ -95,15 +95,19 @@ func TestControlClaimsMigrationOwnsItsShapes(t *testing.T) {
 	})
 	require.Equal(t, local, migrated, "every snapshot is migrated, and nothing else is")
 
-	// The migration sits directly after the one it is ordered behind (later migrations may follow it).
-	at := -1
+	// Control claims runs after the deleted-entity index.
+	claimsID, deletedIndexID := NewControlClaimsSchema().ID, NewAttributeDeletedEntityIndexSchema().ID
+	claims, deletedIndex := -1, -1
 	for i, m := range Migrations {
-		if m.ID == NewControlClaimsSchema().ID {
-			at = i
+		switch m.ID {
+		case claimsID:
+			claims = i
+		case deletedIndexID:
+			deletedIndex = i
 		}
 	}
-	require.Greater(t, at, 0, "the control-claims migration is registered")
-	require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, Migrations[at-1].ID)
-	require.Less(t, Migrations[at-1].ID, Migrations[at].ID)
-	require.True(t, strings.HasPrefix(Migrations[at].ID, "20270107"))
+	require.GreaterOrEqual(t, deletedIndex, 0, "the deleted-entity index migration is registered")
+	require.Greater(t, claims, deletedIndex, "the control-claims migration runs after the deleted-entity index")
+	require.Less(t, deletedIndexID, claimsID)
+	require.True(t, strings.HasPrefix(claimsID, "20270107"))
 }

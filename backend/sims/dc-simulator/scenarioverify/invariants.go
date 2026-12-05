@@ -41,6 +41,7 @@ const (
 var Controls = map[string]string{
 	InvIntentShadowObserves: sim.HarborpulseDefectIntentWrongReport + "," + sim.HarborpulseDefectIntentWrongGroup + "," + sim.HarborpulseDefectIntentSkippedEdit,
 	InvIntentNoEffect:       sim.HarborpulseDefectIntentPostedPlan,
+	InvEastQuayHold:         sim.HarborpulseDefectHoldStageMissing,
 	InvFloodEscalates:       sim.HarborpulseDefectFloodSplitKey + "," + sim.HarborpulseDefectFloodClearBetweenTiers,
 	InvPumpCommanded:        "no-command-far-end",
 	InvDerateObeyed:         sim.HarborpulseDefectRefuseDerate,
@@ -69,6 +70,9 @@ func Evaluate(o Observations) []Invariant {
 	}
 	if o.Shadow != nil {
 		checks = append(checks, check{InvIntentShadowObserves, intentShadowObserves}, check{InvIntentNoEffect, intentNoEffect})
+		if o.Shadow.RequireHold {
+			checks = append(checks, check{InvEastQuayHold, eastQuayHold})
+		}
 	}
 	for _, c := range s3Checks() {
 		if o.S3.Sink == nil && sliceHas(SinkInvariants, c.name) {

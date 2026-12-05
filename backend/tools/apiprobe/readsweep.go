@@ -701,6 +701,17 @@ var sweepExemptions = map[string]string{
 	"user-management.tenantGovernance": "requires tenant:read, an instance-level authority its schema " +
 		"says tenant users do not hold; the refusal to the tenant administrator this probe runs as is " +
 		"correct behaviour. It is read by the enforcing services over a service token",
+	"user-management.tenantControlAdmissionPolicy": "answers only command-delivery's and device-management's " +
+		"service tokens (tenant:read on the service plane), the two areas that enforce the policy, and " +
+		"refuses a user token, a tenant administrator's included; the policy rows are read back by the " +
+		"store's own tests and through the admin plane's control admission policy",
+	"device-management.commandControlEvidence": "answers only command-delivery's service token, which asks " +
+		"for the claim evidence of the devices and command points it is about to enqueue or dispatch, and " +
+		"refuses a user token; its input names those points, a value only a command in flight supplies, and " +
+		"the claims it evaluates are read back through the control claims themselves",
+	"device-management.commandControlFloor": "answers only command-delivery's service token, which reads " +
+		"the tenant's claim floor to record dispatch evidence, and refuses a user token, a tenant " +
+		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +

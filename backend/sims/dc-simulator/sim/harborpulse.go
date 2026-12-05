@@ -137,7 +137,7 @@ func HarborpulseDefects() []string {
 	}
 	out = append(out, harborS6Defects...)
 	out = append(out, HarborpulseDefectIsolationCrossRead, HarborpulseDefectMCPWrongAnswer)
-	out = append(out, HarborpulseDefectIntentPostedPlan, HarborpulseDefectIntentWrongReport,
+	out = append(out, HarborpulseDefectHoldStageMissing, HarborpulseDefectIntentPostedPlan, HarborpulseDefectIntentWrongReport,
 		HarborpulseDefectIntentWrongGroup, HarborpulseDefectIntentSkippedEdit)
 	sort.Strings(out)
 	return out
