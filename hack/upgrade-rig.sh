@@ -1680,9 +1680,35 @@ it there. Read the two together before reading either as an upgrade defect."
   # returns when the workloads report Ready, and the ingress still has to pick the
   # new pods up as healthy upstreams.
   wait_for_every_api
+  assert_rollout_fence_dormant
 
   record_drill_ran data
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
+}
+
+# assert_rollout_fence_dormant — the upgrade installs the rollout fence's ledger and NOT its
+# SECURITY DEFINER routines.
+#
+# 🔴 THE MIXED STATE IS THE POINT. dcctl provisions the fence before the services roll, so the
+# baseline's automation pods are still running beside it, and a baseline automation pod refuses
+# to start beside any definer routine its build has not approved — a restart in that window
+# would crash-loop it. Only the first `dcctl rollout-fence raise` installs the routines, once no
+# such pod is left; this drill never raises, so after the upgrade there must be none at all.
+assert_rollout_fence_dormant() {
+  local pod tables definers
+  pod="$(pg_pod)"
+  rdb_db="$(rdb_database "$pod" devices)"
+  tables="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'dc_rollout_fence' AND c.relkind = 'r'" | tr -d '\r')"
+  definers="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.prosecdef" | tr -d '\r')"
+  [[ "$tables" == 6 ]] ||
+    fail "after the upgrade the rollout fence ledger has '$tables' tables in $rdb_db, want 6: dcctl upgrade did not provision it"
+  [[ "$definers" == 0 ]] ||
+    fail "after the upgrade $rdb_db holds $definers SECURITY DEFINER routine(s). dcctl upgrade must leave the
+rollout fence's routines to the first raise: the baseline's automation pods, still running while the
+fence is provisioned, refuse to start beside any definer routine their build has not approved."
+  say "rollout fence dormant: the ledger is provisioned ($tables tables) and $rdb_db holds no SECURITY DEFINER routine"
 }
 
 # ---------------------------------------------------------------------------

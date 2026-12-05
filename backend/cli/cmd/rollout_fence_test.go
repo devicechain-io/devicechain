@@ -31,7 +31,7 @@ func TestRolloutFenceStatusJSON(t *testing.T) {
 	cmd := newRolloutFenceCommand(func(_ context.Context, instance, kubeContext string) (bootstrap.RolloutFenceReport, error) {
 		require.Equal(t, "lab", instance)
 		require.Equal(t, "prod", kubeContext)
-		return bootstrap.RolloutFenceReport{Instance: instance, Areas: []bootstrap.RolloutFenceArea{{
+		return bootstrap.RolloutFenceReport{Instance: instance, Activated: true, Areas: []bootstrap.RolloutFenceArea{{
 			Area: "event-management", Floor: 2, NextLevel: &next,
 			Processes: []bootstrap.RolloutFenceProcess{{
 				Pod: "event-old", PodUID: "old-uid", ReplicaSet: "old", Container: "event-management",
@@ -49,7 +49,7 @@ func TestRolloutFenceStatusJSON(t *testing.T) {
 	cmd.SetArgs([]string{"status", "--instance", "lab", "--kube-context", "prod", "--output", "json"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	require.JSONEq(t, `{
-		"instance":"lab","areas":[{
+		"instance":"lab","activated":true,"areas":[{
 			"area":"event-management","floor":2,"nextLevel":3,
 			"processes":[{
 				"pod":"event-old","podUid":"old-uid","replicaSet":"old","container":"event-management",
@@ -133,6 +133,11 @@ func TestRolloutFenceReportsPendingAndMissingGuards(t *testing.T) {
 	}}}))
 	require.Contains(t, out.String(), "floor 2")
 	require.Contains(t, out.String(), "pending epoch 31  target 4")
+	require.Contains(t, out.String(), "Not activated: no protocol floor has been raised")
+
+	out.Reset()
+	require.NoError(t, printFenceStatus(&out, bootstrap.RolloutFenceReport{Instance: "lab", Activated: true}))
+	require.NotContains(t, out.String(), "Not activated")
 }
 
 func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {
@@ -165,4 +170,22 @@ func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {
 			require.Empty(t, stderr.String())
 		})
 	}
+}
+
+// A raise beside a verify-only Pod that predates the fence's routines is blocked, not failed: the
+// remedy is to finish the upgrade, and nothing was installed.
+func TestRolloutFenceRaiseRefusesBesideAPodThatWouldRefuseTheRoutines(t *testing.T) {
+	cmd := newRolloutFenceCommand(nil, func(_ context.Context, instance, _, _ string, _ int64) (bootstrap.RolloutFenceRaiseResult, error) {
+		return bootstrap.RolloutFenceRaiseResult{}, &bootstrap.ErrFenceRoutinesUnapproved{Instance: instance, Pods: []string{"automation-old"}}
+	})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3", "--output", "json"})
+	err := cmd.ExecuteContext(t.Context())
+	require.Equal(t, 3, exitCode(err))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+	require.Equal(t, "ROUTINES_UNAPPROVED", got["reason"])
+	require.Equal(t, "blocked", got["outcome"])
+	require.Contains(t, got["message"], "automation-old")
 }

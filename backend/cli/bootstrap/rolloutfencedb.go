@@ -35,8 +35,11 @@ var fenceProvisionerSession = withProvisionerSessionOn
 
 // installRolloutFence runs after the operator login is provisioned and before
 // the release. The operation lease covers the temporary CONNECT grant and
-// creation of the ledger under its NOLOGIN owner.
-func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err error) {
+// creation of the ledger under its NOLOGIN owner. Install and upgrade create the
+// ledger alone (routines false): its SECURITY DEFINER routines are installed at
+// the first raise, once no Pod that would refuse them remains
+// (activateRolloutFence).
+func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb, routines bool) (err error) {
 	ident := pgx.Identifier{st.Instance}.Sanitize()
 	provisioner := pgx.Identifier{rdbProvisionerUsername}.Sanitize()
 
@@ -76,7 +79,10 @@ func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err er
 			return errors.New("installing the rollout fence requires a PostgreSQL session")
 		}
 		err := pgx.BeginFunc(ctx, session.conn, func(tx pgx.Tx) error {
-			return rolloutfence.Install(ctx, tx, st.Instance)
+			if routines {
+				return rolloutfence.Install(ctx, tx, st.Instance)
+			}
+			return rolloutfence.InstallLedger(ctx, tx, st.Instance)
 		})
 		if err != nil {
 			return fmt.Errorf("installing the rollout fence for %q: %w", st.Instance, err)

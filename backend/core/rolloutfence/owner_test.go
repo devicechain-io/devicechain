@@ -69,7 +69,8 @@ func TestFenceRaiseRetriesOnlyLockTimeout(t *testing.T) {
 func TestFenceServingGrantsAreExecuteOnly(t *testing.T) {
 	const serving = "fence-serving"
 	const operator = "fence-operator"
-	for _, statement := range fenceGrants(serving, operator, "fence-registrar") {
+	grants := append(fenceSchemaGrants(serving, operator, "fence-registrar"), fenceRoutineGrants(serving, operator, "fence-registrar")...)
+	for _, statement := range grants {
 		if !strings.HasPrefix(statement, "GRANT ") || !strings.Contains(statement, `"fence-serving"`) {
 			continue
 		}
@@ -80,6 +81,21 @@ func TestFenceServingGrantsAreExecuteOnly(t *testing.T) {
 			`GRANT EXECUTE ON FUNCTION dc_rollout_fence.check_writer(text) TO "fence-serving"`,
 		}, statement)
 	}
+}
+
+// The ledger dcctl install and upgrade create holds no SECURITY DEFINER routine:
+// a verify-only area of an older release refuses every one it has not approved.
+func TestFenceLedgerSchemaHasNoDefinerRoutine(t *testing.T) {
+	for _, statement := range fenceLedgerSchema {
+		require.NotContains(t, strings.ToUpper(statement), "SECURITY DEFINER", statement)
+	}
+	definers := 0
+	for _, statement := range fenceRoutines {
+		if strings.Contains(statement, "SECURITY DEFINER") {
+			definers++
+		}
+	}
+	require.Equal(t, 16, definers, "every definer routine is installed with the routines, and approved by rdb")
 }
 
 func TestFenceCheckRequiresAnExistingTransaction(t *testing.T) {

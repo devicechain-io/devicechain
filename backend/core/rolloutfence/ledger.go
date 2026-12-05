@@ -186,3 +186,17 @@ func (l *Ledger) advance(tx *gorm.DB, area string, level int64) error {
 		Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr("rollout_protocol_floors.level < excluded.level")}},
 	}).Create(&floorRow{Instance: l.instance, Area: area, Level: level}).Error
 }
+
+// Activated reports whether the fence's SECURITY DEFINER routines are
+// installed. dcctl install and upgrade create only the ledger; the first raise
+// installs the routines, so status reads nothing through them before then.
+func (l *Ledger) Activated(ctx context.Context) (bool, error) {
+	if l.db.Dialector.Name() != "postgres" {
+		return true, nil
+	}
+	var routines int64
+	err := l.db.WithContext(ctx).Raw(`SELECT count(*) FROM pg_catalog.pg_proc AS p
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'dc_rollout_fence' AND p.prosecdef`).Row().Scan(&routines)
+	return routines > 0, err
+}

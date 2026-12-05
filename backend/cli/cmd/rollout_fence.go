@@ -246,6 +246,8 @@ func classifyFenceFailure(err error) (fenceFailure, int, string) {
 		return fenceFailure{"GUARDS_NOT_ACKNOWLEDGED", err.Error()}, fenceGuardsMissing, "guards_not_acknowledged"
 	case errors.Is(err, rolloutfence.ErrLowerFloor):
 		return fenceFailure{"LOWER_FLOOR", err.Error()}, fenceLowerFloor, "lower_floor"
+	case errors.As(err, new(*bootstrap.ErrFenceRoutinesUnapproved)):
+		return fenceFailure{"ROUTINES_UNAPPROVED", err.Error()}, fenceBlocked, "blocked"
 	default:
 		return fenceFailure{"FAILED", err.Error()}, fenceFailed, "failed"
 	}
@@ -266,6 +268,9 @@ func reportFenceFailure(cmd *cobra.Command, machine bool, err error, code int, r
 func printFenceStatus(w io.Writer, report bootstrap.RolloutFenceReport) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "Rollout fence for %s\n", report.Instance)
+	if !report.Activated {
+		text.WriteString("Not activated: no protocol floor has been raised, and the first raise installs the fence's database routines.\n")
+	}
 	for _, area := range report.Areas {
 		if area.NextLevel == nil {
 			fmt.Fprintf(&text, "%s  floor %d (maximum)\n", area.Area, area.Floor)

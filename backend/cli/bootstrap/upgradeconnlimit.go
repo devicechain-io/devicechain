@@ -387,7 +387,7 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		return err
 	})
 	if err == nil && dir == loginResizeGrow {
-		err = installRolloutFence(ctx, st, st.Install.Outputs.Rdb)
+		err = installRolloutFence(ctx, st, st.Install.Outputs.Rdb, false)
 	}
 	if errors.Is(err, errNoConnectionBudget) {
 		// 🔴 THE CHECK AT THE START PASSED, SO SOMETHING TOOK THE ROOM SINCE — and by now the

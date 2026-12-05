@@ -112,7 +112,7 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 	}); err != nil {
 		return err
 	}
-	return installRolloutFence(ctx, st, rdb)
+	return installRolloutFence(ctx, st, rdb, false)
 }
 
 // provisionLoginSession is withProvisionerSession for provisionInstanceDatabase. Indirected, as

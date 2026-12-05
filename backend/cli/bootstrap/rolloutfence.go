@@ -26,8 +26,11 @@ import (
 )
 
 type RolloutFenceReport struct {
-	Instance string             `json:"instance"`
-	Areas    []RolloutFenceArea `json:"areas"`
+	Instance string `json:"instance"`
+	// Activated is false until the first raise installs the fence's database routines; until
+	// then every floor is 0 and nothing is read through them.
+	Activated bool               `json:"activated"`
+	Areas     []RolloutFenceArea `json:"areas"`
 }
 
 type RolloutFenceArea struct {
@@ -79,7 +82,7 @@ type fenceLedger interface {
 
 func RolloutFenceStatus(ctx context.Context, instance, kubeContext string) (RolloutFenceReport, error) {
 	var report RolloutFenceReport
-	err := withRolloutFence(ctx, instance, kubeContext, false, func(inst *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+	err := withRolloutFence(ctx, instance, kubeContext, false, false, func(inst *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
 		areas, err := ResolveEnabledAreas(inst.Spec.Profile, inst.Spec.ExtraFunctionalAreas)
 		if err != nil {
 			return err
@@ -93,7 +96,16 @@ func RolloutFenceStatus(ctx context.Context, instance, kubeContext string) (Roll
 				areas = append(areas, string(area))
 			}
 		}
+		activated, err := ledger.Activated(ctx)
+		if err != nil {
+			return fmt.Errorf("reading whether the rollout fence is activated: %w", err)
+		}
+		if !activated {
+			report, err = dormantRolloutFence(ctx, instance, areas, inventory)
+			return err
+		}
 		report, err = inspectRolloutFence(ctx, instance, areas, ledger, inventory)
+		report.Activated = true
 		return err
 	})
 	return report, err
@@ -104,7 +116,7 @@ func RaiseRolloutFence(ctx context.Context, instance, kubeContext, area string, 
 		return RolloutFenceRaiseResult{}, fmt.Errorf("%w: raise requires a known functional area and a positive level", ErrInvalidRolloutFenceArgument)
 	}
 	var result RolloutFenceRaiseResult
-	err := withRolloutFence(ctx, instance, kubeContext, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+	err := withRolloutFence(ctx, instance, kubeContext, true, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
 		var err error
 		result, err = raiseRolloutFence(ctx, instance, area, level, ledger, inventory)
 		return err
@@ -116,7 +128,7 @@ func AbortRolloutFence(ctx context.Context, instance, kubeContext string, epoch 
 	if epoch <= 0 {
 		return fmt.Errorf("%w: abort requires a positive epoch", ErrInvalidRolloutFenceArgument)
 	}
-	return withRolloutFence(ctx, instance, kubeContext, true, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
+	return withRolloutFence(ctx, instance, kubeContext, true, false, func(_ *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
 		leaseCtx, cancel := context.WithTimeout(ctx, fenceLeaseCheckTimeout)
 		defer cancel()
 		if err := inventory.checkHeld(leaseCtx); err != nil {
@@ -151,7 +163,10 @@ func raiseRolloutFence(ctx context.Context, instance, area string, level int64, 
 	return result, err
 }
 
-func withRolloutFence(ctx context.Context, instance, kubeContext string, write bool,
+// withRolloutFence runs a fence command against the instance's control database as the fence
+// operator. write takes the instance operation lease; activate (the raise) then installs the
+// fence's database routines first (activateRolloutFence), which install and upgrade never do.
+func withRolloutFence(ctx context.Context, instance, kubeContext string, write, activate bool,
 	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
 ) error {
 	if err := ValidateInstanceName(instance); err != nil {
@@ -198,6 +213,11 @@ func withRolloutFence(ctx context.Context, instance, kubeContext string, write b
 	rec, err := readInstallRecord(ctx, typed, uid)
 	if err != nil {
 		return err
+	}
+	if activate {
+		if err := activateRolloutFence(ctx, typed, instance, binding.KubeContext, rec.Outputs.Rdb); err != nil {
+			return err
+		}
 	}
 	return withFenceOperatorLogin(ctx, binding.KubeContext, dyn, typed, inst, rec.Outputs.Rdb, func(ledger *rolloutfence.Ledger) error {
 		return run(inst, ledger, inventory)
@@ -273,6 +293,38 @@ func indexFencePods(pods []fencePod) map[fenceProcessKey]fencePod {
 func describeFenceBlocker(b rolloutfence.Blocker, pods map[fenceProcessKey]fencePod) RolloutFenceBlocker {
 	p := pods[fenceProcessKey{b.Area, b.PodUID, b.Incarnation}]
 	return RolloutFenceBlocker{Pod: p.name, PodUID: b.PodUID, ReplicaSet: p.replicaSet, Incarnation: b.Incarnation, Reason: b.Reason, Message: b.Reason.Message()}
+}
+
+// dormantRolloutFence reports an instance whose fence routines are not installed yet: every floor
+// is 0, and the Pods are listed without evidence, since nothing has been recorded.
+func dormantRolloutFence(ctx context.Context, instance string, areas []string, inventory *fenceInventory) (RolloutFenceReport, error) {
+	if _, err := inventory.observe(ctx, instance, areas, nil); err != nil {
+		return RolloutFenceReport{}, err
+	}
+	report := RolloutFenceReport{Instance: instance, Areas: make([]RolloutFenceArea, 0, len(areas))}
+	index := make(map[string]int, len(areas))
+	for _, area := range slices.Sorted(slices.Values(areas)) {
+		index[area] = len(report.Areas)
+		report.Areas = append(report.Areas, RolloutFenceArea{
+			Area: area, Processes: []RolloutFenceProcess{}, Blockers: []RolloutFenceBlocker{},
+		})
+	}
+	for _, p := range inventory.pods {
+		i, ok := index[p.Area]
+		if !ok {
+			continue
+		}
+		report.Areas[i].Processes = append(report.Areas[i].Processes, RolloutFenceProcess{
+			Pod: p.name, PodUID: p.PodUID, ReplicaSet: p.replicaSet, Container: p.container, Incarnation: p.Incarnation,
+			State: fenceState(p.State), ImageDigest: p.ImageDigest,
+		})
+	}
+	for i := range report.Areas {
+		slices.SortFunc(report.Areas[i].Processes, func(a, b RolloutFenceProcess) int {
+			return cmp.Or(cmp.Compare(a.PodUID, b.PodUID), cmp.Compare(a.Incarnation, b.Incarnation))
+		})
+	}
+	return report, nil
 }
 
 func inspectRolloutFence(ctx context.Context, instance string, areas []string, ledger fenceLedger, inventory *fenceInventory) (RolloutFenceReport, error) {

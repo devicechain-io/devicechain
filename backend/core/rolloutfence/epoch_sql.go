@@ -3,32 +3,6 @@
 
 package rolloutfence
 
-var fenceSchemaV2 = []string{
-	`CREATE TABLE IF NOT EXISTS dc_rollout_fence.raise_operations (
-		epoch bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-		targets jsonb NOT NULL,
-		state text NOT NULL CHECK (state IN ('pending', 'committed', 'aborted'))
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS one_pending_raise
-		ON dc_rollout_fence.raise_operations (state) WHERE state = 'pending'`,
-	`CREATE TABLE IF NOT EXISTS dc_rollout_fence.write_guards (
-		area text NOT NULL CHECK (area <> ''),
-		name text NOT NULL CHECK (name <> ''),
-		protected_table regclass NOT NULL UNIQUE,
-		ack_epoch bigint REFERENCES dc_rollout_fence.raise_operations (epoch),
-		PRIMARY KEY (area, name)
-	)`,
-	readFloorStateSQL,
-	guardInstalledSQL,
-	registerGuardSQL,
-	acknowledgeGuardSQL,
-	guardGapsSQL,
-	prepareRaiseSQL,
-	commitRaiseSQL,
-	abortRaiseSQL,
-	legacyEvaluateInventorySQL,
-}
-
 const readFloorStateSQL = `
 CREATE OR REPLACE FUNCTION dc_rollout_fence.read_floor_state(p_instance text)
 RETURNS TABLE (area text, level bigint, epoch bigint, target bigint)
