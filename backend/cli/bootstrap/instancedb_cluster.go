@@ -96,7 +96,7 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 	if st.Credentials == nil || st.Credentials.RDBInstancePassword == "" {
 		return errors.New("no password was settled for this instance's own database login")
 	}
-	need, err := instanceConnectionNeed(st)
+	need, err := relationalProvisioningNeed(st)
 	if err != nil {
 		return fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}
@@ -144,10 +144,9 @@ func withProvisionerSession(ctx context.Context, kubeContext string, rdb Cluster
 	return withProvisionerSessionOn(ctx, kubeContext, rdb, "postgres", fn)
 }
 
-// withProvisionerSessionOn is withProvisionerSession on the named database. Every caller but
-// the one-area login drop (disablearea_role.go) stays on "postgres": dcctl has no business in an
-// instance's own database, and that one signs in there only to remove what the area's login
-// was granted inside it.
+// withProvisionerSessionOn is withProvisionerSession on the named database.
+// Area login removal and fence provisioning temporarily grant CONNECT to run
+// their transactions in the instance database.
 func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
 	c := out(ctx)
 	restCfg, err := RestConfig(kubeContext)

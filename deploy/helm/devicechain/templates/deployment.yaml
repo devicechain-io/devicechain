@@ -241,6 +241,11 @@ spec:
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- /* This build accounts for the rollout fence in the instance database: a verify-only area
+        approves its SECURITY DEFINER routines, and the tenant purge classifies its tables. A Pod of
+        an earlier release would refuse both, so dcctl installs the fence only once every live area
+        Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
+        devicechain.io/rollout-fence: "v1"
         {{- range $b := $mintAreas }}
         {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret

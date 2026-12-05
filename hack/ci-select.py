@@ -182,6 +182,13 @@ READERS = [
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
+    # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
+    # pins, and every non-test .go file under backend/ that could import the fence.
+    ("backend/core", "rolloutfence", [
+        "hack/migration-diff.sh",
+        "hack/silent-skip-allowlist.txt",
+        "backend/**/*.go",
+    ], NONTEST, "rolloutfence/owner_test.go:23,33,153"),
     ("backend/core", "backupset", [
         "backend/**/*.go",
         "docs/**/disaster-recovery.md",

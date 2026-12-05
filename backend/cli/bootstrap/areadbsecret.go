@@ -226,6 +226,9 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 	ns := InstanceNamespace(st.Instance)
 	areas := make([]string, 0, len(st.mintedAreaLogins))
 	for a := range st.mintedAreaLogins {
+		if isFenceLogin(a) {
+			continue
+		}
 		areas = append(areas, a)
 	}
 	slices.Sort(areas)
