@@ -107,12 +107,25 @@ tests:
               severity: warning
               devicechain_instance: devicechain
             exp_annotations:
-              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale
               summary: "A command shard has missing or stale control admission evidence"
           - exp_labels:
               severity: warning
               devicechain_instance: devicechain
               shard: "2"
             exp_annotations:
-              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale
               summary: "A command shard has missing or stale control admission evidence"
+  # A healthy shard: nothing pending and every sync inside twice its interval.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_commanddelivery_control_floor_pending{namespace="dci-devicechain"}'
+        values: '0+0x20'
+      - series: 'devicechain_commanddelivery_control_floor_sync_interval_seconds{namespace="dci-devicechain"}'
+        values: '1+0x20'
+      - series: 'devicechain_commanddelivery_control_floor_sync_age_seconds{namespace="dci-devicechain",shard="2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CommandControlFloorStale
+        exp_alerts: []

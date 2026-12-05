@@ -20,17 +20,31 @@ import (
 	"gorm.io/gorm"
 )
 
+// DispatchFloorMetrics are the corrective claim floor sync gauges. They register on the
+// Microservice's registry, so they are built once, in the initializer, and reused by every
+// start of the dispatch evidence workers.
+type DispatchFloorMetrics struct {
+	age     *prometheus.GaugeVec
+	pending prometheus.Gauge
+}
+
+// NewDispatchFloorMetrics registers the floor sync gauges and records the sync interval.
+func NewDispatchFloorMetrics(ms *core.Microservice) *DispatchFloorMetrics {
+	ms.NewGauge("control_floor_sync_interval_seconds", "Interval between corrective claim floor sync ticks.").Set(dispatchFloorInterval.Seconds())
+	return &DispatchFloorMetrics{
+		age:     ms.NewGaugeVec("control_floor_sync_age_seconds", "Time since a populated shard completed corrective claim floor sync.", []string{"shard"}),
+		pending: ms.NewGauge("control_floor_pending", "Populated shards awaiting their first complete corrective claim floor sync."),
+	}
+}
+
 // StartDispatchEvidence gives each shard independent corrective and re-verdict
 // workers. A stalled command observation cannot delay floor reconciliation.
-func (api *Api) StartDispatchEvidence(ctx context.Context, ms *core.Microservice) func() {
+func (api *Api) StartDispatchEvidence(ctx context.Context, metrics *DispatchFloorMetrics) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	age := ms.NewGaugeVec("control_floor_sync_age_seconds", "Time since a populated shard completed corrective claim floor sync.", []string{"shard"})
-	ms.NewGauge("control_floor_sync_interval_seconds", "Interval between corrective claim floor sync ticks.").Set(dispatchFloorInterval.Seconds())
-	pending := ms.NewGauge("control_floor_pending", "Populated shards awaiting their first complete corrective claim floor sync.")
 	for group := range api.RDB.EvidenceStores() {
-		gauge := age.WithLabelValues(strconv.Itoa(group))
-		workers.Go(func() { api.runControlFloorSync(ctx, group, gauge, pending) })
+		gauge := metrics.age.WithLabelValues(strconv.Itoa(group))
+		workers.Go(func() { api.runControlFloorSync(ctx, group, gauge, metrics.pending) })
 		workers.Go(func() {
 			var cursor uint
 			runDispatchTicks(ctx, func() { api.syncDispatchEvidence(ctx, group, &cursor) })

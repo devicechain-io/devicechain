@@ -1050,9 +1050,9 @@ run_batch() {
       { tail -5 "$state_dir/$sname.create.log" >&2; fail "dcctl sim create $sname failed"; }
     hs="$(winpath "$HOME/.devicechain/sims/$sname.json")"
     if [[ "$name" == witness ]]; then s7_peer_handshake="$hs"; s7_peer_port="$port"; fi
-    # shellcheck disable=SC2086 # the flags are words on purpose
     holds=0
     if [[ "$name" != witness ]]; then holds="$(hold_run "$want")"; fi
+    # shellcheck disable=SC2086 # the flags are words on purpose
     start_bg "$state_dir/$sname.sim.log" env "DC_SIM_HARBORPULSE_SINK_URL=http://127.0.0.1:$sink_port" DC_SIM_HARBORPULSE_SHADOW=1 "DC_SIM_HARBORPULSE_HOLDS=$holds" "$simulator" --handshake "$hs" --port "$port" $flags
     bg_pids+=("$last_bg")
     sims+=("$sname|$port|$want|$hs")

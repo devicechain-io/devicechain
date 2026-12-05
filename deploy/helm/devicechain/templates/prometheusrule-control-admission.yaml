@@ -51,7 +51,7 @@ spec:
             severity: warning
             devicechain_instance: {{ $id }}
           annotations:
-            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable"
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale"
             summary: "A command shard has missing or stale control admission evidence"
         - alert: ControlAdmissionUnexpectedEnforcement
           expr: |

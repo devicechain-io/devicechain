@@ -615,6 +615,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// What the control-admission evidence reads came back with. Built here for the same
 			// reason, and seeded at zero.
 			Api.ControlEvidenceMetrics = model.NewControlEvidenceMetrics(Microservice)
+			// The claim floor sync gauges, built here once for the same reason; every start of the
+			// dispatch evidence workers reuses them.
+			DispatchFloorMetrics = model.NewDispatchFloorMetrics(Microservice)
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
 
 			// The delivery processor's and write-back's instruments, built here for the same
@@ -684,6 +687,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 // Called after microservice has been started.
 var stopDispatchEvidence func()
 
+// DispatchFloorMetrics holds the claim floor sync gauges, built once in the initializer.
+var DispatchFloorMetrics *model.DispatchFloorMetrics
+
 func afterMicroserviceStarted(ctx context.Context) error {
 	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
@@ -723,7 +729,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := CampaignScheduler.Start(ctx); err != nil {
 		return err
 	}
-	stopWorkers := Api.StartDispatchEvidence(context.WithoutCancel(ctx), Microservice)
+	stopWorkers := Api.StartDispatchEvidence(context.WithoutCancel(ctx), DispatchFloorMetrics)
 	stopFacts := startControlFloorFacts(context.WithoutCancel(ctx), controlFloorReader)
 	stopDispatchEvidence = func() {
 		stopFacts()
