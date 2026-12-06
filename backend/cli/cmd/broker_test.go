@@ -9,9 +9,54 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBrokerPermissionsPrintsExternalAffinityGrantsAndPayloadGuidance(t *testing.T) {
+	oldInstance := brokerPermissionsInstance
+	brokerPermissionsInstance = "acme"
+	t.Cleanup(func() { brokerPermissionsInstance = oldInstance })
+	flags := brokerPermissionsCmd.Flags()
+	require.NoError(t, flags.Set("device-state-affinity", "true"))
+	require.NoError(t, flags.Set("resolved-event-shard-groups", "2"))
+	t.Cleanup(func() {
+		_ = flags.Set("device-state-affinity", "false")
+		flags.Lookup("device-state-affinity").Changed = false
+		_ = flags.Set("resolved-event-shard-groups", "0")
+		flags.Lookup("resolved-event-shard-groups").Changed = false
+	})
+	var out, diagnostics bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	cmd.SetErr(&diagnostics)
+	require.NoError(t, runBrokerPermissions(cmd, nil))
+	var users map[string]map[string]natsauth.Permissions
+	require.NoError(t, json.Unmarshal(out.Bytes(), &users))
+	app := users[natsauth.AppAccount]
+	sources, buckets := messaging.ProjectionFeeds("acme", &config.NatsShardGroupsConfiguration{
+		Count: 2, Suffixes: []string{streams.ResolvedEvents},
+	})
+	for _, feed := range append(sources, buckets...) {
+		consumer := feed.Stream + "." + feed.Durable
+		require.Contains(t, app[natsauth.AdminUser].Publish.Allow, "$JS.API.CONSUMER.DURABLE.CREATE."+consumer)
+	}
+	for _, feed := range buckets {
+		require.Contains(t, app[natsauth.AdminUser].Publish.Allow, "$JS.API.STREAM.CREATE."+feed.Stream)
+		require.Contains(t, app[natsauth.LoginUser("device-state")].Publish.Allow, feed.Filter)
+		require.Contains(t, app[natsauth.LoginUser("user-management")].Publish.Allow, "$JS.API.STREAM.PURGE."+feed.Stream)
+	}
+	ledger, ledgerFilter := messaging.ProjectionPurgeLedger("acme")
+	require.Contains(t, app[natsauth.AdminUser].Publish.Allow, "$JS.API.STREAM.CREATE."+ledger)
+	require.Contains(t, app[natsauth.LoginUser("user-management")].Publish.Allow, ledgerFilter)
+	require.Contains(t, diagnostics.String(), "max_payload")
+	require.Contains(t, diagnostics.String(), "1049600")
+}
 
 // The document `dcctl broker permissions` prints is the document dcctl gives the broker it
 // installs: one generator, two readers. Compared as parsed JSON so indentation is not the test.
@@ -35,11 +80,11 @@ func TestBrokerPermissionsRequiresDedicatedReplayLogins(t *testing.T) {
 	require.Contains(t, string(disabled), "dc-event-replay-g1")
 	require.NotContains(t, string(disabled), subject)
 
-	enabled, err := brokerPermissionsDocument("acme", "", nil, false, true)
+	enabled, err := brokerPermissionsDocument("acme", "", nil, false, brokerPermissionOptions{replay: true})
 	require.NoError(t, err)
 	require.Contains(t, string(enabled), subject)
 
-	_, err = brokerPermissionsDocument("acme", "", nil, true, true)
+	_, err = brokerPermissionsDocument("acme", "", nil, true, brokerPermissionOptions{replay: true})
 	require.ErrorContains(t, err, "transitional shared broker login to be retired")
 }
 

@@ -224,6 +224,12 @@ func (r *TenantGovernanceResolver) IntegrationsPerTenant() (*int32, error) {
 	return util.IntPtrInt32("integrationsPerTenant", v)
 }
 
+// SubscriptionsPerTenant returns the tier's setting or null to inherit the instance allowance.
+func (r *TenantGovernanceResolver) SubscriptionsPerTenant() (*int32, error) {
+	v, _ := r.t.EffectiveSubscriptionsPerTenant()
+	return util.IntPtrInt32(governance.SubscriptionsPerTenantField, v)
+}
+
 // PurgeState resolves where the tenant sits in the ADR-077 deletion lifecycle, as the
 // raw state string ("active" | "purging").
 //

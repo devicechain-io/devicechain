@@ -61,7 +61,23 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 				return perr
 			}
 		}
+		affinity, err := affinityPurgeEnabled(tx, plan)
+		if err != nil {
+			return fmt.Errorf("checking the device-state purge mode: %w", err)
+		}
 		for _, schema := range schemas {
+			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := setAffinityPurgeEpoch(tx, planted); err != nil {
+					return err
+				}
+				if err := setAffinityPurgeTime(tx, now); err != nil {
+					return err
+				}
+				if err := tx.Exec(`SELECT "device-state".`+rdb.AffinityPlantFence+`(?::pg_catalog.text)`, tenant).Error; err != nil {
+					return fmt.Errorf("planting the erasure fence in %q: %w", schema, err)
+				}
+				continue
+			}
 			stmt := fmt.Sprintf(
 				`INSERT INTO %q.%s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
 					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL`, schema, rdb.FenceTable)
@@ -122,7 +138,20 @@ func LiftFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, at t
 				return perr
 			}
 		}
+		affinity, err := affinityPurgeEnabled(tx, plan)
+		if err != nil {
+			return fmt.Errorf("checking the device-state purge mode: %w", err)
+		}
 		for _, schema := range schemas {
+			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := setAffinityPurgeTime(tx, at); err != nil {
+					return err
+				}
+				if err := tx.Exec(`SELECT "device-state".`+rdb.AffinityLiftFence+`(?::pg_catalog.text)`, tenant).Error; err != nil {
+					return fmt.Errorf("lifting the erasure fence in %q: %w", schema, err)
+				}
+				continue
+			}
 			stmt := fmt.Sprintf(
 				`UPDATE %q.%s SET completed_at = ? WHERE token = ? AND completed_at IS NULL`,
 				schema, rdb.FenceTable)

@@ -32,6 +32,7 @@ module "nats" {
   mqtt_node_port           = var.nats_mqtt_node_port
   mqtt_capable_users       = var.nats_mqtt_capable_users
   max_connections          = var.nats_max_connections
+  max_payload              = var.nats_max_payload
   cpu_request              = var.nats_cpu_request
   memory_request           = var.nats_memory_request
   memory_limit             = var.nats_memory_limit

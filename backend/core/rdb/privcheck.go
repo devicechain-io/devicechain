@@ -366,7 +366,7 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 
 	// 11.
-	definers, err := unapprovedDefinerRoutines(db)
+	definers, err := UnapprovedDefinerRoutines(db)
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 11: %w", area, err)
 	}
@@ -566,21 +566,88 @@ func heldParameterPrivileges(db *gorm.DB, role uint32) ([]string, error) {
 // DefinerApproval names one SECURITY DEFINER routine a verify-only start accepts: the extension
 // it belongs to ("" for none), its schema, and its signature as name(identity arguments), the way
 // pg_get_function_identity_arguments spells them.
+//
+// Owner, when set, binds the approval to the routine's owner as well: a literal role name, or
+// FenceOwner. Every approval this file ships sets it (TestEveryShippedDefinerApprovalNamesItsOwner);
+// an empty Owner is left to test instruments.
 type DefinerApproval struct {
 	Extension string
 	Schema    string
 	Signature string
+	Owner     string
+}
+
+// FenceOwner is the Owner of an approval that only the rollout fence's private schema owner of
+// THIS database satisfies: the role FenceOwnerRoleName(current_database()), and only while it can
+// neither log in nor bypass privileges as a superuser. It is a token, not a role name: no role can be
+// called this, since dcctl names every role it creates after the instance.
+const FenceOwner = "(the rollout fence owner of this database)"
+
+// FenceOwnerRoleName is the NOLOGIN role dcctl creates to own an instance's rollout fence schema,
+// for the instance whose database is named database. It matches rolloutfence.LoginRoleName(instance,
+// rolloutfence.OwnerRoleKey) (pinned by a rolloutfence test): the instance named pg takes a leading
+// underscore, keeping the name out of PostgreSQL's reserved pg_ prefix.
+func FenceOwnerRoleName(database string) string {
+	if database == "pg" {
+		return "_pg_fence-own"
+	}
+	return database + "_fence-own"
+}
+
+// fenceDefinerApproval approves one of the rollout fence's routines: no extension, the fence's
+// private schema, the exact signature, owned by the fence owner.
+func fenceDefinerApproval(signature string) DefinerApproval {
+	return DefinerApproval{Schema: "dc_rollout_fence", Signature: signature, Owner: FenceOwner}
 }
 
 // approvedDefinerRoutines is the list of SECURITY DEFINER routines a verify-only start accepts.
-// Empty: no area needs one, and a stock TimescaleDB install has none
+// No area of its own needs one, and a stock TimescaleDB install has none
 // (TestAFreshDatabaseHasNoDefinerRoutine). An entry is a decision made here, by name, with its
 // reason — never one a catalog state can make, which is what the extension exemption it replaces
 // got wrong: ALTER EXTENSION … ADD FUNCTION makes any routine a member and records its current ACL
 // as the initial one.
-var approvedDefinerRoutines = map[DefinerApproval]bool{}
+//
+// The only entries are the shared rollout fence's routines, which dcctl installs into the
+// instance's database at the first raise (never earlier: a verify-only pod of a release without
+// these entries refuses them). Each runs as the fence's NOLOGIN owner, which owns nothing but the
+// fence's private schema, pins its search_path, and is EXECUTE-granted to named logins only. Each is
+// approved by exact signature and owner; the same name owned by anyone else is still refused.
+var approvedDefinerRoutines = map[DefinerApproval]bool{
+	// The serving logins' fail-closed floor read.
+	fenceDefinerApproval("read_floors(p_instance text)"): true,
+	// The serving and operator logins' floor read with the pending epoch.
+	fenceDefinerApproval("read_floor_state(p_instance text)"): true,
+	// A writer's in-transaction generation check, holding the floor until commit.
+	fenceDefinerApproval("check_writer(p_area text)"): true,
+	// The write-guard trigger function a registered guard attaches to a protected table.
+	fenceDefinerApproval("enforce_writer()"): true,
+	// The registrar login's process advertisement and heartbeat.
+	fenceDefinerApproval("advertise(p_instance text, p_area text, p_pod text, p_pod_name text, p_incarnation text, p_digest text, p_level bigint, p_register boolean)"): true,
+	// The operator login's read of recorded process evidence.
+	fenceDefinerApproval("read_evidence(p_instance text, p_areas jsonb)"): true,
+	// The operator login's blocker evaluation against the database clock.
+	fenceDefinerApproval("inventory_blockers(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint)"): true,
+	// The same evaluation at a given snapshot time, for status.
+	fenceDefinerApproval("inventory_blockers_at(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint, p_now bigint)"): true,
+	// Records drains proven by the operator's inventory, inside a raise.
+	fenceDefinerApproval("record_inventory(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint)"): true,
+	// Registers a write guard on an owner-held table (feature wiring; nothing calls it yet).
+	fenceDefinerApproval("register_guard(p_area text, p_name text, p_table regclass)"): true,
+	// A guard's acknowledgement of a pending epoch.
+	fenceDefinerApproval("acknowledge_guard(p_epoch bigint, p_area text, p_name text)"): true,
+	// The operator login's list of guards that have not acknowledged an epoch.
+	fenceDefinerApproval("guard_gaps(p_epoch bigint)"): true,
+	// The operator login's first phase of a raise.
+	fenceDefinerApproval("prepare_raise(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint)"): true,
+	// The operator login's commit of a prepared raise.
+	fenceDefinerApproval("commit_raise(p_instance text, p_epoch bigint, p_inventory jsonb, p_lifetime bigint)"): true,
+	// The operator login's abort of a pending epoch.
+	fenceDefinerApproval("abort_raise(p_epoch bigint)"): true,
+	// The operator login's inventory evaluation inside a raise.
+	fenceDefinerApproval("evaluate_inventory(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint)"): true,
+}
 
-// unapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
+// UnapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
 // approved, wherever it lives and whoever may execute it.
 //
 // 🔴 REACHABILITY AND ACLS ARE NOT ASKED, BECAUSE NEITHER BOUNDS WHO RUNS THE ROUTINE. Schema
@@ -589,33 +656,62 @@ var approvedDefinerRoutines = map[DefinerApproval]bool{}
 // execute anything the owner owns), and extension membership does not (it can be given to any
 // routine after the fact). A routine that runs as someone else is code a verify-only area did not
 // ship; the system schemas hold none.
-func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
-	type row struct {
-		Extension string
-		Schema    string
-		Signature string
-		Label     string
-	}
-	var rows []row
+// The affinity purge exception also checks its ACL. The instance login is named
+// after the database that dcctl provisions. The function owner retains its owner ACL.
+func UnapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
+	var rows []affinityPurgeDefiner
 	if err := db.Raw(`SELECT coalesce((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
 		           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
 		             AND d.refclassid = 'pg_extension'::regclass LIMIT 1), '') AS extension,
 			n.nspname AS schema,
 			format('%s(%s)', p.proname, pg_get_function_identity_arguments(p.oid)) AS signature,
-			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label
+			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label,
+			p.proname AS name, p.proowner = n.nspowner AS owner_matches,
+			COALESCE(p.prokind = 'f' AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.text'::regtype
+				AND p.provariadic = 0 AND p.pronargdefaults = 0 AND p.proallargtypes IS NULL
+				AND NOT p.proretset, false) AS one_text_arg,
+			COALESCE(p.proconfig = ARRAY[?::text], false) AS pinned,
+			EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+				WHERE `+affinityPurgeForeignExecute+`) AS foreign_execute,
+			p.prosrc AS body, l.lanname AS language, format_type(p.prorettype, NULL) AS result,
+			o.rolname AS owner,
+			current_database() AS database,
+			o.rolcanlogin AS owner_login,
+			NOT (o.rolsuper OR o.rolbypassrls OR o.rolcreaterole OR o.rolreplication) AS owner_private
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		JOIN pg_language l ON l.oid = p.prolang
+		JOIN pg_roles o ON o.oid = p.proowner
 		WHERE p.prosecdef
-		ORDER BY 2, 3`).Scan(&rows).Error; err != nil {
+		ORDER BY 2, 3`, "search_path="+affinityPurgeSearchPath).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	var held []string
 	for _, r := range rows {
-		if approvedDefinerRoutines[DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}] {
+		if r.approved() {
+			continue
+		}
+		key := DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}
+		if approvedDefinerRoutines[key] {
+			continue
+		}
+		key.Owner = r.Owner
+		if r.Owner == FenceOwnerRoleName(r.Database) && !r.OwnerLogin && r.OwnerPrivate {
+			key.Owner = FenceOwner
+		}
+		if approvedDefinerRoutines[key] {
 			continue
 		}
 		label := r.Label
 		if r.Extension != "" {
 			label += " (extension " + r.Extension + ")"
+		}
+		switch {
+		case r.Schema != "dc_rollout_fence":
+		case r.Owner == FenceOwnerRoleName(r.Database):
+			label += " (owned by " + r.Owner + ", which can log in or holds a superuser, replication, " +
+				"role-creation or RLS-bypass attribute)"
+		default:
+			label += " (owned by " + r.Owner + ", not the fence owner " + FenceOwnerRoleName(r.Database) + ")"
 		}
 		held = append(held, label)
 	}

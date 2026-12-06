@@ -428,6 +428,8 @@ func exceptionGrant(g *grant, instance, area string) {
 		// destructive verb the design reserves for this one area: it can delete data, not forge it.
 		// A tenant's keys are removed by purging their subjects (never by a KV write), so the area
 		// holds no publish grant on any bucket it does not own.
+		ledger, _ := messaging.ProjectionPurgeLedger(instance)
+		g.api("STREAM.INFO." + ledger)
 		for _, st := range streams.All {
 			if st.Shape == streams.ShapeAdvisory {
 				continue
@@ -671,5 +673,60 @@ func AddReplayPermissions(instance string, users map[string]map[string]Permissio
 			g.publish(messaging.InboxPrefix(config.NatsReplayRequester) + ".>")
 		}
 		app[LoginUser(principal)] = g.permissions(false)
+	}
+}
+
+// AddProjectionFeedPermissions supplies only the broker operations needed by
+// an affinity installation's bootstrap, relay and tenant erasure.
+func AddProjectionFeedPermissions(instance string, users map[string]map[string]Permissions, shards *config.NatsShardGroupsConfiguration, enabled bool) {
+	if !enabled {
+		return
+	}
+	sources, buckets := messaging.ProjectionFeeds(instance, shards)
+	admin, relay, purge := newGrant(), newGrant(), newGrant()
+	ledgerStream, ledgerFilter := messaging.ProjectionPurgeLedger(instance)
+	admin.api("STREAM.INFO."+ledgerStream, "STREAM.CREATE."+ledgerStream)
+	relay.api("STREAM.INFO."+ledgerStream, "STREAM.MSG.GET."+ledgerStream)
+	purge.api("STREAM.MSG.GET." + ledgerStream)
+	purge.publish(ledgerFilter)
+	for _, feed := range slices.Concat(sources, buckets) {
+		consumer := feed.Stream + "." + feed.Durable
+		admin.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer,
+			"CONSUMER.CREATE."+consumer, "CONSUMER.CREATE."+consumer+".>", "CONSUMER.DURABLE.CREATE."+consumer)
+		relay.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer)
+	}
+	for _, source := range sources {
+		consumer := source.Stream + "." + source.Durable
+		relay.api("CONSUMER.MSG.NEXT."+consumer, "STREAM.MSG.GET."+source.Stream)
+		relay.publish("$JS.ACK." + consumer + ".>")
+		purge.api("STREAM.INFO."+source.Stream, "STREAM.MSG.GET."+source.Stream)
+		scan := source.Stream + "." + messaging.ProjectionPurgeScanConsumer
+		purge.api("CONSUMER.INFO."+scan, "CONSUMER.CREATE."+scan+".>",
+			"CONSUMER.MSG.NEXT."+scan, "CONSUMER.DELETE."+scan)
+	}
+	for _, bucket := range buckets {
+		admin.api("STREAM.CREATE." + bucket.Stream)
+		relay.api("STREAM.MSG.GET." + bucket.Stream)
+		relay.publish(bucket.Filter)
+		purge.api("STREAM.PURGE." + bucket.Stream)
+		purge.publish(messaging.ProjectionBucketFenceFilter(bucket))
+	}
+	app := users[AppAccount]
+	if shared, present := app[ServiceUser]; present {
+		// The transitional login has a deny list and otherwise publishes
+		// anywhere. Only dedicated logins may write relay positions or erasure evidence.
+		shared.Publish.Deny = append(shared.Publish.Deny, ledgerFilter)
+		for _, bucket := range buckets {
+			shared.Publish.Deny = append(shared.Publish.Deny, bucket.Filter, messaging.ProjectionBucketFenceFilter(bucket))
+		}
+	}
+	for user, g := range map[string]*grant{AdminUser: admin, LoginUser("device-state"): relay, LoginUser(tenantPurgeArea): purge} {
+		p, present := app[user]
+		if !present {
+			continue
+		}
+		g.publish(p.Publish.Allow...)
+		p.Publish = &Rules{Allow: sortedKeys(g.pub), Deny: p.Publish.Deny}
+		app[user] = p
 	}
 }

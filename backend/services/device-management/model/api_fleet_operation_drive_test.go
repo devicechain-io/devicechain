@@ -55,13 +55,39 @@ func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
 	db, queries := postgresProbeSQL(t)
 	_, err := hasOrphanedDeviceAttributesOn(db)
 	require.NoError(t, err)
-	require.Len(t, *queries, 3)
-	for _, query := range (*queries)[:2] {
-		require.Contains(t, query, `entity_type COLLATE "C" = 'device'`)
-		require.Contains(t, query, `SELECT "entity_id"`)
-		require.Contains(t, query, orphanAttributeOwnerMissing)
+	// Each probe is built dry (the tenant callback scopes it), then asked as a MATERIALIZED CTE,
+	// so it is planned for every row and read to the first.
+	var probes []string
+	for _, query := range *queries {
+		if strings.HasPrefix(query, "WITH ") {
+			probes = append(probes, query)
+		}
 	}
-	require.Contains(t, (*queries)[2], orphanGenerationOwnerMissing)
+	require.Len(t, probes, 3)
+	for i, query := range probes {
+		require.True(t, strings.HasPrefix(query, "WITH orphan_probe AS MATERIALIZED (SELECT "), query)
+		require.True(t, strings.HasSuffix(query, ") SELECT * FROM orphan_probe LIMIT 1"), query)
+		require.Equal(t, 1, strings.Count(query, "LIMIT"), "the probe body is planned for every row: %s", query)
+		require.Regexp(t, `"tenant_id" = \$\d+`, query, "the tenant callback scoped the body")
+		if i < 2 {
+			require.Contains(t, query, `entity_type COLLATE "C" = 'device'`)
+			require.Contains(t, query, `SELECT "entity_id"`)
+			require.Contains(t, query, orphanAttributeOwnerMissing)
+		} else {
+			require.Contains(t, query, orphanGenerationOwnerMissing)
+		}
+	}
+}
+
+// A probe the tenant callback refuses is refused: the dry build's error is the probe's error,
+// never an unscoped statement.
+func TestOrphanProbeWithoutATenantIsRefused(t *testing.T) {
+	db, queries := postgresProbeSQL(t)
+	_, err := hasOrphanedDeviceAttributesOn(db.WithContext(context.Background()))
+	require.ErrorIs(t, err, core.ErrNoTenant)
+	for _, query := range *queries {
+		require.NotContains(t, query, "orphan_probe", "no unscoped probe was issued")
+	}
 }
 
 type fakeStanding struct {

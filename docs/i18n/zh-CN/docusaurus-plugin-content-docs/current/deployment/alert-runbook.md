@@ -649,6 +649,14 @@ device-state is discarding events it could not apply to live device state
 
 **含义与处理方式.** In the last 15 minutes, device-state gave up on events after their last delivery attempt and discarded them. Each one was not applied to its device's live state, so that device's connectivity, latest readings or last position can be out of date until a newer event for it arrives. The event history is unaffected. The usual cause is device-state's database refusing or failing its writes for longer than the redelivery window: check its database, and the device-state log for 'Giving up on', which names the write and the device.
 
+### ProjectionRelaySourceDataLoss {#projectionrelaysourcedataloss}
+
+**严重程度:** `critical` · **规则组:** `devicechain.device-state`
+
+Device-state affinity relay found missing source work on ‹value›
+
+**含义与处理方式.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+
 ## `devicechain.edge`
 
 ### Lwm2mIngestDroppingNotifications {#lwm2mingestdroppingnotifications}
@@ -1066,6 +1074,14 @@ MQTT messages were dropped at the ingest ceiling after the device was told they 
 The connectors service is shedding outbound actions the detection engine admitted
 
 **含义与处理方式.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
+
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**严重程度:** `warning` · **规则组:** `devicechain.governance`
+
+GraphQL 订阅在没有共享计数的情况下被接受
+
+**含义与处理方式.** ‹job› 仅使用副本本地计数接受了 GraphQL 订阅。请检查 JetStream 的状态以及对订阅占用存储桶的访问。每个副本仍在本地执行上限，因此在共享计数恢复之前，所有副本合计可能接受超过租户上限的订阅。
 
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 

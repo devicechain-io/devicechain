@@ -9,17 +9,15 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
-// The intent observation seam: six read-only questions the automation area asks about the
-// fleet, answered here because device-management owns the data. They know nothing about intents
-// and write nothing. The three that read the fleet (digest, page, intersect) are
-// internal/intentseam's; the preview, the standing answer and the readiness answer reuse the
-// bulk-change planner, the bulk-change standing check and the start gate's own checks, so what
-// the area is told is what a person would be told.
+// The intent observation seam answers read-only questions about the fleet. Digests, pages,
+// intersections and configuration counts use internal/intentseam. Bulk-change preview, standing
+// and readiness reuse the planner, standing check and start gate that a write would use.
 
 // IntentSeamTarget is one frozen version of a dynamic device group.
 type IntentSeamTarget = intentseam.Target
@@ -28,6 +26,12 @@ type IntentSeamTarget = intentseam.Target
 // configuration key, as one digest and counts.
 func (api *Api) ConfigurationKeyStateDigest(ctx context.Context, t IntentSeamTarget, key string) (*intentseam.DigestAnswer, error) {
 	return api.IntentSeam.Digest(ctx, api.RDB.DB(ctx), t, key)
+}
+
+// ConfigurationKeyStateCounts reads desired and last-reported counts for a published target
+// in one snapshot. The observation is independent of the digest and plan paths.
+func (api *Api) ConfigurationKeyStateCounts(ctx context.Context, spec intent.Spec, intentVersion int64, bound int) (*intentseam.CountAnswer, error) {
+	return api.IntentSeam.Counts(ctx, api.RDB.DB(ctx), spec, intentVersion, bound, canonicalConfigurationValue)
 }
 
 // ConfigurationKeyState answers one keyset page of the same rows the digest covers.

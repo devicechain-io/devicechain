@@ -389,7 +389,7 @@ var precheckSharedStore = func(ctx context.Context, st *State) (instanceStore, e
 	if st.Install == nil {
 		return instanceStore{}, nil
 	}
-	need, err := instanceConnectionNeed(st)
+	need, err := relationalProvisioningNeed(st)
 	if err != nil {
 		return instanceStore{}, fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}

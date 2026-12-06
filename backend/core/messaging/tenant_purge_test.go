@@ -151,6 +151,30 @@ func TestPurgeTenantIsIdempotent(t *testing.T) {
 	assert.Empty(t, second.PerStream)
 }
 
+func TestPurgeTenantErasesProjectionBucketCopies(t *testing.T) {
+	t.Setenv(EnvProjectionFeeds, "true")
+	nc, js, _, _ := projectionPurgeRig(t, purgeInstance)
+	suffixes := []string{"state-projection-v1-b00", "state-projection-v1-b15"}
+	for _, suffix := range suffixes {
+		for _, tenant := range []string{purgeVictim, purgeBystander} {
+			_, err := js.Publish(purgeInstance+"."+tenant+"."+suffix, []byte(tenant))
+			require.NoError(t, err)
+		}
+	}
+	res, err := PurgeTenant(t.Context(), nc, purgeInstance, purgeVictim, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, res.Messages)
+	for _, suffix := range suffixes {
+		stream := StreamName(purgeInstance, suffix)
+		require.EqualValues(t, 1, res.PerStream[stream])
+		_, err := js.GetLastMsg(stream, purgeInstance+"."+purgeVictim+"."+suffix)
+		require.ErrorIs(t, err, nats.ErrMsgNotFound)
+		msg, err := js.GetLastMsg(stream, purgeInstance+"."+purgeBystander+"."+suffix)
+		require.NoError(t, err)
+		require.Equal(t, purgeBystander, string(msg.Data))
+	}
+}
+
 // TestPurgingAnAbsentStreamIsNotAnError pins the lazy-creation case.
 //
 // Streams are created on first use — platform ones by ensureStream, the MQTT gateway's by

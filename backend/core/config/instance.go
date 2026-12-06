@@ -1243,6 +1243,9 @@ type GraphQLConfiguration struct {
 	// same reason: a zero, negative or absent value is the platform default, and there
 	// is no value that turns the bound off. The chart renders no default for this key,
 	// so the instance document a pod of the previous release reads does not carry it.
+	//
+	// Deprecated: set subscriptionsPerTenant on the tenant tier. This setting still
+	// supplies the instance fallback when a tier has no allowance.
 	MaxSubscriptionsPerTenant int
 }
 

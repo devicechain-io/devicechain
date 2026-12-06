@@ -269,6 +269,41 @@ var exemptions = []Exemption{
 			"the shared position so the other tenants can resume in order.",
 	},
 
+	// ---- dc_rollout_fence: the shared rollout fence's private ledger ---------
+	// Owned by the instance's NOLOGIN fence owner, outside every functional area. dcctl creates
+	// these only at the first `dcctl rollout-fence raise`, which waits until no pod of an earlier
+	// release (whose purge could not classify them) is left, so this release is the first to
+	// meet them. None holds a tenant token: the fence is per instance and per functional area.
+	{
+		Schema: "dc_rollout_fence", Name: "rollout_protocol_floors", Class: ClassExempt,
+		Reason: "Instance-wide protocol floor per functional area (instance, area, level). No tenant data; " +
+			"a floor applies to every tenant's writes alike.",
+	},
+	{
+		Schema: "dc_rollout_fence", Name: "rollout_protocol_advertisements", Class: ClassExempt,
+		Reason: "Per-process evidence: Pod UID and name, container incarnation, image digest, protocol level " +
+			"and heartbeat. Describes the instance's own processes, each serving every tenant; no tenant data.",
+	},
+	{
+		Schema: "dc_rollout_fence", Name: "fence_state", Class: ClassExempt,
+		Reason: "One revision counter per functional area, bumped when its floor changes. No tenant data.",
+	},
+	{
+		Schema: "dc_rollout_fence", Name: "writer_generations", Class: ClassExempt,
+		Reason: "Which database login writes which area at which protocol level. Logins are per instance " +
+			"and area, never per tenant; no tenant data.",
+	},
+	{
+		Schema: "dc_rollout_fence", Name: "raise_operations", Class: ClassExempt,
+		Reason: "One row per floor-raise epoch: its target levels by area and its state. Instance " +
+			"operations, no tenant data.",
+	},
+	{
+		Schema: "dc_rollout_fence", Name: "write_guards", Class: ClassExempt,
+		Reason: "Registered write guards: area, guard name, the protected table and the epoch it last " +
+			"acknowledged. Names tables, not rows; no tenant data.",
+	},
+
 	// ---- event-processing: the DETECT engine's own state --------------------
 	// detect_stream_topology was listed one release AHEAD of the migration that creates it,
 	// so a user-management pod from the previous release, still running beside a newer
