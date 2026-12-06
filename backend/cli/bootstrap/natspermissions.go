@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dcctl/backup"
 )
 
 // BrokerPermissionsJSON is the generated permissions of every static broker login of an instance,
@@ -107,6 +108,24 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
 		if err != nil {
 			return err
+		}
+		if st.RecoveryHold {
+			permissions, err := backup.StreamRestorePermissions(st.Instance, shards, StreamRecoveryInbox)
+			if err != nil {
+				return err
+			}
+			var users map[string]map[string]natsauth.Permissions
+			if err := json.Unmarshal([]byte(doc), &users); err != nil {
+				return err
+			}
+			users["APP"][StreamRecoveryUser] = permissions
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(users); err != nil {
+				return err
+			}
+			doc = string(bytes.TrimSpace(buf.Bytes()))
 		}
 		vars["nats_service_users"] = doc
 	}

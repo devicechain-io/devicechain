@@ -384,7 +384,7 @@ spec:
                   key: password
                   optional: true
             - name: DC_SERVICE_TOKEN_CEILING_MODE
-              value: {{ get $areaCfg "serviceTokenCeilingMode" | default "observe" | quote }}
+              value: {{ get $areaCfg "serviceTokenCeilingMode" | default "enforce" | quote }}
             {{- end }}
             {{- /* The device auth callout's SEEDS, from the instance's own callout Secret
             (devicechain.calloutSecret) into device-management and NO OTHER AREA — that

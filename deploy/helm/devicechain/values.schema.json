@@ -1045,7 +1045,7 @@
               "observe",
               "enforce"
             ],
-            "default": "observe",
+            "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
           },
           "image": {

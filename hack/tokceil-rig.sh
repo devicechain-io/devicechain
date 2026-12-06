@@ -314,16 +314,6 @@ functionalAreas:
 EOF
 }
 
-enable_replay_values() {
-  cat >>"$state/values.yaml" <<'EOF'
-instance:
-  config:
-    infrastructure:
-      messaging:
-        failedEventReplay: true
-EOF
-}
-
 sink_ip() {
   local ip
   ip="$(k -n tokceil-sink get svc echo -o jsonpath='{.spec.clusterIP}')"
@@ -353,7 +343,6 @@ cmd_up() {
     cp "$state/cluster-uid" "$state/installed"
   fi
   stage_fixtures
-  enable_replay_values
   ensure_clients
   ip="$(sink_ip)"
   for attempt in 1 2; do
@@ -806,7 +795,7 @@ live_controls() {
 #   device-management {device:read}/{tenant:read}      publishing a changed detection rule
 #   device-state {device:read,tenant:read}     the orphan sweep (startup, then every 10 min)
 #   event-management {device:read}             a deleted device repaired by the 60 s anchor sweep
-#   event-management {tenant:read}             the ordinary ingest reading admission with replay enabled
+#   event-management {tenant:read}             a measurementStream subscription (the tier allowance read)
 #   event-processing {command:write}/{tenant:read}     the rule's sendCommand / httpCall firing
 #   event-processing {device:read}             previewRule with a formula reading device.factor
 #   event-processing {device:read,tenant:read} the DETECT fact reconcile (term start, every 5 min)

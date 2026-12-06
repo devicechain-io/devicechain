@@ -1,5 +1,5 @@
 command: dcctl bootstrap
-flags: 45
+flags: 47
 
 --allow-legacy-db-removal
   type: bool
@@ -165,6 +165,13 @@ flags: 45
   default: ""
   usage: configuration profile to apply
 
+--recovery-hold
+  type: bool
+  default: "false"
+  no-value default: "true"
+  hidden: true
+  usage: Prepare a held stream recovery target
+
 --registry
   type: string
   default: ""
@@ -184,6 +191,13 @@ flags: 45
   type: string
   default: ""
   usage: disaster recovery: recover the EVENT store from this archive path (the serverName inside the backup bucket, e.g. dc-tsdb) instead of initialising an empty database. 🔴 Only takes effect when the cluster is CREATED — recover by destroying the instance and rebuilding it with this set, not by re-running against a live one. When the backups are in the cluster's in-cluster object store, destroy with --keep-backups: a destroy without it deletes the archive this reads
+
+--resume-recovery
+  type: bool
+  default: "false"
+  no-value default: "true"
+  hidden: true
+  usage: Check the held recovery receipt
 
 --sharding
   type: string

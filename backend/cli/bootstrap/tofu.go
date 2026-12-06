@@ -57,6 +57,12 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 			"archives. The bootstrap command reads it before the pipeline runs", st.Instance)
 	}
 
+	if st.RecoveryHold {
+		if err := prepareRecoveryLogin(ctx, st); err != nil {
+			return err
+		}
+	}
+
 	// 🔴 THE INSTANCE ROOT IS OPENED, AND ITS FENCES RUN, BEFORE ANYTHING IS WRITTEN.
 	// The fences refuse an instance whose state this build would damage, and a refusal
 	// has to come before the first thing it refuses.
@@ -97,6 +103,11 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 	}
 	if err := writeMintedSecrets(ctx, typed, st); err != nil {
 		return err
+	}
+	if st.RecoveryHold {
+		if err := writeRecoveryLogin(ctx, typed, st); err != nil {
+			return err
+		}
 	}
 	// The certificate just placed is published on the declaration so the operator can
 	// report its expiry (the other call site is the upgrade's renewal step).
@@ -580,7 +591,7 @@ func infraVarsIn(st *State, rootdir string) []string {
 		// one another Service holds fails. The render step gives a new instance the first free
 		// one the cluster publishes, an upgrade keeps the one the instance has, and an instance
 		// for which none is free gets none, which the render step says.
-		if port := mqttNodePortOf(st); port != 0 {
+		if port := mqttNodePortOf(st); port != 0 && !st.RecoveryHold {
 			vars = append(vars, fmt.Sprintf("nats_mqtt_node_port=%d", port))
 		}
 	}
@@ -803,7 +814,11 @@ func infraVarsIn(st *State, rootdir string) []string {
 		// The per-area logins and the administrator's, beside the shared one. Omitted until every one
 		// was minted: the module then renders none, which is what every earlier release ran.
 		if st.Values[areaLoginsEnabledValue] == "true" {
-			vars = append(vars, loginsVar(loginsBcryptByUser(st)))
+			hashes := loginsBcryptByUser(st)
+			if st.RecoveryHold {
+				hashes[StreamRecoveryUser] = st.recoveryHash
+			}
+			vars = append(vars, loginsVar(hashes))
 		}
 		// 🔴 THE PLATFORM LOGINS ARE HELD TO THE NATS PROTOCOL, with MQTT left to the one that needs
 		// it. The MQTT port can be published to the internet (--mqtt-exposure), and a platform

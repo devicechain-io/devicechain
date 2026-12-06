@@ -72,6 +72,11 @@ var bareSemver = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?
 type State struct {
 	Instance    string
 	KubeContext string
+
+	RecoveryHold     bool
+	recoveryPassword string
+	recoveryHash     string
+
 	// ClusterUID identifies the CLUSTER this instance is being built on — the
 	// kube-system namespace's UID, which survives a rebuild under the same context
 	// name and is therefore what the shared prerequisite state is filed under.
@@ -461,6 +466,7 @@ type State struct {
 
 // Step is a single named unit of bootstrap work.
 type Step struct {
+	ID   installflow.StepID
 	Name string
 	Run  func(ctx context.Context, st *State) error
 }
@@ -518,6 +524,9 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 		run.pipelineStepDone(step.Name, st)
+		if st.RecoveryHold && step.ID == installflow.StepBootstrapHelm {
+			return nil
+		}
 	}
 	return nil
 }
@@ -572,7 +581,7 @@ func NewDefaultPipeline() Pipeline {
 		{Name: "Declare the instance", Run: stepDeclareInstance},
 		{Name: "Render configuration", Run: stepRenderConfig},
 		{Name: "Apply infrastructure", Run: stepInfraApply},
-		{Name: "Install instance (Helm)", Run: stepHelmInstall},
+		{ID: installflow.StepBootstrapHelm, Name: "Install instance (Helm)", Run: stepHelmInstall},
 		{Name: "Wait for readiness", Run: stepWaitReady},
 		// After readiness, so every stream exists and is led. Best effort: see brokerbalance.go.
 		{Name: "Even out broker leadership", Run: stepBrokerRebalance},

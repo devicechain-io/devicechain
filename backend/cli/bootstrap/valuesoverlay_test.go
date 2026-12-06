@@ -753,17 +753,17 @@ instance:
 // or an unknown sibling are all still refused.
 func TestTheServiceTokenCeilingModeIsTunable(t *testing.T) {
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "ceiling.yaml",
-		"functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: enforce\n")})
+		"functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: observe\n")})
 	if err != nil {
 		t.Fatalf("serviceTokenCeilingMode was refused: %v", err)
 	}
 	st := compactState(false)
 	st.ValuesOverlay = overlay
-	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "enforce"`).MatchString(renderFor(t, st)) {
-		t.Error("the enforce mode did not reach user-management's environment")
+	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "observe"`).MatchString(renderFor(t, st)) {
+		t.Error("the observe override did not reach user-management's environment")
 	}
-	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "observe"`).MatchString(renderFor(t, compactState(false))) {
-		t.Error("without an overlay the mode is not the chart's observe default")
+	if !regexp.MustCompile(`name: DC_SERVICE_TOKEN_CEILING_MODE\s+value: "enforce"`).MatchString(renderFor(t, compactState(false))) {
+		t.Error("without an overlay the mode is not the chart's enforce default")
 	}
 	for name, body := range map[string]string{
 		"an unnamed mode":    "functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: permissive\n",
