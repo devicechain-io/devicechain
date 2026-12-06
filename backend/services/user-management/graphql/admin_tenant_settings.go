@@ -198,5 +198,7 @@ func (r *AdminTenantResolver) EffectiveScalarSettings() []*AdminTenantScalarSett
 			m.EffectiveRulesPerTenant, m.Tier.RulesPerTenant(), nil),
 		row(iam.IntegrationsPerTenantConfigKey, "Integrations per tenant",
 			m.EffectiveIntegrationsPerTenant, m.Tier.IntegrationsPerTenant(), nil),
+		row(governance.SubscriptionsPerTenantField, "GraphQL subscriptions per tenant",
+			m.EffectiveSubscriptionsPerTenant, m.Tier.SubscriptionsPerTenant(), nil),
 	}
 }

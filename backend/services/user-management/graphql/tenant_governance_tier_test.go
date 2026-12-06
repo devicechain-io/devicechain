@@ -81,3 +81,26 @@ func TestTierTokenIsEmptyRatherThanAPanicWithoutATier(t *testing.T) {
 	r := &TenantGovernanceResolver{t: &iam.Tenant{}}
 	assert.Equal(t, "", r.TierToken())
 }
+
+func TestSubscriptionAllowanceGovernanceFieldIsNullable(t *testing.T) {
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := schema.Exec(context.Background(),
+		`{ __type(name: "TenantGovernance") { fields { name type { kind name } } } }`, "", nil)
+	require.Empty(t, res.Errors)
+	require.Contains(t, string(res.Data), `"name":"subscriptionsPerTenant","type":{"kind":"SCALAR","name":"Int"}`)
+}
+
+func TestSubscriptionAllowanceReadsTheAssignedTier(t *testing.T) {
+	r := &TenantGovernanceResolver{t: &iam.Tenant{
+		Tier: &iam.TenantTier{Config: map[string]any{"subscriptionsPerTenant": float64(17)}},
+	}}
+	value, err := r.SubscriptionsPerTenant()
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.EqualValues(t, 17, *value)
+
+	r.t.Tier = &iam.TenantTier{}
+	value, err = r.SubscriptionsPerTenant()
+	require.NoError(t, err)
+	require.Nil(t, value)
+}

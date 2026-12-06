@@ -321,6 +321,12 @@ variable "nats_max_connections" {
   default     = 0
 }
 
+variable "nats_max_payload" {
+  description = "Broker max_payload in bytes. dcctl adds relay header room for device-state affinity. Zero leaves the server default."
+  type        = number
+  default     = 0
+}
+
 variable "nats_mqtt_capable_users" {
   description = "The static broker logins that may connect over MQTT; every static login is otherwise held to the NATS protocol (allowed_connection_types), so a platform credential cannot authenticate through the MQTT port exposed to devices. dcctl sets it to the event-sources login (the one platform area that speaks MQTT) and, while it exists, the transitional shared login. Null leaves the logins unrestricted. See the nats module variable."
   type        = list(string)

@@ -8,35 +8,18 @@ import (
 	"go/token"
 )
 
-// bareTableAllowList is the set of non-test files permitted to name a table as a string.
-//
-// It was EMPTY when the guard landed, and that was a measurement rather than an aspiration:
-// no non-test file called .Table then. The mechanism is here because the legitimate users
-// this would eventually need — code that opens a handle with no callbacks registered at
-// all, or that runs under a deliberate system context — are real, and the alternative to
-// an allow-list is a pattern that tries to recognise them, which is a pattern anything
-// else can be written to look like.
-//
-// 🔴 An entry added here is not a formality. The callbacks it steps around are the tenant
-// predicate and the erasure fence, so an entry needs the same reasoning
-// core.WithSystemContext demands, written next to it in Why.
-var bareTableAllowList = []allowEntry{
+// Each entry sanctions an exact number of calls in one function of one file.
+var bareTableAllowList = []siteEntry{
 	{
-		Path: "backend/core/controljournal/journal.go",
-		Why: "The journal's capacity check counts and age-prunes control_admission_journal across " +
-			"tenants on one evidence shard, under core.WithSystemContext and the journal's capacity " +
-			"lock, so the shard's fail-closed guard must not classify it as a tenant statement. It " +
-			"reads counts only; every row it inserts carries its own tenant and passes the erasure " +
-			"fence first. Declared in core/test's sanctionedSystemContexts.",
-	},
-	{
-		Path: "backend/services/command-delivery/model/control_dispatch_worker.go",
-		Why: "The dispatch evidence sweep's NOT EXISTS subquery reads control_admission_journal on " +
-			"the system-context shard handle from Journal.EvidenceShardDB; it is correlated to each " +
-			"candidate command's own tenant_id, returns only command ids and tenants, and every read " +
-			"and write after it runs under that tenant's own context.",
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.DispatchCommandLocators", Count: 1,
+		Why: "The discovery query's NOT EXISTS subquery names a fixed journal alias and correlates " +
+			"tenant_id, effect_id and attempt to the candidate command. Discovery returns only " +
+			"tenant and command IDs. Command details are loaded under each owning tenant's context.",
 	},
 }
+
+// BareTableAllowKeys lists the function sites that a strict scan must exercise.
+func BareTableAllowKeys() []string { return siteAllowKeys(bareTableAllowList) }
 
 // BareTableScan reports every non-test file under the roots that calls a method named
 // Table — `db.Table("widgets")` and every receiver it can be reached through.
@@ -90,34 +73,34 @@ var bareTableAllowList = []allowEntry{
 // quotes gorm's own error text — is not a node at all, which is the concrete reason this
 // is a parser and not a grep.
 func BareTableScan(roots ...string) (Result, error) {
-	return scan(scanBareTable, roots...)
+	res, err := scan(scanBareTable, roots...)
+	if err == nil {
+		res.Stale = siteStale(bareTableAllowList, res)
+	}
+	return res, err
 }
 
 func scanBareTable(fset *token.FileSet, file *ast.File, rel string, res *Result) []Finding {
 	var out []Finding
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Table" {
-			return true
-		}
-		for _, e := range bareTableAllowList {
-			if matchesAllowPath(rel, e.Path) {
-				res.Allowed[e.Path+":Table"]++
+	for _, decl := range file.Decls {
+		fn := declName(decl)
+		ast.Inspect(decl, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
 				return true
 			}
-		}
-		out = append(out, Finding{
-			Pos:     fset.Position(sel.Sel.Pos()),
-			Message: "names a table as a string, which reads or writes without a tenant predicate",
-			Source:  exprText(sel) + "(…)",
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Table" || absorbSite(bareTableAllowList, rel, fn, res) {
+				return true
+			}
+			out = append(out, Finding{
+				Pos:     fset.Position(sel.Sel.Pos()),
+				Message: "names a table as a string, which reads or writes without a tenant predicate",
+				Source:  exprText(sel) + "(…)",
+			})
+			return true
 		})
-		return true
-	})
-
+	}
 	return out
 }

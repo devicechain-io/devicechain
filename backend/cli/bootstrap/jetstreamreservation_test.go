@@ -5,11 +5,50 @@ package bootstrap
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
 )
+
+func TestReservationIncludesAllAffinityBuckets(t *testing.T) {
+	st := reservationState(false, "16Gi", "", nil)
+	ch, err := loadEmbeddedChart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := renderInstanceConfigDocument(t.Context(), ch, renderOnlyAuthoring(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := loadInstanceConfigDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nats := &doc.Infrastructure.Nats
+	base := jetStreamReservation(nats)
+	st.LiveMaxFileStore = strconv.FormatInt(base, 10)
+	if err := precheckJetStreamReservation(t.Context(), st); err != nil {
+		t.Fatalf("the pre-affinity reservation should fit exactly: %v", err)
+	}
+	st.ValuesOverlay = deviceAffinityOverlay(map[string]interface{}{
+		"projection": map[string]interface{}{"deviceAffinity": "on"},
+	})
+	// At the default sizing, the full source byte ceiling divided among the
+	// 16 buckets exceeds the single-message floor.
+	limit := base + nats.StreamMaxBytesFor(streams.ResolvedEvents) + messaging.ProjectionPurgeLedgerMaxBytes
+	st.LiveMaxFileStore = strconv.FormatInt(limit-1, 10)
+	if err := precheckJetStreamReservation(t.Context(), st); err == nil || !strings.Contains(err.Error(), "16 bucket feeds") {
+		t.Fatalf("the precheck admitted affinity without the full 16-bucket and ledger reservation: %v", err)
+	}
+	st.LiveMaxFileStore = strconv.FormatInt(limit, 10)
+	if err := precheckJetStreamReservation(t.Context(), st); err != nil {
+		t.Fatalf("the full reservation fits exactly: %v", err)
+	}
+}
 
 // reservationState is a State on the volume it names, with fail-closed as given.
 func reservationState(compactOn bool, volume, maxFileStore string, failClosed *bool) *State {

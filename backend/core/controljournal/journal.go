@@ -130,7 +130,7 @@ const (
 	retryDelay      = 25 * time.Millisecond
 	receiptLifetime = 30 * time.Second
 	retention       = 7 * 24 * time.Hour
-	durableLimit    = 100_000
+	durableLimit    = 100_000 // per tenant on each evidence shard
 )
 
 type Journal struct {
@@ -389,6 +389,9 @@ func (j *Journal) EvidenceDB(ctx context.Context, captured ...rdb.EvidencePlacem
 }
 
 func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
+	if j == nil || j.live == nil {
+		return nil
+	}
 	j.storesMu.Lock()
 	defer j.storesMu.Unlock()
 	if j.storesClosed {
@@ -414,9 +417,77 @@ func (j *Journal) evidenceStore(ctx context.Context, group int) *gorm.DB {
 	return db.WithContext(ctx)
 }
 
-// EvidenceShardDB supplies a system-context observational scan on one shard.
+// EvidenceShardDB opens a tenant-scoped handle on the specified shard. Expired
+// verdicts may remain on a former shard after a tenant moves.
 func (j *Journal) EvidenceShardDB(ctx context.Context, group int) *gorm.DB {
-	return j.evidenceStore(core.WithSystemContext(ctx), group)
+	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
+		return nil
+	}
+	return j.evidenceStore(ctx, group)
+}
+
+// ControlFloorTenant identifies a tenant with commands or a previously observed floor.
+// Total is the number of matching tenants after the cursor, before the page limit.
+type ControlFloorTenant struct {
+	TenantId string
+	Total    int
+}
+
+// ControlFloorTenants returns a page of tenant keys for corrective floor sync.
+func (j *Journal) ControlFloorTenants(ctx context.Context, group int, after string, limit int) ([]ControlFloorTenant, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return nil, ErrStoreUnavailable
+	}
+	var page []ControlFloorTenant
+	err := db.Raw(`SELECT tenant_id, count(*) OVER () AS total FROM (
+		SELECT DISTINCT tenant_id FROM commands WHERE deleted_at IS NULL AND tenant_id > ?
+		UNION SELECT DISTINCT tenant_id FROM command_control_floors WHERE tenant_id > ?
+	) AS tenants ORDER BY tenant_id LIMIT ?`, after, after, limit).Scan(&page).Error
+	return page, err
+}
+
+// DispatchCommandLocator holds only the tenant and row key of a candidate command.
+type DispatchCommandLocator struct {
+	TenantId string
+	ID       uint
+}
+
+func (DispatchCommandLocator) TableName() string { return "commands" }
+
+// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt.
+func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after uint, limit int, active []string) ([]DispatchCommandLocator, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return nil, ErrStoreUnavailable
+	}
+	legacy := db.Session(&gorm.Session{NewDB: true}).Table("control_admission_journal AS j").Select("1").
+		Where("j.tenant_id = commands.tenant_id AND j.effect_id = commands.token AND j.attempt = commands.id AND j.stage = ?",
+			StageCommandEnqueue)
+	var page []DispatchCommandLocator
+	err := db.Select("id", "tenant_id").
+		Where("deleted_at IS NULL AND id > ?", after).
+		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
+		Order("id").Limit(limit).Find(&page).Error
+	return page, err
+}
+
+type dispatchVerdictTenant struct {
+	TenantId string
+}
+
+func (dispatchVerdictTenant) TableName() string { return "command_control_verdicts" }
+
+// StaleDispatchVerdictTenants returns the owning tenant once per row in the bounded expiry page.
+func (j *Journal) StaleDispatchVerdictTenants(ctx context.Context, group int, cutoff time.Time, limit int) ([]string, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return nil, ErrStoreUnavailable
+	}
+	var tenants []string
+	err := db.Model(&dispatchVerdictTenant{}).Where("refresh_after < ?", cutoff).
+		Order("refresh_after").Limit(limit).Pluck("tenant_id", &tenants).Error
+	return tenants, err
 }
 
 func (j *Journal) Close(ctx context.Context) error {
@@ -481,6 +552,13 @@ func prune(tx *gorm.DB, now time.Time) error {
 }
 
 func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
+	scoped, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) {
+		return core.ErrNoTenant
+	}
+	if scoped != tenant {
+		return rdb.ErrTenantMismatch
+	}
 	db := j.EvidenceDB(ctx, rows[0].Placement)
 	if db == nil {
 		return ErrStoreUnavailable
@@ -516,25 +594,27 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 			return nil
 		}
 		if j.maxRows > 0 {
-			system := tx.WithContext(core.WithSystemContext(ctx))
 			if tx.Dialector.Name() == "postgres" {
 				var won bool
-				if err := system.Raw("SELECT pg_try_advisory_xact_lock(hashtext(current_schema()), 2473821)").Scan(&won).Error; err != nil {
+				// Serialize capacity checks for this tenant in this schema within the insert transaction.
+				if err := tx.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended(quote_ident(current_schema()) || '/' || CAST(? AS text), 2473821))",
+					tenant).Scan(&won).Error; err != nil {
 					return err
 				}
 				if !won {
 					return errors.New("control journal capacity is busy")
 				}
 			}
+			capacity := tx.Model(&Row{}).Where("tenant_id = ?", tenant).Session(&gorm.Session{})
 			var count int64
-			if err := system.Table((Row{}).TableName()).Count(&count).Error; err != nil {
+			if err := capacity.Count(&count).Error; err != nil {
 				return err
 			}
 			if count+int64(len(eligible)) > j.maxRows {
-				if err := prune(system, now); err != nil {
+				if err := prune(tx.Where("tenant_id = ?", tenant), now); err != nil {
 					return err
 				}
-				if err := system.Table((Row{}).TableName()).Count(&count).Error; err != nil {
+				if err := capacity.Count(&count).Error; err != nil {
 					return err
 				}
 				room := min(int64(len(eligible)), max(0, j.maxRows-count))

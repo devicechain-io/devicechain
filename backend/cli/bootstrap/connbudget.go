@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -76,7 +77,7 @@ func instanceConnectionLimit(st *State) (int, error) {
 }
 
 // connectionNeed is what an instance's logins need on the shared relational store: the
-// instance's own login, and one login per area-bound relational area (areadbrole.go).
+// instance's own login, area runtime logins, and the affinity bootstrap owner when enabled.
 //
 // 🔴 AN INSTANCE THAT RUNS NO AREA-BOUND RELATIONAL AREA HAS NO AREA LOGINS AND THE SAME
 // Instance NUMBER IT HAD BEFORE AREA LOGINS EXISTED: no Job connections, no new role, no new
@@ -112,7 +113,7 @@ func describeConnectionShares(st *State) string {
 	parts := make([]string, len(shares))
 	for i, s := range shares {
 		parts[i] = fmt.Sprintf("%s %d", s.Area, s.Limit)
-		if hasAreaLogin(s.Area) {
+		if hasAreaLogin(st, s.Area) {
 			parts[i] += " (its own login)"
 		}
 	}
@@ -138,6 +139,31 @@ func (n connectionNeed) total() int {
 // for the advisory lock and the migrations, and one for the pool's second connection. The
 // Job runs only when its area is enabled, so only an enabled area adds it.
 const migrateJobConnections = 2
+
+const (
+	deviceStateArea      = string(functionalarea.DeviceState)
+	deviceStateOwnerArea = deviceStateArea + "-owner"
+)
+
+// deviceAffinityOn reads the device-state configuration as Helm renders it. JSON
+// matches fields case-insensitively, merges duplicate projection objects and
+// processes their fields in key order.
+func deviceAffinityOn(st *State) bool {
+	cfg := asMap(valueAt2(st.ValuesOverlay, "functionalAreas", deviceStateArea, "config"))
+	var mode string
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		if !strings.EqualFold(key, "projection") {
+			continue
+		}
+		projection := asMap(cfg[key])
+		for _, field := range slices.Sorted(maps.Keys(projection)) {
+			if strings.EqualFold(field, "deviceAffinity") {
+				mode, _ = projection[field].(string)
+			}
+		}
+	}
+	return mode == "on"
+}
 
 // instanceConnectionNeed sizes every login of the instance: see instanceConnectionLimit for
 // how one area's share is counted.
@@ -173,16 +199,18 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 		}
 		n := replicas * pool * rolloutSurge
 		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})
-		if !hasAreaLogin(string(a)) {
+		if !hasAreaLogin(st, string(a)) {
 			need.Instance += n
 			continue
 		}
-		// An area-bound area's pods sign in as a login of the area's own, so their
-		// connections are that login's limit and not the instance's. The migration Job
-		// that runs before them signs in as the instance's login, which is the one that
-		// owns the schema, so ITS connections are the instance's.
-		need.Instance += migrateJobConnections
 		need.Areas = append(need.Areas, areaLimit{Area: string(a), Limit: n})
+		if a == functionalarea.DeviceState {
+			// Affinity's bootstrap Job signs in as the separate schema owner.
+			need.Areas = append(need.Areas, areaLimit{Area: deviceStateOwnerArea, Limit: migrateJobConnections})
+		} else {
+			// The other migration Jobs sign in as the instance's login.
+			need.Instance += migrateJobConnections
+		}
 	}
 	return need, nil
 }
@@ -200,10 +228,14 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 // TestTheAreasWithALoginAreTheServicesThatLoadOne to core's config.AreaDatabaseLoginAreas.
 var areaLoginWired = map[string]bool{"automation": true}
 
-// hasAreaLogin reports whether area's pods sign in as a database login of their own: it is
-// area-bound and its credential and migration Job are wired. A variable only so a test can stand an
-// area in; nothing else assigns it.
-var hasAreaLogin = func(area string) bool { return isAreaBound(area) && areaLoginWired[area] }
+// hasAreaLogin reports whether the area's pods sign in with their own database login.
+// The caller checks whether the area is enabled. A variable so tests can stand in an area.
+var hasAreaLogin = func(st *State, area string) bool {
+	if area == deviceStateArea {
+		return deviceAffinityOn(st)
+	}
+	return isAreaBound(area) && areaLoginWired[area]
+}
 
 // overlayAreaReplicas is the replica count the chart renders for area with the overlay over
 // its defaults, mirroring deployment.yaml's `get $areaCfg "replicas" | default

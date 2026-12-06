@@ -1280,6 +1280,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	subscriptionPeer, subscriptionPeerErr := servicePeers.UserManagement(auth.TenantRead)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -1431,8 +1432,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return nil
 		},
 		GraphQL: &service.GraphQLSpec{
-			Schema:   graphql.SchemaContent,
-			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
+			Schema:                graphql.SchemaContent,
+			Resolver:              func() interface{} { return &graphql.SchemaResolver{} },
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before
 			// the subscription server accepts a client.

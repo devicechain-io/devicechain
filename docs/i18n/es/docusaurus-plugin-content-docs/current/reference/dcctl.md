@@ -45,6 +45,7 @@ dcctl [command]
 * [dcctl relationship](#dcctl-relationship)	 - Add, list and remove typed entity relationships
 * [dcctl resgen](#dcctl-resgen)	 - Generate configuration resources
 * [dcctl restore](#dcctl-restore)	 - Verify a backup and print a restore plan, or restore its object store
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
 * [dcctl secrets](#dcctl-secrets)	 - Inspect and verify instance secret material
 * [dcctl setup](#dcctl-setup)	 - Preview. Guided set-up: a cluster, then an instance on it
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
@@ -504,6 +505,10 @@ dc_service block until then.
 --profile (or --enable-area) limits the output to the areas that installation deploys. A login with
 no block must not be created: nats-server reads a user with no permissions as unrestricted.
 
+Pass --device-state-affinity for a chart with projection.deviceAffinity=on. The required broker
+max_payload is printed to stderr. If the resolved-event source is sharded, pass its group count
+with --resolved-event-shard-groups.
+
 ```
 dcctl broker permissions [flags]
 ```
@@ -518,12 +523,14 @@ dcctl broker permissions [flags]
 ### Options
 
 ```
-      --enable-area stringArray   also include this area's login on top of --profile; repeat for more
-      --failed-event-replay       include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
-  -h, --help                      help for permissions
-      --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
-      --profile string            limit the output to the areas of this deployment profile (default: every area)
-      --with-shared-login         also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
+      --device-state-affinity             include the broker grants for device-state affinity
+      --enable-area stringArray           also include this area's login on top of --profile; repeat for more
+      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
+  -h, --help                              help for permissions
+      --instance-id string                the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
+      --profile string                    limit the output to the areas of this deployment profile (default: every area)
+      --resolved-event-shard-groups int   include grants for this many resolved-event shard groups (default: unsharded)
+      --with-shared-login                 also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
 ```
 
 ### SEE ALSO
@@ -3958,6 +3965,66 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+
+## dcctl rollout-fence {#dcctl-rollout-fence}
+
+Inspect an instance's protocol floors
+
+### Synopsis
+
+Inspect an instance's protocol floors.
+
+Exit code 0 means success, 1 an operational failure, and 2 invalid arguments.
+
+```
+dcctl rollout-fence [flags]
+```
+
+### Options
+
+```
+  -h, --help                  help for rollout-fence
+      --instance string       Instance ID
+      --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
+  -o, --output string         output format: text or json (default "text")
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Show floors, process evidence and blockers for the next protocol level
+
+## dcctl rollout-fence status {#dcctl-rollout-fence-status}
+
+Show floors, process evidence and blockers for the next protocol level
+
+### Synopsis
+
+Show floors, process evidence and blockers for the next protocol level.
+
+Exit code 0 means success, 1 an operational failure, and 2 invalid arguments.
+
+```
+dcctl rollout-fence status [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for status
+```
+
+### Options inherited from parent commands
+
+```
+      --instance string       Instance ID
+      --kube-context string   Kubernetes context (default: recorded context or kind-<instance>)
+  -o, --output string         output format: text or json (default "text")
+```
+
+### SEE ALSO
+
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
 
 ## dcctl secrets {#dcctl-secrets}
 
