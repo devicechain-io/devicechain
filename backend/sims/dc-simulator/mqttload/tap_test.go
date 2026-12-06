@@ -70,6 +70,53 @@ func TestTapRecordsIdentitiesOnce(t *testing.T) {
 	}
 }
 
+type tapTestMessage struct {
+	mqtt.Message
+	payload func() []byte
+}
+
+func (m tapTestMessage) Payload() []byte { return m.payload() }
+
+func TestTapStatsAccountForEachDeliveryInOneSnapshot(t *testing.T) {
+	tap := &Tap{seen: make(map[tapKey]struct{}), byDev: make(map[string][]int64)}
+	event := tapTestMessage{payload: func() []byte {
+		return []byte(`{"device":"d1","occurredTime":"2026-11-07T10:00:00Z"}`)
+	}}
+	tap.onMessage(nil, event)
+	tap.onMessage(nil, event)
+
+	reading := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tap.onMessage(nil, tapTestMessage{payload: func() []byte {
+			close(reading)
+			<-release
+			return []byte("not json")
+		}})
+	}()
+
+	var during TapStats
+	select {
+	case <-reading:
+		during = tap.Stats()
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("delivery did not reach Payload")
+	}
+	close(release)
+	<-done
+	after := tap.Stats()
+
+	if during.Received != during.Unique+during.Duplicates+during.Unparsed {
+		t.Errorf("snapshot while Payload was blocked has an unclassified delivery: %+v", during)
+	}
+	if want := (TapStats{Received: 3, Unique: 1, Duplicates: 1, Unparsed: 1}); after != want {
+		t.Errorf("snapshot after delivery = %+v, want %+v", after, want)
+	}
+}
+
 func TestTapCountsItsOwnConnectionLoss(t *testing.T) {
 	b := fakemqtt.New(t)
 	tap, err := NewTap(context.Background(), TapConfig{Broker: b.URL(), ClientID: "tap", Filter: "devices/+/events"})
