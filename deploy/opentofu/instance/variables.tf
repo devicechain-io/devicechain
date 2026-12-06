@@ -333,6 +333,16 @@ variable "nats_mqtt_capable_users" {
   default     = null
 }
 
+variable "nats_mqtt5_preview" {
+  description = "Staged MQTT 5 broker account credentials and named admin services. Null preserves the existing broker accounts."
+  type = object({
+    passwords      = map(string)
+    admin_subjects = list(string)
+  })
+  default   = null
+  sensitive = true
+}
+
 variable "nats_service_users" {
   description = "The generated permissions of every static broker login, as one JSON document (`{\"APP\": {<username>: <permissions>}, \"SYS\": {...}}`), rendered into the broker's users verbatim. dcctl produces it from the stream and bucket declarations the services are held to; `dcctl broker permissions` prints it. Required whenever nats_enable_auth is true: a login with no block would be unrestricted, so the broker module refuses to render one."
   type        = string

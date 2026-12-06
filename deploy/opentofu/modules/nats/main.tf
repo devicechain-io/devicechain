@@ -506,6 +506,16 @@ variable "service_users" {
   }
 }
 
+variable "mqtt5_preview" {
+  description = "Staged MQTT 5 broker credentials and generated, exact JetStream service imports."
+  type = object({
+    passwords      = map(string)
+    admin_subjects = list(string)
+  })
+  default   = null
+  sensitive = true
+}
+
 variable "mqtt_node_port" {
   description = <<-EOT
     Local-kind only: expose the MQTT gateway as a NodePort on this node port so a
@@ -731,6 +741,46 @@ locals {
   service_app_permissions = try(local.service_permissions.APP, {})
   service_sys_permissions = try(local.service_permissions.SYS, {})
 
+  mqtt5_preview_enabled = nonsensitive(var.mqtt5_preview != null)
+  # The login names are the keys of the generated MQTT5_PREVIEW and MQTT5_OPS blocks (natsauth.LoginUser
+  # is their one source), not literals here: a login-generation bump in Go moves them both. keys() is
+  # sorted, so the listener precedes the worker. A generated document without the blocks leaves these
+  # empty, and the passwords precondition below then refuses the render.
+  mqtt5_preview_users  = local.mqtt5_preview_enabled ? nonsensitive(keys(try(local.service_permissions.MQTT5_PREVIEW, {}))) : []
+  mqtt5_ops_users      = local.mqtt5_preview_enabled ? nonsensitive(keys(try(local.service_permissions.MQTT5_OPS, {}))) : []
+  mqtt5_static_users   = concat(local.mqtt5_preview_users, local.mqtt5_ops_users)
+  mqtt5_admin_subjects = local.mqtt5_preview_enabled ? var.mqtt5_preview.admin_subjects : []
+  mqtt5_permissions = merge(
+    { for u in local.mqtt5_preview_users : u => try(local.service_permissions.MQTT5_PREVIEW[u], null) },
+    { for u in local.mqtt5_ops_users : u => try(local.service_permissions.MQTT5_OPS[u], null) },
+  )
+  mqtt5_users = {
+    for u in local.mqtt5_static_users : u => {
+      user                     = u
+      password                 = try(var.mqtt5_preview.passwords[u], "")
+      permissions              = local.mqtt5_permissions[u]
+      allowed_connection_types = ["STANDARD"]
+    }
+  }
+  mqtt5_preview_account = local.mqtt5_preview_enabled ? {
+    MQTT5_PREVIEW = {
+      jetstream = "enabled"
+      users     = [for u in local.mqtt5_preview_users : local.mqtt5_users[u]]
+      exports   = [for s in local.mqtt5_admin_subjects : { service = s, accounts = ["MQTT5_OPS"] }]
+    }
+  } : {}
+  mqtt5_ops_account = local.mqtt5_preview_enabled ? {
+    MQTT5_OPS = {
+      users = [for u in local.mqtt5_ops_users : local.mqtt5_users[u]]
+      # Use a distinct API prefix so requests reach the service import instead of
+      # the local JetStream API, which is disabled in Ops.
+      imports = [for s in local.mqtt5_admin_subjects : {
+        service = { account = "MQTT5_PREVIEW", subject = s }
+        to      = replace(s, "$JS.API.", "$MQTT5.API.")
+      }]
+    }
+  } : {}
+
   # System-account login (see natsauth.SysUser), kept in sync with the Go constant
   # the same way. Rendered only when a hash was supplied: an account block with an
   # empty user list is what SYS looked like before the presence tap, and is what an
@@ -745,6 +795,7 @@ locals {
   missing_permissions = concat(
     [for u in local.static_app_users : u if !contains(keys(local.service_app_permissions), u)],
     [for u in local.static_sys_users : u if !contains(keys(local.service_sys_permissions), u)],
+    [for u in local.mqtt5_static_users : u if local.mqtt5_permissions[u] == null],
   )
   # The connection types each static login may use (var.mqtt_capable_users), as the attribute to merge
   # into the user object. EMPTY when the variable is unset, so the key is genuinely absent and the login
@@ -971,7 +1022,7 @@ locals {
       # tap reads and the CONNZ request it makes are both served INSIDE SYS, and a
       # subscriber there is a plain core-NATS client.
       SYS = { users = local.sys_users }
-    }, local.identity_accounts)
+    }, local.identity_accounts, local.mqtt5_preview_account, local.mqtt5_ops_account)
     system_account = "SYS"
     authorization = {
       # NUMBER of seconds, not a duration string: nats-server's authorization
@@ -999,7 +1050,7 @@ locals {
         issuer = var.callout_issuer_public
         # dc_identity is listed when its account exists, for the reason this list exists at all: a login
         # absent from it is handed to the DEVICE callout, which refuses it.
-        auth_users = concat(local.shared_login_enabled ? [local.service_user] : [], [local.sys_user], local.identity_enabled ? [local.identity_user] : [], [for l in local.login_users : l.user])
+        auth_users = concat(local.shared_login_enabled ? [local.service_user] : [], [local.sys_user], local.identity_enabled ? [local.identity_user] : [], [for l in local.login_users : l.user], local.mqtt5_static_users)
         account    = "APP"
       }, var.callout_xkey_public == "" ? {} : { xkey = var.callout_xkey_public })
     }
@@ -1603,6 +1654,22 @@ resource "helm_release" "nats" {
     }
 
     # A login rendered without its permissions block would authenticate with NO restriction.
+    precondition {
+      condition     = !local.mqtt5_preview_enabled || var.enable_auth
+      error_message = "MQTT 5 broker activation requires broker authentication."
+    }
+
+    precondition {
+      condition = !local.mqtt5_preview_enabled || try(
+        toset(keys(var.mqtt5_preview.passwords)) == toset(local.mqtt5_static_users) &&
+        alltrue([for hash in values(var.mqtt5_preview.passwords) : startswith(hash, "$2")]) &&
+        length(local.mqtt5_admin_subjects) > 0 &&
+        alltrue([for s in local.mqtt5_admin_subjects : startswith(s, "$JS.API.") && !strcontains(s, "*") && !strcontains(s, ">")]),
+        false,
+      )
+      error_message = "MQTT 5 broker activation requires its three credential hashes and exact JetStream service subjects."
+    }
+
     precondition {
       condition     = !var.enable_auth || length(local.missing_permissions) == 0
       error_message = "nats service_users has no permissions for the static login(s) ${join(", ", local.missing_permissions)}. nats-server reads a user with no permissions block as unrestricted, so the module refuses to render one: pass the generated document (dcctl broker permissions)."
