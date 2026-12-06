@@ -1753,7 +1753,8 @@ CREATE TABLE "device-management".device_profiles (
  location_declaration jsonb,
  active_since timestamp with time zone,
  configuration_declaration jsonb,
- decoder_declaration jsonb
+ decoder_declaration jsonb,
+ capability_binding_draft jsonb
 );
 CREATE TABLE "device-management".device_replacements (
  id bigint NOT NULL,

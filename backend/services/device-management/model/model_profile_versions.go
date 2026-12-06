@@ -120,4 +120,7 @@ type ProfileSnapshot struct {
 	// before the layer existed: the key is simply not there, so those snapshots decode
 	// to nil and re-serialise unchanged.
 	SemanticPackVersions map[string]string `json:"semanticPackVersions,omitempty"`
+	// CapabilityBindings is immutable once published. Snapshots predating capability
+	// roles have no bindings.
+	CapabilityBindings []ProfileCapabilityBinding `json:"capabilityBindings,omitempty"`
 }
