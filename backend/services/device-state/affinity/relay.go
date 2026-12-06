@@ -396,7 +396,7 @@ func (r *Relay) relayMember(ctx context.Context, tx relayTx, source messaging.Pr
 	subject := strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1)
 	stored, err := r.js.GetLastMsg(feed.Stream, subject, nats.Context(ctx))
 	if err == nil {
-		last, parseErr := relayPosition(stored.Header)
+		last, parseErr := RelayPosition(stored.Header)
 		if parseErr != nil || last.Source != member.Source {
 			return fmt.Errorf("projection relay %s: invalid stored source position for %s", feed.Stream, subject)
 		}
@@ -419,7 +419,8 @@ func (r *Relay) relayMember(ctx context.Context, tx relayTx, source messaging.Pr
 	return err
 }
 
-func relayPosition(headers nats.Header) (RelayMember, error) {
+// RelayPosition parses the source coordinates carried by a bucket delivery.
+func RelayPosition(headers nats.Header) (RelayMember, error) {
 	source := headers.Get(relaySourceHeader)
 	seq, seqErr := strconv.ParseUint(headers.Get(relaySequenceHeader), 10, 64)
 	index, indexErr := strconv.ParseUint(headers.Get(relayIndexHeader), 10, 32)

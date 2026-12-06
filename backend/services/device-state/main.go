@@ -116,8 +116,7 @@ func selectProjectionComponents(mode config.DeviceAffinity, affinity func() (pro
 var AffinityGate *affinityGate
 
 // newAffinityProjection resolves the `on` pod's logins, before any manager is built, and returns
-// the gate's oncreate callback: it re-verifies on every broker (re)start, then refuses, since the
-// fenced bucket writers are not in this build.
+// the gate's oncreate callback, which re-verifies on every broker (re)start.
 func newAffinityProjection() (projectionFactory, error) {
 	gate, err := newAffinityGate(Microservice.InstanceId, Microservice.InstanceConfiguration.Persistence.Rdb, os.Getenv)
 	if err != nil {

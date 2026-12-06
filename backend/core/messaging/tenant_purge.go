@@ -156,9 +156,11 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	_, err = js.StreamInfo(ledger, nats.Context(ctx))
 	projectionSources := make(map[string]ProjectionFeed)
 	projectionBuckets := make(map[string]ProjectionFeed)
+	var bucketsToVerify []ProjectionFeed
 	switch {
 	case err == nil:
 		sources, buckets := ProjectionFeeds(instanceId, shardGroups)
+		bucketsToVerify = buckets
 		if err := verifyProjectionPurgeLedger(ctx, js, sources[0], 0); err != nil {
 			return res, err
 		}
@@ -170,7 +172,18 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 			suffixes = append(suffixes, projectionBucketSuffix(i))
 		}
 	case errors.Is(err, nats.ErrStreamNotFound) && os.Getenv(EnvProjectionFeeds) != "true":
-		// The broker has no affinity ledger. Keep the ordinary filtered sweep.
+		// A partially provisioned or damaged topology cannot prove erasure
+		// through the ordinary sweep, which does not visit affinity buckets.
+		_, buckets := ProjectionFeeds(instanceId, nil)
+		for _, bucket := range buckets {
+			_, err := js.StreamInfo(bucket.Stream, nats.Context(ctx))
+			if err == nil {
+				return res, fmt.Errorf("projection erasure ledger %s is missing while bucket feed %s exists", ledger, bucket.Stream)
+			}
+			if !errors.Is(err, nats.ErrStreamNotFound) {
+				return res, fmt.Errorf("checking projection bucket %s without an erasure ledger: %w", bucket.Stream, err)
+			}
+		}
 	default:
 		return res, fmt.Errorf("determine projection erasure mode: %w", err)
 	}
@@ -201,6 +214,18 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 				res.PerStream[stream] += n
 				res.Messages += n
 			}
+		}
+	}
+
+	for _, bucket := range bucketsToVerify {
+		filter := strings.Replace(bucket.Filter, ".*.", "."+tenant+".", 1)
+		_, err := js.GetLastMsg(bucket.Stream, filter, nats.Context(ctx))
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+		case err != nil:
+			return res, fmt.Errorf("verifying projection erasure on %s: %w", bucket.Stream, err)
+		default:
+			return res, fmt.Errorf("projection erasure is incomplete: %s still contains tenant data", bucket.Stream)
 		}
 	}
 

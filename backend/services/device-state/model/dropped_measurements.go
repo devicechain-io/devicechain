@@ -279,7 +279,7 @@ func (api *Api) MergeDroppedMeasurements(ctx context.Context, deviceToken string
 		return nil
 	}
 	ctx, ev := withEvictions(ctx)
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		// 🔴 Serialize with every other writer of this device the way the batch does: take the
 		// device's device_states row lock FIRST. Without it this transaction upserts and evicts
 		// drop rows while a batch holds the device row and does the same, and the two can meet

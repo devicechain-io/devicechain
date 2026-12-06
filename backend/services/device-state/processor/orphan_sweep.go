@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -41,6 +42,9 @@ const orphanSweepLockName = "device-state-orphan-sweep"
 
 // Run permits one replica to reconcile at a time. All projection access is tenant scoped.
 func (s *OrphanSweep) Run(ctx context.Context) error {
+	if s.Api.AffinityMutationsEnabled() {
+		return s.Sweep(ctx)
+	}
 	return s.Api.RDB.SingletonPass(ctx, orphanSweepLockName, func() error { return s.Sweep(ctx) })
 }
 
@@ -115,6 +119,9 @@ func (s *OrphanSweep) sweepTenant(ctx context.Context, tenant string) (deleted, 
 		for _, row := range rows {
 			device := live[row.DeviceToken]
 			d, st, e := s.Api.ReconcileDeviceState(ctx, row, device.ID, device.CreatedAt)
+			if errors.Is(e, model.ErrAffinityBucketUnowned) {
+				continue
+			}
 			if e != nil {
 				return deleted, stamped, e
 			}

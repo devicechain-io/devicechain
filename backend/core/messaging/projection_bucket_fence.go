@@ -51,5 +51,5 @@ func purgeProjectionBucket(ctx context.Context, nc *nats.Conn, js nats.JetStream
 		nats.Context(ctx), nats.ExpectStream(feed.Stream)); err != nil {
 		return 0, err
 	}
-	return purgeSubject(ctx, nc, feed.Stream, filter)
+	return purgeProjectionFeed(ctx, nc, js, feed, filter, true)
 }

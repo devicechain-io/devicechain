@@ -374,3 +374,14 @@ func (f *Fence) Mutate(ctx context.Context, db *gorm.DB, l Lease, fn func(tx *go
 		return fn(tx)
 	})
 }
+
+// MutateTenant takes the bucket fence first, then the shared lock that
+// coordinates this tenant's writers with the erasure transaction.
+func (f *Fence) MutateTenant(ctx context.Context, db *gorm.DB, l Lease, tenant string, fn func(*gorm.DB) error) error {
+	return f.Mutate(ctx, db, l, func(tx *gorm.DB) error {
+		if err := rdb.LockAffinityTenantWrite(tx, tenant); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}

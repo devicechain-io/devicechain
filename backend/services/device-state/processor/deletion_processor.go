@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -136,6 +137,10 @@ func (op *DeletionProcessor) handle(ctx context.Context, msg messaging.Message) 
 		return e
 	})
 	if err != nil {
+		if errors.Is(err, model.ErrAffinityBucketUnowned) {
+			deferAffinityFact(msg)
+			return
+		}
 		switch messaging.Dispose(msg, err) {
 		case messaging.TenantErased:
 			_ = msg.Ack()

@@ -126,7 +126,7 @@ func applyOwners(row *DeviceState, o Owners) {
 // the new device's first event will create its own row.
 func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, anchors []string, changedAt time.Time, incarnation uint64) (bool, error) {
 	var applied bool
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {

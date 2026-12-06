@@ -6,10 +6,8 @@ package affinity
 import "time"
 
 // SourceDedupRow and SourceDispositionRow are the live shapes of the two tenant-bearing affinity
-// ledgers. The relay and the purge address them with raw SQL, so no code path needs them as gorm
-// models; they are declared so the tenant-table set the repository's raw-SQL guard derives from
-// models (backend/tools/rdbguard) includes both tables, and every raw statement over them has to
-// be read and allow-listed with the reason its tenant predicate holds.
+// ledgers. The writer uses SourceDedupRow through the tenant-scoped callbacks.
+// The live shapes also let the raw-SQL guard verify the statements in the relay and eraser.
 //
 // They are NOT a migration snapshot: model.NewProjectionAffinitySchema owns the DDL.
 type SourceDedupRow struct {
