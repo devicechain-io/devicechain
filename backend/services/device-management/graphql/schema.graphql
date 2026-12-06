@@ -1,46 +1,77 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Preview. The answer to a configuration-key-state count request: either a counted snapshot, or a refusal with a code."""
 type ConfigurationKeyStateCountAnswer {
+  """True when the target could not be observed. No snapshot is returned and code says why."""
   rejected: Boolean!
+  """Why the request was refused. Null when it was answered."""
   code: String
+  """The token of the group the counts describe."""
   groupToken: String!
+  """The published version of that group the counts describe."""
   groupVersion: Int!
+  """The intent version the counts were requested for."""
   intentVersion: Int!
+  """The counts. Null when the request was refused."""
   snapshot: ConfigurationKeyStateCountSnapshot
 }
 
+"""Preview. Counts of a group's members by configuration state, as read at one moment."""
 type ConfigurationKeyStateCountSnapshot {
+  """When the configuration evidence was read."""
   observedAt: String!
+  """Counts across every member of the group."""
   group: ConfigurationKeyStateCohort!
+  """True when members' current profiles could not be read, so the per-profile counts are empty."""
   profileUnavailable: Boolean!
+  """The same counts split by each member's current device profile."""
   profiles: [ConfigurationKeyStateProfile!]!
 }
 
+"""Preview. The counts for the members that currently use one device profile."""
 type ConfigurationKeyStateProfile {
+  """The device profile token."""
   token: String!
+  """Counts across the members using that profile."""
   counts: ConfigurationKeyStateCohort!
 }
 
+"""Preview. Counts for one cohort of devices: how their desired records and their reported configuration compare to the intent."""
 type ConfigurationKeyStateCohort {
+  """Members of the cohort."""
   memberCount: Int!
+  """Members classified by their desired record."""
   desiredRecord: ConfigurationKeyStateDesiredCounts!
+  """Members classified by the configuration they last reported."""
   reported: ConfigurationKeyStateReportedCounts!
+  """Members with a recorded configuration signal whose newest signal is over 72 hours old."""
   quiet: Int!
 }
 
+"""Preview. Members of a cohort classified by their desired record for the key, from current declarations and desired records."""
 type ConfigurationKeyStateDesiredCounts {
+  """Members whose desired record already holds the intended value."""
   inSync: Int!
+  """Members whose desired record holds a different value than intended."""
   drifted: Int!
+  """Members whose device profile does not declare the key."""
   keyUndeclared: Int!
+  """Members whose profile declares the key with a value type that differs from the intended value's type."""
   declaredTypeMismatch: Int!
 }
 
+"""Preview. Members of a cohort classified by the configuration they last reported, from last accepted configuration reports and revision evidence."""
 type ConfigurationKeyStateReportedCounts {
+  """Members that have never reported configuration."""
   neverReported: Int!
+  """Members whose last accepted report confirms the intended value."""
   confirmed: Int!
+  """Members that rejected a configuration carrying the intended value, or omitting the key for UNSET."""
   rejected: Int!
+  """Members that have been sent the intended value and have not yet reported on it."""
   pending: Int!
+  """Members whose reports cannot be matched to the intended revision, so the outcome is not known."""
   unverified: Int!
 }
 
@@ -7568,7 +7599,14 @@ type Query {
     Preview. For the automation area only. Observe desired records and reported configuration
     for a frozen intent target.
     """
-    configurationKeyStateCounts(spec: String!, intentVersion: Int!, observationBound: Int!): ConfigurationKeyStateCountAnswer!
+    configurationKeyStateCounts(
+        """Preview. The frozen intent target to observe, as the automation area encodes it."""
+        spec: String!
+        """Preview. The intent version the counts are requested for."""
+        intentVersion: Int!
+        """Preview. Maximum devices to observe. A larger group is refused rather than counted in part."""
+        observationBound: Int!
+    ): ConfigurationKeyStateCountAnswer!
     """
     Preview. For platform services only, as configurationKeyStateDigest. One page of the rows
     configurationKeyStateDigest covers, ascending by device id. Pass each page's nextCursor as
