@@ -35,6 +35,10 @@ type affinityBucketCheckpoint struct {
 
 func (affinityBucketCheckpoint) TableName() string { return "projection_affinity_bucket_checkpoints" }
 
+// AuditExempt: the checkpoint is instance-wide writer bookkeeping with no tenant, advanced in
+// every bucket transaction; the audit journal would refuse it for naming no tenant.
+func (affinityBucketCheckpoint) AuditExempt() bool { return true }
+
 type affinityBucketFence interface {
 	MutateTenant(context.Context, *gorm.DB, affinity.Lease, string, func(*gorm.DB) error) error
 }

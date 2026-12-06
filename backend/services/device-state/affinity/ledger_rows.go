@@ -22,6 +22,10 @@ type SourceDedupRow struct {
 
 func (SourceDedupRow) TableName() string { return "projection_affinity_source_dedup" }
 
+// AuditExempt: a dedup row is projection bookkeeping written once per applied member, like
+// the projection rows it accompanies, not an operator mutation the journal records.
+func (SourceDedupRow) AuditExempt() bool { return true }
+
 type SourceDispositionRow struct {
 	SourceStream string `gorm:"primaryKey"`
 	SourceSeq    int64  `gorm:"primaryKey"`
