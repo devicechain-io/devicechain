@@ -27,6 +27,10 @@ type world struct {
 	// missed drops the election advisory, as a broker disconnect does: the
 	// sampler learns only that its advisory subscription was interrupted.
 	missed bool
+	// later and laterFor model a second stretch, starting later after the
+	// election, in which the new leader keeps its leadership and answers reads
+	// but stores nothing the broker sends it.
+	later, laterFor time.Duration
 }
 
 func (w world) elected() time.Duration { return w.stepAt + w.blank }
@@ -35,13 +39,17 @@ func (w world) mqtt(at time.Duration) uint64 { return uint64(math.Floor(w.rate *
 
 // lost is the number of MQTT allocations at or before at that capture never stores.
 func (w world) lost(at time.Duration) uint64 {
-	if at <= w.stepAt {
-		return 0
+	var lost uint64
+	if at > w.stepAt {
+		lost = w.mqtt(min(at, w.elected())) - w.mqtt(w.stepAt)
 	}
-	return w.mqtt(min(at, w.elected())) - w.mqtt(w.stepAt)
+	if start := w.elected() + w.later; w.laterFor > 0 && at > start {
+		lost += w.mqtt(min(at, start+w.laterFor)) - w.mqtt(start)
+	}
+	return lost
 }
 
-func (w world) truth() uint64 { return w.lost(w.elected()) }
+func (w world) truth() uint64 { return w.lost(w.elected() + w.later + w.laterFor) }
 
 func (w world) lag(at time.Duration) time.Duration {
 	lag := w.oldLag
