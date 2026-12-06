@@ -70,6 +70,21 @@ var clientVariables = map[string]map[string]any{
 	},
 }
 
+// unservedDocuments are GraphQL-shaped strings that no GraphQL schema ever executes, keyed by
+// operation name. The public dashboard share-link endpoint (dashboard-management's
+// PublicShareHandler) and the three share peers (core/sharelink.Peer) match the document text
+// literally and decode the variables themselves, refusing anything else, so there is no schema
+// for them to be valid against and no cost for a schema to charge. Each still costs a fixed,
+// bounded amount of work: the handlers cap the series per request and the body size.
+var unservedDocuments = map[string]bool{
+	"ShareEligibility": true,
+	"ShareReadings":    true,
+	"ShareIssuer":      true,
+	"sharedDashboard":  true,
+	"sharedLatest":     true,
+	"sharedHistory":    true,
+}
+
 // servedSchemaUnderTest is one served schema file, parsed as a service parses it.
 type servedSchemaUnderTest struct {
 	path   string
@@ -390,6 +405,9 @@ func measureClientDocuments(t *testing.T) (all []measured, unmatched []string, p
 				m.aliases = max(m.aliases, maxFieldAliases(op, fragments, s.schema.model, vars))
 			}
 			all = append(all, m)
+		}
+		if !found && unservedDocuments[opName(d.text)] {
+			continue
 		}
 		if !found {
 			unmatched = append(unmatched, fmt.Sprintf("%s: valid against no served schema: %v\n%s", d.where, fewest, d.text))

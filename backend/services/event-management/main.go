@@ -685,6 +685,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
+	if err := startShareReader(); err != nil {
+		return err
+	}
 
 	// Start event persistence processor.
 	err := EventPersistenceProcessor.Start(ctx)
@@ -773,6 +776,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	if readingQuotaServer != nil {
 		if err := readingQuotaServer.Shutdown(ctx); err != nil {
 			log.Error().Err(err).Msg("Reading quota control shutdown failed")

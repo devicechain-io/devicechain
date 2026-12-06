@@ -76,6 +76,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, Svc.Initialize(ctx), "initialize under the catalog (main.go createNatsComponents: resolved-events reader, failed-events writer, entity-deleted reader)")
 	dctest.UseEphemeralTCPPort(t, &service.ProbesPort)
+	dctest.UseEphemeralTCPPort(t, &shareReaderPort)
 	NatsManager = Svc.Nats
 	t.Cleanup(func() {
 		// A refused start leaves no processors to stop; do not let a nil deref mask the refusal.

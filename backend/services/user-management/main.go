@@ -358,6 +358,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// exchange the shared service secret for a short-lived machine token.
 	registerServiceTokenHandler(ceilingMode)
 
+	// Serve the share-link issuer check to dashboard-management (Preview).
+	registerShareIssuerHandler()
+
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,
 	// fail-closed — mirroring the service-token secret gate above.
