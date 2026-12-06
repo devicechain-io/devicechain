@@ -36,7 +36,6 @@ func TestOpenSpoolRefusesAnythingButAWritableBoundedDirectory(t *testing.T) {
 		"unclean":         {dir + string(filepath.Separator) + "." + string(filepath.Separator) + "x", MinSpoolBytes},
 		"missing":         {filepath.Join(dir, "missing"), MinSpoolBytes},
 		"not a directory": {file, MinSpoolBytes},
-		"one slot short":  {dir, MinSpoolBytes - 1},
 	} {
 		if _, err := OpenSpool(tc.dir, tc.capacity); err == nil {
 			t.Errorf("%s: OpenSpool(%q, %d) accepted", name, tc.dir, tc.capacity)
@@ -45,8 +44,16 @@ func TestOpenSpoolRefusesAnythingButAWritableBoundedDirectory(t *testing.T) {
 	if _, err := OpenSpool(dir, MinSpoolBytes); err != nil {
 		t.Fatalf("the positive control was refused: %v", err)
 	}
-	if MinSpoolBytes != MaxActive*bulkevidence.MaxFileSize {
-		t.Fatal("the spool floor no longer fits every slot at the file ceiling")
+}
+
+func TestOpenSpoolRequiresFilesystemHeadroom(t *testing.T) {
+	dir := t.TempDir()
+	const floor = 288 << 20
+	if _, err := OpenSpool(dir, floor-1); err == nil {
+		t.Error("a spool one byte below 288 MiB was accepted")
+	}
+	if _, err := OpenSpool(dir, floor); err != nil {
+		t.Errorf("a spool of 288 MiB was refused: %v", err)
 	}
 }
 

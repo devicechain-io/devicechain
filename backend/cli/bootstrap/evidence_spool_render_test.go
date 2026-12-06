@@ -161,12 +161,14 @@ func TestTheEvidenceSpoolSizeIsAValueWithAFloor(t *testing.T) {
 	for _, f := range spoolFindings(t, manifest, 1024) {
 		t.Error(f)
 	}
-	// Below two slots at the file ceiling the service would refuse the spool; the schema
-	// refuses it first, at install.
-	if _, err := renderChart(t, area(255)); err == nil || !strings.Contains(err.Error(), "evidenceSpoolMiB") {
+	if _, err := renderChart(t, area(287)); err == nil || !strings.Contains(err.Error(), "evidenceSpoolMiB") {
 		t.Fatalf("a spool below its floor rendered: %v", err)
 	}
-	if _, err := renderChart(t, area(256)); err != nil {
+	manifest, err = renderChart(t, area(288))
+	if err != nil {
 		t.Fatalf("the floor itself was refused: %v", err)
+	}
+	for _, f := range spoolFindings(t, manifest, 288) {
+		t.Error(f)
 	}
 }
