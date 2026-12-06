@@ -27,9 +27,9 @@ const (
 )
 
 type captureGapReport struct {
-	last, positive, outcome capturegap.Result
-	status                  string
-	coveredAt               time.Time
+	last, positive, outcome, unestimated capturegap.Result
+	status                               string
+	coveredAt                            time.Time
 }
 
 type captureGapMetrics struct {
@@ -87,6 +87,10 @@ func (g *captureGapMetrics) registerIncidentMetrics(ms *core.Microservice) {
 	add("mqtt_capture_gap_low_precision", "1 when the latest covered incident's timing half-width exceeds 10% of its midpoint.")
 	add("mqtt_capture_gap_last_positive_lower", "Conservative sequence shortfall of the latest positive MQTT capture incident.")
 	add("mqtt_capture_gap_last_positive_timestamp_seconds", "Event time of the latest positive conservative MQTT capture gap.")
+	add("mqtt_capture_gap_unestimated_timestamp_seconds",
+		"Event time of the latest MQTT capture incident that ended without an estimate; its loss is unknown and may be large.", "reason")
+	add("mqtt_capture_gap_unestimated_observed_sequences",
+		"Sequence deficit observed across the latest unestimated MQTT capture incident; neither a lower nor an upper bound.")
 	reg.MustRegister(c)
 }
 
@@ -113,6 +117,12 @@ func (c captureGapCollector) Collect(ch chan<- prometheus.Metric) {
 	emit("mqtt_capture_gap_last_positive_lower", report.positive.Lower)
 	emit("mqtt_capture_gap_last_positive_timestamp_seconds", captureGapTimestamp(report.positive.At))
 	emit("mqtt_capture_gap_incident_timestamp_seconds", captureGapTimestamp(report.last.At))
+	if u := report.unestimated; !u.At.IsZero() {
+		emit("mqtt_capture_gap_unestimated_timestamp_seconds", captureGapTimestamp(u.At), u.Reason)
+		if u.ObservedKnown {
+			emit("mqtt_capture_gap_unestimated_observed_sequences", u.Observed)
+		}
+	}
 	emit("mqtt_capture_gap_low_precision", boolGauge(report.last.LowPrecision()))
 	if !report.last.At.IsZero() {
 		emit("mqtt_capture_gap_incident_sequences", report.last.Lower, "lower")
@@ -141,7 +151,7 @@ func (g *captureGapMetrics) publish(tracker *capturegap.Tracker, comparable bool
 	}
 	g.report.Store(&captureGapReport{
 		last: tracker.LastCovered, positive: tracker.LastPositive, outcome: tracker.Last, status: status,
-		coveredAt: coveredAt,
+		unestimated: tracker.LastUnestimated, coveredAt: coveredAt,
 	})
 }
 

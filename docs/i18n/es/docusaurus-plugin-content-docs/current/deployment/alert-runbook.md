@@ -1285,6 +1285,14 @@ Posible brecha en las secuencias de captura MQTT
 
 **Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
 
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+Un incidente de captura MQTT terminó sin estimación de la brecha
+
+**Qué significa y qué hacer.** Un cambio de líder de la captura MQTT en modo fail-open en los últimos 15 minutos terminó sin estimación, así que el número de eventos confirmados que la captura no registró es desconocido y puede ser grande. La etiqueta reason de la serie del incidente sin estimación indica el motivo: recovery_timeout significa que el déficit de captura nunca se estabilizó, a menudo porque el broker estaba sobrecargado. Abre Ingest para ver el déficit observado, que no es ni un límite inferior ni uno superior. Revisa la CPU del broker y el líder y el cuórum de la captura, y concilia los dispositivos con los eventos almacenados en la ventana del incidente.
+
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`

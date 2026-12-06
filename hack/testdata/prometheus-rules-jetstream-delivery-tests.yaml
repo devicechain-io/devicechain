@@ -1051,6 +1051,63 @@ tests:
         alertname: MqttCaptureGapSuspected
         exp_alerts: []
 
+  # r40: a natural capture move under overload timed out without an estimate and only the
+  # leader-change alert spoke. An unestimated incident warns on its own, once per instance,
+  # whichever pod exports it and whatever its reason, and ages out 15 minutes after the
+  # incident's event time. The series carries the incident time, so it fires at once.
+  - name: an incident that ended without an estimate warns and ages out
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", pod="sampler", job="devicechain/event-sources", reason="recovery_timeout"}'
+        values: '_x9 600x20'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", pod="successor", job="devicechain/event-sources", reason="recovery_timeout"}'
+        values: '_x11 600x18'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain", pod="sampler", job="devicechain/event-sources"}'
+        values: '_x9 118746x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts:
+          - &mqttCaptureGapUnestimated
+            exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapunestimated"
+              summary: "MQTT capture incident ended without a gap estimate"
+              description: "A fail-open MQTT capture leader change in the last 15 minutes ended without an estimate, so the number of acknowledged events capture missed is unknown and may be large. The reason label on the unestimated incident series says why: recovery_timeout means the capture deficit never settled, often because the broker was overloaded. Open Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window."
+      - eval_time: 24m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts: [*mqttCaptureGapUnestimated]
+      - eval_time: 25m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts: []
+      # An unestimated incident is not a conservative shortfall: the gap alert stays quiet.
+      - eval_time: 12m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: []
+
+  # Quiet: a sampler that never had an unestimated incident exports no series; one whose series
+  # reads 0 (a zero time) must not fire in the first 15 minutes of Prometheus time either, and
+  # another instance's incident is not this one's.
+  - name: no unestimated incident, a zero time and another instance are quiet
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", pod="sampler", job="devicechain/event-sources", reason="no_checkpoint"}'
+        values: '0x20'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-other", pod="sampler", job="other/event-sources", reason="recovery_timeout"}'
+        values: '_x4 300x15'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: MqttCaptureGapUnestimated
+        exp_alerts: []
+
   - name: stale MQTT accounting while serving warns after five minutes and recovers
     interval: 1m
     input_series:

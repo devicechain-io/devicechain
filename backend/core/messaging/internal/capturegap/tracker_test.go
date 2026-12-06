@@ -54,6 +54,14 @@ func TestMqttCaptureGapR39Skew(t *testing.T) {
 		require.True(t, tracker.Last.LowPrecision())
 
 		require.True(t, tracker.Observe(checkpoint(8, "new", 6038, 6162, 5164)))
+		require.Zero(t, tracker.Total, "a settled incident is counted once its refinement ends")
+		for second := int64(9); second <= 38; second++ {
+			n := uint64(second-8) * 1000
+			require.True(t, tracker.Observe(checkpoint(second, "new", 6038+n, 6162+n, 5164+n)))
+		}
+		require.Nil(t, tracker.Refining)
+		require.EqualValues(t, 374, tracker.Total)
+		require.True(t, tracker.Observe(checkpoint(40, "new", 38038, 38162, 37164)))
 		require.EqualValues(t, 374, tracker.Total, "subsequent polls cannot count the incident again")
 	}
 }
@@ -97,6 +105,7 @@ func TestMqttCaptureGapSameLeaderAdvisoryAndDuplicate(t *testing.T) {
 	require.True(t, tracker.Election("advisory", "old", election, election))
 	require.False(t, tracker.Election("advisory", "old", election, election.Add(time.Second)))
 	require.True(t, settleAt(&tracker, checkpoint(5, "old", 3050, 3050, 2164)))
+	tracker.finishRefinement()
 	require.EqualValues(t, 486, tracker.Total)
 	require.False(t, tracker.Election("delayed", "old", election, election.Add(5*time.Second)))
 	require.EqualValues(t, 486, tracker.Total)
@@ -111,6 +120,7 @@ func TestMqttCaptureGapMergesElectionsAndWaitsForSettlement(t *testing.T) {
 	tracker.Observe(checkpoint(6, "new", 3000, 3000, 2300))
 	require.True(t, tracker.Last.At.IsZero())
 	require.True(t, settleAt(&tracker, checkpoint(7, "new", 4000, 4000, 3114)))
+	tracker.finishRefinement()
 	require.EqualValues(t, 486, tracker.Total)
 	require.Equal(t, time.Unix(1004, 0), tracker.Last.At)
 	require.Equal(t, time.Unix(1009, 0), tracker.CoveredThrough)
@@ -154,6 +164,7 @@ func TestMqttCaptureGapDiscardsRecoveryBracketAlreadyInFlightAtAdvisory(t *testi
 	require.False(t, tracker.Observe(overlapping))
 	require.Empty(t, tracker.Incident.Recovery)
 	require.True(t, settleAt(&tracker, checkpoint(5, "old", 3050, 3050, 2164)))
+	tracker.finishRefinement()
 	require.EqualValues(t, 486, tracker.Total)
 }
 
@@ -174,7 +185,8 @@ func TestMqttCaptureGapIncludesAllSettlementBrackets(t *testing.T) {
 	require.True(t, tracker.Observe(checkpoint(6, "new", 1310, 1320, 900)))
 	require.Zero(t, tracker.Last.Lower)
 	require.EqualValues(t, 20, tracker.Last.Upper, "each interval can contain ten further missing captures")
-	require.EqualValues(t, 10, tracker.Last.Estimate)
+	require.Zero(t, tracker.Last.Estimate, "the smallest settled deficit")
+	tracker.finishRefinement()
 	require.Zero(t, tracker.Total, "the legacy counter uses the conservative lower bound")
 }
 
@@ -206,5 +218,6 @@ func TestMqttCaptureGapOriginalLeaderReturns(t *testing.T) {
 	require.False(t, tracker.Observe(checkpoint(4, "", 1040, 1042, 5)))
 	require.True(t, settleAt(&tracker, checkpoint(5, "old", 1100, 1104, 660)))
 	require.EqualValues(t, 37, tracker.Last.Lower)
+	tracker.finishRefinement()
 	require.EqualValues(t, 37, tracker.Total)
 }
