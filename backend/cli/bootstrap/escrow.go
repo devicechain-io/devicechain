@@ -1263,12 +1263,17 @@ func parseDeployedConfig(raw []byte, instanceId, secretName string) (*config.Ins
 			"`dcctl destroy` the instance if it is not wanted",
 			instanceId, InstanceNamespace(instanceId), secretName)
 	}
+	// The raw replay check before the typed decode of well-formed JSON: decoding loses a
+	// repeated key, and a value the services cannot decode should be named as that rather
+	// than as a type error. Malformed JSON keeps the decode's own sentence.
+	if json.Valid(raw) {
+		if _, err := checkedFailedReplayDocument(raw, false); err != nil {
+			return nil, err
+		}
+	}
 	cfg := &config.InstanceConfiguration{}
 	if err := json.Unmarshal(raw, cfg); err != nil {
 		return nil, fmt.Errorf("decoding the configuration of the existing instance %q: %w", instanceId, err)
-	}
-	if _, err := checkedFailedReplayDocument(raw, false); err != nil {
-		return nil, err
 	}
 	return cfg, nil
 }

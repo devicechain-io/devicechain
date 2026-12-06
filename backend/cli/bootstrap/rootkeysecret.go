@@ -27,6 +27,9 @@ func rootKeySecretName(instance string) string {
 // instanceRuntimeDocument keeps the legacy document intact for older pods and
 // derives the key-free entry selected by the v1.12 chart's volume projection.
 func instanceRuntimeDocument(doc []byte) ([]byte, error) {
+	if _, err := refuseFailedReplayDocument(doc); err != nil {
+		return nil, err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(doc))
 	decoder.UseNumber()
 	var cfg map[string]interface{}
