@@ -420,10 +420,13 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 
 // WithDeviceGenerationCheck refuses an event admitted before its device's incarnation opened.
 // The resolver pool shares a bounded memo of settled incarnations and the local
-// mutation paths evict it after commit.
+// mutation paths evict it after commit. Whether the device still holds its token is never
+// kept: every event asks, and the pool's concurrent asks of one tenant share one statement
+// (deviceCurrentReads), each answered by a read that started after it asked.
 func WithDeviceGenerationCheck(api *dmodel.Api, entries int, ttl time.Duration) InboundOption {
 	return func(iproc *InboundEventsProcessor) {
-		memo := newDeviceGenerationMemo(api.DeviceTokenGeneration, api.DeviceTokenIsCurrent, entries, ttl)
+		current := newDeviceCurrentReads(api.CurrentDeviceTokens)
+		memo := newDeviceGenerationMemo(api.DeviceTokenGeneration, current.check, entries, ttl)
 		api.SetDeviceGenerationInvalidator(memo.evict)
 		iproc.deviceGeneration = memo.check
 	}

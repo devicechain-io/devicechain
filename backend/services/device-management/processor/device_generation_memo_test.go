@@ -220,24 +220,31 @@ func TestTheMemoReadsAgainAfterItsTimeToLive(t *testing.T) {
 	require.Equal(t, 2, reads.reads)
 }
 
-// BenchmarkGenerationCheckWarmResolve compares the full incarnation read with the memo's
-// primary-key check of the current device. The database is in-memory SQLite.
+// BenchmarkGenerationCheckWarmResolve measures one warm device's events through ONE resolver:
+// no generation check; the full incarnation read per event (memo=off); the memo with the
+// device's hold on its token read by its own statement per event, as v1.12 shipped it
+// (memo=per-event-read); and the memo over the shared reads as wired now (memo=shared-reads).
+// With one resolver no two checks ever wait together, so the shared reads cost what the
+// per-event read did: one statement per event. That is the point of this arm — nothing is
+// kept — and BenchmarkDeviceCurrentReadsPool measures what a pool saves. sqlstmts/op is the
+// statements per event; the database is in-memory SQLite, so the time is a floor.
 func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
-	for _, memoized := range []bool{false, true} {
-		name := "memo=off"
-		if memoized {
-			name = "memo=on"
-		}
-		b.Run(name, func(b *testing.B) {
+	for _, arm := range []string{"check=none", "memo=off", "memo=per-event-read", "memo=shared-reads"} {
+		b.Run(arm, func(b *testing.B) {
 			rig := newBenchResolveRig(b, 0, nil)
 			if err := rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}); err != nil {
 				b.Fatal(err)
 			}
-			if memoized {
-				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration,
-					rig.api.DeviceTokenIsCurrent, 0, 0).check
-			} else {
+			switch arm {
+			case "memo=off":
 				rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+			case "memo=per-event-read":
+				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration,
+					perEventCurrentRead(rig.api), 0, 0).check
+			case "memo=shared-reads":
+				var iproc InboundEventsProcessor
+				WithDeviceGenerationCheck(rig.api, 0, 0)(&iproc)
+				rig.rez.deviceGeneration = iproc.deviceGeneration
 			}
 			rig.resolve(tempEvent("21"))
 			rig.resetCounters()
@@ -251,5 +258,17 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 			b.StopTimer()
 			b.ReportMetric(float64(len(rig.statements()))/float64(b.N), "sqlstmts/op")
 		})
+	}
+}
+
+// perEventCurrentRead is v1.12's check: its own statement for every event.
+func perEventCurrentRead(api *model.Api) func(context.Context, *model.Device) (bool, error) {
+	return func(ctx context.Context, d *model.Device) (bool, error) {
+		tokens, err := api.CurrentDeviceTokens(ctx, d.TenantId, []uint{d.ID})
+		if err != nil {
+			return false, err
+		}
+		held, ok := tokens[d.ID]
+		return ok && held == d.Token, nil
 	}
 }

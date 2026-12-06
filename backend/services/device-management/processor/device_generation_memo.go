@@ -24,6 +24,9 @@ const (
 // deviceGenerationMemo keeps one settled incarnation per tenant and token. The stored ID
 // binds the answer to that device, and a live device-row lookup fences each admission against
 // a deletion or token change that a cached lookup or in-flight resolver has yet to observe.
+// That lookup is never kept: in production it is deviceCurrentReads.check, which shares one
+// statement among the checks waiting together and answers none from a read that began before
+// it asked.
 type deviceGenerationMemo struct {
 	read    deviceGenerationRead
 	current func(context.Context, *model.Device) (bool, error)
