@@ -1285,6 +1285,14 @@ MQTT capture sequence gap suspected
 
 **What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
 
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
+
+MQTT capture incident ended without a gap estimate
+
+**What it means and what to do.** A fail-open MQTT capture leader change in the last 15 minutes ended without an estimate, so the number of acknowledged events capture missed is unknown and may be large. The reason label on the unestimated incident series says why: recovery_timeout means the capture deficit never settled, often because the broker was overloaded. Open Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window.
+
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
 **Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`

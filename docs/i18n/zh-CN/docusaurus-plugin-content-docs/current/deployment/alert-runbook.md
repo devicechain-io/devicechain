@@ -1281,9 +1281,17 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-?? MQTT ??????
+疑似 MQTT 捕获序列缺口
 
 **含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的估算范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
+
+MQTT 捕获事件结束时没有缺口估算
+
+**含义与处理方式.** 过去 15 分钟内，一次故障开放模式下的 MQTT 捕获主节点变更在结束时没有得到估算，因此捕获遗漏的已确认事件数量未知，且可能很大。未估算事件序列上的 reason 标签说明原因：recovery_timeout 表示捕获缺口始终没有稳定下来，通常是因为代理过载。打开 Ingest 查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点和仲裁状态，并核对设备与事件窗口内已存储的事件。
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
