@@ -200,7 +200,7 @@ func uploadStreamArchive(ctx context.Context, nc *nats.Conn, name string, reques
 			return fmt.Errorf("read restore chunk: %w", err)
 		}
 		if n != 0 {
-			ack, err := requestRestore(ctx, nc, start.Deliver, buf[:n])
+			ack, err := requestRestoreChunk(ctx, nc, start.Deliver, buf[:n])
 			if err != nil {
 				return fmt.Errorf("restore chunk: %w", err)
 			}
@@ -222,7 +222,7 @@ func uploadStreamArchive(ctx context.Context, nc *nats.Conn, name string, reques
 		return fmt.Errorf("stream archive changed during restore")
 	}
 	// Only a verified input EOF may send the zero-byte completion request.
-	reply, err = requestRestore(ctx, nc, start.Deliver, nil)
+	reply, err = requestRestoreChunk(ctx, nc, start.Deliver, nil)
 	if err != nil {
 		return fmt.Errorf("restore completion: %w", err)
 	}
@@ -262,7 +262,29 @@ func requestRestore(ctx context.Context, nc *nats.Conn, subject string, data []b
 const (
 	consumerReadyBudget  = 60 * time.Second
 	consumerProbeTimeout = 2 * time.Second
+	restoreInterestWait  = 10 * time.Second
 )
+
+// requestRestoreChunk sends one request to a restore delivery subject. In a
+// cluster the subscription is created on the stream leader's server a moment
+// before the server this client is connected to learns of its interest, so
+// the first request can get "no responders". That reply means the request was
+// never delivered, so sending it again cannot apply a chunk twice; it is
+// retried within a short window, after which the error stands.
+func requestRestoreChunk(ctx context.Context, nc *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
+	deadline := time.Now().Add(restoreInterestWait)
+	for {
+		reply, err := requestRestore(ctx, nc, subject, data)
+		if !errors.Is(err, nats.ErrNoResponders) || !time.Now().Before(deadline) {
+			return reply, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
 
 func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string, streamReplicas int, want streamArchiveEvidence) error {
 	if len(want.consumers) == 0 {

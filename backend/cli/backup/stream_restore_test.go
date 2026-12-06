@@ -76,8 +76,14 @@ func TestNativeStreamRestoreRoundTrip(t *testing.T) {
 			}
 			sub, err := js.PullSubscribe("event.tenant", "worker", nats.BindStream("events"))
 			require.NoError(t, err)
-			msgs, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
-			require.NoError(t, err)
+			// A clustered consumer is created before its leader is elected, and a
+			// fetch sent in that window gets "no responders". That is the broker
+			// still settling, not a failure: retry until the leader answers.
+			var msgs []*nats.Msg
+			require.Eventually(t, func() bool {
+				msgs, err = sub.Fetch(1, nats.MaxWait(5*time.Second))
+				return err == nil
+			}, 30*time.Second, 100*time.Millisecond, "the clustered consumer never answered a fetch")
 			require.NoError(t, msgs[0].AckSync())
 			require.NoError(t, js.DeleteMsg("events", 2))
 			require.NoError(t, js.DeleteMsg("events", 4))
