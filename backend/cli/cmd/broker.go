@@ -218,7 +218,7 @@ func init() {
 	brokerPermissionsCmd.Flags().StringVar(&brokerPermissionsProfile, "profile", "", "limit the output to the areas of this deployment profile (default: every area)")
 	brokerPermissionsCmd.Flags().StringArrayVar(&brokerPermissionsAreas, "enable-area", nil, "also include this area's login on top of --profile; repeat for more")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsShared, "with-shared-login", false, "also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it")
-	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsReplay, "failed-event-replay", false, "include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)")
+	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsReplay, "failed-event-replay", false, "include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.13)")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsAffinity, "device-state-affinity", false, "include the broker grants for device-state affinity")
 	brokerPermissionsCmd.Flags().IntVar(&brokerPermissionsResolvedGroups, "resolved-event-shard-groups", 0, "include grants for this many resolved-event shard groups (default: unsharded)")
 	brokerCmd.AddCommand(brokerPermissionsCmd)

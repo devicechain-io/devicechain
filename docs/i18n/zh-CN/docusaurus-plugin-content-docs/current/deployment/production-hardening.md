@@ -26,14 +26,14 @@ API 端口根本不提供这些路径。Kubernetes 探针和 chart 的 Prometheu
 `/graphql` 在登录前同样可访问：身份验证和授权取决于具体操作。登录、SSO 发起和公共发现必须在
 用户获得令牌前可用；受保护操作仍需要经过验证的凭据和权限。
 
-服务令牌签发端点 `/auth/service-token` 和签名密钥集 `/auth/jwks` 位于 user-management
+服务令牌签发端点 `/auth/service-token` 和 `/auth/area-service-token` 以及签名密钥集 `/auth/jwks` 位于 user-management
 单独的内部监听器上，而不在 8080 端口。chart 不发布到该监听器的路由；公共端口对这些路径返回 404。
 请保持其 Service 为内部访问。Go 性能分析默认关闭，启用时使用单独的回环监听器；
 参见[分析服务性能](./observability.md#profiling)。
 
 ## 服务令牌权限上限 {#service-token-ceiling}
 
-自 v1.13 起，`functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `enforce`。
+自 v1.13 起，`functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `enforce`。它仅管辖共享密钥签发（`/auth/service-token`）；区域绑定签发（`/auth/area-service-token`，由自动化区域使用）始终强制执行其上限。
 user-management 会将通过共享密钥认证的有效签发请求与调用方允许的权限逐一比对，并在
 `devicechain_usermanagement_service_token_checks_total{caller,verdict}` 上记录判定结果。
 超出调用方权限上限、请求通配权限或来自未知调用方的签发请求会收到带有

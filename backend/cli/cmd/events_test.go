@@ -87,7 +87,7 @@ func TestEventsFailedReplayHelp(t *testing.T) {
 	if err != nil || cmd.Name() != "replay" {
 		t.Fatalf("events failed replay not found: %v", err)
 	}
-	if !strings.Contains(cmd.Short, "not available in v1.12") ||
+	if !strings.Contains(cmd.Short, "not available in v1.13") ||
 		!strings.Contains(cmd.Long, "planned for a later release") ||
 		!strings.Contains(cmd.Long, "including dry runs") {
 		t.Errorf("replay help must describe the release lock: %q / %q", cmd.Short, cmd.Long)
@@ -149,7 +149,7 @@ func TestEventsFailedReplayRefusesBeforeRequest(t *testing.T) {
 				}
 			}
 			requests.Store(0)
-			const want = "Failed-event replay is not available in v1.12. It is planned for a later release."
+			const want = "Failed-event replay is not available in v1.13. It is planned for a later release."
 			if err := cmd.RunE(cmd, nil); err == nil || err.Error() != want {
 				t.Errorf("replay returned %v, want %q", err, want)
 			}
@@ -162,7 +162,7 @@ func TestEventsFailedReplayRefusesBeforeRequest(t *testing.T) {
 
 func TestBrokerReplayGrantsHelp(t *testing.T) {
 	flag := brokerPermissionsCmd.Flags().Lookup("failed-event-replay")
-	if flag == nil || !strings.Contains(flag.Usage, "do not unlock replay in v1.12") {
+	if flag == nil || !strings.Contains(flag.Usage, "do not unlock replay in v1.13") {
 		t.Errorf("broker grants help must describe the release lock: %v", flag)
 	}
 }
