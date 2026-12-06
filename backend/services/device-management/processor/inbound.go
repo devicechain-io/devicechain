@@ -419,13 +419,12 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 }
 
 // WithDeviceGenerationCheck refuses an event admitted before its device's incarnation opened.
-// The resolver pool shares a bounded memo of settled incarnations and the local
-// mutation paths evict it after commit.
+// The resolver pool shares a bounded memo of settled incarnations and of each device's hold on
+// its token; the local mutation paths evict it after commit, and every device-by-token eviction
+// (this replica's and every other's) evicts it too.
 func WithDeviceGenerationCheck(api *dmodel.Api, entries int, ttl time.Duration) InboundOption {
 	return func(iproc *InboundEventsProcessor) {
-		memo := newDeviceGenerationMemo(api.DeviceTokenGeneration, api.DeviceTokenIsCurrent, entries, ttl)
-		api.SetDeviceGenerationInvalidator(memo.evict)
-		iproc.deviceGeneration = memo.check
+		iproc.deviceGeneration = installDeviceGenerationMemo(api, entries, ttl).check
 	}
 }
 

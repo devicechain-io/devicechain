@@ -6,7 +6,10 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/messaging"
 
 	"gorm.io/gorm"
 )
@@ -62,17 +65,49 @@ func (api *Api) DeviceTokenIsCurrent(ctx context.Context, device *Device) (bool,
 	return err == nil, err
 }
 
-type deviceGenerationInvalidator func(tenant, token string)
+type deviceGenerationInvalidator struct {
+	evict func(tenant, token string)
+	flush func()
+}
 
-// SetDeviceGenerationInvalidator installs the active resolver's local eviction hook.
-func (api *Api) SetDeviceGenerationInvalidator(evict func(tenant, token string)) {
-	invalidate := deviceGenerationInvalidator(evict)
-	api.deviceGenerationInvalidator.Store(&invalidate)
+// SetDeviceGenerationInvalidator installs the active resolver's eviction hooks: evict drops
+// what is kept for one token, flush everything. The Api calls evict after its own commits that
+// change a token's incarnation, and the cached decorator calls both for every device-by-token
+// eviction it hears of, here and from other replicas (deviceByTokenEvicted).
+func (api *Api) SetDeviceGenerationInvalidator(evict func(tenant, token string), flush func()) {
+	api.deviceGenerationInvalidator.Store(&deviceGenerationInvalidator{evict: evict, flush: flush})
 }
 
 func (api *Api) invalidateDeviceGeneration(tenant, token string) {
-	if invalidate := api.deviceGenerationInvalidator.Load(); invalidate != nil {
-		(*invalidate)(tenant, token)
+	if hooks := api.deviceGenerationInvalidator.Load(); hooks != nil && hooks.evict != nil {
+		hooks.evict(tenant, token)
+	}
+}
+
+// deviceByTokenEvicted passes a device-by-token eviction on to the generation hooks. A device's
+// entry is dropped by everything that withdraws it from its token (its delete here, and by
+// broadcast on every other replica), so what the resolver keeps about that device's hold on its
+// token is dropped by the same things. A tenant-wide eviction or a reconnect flush, which names
+// no token, drops everything.
+func (api *Api) deviceByTokenEvicted(e messaging.CacheEviction) {
+	hooks := api.deviceGenerationInvalidator.Load()
+	if hooks == nil {
+		return
+	}
+	if e.All {
+		if hooks.flush != nil {
+			hooks.flush()
+		}
+		return
+	}
+	if hooks.evict == nil {
+		return
+	}
+	prefix := deviceByTokenKey(e.Tenant, "")
+	for _, key := range e.Keys {
+		if token, ok := strings.CutPrefix(key, prefix); ok {
+			hooks.evict(e.Tenant, token)
+		}
 	}
 }
 

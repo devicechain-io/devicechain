@@ -65,7 +65,14 @@ type CachedApi struct {
 func (capi *CachedApi) Caches() *Caches { return capi.caches }
 
 // Create a new cached API instance wrapping api with the given caches.
+//
+// The device-by-token cache's evictions are passed on to whatever the resolver keeps about a
+// device's hold on its token (Api.deviceByTokenEvicted), so both are dropped by the same
+// change, on every replica.
 func NewCachedApi(api *Api, caches *Caches) *CachedApi {
+	if caches != nil && caches.DeviceByToken != nil {
+		caches.DeviceByToken.OnEviction(api.deviceByTokenEvicted)
+	}
 	return &CachedApi{
 		Api:    api,
 		caches: caches,

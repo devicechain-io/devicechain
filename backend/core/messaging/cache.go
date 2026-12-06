@@ -127,6 +127,9 @@ type Cache struct {
 	// bucket, where every replica would then serve it for the bucket's whole time to live.
 	gen atomic.Uint64
 
+	// onEvict hears of every entry this Cache drops because something changed (OnEviction).
+	onEvict atomic.Pointer[func(CacheEviction)]
+
 	// followUpDelay is how long after a Delete the key is deleted AGAIN (and broadcast
 	// again); see scheduleFollowUp. A field only so unit tests can shorten it.
 	followUpDelay time.Duration
@@ -284,6 +287,7 @@ func (c *Cache) applyEviction(e CacheEviction) {
 		c.local.invalidate(k)
 	}
 	c.gen.Add(1)
+	c.notifyEviction(e)
 }
 
 // flushLocal drops everything held in memory, for a replica that may have missed evictions.
@@ -291,6 +295,31 @@ func (c *Cache) flushLocal() {
 	c.gen.Add(1)
 	c.local.clear()
 	c.gen.Add(1)
+	c.notifyEviction(CacheEviction{All: true})
+}
+
+// OnEviction registers fn to hear of every entry this Cache drops because something changed:
+// its own Delete and DeleteMany (their follow-up deletes included), another replica's
+// broadcast, a tenant's erasure (All with that Tenant), and a reconnect flush, which is
+// reported as All with NO Tenant: every tenant. It is for a caller that keeps an in-process
+// answer DERIVED from an entry, so the derived answer is dropped by exactly what drops the
+// entry, on this replica and on every other one, rather than by a timer of its own.
+//
+// fn is told after the entry is gone from memory. It runs inline, on the deleting goroutine
+// or the broadcast's subscription, so it must be cheap and must not call back into this
+// Cache. A second call replaces the first; nil stops the notices.
+func (c *Cache) OnEviction(fn func(CacheEviction)) {
+	if fn == nil {
+		c.onEvict.Store(nil)
+		return
+	}
+	c.onEvict.Store(&fn)
+}
+
+func (c *Cache) notifyEviction(e CacheEviction) {
+	if fn := c.onEvict.Load(); fn != nil {
+		(*fn)(e)
+	}
 }
 
 // LocalTTL is how long this Cache keeps a value in process memory, or 0 when the in-process
@@ -481,12 +510,15 @@ func (c *Cache) deleteKeys(ctx context.Context, keys []string, followUp bool) er
 	close(work)
 	wg.Wait()
 	c.gen.Add(1)
+	byTenant := map[string][]string{}
+	for _, k := range keys {
+		t := tenantOfKey(k)
+		byTenant[t] = append(byTenant[t], k)
+	}
+	for t, ks := range byTenant {
+		c.notifyEviction(CacheEviction{Tenant: t, Keys: ks})
+	}
 	if c.evict != nil {
-		byTenant := map[string][]string{}
-		for _, k := range keys {
-			t := tenantOfKey(k)
-			byTenant[t] = append(byTenant[t], k)
-		}
 		for t, ks := range byTenant {
 			if err := c.evict.Publish(t, ks); err != nil {
 				log.Warn().Err(err).Str("cache", c.name).Int("keys", len(ks)).
@@ -645,6 +677,7 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 	err := c.kv.Delete(opctx, kvKey(key))
 	c.local.invalidate(key)
 	c.gen.Add(1)
+	c.notifyEviction(CacheEviction{Tenant: tenantOfKey(key), Keys: []string{key}})
 	c.publishEviction(key)
 	c.scheduleFollowUp(key)
 	c.obs.observe("delete", time.Since(start))
