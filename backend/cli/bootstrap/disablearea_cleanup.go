@@ -25,21 +25,24 @@ import (
 //     from the rendering does not clean it. A kept pod spec for an area that is off would keep
 //     a credential-bearing document mounted.
 //  2. Its database login, behind a guard (disablearea_role.go).
-//  3. The four Secrets dcctl wrote for it. The migrate document carries the instance owner's
+//  3. The Secrets dcctl wrote for it. The migrate document carries the instance owner's
 //     database credential, so leaving it for an area nothing runs is a credential with no
 //     consumer. Only a Secret THIS instance's dcctl generation wrote is deleted.
 //
 // The area's schema and rows are not on the list, and nothing here can reach them.
 
-// disabledAreaSecretNames is the four Secrets dcctl writes for an area-bound area: its mint
-// credential, its database login, and its runtime and migrate configuration documents.
+// disabledAreaSecretNames lists the Secrets dcctl writes for an area-bound area.
 func disabledAreaSecretNames(instance, area string) []string {
-	return []string{
+	names := []string{
 		areaMintSecretName(instance, area),
 		areaDatabaseSecretName(instance, area),
 		areaConfigSecretName(instance, area, config.PurposeRuntime),
 		areaConfigSecretName(instance, area, config.PurposeMigrate),
 	}
+	if area == "automation" {
+		names = append(names, intentEventKeysSecretName(instance))
+	}
+	return names
 }
 
 // areaHookSelector selects the migration Job (and its pods) of one area of one instance: the
@@ -49,7 +52,7 @@ func areaHookSelector(instance, area string) string {
 		instance, area)
 }
 
-// presentAreaSecrets reads the area's four Secrets and returns the ones that exist, refusing
+// presentAreaSecrets reads the area's Secrets and returns the ones that exist, refusing
 // (nothing deleted) when any of them is not this instance's generation's own.
 //
 // 🔴 A SECRET dcctl DID NOT WRITE IS NOT DELETED. The mint Secret may be an operator's own

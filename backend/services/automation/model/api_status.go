@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
+	"gorm.io/gorm"
 )
 
 // This file is the READ side of the reconciler: what an intent's served status is, given the
@@ -173,6 +174,10 @@ func (api *Api) IntentStatuses(ctx context.Context, ins []*Intent) (map[uint]Sta
 	if err != nil {
 		return nil, err
 	}
+	return intentStatuses(api.RDB.DB(ctx), tenant, ins)
+}
+
+func intentStatuses(db *gorm.DB, tenant string, ins []*Intent) (map[uint]StatusAnswer, error) {
 	out := make(map[uint]StatusAnswer, len(ins))
 	ids := make([]int64, 0, len(ins))
 	for _, in := range ins {
@@ -187,7 +192,6 @@ func (api *Api) IntentStatuses(ctx context.Context, ins []*Intent) (map[uint]Sta
 	if len(ids) == 0 {
 		return out, nil
 	}
-	db := api.RDB.DB(ctx)
 	var runtimes []IntentRuntime
 	if err := db.Where("tenant_id = ? AND intent_id IN ?", tenant, ids).Find(&runtimes).Error; err != nil {
 		return nil, err

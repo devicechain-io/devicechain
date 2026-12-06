@@ -211,3 +211,13 @@ Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta ent
 
 
 Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
+
+## Seguir eventos de una intención (Vista previa)
+
+Ejecuta `dcctl intent status TOKEN --watch` con las opciones de inicio de sesión de tu tenant para mostrar el ciclo de vida y el estado de evaluación actuales y consultar los eventos nuevos. Usa `-o json` para recibir registros `snapshot`, `event` y `checkpoint` en formato JSON Lines. Guarda el cursor tras procesar su registro y reanuda con `--watch --after CURSOR`. Usa el identificador de cada evento para eliminar duplicados. Los diagnósticos se escriben en stderr.
+
+En GraphQL, consulta `intentEvents(token: "TOKEN", first: 25)` para recuperar hasta siete días del historial disponible, o añade `start: TAIL` para obtener el estado actual y un cursor al final del diario. Usa el `nextCursor` de cada página como `after` en la siguiente consulta, incluso si la página está vacía. Omite `start` al reanudar. Consulta las páginas pendientes mientras `hasMore` sea verdadero y espera antes de volver a consultar. Cada página puede contener de 1 a 100 eventos. La herramienta MCP `list_intent_events` consulta una página con un cursor opcional y usa el token de quien la invoca.
+
+El feed muestra cambios en el ciclo de vida, el estado de evaluación y la habilitación del propietario. Requiere `intent:read` para todo el tenant. El cursor permite reanudar durante 24 horas. Si caduca o el diario deja de cubrirlo, el servidor devuelve `CURSOR_EXPIRED`. Inicia un seguimiento nuevo para obtener el estado actual o vuelve a consultar el historial disponible. Conserva el cursor con la intención y el tenant que lo emitieron.
+
+`dcctl` aprovisiona la clave del cursor en el Secret de ejecución de automation y la reemplaza durante la recuperación de la base de datos relacional. Si gestionas ese Secret, guarda una clave aleatoria de 32 bytes codificada en hexadecimal bajo `intent-event-keys`. Para cambiar de clave sin interrumpir la reanudación, añade la nueva después de la actual, separadas por una coma. Cuando todas las réplicas puedan leer ambas, coloca primero la nueva. Conserva la anterior durante 24 horas después de su último uso. Si restauras la base de datos relacional por tu cuenta, reemplaza todas las claves por una nueva antes de aceptar tráfico. Los cursores previos requerirán un nuevo inicio.

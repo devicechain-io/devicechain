@@ -63,7 +63,7 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 		return RouteAbsent, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var manifest struct {
 		Format int

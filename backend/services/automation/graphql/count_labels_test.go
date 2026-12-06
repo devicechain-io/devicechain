@@ -47,6 +47,8 @@ var numericLabelExemptions = map[string]string{
 	"IntentVersionSearchCriteria.pageNumber":        "Requested page position.",
 	"IntentVersionSearchCriteria.pageSize":          "Requested page size ceiling.",
 	"Mutation.rollbackIntent(version:)":             "Version identifier to publish again.",
+	"Query.intentEvents(first:)":                    "Requested event page size ceiling.",
+	"IntentJournalEvent.version":                    "Published version identifier.",
 }
 
 // scanNumericLabels uses the production parser and its served descriptions, not a regex or a

@@ -346,6 +346,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Exposure: ExposureIntents, Scale: ScaleWindow,
 		Discloses: "the named intent's retained shadow evaluation counts, would-be status durations and owner-standing changes over a window of up to 20,000 recorded status and lifecycle changes",
 	}, t.GetIntentShadowReport)
+	register(s, c, &mcp.Tool{
+		Name:        "list_intent_events",
+		Description: "Preview. Pull a page of an intent's journal with an optional cursor. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScalePage,
+		Discloses: "the named intent's lifecycle, evaluation status and owner-standing changes, a page at a time",
+	}, t.ListIntentEvents)
 	return c
 }
 
