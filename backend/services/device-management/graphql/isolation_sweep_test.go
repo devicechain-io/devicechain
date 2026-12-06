@@ -41,6 +41,16 @@ func sweepCatalogueExceptions() map[string]string {
 	}
 }
 
+func requireScopedDeviceSweepFieldError(t *testing.T, outcomes []isolationsweep.Outcome) {
+	t.Helper()
+	// The generated selection includes tokenIncarnationOpenedAt. The sweep still checks
+	// the partial response for leaks and must see hidden data in the unscoped control.
+	o, ok := isolationsweep.OutcomeOf(outcomes, "query devices")
+	require.True(t, ok)
+	require.NotEmpty(t, o.ControlMarker)
+	require.Contains(t, o.Codes, "FORBIDDEN")
+}
+
 // The group-scoped fixture already migrates these tables before seeding north.
 // Other sweeps need them created while this is still a fresh schema.
 func newSweepScopeFixture(t *testing.T) scopeFixture {
@@ -161,8 +171,13 @@ func TestIsolationSweep(t *testing.T) {
 			t.Logf("  answered with no code: %s %v", o.Operation, o.Codes)
 		}
 	}
-	// The sweep reached the opted-in reads, and they answered data rather than a refusal.
-	for _, op := range []string{"query devices", "query customers", "query deviceTypes",
+	requireScopedDeviceSweepFieldError(t, out)
+	devices := serve(t, f.sweepMember("customer:acme"), `{ devices(criteria: {pageNumber: 1, pageSize: 50}) { results { token } } }`, nil)
+	requireServed(t, devices, "acme's member listing devices")
+	require.Equal(t, []string{"acme-pump"}, tokensAt(t, devices.data, "devices", "results"))
+
+	// The remaining opted-in reads answered data without a field error.
+	for _, op := range []string{"query customers", "query deviceTypes",
 		"query areas", "query areasById", "query areasByToken", "query assets", "query assetsById", "query assetsByToken",
 		"query areaTypes", "query assetTypes"} {
 		o, ok := isolationsweep.OutcomeOf(out, op)

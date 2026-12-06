@@ -140,6 +140,8 @@ type Api struct {
 
 	// disabled caches the device-disabled answer behind the device-facing operations (see DisabledCacheTTL).
 	disabled disabledCache
+	// Tests can exercise the inventory gate before the instance-wide fence is implemented.
+	tokenQuarantineFenceForTest bool
 
 	// beforeSave runs between an attempt being read and its compare-and-set write. A seam for the
 	// one thing a unit test cannot otherwise reach: a second writer landing in that window.

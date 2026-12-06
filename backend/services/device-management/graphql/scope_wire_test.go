@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -68,7 +69,7 @@ func seedScopeFixture(t *testing.T, db *gorm.DB, extra ...any) scopeFixture {
 		&model.CustomerType{}, &model.Customer{}, &model.IssuedCustomerToken{}, &model.Area{}, &model.EntityRelationshipType{},
 		&model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.DeviceClaim{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{},
 		&model.MetricDefinition{}, &model.CommandDefinition{}, &model.Alarm{}, &model.EntityAttribute{}, &model.AttributeGeneration{},
-		&model.AreaType{}, &model.Asset{}, &model.AssetType{}}, extra...)...); err != nil {
+		&model.AreaType{}, &model.Asset{}, &model.AssetType{}, &model.DeviceTokenIncarnation{}}, extra...)...); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if err := rdb.CreatePartialUniqueIndex(db, &model.EntityAttribute{}, "uix_entity_attributes_key", "tenant_id", "entity_type", "entity_id", "scope", "attr_key"); err != nil {
@@ -243,6 +244,37 @@ func requireServed(t *testing.T, s served, what string) {
 	t.Helper()
 	if len(s.errs) > 0 {
 		t.Fatalf("%s: %v", what, s.errs)
+	}
+}
+
+func TestScopedDeviceReadReportsAnErrorForTokenIncarnationOpening(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := f.operator()
+	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
+	if err != nil || len(devices) != 1 {
+		t.Fatalf("read fixture device: %v, %v", devices, err)
+	}
+	device := devices[0]
+	opened := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	if err := f.api.RDB.DB(ctx).Create(&model.DeviceTokenIncarnation{
+		TenantId: device.TenantId, Token: device.Token, Generation: 1, DeviceId: &device.ID, OpenedAt: &opened,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const query = `{ devicesByToken(tokens: ["acme-pump"]) { token tokenIncarnationOpenedAt } }`
+	unscoped := serve(t, ctx, query, nil)
+	requireServed(t, unscoped, "tenant-wide token incarnation read")
+	if got := unscoped.data["devicesByToken"].([]any)[0].(map[string]any)["tokenIncarnationOpenedAt"]; got != opened.Format(time.RFC3339) {
+		t.Fatalf("tenant-wide caller received %v", got)
+	}
+	scoped := serve(t, f.member("customer:acme"), query, nil)
+	if len(scoped.errs) != 1 || scoped.errs[0].Extensions["code"] != "FORBIDDEN" ||
+		scoped.errs[0].Extensions["reason"] != auth.ReasonScopeUnsupported {
+		t.Fatalf("expected a scope error for the hidden opening, got %v", scoped.errs)
+	}
+	got := scoped.data["devicesByToken"].([]any)[0].(map[string]any)
+	if got["token"] != "acme-pump" || got["tokenIncarnationOpenedAt"] != nil {
+		t.Fatalf("scoped caller did not receive only the readable fields: %v", got)
 	}
 }
 
