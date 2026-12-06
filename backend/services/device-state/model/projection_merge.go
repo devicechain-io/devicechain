@@ -405,13 +405,16 @@ func (api *Api) MergeProjectionEvent(ctx context.Context, update ProjectionUpdat
 // meet the same way when a third writer created a row between one's read and its inserts.
 // lockOrCreate is the cure for both: there is no "existing first" any more.
 //
-// The inactivity sweep is not a party to this order, and cannot be: it never waits for a row
-// lock (SweepInactive locks its candidates FOR UPDATE SKIP LOCKED and leaves a row a batch
-// holds for its next pass), and a transaction that never waits cannot be in a wait-for cycle.
-// It used to be one UPDATE over a sequential scan, which locked rows in heap order and waited
-// for any row a batch held while holding every row it had already flipped, so it closed a
-// cycle with ANY batch of more than one device; that stayed cheap while batches held one or
-// two events and stalled every writer for deadlock_timeout once they held tens.
+// The inactivity sweep is a party to this order too. It locks its candidates FOR UPDATE SKIP
+// LOCKED and leaves a row a batch holds for its next pass, but SKIP LOCKED does not keep it
+// from ever waiting: when the batch it saw holding a row commits just as it tries the lock,
+// PostgreSQL follows the row's update chain and waits for whoever holds the newest version.
+// So SweepInactive takes its rows in this same ascending (tenant, token) order, bytewise
+// (COLLATE "C", as sort.Strings compares), and a wait it does make cannot close a cycle. In
+// heap order it closed one with a batch, rarely, as 40P01 on either side. It used to be one
+// UPDATE over a sequential scan that waited for any row a batch held, which closed a cycle
+// with ANY batch of more than one device; that stayed cheap while batches held one or two
+// events and stalled every writer for deadlock_timeout once they held tens.
 //
 // One shape outside the batch can still meet a batch in a deadlock: during a rolling upgrade
 // an older writer locks in its own order. A batch that loses is a *BatchRefusal; one that lost
