@@ -42,7 +42,8 @@
 //
 //   - released-v1.10: the chain as v1.10.0 shipped it (no digest column, no sibling table, stock
 //     TOAST autovacuum) and v1.10's latest_measurements statement, frozen below as literal SQL;
-//   - current-inline: the full chain and the real MergeProjectionBatch;
+//   - current-off-row: the full chain and the real MergeProjectionBatch, which stores long text
+//     off-row in the sibling;
 //   - historical-dual-write: the full chain and the writer main carried between the sibling
 //     table's arrival and the return to inline-only, which wrote long text inline AND to the
 //     sibling. No release shipped it. It is here as a control with a known direction: it writes
@@ -92,7 +93,7 @@ import (
 
 const (
 	ltcReleased = "released-v1.10"
-	ltcCurrent  = "current-inline"
+	ltcCurrent  = "current-off-row"
 	ltcDual     = "historical-dual-write"
 
 	ltcTenant = "acme"
@@ -348,7 +349,7 @@ func ltcOpen(b *testing.B, c ltcCell, ordinal int) *Api {
 	return NewApi(mgr)
 }
 
-// ltcWriter returns the cell's batch write. current-inline is the real MergeProjectionBatch; the
+// ltcWriter returns the cell's batch write. current-off-row is the real MergeProjectionBatch; the
 // other two run the live device_states merge and then their own latest-value statement, in one
 // transaction, bound to the tenant the way MergeProjectionBatch binds it.
 func ltcWriter(api *Api, writer string) func(context.Context, []ProjectionUpdate) error {
@@ -415,19 +416,30 @@ func ltcReleasedLatest(tdb *gorm.DB, rows []LatestMeasurement) error {
 	return tdb.Exec(ltcReleasedLatestSQL, ltcTenant, stamps, stamps, tokens, names, values, texts, classifiers, units, types, occurred).Error
 }
 
-// ltcDualLatest is the dual-writing writer: the live main statement (inline text and digest),
-// then the sibling statement for every long text, as main carried it before inline-only.
+// ltcDualLatest is the dual-writing writer, frozen: the live main statement with long text
+// kept inline beside a plain SHA-256 digest (over 256 bytes, the line it drew), then the sibling
+// statement for every long text, as main carried it before inline-only. It must not call the
+// live upsertLatestMeasurements, which now stores long text off-row.
 func ltcDualLatest(tdb *gorm.DB, rows []LatestMeasurement) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := upsertLatestMeasurements(tdb, rows); err != nil {
+	const historicalInlineBytes = 256
+	now := tdb.NowFunc()
+	for i := range rows {
+		stampLatest(now, &rows[i].CreatedAt, &rows[i].UpdatedAt)
+		rows[i].TextDigest = nil
+		if text := rows[i].TextValue; text != nil && len(*text) > historicalInlineBytes {
+			digest := sha256.Sum256([]byte(*text))
+			rows[i].TextDigest = digest[:]
+		}
+	}
+	if _, err := latestMeasurementUpsert.Upsert(tdb, pointers(rows)); err != nil {
 		return err
 	}
-	now := tdb.NowFunc()
 	var texts []LatestMeasurementText
 	for i := range rows {
-		if text := rows[i].TextValue; text != nil && len(*text) > latestTextInlineBytes {
+		if text := rows[i].TextValue; text != nil && len(*text) > historicalInlineBytes {
 			digest := sha256.Sum256([]byte(*text))
 			texts = append(texts, LatestMeasurementText{TenantId: rows[i].TenantId, DeviceToken: rows[i].DeviceToken,
 				Name: rows[i].Name, TextDigest: digest[:], TextValue: *text, CreatedAt: now, UpdatedAt: now})

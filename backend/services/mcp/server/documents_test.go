@@ -93,7 +93,7 @@ func TestEveryMCPDocumentValidatesAgainstTheSchemaItIsSentTo(t *testing.T) {
 			t.Fatalf("registry has no %s for command-delivery", want)
 		}
 	}
-	for _, want := range []string{"ListIntents", "GetIntent", "GetIntentVersions", "GetIntentShadowReport"} {
+	for _, want := range []string{"ListIntents", "GetIntent", "GetIntentVersions", "ListIntentPlans", "GetIntentShadowReport"} {
 		if names[want] != "automation" {
 			t.Fatalf("registry has no %s for automation", want)
 		}

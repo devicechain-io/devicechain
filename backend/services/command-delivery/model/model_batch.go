@@ -126,6 +126,9 @@ type CommandBatch struct {
 	// OriginClass is how the batch arrived (a control.Class), stamped by the creating insert and
 	// copied onto every command it fans out (see Command.OriginClass). NULL is unrecorded.
 	OriginClass sql.NullString `gorm:"size:16"`
+
+	// Written with the campaign batch and projected only by the receipt worker.
+	ControlFiringEvidence *datatypes.JSON `gorm:"->:false;<-:create" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable. Same reasoning as Command: the batch list is the

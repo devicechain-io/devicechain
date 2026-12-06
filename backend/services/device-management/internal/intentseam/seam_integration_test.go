@@ -743,7 +743,7 @@ func TestTheDigestCoversZeroOneAndManyMembers(t *testing.T) {
 	}
 	n := 1000
 	if os.Getenv("DC_IT_INTENT_COST") != "" {
-		n = intent.MaxDevicesPerIntent
+		n = intentseam.MaxMembers(api.IntentSeam)
 	}
 	seedMany(f, "many", n, "40")
 	many := f.group("many", `attr["zone"] == "many"`)
@@ -781,14 +781,14 @@ func TestATargetOverTheIntentCeilingIsRefusedNotTruncated(t *testing.T) {
 	f := newFleet(t, api, "seam-ceiling")
 	f.profile("p", true, dimLong)
 	f.deviceType("t", "p")
-	// The production bound is intent.MaxDevicesPerIntent; the cost gate exercises it at its real
-	// size. Here a seam with a bound of 10 runs the same statement over 11 members.
+	// At the smaller scale, a seam with a bound of 10 runs the same statement over 11 members.
 	bound, seeded := 10, 11
 	seam := intentseam.NewWithBudgets(intentseam.BusyWait, nil, 0)
 	intentseam.SetMaxMembers(seam, bound)
 	if os.Getenv("DC_IT_INTENT_COST") != "" {
-		bound, seeded = intent.MaxDevicesPerIntent, intent.MaxDevicesPerIntent+1
 		seam = intentseam.New()
+		bound = intentseam.MaxMembers(seam)
+		seeded = bound + 1
 	}
 	seedMany(f, "big", seeded, "40")
 	v := f.group("big", `attr["zone"] == "big"`)
@@ -814,7 +814,8 @@ func TestAStatementOverItsTimeoutGivesNoAnswer(t *testing.T) {
 	f.profile("p", true, dimLong)
 	f.deviceType("t", "p")
 	// The largest target a digest observes: enough rows that a millisecond budget cannot finish it.
-	seedMany(f, "slow", intent.MaxDevicesPerIntent, "40")
+	bound := intentseam.MaxMembers(api.IntentSeam)
+	seedMany(f, "slow", bound, "40")
 	v := f.group("slow", `attr["zone"] == "slow"`)
 	slow := model.NewApi(seamManager(t))
 	slow.IntentSeam = intentseam.NewWithBudgets(intentseam.BusyWait, map[string]time.Duration{
@@ -841,7 +842,7 @@ func TestAStatementOverItsTimeoutGivesNoAnswer(t *testing.T) {
 		t.Errorf("an intersect under a tight timeout = %v", err)
 	}
 	// The same statements under the real budgets answer.
-	if d := f.digest("slow", v, "dim"); d.Rejected || d.MemberCount != intent.MaxDevicesPerIntent {
+	if d := f.digest("slow", v, "dim"); d.Rejected || d.MemberCount != int64(bound) {
 		t.Fatalf("the digest under its real budget = %+v", d)
 	}
 }

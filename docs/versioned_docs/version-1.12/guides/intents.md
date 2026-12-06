@@ -1,0 +1,213 @@
+---
+title: Read and change intents
+---
+
+# Read and change intents
+
+**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+
+## What an intent is, and is not {#what-an-intent-is}
+
+An intent declares one configuration value that the devices of a published dynamic group should hold, for example `mode` = `eco` for the group `quay-lamps` at version 3. It is stored with the spec, its published versions and a record of who changed it.
+
+In this release an intent:
+
+- is checked when you publish it, against the target group and against every other live intent on the same key and class;
+- is evaluated in `SHADOW` after publishing: the automation area reads its target and records what the intent would change, without changing it;
+- does not write to devices, does not create bulk changes, and does not reach `ACTIVE`; `automationInfo` reports `activationServed: false`;
+- is read and changed by a person, never by an agent or a service token.
+
+Its target is a count of devices in the **desired record**: the configuration DeviceChain holds, not the device's reported state.
+
+| Lifecycle | Meaning | How it is entered |
+| --- | --- | --- |
+| `DRAFT` | Being written; observes nothing. | `create`; `edit` changes the draft and keeps the state. |
+| `SHADOW` | Published; observed and reported on, not acted on. | `publish`, `rollback`, or `resume` from `SUSPENDED`. |
+| `SUSPENDED` | Stopped by a person, with an optional note. | `suspend` from `SHADOW`. |
+| `RETIRED` | Ended for good; its token is never reused in the tenant. | `retire`. |
+| `ACTIVE` | Would act on devices. | No intent can reach it in this release. |
+
+`edit` is allowed in `DRAFT`, `SHADOW` and `SUSPENDED`. `publish` works from `DRAFT` and `SHADOW`, `rollback` from `SHADOW` only, and both are refused `NOT_IN_STATE` from `SUSPENDED`: resume first. `retire` works from any state that is not already `RETIRED`.
+
+The usual path is `create`, `edit` until the draft is right, `publish`, then `suspend` and `resume` around maintenance, `rollback` to publish an earlier version again as the next one, and `retire` when it is no longer wanted.
+
+## Access {#access}
+
+Sign in as a tenant member with `intent:read` to read and `intent:write` to change, using `--tenant`, `--email` and `--password`; add `--otp` when sign-in requires a second factor. Members limited to part of the tenant and service tokens are refused. Select the host with `--server` and `--tls`, or use `--instance` for its declared host and TLS setting. Server refusal messages and codes are preserved.
+
+## Read commands {#read-commands}
+
+`list` reads every page, newest first. Its optional `--lifecycle` accepts `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` or `RETIRED`. `get` includes the draft spec and the server's draft digest. `versions` reads every page of published versions, newest first, including each spec, digest, compiler build and publisher. Use `-o table` (default) or `-o json`.
+
+Set `PASSWORD` locally before these examples:
+
+```bash
+dcctl intent list --lifecycle SHADOW --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent get harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent versions harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+The JSON listings contain `results`, `totalRecords` and `countBasis`; `get` returns one intent object. A listing is printed only after all pages succeed. `this instance does not serve intents` means consecutive discovery samples found no automation route or no required field; the message distinguishes these cases. `still upgrading; retry` means support is mixed or unknown: wait and retry. Earlier evidence of support is kept through later old-pod answers. These conditions never become a missing token or a zero result. An actual `NOT_FOUND` refusal is preserved.
+
+
+### Read shadow evaluations (Preview) {#read-shadow-evaluations}
+
+Use the same tenant credentials as for the other read commands. All three commands support `-o table` (default) and `-o json`.
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` shows the latest evaluation's state, code and timestamp, with the intent's current epoch. When the status is absent, the table prints `no status` and JSON returns `"status": null` alongside the epoch.
+- `plans TOKEN` reads one page of recorded plans, newest first across published versions. It defaults to page 1 with 100 plans per page. Use `--page-number` and `--page-size` to navigate. The output includes the page bounds and total.
+- `shadow-report TOKEN --from TIME [--to TIME]` summarizes the measured window. Use RFC 3339 timestamps. The start is inclusive, the end is exclusive, and omitting `--to` uses the server's current time. The report shows the plans recorded, the bulk changes the intent would have created and how many devices they would have carried, entries into `BLOCKED` by code, time in each status, owner-standing changes, and time in `SHADOW` so far. Counts come from the desired record DeviceChain holds for each device. For `INVALID_WINDOW`, check the timestamp format and ordering. For `WINDOW_TOO_LARGE`, request a shorter window.
+
+## Change commands {#change-commands}
+
+Changing an intent requires `intent:write`. Members limited to part of the tenant, agents and service tokens are refused. `publish` and `rollback` also require `device:read`, and `suspend` is allowed with `alarm:write` instead of `intent:write`. Each command sends one change and prints the intent as the server returned it, with `-o table` (default) or `-o json`.
+
+`create -f FILE` and `edit TOKEN -f FILE` read an intent file, in YAML or JSON:
+
+```yaml
+apiVersion: automation.devicechain.io/v1alpha1
+kind: Intent
+metadata:
+  token: harbor-mode
+  name: Harbor mode
+  description: Quay lamps hold eco mode
+spec:
+  target:
+    groupToken: quay-lamps
+    groupVersion: 3
+  point:
+    configKey: mode
+  value:
+    valueType: STRING
+    value: eco
+  class: OPTIMIZATION
+  ceiling:
+    maxDevices: 100
+  reconcile:
+    minIntervalSeconds: 300
+    maxLinesPerReconcile: 50
+    maxActuationsPerDevicePerDay: 4
+```
+
+The file borrows the layout of a Kubernetes manifest, but it is a dcctl format, not a Kubernetes resource. dcctl sends the intent to the platform, which stores it, so the file is not applied with `kubectl`. The `apiVersion` and `kind` lines identify the file format, so a later format can be told apart.
+
+The file is read strictly. An unknown key, a missing key, a duplicate key, a second document, another `apiVersion` or `kind`, or a spec the platform refuses is rejected before anything is sent. `create` makes a `DRAFT` intent owned by you. `edit` replaces the draft spec only: it reads the intent and names the draft digest it read, so if the draft changed in between, the server answers `CONFLICT`. The command prints that and does not try again; read the intent again and decide. A file whose token, name or description differs from the intent's is rejected.
+
+`publish TOKEN` publishes the draft as a new version and puts the intent in `SHADOW`. Add `--draft-digest` with the digest printed by `get`, `create` or `edit` to publish exactly the draft you read; without it the command reads the intent and publishes the draft held at that moment. `rollback TOKEN --version N` publishes an earlier version again, as the next version. `suspend TOKEN` stops a `SHADOW` intent and records an optional `--note`, `resume TOKEN` returns it to `SHADOW`, and `retire TOKEN` ends it for good: there is no delete, and a retired token is never reused in the tenant.
+
+```bash
+dcctl intent create -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent edit harbor-mode -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent publish harbor-mode --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent rollback harbor-mode --version 1 --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent suspend harbor-mode --note "maintenance window" --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent resume harbor-mode --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent retire harbor-mode --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+```
+
+A refusal is printed with the server's code and message, unchanged, and nothing is retried: for example `CONFLICT`, `INVALID_SPEC`, `NOT_IN_STATE`, `OVERLAPPING_INTENT`, `QUOTA_EXCEEDED` or `BOUNDARY_NOT_HELD`. `publish` and `rollback` are refused `DEPENDENCY_UNAVAILABLE` whenever the instance cannot check the intent's target; nothing is published in that case.
+
+## Preview a document {#preview-a-document}
+
+The GraphQL query `previewIntent` takes an intent document and answers what its target holds now: how many devices it has, those devices by the value type their profile declares for the key, and how many hold a value. Devices whose profile does not declare the key are counted in the row whose `declaredValueType` is null. It stores nothing, and needs `intent:write` and `device:read` together; agents, service tokens and members limited to part of the tenant are refused.
+
+Its `eligibility` is `ELIGIBLE` or the refusal code publishing would give about the target, the declarations or an overlap with another intent. Eligible does not mean the document will be published: the answer is a snapshot, and publishing also checks the tenant's observed-devices quota, which a preview does not read, so it may still be refused. One preview runs per tenant at a time; a second is refused `CONFLICT` and can be retried. Every count in the answer is from the desired record.
+
+```bash
+dcctl intent preview -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
+```
+
+`dcctl intent preview -f FILE` reads the intent file as `create` does, strictly and before signing in, and sends only its spec. Add `--token` when the file is a draft of an intent that already exists, so that intent's own published version is not counted as an overlap. The table form lists the members by declared value type, with a `not declared` row for the members whose profile does not declare the key. When the target could not be observed, each count and the declarations print as `unknown`, never as 0, and `-o json` prints them as `null`. The verdict is printed as eligibility to publish, not as a promise that publishing will succeed. A document that is not eligible is an answer, printed with its code, and the command exits normally.
+
+## Status, plans and the shadow report {#shadow-evaluation}
+
+Every 15 seconds each automation pod evaluates the published intents that are due, at most two at a time. An evaluation only reads device-management: the members of the target and what they hold for the key, whether the intent's owner could run the bulk change it would create, and whether a bulk change could start in the tenant. When what it read differs from the last evaluation, it records a **plan**: the devices by outcome and the size of the bulk change the intent would create. Nothing is sent to a device and no bulk change is created. An intent is evaluated no more often than its `reconcile.minIntervalSeconds`, and less often when its evaluations are slow.
+
+Read what the evaluations recorded through GraphQL or the [dcctl commands above](#read-shadow-evaluations). These reads require `intent:read`. Members limited to part of the tenant and service tokens are refused.
+
+- `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
+- `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
+- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing. The `journalRetainedFrom` field gives the start of retained journal coverage. The reported window starts at that time when the requested start is earlier. Evaluation events older than 90 days can be compacted. Bulk-change totals count eligible plans with a nonempty preview, including a new plan when eligibility changes while observations stay the same.
+
+```graphql
+query Report($token: String!, $from: String!) {
+  intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
+  intentShadowReport(token: $token, from: $from) {
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
+    refusals { code count }
+    statusTimes { state code seconds }
+  }
+}
+```
+
+## What the numbers mean {#what-the-numbers-mean}
+
+The **desired record** is the configuration DeviceChain holds for each device. A `driftedCount` of 0 means that record matches the intent. The device counts in `dcctl intent plans`, `dcctl intent shadow-report` and the corresponding GraphQL evaluation fields come from the desired record. To check whether devices applied the configuration, use their reported state. Listing totals count records, such as intents, versions or plans. Version numbers and epochs identify revisions. The `list` and `versions` JSON outputs label `countBasis` as `desired-record`.
+
+## Author and publish through GraphQL {#author-and-publish}
+
+Intents are written against the automation area's GraphQL endpoint, `/api/automation/graphql`, as a signed-in person: every mutation is refused to an agent or a service token (`AGENT_NOT_PERMITTED`) and to a member limited to part of the tenant. `createIntent` needs `intent:write`; `publishIntent` and `rollbackIntent` also need `device:read`. The spec is one JSON document passed as a string. This one asks the devices of version 3 of the published dynamic group `quay-lamps` to hold the configuration value `dim` = `40`:
+
+```json
+{
+  "target": { "groupToken": "quay-lamps", "groupVersion": 3 },
+  "point": { "configKey": "dim" },
+  "value": { "valueType": "LONG", "value": "40" },
+  "class": "SCHEDULE",
+  "ceiling": { "maxDevices": 2000 },
+  "reconcile": {
+    "minIntervalSeconds": 60,
+    "maxLinesPerReconcile": 500,
+    "maxActuationsPerDevicePerDay": 4
+  }
+}
+```
+
+```graphql
+mutation Create($request: IntentCreateRequest!) {
+  createIntent(request: $request) { token lifecycle draftDigest }
+}
+
+mutation Publish($token: String!, $digest: String!) {
+  publishIntent(token: $token, draftDigest: $digest) { token lifecycle publishedVersion }
+}
+```
+
+Pass the spec document as the string `request.spec`, together with `token`, `name` and an optional `description`. `createIntent` returns a `DRAFT`; its `draftDigest` is what `publishIntent` must name, so a draft changed since you read it is refused with `CONFLICT` instead of being published unseen. Change a draft with `replaceIntentDraft`, naming the digest you last read in `expectedDraftDigest`. The value text is exact: write it the way device-management stores that value, since it is compared as written. `target.groupVersion` names a published version of the group, and the group's membership is frozen at that version.
+
+`ceiling.maxDevices` limits how many devices the target may hold. When an observed group exceeds the spec's ceiling, publishing fails with `CEILING_EXCEEDED`. This release accepts ceilings through **10,000** devices. A group with more than 10,000 members is refused with `TARGET_REJECTED` and `targetCode: TARGET_TOO_LARGE`. To cover a larger fleet, publish several intents over groups of at most 10,000 devices each.
+
+`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
+
+Publishing makes a new version and puts the intent in `SHADOW`. Publishing the same spec again changes nothing. `rollbackIntent` publishes an earlier version again as the next version, from `SHADOW` only. `suspendIntent` (also allowed with `alarm:write`), `resumeIntent` and `retireIntent` move the lifecycle; a retired intent's token is never reused. Read the result back with `dcctl intent get`, as described above.
+
+## Overlaps {#overlaps}
+
+Two live intents may not hold the same configuration key on the same class for a device in common. `publishIntent` asks device-management, and refuses `OVERLAPPING_INTENT` when another live intent on the same key and class shares a device with the target; the refusal names the other intent in its `otherIntentToken` extension. Resolve it by narrowing one group, choosing another key or class, or retiring the other intent, then publish again. `CANDIDATE_TARGET_REJECTED` means whether the two overlap could not be decided because one target was rejected; the other intent or its group has to change first, and retrying does not help.
+
+## Troubleshooting {#troubleshooting}
+
+| Refusal | Meaning and what to do |
+| --- | --- |
+| `INVALID_SPEC` | The spec does not parse or validate: an unknown or duplicate key, a missing field, a number that is not an integer, or a value over a limit. Compare it with the limits `automationInfo` reports. |
+| `CONFLICT` | The draft changed since you read it, another publish in the tenant holds the slot, or the token was ever used. Re-read the intent and retry. |
+| `NOT_IN_STATE` | The operation is not allowed from the intent's lifecycle, for example `rollbackIntent` on a `DRAFT`. |
+| `TARGET_REJECTED`, `KEY_UNDECLARED`, `DECLARED_TYPE_MISMATCH`, `CEILING_EXCEEDED` | The target cannot be observed: the group or version is not usable, no member's profile declares the key, none declares it with the intended value's type, or the group has more members than `ceiling.maxDevices`. |
+| `QUOTA_EXCEEDED` | The tenant is at its limit of intents that are not retired, or of devices its intents observe together; the `quota` extension names which. |
+| `DEPENDENCY_UNAVAILABLE` | device-management gave no usable answer, or the publish deadline passed. Nothing was written. During an upgrade, publish again once it has finished. |
+| `BOUNDARY_NOT_HELD` | The area cannot show that the message broker refuses an anonymous client. Every mutation except `suspendIntent` and `retireIntent` is refused until it can. |
+| `AGENT_NOT_PERMITTED` | An agent or a service token tried to change an intent. Sign in as a person. |
+| `INVALID_WINDOW` | A shadow report's `from` or `to` is not an RFC 3339 timestamp, or the window does not end after it begins. |
+| `WINDOW_TOO_LARGE` | The report's window holds more than 20,000 of the intent's recorded status and lifecycle changes. Ask for a shorter window. |
+
+An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
+
+
+See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).

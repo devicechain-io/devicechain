@@ -98,6 +98,7 @@ An overlay may set only the values below. Anything else is refused.
 | `resources`, `useMeasuredRequests`, `goMemLimitPercent`, `gogc`, `goMemLimit` | CPU and memory, and Go's memory behaviour, for every area |
 | `functionalAreas.<area>.replicas`, `.strategy`, `.resources`, `.measuredRequests`, `.goMemLimitPercent`, `.memoryLimitFloor`, `.memoryLimitFloorWithEnvelopes`, `.gogc`, `.goMemLimit`, `.avoidEventStorePrimary`, `.eventPathSpread` | The same, for one area |
 | `functionalAreas.<area>.config` | That area's own configuration. An unknown key stops the service at startup |
+| `functionalAreas.user-management.serviceTokenCeilingMode` | `observe` (the default) or `enforce`: whether user-management only records a service-token request that asks for more than its caller may hold, or refuses it (see [Production hardening](./production-hardening.md#service-token-ceiling)). user-management only |
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | The diagnostic profiling listener, off by default (see [Observability](./observability.md)). Its `address` is not tunable |
 | `frontend.replicas`, `frontend.resources` | The console's pods |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Alerting rules and dashboards |

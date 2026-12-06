@@ -183,6 +183,17 @@ var tableSweepExemptions = map[string]string{
 	"device-state.latest_locations": "the latest-location projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.latest_measurement_texts": "Long latest STRING values, written from device traffic; covered by the device-state projection tests.",
+	"device-state.projection_affinity_source_dedup": "the device-state affinity applied-member ledger, which " +
+		"only the fenced affinity bucket writers write: they are not in this build, and an affinity instance " +
+		"refuses to serve without them. It is also off on the drill instance (projection.deviceAffinity defaults " +
+		"to off), where the migration creates the table empty. Its tenant column is proved by the purge " +
+		"coverage gate and the affinity purge integration test.",
+	"device-state.projection_affinity_source_dispositions": "the affinity relay's poison-member record " +
+		"(backend/services/device-state/affinity/relay_store.go, sqlRelayTx.dispose), written only by the " +
+		"relay, which runs only with projection.deviceAffinity on, on an instance provisioned for it by the " +
+		"affinity bootstrap Job. The drill instance runs with it off (the default), where the migration " +
+		"creates the table empty. Its tenant column is proved by the purge coverage gate and the affinity " +
+		"purge integration test.",
 	"device-state.latest_measurements": "the latest-measurement projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.dropped_measurements": "the record of measurement keys the platform discarded at resolution, " +
@@ -368,6 +379,14 @@ var tableSweepExemptions = map[string]string{
 		"first agent execution of a tenant seeds it or when a kill event for the tenant is applied. Agent " +
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
+
+	// ---- written only by the instance operator ----------------------------------
+	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +
+		"control admission policy. Only setTenantControlAdmissionPolicy on the admin plane writes it, " +
+		"and that requires the instance-level tenant:write a tenant administrator, the principal this " +
+		"probe runs as, does not hold; a tenant with no row reads the instance default (SHADOW), which " +
+		"is every tenant's state on an instance nobody has changed. The table's tenant column is " +
+		"proved by the purge coverage gate.",
 
 	// ---- written only by a decode that runs --------------------------------------
 	"device-management.profile_decoder_healths": "per-replica decode tallies, written by the resolver's " +

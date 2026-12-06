@@ -23,6 +23,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -126,6 +127,29 @@ func TestControlEvidenceAsksAboutTheEffectAndReadsEveryAnswer(t *testing.T) {
 		"pointKey":     "reboot",
 		"effect":       map[string]any{"originClass": "MANUAL", "kind": "BULK", "writer": "principal:alice"},
 	}, asked[0].input)
+}
+
+func TestTypedControlEvidencePreservesFreshnessAndProtocolFailure(t *testing.T) {
+	reader, stub := evidenceReaderAgainst(t, func(req admissionRequest) string {
+		if req.input["pointKey"] == "unsupported" {
+			return `{"data":{"controlAdmission":{"reason":"UNSUPPORTED_PROTOCOL"}}}`
+		}
+		if req.input["pointKey"] == "offline" {
+			return `{"data":{"controlAdmission":{"reason":"CLAIM_STORE_UNAVAILABLE"}}}`
+		}
+		result := entry("pump", "EVALUATED", "ADMITTED", nil)
+		result["validUntil"] = "2026-12-01T00:00:01Z"
+		return admissionBody("4", result)
+	})
+	got, err := reader.ReadControlEvidence(tenantA(), []string{"pump"}, "reboot", manualBulk)
+	require.NoError(t, err)
+	require.NotNil(t, got.Decisions["pump"].ValidUntil)
+	require.Equal(t, time.Date(2026, 12, 1, 0, 0, 1, 0, time.UTC), *got.Decisions["pump"].ValidUntil)
+	require.Contains(t, stub.asked()[0].query, "commandControlEvidence")
+	_, err = reader.ReadControlEvidence(tenantA(), []string{"pump"}, "unsupported", manualBulk)
+	require.Equal(t, control.ReasonUnsupportedProtocol, controljournal.ClaimReadFailure(err).Reason)
+	_, err = reader.ReadControlEvidence(tenantA(), []string{"pump"}, "offline", manualBulk)
+	require.Equal(t, control.ReasonClaimStoreUnavailable, controljournal.ClaimReadFailure(err).Reason)
 }
 
 // TestControlEvidenceSendsNoWriterWhenNobodyIsKnown: an unknown writer is absent from the

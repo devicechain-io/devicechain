@@ -227,19 +227,9 @@ func exprText(sel *ast.SelectorExpr) string {
 // blind or is enforcing a rule derived from a tree that has since moved.
 func IndexHelperAllowKeys() []string { return allowKeys(indexHelperAllowList) }
 
-// BareTableAllowKeys is the same for the bare-table allow-list, which is empty today —
-// so this returns nothing, and the bare-table check's only liveness evidence is the
-// per-root file floor and its self-test. Said plainly because the two checks are not
-// equally well instrumented, and a reader is entitled to know which is which.
-func BareTableAllowKeys() []string { return allowKeys(bareTableAllowList) }
-
 func allowKeys(entries []allowEntry) []string {
 	var out []string
 	for _, e := range entries {
-		if len(e.Symbols) == 0 {
-			out = append(out, e.Path+":Table")
-			continue
-		}
 		for _, s := range e.Symbols {
 			out = append(out, e.Path+":"+s)
 		}

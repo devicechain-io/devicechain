@@ -230,11 +230,11 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.State.Msgs)
 
-	require.Equal(t, http.StatusServiceUnavailable, post("unverified", valid).StatusCode)
+	require.Equal(t, http.StatusUnauthorized, post("unverified", valid).StatusCode)
 	require.EqualValues(t, accepted+1, spent.Load(), "an unauthenticated policy acceptance cannot debit the budget")
 	info, err = js.StreamInfo(inbound)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, info.State.Msgs, "an unbound HTTP route retains its ordinary ingest behavior")
+	require.EqualValues(t, 1, info.State.Msgs, "a request rejected by the quota verifier cannot reach the broker")
 }
 
 type quotaHTTPVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict

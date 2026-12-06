@@ -86,3 +86,25 @@ func TestReplayQuotaFenceIsScopedToAnIncarnation(t *testing.T) {
 	_, err = api.IssueReplayQuota(ctx, ceiling, req)
 	require.NoError(t, err)
 }
+
+func TestReplayQuotaFenceReusesExistingCutoffTable(t *testing.T) {
+	api, ctx := newQuotaTestApi(t)
+	ctx = core.WithSystemContext(ctx)
+	db := api.RDB.DB(ctx)
+	cutoff := ReplayCutoff{Route: "resolved-events", Generation: 1, LastSequence: 12}
+	require.NoError(t, api.RecordReplayCutoff(ctx, cutoff))
+
+	holder := cutoff.Route
+	require.NoError(t, api.FenceReplayQuotaHolder(ctx, holder))
+	var stored int64
+	require.NoError(t, db.Model(&ReplayCutoff{}).Where("route = ? AND generation = -1", holder).Count(&stored).Error)
+	require.EqualValues(t, 1, stored, "holder fences must use a table already classified by v1.12")
+
+	cutoffs, err := api.ReplayCutoffs(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []ReplayCutoff{cutoff}, cutoffs, "holder fences are private to quota accounting")
+	_, found, err := api.ReplayCutoff(ctx, holder, -1)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Error(t, api.RecordReplayCutoff(ctx, ReplayCutoff{Route: "another-holder", Generation: -1}))
+}

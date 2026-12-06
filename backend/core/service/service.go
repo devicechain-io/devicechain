@@ -174,6 +174,10 @@ type GraphQLSpec struct {
 	Resolver  func() interface{}
 	Providers func() map[gqlcore.ContextKey]interface{}
 
+	// SubscriptionAllowance reads the tenant's tier ceiling. Subscription-serving services
+	// with tenant:read wire their own resolver. Nil uses the instance allowance.
+	SubscriptionAllowance func(tenant string) int
+
 	// ExecTimeout raises the execution deadline of the /graphql handler above the platform
 	// bound; zero keeps the platform bound. It is a plain value, unlike the two above,
 	// because it is read from the service's parsed configuration, which exists before the
@@ -386,8 +390,11 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 		// service, so that no service with a Subscription root can leave it out and
 		// quietly count per replica; a service with no broker counts in its own
 		// process, which for it is the whole tenant.
-		if s.Nats != nil && parsed.ServesSubscriptions() {
-			s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
+		if parsed.ServesSubscriptions() {
+			if s.Nats != nil {
+				s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
+			}
+			s.GraphQL.SubscriptionAllowance = s.spec.GraphQL.SubscriptionAllowance
 		}
 		if err := s.GraphQL.Initialize(ctx); err != nil {
 			return fmt.Errorf("initializing the GraphQL manager: %w", err)

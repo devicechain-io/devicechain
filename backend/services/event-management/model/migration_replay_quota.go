@@ -12,7 +12,7 @@ import (
 // dead-letter replay (replay_quota.go), and a separate durable allowance for replay dry runs
 // on the existing per-tenant replay budget row.
 //
-// It only adds: three new tables and two nullable columns, so a pod of the previous release
+// It only adds: two tenant tables and two nullable columns, so a pod of the previous release
 // keeps reading and writing replay_budgets exactly as before (its reading_* columns stay, now
 // unused). Each statement is its own short transaction and is written to be re-run, so a
 // migration interrupted between statements replays from the top.
@@ -38,12 +38,6 @@ func NewReplayQuotaSchema() *gormigrate.Migration {
 					(tenant_id, holder) WHERE state = 'OPEN'`,
 				`CREATE INDEX IF NOT EXISTS idx_replay_quota_reservations_closed ON "event-management".replay_quota_reservations
 					(closed_at) WHERE state = 'CLOSED'`,
-				// The NULL tenant marker, as on replay_cutoffs: a process holds reservations
-				// for many tenants, so its fence belongs to none of them.
-				`CREATE TABLE IF NOT EXISTS "event-management".replay_quota_holder_fences (
-					holder varchar(200) NOT NULL, fenced_at timestamptz NOT NULL, tenant_id text,
-					CONSTRAINT replay_quota_holder_fences_instance_scope CHECK (tenant_id IS NULL),
-					PRIMARY KEY (holder))`,
 				`ALTER TABLE "event-management".replay_budgets ADD COLUMN IF NOT EXISTS dry_run_at timestamptz,
 					ADD COLUMN IF NOT EXISTS dry_run_tokens double precision`,
 			} {

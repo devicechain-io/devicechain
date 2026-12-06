@@ -24,7 +24,7 @@ Certificate authentication is arriving in stages. In the console you can create 
 certificate credentials to devices and create certificate provisioning profiles. A device whose
 certificate is registered as a credential can connect to the MQTT broker with it, and a device whose
 certificate chains to a certificate profile's trust anchor registers itself on its first connect.
-Adopting a device you created ahead of time and renewing a certificate are not available yet. See [What works today with certificates](#certificates-today).
+In-place certificate renewal is available as an opt-in Preview through GraphQL. See [What works today with certificates](#certificates-today).
 :::
 
 ## Provisioning profiles {#provisioning-profiles}
@@ -173,11 +173,11 @@ may hold up to eight certificate profiles.
   more than one profile, the profile whose anchor is closest to the certificate wins, and a tie is
   refused. The steps and the client id rule are in
   [Connecting with a certificate](/guides/device-x509#registration).
-- **Adopting and renewing are not available yet.** A device you created ahead of time and expected
-  for a certificate profile cannot register by certificate, nor can one whose provisioning was
-  reset; give it a certificate credential yourself. A device that already holds a certificate and
-  presents a different one is refused until renewal ships. Add the new certificate as a credential
-  before the old one expires.
+- **Existing devices.** For an ordinary pre-created device or one whose provisioning was reset,
+  add a certificate credential manually. An eligible certificate device can re-enroll on its
+  existing row after [certificate reset](../concepts/device-certificates.md#certificate-reset-and-recovery).
+  Enable [in-place renewal](../guides/device-x509.md#renewal) on the profile to accept qualifying
+  replacement certificates. You can also pin a new certificate manually before the old one expires.
 - **It needs the DeviceChain broker.** The default broker asks each device for a client certificate.
   An instance rolled back to the upstream broker image keeps token and password devices working and
   refuses certificate devices. See

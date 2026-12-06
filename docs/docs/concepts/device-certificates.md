@@ -128,7 +128,7 @@ trust and revocation checks.
 
 - **Name constraints.** A name-constrained CA is refused, as above.
 - **Fetching a CRL on its own, and OCSP that ends sessions.** Lists are uploaded to the trust anchor; the platform never fetches one. An OCSP check at connect exists, per anchor and off by default, but a revoked answer does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](#revocation).
-- **Presenting a different certificate on its own.** A device with a certificate pin that presents a different leaf during registration receives `ALREADY_PROVISIONED`. Pre-pin a new certificate before the old one expires, or use certificate reset to authorize re-enrollment.
+- **Presenting a different certificate outside renewal.** A device with a certificate pin can receive `ALREADY_PROVISIONED` if the new leaf fails the [in-place renewal requirements](../guides/device-x509.md#renewal). Pre-pin a new certificate before the old one expires, or use [certificate reset](#certificate-reset-and-recovery) to authorize re-enrollment.
 - **Ed25519 keys in the C# SDK.** The SDK presents a client certificate, but .NET has no Ed25519, so it cannot present one that uses that key type.
 - **HTTP ingest and LwM2M.** Neither authenticates with a client certificate. HTTP devices use a token or basic credential, and LwM2M devices use pre-shared keys. A certificate presented on MQTT with any username other than `{tenant}:@x509` is ignored, and the connect is judged on its token or password as before.
 - **Other brokers.** Only the platform's own broker authenticates by certificate. A device connecting through an operator-owned external broker is not covered.

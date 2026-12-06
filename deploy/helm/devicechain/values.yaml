@@ -489,6 +489,8 @@ instance:
         # Deliberately NOT rendered by default. A pod of a release that does not know the
         # key refuses an instance configuration that carries it, so set it only once an
         # upgrade to a release that has it is complete.
+        # Deprecated as a tier policy. Still used as the fallback for tiers without
+        # subscriptionsPerTenant.
         # maxSubscriptionsPerTenant: 20000
       # How much every service in the instance logs: one of trace, debug, info, warn
       # or error, lowercase and exactly as written. Absent means info. Anything else —
@@ -1158,8 +1160,7 @@ goMemLimit: ""
 # instance.config.
 eventEnvelopesEnabled: false
 
-# Restate the mounted configuration's failed-event replay switch under instance.existingSecret.
-# dcctl sets this from the instance document. With inline config, the chart reads that directly.
+# Reserved for failed-event replay. Leave false in this release.
 failedEventReplayEnabled: false
 
 # eventSources groups settings that belong to the event-sources area alone.

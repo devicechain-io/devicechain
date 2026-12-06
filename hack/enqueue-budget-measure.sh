@@ -14,6 +14,7 @@
 #
 #   hack/enqueue-budget-measure.sh                 # start a container, measure, tear it down
 #   DC_IT_PGPORT=5432 hack/enqueue-budget-measure.sh --no-container
+#   DC_EB_PLANT_LATENCY=1 hack/enqueue-budget-measure.sh  # expect nonzero for +5 ms on cached enqueue
 #
 # The report goes to stdout and to DC_EB_OUT (default: enqueue-budget-report.md in the current
 # directory). Knobs are documented in
@@ -93,8 +94,19 @@ done
 
 rc=0
 (cd "$ROOT/backend/services/command-delivery/verify" &&
-  DC_IT_ENQUEUE_BUDGET_DM="http://$ADDR" DC_EB_OUT="$OUT" "$cd_bin" -test.run '^$' \
+  DC_IT_ENQUEUE_BUDGET_DM="http://$ADDR" DC_EB_OUT="$LOGS/report.md" "$cd_bin" -test.run '^$' \
     -test.bench 'BenchmarkCommandEnqueueControlEvidenceBudget' -test.benchtime 1x -test.timeout 0 -test.v) || rc=$?
+if [ -f "$LOGS/report.md" ]; then
+  cp -- "$LOGS/report.md" "$OUT"
+fi
+if [ "${DC_EB_PLANT_LATENCY:-0}" = 1 ]; then
+  if [ "$rc" = 0 ] ||
+    ! grep -q '^BUDGET MISSED ' "$LOGS/report.md" ||
+    ! grep -q '^| planted enqueue latency |.*| MISSED |$' "$LOGS/report.md"; then
+    echo "planted enqueue latency did not fail the normal budget judgement" >&2
+    exit 2
+  fi
+fi
 
 echo "--- device-management half (tail) ---"
 tail -5 "$LOGS/dm.log" || true

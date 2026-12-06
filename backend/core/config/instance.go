@@ -936,10 +936,13 @@ type MessagingConfiguration struct {
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
 
-	// FailedEventReplay enables recovery after all resolver and persistence pods
-	// are running durable source tracking and the old pods have drained.
+	// FailedEventReplay is recognized in mounted documents so this release can
+	// report a stale setting while keeping replay off.
 	FailedEventReplay bool
 }
+
+// FailedEventReplayUnavailableMessage is the refusal shown for replay in this release.
+const FailedEventReplayUnavailableMessage = "Failed-event replay is not available in this release; it is planned for a later release."
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.
 type EnvelopesConfiguration struct {
@@ -1240,6 +1243,9 @@ type GraphQLConfiguration struct {
 	// same reason: a zero, negative or absent value is the platform default, and there
 	// is no value that turns the bound off. The chart renders no default for this key,
 	// so the instance document a pod of the previous release reads does not carry it.
+	//
+	// Deprecated: set subscriptionsPerTenant on the tenant tier. This setting still
+	// supplies the instance fallback when a tier has no allowance.
 	MaxSubscriptionsPerTenant int
 }
 

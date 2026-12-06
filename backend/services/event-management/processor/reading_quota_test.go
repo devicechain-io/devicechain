@@ -18,7 +18,7 @@ import (
 func TestQuotaAuthorityUsesTheCapabilityTenant(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	a := quotaAuthority{api: api, ceiling: fixedReplayCeiling(1, 1, 100), inactive: func(string) bool { return false }}
 	acme := readingquota.Source{Tenant: "acme", Holder: strings.Repeat("a", 64), Scope: "capture", Incarnation: rand.Text()}
 	other := acme
@@ -49,7 +49,7 @@ func TestQuotaAuthorityUsesTheCapabilityTenant(t *testing.T) {
 func TestQuotaAuthorityStopsIssuingWhenVersionedCeilingIsLost(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	ceiling := model.ReplayQuotaCeiling{Version: 1, RatePerSecond: 1, Burst: 100}
 	a := quotaAuthority{
 		api: api, ceiling: func(context.Context, string) model.ReplayQuotaCeiling { return ceiling },
@@ -75,7 +75,7 @@ func TestQuotaAuthorityStopsIssuingWhenVersionedCeilingIsLost(t *testing.T) {
 func TestQuotaCapabilitySurvivesPolicyGenerationChange(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	ceiling := model.ReplayQuotaCeiling{Version: 1, RatePerSecond: 10, Burst: 100}
 	a := quotaAuthority{api: api, ceiling: func(context.Context, string) model.ReplayQuotaCeiling { return ceiling }, inactive: func(string) bool { return false }}
 	source := readingquota.Source{Tenant: "acme", Holder: strings.Repeat("a", 64), Scope: "capture", Incarnation: rand.Text()}
@@ -96,7 +96,7 @@ func TestQuotaCapabilitySurvivesPolicyGenerationChange(t *testing.T) {
 func TestQuotaAuthorityCannotCloseASiblingReservation(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	a := quotaAuthority{api: api, ceiling: fixedReplayCeiling(1, 1, 100), inactive: func(string) bool { return false }}
 	source := readingquota.Source{Tenant: "acme", Holder: strings.Repeat("a", 64), Scope: "capture", Incarnation: rand.Text()}
 	sibling := source
@@ -131,7 +131,7 @@ func TestQuotaAuthorityCannotCloseASiblingReservation(t *testing.T) {
 func TestQuotaAuthorityRefusesOversizeWithoutSpending(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	a := quotaAuthority{api: api, ceiling: fixedReplayCeiling(1, 1, 4), inactive: func(string) bool { return false }}
 	source := readingquota.Source{Tenant: "acme", Holder: strings.Repeat("a", 64), Scope: "capture", Incarnation: rand.Text()}
 	ctx := core.WithTenant(t.Context(), source.Tenant)
@@ -146,7 +146,7 @@ func TestQuotaAuthorityRefusesOversizeWithoutSpending(t *testing.T) {
 func TestQuotaAuthorityDoesNotGrantLessThanTheNeededTokens(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayQuotaHolderFence{}, &model.ReplayQuotaRegistration{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaReservation{}, &model.ReplayCutoff{}, &model.ReplayQuotaRegistration{}))
 	a := quotaAuthority{api: api, ceiling: fixedReplayCeiling(1, 1, 4), inactive: func(string) bool { return false }}
 	source := readingquota.Source{Tenant: "acme", Holder: strings.Repeat("a", 64), Scope: "capture", Incarnation: rand.Text()}
 	ctx := core.WithTenant(t.Context(), source.Tenant)

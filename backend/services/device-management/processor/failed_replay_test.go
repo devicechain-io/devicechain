@@ -10,7 +10,9 @@ import (
 
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	esproto "github.com/devicechain-io/dc-event-sources/proto"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/stretchr/testify/require"
 )
@@ -90,4 +92,12 @@ func TestReplayPreviewSkipsDecoderAndLiveReplayReportsIntentionalIgnore(t *testi
 	require.Equal(t, "DECODER_IGNORED", result.Detail)
 	require.Empty(t, result.Resolved)
 	require.Zero(t, result.NewReason)
+}
+
+func TestLiveResolvedEventOmitsRecoverySourceWithReplayOff(t *testing.T) {
+	proc := &InboundEventsProcessor{Microservice: &core.Microservice{}, resolved: make(chan resolvedItem, 1)}
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+	event := &resolvedevent.ResolvedEvent{SenderPrincipalKind: &direct, DeviceIncarnation: 7}
+	proc.OnResolvedEvent(messaging.Message{StreamSeq: 2, StreamGeneration: time.Unix(1, 0)}, "acme", []EventResolutionResults{{Resolved: event}})
+	require.Empty(t, (<-proc.resolved).event.RecoverySource)
 }

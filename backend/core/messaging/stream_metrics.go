@@ -1061,7 +1061,7 @@ func (m *streamMetrics) sample(ctx context.Context, js nats.JetStreamContext, na
 		if ctx.Err() != nil {
 			return
 		}
-		info, err := m.captureGap.sample(ctx, js, name, clustered)
+		info, err := js.StreamInfo(name, nats.Context(ctx))
 		if err != nil {
 			sampleFailureLog(ctx).Err(err).Str("stream", name).Msg("Stream utilization sample failed")
 			m.forgetReplication(name)

@@ -335,6 +335,51 @@ automation
 {{- end -}}
 
 {{/*
+devicechain.deviceAffinityOn — "true" when device-state is enabled and its configuration says
+projection.deviceAffinity is "on", and empty otherwise. Only then does the chart render the affinity
+bootstrap Job (device-state-affinity-job.yaml) and give device-state's pods their own database login;
+with it off (the default) neither exists and the render is byte-identical to a chart without them.
+
+🔴 READ AS THE SERVICE READS IT. device-state decodes its configuration with encoding/json, which
+matches keys case-insensitively and, given two spellings of one field, applies both in document order
+(the ConfigMap's JSON is key-sorted, so in sorted order), the later winning — and two spellings of
+`projection` merge into one struct. So every spelling is visited in sorted order and the last
+deviceAffinity wins, exactly as the pod will decide. A value that is not the string "on" (an
+unquoted YAML `on` is a boolean, which the service refuses) is not on.
+*/}}
+{{- define "devicechain.deviceAffinityOn" -}}
+{{- $enabled := splitList "," (include "devicechain.enabledAreas" .) -}}
+{{- if has "device-state" $enabled -}}
+{{- $areaCfg := get (.Values.functionalAreas | default dict) "device-state" | default dict -}}
+{{- $cfg := get $areaCfg "config" | default dict -}}
+{{- $mode := "" -}}
+{{- range $k := keys $cfg | sortAlpha -}}
+{{- $p := get $cfg $k -}}
+{{- if and (eq (lower $k) "projection") (kindIs "map" $p) -}}
+{{- range $k2 := keys $p | sortAlpha -}}
+{{- if eq (lower $k2) "deviceaffinity" -}}
+{{- $v := get $p $k2 -}}
+{{- $mode = ternary $v "" (kindIs "string" $v) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $mode "on" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Secret holding the device-state schema OWNER's login (keys `username` and `password`) on an
+affinity instance (devicechain.deviceAffinityOn): <instance>_device-state-owner, which owns the
+device-state schema and writes the affinity marker. Mounted into the affinity bootstrap Job ALONE,
+never into a serving pod. dcctl writes it under dci-<id>-rdb-device-state-owner;
+instance.areaDatabaseSecrets.device-state-owner overrides the name.
+*/}}
+{{- define "devicechain.deviceAffinityOwnerSecret" -}}
+{{- get ((.Values.instance.areaDatabaseSecrets) | default dict) "device-state-owner" | default (printf "dci-%s-rdb-device-state-owner" .Values.instance.id) -}}
+{{- end -}}
+
+{{/*
 The Secret holding one area's OWN relational-store login (keys `username` and `password`),
 projected as DC_RDB_USER / DC_RDB_PASSWORD into that area's Deployment and into nothing else — not
 even the area's migration Job, which signs in as the instance. dcctl writes it under
@@ -1353,6 +1398,7 @@ are closed elsewhere, in the pre-flight that strict-loads the authored bytes
 a gate ends up trusted for something it never checked.
 */}}
 {{- define "devicechain.validateInstanceConfigSource" -}}
+{{- include "devicechain.lockFailedEventReplay" (dict "config" .Values.instance.config "enabled" .Values.failedEventReplayEnabled) -}}
 {{- include "devicechain.validateShutdownNotHandSet" . -}}
 {{- include "devicechain.validateTokenAudienceNotHandSet" . -}}
 {{- include "devicechain.validateTokenAudienceExternal" . -}}
@@ -2071,6 +2117,30 @@ the filtered document by accident.
 {{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" true) -}}
 {{- end -}}
 
+{{/* The instance decoder folds case at every level. Check every matching block,
+including aliases beside the canonical map, and strip the key from both documents
+so a restarting v1.11 pod can still read them during the roll. */}}
+{{- define "devicechain.lockFailedEventReplay" -}}
+{{- $requested := .enabled | default false -}}
+{{- range $infraKey, $infra := .config | default dict -}}
+  {{- if and (regexMatch "(?i)^infrastructure$" $infraKey) (kindIs "map" $infra) -}}
+    {{- range $msgKey, $messaging := $infra -}}
+      {{- if and (regexMatch "(?i)^messaging$" $msgKey) (kindIs "map" $messaging) -}}
+        {{- range $key, $value := $messaging -}}
+          {{- if regexMatch "(?i)^failedEventReplay$" $key -}}
+            {{- $requested = or $requested (eq (toJson $value) "true") -}}
+            {{- if $.strip -}}{{- $_ := unset $messaging $key -}}{{- end -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $requested -}}
+  {{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.instanceConfigDocument" -}}
 {{- $runtime := .runtime -}}
 {{- with .root -}}
@@ -2084,11 +2154,7 @@ the filtered document by accident.
   {{- $_ := set $cfg "infrastructure" dict -}}
 {{- end -}}
 {{- $infra := index $cfg "infrastructure" -}}
-{{- $messaging := get $infra "messaging" | default dict -}}
-{{- if not (get $messaging "failedEventReplay") -}}
-  {{- /* During a rolling upgrade v1.11 can restart against this document. */ -}}
-  {{- $_ := unset $messaging "failedEventReplay" -}}
-{{- end -}}
+{{- include "devicechain.lockFailedEventReplay" (dict "config" $cfg "strip" true) -}}
 {{- $nats := get $infra "nats" | default dict -}}
 {{- if hasKey $nats "shardGroups" -}}
   {{- $shards := get $nats "shardGroups" -}}

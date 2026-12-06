@@ -387,6 +387,18 @@ var All = []Bucket{
 			"never two — the same fail-closed shape as the lock bucket above.",
 	},
 	{
+		Name:          BucketMqttCaptureGap,
+		Tier:          State,
+		MaxBytes:      1 << 20,
+		TTL:           24 * time.Hour,
+		Writers:       []string{"event-sources"},
+		Readers:       []string{"event-sources"},
+		BackupClass:   durability.BackupEphemeral,
+		Durability:    durability.Transient,
+		DurabilityWhy: "short-lived capture accounting checkpoints and estimates tied to the live broker's stream generations",
+		Why:           "One bounded record per capture stream. A refused write suspends the estimator.",
+	},
+	{
 		Name: BucketSubscriptionOccupancy,
 		Tier: State,
 		// One tenant's document is about 100 bytes plus 40 per replica serving it, so 16 MiB
@@ -519,6 +531,7 @@ const (
 	// and is still waiting to hear an outcome for. See its entry in All.
 	BucketSparkplugCommandsAwaiting = "dc_sparkplug_commands_awaiting"
 	BucketLeases                    = "dc_leases"
+	BucketMqttCaptureGap            = "mqtt_capture_gap"
 	// BucketSubscriptionOccupancy counts each tenant's open GraphQL subscriptions across
 	// replicas. See its entry in All.
 	BucketSubscriptionOccupancy = "dc_subscription_occupancy"

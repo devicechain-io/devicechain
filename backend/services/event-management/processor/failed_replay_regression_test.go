@@ -196,6 +196,7 @@ func startReadingAdmissionConnection(t *testing.T, broker *permtest.Broker, area
 
 func TestReplayDeduplicatesBrokerAuthenticatedDelivery(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
+	worker.replayEnabled = true
 	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	live := batchEvent(1, true, batchT0)

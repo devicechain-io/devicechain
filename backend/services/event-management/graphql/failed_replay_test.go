@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -105,4 +106,21 @@ func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {
 	result := schema.Exec(foreign, query, "", map[string]any{"id": id})
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"failedEventReplay":null}`, string(result.Data))
+}
+
+func TestFailedReplayMutationReportsReleaseLock(t *testing.T) {
+	api := failedEventsApi(t)
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	worker := &processor.FailedReplay{Unavailable: errors.New("replay worker was reached")}
+	schema := gqlcore.MustParseSchema(SchemaContent, NewSchemaResolver(worker, false))
+	query := `mutation($dryRun: Boolean!) {
+		replayFailedEvents(input: {dryRun: $dryRun, deviceToken: "target", requestId: "release-lock"}) { id }
+	}`
+	for _, dryRun := range []bool{true, false} {
+		result := schema.Exec(ctx, query, "", map[string]any{"dryRun": dryRun})
+		require.Len(t, result.Errors, 1)
+		require.Equal(t, "Failed-event replay is not available in this release; it is planned for a later release.", result.Errors[0].Message)
+	}
 }

@@ -726,6 +726,6 @@ func TestIntegrationReplayQuotaMigrationIsRerunnable(t *testing.T) {
 	epoch := NewReplayQuotaEpochSchema()
 	require.NoError(t, epoch.Migrate(sys))
 	require.NoError(t, epoch.Migrate(sys), "the database epoch migration is rerunnable")
-	require.Error(t, sys.Exec(`INSERT INTO "event-management".replay_quota_holder_fences (holder, fenced_at, tenant_id)
-		VALUES ('h', now(), 'acme')`).Error, "a fence belongs to no tenant")
+	require.Error(t, sys.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
+		VALUES ('h', -1, 0, 'acme')`).Error, "a fence belongs to no tenant")
 }

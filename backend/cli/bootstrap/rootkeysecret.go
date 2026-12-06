@@ -33,6 +33,9 @@ func instanceRuntimeDocument(doc []byte) ([]byte, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("deriving the runtime instance configuration: %w", err)
 	}
+	if _, err := checkFailedReplayDocumentMap(cfg, true); err != nil {
+		return nil, err
+	}
 	for name, value := range cfg {
 		if !strings.EqualFold(name, "infrastructure") {
 			continue
@@ -68,6 +71,9 @@ func (e *RootKeyMismatchError) Error() string {
 // validateInstanceRuntimeDocument checks an operator-supplied document as it sits
 // in the cluster. JSON field matching here is the same as in the service loader.
 func validateInstanceRuntimeDocument(raw []byte) error {
+	if _, err := checkedFailedReplayDocument(raw, false); err != nil {
+		return err
+	}
 	var cfg struct {
 		Infrastructure struct {
 			Secrets struct {

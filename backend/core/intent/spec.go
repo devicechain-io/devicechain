@@ -26,8 +26,7 @@ const SpecSchema = 1
 const (
 	// MaxIntentsPerTenant bounds the intents a tenant holds that are not RETIRED.
 	MaxIntentsPerTenant = 50
-	// MaxDevicesPerIntent is the v1.12 admission ceiling and the default observation bound
-	// when the automation client sends the legacy digest query.
+	// MaxDevicesPerIntent is the platform ceiling for intent admission.
 	MaxDevicesPerIntent = 10_000
 	// MaxCompatibleDevicesPerIntent bounds the specs, member sets and explicit observations
 	// supported by v1.12.

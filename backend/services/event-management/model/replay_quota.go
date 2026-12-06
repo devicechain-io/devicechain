@@ -135,18 +135,22 @@ type ReplayQuotaReservation struct {
 
 func (ReplayQuotaReservation) AuditExempt() bool { return true }
 
-// ReplayQuotaHolderFence records that a process incarnation's publishing identity can no
-// longer publish and its in-flight sends have drained. It is instance-wide: a process holds
-// reservations for many tenants.
-type ReplayQuotaHolderFence struct {
-	Holder   string    `gorm:"primaryKey;size:200"`
-	FencedAt time.Time `gorm:"not null"`
+// Holder fences belong to the instance. Store them in the existing replay_cutoffs
+// table that v1.12 purge already classifies. The reserved generation separates them
+// from stream cutoffs, whose generation is a broker stream creation timestamp.
+// Within this generation route is the holder and last_sequence is its fence time
+// in Unix nanoseconds.
+const replayQuotaFenceGeneration int64 = -1
 
-	// See ReplayCutoff: the NULL marker keeps the row out of every tenant's scope.
-	TenantID *string `gorm:"->;check:replay_quota_holder_fences_instance_scope,tenant_id IS NULL"`
+func replayQuotaHolderFences(db *gorm.DB) *gorm.DB {
+	return db.Model(&ReplayCutoff{}).Where("generation = ?", replayQuotaFenceGeneration)
 }
 
-func (ReplayQuotaHolderFence) AuditExempt() bool { return true }
+func replayQuotaHolderFenced(db *gorm.DB, holder string) (bool, error) {
+	var fence ReplayCutoff
+	result := replayQuotaHolderFences(db).Where("route = ?", holder).Limit(1).Find(&fence)
+	return result.RowsAffected == 1, result.Error
+}
 
 // replayQuotaClock reads the store's clock. A refill ignores backward steps within an epoch.
 var replayQuotaClock = func(db *gorm.DB) (time.Time, error) {
@@ -374,12 +378,11 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 				return err
 			}
 		}
-		var fence ReplayQuotaHolderFence
-		fenced := db.Where("holder = ?", req.Holder).Limit(1).Find(&fence)
-		if fenced.Error != nil {
-			return fenced.Error
+		fenced, err := replayQuotaHolderFenced(db, req.Holder)
+		if err != nil {
+			return err
 		}
-		if fenced.RowsAffected != 0 {
+		if fenced {
 			return ErrReplayQuotaHolderFenced
 		}
 		account, now, err := lockReplayQuota(ctx, tx, ceiling)
@@ -473,12 +476,11 @@ func (api *Api) CloseSourceReplayQuota(ctx context.Context, source readingquota.
 // reservation, however old: age is not evidence that the holder stopped spending.
 func (api *Api) CloseFencedReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling, id string) error {
 	return api.closeReplayQuota(ctx, ceiling, id, func(tx *gorm.DB, r ReplayQuotaReservation) (string, *int64, error) {
-		var fence ReplayQuotaHolderFence
-		res := tx.Where("holder = ?", r.Holder).Limit(1).Find(&fence)
-		if res.Error != nil {
-			return "", nil, res.Error
+		fenced, err := replayQuotaHolderFenced(tx, r.Holder)
+		if err != nil {
+			return "", nil, err
 		}
-		if res.RowsAffected == 0 {
+		if !fenced {
 			return "", nil, ErrReplayQuotaNotFenced
 		}
 		return ReplayQuotaFenced, nil, nil
@@ -544,8 +546,9 @@ func (api *Api) FenceReplayQuotaHolder(ctx context.Context, holder string) error
 		if err := lockReplayQuotaHolder(tx, holder); err != nil {
 			return err
 		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).
-			Create(&ReplayQuotaHolderFence{Holder: holder, FencedAt: time.Now().UTC()}).Error
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&ReplayCutoff{
+			Route: holder, Generation: replayQuotaFenceGeneration, LastSequence: uint64(time.Now().UnixNano()),
+		}).Error
 	})
 }
 
@@ -621,7 +624,7 @@ func (api *Api) PruneReplayQuotaReservations(ctx context.Context, now time.Time)
 	// The fence prevents the holder from reissuing its original request after the
 	// reservation row that bound the request ID is gone.
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	fenced := db.Model(&ReplayQuotaHolderFence{}).Select("holder")
+	fenced := replayQuotaHolderFences(db).Select("route")
 	expired := db.Model(&ReplayQuotaReservation{}).Select("tenant_id", "id").
 		Where("state = ? AND closed_at < ?", ReplayQuotaClosed, now.Add(-ReplayQuotaReservationRetention)).
 		Where("holder IN (?)", fenced).

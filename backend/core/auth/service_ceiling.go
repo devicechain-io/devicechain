@@ -46,7 +46,7 @@ var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
 	"command-delivery":        {DeviceRead, TenantRead, StateRead, LocationInstalledRead},
-	"dashboard-management":    {DeviceRead, TenantRead},
+	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead}, // Expanded ahead of its caller; nothing mints these two yet.
 	"device-management":       {DeviceRead, TenantRead},
 	"device-state":            {DeviceRead, TenantRead},
 	"event-management":        {DeviceRead, TenantRead},

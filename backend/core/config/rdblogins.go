@@ -62,6 +62,15 @@ func (d *DatastoreConfiguration) ApplyAreaDatabaseLogin(instance, area string, g
 	if !NeedsAreaDatabaseLogin(area) {
 		return nil
 	}
+	return d.ApplyOwnDatabaseLogin(instance, area, getenv)
+}
+
+// ApplyOwnDatabaseLogin is ApplyAreaDatabaseLogin without the list: it applies, and refuses on,
+// exactly the same terms for any area. It is for an area whose serving pods hold their own login
+// in only one of their modes — device-state with projection.deviceAffinity on — and which the
+// area therefore decides for itself, after it has read its own configuration. Call it on a copy:
+// it rewrites the configuration map in place.
+func (d *DatastoreConfiguration) ApplyOwnDatabaseLogin(instance, area string, getenv func(string) string) error {
 	if instance == "" {
 		return fmt.Errorf("area %s signs in to the relational store as a login of its own, and the "+
 			"instance id is empty, so which login is its own cannot be decided. Refusing to start", area)

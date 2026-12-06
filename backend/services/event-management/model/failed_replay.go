@@ -79,6 +79,9 @@ type ReplayCutoff struct {
 func (ReplayCutoff) AuditExempt() bool { return true }
 
 func (api *Api) RecordReplayCutoff(ctx context.Context, cutoff ReplayCutoff) error {
+	if cutoff.Generation == replayQuotaFenceGeneration {
+		return errors.New("replay cutoff uses the reserved quota holder fence generation")
+	}
 	return api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&cutoff).Error
 }
 
@@ -89,6 +92,9 @@ func (api *Api) ReplaySourceCovered(ctx context.Context, route string, generatio
 
 func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64) (ReplayCutoff, bool, error) {
 	var cutoff ReplayCutoff
+	if generation == replayQuotaFenceGeneration {
+		return cutoff, false, nil
+	}
 	result := api.RDB.DB(ctx).
 		Where("route = ? AND generation = ?", route, generation).Limit(1).Find(&cutoff)
 	return cutoff, result.RowsAffected == 1, result.Error
@@ -96,7 +102,7 @@ func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64
 
 func (api *Api) ReplayCutoffs(ctx context.Context) ([]ReplayCutoff, error) {
 	var cutoffs []ReplayCutoff
-	err := api.RDB.DB(ctx).Find(&cutoffs).Error
+	err := api.RDB.DB(ctx).Where("generation <> ?", replayQuotaFenceGeneration).Find(&cutoffs).Error
 	return cutoffs, err
 }
 

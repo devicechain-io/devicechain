@@ -101,7 +101,7 @@ func newQuotaTestApi(t *testing.T) (*Api, context.Context) {
 	sqlDB, err := api.RDB.Database.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}, &ReplayQuotaReservation{}, &ReplayQuotaHolderFence{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}, &ReplayQuotaReservation{}, &ReplayCutoff{}))
 	return api, core.WithTenant(context.Background(), "acme")
 }
 

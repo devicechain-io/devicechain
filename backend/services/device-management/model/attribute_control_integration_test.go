@@ -1,0 +1,325 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func enablePGAttributeJournal(t testing.TB, api *Api) *controljournal.Journal {
+	t.Helper()
+	journal := controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	api.ControlJournal = journal
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, journal.Close(ctx))
+		require.NoError(t, api.CloseCommandEvidence())
+	})
+	return journal
+}
+
+func requireReadyAttributePrefetch(t *testing.T) {
+	t.Helper()
+	attributeControlPrefetchHook = func(ready <-chan struct{}) {
+		select {
+		case <-ready:
+		case <-time.After(time.Second):
+			t.Fatal("the isolated prefetch did not finish")
+		}
+	}
+	t.Cleanup(func() { attributeControlPrefetchHook = nil })
+}
+
+func TestAttributeJournalConfigurationPathsOnPostgres(t *testing.T) {
+	for _, evidence := range []bool{false, true} {
+		t.Run(fmt.Sprintf("evidence=%t", evidence), func(t *testing.T) {
+			api := NewApi(newPostgresRdbManager(t))
+			ctx := attributeTestTenant(fmt.Sprintf("attrs5-%d", time.Now().UnixNano()))
+			d := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}, {Key: "other", ValueType: "STRING"}})
+			_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "src", DeviceTypeToken: "sensor"})
+			require.NoError(t, err)
+			declareFacet(t, api, ctx, "k", "STRING")
+			setShared(t, api, ctx, "src", "k", AttributeValueString, "copy")
+			setShared(t, api, ctx, "src", "other", AttributeValueString, "uncovered")
+			setShared(t, api, ctx, d.Token, "k", AttributeValueString, "restore")
+			initial := desiredOf(t, api, ctx, d.Token).Revision
+			initialCount := len(revisionsOf(t, api, ctx, d.Token))
+			hold := pgDeviceHold(d.Token)
+			hold.Points = []control.Point{{Kind: control.PointKey, Name: "k"}}
+			_, err = api.PlaceControlHold(ctx, hold)
+			require.NoError(t, err)
+
+			if evidence {
+				enablePGAttributeJournal(t, api)
+				requireReadyAttributePrefetch(t)
+			}
+			setShared(t, api, ctx, d.Token, "k", AttributeValueString, "set")
+			_, err = api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: d.Token,
+				Scope: "SERVER", AttrKey: "k", ValueType: "STRING", Value: sptr("server")})
+			require.NoError(t, err)
+			removed, err := api.DeleteEntityAttribute(ctx, "device", d.Token, "SHARED", "k")
+			require.NoError(t, err)
+			require.True(t, removed)
+			removed, err = api.DeleteEntityAttribute(ctx, "device", d.Token, "SHARED", "missing")
+			require.NoError(t, err)
+			require.False(t, removed)
+			generation, exists, err := attributeGeneration(api.RDB.DB(ctx), d.ID, "SHARED", "missing")
+			require.NoError(t, err)
+			require.True(t, exists)
+			require.Positive(t, generation)
+
+			restored, err := api.RestoreDeviceConfiguration(ctx, d.Token, initial)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"k":"restore"}`, restored.Desired.Document)
+			copied, err := api.CopyDeviceConfiguration(ctx, "src", d.Token, nil)
+			require.NoError(t, err)
+			same, err := api.CopyDeviceConfiguration(ctx, "src", d.Token, nil)
+			require.NoError(t, err)
+			require.Equal(t, copied.Desired.Revision, same.Desired.Revision)
+			input := []*FacetValueImportRow{{MemberType: "device", Token: d.Token, Key: "k", Value: "import"}}
+			preview, err := api.ImportFacetValues(ctx, input, true)
+			require.NoError(t, err)
+			require.Equal(t, []string{"SET"}, facetOutcomes(preview))
+			imported, err := api.ImportFacetValues(ctx, input, false)
+			require.NoError(t, err)
+			require.Equal(t, facetOutcomes(preview), facetOutcomes(imported))
+			require.JSONEq(t, `{"k":"import","other":"uncovered"}`, desiredOf(t, api, ctx, d.Token).Document)
+			require.Len(t, revisionsOf(t, api, ctx, d.Token), initialCount+5)
+			if evidence {
+				rows := finishAttributeJournal(t, api, ctx)
+				require.Len(t, rows, 7)
+				for _, row := range rows {
+					require.Contains(t, row.EffectID, "/SHARED/")
+					require.Equal(t, control.KindDirect, row.Kind)
+					require.Equal(t, control.ActionContinue, row.Action)
+					if row.Point == "k" {
+						require.NotEqual(t, control.OutcomeUnknown, row.Decision.Result)
+					} else {
+						require.Equal(t, control.OutcomeAdmitted, row.Decision.Result)
+					}
+				}
+			}
+		})
+	}
+}
+
+func startS5Forward(t testing.TB, api *Api, ctx context.Context, device, token string) (*FleetOperation, FleetOperationLine) {
+	t.Helper()
+	req := setReq(token, device)
+	req.ConfigSet.Key, req.ConfigSet.Value = "k", sptr(token)
+	op, err := api.CreateFleetOperation(ctx, req, "creator")
+	require.NoError(t, err)
+	cleanupFleetTestOperation(t, api, ctx, op.Token)
+	op, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	var line FleetOperationLine
+	require.NoError(t, api.RDB.DB(ctx).Where("operation_id = ?", op.ID).First(&line).Error)
+	return op, line
+}
+
+func s5Lease(op *FleetOperation) FleetLease {
+	return FleetLease{Epoch: op.ExecutionEpoch, Grantee: alice.Name, Deadline: time.Now().Add(time.Minute)}
+}
+
+func TestAttributeJournalHoldBracketsFleetPostingOnPostgres(t *testing.T) {
+	for _, order := range []string{"hold-first", "overlap", "post-first", "held-group"} {
+		t.Run(order, func(t *testing.T) {
+			f := newReversalPG(t)
+			dev := f.devs[0]
+			setShared(t, f.api, f.ctx, dev.Token, "k", AttributeValueString, "before")
+			if order == "held-group" {
+				setSharedClimate(t, f.api, f.ctx, dev.Token, "arid")
+				publishAridGroup(t, f.api, f.ctx, "arid")
+			}
+			hold := pgDeviceHold(dev.Token)
+			if order == "held-group" {
+				hold = pgGroupHold("arid", 1)
+				hold.Points[0].Name = "k"
+			}
+			place := func() {
+				_, err := f.api.PlaceControlHold(f.ctx, hold)
+				require.NoError(t, err)
+			}
+
+			if order == "hold-first" || order == "held-group" {
+				place()
+			}
+			enablePGAttributeJournal(t, f.api)
+			requireReadyAttributePrefetch(t)
+			op, line := startS5Forward(t, f.api, f.ctx, dev.Token, "post")
+			if order == "overlap" {
+				// The read is complete before this hook. A device hold can commit
+				// while K_dev is held, but it cannot become the captured decision.
+				fleetEffectHook = place
+				t.Cleanup(func() { fleetEffectHook = nil })
+			}
+			result, err := f.api.PostFleetLine(f.ctx, op.ID, line.ID, s5Lease(op))
+			fleetEffectHook = nil
+			require.NoError(t, err)
+			require.Equal(t, FleetPosted, result.Outcome)
+			require.Empty(t, result.Code)
+			require.Equal(t, FleetPostingPosted, f.line(t, op, 1).Posting)
+			require.NotEqual(t, "before", *f.k(t, dev))
+			f.finish(t, op)
+			if order == "post-first" {
+				require.NoError(t, f.api.FlushControlObservations(f.ctx))
+				place()
+			}
+			rows := finishAttributeJournal(t, f.api, f.ctx)
+			require.Len(t, rows, 1)
+			require.Equal(t, fmt.Sprintf("fleet/%d", line.ID), rows[0].EffectID)
+			require.Equal(t, control.KindBulk, rows[0].Kind)
+			require.Equal(t, control.ActionContinue, rows[0].Action)
+			switch order {
+			case "hold-first", "held-group":
+				require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
+				require.Equal(t, control.ReasonControlHold, rows[0].Decision.Reason)
+			case "overlap":
+				require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+				require.Equal(t, control.ReasonGenerationRaced, rows[0].Decision.Reason)
+			case "post-first":
+				require.Equal(t, control.OutcomeAdmitted, rows[0].Decision.Result)
+			}
+		})
+	}
+}
+
+func TestAttributeJournalFleetReversalAndLosingAttemptsOnPostgres(t *testing.T) {
+	f := newReversalPG(t)
+	dev := f.devs[0]
+	_, err := f.api.PlaceControlHold(f.ctx, pgDeviceHold(dev.Token))
+	require.NoError(t, err)
+	enablePGAttributeJournal(t, f.api)
+	requireReadyAttributePrefetch(t)
+	op, line := startS5Forward(t, f.api, f.ctx, dev.Token, "broken")
+	before := f.k(t, dev)
+	injected := errors.New("rollback after mutation")
+	attributeBeforeCommitHook = func(*gorm.DB) error { return injected }
+	t.Cleanup(func() { attributeBeforeCommitHook = nil })
+	_, err = f.api.PostFleetLine(f.ctx, op.ID, line.ID, s5Lease(op))
+	attributeBeforeCommitHook = nil
+	require.ErrorIs(t, err, injected)
+	require.Equal(t, before, f.k(t, dev))
+	require.Equal(t, FleetPostingPlanned, f.line(t, op, 1).Posting)
+	fleetPostHook = func(stage string, tx *gorm.DB) {
+		if stage == "claim" {
+			require.NoError(t, tx.Model(&FleetOperationLine{}).Where("id = ?", line.ID).
+				Update("posting", FleetPostingCancelled).Error)
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	lost, err := f.api.PostFleetLine(f.ctx, op.ID, line.ID, s5Lease(op))
+	fleetPostHook = nil
+	require.NoError(t, err)
+	require.Equal(t, FleetPostLostRace, lost.Outcome)
+	require.Equal(t, before, f.k(t, dev))
+	require.Equal(t, FleetPostingPlanned, f.line(t, op, 1).Posting)
+	_, err = f.api.AbortFleetOperation(f.ctx, op.Token, alice.Name)
+	require.NoError(t, err)
+
+	rev, results := f.reverseAndPost(t, f.ctx, revReq("orig", "undo"))
+	require.Equal(t, FleetPosted, results[1].Outcome)
+	f.finish(t, rev)
+	require.Equal(t, "v0", *f.k(t, dev))
+	rows := finishAttributeJournal(t, f.api, f.ctx)
+	require.Len(t, rows, 1)
+	require.Equal(t, "fleetop:undo", rows[0].Writer)
+	require.Equal(t, control.KindBulk, rows[0].Kind)
+	require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
+	var rollup ControlClaimEvent
+	require.NoError(t, f.api.RDB.DB(f.ctx).Where("path = ?", ControlPathFleet).Take(&rollup).Error)
+	require.EqualValues(t, 1, rollup.Effects)
+}
+
+func TestAttributeJournalSaturatedReaderOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	enablePGAttributeJournal(t, api)
+	for range commandEvidenceSlots {
+		require.True(t, api.commandEvidence.trySlot())
+		defer api.commandEvidence.releaseSlot()
+	}
+	setSharedClimate(t, api, ctx, "d-humid", "arid")
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 1)
+	require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+	require.Equal(t, control.ReasonClaimStoreUnavailable, rows[0].Decision.Reason)
+	require.Equal(t, control.ActionContinue, rows[0].Action)
+}
+
+func TestAttributeJournalReaderPanicOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	_, err := api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
+	require.NoError(t, err)
+	enablePGAttributeJournal(t, api)
+	requireReadyAttributePrefetch(t)
+	controlCoverageReadHook = func(*gorm.DB) { panic("evidence reader panic") }
+	t.Cleanup(func() { controlCoverageReadHook = nil })
+	setSharedClimate(t, api, ctx, "d-humid", "arid")
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 1)
+	require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+	require.Equal(t, control.ReasonReaderPanic, rows[0].Decision.Reason)
+	require.Equal(t, control.ActionContinue, rows[0].Action)
+}
+
+func TestAttributeJournalExpiredLeaseAndMovedCoverageOnPostgres(t *testing.T) {
+	t.Run("lease deadline", func(t *testing.T) {
+		api, ctx, _ := controlPG(t)
+		hold, err := api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
+		require.NoError(t, err)
+		// Keep the head steady while the already-captured lease expires.
+		until := fleetPGNow(t, api.RDB.DB(ctx)).Add(time.Second)
+		require.NoError(t, api.RDB.DB(ctx).Model(&ControlClaim{}).Where("token = ?", hold.Token).
+			UpdateColumn("lease_until", until).Error)
+		enablePGAttributeJournal(t, api)
+		requireReadyAttributePrefetch(t)
+		setSharedClimate(t, api, ctx, "d-humid", "arid")
+		time.Sleep(time.Until(until) + 10*time.Millisecond)
+		rows := finishAttributeJournal(t, api, ctx)
+		require.Len(t, rows, 1)
+		require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+		require.Equal(t, control.ReasonVerdictExpired, rows[0].Decision.Reason)
+	})
+	t.Run("write moves its own group membership", func(t *testing.T) {
+		api, ctx, _ := controlPG(t)
+		request := pgGroupHold("arid", 1)
+		request.Points[0].Name = "climate"
+		_, err := api.PlaceControlHold(ctx, request)
+		require.NoError(t, err)
+		enablePGAttributeJournal(t, api)
+		requireReadyAttributePrefetch(t)
+		setSharedClimate(t, api, ctx, "d-arid", "humid")
+		rows := finishAttributeJournal(t, api, ctx)
+		require.Len(t, rows, 1)
+		require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+		require.Equal(t, control.ReasonGenerationRaced, rows[0].Decision.Reason)
+	})
+}
+
+func postgresFleetTestContext(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("attrs5bench-%d", time.Now().UnixNano())), 15*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func measurePostgresVersion(t testing.TB, api *Api) string {
+	t.Helper()
+	var version string
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(context.Background())).Raw("SHOW server_version").Scan(&version).Error)
+	return version
+}

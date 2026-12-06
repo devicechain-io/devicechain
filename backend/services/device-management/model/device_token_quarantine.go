@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,9 +32,10 @@ func mapTokenQuarantineError(token string, err error) error {
 }
 
 type TokenQuarantinedError struct {
-	Token       string
-	AvailableAt time.Time
-	Draining    bool
+	Token              string
+	AvailableAt        time.Time
+	Draining           bool
+	DeletionGeneration int64
 }
 
 func (e *TokenQuarantinedError) Error() string {
@@ -49,6 +51,9 @@ func (e *TokenQuarantinedError) Error() string {
 
 func (e *TokenQuarantinedError) Extensions() map[string]any {
 	result := map[string]any{"code": TokenQuarantinedCode, "draining": e.Draining}
+	if e.DeletionGeneration > 0 {
+		result["deletionGeneration"] = strconv.FormatInt(e.DeletionGeneration, 10)
+	}
 	if !e.AvailableAt.IsZero() {
 		result["availableAt"] = e.AvailableAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -131,8 +136,8 @@ const (
 )
 
 // advanceTokenDrain runs under the per-token lock. Sweep confirmations are
-// recorded by the delete follow-up and the background pass. A create only
-// reads their progress because it can roll back when reuse is refused.
+// recorded by the delete follow-up and the background pass. A create does not
+// call it: it reads their progress from the row (checkDeviceTokenOnTx).
 func (api *Api) advanceTokenDrain(tx *gorm.DB, row *DeviceTokenTombstone, sweep bool) error {
 	ctx := tx.Statement.Context
 	updates := map[string]any{}
@@ -249,26 +254,32 @@ func (api *Api) confirmFirstTokenSweep(ctx context.Context, tenant, token string
 	return err
 }
 
-// tokenReuseRefusal is also the pruning predicate. No retention evidence means no expiry.
-func (api *Api) tokenReuseRefusal(ctx context.Context, row *DeviceTokenTombstone) *TokenQuarantinedError {
-	refusal := &TokenQuarantinedError{Token: row.Token}
-	if row.AwaitingSessionEnd || (row.StrictMQTT && row.DrainedAt == nil) {
-		refusal.Draining = true
-		return refusal
-	}
-	window, err := api.TokenQuarantine.DownstreamWindow(ctx, row.TenantId)
-	if err != nil || window <= 0 {
-		return refusal
-	}
+func (row *DeviceTokenTombstone) draining() bool {
+	return row.AwaitingSessionEnd || (row.StrictMQTT && row.DrainedAt == nil)
+}
+
+func (row *DeviceTokenTombstone) reuseDeadline(window time.Duration) time.Time {
 	start := row.DeletedAt
 	if row.DrainedAt != nil && row.DrainedAt.After(start) {
 		start = *row.DrainedAt
 	}
-	refusal.AvailableAt = start.Add(window)
-	if api.deletionNow().Before(refusal.AvailableAt) {
+	return start.Add(window)
+}
+
+// A tombstone always refuses ordinary creation. A fresh cached window can give the
+// caller a future retry time while the prune pass verifies expiry against live retention.
+func (api *Api) tokenReuseRefusal(ctx context.Context, row *DeviceTokenTombstone) *TokenQuarantinedError {
+	refusal := &TokenQuarantinedError{Token: row.Token, DeletionGeneration: row.Generation}
+	if row.draining() {
+		refusal.Draining = true
 		return refusal
 	}
-	return nil
+	if window, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, row.TenantId, false); ok {
+		if deadline := row.reuseDeadline(window); api.deletionNow().Before(deadline) {
+			refusal.AvailableAt = deadline
+		}
+	}
+	return refusal
 }
 
 // checkDeviceTokenOnTx is called before each device insert. Batch creates acquire all keys
@@ -301,14 +312,12 @@ func (api *Api) checkDeviceTokenOnTx(tx *gorm.DB, tenant, token string, recovery
 	if recoveryGeneration != 0 && row.Generation != recoveryGeneration {
 		return &InvalidArgumentError{Msg: "the device token's deletion generation has changed"}
 	}
-	if err := api.advanceTokenDrain(tx, &row, false); err != nil {
-		return err
-	}
+	// Decided from the tombstone row and this replica's cached retention window, with no broker
+	// call: the callers hold the token lock and, for a registration, the provisioning profile FOR
+	// UPDATE, and a broker that is slow to answer would hold every registration of the profile
+	// behind it. The broker confirmations are advanced by the delete follow-up and the prune pass.
 	refusal := api.tokenReuseRefusal(tx.Statement.Context, &row)
-	if refusal == nil && recoveryGeneration == 0 {
-		return tokenTombstone(tx, tenant, token).Where("generation = ?", row.Generation).Delete(&DeviceTokenTombstone{}).Error
-	}
-	if refusal != nil && refusal.Draining {
+	if refusal.Draining {
 		return refusal
 	}
 	switch {
@@ -376,28 +385,40 @@ func (api *Api) RecoverDeletedCertificateToken(ctx context.Context, token, finge
 		}
 		return recordTokenRecovery(tx, tenant, token+" "+fingerprint, "device.token-certificate-recovery")
 	})
+	if err == nil {
+		api.invalidateDeviceGeneration(tenant, token)
+	}
 	return err == nil, err
 }
 
 // DeviceTokenQuarantine reports the generation an operator can name in a
 // recovery request and whether ordinary creation would still be refused.
 func (api *Api) DeviceTokenQuarantine(ctx context.Context, token string) (*DeviceTokenTombstone, bool, error) {
+	row, refusal, err := api.DeviceTokenQuarantineStatus(ctx, token)
+	return row, refusal != nil, err
+}
+
+// DeviceTokenQuarantineStatus reports the deletion record and the current refusal, if any.
+func (api *Api) DeviceTokenQuarantineStatus(ctx context.Context, token string) (*DeviceTokenTombstone, *TokenQuarantinedError, error) {
 	if api.TokenQuarantine == nil {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	tenant, err := ctxTenant(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	var row DeviceTokenTombstone
 	err = tokenTombstone(api.RDB.DB(ctx), tenant, token).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	return &row, api.tokenReuseRefusal(ctx, &row) != nil, nil
+	if !row.draining() {
+		api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
+	}
+	return &row, api.tokenReuseRefusal(ctx, &row), nil
 }
 
 // PruneDeviceTokenTombstones advances broker confirmations and removes expired rows under
@@ -417,10 +438,28 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 		Order("tenant_id, token").Limit(100).Find(&rows).Error; err != nil {
 		return err
 	}
+	if len(rows) > 0 {
+		api.tokenWindow.get(ctx, api.TokenQuarantine, rows[0].TenantId, true)
+	}
 	var failures error
 	for _, key := range rows {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
+		}
+		api.tokenPruneTenant, api.tokenPruneToken = key.TenantId, key.Token
+		var liveWindow time.Duration
+		if !key.draining() {
+			if window, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, key.TenantId, false); !ok ||
+				api.deletionNow().Before(key.reuseDeadline(window)) {
+				continue
+			}
+			// Read retention immediately before attempting expiry, outside the token lock
+			// so a create for this token can still refuse while the broker is slow.
+			var ok bool
+			liveWindow, ok = api.tokenWindow.refresh(ctx, api.TokenQuarantine, key.TenantId, true)
+			if !ok || api.deletionNow().Before(key.reuseDeadline(liveWindow)) {
+				continue
+			}
 		}
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := lockDeviceToken(tx, key.TenantId, key.Token); err != nil {
@@ -433,17 +472,19 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 				}
 				return err
 			}
-			if err := api.advanceTokenDrain(tx, &row, true); err != nil {
-				return err
+			if row.Generation != key.Generation {
+				return nil
 			}
-			if api.tokenReuseRefusal(ctx, &row) != nil {
+			if row.draining() {
+				return api.advanceTokenDrain(tx, &row, true)
+			}
+			if liveWindow == 0 || api.deletionNow().Before(row.reuseDeadline(liveWindow)) {
 				return nil
 			}
 			return tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
 				Delete(&DeviceTokenTombstone{}).Error
 		})
 		failures = errors.Join(failures, err)
-		api.tokenPruneTenant, api.tokenPruneToken = key.TenantId, key.Token
 	}
 	if len(rows) < 100 {
 		api.tokenPruneTenant, api.tokenPruneToken = "", ""

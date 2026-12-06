@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
@@ -85,6 +86,7 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	commandEvidence commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache
@@ -104,6 +106,8 @@ type Api struct {
 	// controlObs counts what control admission would have said about committed effects
 	// (api_control_observation.go). It records and refuses nothing.
 	controlObs controlObserver
+
+	ControlJournal *controljournal.Journal
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 
@@ -120,6 +124,10 @@ type Api struct {
 	TokenQuarantine  TokenQuarantineBroker
 	tokenPruneTenant string
 	tokenPruneToken  string
+	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
+	tokenWindow tokenWindowCache
+
+	deviceGenerationInvalidator atomic.Pointer[deviceGenerationInvalidator]
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.

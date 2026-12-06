@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 )
 
@@ -32,7 +35,7 @@ func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error
 	return brokerPermissionsJSON(instance, withSharedLogin, nil)
 }
 
-func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, replay ...bool) (string, error) {
+func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, features ...bool) (string, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -45,10 +48,11 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 	if err != nil {
 		return "", fmt.Errorf("generating the broker permissions for instance %q: %w", instance, err)
 	}
-	natsauth.AddReplayPermissions(instance, users, len(replay) > 0 && replay[0])
+	natsauth.AddReplayPermissions(instance, users, len(features) > 0 && features[0])
 	if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
 		return "", err
 	}
+	natsauth.AddProjectionFeedPermissions(instance, users, shards, len(features) > 1 && features[1])
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -66,36 +70,63 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 // both a bootstrap and an upgrade.
 const brokerPermissionsVarFile = "dcctl-broker-permissions.auto.tfvars.json"
 
-// writeBrokerPermissionsVarFile writes (or, for a broker with no authentication, removes) the file
-// that hands the instance root its nats_service_users variable. It is written on EVERY run, from
-// the catalogs of the dcctl doing the run, so an upgrade renders the grants of the release it is
-// installing and a stale file from an earlier run cannot outlive it.
+// writeBrokerPermissionsVarFile hands the instance root its generated grants
+// and the affinity relay's payload allowance. It removes a stale file when
+// neither broker authentication nor affinity is enabled.
 //
 // The broker module refuses to render a login it has no block for, so a missing or unreadable file
 // stops the apply rather than weakening it.
 func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	path := filepath.Join(rootdir, brokerPermissionsVarFile)
-	if st.Values["natsCalloutIssuerPublic"] == "" {
+	auth := st.Values["natsCalloutIssuerPublic"] != ""
+	affinity := false
+	if deviceAffinityOn(st) {
+		areas, err := instanceAreas(st)
+		if err != nil {
+			return err
+		}
+		affinity = slices.Contains(areas, functionalarea.DeviceState)
+	}
+	if !auth && !affinity {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	shards, err := shardGroupsFromValues(authoringValues(st))
-	if err != nil {
+	values := authoringValues(st)
+	if err := refuseFailedReplayValues(values); err != nil {
 		return err
 	}
-	value, _ := lookupPath(authoringValues(st), splitPath("instance.config.infrastructure.messaging.failedEventReplay"))
-	replay, _ := value.(bool)
-	sharedLogin := sharedLoginRetainedFor(st)
-	if replay && sharedLogin {
-		return fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
+	vars := map[string]any{}
+	if auth {
+		shards, err := shardGroupsFromValues(values)
+		if err != nil {
+			return err
+		}
+		// Failed-event replay is locked off (refused above), so its grants are never rendered.
+		doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
+		if err != nil {
+			return err
+		}
+		vars["nats_service_users"] = doc
 	}
-	doc, err := brokerPermissionsJSON(st.Instance, sharedLogin, shards, replay)
-	if err != nil {
-		return err
+	if affinity {
+		maxSource := int64(config.DefaultStreamMaxMsgSize)
+		if value, exists := lookupPath(values, splitPath("instance.config.infrastructure.nats.streamMaxMsgSize")); exists {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return fmt.Errorf("device-state affinity: invalid streamMaxMsgSize %v: %w", value, err)
+			}
+			var size int32
+			if err := json.Unmarshal(raw, &size); err != nil {
+				return fmt.Errorf("device-state affinity: invalid streamMaxMsgSize %v: %w", value, err)
+			}
+			if size > 0 {
+				maxSource = int64(size)
+			}
+		}
+		vars["nats_max_payload"] = max(int64(config.DefaultStreamMaxMsgSize), maxSource+messaging.ProjectionHeaderRoom)
 	}
-	vars := map[string]any{"nats_service_users": doc}
 	raw, err := json.Marshal(vars)
 	if err != nil {
 		return err

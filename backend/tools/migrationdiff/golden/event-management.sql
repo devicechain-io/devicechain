@@ -30,8 +30,8 @@ ALTER TABLE ONLY "event-management".replay_jobs
  ADD CONSTRAINT replay_jobs_tenant_id_request_id_key UNIQUE (tenant_id, request_id);
 ALTER TABLE ONLY "event-management".replay_quota_accounts
  ADD CONSTRAINT replay_quota_accounts_pkey PRIMARY KEY (tenant_id);
-ALTER TABLE ONLY "event-management".replay_quota_holder_fences
- ADD CONSTRAINT replay_quota_holder_fences_pkey PRIMARY KEY (holder);
+ALTER TABLE ONLY "event-management".replay_quota_registrations
+ ADD CONSTRAINT replay_quota_registrations_pkey PRIMARY KEY (tenant_id, holder, scope);
 ALTER TABLE ONLY "event-management".replay_quota_reservations
  ADD CONSTRAINT replay_quota_reservations_pkey PRIMARY KEY (tenant_id, id);
 ALTER TABLE ONLY "event-management".replay_quota_reservations
@@ -310,11 +310,10 @@ CREATE TABLE "event-management".replay_quota_accounts (
  ceiling_version bigint DEFAULT 0 NOT NULL,
  epoch text DEFAULT ''::text NOT NULL
 );
-CREATE TABLE "event-management".replay_quota_holder_fences (
+CREATE TABLE "event-management".replay_quota_registrations (
+ tenant_id character varying(128) NOT NULL,
  holder character varying(200) NOT NULL,
- fenced_at timestamp with time zone NOT NULL,
- tenant_id text,
- CONSTRAINT replay_quota_holder_fences_instance_scope CHECK ((tenant_id IS NULL))
+ scope character varying(64) NOT NULL
 );
 CREATE TABLE "event-management".replay_quota_reservations (
  tenant_id character varying(128) NOT NULL,
