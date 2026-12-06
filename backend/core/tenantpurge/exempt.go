@@ -240,6 +240,12 @@ var exemptions = []Exemption{
 			"SQL/BI analytics surface. It names no tenant and holds no tenant's data.",
 	},
 
+	// ---- device-management: token quarantine drain proof --------------------
+	{
+		Schema: "device-management", Name: "device_token_downstream_checkpoints", Class: ClassExempt,
+		Reason: "Instance-wide device token drain checkpoint with a revision and stream cuts only. Holds no tenant data.",
+	},
+
 	// ---- device-state: projection affinity control state --------------------
 	// Register these a release before their DDL so v1.12 purge workers can
 	// classify the live catalog during a v1.13 rolling upgrade. Tenant-bearing

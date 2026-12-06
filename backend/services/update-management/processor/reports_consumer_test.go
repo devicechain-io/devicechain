@@ -148,6 +148,59 @@ func TestProgressReportsAreAppliedForTheDeviceTheSubjectNames(t *testing.T) {
 	require.EqualValues(t, 1, counter(c, "reports", "REGRESSION"))
 }
 
+func TestInventoryWithoutAnIncarnationIsRetriedThenDeadLettered(t *testing.T) {
+	api := &fakeApi{applyErr: fmt.Errorf("lookup failed: %w", model.ErrInventoryIncarnationUnavailable)}
+	reg := prometheus.NewRegistry()
+	ms := &core.Microservice{InstanceId: "inst", FunctionalArea: "update-management"}
+	ms.UseMetricsRegistry(reg)
+	dead := &letterRecorder{}
+	c := NewReportsConsumer(ms, nil, core.NewNoOpLifecycleCallbacks(), api,
+		deadletter.NewProducer(ms).NewSink(dead), NewUpdateReportsMetrics(ms))
+	ack := &ackRecorder{}
+	body := []byte(`{"v":1,"kind":"update.inventory","component":"firmware","bootId":"b","running":{"version":"1.0.0"}}`)
+	delivery := func(attempt int) messaging.Message {
+		return messaging.NewConsumedMessage(reportsSubject, body, attempt, nil, ack).
+			WithOrigin(messaging.Origin{Suffix: streams.DeviceReports, Stream: "dc_device-reports",
+				Consumer: "dc_update-management_device-reports", Seq: 7})
+	}
+	c.handle(context.Background(), delivery(1))
+	require.Zero(t, ack.acks)
+	require.EqualValues(t, 1, handled(t, reg, core.ResultRetry))
+	require.Empty(t, dead.msgs)
+
+	c.handle(context.Background(), delivery(messaging.MaxDeliver))
+	require.Equal(t, 1, ack.acks)
+	require.EqualValues(t, 1, handled(t, reg, core.ResultFailed))
+	require.Len(t, dead.msgs, 1)
+	require.Contains(t, string(dead.msgs[0].Value), api.applyErr.Error())
+
+	dead.writeErr = errors.New("dead-letter store unavailable")
+	c.handle(context.Background(), delivery(messaging.MaxDeliver).
+		WithOrigin(messaging.Origin{Suffix: streams.DeviceReports, Stream: "dc_device-reports",
+			Consumer: "dc_update-management_device-reports", Seq: 8}))
+	require.Equal(t, 2, ack.acks)
+	require.EqualValues(t, 2, handled(t, reg, core.ResultFailed))
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var lost float64
+	for _, family := range families {
+		if strings.HasSuffix(family.GetName(), deadletter.LostCounterName) {
+			lost += family.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	require.EqualValues(t, 1, lost)
+
+	api.applyErr = fmt.Errorf("%w: %w", model.ErrInventoryIncarnationUnavailable, rdb.ErrTenantPurged)
+	c.handle(context.Background(), delivery(1))
+	require.Equal(t, 3, ack.acks)
+	require.EqualValues(t, 1, handled(t, reg, core.ResultErased))
+	require.Len(t, dead.msgs, 1)
+
+	api.applyErr = nil
+	c.handle(context.Background(), delivery(2))
+	require.Equal(t, 4, ack.acks)
+}
+
 func TestMessagesThatAreNotThisServicesAreAcknowledgedAndLeftAlone(t *testing.T) {
 	api := &fakeApi{}
 	c := newConsumer(t, api)
@@ -352,9 +405,15 @@ func TestAReportForADeletedTenantIsDroppedOnItsFirstDelivery(t *testing.T) {
 }
 
 // letterRecorder is a dead-letter writer that keeps what it was handed.
-type letterRecorder struct{ msgs []messaging.Message }
+type letterRecorder struct {
+	msgs     []messaging.Message
+	writeErr error
+}
 
 func (l *letterRecorder) WriteMessages(_ context.Context, msgs ...messaging.Message) error {
+	if l.writeErr != nil {
+		return l.writeErr
+	}
 	l.msgs = append(l.msgs, msgs...)
 	return nil
 }

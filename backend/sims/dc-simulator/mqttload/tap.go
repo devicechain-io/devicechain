@@ -169,23 +169,28 @@ func tapServerName(broker, override string) string {
 }
 
 func (t *Tap) onMessage(_ mqtt.Client, m mqtt.Message) {
-	t.received.Add(1)
 	var body struct {
 		Device       string `json:"device"`
 		OccurredTime string `json:"occurredTime"`
 	}
-	if err := json.Unmarshal(m.Payload(), &body); err != nil || body.Device == "" {
-		t.unparsed.Add(1)
-		return
+	parsed := json.Unmarshal(m.Payload(), &body) == nil && body.Device != ""
+	var at time.Time
+	if parsed {
+		var err error
+		at, err = time.Parse(time.RFC3339Nano, body.OccurredTime)
+		parsed = err == nil
 	}
-	at, err := time.Parse(time.RFC3339Nano, body.OccurredTime)
-	if err != nil {
+	// Received and its classification (unique / duplicate / unparsed) move together under one
+	// lock, and Stats reads them under the same lock, so a snapshot never shows a delivery that
+	// is received but not yet accounted for.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.received.Add(1)
+	if !parsed {
 		t.unparsed.Add(1)
 		return
 	}
 	k := tapKey{device: body.Device, micros: at.UnixMicro()}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if _, dup := t.seen[k]; dup {
 		t.duplicates.Add(1)
 		return
@@ -227,10 +232,9 @@ func (t *Tap) DeviceBetween(device string, start, end time.Time) []int64 {
 // Stats is what the tap has seen so far.
 func (t *Tap) Stats() TapStats {
 	t.mu.Lock()
-	unique := int64(len(t.seen))
-	t.mu.Unlock()
+	defer t.mu.Unlock()
 	return TapStats{
-		Received: t.received.Load(), Unique: unique, Duplicates: t.duplicates.Load(),
+		Received: t.received.Load(), Unique: int64(len(t.seen)), Duplicates: t.duplicates.Load(),
 		Unparsed: t.unparsed.Load(), ConnectionLosses: t.losses.Load(), Filter: t.cfg.Filter,
 	}
 }

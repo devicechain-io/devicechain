@@ -165,6 +165,8 @@ var (
 	SessionKickDrain        *core.PeriodicTask
 	SessionKickDrainMetrics *core.PeriodicTaskMetrics
 
+	tokenQuarantineEarlyReleases prometheus.Counter
+
 	// AgentProposalReaper moves agent proposals nobody approved in time to EXPIRED. The approval
 	// paths enforce the expiry themselves, so it only makes the ledger say so.
 	AgentProposalReaper *core.PeriodicTask
@@ -316,6 +318,8 @@ func buildMetrics() {
 	AgentEffectsDrainMetrics = Microservice.NewPeriodicTaskMetrics("agent_effects_drain")
 	AgentEffectsExhausted = Microservice.NewCounter("agent_effects_exhausted_total",
 		"Agent effect outbox rows retained after exhausting their publication attempts.")
+	tokenQuarantineEarlyReleases = Microservice.NewCounter("device_token_quarantine_early_releases_total",
+		"Device token quarantines released before retention expired after downstream streams drained.")
 	SessionKickDrainMetrics = Microservice.NewPeriodicTaskMetrics("session_kick_drain")
 	SessionKicksPending = Microservice.NewGauge("session_kicks_pending",
 		"Devices whose broker sessions a provisioning revoke or reset still owes an ended-session "+
@@ -517,6 +521,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
+	api.TokenQuarantineEarlyReleases = tokenQuarantineEarlyReleases
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
