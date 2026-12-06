@@ -190,3 +190,16 @@ func (s *bodyState) addEvent(e Event) error {
 	s.counts.Events++
 	return nil
 }
+
+func (s *bodyState) complete() error {
+	if s.counts.Targets != s.header.TargetCount {
+		return fmt.Errorf("%w: record counts", ErrIntegrity)
+	}
+	if !s.hasActiveContract {
+		return fmt.Errorf("%w: missing active contract", ErrSchema)
+	}
+	if len(s.resolutions) != 0 {
+		return fmt.Errorf("%w: missing target resolution event", ErrSchema)
+	}
+	return nil
+}

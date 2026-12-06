@@ -127,14 +127,11 @@ func (s *bodyState) finish(t Trailer, trust Trust, expected Expected, bodyBytes 
 	if m.BodySHA256 != bodySHA256 {
 		return Result{}, fmt.Errorf("%w: body digest", ErrIntegrity)
 	}
-	if m.Counts != s.counts || s.counts.Targets != header.TargetCount {
+	if m.Counts != s.counts {
 		return Result{}, fmt.Errorf("%w: record counts", ErrIntegrity)
 	}
-	if !s.hasActiveContract {
-		return Result{}, fmt.Errorf("%w: missing active contract", ErrSchema)
-	}
-	if len(s.resolutions) != 0 {
-		return Result{}, fmt.Errorf("%w: missing target resolution event", ErrSchema)
+	if err := s.complete(); err != nil {
+		return Result{}, err
 	}
 
 	public, err := trust.keyFor(m)
