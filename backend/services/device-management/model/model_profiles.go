@@ -94,6 +94,9 @@ type DeviceProfile struct {
 	// ClearDeviceProfileDecoder, after a full compile, and frozen into ProfileSnapshot.Decoder at
 	// publish. UpdateDeviceProfile omits it, as it does ConfigurationDeclaration.
 	DecoderDeclaration *datatypes.JSON
+	// CapabilityBindingDraft holds the role bindings and their optimistic revision.
+	// NULL is revision zero with no bindings.
+	CapabilityBindingDraft *datatypes.JSON
 	// Provenance is a reserved, nullable link recording that this profile was
 	// fork-adopted from an ADR-046 catalog entry ("catalog-profile@version"). Unset
 	// and unused in v1; present so the future catalog drops in additively.

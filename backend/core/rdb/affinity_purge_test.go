@@ -29,7 +29,7 @@ func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 	require.Len(t, affinityPurgeRoutines, 3)
 	for _, routine := range affinityPurgeRoutines {
 		t.Run(routine.name, func(t *testing.T) {
-			require.Contains(t, routine.createSQL(), `SECURITY DEFINER SET search_path = pg_catalog, "device-state"`)
+			require.Contains(t, routine.createSQL(), `SECURITY DEFINER SET search_path = pg_catalog AS $purge$`)
 			catalog := affinityPurgeDefiner{
 				Schema: "device-state", Name: routine.name, OwnerMatches: true,
 				OneTextArg: true, Pinned: true, Body: routine.body, Language: routine.language,

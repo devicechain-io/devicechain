@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/conflict"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/payloaddecode"
@@ -43,6 +45,10 @@ func (api *Api) buildProfileSnapshot(ctx context.Context, profileId uint) (datat
 func (api *Api) buildProfileSnapshotDB(db *gorm.DB, profileId uint) (datatypes.JSON, error) {
 	var profile DeviceProfile
 	if err := db.First(&profile, profileId).Error; err != nil {
+		return nil, err
+	}
+	bindingDraft, err := profile.CapabilityDraft()
+	if err != nil {
 		return nil, err
 	}
 	location, err := decodeLocationDeclaration(profile.LocationDeclaration)
@@ -101,7 +107,8 @@ func (api *Api) buildProfileSnapshotDB(db *gorm.DB, profileId uint) (datatypes.J
 		}
 	}
 	raw, err := json.Marshal(ProfileSnapshot{Metrics: metrics, Commands: commands, Rules: rules, Location: location,
-		Configuration: configuration, Decoder: decoder, SemanticPackVersions: semanticPackVersionsFor(bound)})
+		Configuration: configuration, Decoder: decoder, SemanticPackVersions: semanticPackVersionsFor(bound),
+		CapabilityBindings: bindingDraft.Bindings})
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +255,10 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 		return nil, err
 	}
 
+	bindingDraft, err := profile.CapabilityDraft()
+	if err != nil {
+		return nil, err
+	}
 	// Build the candidate bytes before opening the transaction. Protected publishes
 	// rebuild and verify them again inside the transaction under the profile lock.
 	snapshot, err := api.buildProfileSnapshot(ctx, profile.ID)
@@ -346,6 +357,16 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 					return err
 				}
 			}
+		}
+		currentDraft, err := profile.CapabilityDraft()
+		if err != nil {
+			return err
+		}
+		if currentDraft.Revision != bindingDraft.Revision || !slices.Equal(currentDraft.Bindings, newSnap.CapabilityBindings) {
+			return conflict.New("profile capability binding draft changed during publish; read it and retry")
+		}
+		if err := validateActiveProfileBindings(tx, newSnap); err != nil {
+			return err
 		}
 		if err := api.checkActiveRuleCount(ctx, tx, profile.ID, version.Snapshot); err != nil {
 			return err
@@ -606,6 +627,9 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 			return err
 		}
 		profile = locked
+		if err := validateActiveProfileBindings(tx, targetSnap); err != nil {
+			return err
+		}
 		if !api.skipReviewGuardForOldPodTest {
 			if err = applyMaturedPolicyChange(tx, profile.ID, reviewNow()); err != nil {
 				return err
