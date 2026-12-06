@@ -78,6 +78,7 @@ type mqttStoreSnapshot struct {
 	present bool
 	// created is the incarnation's creation time, lastTime the stored time of its last message.
 	created, lastTime time.Time
+	restored          []MqttRestoredEpoch
 	// owned is this instance's owner mark: the fail-closed store in force. marked is either of
 	// this instance's marks (owner or released): the store has platform durables to read.
 	owned, marked bool
@@ -114,6 +115,7 @@ func (v *mqttStoreView) observe(info *nats.StreamInfo, at time.Time) {
 		snap.holder = info.Config.Metadata[mqttFailClosedHolderKey]
 		snap.created = info.Created
 		snap.lastTime = info.State.LastTime
+		snap.restored, _ = MqttRestoredEpochs(info)
 		me := v.nmgr.Microservice.InstanceId
 		snap.owned = me != "" && info.Config.Metadata[mqttFailClosedOwnerKey] == me
 		snap.marked = snap.owned || (me != "" && info.Config.Metadata[mqttFailClosedReleasedKey] == me)
@@ -237,21 +239,29 @@ func (v *mqttStoreView) carriedByStore(suffix string, gatewayHeader string, seq 
 // was taken: an incarnation created at C whose last message was stored at L existed over all
 // of [C, L], so whatever was stored in that span was stored in it. A message outside the
 // current look's window (the newest messages, stored after the look) takes one new look.
-func (v *mqttStoreView) epochOf(stored time.Time) time.Time {
+func (v *mqttStoreView) epochOf(stored time.Time, sequence uint64) time.Time {
 	if stored.IsZero() {
 		return time.Time{}
 	}
-	in := func(s mqttStoreSnapshot) bool {
-		return s.present && !s.created.IsZero() && !stored.Before(s.created) && !stored.After(s.lastTime)
-	}
-	if s := v.current(); in(s) {
-		return s.created
-	}
-	s, err := v.refresh(time.Now())
-	if err != nil || !in(s) {
+	resolve := func(s mqttStoreSnapshot) time.Time {
+		for _, epoch := range s.restored {
+			if epoch.Contains(stored, sequence) {
+				return epoch.Created
+			}
+		}
+		if s.present && !s.created.IsZero() && !stored.Before(s.created) && !stored.After(s.lastTime) {
+			return s.created
+		}
 		return time.Time{}
 	}
-	return s.created
+	if epoch := resolve(v.current()); !epoch.IsZero() {
+		return epoch
+	}
+	s, err := v.refresh(time.Now())
+	if err != nil {
+		return time.Time{}
+	}
+	return resolve(s)
 }
 
 // mqttFailClosedFromMarks reads the direct streams' marks out of the store's metadata.

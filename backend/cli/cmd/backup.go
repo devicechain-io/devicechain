@@ -32,7 +32,11 @@ func newBackupCmd() *cobra.Command {
 			if opts.Destination == "" {
 				return fmt.Errorf("--destination is required")
 			}
+			if opts.Checkpoint && !experimentalStreamRestore() {
+				return fmt.Errorf("--checkpoint requires DCCTL_EXPERIMENTAL_STREAM_RESTORE=1")
+			}
 			opts.InstanceID = args[0]
+			opts.PlanOutput = cmd.OutOrStdout()
 			return backupInstance(cmd.Context(), opts)
 		},
 	}
@@ -40,6 +44,8 @@ func newBackupCmd() *cobra.Command {
 	parent.Flags().StringVar(&opts.KubeContext, "kube-context", "", "Kubernetes context of the installed instance")
 	parent.Flags().StringVar(&opts.NatsURL, "nats-url", "", "Reachable broker URL (default: port-forward)")
 	parent.Flags().StringVar(&opts.BlobDirectory, "blob-directory", "", "Read-only mounted/exported filesystem blob PVC root")
+	parent.Flags().BoolVar(&opts.Checkpoint, "checkpoint", false, "Record experimental coordinated stream recovery evidence")
+	_ = parent.Flags().MarkHidden("checkpoint")
 	var verify bool
 	inspect := &cobra.Command{
 		Use:   "inspect <backup-set-dir>",

@@ -466,6 +466,7 @@ type State struct {
 
 // Step is a single named unit of bootstrap work.
 type Step struct {
+	ID   installflow.StepID
 	Name string
 	Run  func(ctx context.Context, st *State) error
 }
@@ -523,7 +524,7 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 		run.pipelineStepDone(step.Name, st)
-		if st.RecoveryHold && step.Name == "Install instance (Helm)" {
+		if st.RecoveryHold && step.ID == installflow.StepBootstrapHelm {
 			return nil
 		}
 	}
@@ -580,7 +581,7 @@ func NewDefaultPipeline() Pipeline {
 		{Name: "Declare the instance", Run: stepDeclareInstance},
 		{Name: "Render configuration", Run: stepRenderConfig},
 		{Name: "Apply infrastructure", Run: stepInfraApply},
-		{Name: "Install instance (Helm)", Run: stepHelmInstall},
+		{ID: installflow.StepBootstrapHelm, Name: "Install instance (Helm)", Run: stepHelmInstall},
 		{Name: "Wait for readiness", Run: stepWaitReady},
 		// After readiness, so every stream exists and is led. Best effort: see brokerbalance.go.
 		{Name: "Even out broker leadership", Run: stepBrokerRebalance},

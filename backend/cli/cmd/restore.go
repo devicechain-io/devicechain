@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -88,7 +89,10 @@ func newRestoreCmd() *cobra.Command {
 						return err
 					}
 					defer nc.Close()
-					actions, err := verified.RestoreStreams(cmd.Context(), nc, target.Nats.ShardGroups, target.Areas, target.Generation, target.Journal, target.Save)
+					actions, err := verified.RestoreStreams(cmd.Context(), nc, target.Nats.ShardGroups, target.Areas, target.Generation, target.Journal, target.Save,
+						func(ctx context.Context) (backup.RecoveryPoints, error) {
+							return bootstrap.ReadStreamRecoveryPoints(ctx, opts.KubeContext, opts.InstanceID)
+						})
 					if err != nil {
 						return err
 					}
