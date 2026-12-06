@@ -437,7 +437,22 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	defer cancel()
 	// This instance-wide prune walks expired tombstones across tenants. Each locked
 	// update or delete below still names the tenant and token of the tombstone.
-	db := api.RDB.DB(core.WithSystemContext(ctx))
+	systemCtx := core.WithSystemContext(ctx)
+	db := api.RDB.DB(systemCtx)
+	hasCoveredTombstone := func(deadline, cutoff time.Time) (bool, error) {
+		// Use the prune pass's cross-tenant handle for the probe's bounded lookup.
+		queryCtx, cancel := context.WithDeadline(systemCtx, deadline)
+		defer cancel()
+		// Match draining() and the max(deleted_at, drained_at) reuse deadline.
+		var covered DeviceTokenTombstone
+		err := db.WithContext(queryCtx).Select("token").Where("deleted_at <= ? AND NOT awaiting_session_end", cutoff).
+			Where("(drained_at <= ? OR (drained_at IS NULL AND NOT strict_mqtt))", cutoff).
+			Take(&covered).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	var rows []DeviceTokenTombstone
 	if err := db.Where("tenant_id > ? OR (tenant_id = ? AND token > ?)",
 		api.tokenPruneTenant, api.tokenPruneTenant, api.tokenPruneToken).
@@ -468,7 +483,9 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 				if !fenced || api.deletionNow().Before(settledAt) {
 					continue
 				}
-				probeEarly.Do(func() { downstreamProof = api.probeDownstreamDrain(ctx, settledAt) })
+				probeEarly.Do(func() {
+					downstreamProof = api.probeDownstreamDrain(ctx, settledAt, hasCoveredTombstone)
+				})
 				early = downstreamProof
 				if early == nil || early.SettledThrough.Before(settledAt) {
 					continue

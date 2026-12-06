@@ -9,7 +9,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -79,6 +78,17 @@ func ensureTokenDownstreamCheckpoint(db *gorm.DB) error {
 	})
 }
 
+func (checkpoint *deviceTokenDownstreamCheckpoint) load(db *gorm.DB) error {
+	if err := ensureTokenDownstreamCheckpoint(db); err != nil {
+		return err
+	}
+	err := db.Take(checkpoint, tokenDownstreamCheckpointID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	return err
+}
+
 func (checkpoint *deviceTokenDownstreamCheckpoint) save(db *gorm.DB, proof *tokenDownstreamProof) bool {
 	payload, err := json.Marshal(proof)
 	if err != nil {
@@ -112,7 +122,8 @@ func (api *Api) tokenQuarantineRolloutFenceRaised() bool {
 
 // probeDownstreamDrain advances one stream-wide proof for all tombstones settled before its
 // first cut. Only the prune pass calls it, outside the per-token transactions.
-func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time) *tokenDownstreamProof {
+func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time,
+	hasCoveredTombstone func(deadline, cutoff time.Time) (bool, error)) *tokenDownstreamProof {
 	drain, ok := api.TokenQuarantine.(TokenDownstreamDrain)
 	if !ok {
 		return nil
@@ -126,15 +137,13 @@ func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time) *
 		// Reserve most of the remaining pass even when its caller set a shorter deadline.
 		budget = min(budget, time.Until(deadline)/4)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, budget)
+	probeDeadline := time.Now().Add(budget)
+	probeCtx, cancel := context.WithDeadline(ctx, probeDeadline)
 	defer cancel()
-	db := api.RDB.DB(core.WithSystemContext(probeCtx))
-	if err := ensureTokenDownstreamCheckpoint(db); err != nil {
-		return nil
-	}
+	// The instance-wide checkpoint has no tenant column.
+	db := api.RDB.DB(probeCtx)
 	var checkpoint deviceTokenDownstreamCheckpoint
-	err := db.Take(&checkpoint, tokenDownstreamCheckpointID).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := checkpoint.load(db); err != nil {
 		return nil
 	}
 	var proof *tokenDownstreamProof
@@ -149,17 +158,13 @@ func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time) *
 	}
 	if proof != nil && proof.SettledThrough.Before(settledAt) {
 		// Rebase only when no tombstone on any page can still use the old cut.
-		// Match draining() and the max(deleted_at, drained_at) reuse deadline.
 		cutoff := proof.SettledThrough.Add(-tokenDownstreamSettle)
-		var covered DeviceTokenTombstone
-		err := db.Select("token").Where("deleted_at <= ? AND NOT awaiting_session_end", cutoff).
-			Where("(drained_at <= ? OR (drained_at IS NULL AND NOT strict_mqtt))", cutoff).
-			Take(&covered).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			proof = nil
-		case err != nil:
+		covered, err := hasCoveredTombstone(probeDeadline, cutoff)
+		if err != nil {
 			return nil
+		}
+		if !covered {
+			proof = nil
 		}
 	}
 	if proof == nil {
