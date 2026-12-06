@@ -296,6 +296,105 @@ func TestACancelledCheckDoesNotWedgeTheQueue(t *testing.T) {
 	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))))
 }
 
+// The check that started a read stops waiting when its own context ends, as every other check
+// does, while the read it started is still in flight; the read still answers the rest of its
+// batch, and the tenant's next check is answered.
+func TestTheCheckThatStartedAReadStopsWaitingWhenItsContextEnds(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	ctx, cancel := context.WithCancel(context.Background())
+	leader := reads.asyncCheck(ctx, tenantDevice("acme", 1, "tok"))
+	<-rows.inside
+	follower := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	reads.waitQueued(t, "acme", 1)
+	cancel()
+	require.ErrorIs(t, recv(t, leader).err, context.Canceled, "the leader is not held by its read")
+	rows.release()
+	require.Equal(t, checkResult{current: true}, recv(t, follower))
+	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))))
+}
+
+// A failed read fails EVERY check of its batch: none of them is answered "current".
+func TestAFailedReadFailsEveryCheckOfItsBatch(t *testing.T) {
+	rows := newScriptedTokens()
+	for id := uint(1); id <= 3; id++ {
+		rows.set("acme", id, "tok")
+	}
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	<-rows.inside
+	boom := errors.New("boom")
+	rows.mu.Lock()
+	rows.err = boom // the next read fails
+	rows.mu.Unlock()
+	second := reads.asyncCheck(context.Background(), tenantDevice("acme", 2, "tok"))
+	third := reads.asyncCheck(context.Background(), tenantDevice("acme", 3, "tok"))
+	reads.waitQueued(t, "acme", 2)
+	rows.release()
+	require.Equal(t, checkResult{current: true}, recv(t, first))
+	for _, ch := range []<-chan checkResult{second, third} {
+		got := recv(t, ch)
+		require.ErrorIs(t, got.err, boom)
+		require.False(t, got.current)
+	}
+	require.Len(t, rows.recorded(), 2)
+}
+
+// A read that stalls is ended by the read timeout: its checks fail, and the tenant's queue is
+// not held by it, so the next check gets a fresh read.
+func TestAStalledReadFailsItsChecksAndFreesTheQueue(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
+		mu.Lock()
+		calls++
+		stall := calls == 1
+		mu.Unlock()
+		if stall {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return map[uint]string{ids[0]: "tok"}, nil
+	}
+	reads := newDeviceCurrentReads(read)
+	reads.timeout = 50 * time.Millisecond
+	got := recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok")))
+	require.ErrorIs(t, got.err, context.DeadlineExceeded)
+	require.False(t, got.current)
+	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))))
+}
+
+// More checks than one read may name are read in batches of maxDeviceCurrentBatch, in turn,
+// and every one of them is answered.
+func TestMoreChecksThanOneBatchAreReadInTurn(t *testing.T) {
+	const queued = maxDeviceCurrentBatch + 1
+	rows := newScriptedTokens()
+	for id := uint(0); id <= queued; id++ {
+		rows.set("acme", id, "tok")
+	}
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 0, "tok"))
+	<-rows.inside
+	var waiting []<-chan checkResult
+	for id := uint(1); id <= queued; id++ {
+		waiting = append(waiting, reads.asyncCheck(context.Background(), tenantDevice("acme", id, "tok")))
+	}
+	reads.waitQueued(t, "acme", queued)
+	rows.release()
+	require.Equal(t, checkResult{current: true}, recv(t, first))
+	for _, ch := range waiting {
+		require.Equal(t, checkResult{current: true}, recv(t, ch))
+	}
+	got := rows.recorded()
+	require.Len(t, got, 3)
+	require.Len(t, got[1].ids, maxDeviceCurrentBatch)
+	require.Len(t, got[2].ids, 1)
+}
+
 // The model read the resolver uses: one statement, scoped to the tenant it is given, answering
 // each existing device's current token.
 func TestCurrentDeviceTokensReadsOneTenantInOneStatement(t *testing.T) {

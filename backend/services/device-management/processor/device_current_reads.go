@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -20,6 +21,13 @@ type currentTokensRead func(ctx context.Context, tenant string, ids []uint) (map
 // resolver; the bound keeps a misconfigured pool from building an unbounded IN list, and keeps
 // the number of distinct statement shapes small.
 const maxDeviceCurrentBatch = 64
+
+// deviceCurrentReadTimeout bounds one read. A read answers several resolvers' checks, so it
+// cannot run under any one of their contexts; this bound is what stops a stalled statement
+// from holding the tenant's queue (and so every later check of that tenant) indefinitely. A
+// read that outlives it fails its checks, as a failed per-event read did, and the queue moves
+// on to a fresh read. Each check also stops waiting when its own context ends.
+const deviceCurrentReadTimeout = 15 * time.Second
 
 // deviceCurrentReads answers "does this device still hold its token" for every resolver of the
 // pool, ONE STATEMENT PER READ rather than one per event.
@@ -37,7 +45,8 @@ const maxDeviceCurrentBatch = 64
 // A tenant's checks are read together and never with another tenant's: the statement is
 // tenant-scoped (and placed on the tenant's shard), like the per-event read it replaces.
 type deviceCurrentReads struct {
-	read currentTokensRead
+	read    currentTokensRead
+	timeout time.Duration
 
 	mu      sync.Mutex
 	tenants map[string]*deviceCurrentQueue
@@ -60,7 +69,7 @@ type deviceCurrentCheck struct {
 }
 
 func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
-	return &deviceCurrentReads{read: read, tenants: map[string]*deviceCurrentQueue{}}
+	return &deviceCurrentReads{read: read, timeout: deviceCurrentReadTimeout, tenants: map[string]*deviceCurrentQueue{}}
 }
 
 // check answers whether the device still holds its token, from a read that starts after it
@@ -76,15 +85,12 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 	}
 	q.waiting = append(q.waiting, c)
 	r.mu.Unlock()
-	lead := !running
-	if lead {
-		// This check's own read runs on this goroutine. Whatever queued meanwhile is read by a
-		// drain it hands the queue to, so this resolver never waits on other resolvers' checks.
-		ctx := context.WithoutCancel(ctx)
-		r.answer(ctx, tenant, r.take(tenant))
-		if next := r.take(tenant); next != nil {
-			go r.drain(ctx, tenant, next)
-		}
+	if !running {
+		// This check starts the tenant's reads. They run on a drain goroutine, not here, so
+		// this check, like every other, stops waiting when its own context ends, and none
+		// of the reads runs under its context (it answers other checks too). The drain keeps
+		// this context's values, not its cancellation or deadline.
+		go r.drain(context.WithoutCancel(ctx), tenant)
 	}
 	select {
 	case <-c.done:
@@ -111,9 +117,11 @@ func (r *deviceCurrentReads) take(tenant string) []*deviceCurrentCheck {
 	return batch
 }
 
-// drain reads the tenant's queue, one statement per batch, until it is empty.
-func (r *deviceCurrentReads) drain(ctx context.Context, tenant string, batch []*deviceCurrentCheck) {
-	for ; batch != nil; batch = r.take(tenant) {
+// drain reads the tenant's queue, one statement per batch, until it is empty. It is the queue's
+// only owner while it runs: a check that finds the queue present joins it, and the next check
+// after drain gives the tenant up starts a new drain.
+func (r *deviceCurrentReads) drain(ctx context.Context, tenant string) {
+	for batch := r.take(tenant); batch != nil; batch = r.take(tenant) {
 		r.answer(ctx, tenant, batch)
 	}
 }
@@ -128,7 +136,9 @@ func (r *deviceCurrentReads) answer(ctx context.Context, tenant string, batch []
 			ids = append(ids, c.id)
 		}
 	}
-	tokens, err := r.read(core.WithTenant(ctx, tenant), tenant, ids)
+	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), r.timeout)
+	tokens, err := r.read(ctx, tenant, ids)
+	cancel()
 	for _, c := range batch {
 		if err != nil {
 			c.err = err
