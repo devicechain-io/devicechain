@@ -26,6 +26,7 @@ type streamBounds struct {
 type streamArchiveEvidence struct {
 	bounds    streamBounds
 	consumers map[string][sha256.Size]byte
+	progress  map[string]CheckpointDurable
 }
 
 type streamArchiveMessage struct {
@@ -76,6 +77,7 @@ func openStreamArchive(ctx context.Context, r io.Reader) (*streamArchiveReader, 
 	evidence := streamArchiveEvidence{
 		bounds:    streamBounds{state.First, state.Last, state.Messages},
 		consumers: make(map[string][sha256.Size]byte),
+		progress:  make(map[string]CheckpointDurable),
 	}
 	for range state.Consumers {
 		if err := ctx.Err(); err != nil {
@@ -105,6 +107,17 @@ func openStreamArchive(ctx context.Context, r io.Reader) (*streamArchiveReader, 
 			return nil, err
 		}
 		evidence.consumers[name] = sha256.Sum256(data)
+		var state struct {
+			Floor struct {
+				Consumer uint64 `json:"consumer_seq"`
+				Stream   uint64 `json:"stream_seq"`
+			} `json:"ack_floor"`
+			Pending map[string]json.RawMessage `json:"pending"`
+		}
+		if err := json.Unmarshal(consumer.State, &state); err != nil {
+			return nil, fmt.Errorf("decode native consumer %q progress: %w", name, err)
+		}
+		evidence.progress[name] = CheckpointDurable{state.Floor.Consumer, state.Floor.Stream, len(state.Pending)}
 	}
 
 	digest := sha256.New()

@@ -31,6 +31,53 @@ import (
 // installation set. Omission keeps the legacy behavior of requiring every
 // declared checkpoint stream.
 func Create(ctx context.Context, nc *nats.Conn, instance, destination string, blobs func(context.Context, io.Writer) error, shards *config.NatsShardGroupsConfiguration, enabledAreas ...[]string) error {
+	return create(ctx, nc, instance, destination, blobs, shards, nil, nil, enabledAreas...)
+}
+
+// CreateCheckpoint exports the same set as Create and publishes checkpoint
+// evidence only after both databases and the broker passed verification.
+// If evidence failed, evidenceErr explains why the exported set is uncoordinated.
+func CreateCheckpoint(ctx context.Context, nc *nats.Conn, instance, destination string, blobs func(context.Context, io.Writer) error,
+	shards *config.NatsShardGroupsConfiguration, areas []string,
+	begin func(context.Context) (CheckpointCut, func(context.Context) error, error),
+) (checkpoint *Checkpoint, evidenceErr, exportErr error) {
+	streams, evidenceErr := checkpointInventory(ctx, nc, instance, shards)
+	var verifyHold func(context.Context) error
+	if evidenceErr == nil {
+		var cut CheckpointCut
+		cut, verifyHold, evidenceErr = begin(ctx)
+		if evidenceErr == nil {
+			checkpoint = &Checkpoint{CheckpointCut: cut, Streams: streams}
+		}
+	}
+	verify := func(ctx context.Context, root *os.Root, js nats.JetStreamContext, m *Manifest) error {
+		checkpoint.SetDigest, evidenceErr = m.payloadDigest()
+		if evidenceErr == nil {
+			evidenceErr = m.validateCheckpoint(checkpoint)
+		}
+		if evidenceErr != nil {
+			return nil
+		}
+		evidenceErr = verifyCheckpointStreams(ctx, root, js, *m, checkpoint)
+		if evidenceErr == nil {
+			evidenceErr = verifyHold(ctx)
+		}
+		if evidenceErr != nil {
+			return nil
+		}
+		return writeCheckpoint(destination, m, checkpoint)
+	}
+	exportErr = create(ctx, nc, instance, destination, blobs, shards, checkpoint, verify, areas)
+	if evidenceErr != nil || exportErr != nil {
+		checkpoint = nil
+	}
+	return
+}
+
+func create(ctx context.Context, nc *nats.Conn, instance, destination string, blobs func(context.Context, io.Writer) error,
+	shards *config.NatsShardGroupsConfiguration, checkpoint *Checkpoint,
+	verifyCheckpoint func(context.Context, *os.Root, nats.JetStreamContext, *Manifest) error, enabledAreas ...[]string,
+) error {
 	if instance == "" || filepath.Base(instance) != instance || instance == "." || instance == ".." || destination == "" || blobs == nil {
 		return fmt.Errorf("instance, new destination and blob exporter are required")
 	}
@@ -136,6 +183,11 @@ func Create(ctx context.Context, nc *nats.Conn, instance, destination string, bl
 	for _, entry := range m.Entries {
 		if err := verify(root, entry); err != nil {
 			return fmt.Errorf("verify exported %q: %w", entry.Name, err)
+		}
+	}
+	if checkpoint != nil {
+		if err := verifyCheckpoint(ctx, root, js, &m); err != nil {
+			return err
 		}
 	}
 	data, err := json.MarshalIndent(m, "", "  ")

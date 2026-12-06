@@ -31,6 +31,7 @@ import (
 
 type backupOptions struct {
 	InstanceID, KubeContext, Destination, NatsURL, BlobDirectory string
+	Checkpoint                                                   bool
 	RestorePlan                                                  *backup.RestorePlan
 	PlanOutput                                                   io.Writer
 }
@@ -103,6 +104,36 @@ func backupInstance(ctx context.Context, opts backupOptions) error {
 			return err
 		}
 		return backup.WritePlan(opts.PlanOutput, actions)
+	}
+	if opts.Checkpoint {
+		var release func()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		checkpoint, evidenceErr, err := backup.CreateCheckpoint(ctx, nc, opts.InstanceID, opts.Destination, export,
+			cfg.Infrastructure.Nats.ShardGroups, areas, func(ctx context.Context) (backup.CheckpointCut, func(context.Context) error, error) {
+				if opts.NatsURL != "" {
+					return backup.CheckpointCut{}, nil, fmt.Errorf("checkpoint requires the instance's Kubernetes broker connection")
+				}
+				cut, verify, cleanup, err := bootstrap.BeginStreamCheckpoint(ctx, opts.KubeContext, opts.InstanceID, string(decl.UID))
+				release = cleanup
+				return cut, verify, err
+			})
+		if err != nil {
+			return err
+		}
+		if evidenceErr != nil {
+			// The set is written and usable as an ordinary backup, but the checkpoint that was
+			// asked for does not exist, so the command must not report success.
+			return fmt.Errorf("backup written to %s without a usable checkpoint: %w", opts.Destination, evidenceErr)
+		}
+		points := checkpoint.Databases
+		_, err = fmt.Fprintf(opts.PlanOutput, "Verified checkpoint %s\n  --restore-rdb-from %s --restore-rdb-at %s\n  --restore-tsdb-from %s --restore-tsdb-at %s\n",
+			checkpoint.ID, points.Relational.Archive, points.Relational.At.Format(time.RFC3339Nano),
+			points.EventStore.Archive, points.EventStore.At.Format(time.RFC3339Nano))
+		return err
 	}
 	return backup.Create(ctx, nc, opts.InstanceID, opts.Destination, export, cfg.Infrastructure.Nats.ShardGroups, areas)
 }

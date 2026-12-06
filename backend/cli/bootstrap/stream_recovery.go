@@ -371,15 +371,27 @@ func WithHeldStreamTarget(ctx context.Context, kubeContext, instance string, app
 	return run(target)
 }
 
-// ResumeStreamRecovery checks the receipt while holding the same claim that
-// protects apply. Slice 3 supplies the evidence needed to publish workloads.
+// ResumeStreamRecovery evaluates the held receipt under the apply claim.
 func ResumeStreamRecovery(ctx context.Context, kubeContext, instance string) error {
 	return WithHeldStreamTarget(ctx, kubeContext, instance, true, func(target HeldStreamTarget) error {
-		return checkRecoveryResume(target.Journal, target.Generation)
+		return checkRecoveryResume(target.Journal, target.Generation, func(cut backup.CheckpointCut) error {
+			points, err := ReadStreamRecoveryPoints(ctx, kubeContext, instance)
+			if err != nil {
+				return err
+			}
+			if err := cut.CheckRecovered(points); err != nil {
+				return err
+			}
+			db, err := openCheckpointDatabases(ctx, kubeContext, instance)
+			if err != nil {
+				return err
+			}
+			return db.verifyPurgeEvidence(ctx, cut)
+		})
 	})
 }
 
-func checkRecoveryResume(journal backup.StreamJournal, generation string) error {
+func checkRecoveryResume(journal backup.StreamJournal, generation string, verify func(backup.CheckpointCut) error) error {
 	if !journal.Complete || journal.Set == "" || journal.Generation != generation || len(journal.Streams) == 0 {
 		return fmt.Errorf("stream recovery receipt is incomplete")
 	}
@@ -388,5 +400,14 @@ func checkRecoveryResume(journal backup.StreamJournal, generation string) error 
 			return fmt.Errorf("stream recovery receipt is incomplete")
 		}
 	}
-	return fmt.Errorf("recovery remains held pending coordinated checkpoint and tenant erasure validation")
+	if journal.Checkpoint == nil || journal.Checkpoint.ID == "" || journal.Checkpoint.At.IsZero() || journal.Checkpoint.SetDigest == "" {
+		return fmt.Errorf("stream evidence missing: receipt has no usable checkpoint")
+	}
+	if verify == nil {
+		return fmt.Errorf("off-cluster purge evidence missing")
+	}
+	if err := verify(*journal.Checkpoint); err != nil {
+		return err
+	}
+	return fmt.Errorf("recovery remains held pending the slice-4 release proof")
 }

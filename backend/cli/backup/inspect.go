@@ -37,6 +37,7 @@ type Manifest struct {
 	// and on every manifest written before backups knew about groups.
 	ShardGroups *ShardGroups `json:"shard_groups,omitempty"`
 	Entries     []Entry      `json:"entries"`
+	Checkpoint  *Checkpoint  `json:"-"`
 }
 
 // Entry describes one opaque snapshot. Kind is stream, bucket, or object-store.
@@ -84,6 +85,12 @@ func Inspect(dir string) (*Manifest, error) {
 		return nil, err
 	}
 	for _, entry := range m.Entries {
+		if entry.isCheckpoint() {
+			if err := readCheckpoint(root, &m, entry); err != nil {
+				return nil, fmt.Errorf("verify stream checkpoint: %w", err)
+			}
+			continue
+		}
 		if err := verify(root, entry); err != nil {
 			return nil, fmt.Errorf("%s %q snapshot %q: %w", entry.Kind, entry.Name, entry.Snapshot, err)
 		}

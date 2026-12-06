@@ -6,6 +6,7 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/klauspost/compress/s2"
 	"github.com/nats-io/nats-server/v2/server"
@@ -29,6 +31,8 @@ import (
 func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	const first = "sample_inbound-events"
 	const last = "$MQTT_msgs"
+	const owner = "io.devicechain.mqtt-fail-closed.owner"
+	const from = "io.devicechain.mqtt-fail-closed.from.device-events-capture"
 	areas := restoreTestAreas(t)
 	p := &RestorePlan{
 		instance: "sample", dir: t.TempDir(),
@@ -56,9 +60,15 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	live, err := admin.JetStream()
 	require.NoError(t, err)
 	var lastBytes []byte
+	var mqttAtSource CheckpointStream
+	var originalID string
 	for i, name := range []string{first, last} {
 		subject := fmt.Sprintf("input.%d", i)
-		_, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{subject}})
+		cfg := nats.StreamConfig{Name: name, Subjects: []string{subject}}
+		if name == last {
+			cfg.Metadata = map[string]string{owner: "sample", from: "3"}
+		}
+		_, err := js.AddStream(&cfg)
 		require.NoError(t, err)
 		_, err = js.Publish(subject, []byte("checkpoint payload"))
 		require.NoError(t, err)
@@ -66,9 +76,18 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 		require.NoError(t, streamBundle(t.Context(), source, name, &buf))
 		p.manifest.Entries = append(p.manifest.Entries, writeStreamEntry(t, p.dir, name, buf.Bytes()))
 		lastBytes = buf.Bytes()
+		if name == last {
+			info, err := js.StreamInfo(last)
+			require.NoError(t, err)
+			mqttAtSource, err = captureCheckpointStream(t.Context(), js, info)
+			require.NoError(t, err)
+			originalID = messaging.MqttMessageStoreDedupID("tenant", info.Created, 1)
+		}
 	}
+	fixtureCheckpoint(t, p)
 	var journal StreamJournal
 	writes := 0
+	p.manifest.Checkpoint.Streams[last] = mqttAtSource
 	crash := false
 	save := func(next StreamJournal) error {
 		writes++
@@ -81,7 +100,7 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 		return nil
 	}
 
-	plan, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil)
+	plan, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil, fixtureReadPoints)
 	require.NoError(t, err)
 	require.Len(t, plan, 2)
 	require.Equal(t, "create", plan[0].Action)
@@ -89,7 +108,7 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 
 	p.manifest.Entries[1] = writeStreamEntry(t, p.dir, last, []byte("invalid archive with a valid digest"))
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "preflight stream")
 	require.Zero(t, writes)
 	_, err = live.StreamInfo(first)
@@ -98,7 +117,7 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 
 	_, err = live.AddStream(&nats.StreamConfig{Name: last})
 	require.NoError(t, err)
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "without verified restore evidence")
 	require.Zero(t, writes)
 	_, err = live.StreamInfo(first)
@@ -106,17 +125,17 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	require.NoError(t, live.DeleteStream(last))
 
 	crash = true
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "interrupted after recording first stream")
 	require.False(t, journal.Complete)
 	require.NotEmpty(t, journal.Streams[first])
 	_, err = live.StreamInfo(last)
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	crash = false
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "other-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "other-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "different backup or broker generation")
 
-	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.NoError(t, err)
 	require.Equal(t, "skip", actions[0].Action)
 	require.Equal(t, "create", actions[1].Action)
@@ -124,8 +143,18 @@ func TestRestoreStreamsPreflightAndRetry(t *testing.T) {
 	msg, err := live.GetMsg(last, 1)
 	require.NoError(t, err)
 	require.Equal(t, "checkpoint payload", string(msg.Data))
+	info, err := live.StreamInfo(last)
+	require.NoError(t, err)
+	require.NotEqual(t, *mqttAtSource.Incarnation, info.Created)
+	require.Equal(t, "sample", info.Config.Metadata[owner])
+	require.Equal(t, "3", info.Config.Metadata[from])
+	epochs, err := messaging.MqttRestoredEpochs(info)
+	require.NoError(t, err)
+	require.Len(t, epochs, 1)
+	require.True(t, epochs[0].Contains(msg.Time, msg.Sequence))
+	require.Equal(t, originalID, messaging.MqttMessageStoreDedupID("tenant", epochs[0].Created, msg.Sequence))
 	require.NoError(t, live.PurgeStream(first))
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "archived messages or sequences differ")
 }
 
@@ -150,13 +179,14 @@ func TestRestoreStreamsAllowsMessagesAgedOutSinceBackup(t *testing.T) {
 		Instance: "sample", Tenant: "*", EnabledAreas: areas,
 	}}
 	p.manifest.Entries = []Entry{writeStreamEntry(t, p.dir, name, bundle)}
+	fixtureCheckpoint(t, p)
 	var journal StreamJournal
 	save := func(next StreamJournal) error {
 		journal = next
 		return nil
 	}
 
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.NoError(t, err)
 	require.True(t, journal.Complete)
 	live, err := target.JetStream()
@@ -169,11 +199,11 @@ func TestRestoreStreamsAllowsMessagesAgedOutSinceBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, newer, got)
 
-	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.NoError(t, err)
 	require.Equal(t, "skip", actions[0].Action)
 	require.NoError(t, live.DeleteMsg(name, 2))
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil, fixtureReadPoints)
 	require.ErrorContains(t, err, "archived messages or sequences differ")
 }
 
@@ -231,6 +261,7 @@ func TestRestoreStreamsReverifiesLiveStreamAfterJournalSaveFailure(t *testing.T)
 	var bundle bytes.Buffer
 	require.NoError(t, streamBundle(t.Context(), source, name, &bundle))
 	p.manifest.Entries = []Entry{writeStreamEntry(t, p.dir, name, bundle.Bytes())}
+	fixtureCheckpoint(t, p)
 	var journal StreamJournal
 	writes := 0
 	failVerificationSave := true
@@ -246,7 +277,7 @@ func TestRestoreStreamsReverifiesLiveStreamAfterJournalSaveFailure(t *testing.T)
 		journal = persisted
 		return nil
 	}
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "transient journal save failure")
 	require.Equal(t, map[string]string{name: ""}, journal.Streams)
 	require.False(t, journal.Complete)
@@ -257,7 +288,7 @@ func TestRestoreStreamsReverifiesLiveStreamAfterJournalSaveFailure(t *testing.T)
 	require.NoError(t, err)
 	failVerificationSave = false
 
-	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil)
+	actions, err := p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, nil, fixtureReadPoints)
 	require.NoError(t, err)
 	require.Equal(t, "skip", actions[0].Action)
 	require.Equal(t, map[string]string{name: ""}, journal.Streams)
@@ -267,14 +298,14 @@ func TestRestoreStreamsReverifiesLiveStreamAfterJournalSaveFailure(t *testing.T)
 	drifted.Description = "changed after failed save"
 	_, err = live.UpdateStream(&drifted)
 	require.NoError(t, err)
-	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	_, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.ErrorContains(t, err, "restored configuration differs")
 	require.Equal(t, 2, writes)
 	require.Equal(t, map[string]string{name: ""}, journal.Streams)
 	_, err = live.UpdateStream(&info.Config)
 	require.NoError(t, err)
 
-	actions, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save)
+	actions, err = p.RestoreStreams(t.Context(), target, nil, areas, "broker-generation", journal, save, fixtureReadPoints)
 	require.NoError(t, err)
 	require.Equal(t, "skip", actions[0].Action)
 	require.Equal(t, streamIncarnation(info), journal.Streams[name])
@@ -317,4 +348,8 @@ func writeStreamEntry(t *testing.T, dir, name string, data []byte) Entry {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, path), data, 0o600))
 	sum, size := sha256.Sum256(data), int64(len(data))
 	return Entry{Kind: "stream", Name: name, Snapshot: path, SizeBytes: &size, SHA256: hex.EncodeToString(sum[:])}
+}
+
+func fixtureReadPoints(context.Context) (RecoveryPoints, error) {
+	return fixtureRecoveryPoints(), nil
 }

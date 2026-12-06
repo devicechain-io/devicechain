@@ -23,6 +23,7 @@ import (
 // Verified entries carry the restored stream's broker-assigned creation time.
 // An empty entry means an attempt started and its result is ambiguous.
 type StreamJournal struct {
+	Checkpoint *CheckpointCut    `json:"checkpoint,omitempty"`
 	Set        string            `json:"set"`
 	Generation string            `json:"generation"`
 	Streams    map[string]string `json:"streams"`
@@ -64,9 +65,12 @@ func StreamRestorePermissions(instance string, shards *config.NatsShardGroupsCon
 // requires the recorded incarnation whenever one was confirmed.
 // Workload release requires independent database and tenant-erasure evidence.
 func (p *RestorePlan) RestoreStreams(ctx context.Context, nc *nats.Conn, shards *config.NatsShardGroupsConfiguration, areas []string,
-	generation string, journal StreamJournal, save func(StreamJournal) error) ([]Action, error) {
+	generation string, journal StreamJournal, save func(StreamJournal) error, read func(context.Context) (RecoveryPoints, error)) ([]Action, error) {
 	if p == nil || p.manifest == nil || p.manifest.Instance != p.instance || p.manifest.Tenant != "*" || generation == "" {
 		return nil, fmt.Errorf("verified original instance and held broker generation required")
+	}
+	if err := p.checkStreamCheckpoint(ctx, save != nil, read); err != nil {
+		return nil, err
 	}
 	if err := validateAreas(areas); err != nil {
 		return nil, err
@@ -93,6 +97,9 @@ func (p *RestorePlan) RestoreStreams(ctx context.Context, nc *nats.Conn, shards 
 	if journal.Set != set || journal.Generation != generation || journal.Streams == nil {
 		return nil, fmt.Errorf("stream restore journal belongs to a different backup or broker generation")
 	}
+	if cp := p.manifest.Checkpoint; cp != nil {
+		journal.Checkpoint = &cp.CheckpointCut
+	}
 
 	root, err := os.OpenRoot(p.dir)
 	if err != nil {
@@ -118,6 +125,11 @@ func (p *RestorePlan) RestoreStreams(ctx context.Context, nc *nats.Conn, shards 
 		archive, err := prepareStreamBundle(ctx, e.Name, f, *e.SizeBytes)
 		if err != nil {
 			return nil, fmt.Errorf("preflight stream %q: %w", e.Name, err)
+		}
+		if cp := p.manifest.Checkpoint; cp != nil {
+			if err := archive.bindCheckpoint(ctx, e.Name, cp.Streams[e.Name]); err != nil {
+				return nil, err
+			}
 		}
 		archives[e.Name] = archive
 	}

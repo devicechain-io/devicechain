@@ -5,14 +5,43 @@ package messaging
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/streams"
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRestoredMQTTStoreRetainsForwardingIdentityAndCopySelection(t *testing.T) {
+	nmgr := failClosedManager(t, nil, nil, guardInstance, true)
+	view := nmgr.mqttView()
+	original := time.Now().Add(-time.Hour)
+	appended := original.Add(time.Minute)
+	source := &nats.StreamInfo{Created: original, State: nats.StreamState{LastTime: appended, LastSeq: 7},
+		Config: nats.StreamConfig{Metadata: map[string]string{
+			mqttFailClosedOwnerKey: guardInstance,
+			mqttFailClosedFromKeyPrefix + streams.DeviceEventsCapture: "3",
+		}}}
+	view.observe(source, time.Now())
+	before := MqttMessageStoreDedupID(guardTenant, view.epochOf(appended, 7), 7)
+	require.NotEmpty(t, before)
+	restored := *source
+	restored.Created = original.Add(30 * time.Minute)
+	raw, err := json.Marshal([]MqttRestoredEpoch{{Created: original, LastTime: appended, First: 4, Last: 7}})
+	require.NoError(t, err)
+	restored.Config.Metadata[MqttRestoredEpochKey] = string(raw)
+	restored.State.LastSeq = 8
+	restored.State.LastTime = restored.Created.Add(time.Minute)
+	view.observe(&restored, time.Now())
+	require.Equal(t, before, MqttMessageStoreDedupID(guardTenant, view.epochOf(appended, 7), 7))
+	require.Equal(t, restored.Created, view.epochOf(restored.State.LastTime, 8))
+	require.True(t, view.carriedByStore(streams.DeviceEventsCapture, "1", 4))
+	require.False(t, view.carriedByStore(streams.DeviceEventsCapture, "1", 3))
+}
 
 // 🔑 A STALE LOOK NAMES NO EPOCH FOR A MESSAGE STORED AFTER IT. The reader's last look at the
 // store can be of an incarnation that has since been deleted and created again (the watch has
@@ -49,7 +78,7 @@ func TestAStaleLookDoesNotLendItsEpochToANewerIncarnation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, old.created, nmgr.mqttView().current().created, "premise: the view's look is still the old one")
 
-	require.Equal(t, si.Created, nmgr.mqttView().epochOf(m.Time),
+	require.Equal(t, si.Created, nmgr.mqttView().epochOf(m.Time, m.Sequence),
 		"a message of the new incarnation was given the stale look's epoch")
 }
 

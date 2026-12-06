@@ -136,7 +136,7 @@ func (r *natsReader) storeHandOut(nm *nats.Msg, msg *Message, seq uint64, append
 		}
 	}
 	if tenant, ok := ParseTenantFromSubject(msg.Subject); ok {
-		msg.DedupID = MqttMessageStoreDedupID(tenant, r.nmgr.mqttView().epochOf(appended), seq)
+		msg.DedupID = MqttMessageStoreDedupID(tenant, r.nmgr.mqttView().epochOf(appended, seq), seq)
 	}
 	return true
 }
