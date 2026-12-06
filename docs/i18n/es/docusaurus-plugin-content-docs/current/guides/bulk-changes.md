@@ -111,6 +111,35 @@ Resolver, y crear una reversión con una anulación, requieren tu propio inicio 
 
 dcctl inicia sesión al empezar el comando, por lo que un código pasado con `--otp` suele ser lo bastante reciente. Si el servidor aún pide uno más reciente (por ejemplo, porque el inicio de sesión usó un código de recuperación, que aquí no cuenta), el comando vuelve a iniciar sesión una vez y pide un nuevo código de autenticación en el terminal. Sin terminal, se detiene e indica `--otp`: vuelve a ejecutar el comando con un código nuevo. La solicitud solo se reenvía tras ese rechazo, que no escribe nada.
 
+## Evidencia firmada (Preview) {#signed-evidence}
+
+La evidencia de un cambio masivo se puede exportar como un único archivo firmado: su contrato y aprobaciones, cada destino con su resultado de envío y de liquidación, y su diario, capturados de una vista coherente de lo que registró la instancia. Un auditor verifica el archivo sin conexión, sin acceso a la instancia. Un cambio `DISPATCHED` o `ABORTED` se puede exportar mientras se conserve su evidencia; una evidencia `OPEN` significa que algunos resultados aún pueden liquidarse, y una exportación posterior los recoge. El archivo contiene los valores de configuración aprobados y los nombres de las personas que propusieron y aprobaron el cambio, así que guárdelo como guardaría esos registros.
+
+**El operador de la instancia configura el emisor una vez y entrega su confianza.** Inicie sesión con una identidad que tenga `settings:write` (inicialización) o `settings:read` (confianza); no se selecciona ningún tenant:
+
+```bash
+dcctl bulk-change evidence initialize --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+dcctl bulk-change evidence trust --out trust.json --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+```
+
+Hasta que se ejecute `initialize`, toda exportación se rechaza con `EVIDENCE_UNAVAILABLE`. `trust` imprime el ID del emisor y escribe el documento de confianza público: las claves de evidencia de la instancia, con cuándo se activó, retiró o revocó cada una. Entregue el documento y el ID del emisor a los auditores por un canal propio, no a través de la instancia que están comprobando. Vuelva a obtenerlo y a entregarlo después de cualquier cambio de clave y después de una restauración: una clave revocada solo falla la verificación para un verificador cuyo documento de confianza indique que está revocada. Restaurar una copia de seguridad antigua puede devolver un registro de claves antiguo; compare el documento de confianza de la instancia restaurada con el último que entregó antes de reanudar las exportaciones. Las mismas operaciones están en la API de administración de device-management, `/api/device-management/admin/graphql`, que solo acepta tokens de identidad.
+
+**Un miembro del tenant exporta.** Necesita `device:read` y `fleet:export-evidence`, una membresía en todo el tenant y HTTPS:
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT --server dc.example.com --tls --email you@example.com --password "$DC_PASSWORD"
+```
+
+El archivo se escribe en `--out` solo cuando ha llegado completo y nombra su tenant y ese cambio; una descarga fallida o interrumpida deja `--out` como estaba. `EVIDENCE_BUSY` significa que la instancia ya está preparando otras exportaciones; vuelva a intentarlo en breve. **still upgrading; retry** significa que la solicitud llegó a una réplica que todavía no sirve evidencia.
+
+**Un auditor verifica**, con el documento de confianza y el ID del emisor del operador y el tenant al que debe pertenecer el archivo:
+
+```bash
+dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+`verify` solo lee archivos locales. Termina con un estado distinto de cero ante cualquier fallo y, solo después de superar todas las comprobaciones, imprime el emisor, el tenant, el cambio, la hora de captura, el estado de la evidencia y el ID del documento de confianza usado. La firma atestigua lo que la instancia registró en el momento de la captura, según el reloj del emisor; no es una declaración de los dispositivos.
+
 ## Dimensionamiento {#sizing}
 
 Ejecutar cambios masivos añade carga de escritura a la base de datos relacional (Postgres). Medido con un tenant al límite de 50 envíos por segundo, el primario de Postgres vació su registro de escritura anticipada (WAL) aproximadamente un 40 % más a menudo y usó alrededor de 0,3 núcleos de CPU más. La carga de NATS JetStream no cambió.
