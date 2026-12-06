@@ -536,6 +536,12 @@ type TenantGovernance {
     """
     # Read by device-management when an integration is created.
     integrationsPerTenant: Int
+
+    """
+    Maximum concurrent GraphQL subscriptions for this tenant across serving replicas,
+    as set by its tier. Null means the instance subscription allowance applies.
+    """
+    subscriptionsPerTenant: Int
     """
     Where the tenant is in its deletion lifecycle: `active` for a normal tenant, or
     `purging` once the tenant has been deleted and its data is being erased. Never null.

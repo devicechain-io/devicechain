@@ -108,7 +108,7 @@ func validateAreaLoginForDrop(ctx context.Context, q instanceDBQuerier, instance
 	if err := l.refuseIfNotDcctlsAreaLogin(role); err != nil {
 		return role, true, err
 	}
-	if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
+	if err := refuseAreaLoginGrants(ctx, q, role, instance, false); err != nil {
 		return role, true, err
 	}
 	return role, true, nil

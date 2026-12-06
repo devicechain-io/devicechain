@@ -47,9 +47,9 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: 'Which job to run: all, design (TestCostGate*) or acceptance (TestCostAcceptance)'
+        description: 'Which job to run: all, design, acceptance, or reported-counts'
         type: choice
-        options: [all, design, acceptance]
+        options: [all, design, acceptance, reported-counts]
         default: all
       devices_per_tenant:
         description: 'Acceptance only: devices per tenant (empty = the shipped 500,000)'
@@ -202,5 +202,88 @@ jobs:
         with:
           name: intent-acceptance-report
           path: intent-acceptance-report
+          if-no-files-found: warn
+          retention-days: 30
+
+  reported-counts:
+    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'reported-counts'
+    name: Reported counts (PostgreSQL ${{ matrix.pg }})
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 17]
+    timeout-minutes: 120
+    env:
+      DC_IT_PGHOST: localhost
+      DC_IT_PGUSER: postgres
+      DC_IT_PGPASSWORD: postgres
+      DC_IT_INTENT_COST_REPORT: ${{ github.workspace }}/intent-reported-counts-report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - name: Build the PostgreSQL 17 operand
+        if: matrix.pg == 17
+        run: deploy/images/timescaledb/build.sh operand:ci
+
+      - name: Seed and measure reported counts
+        working-directory: backend/services/device-management
+        env:
+          PG_MAJOR: ${{ matrix.pg }}
+          PG16_IMAGE: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        run: |
+          set -o pipefail
+          container=dc-intent-count-cost
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          if [[ "$PG_MAJOR" == 17 ]]; then
+            source ../../../deploy/images/timescaledb/standalone.sh
+            # Reuse the existing operand bootstrap on first start. Subsequent starts
+            # open the seeded data directory.
+            # shellcheck disable=SC2016 # expands inside the container, not here
+            resume='if test -s /tmp/pgdata/PG_VERSION; then exec "$(pg_config --bindir)/postgres" -D /tmp/pgdata; fi'
+            docker run -d --name "$container" --shm-size=2g -p 127.0.0.1::5432 --entrypoint bash operand:ci \
+              -lc "$resume"$'\n'"$(dc_operand_bootstrap_cmd)"
+          else
+            docker run -d --name "$container" --shm-size=2g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=postgres "$PG16_IMAGE"
+          fi
+          DC_IT_PGPORT="$(docker port "$container" 5432/tcp | cut -d: -f2)"
+          export DC_IT_PGPORT
+          wait_for_postgres() {
+            for _ in {1..60}; do
+              if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres; then
+                return 0
+              fi
+              sleep 1
+            done
+            docker logs "$container"
+            return 1
+          }
+          wait_for_postgres
+          mkdir -p "$DC_IT_INTENT_COST_REPORT"
+          export DC_IT_INTENT_COUNTS_COST=seed
+          go test -tags integration -count=1 -p 1 -timeout 80m -v -run '^TestCostReportedCounts$' ./internal/intentseam/ \
+            2>&1 | tee "$DC_IT_INTENT_COST_REPORT/seed.log"
+          docker restart "$container"
+          wait_for_postgres
+          export DC_IT_INTENT_COUNTS_COST=measure
+          go test -tags integration -count=1 -p 1 -timeout 25m -v -run '^Test(CostReportedCounts|ReportedCountPostgresOracle)$' ./internal/intentseam/ \
+            2>&1 | tee "$DC_IT_INTENT_COST_REPORT/measure.log"
+          grep -q -- '--- PASS: TestCostReportedCounts' "$DC_IT_INTENT_COST_REPORT/measure.log"
+          grep -q -- '--- PASS: TestReportedCountPostgresOracle' "$DC_IT_INTENT_COST_REPORT/measure.log"
+
+      - name: Upload the reported-count measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intent-reported-counts-pg${{ matrix.pg }}
+          path: intent-reported-counts-report
           if-no-files-found: warn
           retention-days: 30

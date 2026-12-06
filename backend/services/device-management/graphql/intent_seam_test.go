@@ -59,6 +59,14 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 		// Every resolver refuses before it reaches the model (the resolver has none here, so
 		// reaching it would panic rather than pass).
 		calls := map[string]func() error{
+			"configurationKeyStateCounts": func() error {
+				_, err := r.ConfigurationKeyStateCounts(ctx, struct {
+					Spec             string
+					IntentVersion    int32
+					ObservationBound int32
+				}{`{}`, 1, 10000})
+				return err
+			},
 			"configurationKeyStateDigest": func() error {
 				_, err := r.ConfigurationKeyStateDigest(ctx, struct {
 					Target           IntentSeamTargetInput

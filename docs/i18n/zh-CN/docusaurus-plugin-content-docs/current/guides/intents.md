@@ -151,6 +151,31 @@ query Report($token: String!, $from: String!) {
 
 **期望记录**是 DeviceChain 为每台设备保存的配置。`driftedCount` 为 0 表示该记录符合意图。`dcctl intent plans`、`dcctl intent shadow-report` 和对应的 GraphQL 评估字段中的设备计数均来自期望记录。要确认设备是否已应用配置，请查看设备报告的状态。列表总数统计的是意图、版本或计划等记录。版本号和纪元用于标识修订。`list` 和 `versions` 的 JSON 输出将 `countBasis` 标记为 `desired-record`。
 
+## 配置计数（预览） {#configuration-counts}
+
+使用 `dcctl intent counts lamps` 查询意图发布时固定的设备组。添加
+`--profile dock-sensor` 可仅统计观测时使用该活动配置文件的成员。使用 `-o json`
+获取结构化输出。GraphQL 查询为 `intentConfigurationCounts(token: String!, profileToken: String)`。
+MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profileToken`，
+并使用 `intents` OAuth 作用域。三个接口都需要租户范围的 `intent:read` 和 `device:read` 权限。
+
+期望记录计数反映当前声明和存储的期望值。上报配置计数依据设备最后一次被接受的配置报告
+及其修订文档。已确认表示设备报告已应用包含预期键状态的文档。已拒绝表示设备拒绝了
+包含预期值的文档，或者在 `UNSET` 时拒绝了省略该键的文档。待定包括仅收到文档的报告，
+以及文档中的键状态不同的情况。从未上报包括仅进行过同步的设备。未验证表示无法核验
+上报证据。两套分类各自的总和等于成员总数。静默可与任一上报类别重叠，表示观测时
+最近一次记录的配置同步或报告已超过 72 小时。
+
+显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
+`observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
+同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
+`NOT_OBSERVING`。计数是只读预览数据，无新鲜度 SLO。
+
+标准意图的观测上限为 10,000 个成员。兼容的较大已发布意图最多可观测 100,000 个成员。
+观测的处理预算为 20 秒，单份文档最多读取 4 KiB，文档总读取量最多为 128 MiB，
+最多返回 128 个配置文件分组。超出文档预算的证据计入 `unverified`。
+当配置文件分组超出上限时，设备组总数仍可用。
+
 ## 通过 GraphQL 编写和发布 {#author-and-publish}
 
 意图通过自动化区域的 GraphQL 端点 `/api/automation/graphql` 编写，须以已登录的人员身份进行：所有变更都会拒绝代理或服务令牌（`AGENT_NOT_PERMITTED`），也会拒绝仅限于租户部分范围的成员。`createIntent` 需要 `intent:write`；`publishIntent` 和 `rollbackIntent` 还需要 `device:read`。规格是一个以字符串形式传入的 JSON 文档。下面这个示例要求已发布动态组 `quay-lamps` 第 3 版中的设备持有配置值 `dim` = `40`：
@@ -211,3 +236,13 @@ mutation Publish($token: String!, $digest: String!) {
 
 
 关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [Preview 策略](../deployment/versioning-policy.md#compatibility-surfaces)。
+
+## 监看意图事件（预览）
+
+使用租户登录参数运行 `dcctl intent status TOKEN --watch`，先显示当前生命周期和评估状态，再轮询新事件。使用 `-o json` 时会以 JSON Lines 格式输出 `snapshot`、`event` 和 `checkpoint` 记录。处理完记录后保存其游标，通过 `--watch --after CURSOR` 恢复，并使用事件 ID 对重试返回的事件去重。诊断信息写入 stderr。
+
+在 GraphQL 中，使用 `intentEvents(token: "TOKEN", first: 25)` 重放最多七天的可用历史，或加上 `start: TAIL` 获取当前快照及日志末尾的游标。下一次请求将上一页的 `nextCursor` 作为 `after`，即使上一页为空也是如此。恢复时省略 `start`。在 `hasMore` 为真时继续读取，读完后等待再轮询。每页可请求 1 到 100 条事件。MCP 工具 `list_intent_events` 使用调用者自己的令牌读取一页，可传入游标。
+
+此事件源记录生命周期、评估状态和所有者资格的变化，需要租户范围的 `intent:read` 权限。游标可在 24 小时内用于恢复。游标过期或日志已不覆盖其位置时，服务器返回 `CURSOR_EXPIRED`。请显式启动新的监看以获取当前快照，或重新请求可用的历史记录。将游标与签发它的意图和租户一同保存。
+
+`dcctl` 将游标密钥预配到 automation 的运行时 Secret 中，并在恢复关系数据库时更换密钥。若自行管理该 Secret，请在 `intent-event-keys` 中存放用十六进制编码的 32 字节随机密钥。如需平滑轮换，请先将新密钥放在当前密钥之后，用逗号分隔。所有副本均可读取两把密钥后，将新密钥移到首位。旧密钥最后一次使用后请保留 24 小时。自行恢复关系数据库时，请在接收流量之前将整个密钥列表替换为一把新密钥。此前签发的游标需要重新开始读取。

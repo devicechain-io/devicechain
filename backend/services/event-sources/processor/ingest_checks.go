@@ -102,6 +102,10 @@ func (c *IngestChecks) refusedCredential(ctx context.Context, tenant string, eve
 	if c.Credential == nil {
 		return false
 	}
+	return c.Credential.Verify(ctx, tenant, presentedCredential(event)) == credcheck.Rejected
+}
+
+func presentedCredential(event *model.UnresolvedEvent) credcheck.Presented {
 	p := credcheck.Presented{Device: event.Device}
 	if event.CredentialType != nil {
 		p.Type = *event.CredentialType
@@ -112,7 +116,7 @@ func (c *IngestChecks) refusedCredential(ctx context.Context, tenant string, eve
 	if event.CredentialSecret != nil {
 		p.Secret = *event.CredentialSecret
 	}
-	return c.Credential.Verify(ctx, tenant, p) == credcheck.Rejected
+	return p
 }
 
 // UseIngestChecks sets the synchronous refusals /events makes. Call it before the source starts.

@@ -93,7 +93,7 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 		// fast here rather than opaquely at the callee's gate. AuthorityAll ("*")
 		// passes this shape check and is judged by the ceiling below.
 		for _, a := range req.Authorities {
-			if !auth.ValidAuthority(a) {
+			if !auth.ValidServiceAuthority(a) {
 				http.Error(w, "unknown authority: "+a, http.StatusBadRequest)
 				return
 			}

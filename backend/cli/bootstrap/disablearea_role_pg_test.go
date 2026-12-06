@@ -420,7 +420,7 @@ func TestInstanceDatabaseReEnablingAfterADisableBringsTheSameRowsBack(t *testing
 }
 
 // 🔴 THE WHOLE CLEANUP, over a real store and a fake cluster: the login is dropped and then the
-// four Secrets go, rows kept; and a login that owns a table keeps all four Secrets, with the
+// area's Secrets go, rows kept; and a login that owns a table keeps all the Secrets, with the
 // table, so the run can be repeated once the table is dealt with.
 func TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets(t *testing.T) {
 	ctx := context.Background()
@@ -442,8 +442,9 @@ func TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets(t *testing.T)
 
 	own := instanceOwner(disInstance, testUID)
 	st.InstanceUID = testUID
+	names := disabledAreaSecretNames(disInstance, disArea)
 	seed := func(c *fake.Clientset) {
-		for _, n := range disabledAreaSecretNames(disInstance, disArea) {
+		for _, n := range names {
 			if err := writeOwnedSecret(ctx, c, own, ownedSecret{Name: n, Namespace: InstanceNamespace(disInstance), Data: map[string]string{"k": "v"}}, time.Now); err != nil {
 				t.Fatal(err)
 			}
@@ -467,8 +468,8 @@ func TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets(t *testing.T)
 	if _, err := cleanupDisabledArea(ctx, c, st); err == nil || !strings.Contains(err.Error(), "owns") {
 		t.Fatalf("the cleanup over an owned table returned %v, want the ownership refusal", err)
 	}
-	if n := left(c); n != 4 {
-		t.Errorf("a refused cleanup left %d Secrets, want all 4", n)
+	if n := left(c); n != len(names) {
+		t.Errorf("a refused cleanup left %d Secrets, want all %d", n, len(names))
 	}
 	if !f.roleExists() {
 		t.Error("a refused cleanup dropped the login")
@@ -489,7 +490,7 @@ func TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets(t *testing.T)
 		t.Errorf("the rows are %v after the cleanup, want [keep-me]", got)
 	}
 	if len(actions) == 0 {
-		t.Error("a cleanup that dropped a login and four Secrets reported no actions")
+		t.Error("a cleanup that dropped a login and the area's Secrets reported no actions")
 	}
 	// And now there is nothing left: a no-op.
 	if actions, err := cleanupDisabledArea(ctx, c, st); err != nil || len(actions) != 0 {

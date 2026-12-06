@@ -119,5 +119,5 @@ var (
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument}
 }

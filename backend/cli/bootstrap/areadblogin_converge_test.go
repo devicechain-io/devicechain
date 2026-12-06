@@ -209,7 +209,7 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 
 // orchestrationState is an instance running user-management and the stand-in area-bound
 // device-management, its area logins' Secrets in c.
-func orchestrationState(t *testing.T, instance string, c *fake.Clientset) *State {
+func orchestrationState(t *testing.T, instance string, c *fake.Clientset, provisioner *pgx.Conn) *State {
 	t.Helper()
 	standInAreaBound(t, standInArea)
 	prev := areaDatabaseLogins
@@ -217,12 +217,29 @@ func orchestrationState(t *testing.T, instance string, c *fake.Clientset) *State
 	areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
 		return ensureAreaDatabaseSecrets(ctx, c, st, want)
 	}
+	useTestFenceProvisioner(t, provisioner)
 	st := mintState(t)
 	st.Instance = instance
 	st.Profile = ""
 	st.EnabledAreas = []string{"user-management", standInArea}
 	st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}}
 	return st
+}
+
+func useTestFenceProvisioner(t *testing.T, provisioner *pgx.Conn) {
+	t.Helper()
+	openFence := fenceProvisionerSession
+	t.Cleanup(func() { fenceProvisionerSession = openFence })
+	fenceProvisionerSession = func(ctx context.Context, _ string, _ ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
+		cfg := provisioner.Config()
+		cfg.Database = database
+		conn, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer conn.Close(context.Background())
+		return fn(pgxSession{conn})
+	}
 }
 
 // secretPassword is the password the area's database Secret holds, as the area's pods read it.
@@ -248,11 +265,11 @@ func secretPassword(t *testing.T, c *fake.Clientset, st *State, area string) str
 func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ob-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops", "fence-reg"}})
 	q := pgxSession{p}
 	su, _ := superuserConn(t)
 	c := fake.NewClientset()
-	st := orchestrationState(t, inst, c)
+	st := orchestrationState(t, inst, c, p)
 	prev := provisionLoginSession
 	t.Cleanup(func() { provisionLoginSession = prev })
 	provisionLoginSession = func(_ context.Context, _ string, _ ClusterRdb, fn func(instanceDBQuerier) error) error { return fn(q) }
@@ -263,6 +280,30 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	}
 	if err := provisionInstanceDatabase(ctx, st, st.Install.Outputs.Rdb); err != nil {
 		t.Fatal(err)
+	}
+	requireNoRolloutFenceInTheDatabase(t, su, inst)
+	// The first raise creates the fence, under its NOLOGIN owner.
+	if err := installRolloutFence(ctx, st, st.Install.Outputs.Rdb); err != nil {
+		t.Fatal(err)
+	}
+	var canLogin, passwordless bool
+	var limit int
+	if err := su.QueryRow(ctx, `SELECT rolcanlogin, rolpassword IS NULL, rolconnlimit
+		FROM pg_authid WHERE rolname = $1`, areaRoleName(inst, "fence-own")).Scan(&canLogin, &passwordless, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if canLogin || !passwordless || limit != -1 {
+		t.Fatalf("fence owner has LOGIN=%t, passwordless=%t, connection limit=%d", canLogin, passwordless, limit)
+	}
+	for key, want := range map[string]int{"fence-ops": 2, "fence-reg": 1} {
+		role := areaRoleName(inst, key)
+		if got := loginLimit(t, q, role); got != want {
+			t.Errorf("%s has connection limit %d, want %d", key, got, want)
+		}
+		password := secretPassword(t, c, st, key)
+		if !passwordIs(t, su, role, password) {
+			t.Errorf("%s does not hold its Secret's password", key)
+		}
 	}
 	role := areaRoleName(inst, standInArea)
 	if !roleExists(t, q, role) {
@@ -301,12 +342,12 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ou-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops", "fence-reg"}})
 	q := pgxSession{p}
 	checked := serverChecksPasswords(t, base)
 	su, _ := superuserConn(t)
 	c := fake.NewClientset()
-	st := orchestrationState(t, inst, c)
+	st := orchestrationState(t, inst, c, p)
 	restore := upgradeLoginSession
 	t.Cleanup(func() { upgradeLoginSession = restore })
 	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(q) }
@@ -355,8 +396,36 @@ func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndSh
 	if err != nil || !rolled {
 		t.Fatalf("the bracket: rolled %t, err %v", rolled, err)
 	}
+	requireNoRolloutFenceInTheDatabase(t, su, inst)
 	if got := loginLimit(t, q, role); got != need.Areas[0].Limit {
 		t.Fatalf("after the rollout the area login holds %d, want the need's %d", got, need.Areas[0].Limit)
 	}
 	mustConnect(t, base, role, secretPassword(t, c, st, standInArea), inst, "after the rollout")
+}
+
+// requireNoRolloutFenceInTheDatabase: install and upgrade create nothing of the rollout fence in
+// the instance's database. A Pod of an earlier release may still be running then: a verify-only
+// one refuses to start beside a definer routine it has not approved, and the tenant purge refuses
+// a table it cannot classify. The first raise creates the fence, once no such Pod remains
+// (activateRolloutFence).
+func requireNoRolloutFenceInTheDatabase(t *testing.T, su *pgx.Conn, instance string) {
+	t.Helper()
+	ctx := context.Background()
+	cfg := su.Config().Copy()
+	cfg.Database = instance
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	var schemas, definers int
+	if err := c.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM pg_namespace WHERE nspname = 'dc_rollout_fence'),
+		(SELECT count(*) FROM pg_proc WHERE prosecdef)`).Scan(&schemas, &definers); err != nil {
+		t.Fatal(err)
+	}
+	if schemas != 0 || definers != 0 {
+		t.Fatalf("install or upgrade created the rollout fence (%d schema, %d SECURITY DEFINER routines); "+
+			"only the first raise creates it", schemas, definers)
+	}
 }

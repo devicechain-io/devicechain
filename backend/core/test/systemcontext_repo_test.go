@@ -57,6 +57,8 @@ var sanctionedSystemContexts = map[string][]string{
 	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
 	// and names the tenant in its predicate.
 	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
+	// Count refresh discovers only due tenant/intent keys before claiming under each tenant.
+	"backend/services/automation/model/configuration_counts.go": {"Api.configurationCountCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
@@ -92,14 +94,12 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
-	// The control-admission journal is instance-wide evidence on each shard: append takes the
-	// journal's capacity lock and counts and age-prunes rows across tenants (counts and an
-	// inserted_at delete only, no row content is read) before inserting rows that each carry their
-	// own tenant; pruneStores runs the same age-only delete per shard. EvidenceShardDB hands
-	// command-delivery's dispatch floor and evidence sweeps a shard handle whose reads list tenant
-	// IDs and (tenant, command id) candidates; every per-tenant read and write after them names
-	// that tenant in its predicate.
-	"backend/core/controljournal/journal.go": {"Journal.EvidenceShardDB", "Journal.append", "Journal.pruneStores"},
+	// The journal's timer runs an age-only delete on each evidence shard. The three discovery
+	// queries return only tenant IDs, command locators and a floor page count. Command details,
+	// verdict expiry and append capacity use the owning tenant's context and tenant predicates.
+	"backend/core/controljournal/journal.go": {
+		"Journal.pruneStores", "Journal.ControlFloorTenants", "Journal.DispatchCommandLocators", "Journal.StaleDispatchVerdictTenants",
+	},
 	// The claim-floor relay lists at most 64 tenant IDs per shard whose committed head is ahead of
 	// its published floor (no row content is read), then reads and publishes each floor under that
 	// tenant's own core.WithTenant.
@@ -156,6 +156,8 @@ var sanctionedSystemContexts = map[string][]string{
 	// Replay schedules across tenant IDs and removes expired receipt keys in bounded batches.
 	// Claims, archive reads and event writes stay tenant scoped.
 	"backend/services/event-management/model/failed_replay.go": {"Api.PendingReplayTenants", "Api.PruneReplayReceipts"},
+	// Closed quota reservations are pruned across tenants in bounded batches after the retry window.
+	"backend/services/event-management/model/replay_quota.go": {"Api.PruneReplayQuotaReservations"},
 	// The analytics surface (functions, views, grants and its generation row) is instance-wide DDL with no tenant rows; the reconcile runs under one advisory lock for the whole instance.
 	"backend/services/event-management/model/analytics_generation.go": {"withAnalyticsGeneration"},
 	"backend/services/event-management/model/lifecycle.go":            {"ApplyDataLifecyclePolicies"},

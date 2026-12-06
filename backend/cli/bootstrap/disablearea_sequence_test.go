@@ -480,10 +480,11 @@ func TestAreaSecretsAreDeletedByTheUIDAndVersionThatWereJudged(t *testing.T) {
 		if _, err := removeAreaSecrets(t.Context(), c, cleanupState(), "automation"); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 4 {
-			t.Fatalf("%d Secrets were deleted, want 4", len(got))
+		names := disabledAreaSecretNames(cleanupInstance, "automation")
+		if len(got) != len(names) {
+			t.Fatalf("%d Secrets were deleted, want %d", len(got), len(names))
 		}
-		for i, n := range disabledAreaSecretNames(cleanupInstance, "automation") {
+		for i, n := range names {
 			p := got[n]
 			if p == nil || p.UID == nil || p.ResourceVersion == nil {
 				t.Errorf("Secret %s was deleted by name alone: %+v", n, p)

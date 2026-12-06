@@ -23,6 +23,7 @@ const (
 	extraActorKey  = "dc_actor"
 	extraClientKey = "dc_client"
 	extraSudoKey   = "dc_sudo"
+	extraClaimsKey = "dc_verified_claims"
 )
 
 // NewTokenVerifier builds the OAuth 2.1 Resource Server token verifier (ADR-047).
@@ -68,6 +69,7 @@ func NewTokenVerifier(validator func() *coreauth.Validator, resourceID string) s
 				extraActorKey:  claims.Username,
 				extraClientKey: claims.ClientId,
 				extraSudoKey:   claims.ActingAsSuperuser,
+				extraClaimsKey: claims,
 			},
 		}
 		if claims.ExpiresAt != nil {

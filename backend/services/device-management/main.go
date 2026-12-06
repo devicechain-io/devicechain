@@ -165,6 +165,8 @@ var (
 	SessionKickDrain        *core.PeriodicTask
 	SessionKickDrainMetrics *core.PeriodicTaskMetrics
 
+	tokenQuarantineEarlyReleases prometheus.Counter
+
 	// AgentProposalReaper moves agent proposals nobody approved in time to EXPIRED. The approval
 	// paths enforce the expiry themselves, so it only makes the ledger say so.
 	AgentProposalReaper *core.PeriodicTask
@@ -316,6 +318,8 @@ func buildMetrics() {
 	AgentEffectsDrainMetrics = Microservice.NewPeriodicTaskMetrics("agent_effects_drain")
 	AgentEffectsExhausted = Microservice.NewCounter("agent_effects_exhausted_total",
 		"Agent effect outbox rows retained after exhausting their publication attempts.")
+	tokenQuarantineEarlyReleases = Microservice.NewCounter("device_token_quarantine_early_releases_total",
+		"Device token quarantines released before retention expired after downstream streams drained.")
 	SessionKickDrainMetrics = Microservice.NewPeriodicTaskMetrics("session_kick_drain")
 	SessionKicksPending = Microservice.NewGauge("session_kicks_pending",
 		"Devices whose broker sessions a provisioning revoke or reset still owes an ended-session "+
@@ -514,8 +518,10 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// Wrap api around rdb manager, then wrap a caching decorator over it for the hot
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
+	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
+	api.TokenQuarantineEarlyReleases = tokenQuarantineEarlyReleases
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
@@ -1280,6 +1286,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	subscriptionPeer, subscriptionPeerErr := servicePeers.UserManagement(auth.TenantRead)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -1431,8 +1438,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return nil
 		},
 		GraphQL: &service.GraphQLSpec{
-			Schema:   graphql.SchemaContent,
-			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
+			Schema:                graphql.SchemaContent,
+			Resolver:              func() interface{} { return &graphql.SchemaResolver{} },
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before
 			// the subscription server accepts a client.

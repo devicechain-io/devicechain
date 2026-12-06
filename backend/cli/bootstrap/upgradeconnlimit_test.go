@@ -480,6 +480,11 @@ func TestAFailedShrinkWarnsAndDoesNotFailTheUpgrade(t *testing.T) {
 
 	// The control: the same failure on the grow is an error.
 	store = &fakeLoginStore{limit: 40, alterErr: alterErr}
+	readLogins := areaDatabaseLogins
+	t.Cleanup(func() { areaDatabaseLogins = readLogins })
+	areaDatabaseLogins = func(context.Context, *State, []areaLimit) ([]areaLogin, error) {
+		return nil, nil
+	}
 	captureStdout(t, func() { err = resizeUpgradeLogin(context.Background(), st, loginResizeGrow) })
 	if !errors.Is(err, alterErr) {
 		t.Fatalf("a failed grow did not fail the upgrade: %v", err)

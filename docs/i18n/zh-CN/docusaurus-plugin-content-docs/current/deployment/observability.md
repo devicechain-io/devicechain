@@ -784,6 +784,8 @@ UPDATE "event-management".calculated_backfills
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
 
+`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；本版本中尚不能提供服务）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
+
 ## 复制 {#replication}
 
 高可用实例同时需要：流按配置副本数创建，以及足够大的 NATS 集群容纳副本。配置看似正确时，任一仍可能错误。因此每个服务每 30 秒报告代理中所用流和 KV 桶的实际状态，五个告警监控结果：

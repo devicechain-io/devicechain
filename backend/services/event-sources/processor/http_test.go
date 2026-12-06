@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
+	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
@@ -125,6 +126,56 @@ func TestHttpEventSource_DecodeSuccess(t *testing.T) {
 	assert.Equal(t, "acme", dec.tenant)
 	assert.Equal(t, "sensor-001", dec.event.Device)
 	assert.Equal(t, eventtype.Measurement, dec.event.EventType)
+}
+
+type httpQuotaTestVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict
+
+func (v httpQuotaTestVerifier) Verify(ctx context.Context, tenant string, p credcheck.Presented) credcheck.Verdict {
+	return v(ctx, tenant, p)
+}
+
+func TestHttpEventSource_QuotaRequiresAnAuthoritativeBinding(t *testing.T) {
+	asserted := `{"credentialType":"token","credentialId":"sensor-credential",` + canonicalMeasurementBody[1:]
+	verifier := func(verdict credcheck.Verdict) CredentialVerifier {
+		return httpQuotaTestVerifier(func(_ context.Context, _ string, _ credcheck.Presented) credcheck.Verdict {
+			return verdict
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		binding CredentialVerifier
+		status  int
+	}{
+		{"device-management unavailable or stale", asserted, verifier(credcheck.Unknown), http.StatusServiceUnavailable},
+		{"service auth unconfigured", asserted, nil, http.StatusServiceUnavailable},
+		{"no credential assertion", canonicalMeasurementBody, verifier(credcheck.Accepted), http.StatusUnauthorized},
+		{"credential rejected", asserted, verifier(credcheck.Rejected), http.StatusUnauthorized},
+		{"verified live reading", asserted, verifier(credcheck.Accepted), http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es, dec, _ := newTestHttpSource(t, nil)
+			spent := 0
+			es.UseLiveReadingCredits(func(tenant, scope string, n int) error {
+				require.Equal(t, "acme", tenant)
+				require.Equal(t, "http-test", scope)
+				spent += n
+				return nil
+			}, tc.binding)
+			rec := httptest.NewRecorder()
+			es.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/inst-1/acme/events", strings.NewReader(tc.body)))
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.status == http.StatusAccepted {
+				require.True(t, dec.called)
+				require.NotNil(t, dec.event.LiveReadingCredit)
+				require.NoError(t, dec.event.LiveReadingCredit())
+				require.Equal(t, 1, spent)
+			} else {
+				require.False(t, dec.called, "the live reading must not publish without a verified binding")
+				require.Zero(t, spent)
+			}
+		})
+	}
 }
 
 // A well-formed event whose PUBLISH fails must not be answered 202.

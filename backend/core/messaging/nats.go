@@ -1547,6 +1547,9 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 		// on the client's internals alone.
 		err := pctx.Err()
 		if err == nil {
+			err = msgs[i].spendLiveReadingCredit(w.nmgr.nc, nm)
+		}
+		if err == nil {
 			// Timed around the request alone (and its in-process re-sends), success or
 			// failure: a publish the expired-deadline guard above never sent is not a
 			// publish, and counting it would put a zero-latency sample into the fastest

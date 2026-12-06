@@ -86,6 +86,10 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
+	// older profile publishers have drained.
+	ProfileCapabilitiesEnabled bool
+
 	commandEvidence commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
@@ -122,10 +126,15 @@ type Api struct {
 
 	RDB              *rdb.RdbManager
 	TokenQuarantine  TokenQuarantineBroker
+	tokenPruneMu     sync.Mutex
 	tokenPruneTenant string
 	tokenPruneToken  string
 	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
 	tokenWindow tokenWindowCache
+
+	TokenQuarantineEarlyReleases prometheus.Counter
+	// Tests can exercise early release before the instance-wide fence is implemented.
+	tokenQuarantineFenceForTest bool
 
 	deviceGenerationInvalidator atomic.Pointer[deviceGenerationInvalidator]
 

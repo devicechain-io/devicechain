@@ -139,14 +139,14 @@ func TestClaimUsesThePersistedTenantBudget(t *testing.T) {
 
 func TestSharedReplayReadingBudgetHonorsTierOverride(t *testing.T) {
 	api := newFailedEventsTestApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}))
 	ctx := core.WithTenant(context.Background(), "reading-tier")
 	replica := NewApi(api.RDB)
 	debit := func(api *Api) bool {
 		var allowed bool
 		require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
 			var err error
-			allowed, err = DebitIngestReadings(ctx, tx, 0.001, 3, 3)
+			allowed, err = DebitLiveQuota(ctx, tx, ReplayQuotaCeiling{Version: 1, RatePerSecond: 0.001, Burst: 3}, 3)
 			return err
 		}))
 		return allowed

@@ -21,6 +21,41 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: replay resolver permission denied
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_failed_replay_resolver_probe_failed{namespace="dci-devicechain", pod="dc-event-management-aaaaa", reason="permission"}'
+        values: '1+0x8 0+0x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FailedReplayResolverPermissionDenied
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FailedReplayResolverPermissionDenied
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#failedreplayresolverpermissiondenied
+              summary: "the failed-event replay resolver probe was denied"
+              description: "The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness."
+      - eval_time: 10m
+        alertname: FailedReplayResolverPermissionDenied
+        exp_alerts: []
+
+  - name: unrelated dependency problems and other instances do not page
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_failed_replay_resolver_probe_failed{namespace="dci-devicechain", reason="dependency"}'
+        values: '1+0x10'
+      - series: 'devicechain_eventmanagement_failed_replay_resolver_probe_failed{namespace="dci-other", reason="permission"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FailedReplayResolverPermissionDenied
+        exp_alerts: []
+
   # A trickle: 0.1 records a second.
   - interval: 1m
     input_series:
