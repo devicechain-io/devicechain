@@ -40,6 +40,7 @@ backend/cli/bootstrap/urlredact_sites_test.go
 backend/cli/bootstrap/valuesoverlay_test.go
 backend/cli/bulkchange/documents_test.go
 backend/cli/cmd/backup_test.go
+backend/cli/cmd/bulk_change_evidence_test.go
 backend/cli/cmd/config_schema_test.go
 backend/cli/cmd/destroy.go
 backend/cli/cmd/destroy_test.go

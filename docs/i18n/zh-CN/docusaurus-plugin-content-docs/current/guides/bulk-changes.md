@@ -111,6 +111,35 @@ dcctl bulk-change resolve <token> --all-ambiguous --verdict failed --note "devic
 
 dcctl 在命令开始时登录，因此通过 `--otp` 提供的代码通常足够新。如果服务器仍要求更新的验证（例如登录时使用了恢复码，此处不算数），命令会重新登录一次，并在终端中请求新的身份验证器代码。没有终端时，命令会停止并提示 `--otp`：请使用新代码重新运行命令。只有在该拒绝之后才会重新发送请求，而该拒绝不会写入任何内容。
 
+## 签名证据（Preview） {#signed-evidence}
+
+批量变更的证据可以导出为一个已签名的文件：其中包含它的合约和审批、每个目标的投递与结算结果以及它的日志，取自实例所记录内容的同一个一致视图。审计人员无需访问实例即可离线验证该文件。处于 `DISPATCHED` 或 `ABORTED` 状态的变更，在其证据保留期内都可以导出；`OPEN` 证据表示部分结果仍可能结算，之后再次导出即可包含它们。文件中含有已审批的配置值以及提出和审批该变更的人员姓名，请像保管这些记录一样保管它。
+
+**实例运维人员一次性设置签发者并分发其信任文档。** 使用持有 `settings:write`（初始化）或 `settings:read`（信任文档）的身份登录，不选择租户：
+
+```bash
+dcctl bulk-change evidence initialize --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+dcctl bulk-change evidence trust --out trust.json --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+```
+
+在 `initialize` 运行之前，所有导出都会以 `EVIDENCE_UNAVAILABLE` 被拒绝。`trust` 会打印签发者 ID，并写出公开信任文档：实例的证据密钥，以及每个密钥的激活、停用或撤销时间。请通过你自己的渠道，而不是通过他们正在核查的实例，把该文档和签发者 ID 交给审计人员。在任何密钥变更之后以及恢复之后，请重新获取并再次分发：只有当验证者的信任文档写明某个密钥已被撤销时，该密钥才会验证失败。恢复较旧的备份可能会带回较旧的密钥注册表；在恢复导出之前，请把恢复后实例的信任文档与你最后一次分发的文档进行比较。同样的操作也在 device-management 的管理 API `/api/device-management/admin/graphql` 上提供，该 API 只接受身份令牌。
+
+**租户成员负责导出。** 需要 `device:read` 和 `fleet:export-evidence`、整个租户的成员资格以及 HTTPS：
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT --server dc.example.com --tls --email you@example.com --password "$DC_PASSWORD"
+```
+
+只有当文件完整到达、并且写明了你的租户和该变更时，才会写入 `--out`；失败或中断的下载会保持 `--out` 原样不变。`EVIDENCE_BUSY` 表示实例正在准备其他导出，请稍后重试。**still upgrading; retry** 表示请求到达了一个尚未提供证据的副本。
+
+**审计人员负责验证**，使用运维人员提供的信任文档和签发者 ID，以及该文件必须属于的租户：
+
+```bash
+dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+`verify` 只读取本地文件。任何检查失败时它都会以非零状态退出；只有在全部检查通过之后，才会打印签发者、租户、变更、捕获时间、证据状态以及所用信任文档的 ID。签名证明的是实例在捕获时（按签发者的时钟）所记录的内容，而不是设备的陈述。
+
 ## 容量规划 {#sizing}
 
 运行批量变更会增加关系型数据库（Postgres）的写入负载。在单个租户以每秒 50 次投递的上限运行时测得：Postgres 主库刷写预写日志（WAL）的频率约增加 40%，CPU 用量约增加 0.3 个核心。NATS JetStream 的负载没有变化。
