@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/rs/zerolog/log"
 )
 
 // currentTokensRead reads which of a tenant's devices still exist and the token each holds now,
@@ -28,8 +29,9 @@ const maxDeviceCurrentBatch = 64
 // checks, so it cannot run under any one of their contexts; this bound is what stops a stalled
 // statement from holding the tenant's queue (and so every later check of that tenant)
 // indefinitely, whether or not the statement honours its cancelled context (readBounded). A
-// read that outlives it fails its checks, as a failed per-event read did, and the queue moves
-// on to a fresh read. Each check also stops waiting when its own context ends.
+// read that outlives it fails its checks, as a failed per-event read did, and is abandoned
+// (readBounded bounds how many abandoned reads may run). Each check also stops waiting when its
+// own context ends.
 const deviceCurrentReadTimeout = 15 * time.Second
 
 // deviceCurrentReads answers "does this device still hold its token" for every resolver of the
@@ -50,11 +52,19 @@ const deviceCurrentReadTimeout = 15 * time.Second
 type deviceCurrentReads struct {
 	read    currentTokensRead
 	timeout time.Duration
-	// beforeWait, when set (tests only), runs between starting a read and waiting for it.
+	// now is the clock the bound is decided by (time.Now; tests replace it).
+	now func() time.Time
+	// maxAbandoned bounds the abandoned reads still running (maxAbandonedDeviceCurrentReads).
+	maxAbandoned int
+	// beforeWait, when set (tests only), runs between starting a read and waiting for it;
+	// afterRead, when set (tests only), runs once a read has returned and handed on its result.
 	beforeWait func()
+	afterRead  func()
 
 	mu      sync.Mutex
 	tenants map[string]*deviceCurrentQueue
+	// abandoned holds each tenant whose abandoned read has not returned yet.
+	abandoned map[string]struct{}
 }
 
 // deviceCurrentQueue is one tenant's waiting checks. It exists exactly while a read of that
@@ -74,7 +84,9 @@ type deviceCurrentCheck struct {
 }
 
 func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
-	return &deviceCurrentReads{read: read, timeout: deviceCurrentReadTimeout, tenants: map[string]*deviceCurrentQueue{}}
+	return &deviceCurrentReads{read: read, timeout: deviceCurrentReadTimeout, now: time.Now,
+		maxAbandoned: maxAbandonedDeviceCurrentReads, tenants: map[string]*deviceCurrentQueue{},
+		abandoned: map[string]struct{}{}}
 }
 
 // check answers whether the device still holds its token, from a read that starts after it
@@ -140,34 +152,97 @@ type currentTokensResult struct {
 // errDeviceCurrentReadTimedOut fails the checks of a read that did not return within its bound.
 var errDeviceCurrentReadTimedOut = errors.New("the device token-current read did not return in time")
 
-// readBounded runs one read and waits for it no longer than r.timeout. The read's context is
-// cancelled at the bound, but a read need not honour that, so the wait does not depend on it:
-// at the bound the batch fails (never "current") and the drain moves on to a fresh read. An
-// abandoned read keeps running on its own goroutine until it returns, and what it returns then
-// is discarded: it answers no check, because the checks it was read for were already failed
-// and every later check waits for a read that started after it asked.
+// errDeviceCurrentReadsStalled fails, without a statement, the checks of a tenant whose last
+// read was abandoned and has not returned yet, or of any tenant while
+// maxAbandonedDeviceCurrentReads abandoned reads are still running.
+var errDeviceCurrentReadsStalled = errors.New("the device token-current reads are stalled: an abandoned read has not returned")
+
+// maxAbandonedDeviceCurrentReads bounds the abandoned reads still running across every tenant.
+// A tenant has at most one (its checks fail without a statement while it runs), so this is the
+// bound when many tenants stall at once: with that many statements stuck, the database is
+// failing everyone, and starting more would only take connections the rest of the service
+// needs. It matches the resolver pool's default width, which bounded v1.12's stuck statements
+// (one per resolver).
+const maxAbandonedDeviceCurrentReads = 10
+
+// readBounded runs one read and waits for it no longer than r.timeout.
+//
+// The bound is decided by the clock, not by the read's context: a context's error is set by a
+// timer that can fire after the deadline has passed, so a result is used only if it is in hand
+// before the deadline (r.now). A read need not honour its cancelled context either, so the
+// wait does not depend on the read: at the bound the batch fails (never "current"), and the
+// read is ABANDONED. It keeps running on its own goroutine until it returns, and what it
+// returns then is discarded: it answers no check, because the checks it was read for were
+// already failed and every later check waits for a read that started after it asked.
+//
+// 🔴 ABANDONED READS DO NOT ACCUMULATE. While a tenant's abandoned read is still running, that
+// tenant's checks fail at once WITHOUT a statement (errDeviceCurrentReadsStalled), so a tenant
+// never has more than one statement in flight, stuck or not; and while
+// maxAbandonedDeviceCurrentReads are running across all tenants, every tenant's checks fail
+// the same way. Each abandonment, and each abandoned read's return, is logged.
 func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	r.mu.Lock()
+	if _, stalled := r.abandoned[tenant]; stalled || len(r.abandoned) >= r.maxAbandoned {
+		n := len(r.abandoned)
+		r.mu.Unlock()
+		return nil, fmt.Errorf("%w (tenant %q stalled: %t; %d abandoned in all)", errDeviceCurrentReadsStalled, tenant, stalled, n)
+	}
+	r.mu.Unlock()
+
+	started := r.now()
+	deadline := started.Add(r.timeout)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	inFlight := &deviceCurrentRead{}
 	result := make(chan currentTokensResult, 1) // buffered: an abandoned read never blocks
 	go func() {
 		tokens, err := r.read(ctx, tenant, ids)
+		r.mu.Lock()
+		inFlight.returned = true
+		wasAbandoned := inFlight.abandoned
+		if wasAbandoned {
+			delete(r.abandoned, tenant)
+		}
+		r.mu.Unlock()
+		if wasAbandoned {
+			log.Warn().Str("tenant", tenant).Dur("after", r.now().Sub(started)).
+				Msg("An abandoned device token-current read returned; its result was discarded")
+		}
 		result <- currentTokensResult{tokens, err}
+		if r.afterRead != nil {
+			r.afterRead()
+		}
 	}()
 	if r.beforeWait != nil {
 		r.beforeWait()
 	}
 	select {
 	case got := <-result:
-		// A result and the bound can be ready together (the drain was descheduled past the
-		// bound while the read returned), and select then picks either. The bound wins: a
-		// result is used only while the bound has not passed.
-		if ctx.Err() == nil {
+		// A result and the bound can be ready together, or the result can arrive after the
+		// deadline but before the context's timer has fired: the clock decides.
+		if r.now().Before(deadline) {
 			return got.tokens, got.err
 		}
+		return nil, fmt.Errorf("%w (%s)", errDeviceCurrentReadTimedOut, r.timeout)
 	case <-ctx.Done():
 	}
+	r.mu.Lock()
+	if !inFlight.returned {
+		inFlight.abandoned = true
+		r.abandoned[tenant] = struct{}{}
+	}
+	n := len(r.abandoned)
+	r.mu.Unlock()
+	log.Warn().Str("tenant", tenant).Dur("timeout", r.timeout).Int("abandoned", n).
+		Msg("A device token-current read did not return in time; its checks fail and the read is abandoned")
 	return nil, fmt.Errorf("%w (%s): %w", errDeviceCurrentReadTimedOut, r.timeout, context.Cause(ctx))
+}
+
+// deviceCurrentRead is one read's state, guarded by deviceCurrentReads.mu: whether it has
+// returned, and whether its waiter gave up on it first.
+type deviceCurrentRead struct {
+	returned  bool
+	abandoned bool
 }
 
 // answer reads one batch of one tenant and answers each of its checks.

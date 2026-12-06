@@ -361,9 +361,12 @@ func TestAStalledReadFailsItsChecksAndFreesTheQueue(t *testing.T) {
 	}
 	reads := newDeviceCurrentReads(read)
 	reads.timeout = 50 * time.Millisecond
+	handed := make(chan struct{}, 2)
+	reads.afterRead = func() { handed <- struct{}{} }
 	got := recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok")))
-	require.ErrorIs(t, got.err, context.DeadlineExceeded)
+	require.ErrorIs(t, got.err, errDeviceCurrentReadTimedOut)
 	require.False(t, got.current)
+	<-handed // the stalled read has returned, so the tenant is not held as stalled
 	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))))
 }
 
