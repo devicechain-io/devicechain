@@ -25,7 +25,7 @@
 #
 # On a 4-vCPU hosted runner the CPUs saturate (run queue 5-12) and the ordinary read's p99
 # moves from ~0.7 ms to 6-7 ms whatever the code does, so the gate could never pass there.
-# Both jobs run on ONE self-hosted runner, label `dc-drill-perf`, on a 16-vCPU GCE VM that is
+# All three jobs run on ONE self-hosted runner, label `dc-drill-perf`, on a 16-vCPU GCE VM that is
 # stopped except for the nightly window. The tests themselves refuse a host below 12 CPUs
 # ("host too small to judge", recorded as the "host" line of results.jsonl): a FAIL, never a
 # skip. This repository is public, so the runner must never execute code from a pull request:
@@ -252,21 +252,28 @@ jobs:
           retention-days: 30
 
   reported-counts:
-    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'reported-counts'
+    if: >-
+      github.repository == 'devicechain-io/devicechain' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.job == 'all' || inputs.job == 'reported-counts')))
     name: Reported counts (PostgreSQL ${{ matrix.pg }})
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: dc-drill-perf
     strategy:
       fail-fast: false
       matrix:
         pg: [16, 17]
     timeout-minutes: 120
     env:
-      DC_IT_PGHOST: localhost
+      # 127.0.0.1, not localhost: rootless Docker publishes the port on IPv4.
+      DC_IT_PGHOST: 127.0.0.1
       DC_IT_PGUSER: postgres
       DC_IT_PGPASSWORD: postgres
       DC_IT_INTENT_COST_REPORT: ${{ github.workspace }}/intent-reported-counts-report
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A self-hosted runner: leave no token in the workspace's git config.
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -275,6 +282,12 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+
+      # What the host was doing when the run began.
+      - name: Host
+        run: |
+          echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg) runner=${RUNNER_NAME}"
+          docker ps --format '{{.Names}} {{.Image}}'
 
       - name: Build the PostgreSQL 17 operand
         if: matrix.pg == 17
