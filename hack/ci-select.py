@@ -263,6 +263,7 @@ READERS = [
         "deploy/images/timescaledb/**",
     ], [], "model/authored_sim_*_test.go and the PG17 integration operand"),
     ("backend/services/device-management", "processor", ["frontend/testdata/connect-snippets/**"], [], "processor/connect_snippet_golden_test.go:32"),
+    ("backend/services/device-management", "evidencekeys", ["backend/core/bulkevidence/golden_test.go"], [], "evidencekeys/keyring_test.go (pinnedSummary)"),
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.
     ("backend/services/device-management", "graphql", ["frontend/apps/console/src/lib/api/**"], [], "graphql/console_picker_documents_test.go:27"),

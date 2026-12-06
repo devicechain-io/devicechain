@@ -40,6 +40,7 @@ var frozenPackages = []string{
 	"automationreview",
 	"config",
 	"contract",
+	"evidencekeys",
 	"gqlclient",
 	"graphql",
 	"internal/intentseam",

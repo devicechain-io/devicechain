@@ -258,21 +258,32 @@ func TestDSNWithoutAPasswordIsAccepted(t *testing.T) {
 // tenant owns a row. Both directions are asserted against the REAL exemption entry,
 // not a stand-in: deleting or rewording the entry must turn this red.
 func TestAiInferenceSecretsExemptionBothDirections(t *testing.T) {
-	const table = "ai-inference.secrets"
+	assertInstanceSecretsExemptionBothDirections(t, "ai-inference")
+}
+
+// device-management's secret store holds only the instance evidence-signing key
+// and its registry, so its exemption must hold the same two ways.
+func TestDeviceManagementSecretsExemptionBothDirections(t *testing.T) {
+	assertInstanceSecretsExemptionBothDirections(t, "device-management")
+}
+
+func assertInstanceSecretsExemptionBothDirections(t *testing.T, area string) {
+	t.Helper()
+	table := area + ".secrets"
 	reason, ok := tableSweepExemptions[table]
 	if !ok {
 		t.Fatalf("%s has no exemption; no API sequence can give a tenant a row in it", table)
 	}
-	actionable := []tenantpurge.Entry{entry("ai-inference", "secrets", tenantpurge.ClassDirect)}
+	actionable := []tenantpurge.Entry{entry(area, "secrets", tenantpurge.ClassDirect)}
 	exempt := map[string]string{table: reason}
 
 	empty := reconcileTableCoverage(actionable, map[string]int64{}, exempt)
 	if len(empty.Exempt) != 1 || len(empty.Uncovered) != 0 || len(empty.Stale) != 0 || !empty.ok() {
-		t.Errorf("an empty ai-inference.secrets for the tenant must be exempt and ok: %+v", empty)
+		t.Errorf("an empty %s for the tenant must be exempt and ok: %+v", table, empty)
 	}
 	owned := reconcileTableCoverage(actionable, map[string]int64{table: 1}, exempt)
 	if len(owned.Stale) != 1 || len(owned.Covered) != 0 || owned.ok() {
-		t.Errorf("a tenant-owned ai-inference.secrets row must make the exemption stale: %+v", owned)
+		t.Errorf("a tenant-owned %s row must make the exemption stale: %+v", table, owned)
 	}
 }
 
@@ -284,9 +295,20 @@ func TestAiInferenceSecretsExemptionBothDirections(t *testing.T) {
 // Scope after the fact. Residual: a ref built by a helper in ANOTHER package is not
 // followed; the service builds none today and a reviewer must keep it that way.
 func TestAiInferenceBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
-	root := filepath.Join("..", "..", "services", "ai-inference")
+	assertOnlyInstanceScopedSecretRefs(t, "ai-inference")
+}
+
+// The same premise for device-management.secrets: the evidence keyring builds its
+// registry and seed refs at instance scope, and nothing else in the service builds one.
+func TestDeviceManagementBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
+	assertOnlyInstanceScopedSecretRefs(t, "device-management")
+}
+
+func assertOnlyInstanceScopedSecretRefs(t *testing.T, area string) {
+	t.Helper()
+	root := filepath.Join("..", "..", "services", area)
 	if _, err := os.Stat(root); err != nil {
-		t.Fatalf("cannot find ai-inference to check the exemption's premise: %v", err)
+		t.Fatalf("cannot find %s to check the exemption's premise: %v", area, err)
 	}
 	fset := token.NewFileSet()
 	literals := 0
@@ -316,7 +338,7 @@ func TestAiInferenceBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
 			case *ast.TypeSpec:
 				// An alias or defined type over SecretRef would hide literals from this scan.
 				if isSecretRefType(x.Type) {
-					t.Errorf("%s: type %s redefines SecretRef; the ai-inference.secrets guard cannot follow it", fset.Position(x.Pos()), x.Name.Name)
+					t.Errorf("%s: type %s redefines SecretRef; the %s.secrets guard cannot follow it", fset.Position(x.Pos()), x.Name.Name, area)
 				}
 			case *ast.CompositeLit:
 				if !isSecretRefType(x.Type) {
@@ -329,10 +351,15 @@ func TestAiInferenceBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
 			case *ast.SelectorExpr:
 				if id, ok := x.X.(*ast.Ident); ok && local != "" && id.Name == local &&
 					strings.HasPrefix(x.Sel.Name, "Scope") && x.Sel.Name != "ScopeInstance" {
-					t.Errorf("%s: %s — the ai-inference.secrets exemption assumes instance scope only",
-						fset.Position(x.Pos()), "secrets."+x.Sel.Name)
+					t.Errorf("%s: %s — the %s.secrets exemption assumes instance scope only",
+						fset.Position(x.Pos()), "secrets."+x.Sel.Name, area)
 				}
 			case *ast.AssignStmt:
+				// Only where the secrets package is in reach: device-management has other
+				// types with a Scope field (control holds), which are not secret refs.
+				if local == "" {
+					return true
+				}
 				for _, lhs := range x.Lhs {
 					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Scope" {
 						t.Errorf("%s: a Scope is assigned after construction", fset.Position(x.Pos()))
@@ -346,9 +373,9 @@ func TestAiInferenceBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Vacuity guard: the scan must have seen AIProviderSecretRef's literal.
+	// Vacuity guard: the scan must have seen the area's own SecretRef literals.
 	if literals == 0 {
-		t.Fatal("no SecretRef literal found in ai-inference; the scan is not looking at what it claims to")
+		t.Fatalf("no SecretRef literal found in %s; the scan is not looking at what it claims to", area)
 	}
 }
 

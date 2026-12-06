@@ -144,6 +144,14 @@ const (
 	// know, even when the edit changes something unrelated to that authority.
 	FleetOperate Authority = "fleet:operate"
 
+	// FleetExportEvidence will permit a whole-tenant human member to download a signed
+	// bulk-change evidence file (Preview). It is RESERVED in v1.13: nothing checks it yet,
+	// so naming it in a role grants nothing. It ships a minor before anything checks it,
+	// for the reason fleet:operate did: role writes validate the whole authority set, so a
+	// previous-release user-management pod refuses a role containing a name it does not
+	// know. No OAuth ceiling or service token may carry it.
+	FleetExportEvidence Authority = "fleet:export-evidence"
+
 	// ControlHold permits placing, renewing, releasing and reading control holds (Preview
 	// from v1.11): a person's recorded claim on a device's, or a published group version's,
 	// control points.
@@ -552,6 +560,7 @@ var vocabulary = map[Authority]Tiers{
 	// it is not simply state:read is on the constant.
 	StateDemote:           tenant,
 	FleetOperate:          tenant,
+	FleetExportEvidence:   tenant,
 	ControlHold:           tenant,
 	LocationRead:          tenant,
 	LocationInstalledRead: tenant,
