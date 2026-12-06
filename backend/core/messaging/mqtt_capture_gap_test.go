@@ -489,6 +489,80 @@ devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{reason="
 	require.Equal(t, 1, count, "an unknown deficit is absent, never zero")
 }
 
+// r41: a leader change that settles at zero, after which capture stops storing
+// for five seconds while keeping its new leader. The sampler's own read path
+// must end the incident without an estimate and count it for the alert, never
+// add zero to the estimated total and call the incident covered.
+func TestMqttCaptureGapDeficitGrowthAfterSettlingIsExported(t *testing.T) {
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+	reg := prometheus.NewRegistry()
+	ms.UseMetricsRegistry(reg)
+	g := newCaptureGapMetrics(ms)
+	const (
+		stamp       = "devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds"
+		unestimated = "devicechain_eventsources_mqtt_capture_gap_unestimated_total"
+		gaps        = "devicechain_eventsources_mqtt_capture_gap_estimated_total"
+	)
+	epoch := time.Unix(1796581627, 0)
+	read := func(at time.Duration, leader string) capturegap.Snapshot {
+		mqtt := uint64(at / time.Millisecond) // 1,000 a second
+		lost := uint64(0)
+		if stop := 12 * time.Second; at > stop {
+			lost = uint64(min(at-stop, 5*time.Second) / time.Millisecond)
+		}
+		return capturegap.Snapshot{
+			Started: epoch.Add(at), At: epoch.Add(at + 30*time.Millisecond),
+			CaptureGeneration: epoch, MQTTGeneration: epoch,
+			CaptureLeader: leader, MQTTLeader: "mqtt",
+			CaptureSeq: mqtt - 100 - lost, MQTTBefore: mqtt, MQTTAfter: mqtt + 30,
+		}
+	}
+	var tracker capturegap.Tracker
+	statuses := map[string]bool{}
+	for at := time.Second; at < 80*time.Second; at += 500 * time.Millisecond {
+		leader := "dc-nats-2"
+		if at >= 6*time.Second {
+			leader = "dc-nats-0"
+		}
+		if at == 6*time.Second {
+			require.True(t, tracker.Election("r41", leader, epoch.Add(at), epoch.Add(at)))
+		}
+		comparable, status := applyCaptureGapRead(&tracker, read(at, leader), "")
+		statuses[status] = true
+		g.publish(&tracker, comparable, status)
+	}
+	require.True(t, statuses[capturegap.DeficitGrew], "the read that ends it reports why: %v", statuses)
+	require.Nil(t, tracker.Refining)
+	require.EqualValues(t, 1, testutil.ToFloat64(g.unestimatedTotal))
+	require.Zero(t, testutil.ToFloat64(g.gaps))
+	count, err := testutil.GatherAndCount(reg, gaps, unestimated)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds Event time of the latest MQTT capture incident that ended without an estimate; its loss is unknown and may be large.
+# TYPE devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds gauge
+devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{reason="deficit_grew"} 1.796581633e+09
+`), stamp))
+
+	// The checkpoint carries the narrowing state across a handover.
+	var mid capturegap.Tracker
+	for at := time.Second; at < 15*time.Second; at += 500 * time.Millisecond {
+		leader := "dc-nats-2"
+		if at >= 6*time.Second {
+			leader = "dc-nats-0"
+		}
+		applyCaptureGapRead(&mid, read(at, leader), "")
+	}
+	require.NotNil(t, mid.Refining)
+	require.False(t, mid.Refining.Above.IsZero())
+	payload, err := json.Marshal(captureGapRecord{Tracker: mid})
+	require.NoError(t, err)
+	var back captureGapRecord
+	require.NoError(t, json.Unmarshal(payload, &back))
+	require.Equal(t, mid.Refining.Above, back.Tracker.Refining.Above)
+	require.Equal(t, mid.Refining.Seen, back.Tracker.Refining.Seen)
+}
+
 // Each unestimated incident is counted once, when it is recorded, by whichever
 // sampler records it; a successor exports what a lost reply kept its
 // predecessor from exporting, and nothing it already had.
