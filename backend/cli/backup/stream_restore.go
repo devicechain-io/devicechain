@@ -259,6 +259,11 @@ func requestRestore(ctx context.Context, nc *nats.Conn, subject string, data []b
 	return reply, err
 }
 
+const (
+	consumerReadyBudget  = 60 * time.Second
+	consumerProbeTimeout = 2 * time.Second
+)
+
 func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string, streamReplicas int, want streamArchiveEvidence) error {
 	if len(want.consumers) == 0 {
 		return nil
@@ -270,11 +275,20 @@ func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string,
 	// JetStream can acknowledge a clustered restore before assigning its
 	// consumers. The snapshot requests state from each consumer leader, so
 	// an assignment alone does not make a replicated consumer ready.
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	//
+	// The budget is a ceiling on a broker that never converges, not a
+	// pace: a clustered consumer leader election under load (the race
+	// detector, a busy CI runner) can outlast a short fixed window. Each
+	// probe has its own short deadline so one unanswered request (no leader
+	// yet, so nobody replies) is retried instead of spending the whole
+	// budget and surfacing as a bare "context deadline exceeded".
+	ctx, cancel := context.WithTimeout(ctx, consumerReadyBudget)
 	defer cancel()
 	for name := range want.consumers {
 		for {
-			info, err := js.ConsumerInfo(stream, name, nats.Context(ctx))
+			probe, probeCancel := context.WithTimeout(ctx, consumerProbeTimeout)
+			info, err := js.ConsumerInfo(stream, name, nats.Context(probe))
+			probeCancel()
 			if err == nil {
 				replicas := info.Config.Replicas
 				if replicas == 0 {
@@ -285,7 +299,8 @@ func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string,
 				}
 			} else {
 				var apiErr *nats.APIError
-				if !errors.Is(err, nats.ErrConsumerNotFound) && !(errors.As(err, &apiErr) && apiErr.Code == 503) {
+				probeExpired := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+				if !probeExpired && !errors.Is(err, nats.ErrConsumerNotFound) && !(errors.As(err, &apiErr) && apiErr.Code == 503) {
 					return fmt.Errorf("consumer %q: %w", name, err)
 				}
 			}
