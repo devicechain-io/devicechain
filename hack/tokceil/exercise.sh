@@ -208,7 +208,8 @@ record_overlap() {
   local rollout_scrape=1
   stage_begin 'K3 event-sources rolling upgrade against the baseline issuer'
   : >"$workflows_file"
-  image="$(jq -er --arg tag "$tag" '."event-sources" | sub("@.*$"; "") | sub(":[^/:]+$"; ":" + $tag)' <<<"$old_images")"
+  # HEAD is built into the local registry; the baseline may come from the published one.
+  image="$client_registry/event-sources:$tag"
   overlap_restore="$(ns get deploy/event-sources -o json | jq -c '{spec: {minReadySeconds: (.spec.minReadySeconds // 0),
     progressDeadlineSeconds: (.spec.progressDeadlineSeconds // 600)}}')"
   # The new pod can serve as soon as it is Ready. Keep the old pod available
