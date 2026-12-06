@@ -92,6 +92,7 @@ export const SCHEMAS = [
   },
   { source: 'backend/services/command-delivery/graphql/schema.graphql', area: 'command-delivery' },
   { source: 'backend/services/dashboard-management/graphql/schema.graphql', area: 'dashboard-management' },
+  { source: 'backend/services/device-management/graphql/admin_schema.graphql', area: 'device-management' },
   { source: 'backend/services/device-management/graphql/schema.graphql', area: 'device-management' },
   { source: 'backend/services/device-state/graphql/schema.graphql', area: 'device-state' },
   { source: 'backend/services/event-management/graphql/admin_schema.graphql', area: 'event-management' },

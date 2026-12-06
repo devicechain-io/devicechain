@@ -398,3 +398,35 @@ func TestFleetEvidenceRetentionAndDispatchEligibility(t *testing.T) {
 	_, err = aborted.write(io.Discard, fleetEvidenceTestIssuer, now)
 	require.NoError(t, err)
 }
+
+// The advisory lookup the metadata query and the download's first check share. It reads the
+// caller's tenant only, answers "not found" as ("", nil) for a token that exists only in
+// another tenant, and applies the same eligibility rules the capture applies.
+func TestFleetEvidenceStatusIsTenantScopedAndSharesEligibility(t *testing.T) {
+	s := newFleetEvidenceTestSnapshot(t)
+	ctx := s.tx.Statement.Context
+	api := NewApi(&rdb.RdbManager{Database: s.tx})
+	foreign := s.operation
+	foreign.ID, foreign.TenantId, foreign.Token = 0, "", "only-b"
+	require.NoError(t, s.tx.WithContext(core.WithTenant(context.Background(), "globex")).Create(&foreign).Error)
+
+	state, err := api.FleetEvidenceStatus(ctx, s.operation.Token)
+	require.NoError(t, err)
+	require.Equal(t, FleetEvidenceOpen, state)
+
+	for _, token := range []string{"only-b", "no-such-change"} {
+		state, err = api.FleetEvidenceStatus(ctx, token)
+		require.NoError(t, err)
+		require.Empty(t, state, token)
+	}
+	// The foreign row is visible from its own tenant, so the absence above is the scope.
+	state, err = api.FleetEvidenceStatus(core.WithTenant(context.Background(), "globex"), "only-b")
+	require.NoError(t, err)
+	require.Equal(t, FleetEvidenceOpen, state)
+
+	require.NoError(t, s.tx.Model(&FleetOperation{}).Where("id = ?", s.operation.ID).
+		Update("dispatch", FleetDispatchReady).Error)
+	state, err = api.FleetEvidenceStatus(ctx, s.operation.Token)
+	require.ErrorIs(t, err, ErrFleetEvidenceNotReady)
+	require.Equal(t, FleetEvidenceOpen, state)
+}

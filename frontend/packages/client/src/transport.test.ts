@@ -195,6 +195,7 @@ describe('isIdentityArea', () => {
     const identityAreas: Area[] = [
       'user-management/admin',
       'user-management/settings',
+      'device-management/admin',
       'event-management/admin',
       'ai-inference/admin',
     ];

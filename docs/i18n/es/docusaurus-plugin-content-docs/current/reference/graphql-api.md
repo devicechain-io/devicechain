@@ -72,7 +72,7 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo (un área opcional; consulta más abajo) |
 | `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural — presente solo cuando el servicio opcional de inferencia está habilitado |
 
-Otros cuatro endpoints residen en un **plano de token de identidad separado**, no en el plano de
+Otros cinco endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:
 
 | Endpoint | Cubre |
@@ -81,6 +81,7 @@ inquilino. Están autorizados para el superusuario o el operador:
 | `/api/user-management/settings/graphql` | ajustes de instancia |
 | `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador |
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
+| `/api/device-management/admin/graphql` | el emisor de evidencia de cambios masivos: inicializarlo y publicar su documento de confianza público (Preview) |
 
 La autorización en los servicios del plano de datos está **basada en capacidades**: cada resolver
 comprueba una autoridad específica (por ejemplo, `device:write`) que lleva el token de inquilino del

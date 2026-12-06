@@ -144,12 +144,12 @@ const (
 	// know, even when the edit changes something unrelated to that authority.
 	FleetOperate Authority = "fleet:operate"
 
-	// FleetExportEvidence will permit a whole-tenant human member to download a signed
-	// bulk-change evidence file (Preview). It is RESERVED in v1.13: nothing checks it yet,
-	// so naming it in a role grants nothing. It ships a minor before anything checks it,
-	// for the reason fleet:operate did: role writes validate the whole authority set, so a
-	// previous-release user-management pod refuses a role containing a name it does not
-	// know. No OAuth ceiling or service token may carry it.
+	// FleetExportEvidence permits a whole-tenant human member to extract a signed
+	// bulk-change evidence file (Preview): the metadata query and the download check it,
+	// together with device:read and the member's current standing. It was reserved in v1.13,
+	// a minor before anything checked it, so every previous-release user-management pod in
+	// a rolling upgrade already accepts roles naming it. No OAuth ceiling or service token
+	// may carry it.
 	FleetExportEvidence Authority = "fleet:export-evidence"
 
 	// ControlHold permits placing, renewing, releasing and reading control holds (Preview

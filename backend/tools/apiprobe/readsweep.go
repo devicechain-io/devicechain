@@ -561,7 +561,8 @@ var sweepTokenArgs = map[string]string{
 	"command-delivery.campaignCycles.campaignToken": "campaign",
 	// The seeded bulk change's lines: its one line, frozen at create, which the change's own
 	// read-back does not select.
-	"device-management.bulkChangeLines.token": "bulk-change",
+	"device-management.bulkChangeLines.token":          "bulk-change",
+	"device-management.bulkChangeEvidenceExport.token": "bulk-change",
 	// The seeded fleet target snapshot's devices: its one member, frozen at create, which the
 	// snapshot's own read-back does not select.
 	"device-management.fleetTargetSnapshotMembers.token": "fleet-target-snapshot",

@@ -1638,6 +1638,14 @@ functionalAreas:
     # they no longer prefer different zones. With eventPathSpread: false the area
     # keeps the cluster's default spread and gets no such term.
     eventPathSpread: true
+    # The staging spool for signed bulk-change evidence downloads: a disk-backed emptyDir of
+    # this many MiB, mounted in device-management alone (the root filesystem stays read-only).
+    # A download is captured, signed and staged in full before its first byte is sent, so a
+    # dropped connection never yields a file that looks complete. A replica stages at most two
+    # at once, each at most 128 MiB: the floor is 256, and the service refuses to stage into
+    # anything smaller rather than risk the eviction that outgrowing an emptyDir's limit
+    # brings. It counts against the node's ephemeral storage only while a download is staged.
+    evidenceSpoolMiB: 320
     # Go runtime tuning for the event path (the five areas that set eventPathSpread):
     # GOGC 400 and a GOMEMLIMIT at 75% of this area's own memory limit. On GKE, at 6,000
     # events/s, against a control run in the same session, it cut CPU per event by 18%

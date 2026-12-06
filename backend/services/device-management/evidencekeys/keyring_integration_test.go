@@ -43,7 +43,7 @@ func TestPostgresReplicasProvisionAndRotateOnce(t *testing.T) {
 		}
 		return outcomes
 	}
-	issuer := acrossReplicas(func(k *Keyring) (string, error) { return k.Issuer(ctx) })[0]
+	issuer := acrossReplicas(func(k *Keyring) (string, error) { return k.Initialize(ctx) })[0]
 	kid := acrossReplicas(func(k *Keyring) (string, error) { return k.Prepare(ctx) })[0]
 	acrossReplicas(func(k *Keyring) (string, error) { return kid, k.Activate(ctx, kid) })
 	final, err := New(stores[0]).read(ctx)

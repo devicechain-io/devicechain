@@ -86,42 +86,59 @@ type fleetEvidenceSnapshot struct {
 	operation FleetOperation
 }
 
-func (s fleetEvidenceSnapshot) write(dst io.Writer, issuerID string, capturedAt time.Time) (bulkevidence.BodySummary, error) {
-	op := s.operation
+// FleetEvidenceStatus checks the operation header for the advisory export lookup.
+// The export still checks the complete evidence view in its snapshot transaction.
+func (api *Api) FleetEvidenceStatus(ctx context.Context, token string) (string, error) {
+	op, err := api.FleetOperationByToken(ctx, token)
+	if err != nil || op == nil {
+		return "", err
+	}
+	return op.Evidence, fleetEvidenceEligibility(*op, time.Now())
+}
+
+func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
 	if op.LinesPurgedAt.Valid || op.PurgedLineCount != 0 || op.PauseReason == fleetRetentionExpired {
-		return bulkevidence.BodySummary{}, ErrFleetEvidencePurged
+		return ErrFleetEvidencePurged
 	}
 	switch op.Dispatch {
 	case FleetDispatchDispatched, FleetDispatchAborted:
 	case FleetDispatchPlanning, FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused, "DRAFT":
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceNotReady
+		return ErrFleetEvidenceNotReady
 	default:
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+		return ErrFleetEvidenceUnavailable
 	}
 	switch op.Evidence {
 	case FleetEvidenceOpen:
 		if !capturedAt.Before(op.CreatedAt.Add(fleetOpenRetention)) {
-			return bulkevidence.BodySummary{}, ErrFleetEvidencePurged
+			return ErrFleetEvidencePurged
 		}
 	case fleetEvidenceClosedText:
 		if !op.ClosedAt.Valid {
-			return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+			return ErrFleetEvidenceUnavailable
 		}
 		if !capturedAt.Before(op.ClosedAt.Time.Add(fleetClosedRetention)) {
-			return bulkevidence.BodySummary{}, ErrFleetEvidencePurged
+			return ErrFleetEvidencePurged
 		}
 	default:
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+		return ErrFleetEvidenceUnavailable
 	}
 	if op.Kind != FleetKindConfigSet || op.TargetKind != fleetTargetKindDeviceList || op.DriverProtocol != 1 {
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+		return ErrFleetEvidenceUnavailable
 	}
 	if op.TargetCount > bulkevidence.MaxTargets {
-		return bulkevidence.BodySummary{}, bulkevidence.ErrLimit
+		return bulkevidence.ErrLimit
 	}
 	if op.Dispatch == FleetDispatchAborted && op.PlanDigest == "" {
 		// A planning operation can be aborted before it acquires a contract or lines.
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceNotReady
+		return ErrFleetEvidenceNotReady
+	}
+	return nil
+}
+
+func (s fleetEvidenceSnapshot) write(dst io.Writer, issuerID string, capturedAt time.Time) (bulkevidence.BodySummary, error) {
+	op := s.operation
+	if err := fleetEvidenceEligibility(op, capturedAt); err != nil {
+		return bulkevidence.BodySummary{}, err
 	}
 	intent, err := fleetIntentFrom(op.Intent)
 	if err != nil {
