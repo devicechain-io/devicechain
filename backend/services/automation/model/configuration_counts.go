@@ -236,13 +236,13 @@ func configurationCountVersion(tx *gorm.DB, tenant string, intentID int64, versi
 	return published, err
 }
 
-// RefreshConfigurationCounts does at most one remote count per pass. The lease and the next
-// eligible time live in the shared database, so a retry or another pod honors the same cadence.
-func (api *Api) RefreshConfigurationCounts(ctx context.Context, observer ConfigurationCountObserver, active func(context.Context, string) bool) error {
+// configurationCountCandidates discovers due tenant/intent keys across tenants. Each
+// candidate is checked again under its own tenant before the worker can use it.
+func (api *Api) configurationCountCandidates(ctx context.Context) ([]configurationCountRow, error) {
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	now, err := api.dbNow(db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var candidates []configurationCountRow
 	err = db.Model(&configurationCountRow{}).
@@ -253,6 +253,13 @@ func (api *Api) RefreshConfigurationCounts(ctx context.Context, observer Configu
 		Where("requested_at > ? AND next_eligible_at <= ? AND (lease_until IS NULL OR lease_until <= ?)", now.Add(-countDemandWindow), now, now).
 		Order("next_eligible_at, intent_configuration_counts.tenant_id, intent_configuration_counts.intent_id").
 		Limit(countCandidateLimit).Find(&candidates).Error
+	return candidates, err
+}
+
+// RefreshConfigurationCounts does at most one remote count per pass. The lease and the next
+// eligible time live in the shared database, so a retry or another pod honors the same cadence.
+func (api *Api) RefreshConfigurationCounts(ctx context.Context, observer ConfigurationCountObserver, active func(context.Context, string) bool) error {
+	candidates, err := api.configurationCountCandidates(ctx)
 	if err != nil {
 		return err
 	}

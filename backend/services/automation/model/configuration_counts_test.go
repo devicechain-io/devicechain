@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func configurationCountStorage(t *testing.T) storage {
@@ -134,6 +135,13 @@ func TestConfigurationCountCompletionFencesLifecycleLeaseAndPurge(t *testing.T) 
 					active = false
 				case "purge":
 					require.NoError(t, st.raw("INSERT INTO purged_tenants (token, epoch, planted_at) VALUES (?, ?, ?)", tenantA, time.Now(), time.Now()))
+					// The write callback also enforces the fence. Completion must stop
+					// before its locking read, so it cannot contend with the erasure.
+					require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:counts-purge-lock-order", func(tx *gorm.DB) {
+						if tx.Statement.Table == "intents" {
+							t.Error("completion reached the intent lock after the erasure fence was planted")
+						}
+					}))
 				}
 				return &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{}}, nil
 			})

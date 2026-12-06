@@ -247,6 +247,7 @@ jobs:
             source ../../../deploy/images/timescaledb/standalone.sh
             # Reuse the existing operand bootstrap on first start. Subsequent starts
             # open the seeded data directory.
+            # shellcheck disable=SC2016 # expands inside the container, not here
             resume='if test -s /tmp/pgdata/PG_VERSION; then exec "$(pg_config --bindir)/postgres" -D /tmp/pgdata; fi'
             docker run -d --name "$container" --shm-size=2g -p 127.0.0.1::5432 --entrypoint bash operand:ci \
               -lc "$resume"$'\n'"$(dc_operand_bootstrap_cmd)"
@@ -256,7 +257,7 @@ jobs:
           DC_IT_PGPORT="$(docker port "$container" 5432/tcp | cut -d: -f2)"
           export DC_IT_PGPORT
           wait_for_postgres() {
-            for attempt in {1..60}; do
+            for _ in {1..60}; do
               if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres; then
                 return 0
               fi

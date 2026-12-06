@@ -319,12 +319,19 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 
 	seedPlan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
+	// The v1.12 classifier also recognizes a character tenant_id on a new table.
+	// Keep counts directly sweepable while old user-management pods still serve purges.
+	var countTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
+			countTenantColumn = entry.Column
+		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
 	}
+	require.Equal(t, "tenant_id", countTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would

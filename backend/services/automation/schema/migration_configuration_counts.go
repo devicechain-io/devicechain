@@ -16,8 +16,8 @@ const ConfigurationCountsSchemaID = "20261205210000"
 
 var _ = MigrationChain.Register(NewConfigurationCountsSchema())
 
-// configurationCountsSnapshot is the frozen additive migration shape. The text tenant
-// column also lets the v1.12 catalog-driven purge sweep this table during a rolling upgrade.
+// configurationCountsSnapshot is the frozen additive migration shape. The character
+// tenant_id column is recognized by the v1.12 purge classifier during a rolling upgrade.
 type configurationCountsSnapshot struct {
 	TenantId        string    `gorm:"primaryKey;size:128;not null"`
 	IntentId        int64     `gorm:"primaryKey;autoIncrement:false;type:bigint;not null"`
