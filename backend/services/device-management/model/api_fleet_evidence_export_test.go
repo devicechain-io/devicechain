@@ -63,7 +63,9 @@ func TestFleetEvidenceScopesLookupAndRequestsReadOnlySnapshot(t *testing.T) {
 		query := tx.Statement.SQL.String()
 		if strings.Contains(query, "transaction_timestamp()") {
 			tx.Statement.SQL.Reset()
-			tx.Statement.SQL.WriteString(strings.ReplaceAll(query, "transaction_timestamp()", "created_at"))
+			// SQLite has no transaction clock; any stored timestamp stands in for it.
+			tx.Statement.SQL.WriteString(strings.ReplaceAll(query, "transaction_timestamp()",
+				"created_at FROM fleet_operations LIMIT 1"))
 		}
 	}))
 	api := NewApi(&rdb.RdbManager{Database: db})

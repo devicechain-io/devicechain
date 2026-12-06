@@ -46,20 +46,20 @@ func (api *Api) WriteFleetEvidenceBody(ctx context.Context, token, issuerID stri
 	}
 	defer tx.Rollback()
 
-	var captured struct {
-		FleetOperation
-		CapturedAt time.Time
+	// Every read below goes through the model, so the tenant-scope callback injects
+	// the tenant predicate; tenant is additionally carried into the header and
+	// manifest. transaction_timestamp() is the snapshot's start, fixed for the whole
+	// REPEATABLE READ transaction, so reading it separately names the same instant.
+	var capturedAt time.Time
+	if err := tx.Raw(`SELECT transaction_timestamp()`).Scan(&capturedAt).Error; err != nil {
+		return bulkevidence.BodySummary{}, err
 	}
-	res := tx.Raw(`SELECT fleet_operations.*, transaction_timestamp() AS captured_at
-		FROM fleet_operations WHERE tenant_id = ? AND token = ?`, tenant, token).Scan(&captured)
-	if res.Error != nil {
-		return bulkevidence.BodySummary{}, res.Error
+	var operation FleetOperation
+	if err := tx.Model(&FleetOperation{}).Where("token = ?", token).Take(&operation).Error; err != nil {
+		return bulkevidence.BodySummary{}, err
 	}
-	if res.RowsAffected == 0 {
-		return bulkevidence.BodySummary{}, gorm.ErrRecordNotFound
-	}
-	snapshot := fleetEvidenceSnapshot{tx: tx, tenant: tenant, operation: captured.FleetOperation}
-	summary, err := snapshot.write(dst, issuerID, captured.CapturedAt)
+	snapshot := fleetEvidenceSnapshot{tx: tx, tenant: tenant, operation: operation}
+	summary, err := snapshot.write(dst, issuerID, capturedAt)
 	if err != nil {
 		switch {
 		case errors.Is(err, bulkevidence.ErrLimit):
@@ -171,13 +171,12 @@ func (s fleetEvidenceSnapshot) contracts(yield func(any) error) error {
 			FleetOperationContract
 			Oversized bool
 		}
-		if err := s.tx.Raw(`SELECT version, digest, approval_kind, policy_version, proposed_by,
+		if err := s.tx.Model(&FleetOperationContract{}).Select(`version, digest, approval_kind, policy_version, proposed_by,
 			approved_by, authorities, approved_at, activated_at, expires_at, step_up_at,
 			CASE WHEN octet_length(body) <= ? THEN body ELSE '' END AS body,
-			octet_length(body) > ? AS oversized
-			FROM fleet_operation_contracts WHERE tenant_id = ? AND operation_id = ? AND version > CAST(? AS BIGINT)
-			ORDER BY version LIMIT ?`, bulkevidence.MaxRecordSize, bulkevidence.MaxRecordSize,
-			s.tenant, s.operation.ID, after, fleetEvidenceContractPage).Scan(&page).Error; err != nil {
+			octet_length(body) > ? AS oversized`, bulkevidence.MaxRecordSize, bulkevidence.MaxRecordSize).
+			Where("operation_id = ? AND version > CAST(? AS BIGINT)", s.operation.ID, after).
+			Order("version").Limit(fleetEvidenceContractPage).Scan(&page).Error; err != nil {
 			return err
 		}
 		for _, row := range page {
@@ -226,9 +225,8 @@ func (s fleetEvidenceSnapshot) journalRefs() (map[int64]int64, error) {
 	after := int64(math.MinInt64)
 	for {
 		var ids []int64
-		if err := s.tx.Raw(`SELECT id FROM fleet_operation_events
-			WHERE tenant_id = ? AND operation_id = ? AND id > ? ORDER BY id LIMIT ?`,
-			s.tenant, s.operation.ID, after, fleetEvidencePage).Scan(&ids).Error; err != nil {
+		if err := s.tx.Model(&FleetOperationEvent{}).Where("operation_id = ? AND id > ?", s.operation.ID, after).
+			Order("id").Limit(fleetEvidencePage).Pluck("id", &ids).Error; err != nil {
 			return nil, err
 		}
 		if len(refs)+len(ids) > bulkevidence.MaxEvents {
@@ -249,10 +247,10 @@ func (s fleetEvidenceSnapshot) events(refs map[int64]int64, lines map[int64]flee
 	count := 0
 	for {
 		var page []FleetOperationEvent
-		if err := s.tx.Raw(`SELECT id, line_id, epoch, at, kind, reason, actor, from_grantee,
-			to_grantee, contract_version, revision, status, ref_event_id
-			FROM fleet_operation_events WHERE tenant_id = ? AND operation_id = ? AND id > ?
-			ORDER BY id LIMIT ?`, s.tenant, s.operation.ID, after, fleetEvidencePage).Scan(&page).Error; err != nil {
+		if err := s.tx.Model(&FleetOperationEvent{}).Select(`id, line_id, epoch, at, kind, reason, actor, from_grantee,
+			to_grantee, contract_version, revision, status, ref_event_id`).
+			Where("operation_id = ? AND id > ?", s.operation.ID, after).
+			Order("id").Limit(fleetEvidencePage).Find(&page).Error; err != nil {
 			return err
 		}
 		for _, row := range page {
@@ -289,19 +287,17 @@ func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) err
 	after := int64(math.MinInt64)
 	var posted bool
 	for {
-		var page []struct {
-			FleetOperationLine
-			Redacted bool
+		var page []FleetOperationLine
+		if err := s.tx.Model(&FleetOperationLine{}).Select(`id, ordinal, target_key, target_id, refused_at_plan, posting,
+			settlement, code, attempts, last_error_code, posted_revision, posted_at, settle_by, settled_at,
+			evidence_basis, evidence_revision, evidence_flag, override_changed,
+			resolution_id, resolved_by, resolved_at, redacted_at`).
+			Where("operation_id = ? AND ordinal > CAST(? AS BIGINT)", s.operation.ID, after).
+			Order("ordinal").Limit(fleetEvidencePage).Find(&page).Error; err != nil {
+			return nil, err
 		}
-		if err := s.tx.Raw(`SELECT l.id, l.ordinal, l.target_key, l.refused_at_plan, l.posting, l.settlement,
-			l.code, l.attempts, l.last_error_code, l.posted_revision, l.posted_at, l.settle_by, l.settled_at,
-			l.evidence_basis, l.evidence_revision, l.evidence_flag, l.override_changed,
-			l.resolution_id, l.resolved_by, l.resolved_at,
-			(l.redacted_at IS NOT NULL OR (l.target_id IS NOT NULL AND NOT EXISTS (
-				SELECT 1 FROM devices d WHERE d.tenant_id = l.tenant_id AND d.id = l.target_id AND d.deleted_at IS NULL
-			))) AS redacted
-			FROM fleet_operation_lines l WHERE l.tenant_id = ? AND l.operation_id = ? AND l.ordinal > CAST(? AS BIGINT)
-			ORDER BY l.ordinal LIMIT ?`, s.tenant, s.operation.ID, after, fleetEvidencePage).Scan(&page).Error; err != nil {
+		live, err := s.liveTargets(page)
+		if err != nil {
 			return nil, err
 		}
 		for _, row := range page {
@@ -309,8 +305,11 @@ func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) err
 			if after != int64(len(lines))+1 || after > int64(s.operation.TargetCount) {
 				return nil, ErrFleetEvidencePurged
 			}
-			line := fleetEvidenceLine{ordinal: after, redacted: row.Redacted}
-			projected, err := projectFleetEvidenceTarget(row.FleetOperationLine, line, refs)
+			// A slot is redacted once erasure stamped it, or while its historical
+			// device has disappeared ahead of the erasure repair.
+			redacted := row.RedactedAt.Valid || (row.TargetId.Valid && !live[row.TargetId.Int64])
+			line := fleetEvidenceLine{ordinal: after, redacted: redacted}
+			projected, err := projectFleetEvidenceTarget(row, line, refs)
 			if err != nil {
 				return nil, err
 			}
@@ -331,6 +330,30 @@ func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) err
 		return nil, ErrFleetEvidencePurged
 	}
 	return lines, nil
+}
+
+// liveTargets reports which of a page's target devices still exist (not
+// soft-deleted) in the same snapshot, read through the device model so the
+// tenant predicate is injected.
+func (s fleetEvidenceSnapshot) liveTargets(page []FleetOperationLine) (map[int64]bool, error) {
+	ids := make([]int64, 0, len(page))
+	for _, row := range page {
+		if row.TargetId.Valid {
+			ids = append(ids, row.TargetId.Int64)
+		}
+	}
+	live := make(map[int64]bool, len(ids))
+	if len(ids) == 0 {
+		return live, nil
+	}
+	var found []int64
+	if err := s.tx.Model(&Device{}).Where("id IN ?", ids).Pluck("id", &found).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range found {
+		live[id] = true
+	}
+	return live, nil
 }
 
 func projectFleetEvidenceTarget(row FleetOperationLine, line fleetEvidenceLine, refs map[int64]int64) (bulkevidence.Target, error) {

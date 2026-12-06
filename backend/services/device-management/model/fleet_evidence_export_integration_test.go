@@ -93,7 +93,7 @@ func TestFleetEvidencePostgresReadsAllPagesFromOneSnapshot(t *testing.T) {
 	}))
 	asserted := false
 	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:evidence_read_only", func(query *gorm.DB) {
-		if !strings.Contains(query.Statement.SQL.String(), "transaction_timestamp() AS captured_at") {
+		if !strings.Contains(query.Statement.SQL.String(), "SELECT transaction_timestamp()") {
 			return
 		}
 		var readOnly string
@@ -179,7 +179,10 @@ func TestFleetEvidencePostgresErasureBeforeAndAfterRepair(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, deleted)
 	require.False(t, reloadFleetLine(t, p, line.ID).RedactedAt.Valid)
-	// A new device with the old token cannot make that token eligible again.
+	// A new device with the old token cannot make that token eligible again. The
+	// token quarantine refuses reuse while it holds, so end it as its release would.
+	require.NoError(t, db.Exec(`DELETE FROM device_token_tombstones WHERE tenant_id = ? AND token = ?`,
+		p.tenant, p.devs[0].Token).Error)
 	replacement := &Device{DeviceTypeId: p.devs[1].DeviceTypeId}
 	replacement.Token = p.devs[0].Token
 	require.NoError(t, db.Create(replacement).Error)
