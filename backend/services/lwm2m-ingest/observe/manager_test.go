@@ -476,6 +476,32 @@ func TestRetryableIngestErrorCountedNotRetried(t *testing.T) {
 	assert.Equal(t, float64(1), testutil.ToFloat64(metrics.IngestDropped))
 }
 
+type waitingCreditIngester struct{ err error }
+
+func (i *waitingCreditIngester) Ingest(ctx context.Context, _ string, _ adapter.IngestPolicy, _ string, _ []adapter.Sample) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		i.err = errors.New("credit wait was tied to the life of the connection")
+		return i.err
+	}
+	<-ctx.Done()
+	i.err = ctx.Err()
+	return i.err
+}
+
+func TestNotifyWaitingForLiveCreditKeepsItsIngestDeadline(t *testing.T) {
+	m, _, metrics := newHarness(t)
+	ing := new(waitingCreditIngester)
+	m.ingester = ing
+	m.holdReadingCredit = true
+	m.ingestTimeout = 20 * time.Millisecond
+	conn := newFakeConn(1)
+	require.True(t, m.Establish("id-1", 1, conn, testTarget, []string{"/3303/0"}))
+	conn.deliver("/3303/0", senmlNotify(`[{"bn":"/3303/0/","n":"5700","v":1,"bt":1700000500}]`))
+	require.ErrorIs(t, ing.err, context.DeadlineExceeded)
+	require.NoError(t, conn.Context().Err())
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.IngestDropped))
+}
+
 // Guard 7: once a session is ended (tombstoned by Cancel), a late in-flight Establish for that
 // same epoch must install nothing — no zombie observation for a device the registry called
 // DISCONNECTED. Severing the tombstone check reddens this.

@@ -47,3 +47,15 @@ func TestAttributeGenerationsClassifyDirect(t *testing.T) {
 	require.Len(t, plan.Actionable(), 1)
 	require.Equal(t, ClassDirect, plan.Actionable()[0].Class)
 }
+
+func TestReplayQuotaAccountPrecedesReplayWritesInDeleteOrder(t *testing.T) {
+	plan, err := classify([]column{
+		col("event-management", "events", "tenant_id", "character varying"),
+		col("event-management", "replay_items", "tenant_id", "character varying"),
+		col("event-management", "replay_quota_accounts", "tenant_id", "character varying"),
+		col("event-management", "replay_quota_reservations", "tenant_id", "character varying"),
+	}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, plan.Actionable(), 4)
+	require.Equal(t, "replay_quota_accounts", plan.Actionable()[0].Table.Name)
+}

@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,6 +20,94 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func fixedReplayCeiling(version int64, rate float64, burst int) ReplayCeilingSource {
+	return func(context.Context, string) model.ReplayQuotaCeiling {
+		return model.ReplayQuotaCeiling{Version: version, RatePerSecond: rate, Burst: burst}
+	}
+}
+
+func newReplayCommitFixture(t *testing.T) (*FailedReplay, context.Context, model.ReplayItem, resolvedevent.ResolvedEvent, model.FailedEventRecord) {
+	t.Helper()
+	worker, db, _ := newFencedPersistenceWorker(t)
+	api := worker.Api.(*model.Api)
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.ReplayReceipt{}))
+	ctx := core.WithTenant(t.Context(), "acme")
+	_, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "operator"}, []model.ReplayItem{
+		{FailureID: "failure", Status: model.ReplayPending},
+	})
+	require.NoError(t, err)
+	item, _, err := api.ClaimReplayItem(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	at := time.Now().UTC()
+	event := batchEvent(1, false, at)
+	event.DeviceIncarnation = 7
+	row := model.FailedEventRecord{
+		TenantScoped: rdb.TenantScoped{TenantId: "acme"}, RecordSeq: 42, OccurredTime: at,
+	}
+	replay := &FailedReplay{
+		API: api, Instance: "inst", Ceiling: fixedReplayCeiling(1, 0.001, 512),
+		DeviceLock: func(ctx context.Context, _ string, run func(context.Context) error) error { return run(ctx) },
+		Read: func(context.Context, uint64) (messaging.StoredMessage, error) {
+			return messaging.StoredMessage{Subject: "inst.acme.failed-events", Sequence: 42, Time: at}, nil
+		},
+		Resolve: func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error) {
+			return resolvedevent.ReplayResolveResponse{Device: resolvedevent.ReplayDevice{
+				Token: event.SourceDeviceToken, Incarnation: event.DeviceIncarnation,
+			}}, nil
+		},
+	}
+	return replay, ctx, *item, event, row
+}
+
+func TestReplayCommitRollsBackEventAndDebitWhenSettlementLoses(t *testing.T) {
+	replay, ctx, item, event, row := newReplayCommitFixture(t)
+	allowed, err := replay.AdmitLiveReadings(ctx, "acme", 1)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	before, err := replay.API.ReplayQuota(ctx)
+	require.NoError(t, err)
+	stale := item
+	stale.Generation--
+	require.NoError(t, replay.commitItem(ctx, "acme", stale, &event, &row))
+	require.Zero(t, tenantEvents(t, replay.API.RDB.Database, "acme"), "an event from a lost settlement must roll back")
+	after, err := replay.API.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the lost settlement must roll back the quota update too")
+
+	require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+	require.EqualValues(t, 1, tenantEvents(t, replay.API.RDB.Database, "acme"))
+	_, outcomes, err := replay.API.ReplayStatus(ctx, item.JobID)
+	require.NoError(t, err)
+	require.Equal(t, model.ReplayReplayed, outcomes[0].Status)
+}
+
+func TestReplayCommitPersistsBurstIncreaseWhileWaiting(t *testing.T) {
+	replay, ctx, item, event, row := newReplayCommitFixture(t)
+	replay.Ceiling = fixedReplayCeiling(1, 0.001, 256)
+	allowed, err := replay.AdmitLiveReadings(ctx, "acme", 0)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	replay.Ceiling = fixedReplayCeiling(2, 2000, 512)
+	sample := &event.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0]
+	for i := len(sample.Entries); i < 240; i++ {
+		sample.Entries = append(sample.Entries, resolvedevent.ResolvedMeasurementEntry{Name: fmt.Sprintf("reading-%d", i), Value: "1"})
+	}
+	require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+	account, err := replay.API.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 512.0, account.Burst, "a wait must persist the higher ceiling")
+	require.Zero(t, tenantEvents(t, replay.API.RDB.Database, "acme"))
+	_, outcomes, err := replay.API.ReplayStatus(ctx, item.JobID)
+	require.NoError(t, err)
+	require.Equal(t, model.ReplayPending, outcomes[0].Status)
+
+	require.NoError(t, replay.API.RDB.DB(ctx).Model(&model.ReplayQuotaAccount{}).
+		Where("tenant_id = ?", "acme").Update("refill_at", time.Now().Add(-time.Second)).Error)
+	require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+	require.EqualValues(t, 1, tenantEvents(t, replay.API.RDB.Database, "acme"))
+}
 
 func TestReplayWaitsAtTenantLiveReadingCeiling(t *testing.T) {
 	t.Run("exhausted by live traffic", func(t *testing.T) {
@@ -36,7 +125,7 @@ func testSharedIngestReadingBudget(t *testing.T, floor int, exhaust bool, want s
 	t.Helper()
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.ReplayReceipt{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "operator"}, []model.ReplayItem{{
 		FailureID: "failure", Status: model.ReplayPending,
@@ -51,11 +140,15 @@ func testSharedIngestReadingBudget(t *testing.T, floor int, exhaust bool, want s
 	record := model.FailedEventRecord{
 		TenantScoped: rdb.TenantScoped{TenantId: "acme"}, RecordSeq: 42, OccurredTime: at,
 	}
-	ceiling := governance.ReadingCeiling(governance.ShedCeiling(
+	governed := governance.ReadingCeiling(governance.ShedCeiling(
 		core.StaticCeiling(0.001, 1),
 		func() int { return floor },
 		func(string) (int, bool) { return governance.DefaultShedPriority, true },
 	))
+	ceiling := func(_ context.Context, tenant string) model.ReplayQuotaCeiling {
+		c := governed(tenant)
+		return model.ReplayQuotaCeiling{Version: 1, RatePerSecond: c.RatePerSecond, Burst: c.Burst}
+	}
 	replay := FailedReplay{
 		API: api, Instance: "inst", Ceiling: ceiling,
 		DeviceLock: func(ctx context.Context, _ string, run func(context.Context) error) error { return run(ctx) },
@@ -134,7 +227,7 @@ func TestReplayDeduplicatesBrokerAuthenticatedDelivery(t *testing.T) {
 
 func TestReplayEmptySelectionKeepsItsRequestID(t *testing.T) {
 	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	replay := FailedReplay{API: api}
 	selection := ReplaySelection{Limit: 1}

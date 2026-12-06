@@ -105,6 +105,49 @@ func TestACaptureSourceEventWithoutACredentialIsAcceptedAndMarkedBrokerAsserted(
 	require.Zero(t, failed)
 }
 
+func TestAuthenticatedCaptureAttachesLiveReadingCreditOnRedelivery(t *testing.T) {
+	live := rawMessage{tenant: "acme", device: "sensor-001", payload: []byte(measurementWith("")),
+		assertion: assertedByCaptureBroker(messaging.Message{Subject: captureSubject})}
+	for _, test := range []struct {
+		name   string
+		change func(*rawMessage)
+		wants  int
+	}{
+		{"authenticated capture", func(*rawMessage) {}, 1},
+		{"other transport", func(r *rawMessage) { r.assertion = brokerAssertion{} }, 0},
+		{"backlog", func(r *rawMessage) { r.meterAt = time.Now().Add(-time.Hour) }, 0},
+		{"redelivery without a debit", func(r *rawMessage) { r.redelivery = true }, 1},
+		{"malformed body", func(r *rawMessage) { r.payload = []byte("{") }, 0},
+		{"mismatched device", func(r *rawMessage) { r.device = "another-device" }, 0},
+		{"body credential", func(r *rawMessage) { r.payload = []byte(measurementWith(credentialBodies["all three"])) }, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := make(chan rawMessage, 1)
+			spent := 0
+			w := NewDecodeWorker(1, "capture", NewJsonDecoder(nil), in, admitAllReadings,
+				func(_, _ string, event *model.UnresolvedEvent, _ interface{}, _ string, done func(error)) {
+					require.Zero(t, spent, "decode must not spend local credits")
+					if event.LiveReadingCredit != nil {
+						require.NoError(t, event.LiveReadingCredit())
+					}
+					done(nil)
+				}, func(string, string, []byte, error) error { return nil })
+			w.liveReadings = func(tenant, scope string, n int) error {
+				require.Equal(t, "acme", tenant)
+				require.Equal(t, "capture", scope)
+				spent += n
+				return nil
+			}
+			raw := live
+			test.change(&raw)
+			in <- raw
+			close(in)
+			w.Process()
+			require.Equal(t, test.wants, spent)
+		})
+	}
+}
+
 // A subject that is not the device-events shape asserts nothing, so the refusal and the
 // mark apply only to a message the broker confined a device to.
 func TestOnlyADeviceEventsSubjectIsAsserted(t *testing.T) {

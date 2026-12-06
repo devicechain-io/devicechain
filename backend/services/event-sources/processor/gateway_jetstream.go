@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -84,9 +85,11 @@ func NewInboundWriter(nmgr *messaging.NatsManager, window int) (messaging.Ordere
 
 // pendingPublish is one built message on its way from a decode worker to the submitter.
 type pendingPublish struct {
-	ctx  context.Context
-	msg  messaging.Message
-	done func(error)
+	ctx              context.Context
+	msg              messaging.Message
+	done             func(error)
+	liveReadings     int
+	readingAdmission *messaging.ReadingAdmission
 	// pos is where the captured message came from, set only in envelope mode (see
 	// capture_envelope.go) and only for a message that can be named.
 	pos *capturePos
@@ -159,8 +162,9 @@ type GatewayJetStreamSource struct {
 	ce        *captureEngine
 	// beats maps a captured message's reference to the function that tells the capture broker the
 	// message is still being worked on (envelope mode); an entry lives until the message settles.
-	beats   sync.Map
-	beatRef atomic.Uint64
+	beats              sync.Map
+	beatRef            atomic.Uint64
+	readingSettlements captureReadingSettlements
 
 	lifecycle core.LifecycleManager
 	// runMu serializes start/stop and protects runLive and the channel-close flags.
@@ -190,7 +194,9 @@ type GatewayJetStreamSource struct {
 	meter MeterAt
 	// shares is the per-device allowance metered in front of the tenant's ceiling on both stages
 	// (UseDeviceShares). nil meters no device apart from its tenant.
-	shares *DeviceShares
+	shares            *DeviceShares
+	liveReadings      LiveReadingSpend
+	availableReadings func(tenant, scope string) int
 
 	// lc, when set (UseLagCredit), meters this source with the lag-credited gate instead of the age
 	// cutoff: the message stage here and the reading stage in the decode worker, which follows the
@@ -420,6 +426,7 @@ func (es *GatewayJetStreamSource) startPipeline(workers int) {
 	for w := 1; w <= workers; w++ {
 		worker := NewDecodeWorker(w, es.Id, es.Decoder, messages, es.readings, submit, es.failed)
 		worker.Uplinks = es.uplinkRun
+		worker.liveReadings = es.liveReadings
 		es.workers = append(es.workers, worker)
 		running.Add(1)
 		go func() {
@@ -466,7 +473,7 @@ func (es *GatewayJetStreamSource) submitter(publishes chan<- pendingPublish) Dec
 			msg = msg.WithTraceContext(event.TraceContext)
 			ctx = msg.Context(ctx)
 		}
-		publishes <- pendingPublish{ctx: ctx, msg: msg, done: done, pos: pos}
+		publishes <- pendingPublish{ctx: ctx, msg: msg, done: done, pos: pos, liveReadings: event.LiveReadingUnits, readingAdmission: event.ReadingAdmission}
 	}
 }
 
@@ -841,6 +848,12 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 				"and a redelivery would be stored twice.")
 	}
 	dedupID := es.dedupID(tenant, msg)
+	var admission *messaging.ReadingAdmission
+	admissionID := captureAdmissionID{dedupID, msg.AppendTime}
+	live := meterAt.IsZero() && (metering.lc == nil || metering.route != core.RouteBacklog)
+	if es.liveReadings != nil && assertion.asserted && dedupID != "" && (live || redelivery) {
+		admission = es.readingSettlements.acquire(admissionID)
+	}
 	var beatRef uint64
 	// A raw payload is published to the uplink stream, not through the envelope engine that settles
 	// inbound-events rounds, so it carries a plain dedup id.
@@ -869,22 +882,23 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		remote = trace.SpanContextFromContext(msg.TraceContext())
 	}
 	raw := rawMessage{
-		remote:     remote,
-		tenant:     tenant,
-		payload:    msg.Value,
-		device:     device,
-		shares:     es.shares,
-		stream:     es.shareStream(),
-		dedupID:    dedupID,
-		receivedAt: msg.AppendTime,
-		meterAt:    meterAt,
-		metering:   metering,
-		redelivery: redelivery,
-		origin:     OriginAuthenticated,
-		assertion:  assertion,
-		uplink:     isUplink,
-		done:       es.settleAndForget(settle, beatRef),
-		shed:       shed,
+		remote:           remote,
+		tenant:           tenant,
+		payload:          msg.Value,
+		device:           device,
+		shares:           es.shares,
+		stream:           es.shareStream(),
+		dedupID:          dedupID,
+		receivedAt:       msg.AppendTime,
+		meterAt:          meterAt,
+		metering:         metering,
+		redelivery:       redelivery,
+		readingAdmission: admission,
+		origin:           OriginAuthenticated,
+		assertion:        assertion,
+		uplink:           isUplink,
+		done:             es.settleAndForget(settle, beatRef),
+		shed:             shed,
 	}
 	if held != nil {
 		select {
@@ -895,6 +909,44 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		return
 	}
 	es.messages <- raw
+}
+
+// Keep a bounded record of recent capture settlements, including publishes
+// whose capture ack may have been lost. An unproven debit is charged again.
+type captureAdmissionID struct {
+	dedupID    string
+	appendTime time.Time
+}
+
+type captureReadingSettlement struct {
+	id        captureAdmissionID
+	admission *messaging.ReadingAdmission
+}
+
+type captureReadingSettlements struct {
+	mu      sync.Mutex
+	order   list.List
+	pending map[captureAdmissionID]*list.Element
+}
+
+func (s *captureReadingSettlements) acquire(id captureAdmissionID) *messaging.ReadingAdmission {
+	const maxSettlements = 8192
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if elem := s.pending[id]; elem != nil {
+		s.order.MoveToBack(elem)
+		return elem.Value.(captureReadingSettlement).admission
+	}
+	if s.pending == nil {
+		s.pending = make(map[captureAdmissionID]*list.Element)
+	}
+	if len(s.pending) == maxSettlements {
+		old := s.order.Remove(s.order.Front()).(captureReadingSettlement)
+		delete(s.pending, old.id)
+	}
+	admission := new(messaging.ReadingAdmission)
+	s.pending[id] = s.order.PushBack(captureReadingSettlement{id, admission})
+	return admission
 }
 
 // settleAndForget wraps a message's settler so its beat-table entry (envelope mode) is released
@@ -934,6 +986,13 @@ func (es *GatewayJetStreamSource) shareStream() int {
 // default, meters each message against its tenant's ceiling alone.
 func (es *GatewayJetStreamSource) UseDeviceShares(shares *DeviceShares) {
 	es.shares = shares
+}
+
+// UseLiveReadingCredits installs a local spend hook for authenticated capture
+// traffic before the source starts.
+func (es *GatewayJetStreamSource) UseLiveReadingCredits(spend LiveReadingSpend, available func(tenant, scope string) int) {
+	es.liveReadings = spend
+	es.availableReadings = available
 }
 
 // UsePlacementCheck installs per-tenant placement-only readiness before Start.
@@ -1036,10 +1095,12 @@ func (es *GatewayJetStreamSource) settler(msg messaging.Message, tenant string, 
 				// A full or unwired WAL hold cannot rely on a recorder. Use the
 				// same durable terminal route as the legacy per-message WAL path.
 			}
-			if errors.Is(handleErr, errStoreEnvelopeUnsettled) && (!es.fromStore || !messaging.FinalDelivery(msg)) {
+			terminalQuota := messaging.IsTerminalLiveReadingRefusal(handleErr)
+			if errors.Is(handleErr, errStoreEnvelopeUnsettled) && !terminalQuota &&
+				(!es.fromStore || !messaging.FinalDelivery(msg)) {
 				return
 			}
-			if messaging.FinalDelivery(msg) {
+			if messaging.FinalDelivery(msg) || terminalQuota {
 				// The worker may have ALREADY tried the failed-decode route and failed —
 				// that is what ErrDeadLetterUnavailable marks. Re-attempting a route that
 				// has just failed would publish the same payload again to a stream that is

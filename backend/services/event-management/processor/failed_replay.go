@@ -7,9 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"os"
-	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -31,20 +28,30 @@ type ReplaySelection struct {
 	Limit      int
 }
 
+// ReplayCeilingSource reads the tenant's current reading ceiling directly from the
+// tier authority. A zero ceiling leaves admission closed while the authority is unavailable.
+type ReplayCeilingSource func(ctx context.Context, tenant string) model.ReplayQuotaCeiling
+
 type FailedReplay struct {
 	API              *model.Api
 	Instance         string
 	Read             func(context.Context, uint64) (messaging.StoredMessage, error)
 	Resolve          func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
 	Inactive         func(string) bool
-	Ceiling          core.TenantCeilingResolver
+	Ceiling          ReplayCeilingSource
 	SourceHeads      func(context.Context) ([]messaging.ReplaySourceHead, error)
 	WritersDrained   func(context.Context) error
 	IncarnationFloor uint64
 	DeviceLock       func(context.Context, string, func(context.Context) error) error
 	Unavailable      error
+}
 
-	previewAdmission atomic.Pointer[core.TenantRateLimiter]
+func (r *FailedReplay) quotaCeiling(ctx context.Context, tenant string) model.ReplayQuotaCeiling {
+	if r.Ceiling == nil {
+		return model.ReplayQuotaCeiling{}
+	}
+	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return r.Ceiling(ctx, tenant) }
+	return resolve(ctx).WithAuthority(resolve)
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -89,37 +96,6 @@ func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, 
 	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
 }
 
-// The chart carries the event-management replica count into every Preview
-// pod. Split both the sustained rate and the burst before any archive reads.
-func (r *FailedReplay) admitPreview(ctx context.Context) error {
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok {
-		return core.ErrNoTenant
-	}
-	limiter := r.previewAdmission.Load()
-	if limiter == nil {
-		replicas := 1
-		if configured := os.Getenv("DC_REPLAY_PREVIEW_REPLICAS"); configured != "" {
-			n, err := strconv.Atoi(configured)
-			if err != nil || n < 1 {
-				return errors.New("failed-event replay preview requires a positive replica count")
-			}
-			replicas = n
-		}
-		const tenantBurst = 10
-		if replicas > tenantBurst {
-			return errors.New("failed-event replay preview requires at most ten event-management replicas")
-		}
-		share := core.StaticCeiling(1/float64(replicas), tenantBurst/replicas)
-		r.previewAdmission.CompareAndSwap(nil, core.NewTenantRateLimiter(share))
-		limiter = r.previewAdmission.Load()
-	}
-	if !limiter.Allow(tenant) {
-		return model.ErrReplayAdmissionLimited
-	}
-	return nil
-}
-
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
 	if r.Unavailable != nil {
 		return nil, nil, r.Unavailable
@@ -131,7 +107,9 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 		}
 	}
 	if dryRun {
-		if err := r.admitPreview(ctx); err != nil {
+		// v1.12 kept Preview locked off and #3540 never shipped. The durable
+		// dry-run allowance has no released behavior to migrate.
+		if err := r.API.DebitReplayDryRun(ctx); err != nil {
 			return nil, nil, err
 		}
 	} else if err := r.API.DebitReplayAdmission(ctx); err != nil {
@@ -398,13 +376,22 @@ func (r *FailedReplay) Run(ctx context.Context) {
 		if !now.Before(nextPrune) {
 			prune, cancel := context.WithTimeout(ctx, 5*time.Second)
 			deleted, err := r.API.PruneReplayReceipts(prune, now)
-			cancel()
 			nextPrune = now.Add(time.Minute)
 			if err != nil {
 				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
 			} else if deleted == model.ReplayReceiptPruneBatch {
 				nextPrune = now
 			}
+			// Only an enabled replay keeps a reading quota, so only it has reservations to prune.
+			if r.Ceiling != nil {
+				closed, err := r.API.PruneReplayQuotaReservations(prune, now)
+				if err != nil {
+					log.Warn().Err(err).Msg("Pruning closed reading-quota reservations")
+				} else if closed == model.ReplayQuotaPruneBatch {
+					nextPrune = now
+				}
+			}
+			cancel()
 		}
 		if r.Unavailable != nil || r.Resolve == nil {
 			continue
@@ -464,7 +451,6 @@ func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
 
 var errReplayWait = errors.New("replay item must wait")
 var errReplayIgnored = errors.New("replay event has no stored readings")
-var errReplayOversize = errors.New("replay event exceeds the reading burst")
 
 func replayReadingCount(event *resolvedevent.ResolvedEvent) int {
 	switch payload := event.Payload.(type) {
@@ -535,23 +521,21 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 	})
 }
 
-// AdmitLiveReadings charges the same durable per-tenant budget the replay transaction uses.
+// AdmitLiveReadings spends free tokens from the reading quota the replay transaction debits.
+// It is the per-event live path until ingest processes hold reservations of their own.
 func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, readings int) (bool, error) {
 	if r.Inactive != nil && r.Inactive(tenant) {
 		return false, nil
 	}
-	ceiling := r.Ceiling(tenant)
-	if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
-		return false, nil
-	}
 	ctx = core.WithTenant(ctx, tenant)
+	ceiling := r.quotaCeiling(ctx, tenant)
 	var allowed bool
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
 			return err
 		}
 		var err error
-		allowed, err = model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, readings)
+		allowed, err = model.DebitLiveQuota(ctx, tx, ceiling, readings)
 		return err
 	})
 	return allowed && err == nil, err
@@ -573,20 +557,23 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 				}
 				return completeReplayClaim(ctx, tx, item)
 			}
-			ceiling := r.Ceiling(tenant)
-			if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
-				return errReplayWait
+			// The debit, the event write and the claim settlement commit together: the
+			// account's generation and ceiling are read here under its row lock, and a lost
+			// settlement rolls the debit back with the write. The debit is the admission,
+			// at the timestamp used for refill. Commit makes the event visible.
+			allowed, err := model.DebitReplayQuota(ctx, tx, r.quotaCeiling(ctx, tenant), replayReadingCount(event))
+			if errors.Is(err, model.ErrReplayQuotaOversize) {
+				code := int32(resolvedevent.FailureReason_Invalid)
+				item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "READING_BURST_EXCEEDED"
+				return completeReplayClaim(ctx, tx, item)
 			}
-			charge := replayReadingCount(event)
-			if ceiling.RatePerSecond > 0 && charge > ceiling.Burst {
-				return errReplayOversize
-			}
-			allowed, err := model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, charge)
 			if err != nil {
 				return err
 			}
 			if !allowed {
-				return errReplayWait
+				// There is no event or settlement to undo. Commit the account update so
+				// the next attempt can refill at the newly persisted ceiling.
+				return nil
 			}
 			outcome, err := worker.replayWrite(ctx, tx, *event)
 			if err != nil {
@@ -610,9 +597,6 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 	switch {
 	case errors.Is(err, errReplayWait):
 		return nil
-	case errors.Is(err, errReplayOversize):
-		code := int32(resolvedevent.FailureReason_Invalid)
-		item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "READING_BURST_EXCEEDED"
 	case errors.Is(err, errReplayIgnored):
 		item.Status, item.DetailCode = model.ReplayNotReplayable, "NO_STORED_READINGS"
 	case writeErr != nil && errors.Is(classifyPersistFailure(writeErr), ErrDeterministic):

@@ -208,7 +208,12 @@ func (failingWriter) WriteMessages(context.Context, ...messaging.Message) error 
 
 // client builds a Client over the real ingest pipeline (fake GraphQL only) publishing through pub.
 func (r *spRig) client(pub Publisher, m *spMetrics) *Client {
-	ing := NewIngester(NewRegistrar(fakeCreateGQL{}, "url", nil), NewEmitter(failingWriter{}, time.Now),
+	return r.clientWithCredit(pub, m, nil)
+}
+
+func (r *spRig) clientWithCredit(pub Publisher, m *spMetrics, spend func(string, string, int) bool) *Client {
+	emitter := NewEmitter(failingWriter{}, time.Now).WithLiveReadingCredits(spend)
+	ing := NewIngester(NewRegistrar(fakeCreateGQL{}, "url", nil), emitter,
 		IngestMetrics{MeasurementsEmitted: m.emitted, PresenceEmitted: m.presence})
 	src := config.SparkplugSource{Tenant: "acme", HostId: "h1", Groups: []string{"plant-a"}, AutoRegister: true, DeviceTypeToken: "sp-node"}
 	c := NewClient(src, Broker{URL: r.mqttURL, ClientID: "sp-async-host"}, ing, admitAllSamples{}, time.Now, m.host())
@@ -564,7 +569,14 @@ func TestSparkplugRefusesTelemetryAtAClosedGateButAdmitsPresence(t *testing.T) {
 	const posts = 30
 	rig := newSpRig(t, spWindow, 20)
 	m := newSpMetrics()
-	c := rig.client(rig.writer, m)
+	spent := make(chan int, posts+3)
+	c := rig.clientWithCredit(rig.writer, m, func(tenant, scope string, n int) bool {
+		if tenant != "acme" || scope != "sparkplug:h1" {
+			return false
+		}
+		spent <- n
+		return true
+	})
 	rig.online(c)
 	t.Cleanup(func() { stopWithin(t, c, 30*time.Second) })
 
@@ -581,6 +593,7 @@ func TestSparkplugRefusesTelemetryAtAClosedGateButAdmitsPresence(t *testing.T) {
 		return int(testutil.ToFloat64(m.emitted)) + int(testutil.ToFloat64(m.failures))
 	}
 	feed := rig.feeder()
+	feed.publish(spBirthTopic, []byte{0xff})
 	feed.publish(spBirthTopic, nodeBirth(t))
 	require.Eventually(t, func() bool { return accounted() == 1 && testutil.ToFloat64(m.presence) == 1 },
 		20*time.Second, time.Millisecond, "the birth was not stored")
@@ -605,6 +618,22 @@ func TestSparkplugRefusesTelemetryAtAClosedGateButAdmitsPresence(t *testing.T) {
 		20*time.Second, time.Millisecond, "the second node's birth had no outcome")
 	assert.Equal(t, before+1, msgs(), "the CONNECTED of a node that came up while the gate was closed must be stored")
 	assert.Equal(t, float64(refused+1), testutil.ToFloat64(m.failures), "and its reading refused and counted")
+	require.Equal(t, 1+posts-refused, len(spent), "only accepted measurements spend shared credits")
+
+	// Restore room and suppress the PubAck to simulate an ambiguous write.
+	require.NoError(t, rig.js.PurgeStream(rig.streamName()))
+	info, err := rig.js.StreamInfo(rig.streamName())
+	require.NoError(t, err)
+	info.Config.NoAck = true
+	_, err = rig.js.UpdateStream(&info.Config)
+	require.NoError(t, err)
+	rig.nmgr.MeasureBackpressureForTesting(t, streams.InboundEvents)
+	require.NoError(t, rig.nmgr.Backpressure(streams.InboundEvents))
+	feed.publish(spDataTopic, uniqueData(t, posts+1, posts+1))
+	require.Eventually(t, func() bool { return accounted() == posts+3 }, 20*time.Second, time.Millisecond)
+	require.Equal(t, float64(refused+2), testutil.ToFloat64(m.failures))
+	require.Equal(t, 2+posts-refused, len(spent), "the ambiguous measurement still spends a shared credit")
+	require.EqualValues(t, 1, msgs(), "the ambiguous measurement was already stored")
 }
 
 // 🔴 NO PUBLISH AFTER STOP. Stop is what a leadership term ends with before it releases the
@@ -782,4 +811,21 @@ func TestSparkplugHandlesOneConnectionsMessagesOneAtATimeInOrder(t *testing.T) {
 		want = append(want, float64(1000+i))
 	}
 	assert.Equal(t, want, probe.values, "messages were handled in a different order than the broker delivered them")
+}
+
+func TestSparkplugHoldsSamplesDuringReadingCreditBackpressure(t *testing.T) {
+	rig := newSpRig(t, spWindow, 0)
+	m := newSpMetrics()
+	var attempts atomic.Int32
+	var available atomic.Bool
+	c := rig.clientWithCredit(rig.writer, m, func(string, string, int) bool {
+		attempts.Add(1)
+		return available.Load()
+	})
+	rig.online(c)
+	t.Cleanup(func() { stopWithin(t, c, 30*time.Second) })
+	rig.feeder().publish(spBirthTopic, nodeBirth(t))
+	require.Eventually(t, func() bool { return attempts.Load() > ingestMaxAttempts }, 5*time.Second, 10*time.Millisecond)
+	available.Store(true)
+	require.Eventually(t, func() bool { return len(rig.storedMeasurements("m1")) == 1 }, 5*time.Second, 10*time.Millisecond)
 }

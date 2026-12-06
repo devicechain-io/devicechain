@@ -91,7 +91,7 @@ func TestTheLagCreditModeWiresOneGateIntoBothGatewaySources(t *testing.T) {
 		"the composed gate passes a message its source metered itself")
 }
 
-func TestReplayEnabledFreshReadingRoutesShareAdmission(t *testing.T) {
+func TestLocalReadingGatesNeverDebitReplayBudget(t *testing.T) {
 	savedLimited, savedReadings := ReadingLimitedCounter, ReadingsRateLimitedCounter
 	t.Cleanup(func() {
 		ReadingLimitedCounter, ReadingsRateLimitedCounter = savedLimited, savedReadings
@@ -121,10 +121,12 @@ func TestReplayEnabledFreshReadingRoutesShareAdmission(t *testing.T) {
 				return shared.AllowN(tenant, n), nil
 			}))
 			require.True(t, readingGate("http", "acme", time.Time{}, false, processor.OriginUntrusted, 1))
-			require.False(t, readingGate("integration", "acme", time.Time{}, false, processor.OriginIntegration, 1))
-			require.False(t, readingGate("mqtt", "acme", time.Time{}, false, processor.OriginAuthenticated, 1))
+			require.True(t, readingGate("integration", "acme", time.Time{}, false, processor.OriginIntegration, 1))
+			require.True(t, readingGate("mqtt", "acme", time.Time{}, false, processor.OriginAuthenticated, 1))
 			require.True(t, readingGate("mqtt", "other", time.Time{}, false, processor.OriginAuthenticated, 1))
 			require.True(t, readingGate("mqtt", "acme", time.Now().Add(-time.Hour), false, processor.OriginAuthenticated, 1))
+			require.True(t, shared.AllowN("acme", 1), "the pre-publish reading gate spent shared credits")
+			require.True(t, shared.AllowN("other", 1), "the pre-publish reading gate spent shared credits")
 		})
 	}
 }
