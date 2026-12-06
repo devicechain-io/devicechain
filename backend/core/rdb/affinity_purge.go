@@ -19,11 +19,15 @@ const (
 )
 
 const affinitySchemaSQL = `"device-state".`
-const affinityPurgeSearchPath = `pg_catalog, "device-state"`
+
+// The bodies qualify their table names. The pinned path makes their operators
+// resolve in pg_catalog even when another role can create objects in device-state.
+const affinityPurgeSearchPath = `pg_catalog`
 
 const affinityPurgeForeignExecute = `a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
 	AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.oid = a.grantee AND r.rolname = current_database())`
 
+// Check 11 approves these exact routine bodies with the pinned search path.
 // The routines take just the tenant token. The purge transaction supplies its
 // timestamps through local settings to preserve fence history and audit rekeying.
 // Neither setting controls which tenant or table the routines can affect.
