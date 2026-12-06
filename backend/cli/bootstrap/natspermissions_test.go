@@ -51,6 +51,41 @@ func TestTheBrokerPermissionsFileCarriesTheGeneratedDocument(t *testing.T) {
 	require.Greater(t, len(want), 8000, "the document is expected to be far larger than a comfortable command line")
 }
 
+func TestTheBrokerPermissionsFileIncludesAffinityOnlyWhenEnabled(t *testing.T) {
+	dir := t.TempDir()
+	st := &State{Instance: "acme", EnabledAreas: []string{"device-state"},
+		Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}}
+	read := func() []byte {
+		t.Helper()
+		require.NoError(t, writeBrokerPermissionsVarFile(dir, st))
+		raw, err := os.ReadFile(filepath.Join(dir, brokerPermissionsVarFile))
+		require.NoError(t, err)
+		return raw
+	}
+	legacy := read()
+	projection := map[string]any{"deviceAffinity": "off"}
+	st.ValuesOverlay = map[string]any{"functionalAreas": map[string]any{"device-state": map[string]any{
+		"config": map[string]any{"projection": projection},
+	}}}
+	require.Equal(t, legacy, read())
+	projection["deviceAffinity"] = "on"
+	var on struct {
+		Users      string `json:"nats_service_users"`
+		MaxPayload int    `json:"nats_max_payload"`
+	}
+	require.NoError(t, json.Unmarshal(read(), &on))
+	require.Contains(t, on.Users, "$JS.API.STREAM.CREATE.acme_state-projection-v1-b00")
+	require.Contains(t, on.Users, "$JS.API.CONSUMER.MSG.NEXT.acme_resolved-events.state-projection-relay-v1-resolved-events")
+	require.Contains(t, on.Users, "acme.*.state-projection-v1-b15")
+	require.Equal(t, (1<<20)+1024, on.MaxPayload)
+
+	st.ValuesOverlay["instance"] = map[string]any{"config": map[string]any{"infrastructure": map[string]any{
+		"nats": map[string]any{"streamMaxMsgSize": float64(2 << 20)},
+	}}}
+	require.NoError(t, json.Unmarshal(read(), &on))
+	require.Equal(t, (2<<20)+1024, on.MaxPayload)
+}
+
 // The one broker configuration that still has the shared login (the upgrade that introduces the
 // per-area logins) renders its block, and only while the run's shared password is non-empty: the
 // value that decides whether the broker and the document carry the login decides this too.

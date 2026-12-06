@@ -1409,6 +1409,13 @@ cause is the service's database refusing or failing writes for longer than the r
 Check the database, and the `device-state` log for `Giving up on`, which names the write and the
 device.
 
+`ProjectionRelaySourceDataLoss` (critical) exists only on an instance with device-state affinity
+turned on (`projection.deviceAffinity`, off by default; it cannot serve in this release). It fires
+when a resolved event the affinity relay had not yet checkpointed disappears from its source stream,
+through retention or a purge, and no recorded tenant erasure accounts for it. The relay stops that
+source instead of skipping work it never delivered. Check the source stream's retention and storage
+limits, and whether anything purged it.
+
 ## Replication {#replication}
 
 A highly available instance needs two things: JetStream streams created with the replica count
