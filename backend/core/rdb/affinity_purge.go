@@ -20,6 +20,22 @@ const (
 
 const affinitySchemaSQL = `"device-state".`
 
+func affinityTenantLockKey(tenant string) int64 {
+	return AdvisoryLockKey("device-state/projection-affinity/tenant/" + tenant)
+}
+
+// LockAffinityTenantWrite holds a shared erasure boundary until the bucket
+// transaction ends. Mutations in different buckets can still run together.
+func LockAffinityTenantWrite(tx *gorm.DB, tenant string) error {
+	return tx.Exec("SELECT pg_catalog.pg_advisory_xact_lock_shared(?)", affinityTenantLockKey(tenant)).Error
+}
+
+// LockAffinityTenantPurge lets erasure wait for earlier writes before changing
+// the tenant's fence or sweeping its rows.
+func LockAffinityTenantPurge(tx *gorm.DB, tenant string) error {
+	return tx.Exec("SELECT pg_catalog.pg_advisory_xact_lock(?)", affinityTenantLockKey(tenant)).Error
+}
+
 // The bodies qualify their table names. The pinned path makes their operators
 // resolve in pg_catalog even when another role can create objects in device-state.
 const affinityPurgeSearchPath = `pg_catalog`

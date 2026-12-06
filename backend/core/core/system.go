@@ -34,3 +34,9 @@ func IsSystemContext(ctx context.Context) bool {
 	value, ok := ctx.Value(systemContextKey{}).(bool)
 	return ok && value
 }
+
+// WithoutSystemContext restores normal tenant scoping after a system operation
+// has selected the tenant of a row it needs to process.
+func WithoutSystemContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, systemContextKey{}, false)
+}

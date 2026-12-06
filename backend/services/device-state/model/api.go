@@ -20,6 +20,8 @@ import (
 
 type Api struct {
 	RDB *rdb.RdbManager
+
+	affinityMutation AffinityMutation
 	// demotions publishes operator presence demotions onto the inbound-events stream.
 	// It is wired during startup rather than at construction because it needs an
 	// initialized NatsManager, which does not exist when the Api is built; nil means
@@ -220,7 +222,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 	// row lock (SELECT … FOR UPDATE), so same-device merges serialize and a later
 	// write can't regress LastActivityTime or clobber a reconnect.
 	found := &DeviceState{}
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("device_token = ?", deviceToken).First(found)
 		if result.Error != nil {
@@ -655,6 +657,9 @@ func (api *Api) SweepInactive(ctx context.Context, now time.Time) (int64, error)
 	frag, args, err := inactivitySQL(db.Dialector.Name(), now)
 	if err != nil {
 		return 0, err
+	}
+	if api.AffinityMutationsEnabled() {
+		return api.sweepAffinityInactive(ctx, now, frag, args)
 	}
 	// Only INFERRED devices are swept: an ASSERTED device's offline is an
 	// authoritative DEATH/LWT, never a data-silence timeout (ADR-067 decision 6), so

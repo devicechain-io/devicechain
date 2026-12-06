@@ -208,8 +208,12 @@ func saveProjectionProof(ctx context.Context, js nats.JetStreamContext, source P
 }
 
 func purgeProjectionSource(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, source ProjectionFeed, filter string) (int64, error) {
-	info, err := verifyProjectionStream(ctx, js, source, false)
-	if errors.Is(err, nats.ErrStreamNotFound) {
+	return purgeProjectionFeed(ctx, nc, js, source, filter, false)
+}
+
+func purgeProjectionFeed(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, source ProjectionFeed, filter string, bucket bool) (int64, error) {
+	info, err := verifyProjectionStream(ctx, js, source, bucket)
+	if !bucket && errors.Is(err, nats.ErrStreamNotFound) {
 		return 0, nil
 	}
 	if err != nil {

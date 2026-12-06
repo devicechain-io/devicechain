@@ -75,6 +75,9 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 		}
 		for _, schema := range schemas {
 			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := rdb.LockAffinityTenantPurge(tx, tenant); err != nil {
+					return err
+				}
 				if err := setAffinityPurgeEpoch(tx, planted); err != nil {
 					return err
 				}
@@ -153,6 +156,9 @@ func LiftFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, at t
 		}
 		for _, schema := range schemas {
 			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := rdb.LockAffinityTenantPurge(tx, tenant); err != nil {
+					return err
+				}
 				if err := setAffinityPurgeTime(tx, at); err != nil {
 					return err
 				}

@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -147,6 +148,10 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 		return e
 	})
 	if err != nil {
+		if errors.Is(err, model.ErrAffinityBucketUnowned) {
+			deferAffinityFact(msg)
+			return
+		}
 		switch messaging.Dispose(msg, err) {
 		case messaging.TenantErased:
 			_ = msg.Ack()
@@ -168,3 +173,9 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 }
 
 var _ OwnershipApplier = (*model.Api)(nil)
+
+func deferAffinityFact(msg messaging.Message) {
+	if err := msg.NakWithDelay(500 * time.Millisecond); err != nil {
+		log.Warn().Err(err).Msg("Unable to defer a projection fact to the bucket owner")
+	}
+}

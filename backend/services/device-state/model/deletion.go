@@ -18,7 +18,7 @@ func (api *Api) ApplyDeviceDeleted(ctx context.Context, deviceToken string, inca
 		return false, nil
 	}
 	var deleted bool
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
 		err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -161,6 +161,9 @@ const unreferencedTextBatch = 500
 // The lock read never waits, so this pass cannot be a party to a deadlock with writers or
 // with a device deletion, whatever order they take sibling locks in.
 func (api *Api) ReconcileUnreferencedTexts(ctx context.Context) (int64, error) {
+	if api.AffinityMutationsEnabled() {
+		return api.reconcileAffinityTexts(ctx)
+	}
 	var total int64
 	for {
 		var locked, deleted int64
@@ -216,7 +219,7 @@ func (api *Api) OrphanPage(ctx context.Context, after uint, limit int) ([]Device
 // it in place, and a fresh answer would delete it by created_at just as a stale one does,
 // so the stale answer loses nothing a current one would keep.
 func (api *Api) ReconcileDeviceState(ctx context.Context, scanned DeviceState, liveID int64, createdAt time.Time) (deleted, stamped bool, err error) {
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = api.deviceTransaction(ctx, scanned.DeviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
 		e := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", scanned.DeviceToken).First(&row).Error
 		if errors.Is(e, gorm.ErrRecordNotFound) {
