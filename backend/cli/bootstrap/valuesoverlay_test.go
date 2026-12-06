@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
@@ -775,6 +776,43 @@ func TestTheServiceTokenCeilingModeIsTunable(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
+}
+
+func TestTheServiceTokenCeilingModeFallsBackToEnforce(t *testing.T) {
+	ch, err := loadEmbeddedChart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	areas, _ := ch.Values["functionalAreas"].(map[string]interface{})
+	identity, _ := areas["user-management"].(map[string]interface{})
+	delete(identity, "serviceTokenCeilingMode")
+
+	vals, _, err := releaseValues(t.Context(), ch, compactState(false), nil)
+	if err != nil {
+		t.Fatalf("composing the release values: %v", err)
+	}
+	areas, _ = vals["functionalAreas"].(map[string]interface{})
+	identity, _ = areas["user-management"].(map[string]interface{})
+	if value, set := identity["serviceTokenCeilingMode"]; set {
+		t.Fatalf("the render inputs supply serviceTokenCeilingMode=%v; the template fallback requires an absent value", value)
+	}
+	manifest, err := renderChartClientSide(t.Context(), ch, vals)
+	if err != nil {
+		t.Fatalf("rendering with the mode absent: %v", err)
+	}
+	for _, doc := range splitManifests(manifest) {
+		var dep appsv1.Deployment
+		if err := yaml.Unmarshal([]byte(doc), &dep); err != nil || dep.Kind != "Deployment" ||
+			dep.Labels["devicechain.io/functional-area"] != "user-management" {
+			continue
+		}
+		const name = "DC_SERVICE_TOKEN_CEILING_MODE"
+		if env := envOf(dep, name); env == nil || env.Value != "enforce" {
+			t.Fatalf("user-management rendered %s as %+v; want enforce", name, env)
+		}
+		return
+	}
+	t.Fatal("no user-management Deployment in the render")
 }
 
 // natsValuesOf digs infrastructure.nats out of rendered values, or an empty map.
