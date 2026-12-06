@@ -86,6 +86,10 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
+	// older profile publishers have drained.
+	ProfileCapabilitiesEnabled bool
+
 	commandEvidence commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool

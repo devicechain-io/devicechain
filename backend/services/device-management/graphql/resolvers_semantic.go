@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/semantic/capability"
 	"github.com/devicechain-io/dc-microservice/semantic/packs"
 )
 
@@ -265,7 +266,8 @@ type semanticContextRequestInput struct {
 // TestSemanticPackEnumMatchesTheShippedPacks holds the served enum to the same list, so a
 // pack cannot ship without its enum value, nor an enum value without its pack.
 var semanticPackEnums = sync.OnceValues(func() (map[string]string, map[string]string) {
-	toEnum, toID := map[string]string{}, map[string]string{}
+	toEnum := map[string]string{capability.LightingPackID: "DEVICECHAIN_LIGHTING"}
+	toID := map[string]string{"DEVICECHAIN_LIGHTING": capability.LightingPackID}
 	for _, p := range packs.All() {
 		v := strings.ToUpper(strings.ReplaceAll(p.ID, "-", "_"))
 		toEnum[p.ID], toID[v] = v, p.ID

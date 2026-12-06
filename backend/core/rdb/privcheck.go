@@ -577,10 +577,9 @@ type DefinerApproval struct {
 	Owner     string
 }
 
-// FenceOwner is the Owner of an approval that only the rollout fence's private schema owner of
-// THIS database satisfies: the role FenceOwnerRoleName(current_database()), and only while it can
-// neither log in nor bypass privileges as a superuser. It is a token, not a role name: no role can be
-// called this, since dcctl names every role it creates after the instance.
+// FenceOwner denotes the owner policy for rollout fence approvals. It requires
+// the catalog owner to be FenceOwnerRoleName(current_database()), with NOLOGIN
+// and the restricted attributes checked below.
 const FenceOwner = "(the rollout fence owner of this database)"
 
 // FenceOwnerRoleName is the NOLOGIN role dcctl creates to own an instance's rollout fence schema,
@@ -647,6 +646,19 @@ var approvedDefinerRoutines = map[DefinerApproval]bool{
 	fenceDefinerApproval("evaluate_inventory(p_instance text, p_required jsonb, p_inventory jsonb, p_lifetime bigint)"): true,
 }
 
+func (r affinityPurgeDefiner) approvedBySignature() bool {
+	key := DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}
+	if approvedDefinerRoutines[key] {
+		return true
+	}
+	if r.Owner == FenceOwnerRoleName(r.Database) && !r.OwnerLogin && r.OwnerPrivate {
+		key.Owner = FenceOwner
+		return approvedDefinerRoutines[key]
+	}
+	key.Owner = r.Owner
+	return key.Owner != FenceOwner && approvedDefinerRoutines[key]
+}
+
 // UnapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
 // approved, wherever it lives and whoever may execute it.
 //
@@ -687,18 +699,7 @@ func UnapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 	}
 	var held []string
 	for _, r := range rows {
-		if r.approved() {
-			continue
-		}
-		key := DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}
-		if approvedDefinerRoutines[key] {
-			continue
-		}
-		key.Owner = r.Owner
-		if r.Owner == FenceOwnerRoleName(r.Database) && !r.OwnerLogin && r.OwnerPrivate {
-			key.Owner = FenceOwner
-		}
-		if approvedDefinerRoutines[key] {
+		if r.approved() || r.approvedBySignature() {
 			continue
 		}
 		label := r.Label

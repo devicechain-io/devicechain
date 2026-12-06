@@ -269,9 +269,24 @@ assert_no_render_context_branches() {
   # release's user-management pod may still be purging). It renders only with
   # projection.deviceAffinity "on", and TestDeviceAffinityChartPassesUpgradeContext (backend/cli)
   # renders it under both contexts. Exactly that one line is exempt; any other use still fails.
+  local affinity_job="$chart_dir/templates/device-state-affinity-job.yaml" upgrade_line=
+  local upgrade_name='            - name: DC_DEVICE_AFFINITY_UPGRADE'
+  local upgrade_value='              value: {{ $root.Release.IsUpgrade | quote }}'
+  if [ -f "$affinity_job" ]; then
+    upgrade_line="$(awk -v name="$upgrade_name" -v value="$upgrade_value" '
+      $0 == value {
+        matches++
+        if (previous == name) line = NR
+      }
+      { previous = $0 }
+      END { if (matches == 1 && line) print line }
+    ' "$affinity_job")" || return 2
+  fi
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
-    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' |
-    grep -vE '/device-state-affinity-job\.yaml:[0-9]+:              value: \{\{ \$root\.Release\.IsUpgrade \| quote \}\}$' || true)"
+    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' || true)"
+  if [ -n "$upgrade_line" ]; then
+    hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
+  fi
   if [ -n "$hits" ]; then
     echo "The egress policy template branches on render CONTEXT, which the golden cannot see:" >&2
     echo "$hits" | sed 's/^/  /' >&2
@@ -443,6 +458,39 @@ cleanup_tampered() {
   return 0
 }
 
+self_test_affinity_upgrade_exemption() {
+  local dir rc=0 job=templates/device-state-affinity-job.yaml
+  assert_no_render_context_branches "$CHART" || return 1
+
+  dir="$(tampered_chart '/name: DC_DEVICE_AFFINITY_UPGRADE/{n;p;s/.*/            - name: DC_OTHER_UPGRADE/;p;s/.*/              value: {{ $root.Release.IsUpgrade | quote }}/;}' "$job")"
+  record_tamper "$dir"
+  if assert_no_render_context_branches "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: a duplicate upgrade expression under a second env var was exempted" >&2
+    rc=1
+  fi
+
+  dir="$(tampered_chart 's/name: DC_DEVICE_AFFINITY_UPGRADE$/name: DC_OTHER_UPGRADE/' "$job")"
+  record_tamper "$dir"
+  if assert_no_render_context_branches "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: an upgrade expression under the wrong env var was exempted" >&2
+    rc=1
+  fi
+
+  dir="$(tampered_chart '' "$job")"
+  record_tamper "$dir"
+  mkdir -p "$dir/templates/nested" || return 1
+  cp "$dir/$job" "$dir/templates/nested/" || return 1
+  if assert_no_render_context_branches "$dir" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: an upgrade expression at another template path was exempted" >&2
+    rc=1
+  fi
+
+  if [ "$rc" -eq 0 ]; then
+    echo "==> self-test: the affinity upgrade exemption requires the exact path, env var and one occurrence"
+  fi
+  return "$rc"
+}
+
 self_test() {
   local dir
   trap cleanup_tampered RETURN
@@ -540,6 +588,8 @@ self_test() {
     return 1
   fi
   echo "==> self-test: a render-context branch in any template is detected"
+
+  self_test_affinity_upgrade_exemption
 }
 
 update_golden() {
