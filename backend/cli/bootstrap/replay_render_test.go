@@ -25,8 +25,6 @@ import (
 
 const replayLockFail = `{{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}`
 
-var replayWriterAreas = []string{"event-management", "device-management"}
-
 // replayChart is the shipped chart, or the shipped chart with the release lock lifted.
 func replayChart(t *testing.T, lifted bool) *chart.Chart {
 	t.Helper()
