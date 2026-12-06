@@ -206,6 +206,13 @@ record_overlap() {
   # scrape in tokceil-rig.sh reads this dynamically scoped switch for terminating pods.
   # shellcheck disable=SC2034
   local rollout_scrape=1
+  # A HEAD service refuses to start on broker streams that lack what it declares, and only
+  # the chart's pre-upgrade broker administration adds them. So upgrade first (that is what
+  # an operator's upgrade does before any pod rolls), then put every area back on its
+  # baseline image: K3 starts from baseline pods on the HEAD streams and configuration.
+  stage_begin 'K3 prepare: HEAD broker streams under baseline pods'
+  "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag"     --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
+  pin_images "$old_images" K3-baseline-pods
   stage_begin 'K3 event-sources rolling upgrade against the baseline issuer'
   : >"$workflows_file"
   # HEAD is built into the local registry; the baseline may come from the published one.
