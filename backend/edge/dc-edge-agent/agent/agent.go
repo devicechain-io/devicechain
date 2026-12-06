@@ -452,7 +452,7 @@ func (a *Agent) bootstrapStream() (string, error) {
 		return "", err
 	}
 	defer nc.Close()
-	js, err := nc.JetStream(nats.MaxWait(jsAPIWait))
+	js, err := jetStreamOf(nc)
 	if err != nil {
 		return "", err
 	}
@@ -549,6 +549,13 @@ func (a *Agent) newServer(mqttEnabled bool) (*natsserver.Server, error) {
 	return srv, nil
 }
 
+// jetStreamOf is the JetStream client of each of the agent's two connections to its embedded
+// broker (the bootstrap one and the phase-2 one), so both carry jsAPIWait. A variable so a test
+// can see that both connections are built through it.
+var jetStreamOf = func(nc *nats.Conn) (nats.JetStreamContext, error) {
+	return nc.JetStream(nats.MaxWait(jsAPIWait))
+}
+
 // connect dials the phase-2 server over its in-process pipe (no TCP), so the drain
 // client works even with the client port unbound (F5).
 func (a *Agent) connect() error {
@@ -556,7 +563,7 @@ func (a *Agent) connect() error {
 	if err != nil {
 		return err
 	}
-	js, err := nc.JetStream(nats.MaxWait(jsAPIWait))
+	js, err := jetStreamOf(nc)
 	if err != nil {
 		nc.Close()
 		return err
