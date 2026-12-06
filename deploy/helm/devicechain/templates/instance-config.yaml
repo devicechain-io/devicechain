@@ -55,12 +55,6 @@ metadata:
 type: Opaque
 stringData:
   instance: {{ include "devicechain.areaDocument" (dict "root" $root "area" $area "purpose" "runtime") | quote }}
-  {{- if eq $area "automation" }}
-  {{- $name := include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
-  {{- $secret := lookup "v1" "Secret" (include "devicechain.instanceNamespace" $root) $name }}
-  {{- $keys := get ($secret.data | default dict) "intent-event-keys" }}
-  intent-event-keys: {{ if $keys }}{{ $keys | b64dec | quote }}{{ else }}{{ printf "%x" (randBytes 32 | b64dec) | quote }}{{ end }}
-  {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

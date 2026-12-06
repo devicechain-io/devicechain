@@ -230,15 +230,19 @@ func tofuAreaBoundVar(st *State) string {
 	return "area_bound_areas_enabled=[" + strings.Join(quoted, ",") + "]"
 }
 
-// refuseForeignAreaConfigSecrets checks, before anything is written, that every area document
-// Secret in set is absent, dcctl's own for this instance, or the chart's for this release (which
-// adoptChartWrittenSecret takes over). A Secret somebody else wrote under one of these names is
-// refused with nothing changed, rather than after the instance document was already rewritten.
+// refuseForeignAreaConfigSecrets checks ownership of the area documents and cursor Secret before
+// the release writes credentials. Area documents may also belong to the chart for this release
+// (adoptChartWrittenSecret takes them over).
 func refuseForeignAreaConfigSecrets(ctx context.Context, typed kubernetes.Interface, st *State,
 	set instanceConfigSecretSet, releaseName, releaseNamespace string,
 ) error {
 	owner := instanceOwner(st.Instance, st.InstanceUID)
 	ns := InstanceNamespace(st.Instance)
+	if _, enabled := set.RuntimeChecksums["automation"]; enabled {
+		if err := refuseForeignSecret(ctx, typed, owner, ns, intentEventKeysSecretName(st.Instance)); err != nil {
+			return err
+		}
+	}
 	for _, name := range set.areaNames() {
 		if chartWritten, err := chartWrittenSecret(ctx, typed, ns, name, releaseName, releaseNamespace); err != nil {
 			return err
@@ -255,8 +259,10 @@ func refuseForeignAreaConfigSecrets(ctx context.Context, typed kubernetes.Interf
 // writeInstanceConfigSecrets writes every Secret in set, in order.
 func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet) error {
 	owner := instanceOwner(st.Instance, st.InstanceUID)
-	if err := prepareIntentEventKeys(ctx, typed, st, set); err != nil {
-		return err
+	if _, enabled := set.RuntimeChecksums["automation"]; enabled {
+		if err := writeIntentEventKeys(ctx, typed, st, owner); err != nil {
+			return err
+		}
 	}
 	for _, s := range set.Secrets {
 		if err := writeOwnedSecret(ctx, typed, owner, s, time.Now); err != nil {
@@ -270,28 +276,70 @@ func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface,
 
 const intentEventKeysEntry = "intent-event-keys"
 
-// Keep the keyring in the automation runtime Secret. A relational restore starts
-// a new cursor generation because the restored journal may have rewound.
-func prepareIntentEventKeys(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet) error {
-	name := areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime)
-	for _, desired := range set.Secrets {
-		if desired.Name != name {
-			continue
+func intentEventKeysSecretName(instance string) string {
+	return fmt.Sprintf("dci-%s-automation-intent-events", instance)
+}
+
+// A relational restore starts a new cursor generation because the journal may have rewound.
+func writeIntentEventKeys(ctx context.Context, typed kubernetes.Interface, st *State, owner secretOwner) error {
+	ns := InstanceNamespace(st.Instance)
+	name := intentEventKeysSecretName(st.Instance)
+	if owner.UID == "" {
+		return fmt.Errorf("refusing to mint %s/%s: the instance declaration has no UID", ns, name)
+	}
+	secrets := typed.CoreV1().Secrets(ns)
+	current, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("reading automation's cursor Secret %s: %w", name, err)
+	}
+	if err == nil {
+		if reason := foreignReason(readOwnership(current), owner); reason != "" {
+			return &ErrForeignSecret{ns, name, reason}
 		}
-		current, err := typed.CoreV1().Secrets(desired.Namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("reading automation's cursor keys from Secret %s: %w", name, err)
-		}
-		if err == nil && !st.Restore.RestoresRelationalStore() && len(current.Data[intentEventKeysEntry]) > 0 {
-			desired.Data[intentEventKeysEntry] = string(current.Data[intentEventKeysEntry])
+	}
+
+	var key string
+	if !st.Restore.RestoresRelationalStore() {
+		if err == nil && len(current.Data[intentEventKeysEntry]) > 0 {
 			return nil
 		}
-		var key [32]byte
-		if _, err := rand.Read(key[:]); err != nil {
+		// Move the key from the runtime Secret used by earlier intent feed builds
+		// before writeInstanceConfigSecrets replaces that Secret's contents.
+		runtime := areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime)
+		legacy, err := secrets.Get(ctx, runtime, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading automation's runtime Secret %s: %w", runtime, err)
+		}
+		if err == nil && len(legacy.Data[intentEventKeysEntry]) > 0 {
+			if reason := foreignReason(readOwnership(legacy), owner); reason != "" {
+				return &ErrForeignSecret{ns, runtime, reason}
+			}
+			key = string(legacy.Data[intentEventKeysEntry])
+		}
+	}
+	if key == "" {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
 			return fmt.Errorf("generating automation's cursor key: %w", err)
 		}
-		desired.Data[intentEventKeysEntry] = fmt.Sprintf("%x", key)
-		return nil
+		key = fmt.Sprintf("%x", raw)
+	}
+	spec := ownedSecret{
+		Name: name, Namespace: ns, Type: corev1.SecretTypeOpaque,
+		Labels: map[string]string{
+			"devicechain.io/instance":     st.Instance,
+			"app.kubernetes.io/component": "automation",
+		},
+		Data: map[string]string{intentEventKeysEntry: key},
+	}
+	// Use the object we checked. A racing create or update must not overwrite a
+	// key a different run has just installed.
+	if apierrors.IsNotFound(err) {
+		return createOwnedSecret(ctx, secrets, owner, spec, time.Now)
+	}
+	applyOwnedSecretFields(current, spec)
+	if _, err := secrets.Update(ctx, current, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("updating automation's cursor Secret %s: %w", name, err)
 	}
 	return nil
 }

@@ -29,7 +29,7 @@ import (
 // Job, user-management's mount of the area's mint Secret). What Helm never owned is removed by
 // this run afterwards, in a fixed order: retained failed hook Jobs and pods, then the area's
 // database login (guarded: it is refused, and nothing is deleted, when the login owns anything),
-// then the four Secrets dcctl wrote for the area. The area's schema and rows are never touched,
+// then the Secrets dcctl wrote for the area. The area's schema and rows are kept,
 // so enabling it again brings the same data back.
 
 // disableAreaRefusalNotAreaBound is the reason every area that is not area-bound keeps.

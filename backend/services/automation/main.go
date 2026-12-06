@@ -325,7 +325,7 @@ func newResolver(w *wiring, b *boundary, store *model.Api) *graphql.SchemaResolv
 }
 
 func areaFeedCursors() (*model.FeedCursors, error) {
-	raw, err := os.ReadFile("/etc/dci-config/intent-event-keys")
+	raw, err := os.ReadFile("/etc/dci-intent-events/intent-event-keys")
 	if err != nil {
 		return nil, err
 	}

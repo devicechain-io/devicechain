@@ -545,6 +545,11 @@ spec:
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
+            {{- if eq $area "automation" }}
+            - name: intent-event-keys
+              mountPath: /etc/dci-intent-events
+              readOnly: true
+            {{- end }}
             {{- if $mountRootKey }}
             - name: root-key
               mountPath: /etc/dci-root-key
@@ -582,6 +587,15 @@ spec:
               - key: {{ if $mountRootKey }}instance{{ else }}instance-runtime{{ end }}
                 path: instance
             {{- end }}
+        {{- if eq $area "automation" }}
+        - name: intent-event-keys
+          secret:
+            secretName: {{ printf "dci-%s-automation-intent-events" $root.Values.instance.id }}
+            optional: true
+            items:
+              - key: intent-event-keys
+                path: intent-event-keys
+        {{- end }}
         {{- if $mountRootKey }}
         - name: root-key
           secret:
