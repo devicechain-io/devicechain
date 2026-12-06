@@ -119,7 +119,7 @@ Los otros son:
 - el endpoint de autorregistro de dispositivos (`POST /provisioning/{tenant}/register`) en `device-management`
 - los endpoints de subida (`PUT /updates/artifacts/{token}/content`) y descarga (`GET /updates/download/{artifact}`) de artefactos de actualización en `update-management`
 - el endpoint de subida y descarga del logotipo del inquilino (`/branding/logo`) en `user-management`
-- el endpoint donde los servicios obtienen su token de servicio de corta duración (`/auth/service-token`) en `user-management`, servido en ese mismo puerto interno y nunca a través del ingress
+- los endpoints donde los servicios obtienen su token de servicio de corta duración en `user-management`, servidos en ese mismo puerto interno y nunca a través del ingress: `/auth/service-token` (el secreto de servicio compartido) y `/auth/area-service-token` (la emisión ligada a un área, donde el área de automatización presenta su propia credencial montada)
 
 :::tip Pruébalo
 

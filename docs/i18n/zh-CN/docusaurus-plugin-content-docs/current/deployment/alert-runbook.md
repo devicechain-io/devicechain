@@ -37,7 +37,7 @@ Service-token requests keep presenting an area credential that matches no area
 
 An area-bound area asked for a service token it may never have
 
-**含义与处理方式.** user-management refused a service-token request presented with the mint credential of ‹area›: it asked for an authority outside that area's ceiling, for the super-authority, or to name the token's subject itself. The area is built never to ask for any of these, so either its pod is running code it should not be, or its credential is being used by something else. Nothing was granted. user-management's rate-limited 'area-bound service-token request refused' warning names the area, the result and the authorities asked for. Treat the area's pod as suspect: inspect it, then rotate its credential by deleting the Secret dci-&lt;instance&gt;-mint-&lt;area&gt; and running dcctl upgrade, which mints a new one. Both the area and user-management read the credential from its mounted file on every mint, so the new one is in force once the mounts refresh, without a restart.
+**含义与处理方式.** user-management refused a service-token request presented with the mint credential of ‹area›: it asked for an authority outside that area's ceiling, for the super-authority, or to name the token's subject itself. The area is built never to ask for any of these, so either its pod is running code it should not be, or its credential is being used by something else. Nothing was granted. user-management's rate-limited 'area-bound service-token request refused' warning names the area, the result and the authorities asked for. Treat the area's pod as suspect: inspect it, then rotate its credential by deleting the Secret dci-&lt;instance&gt;-mint-&lt;area&gt; and running dcctl upgrade, which mints a new one, stamps it onto the pod templates of both the area and user-management, rolls both onto it and waits for both rollouts to finish.
 
 ## `devicechain.automation`
 
@@ -655,7 +655,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**含义与处理方式.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**含义与处理方式.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 

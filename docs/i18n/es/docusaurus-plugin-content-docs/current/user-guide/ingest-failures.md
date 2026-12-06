@@ -69,7 +69,7 @@ Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado 
 
 ## Vista previa de la reproducción de eventos fallidos {#replay}
 
-La vista previa de la reproducción de eventos fallidos no está disponible en v1.12 y está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
+La vista previa de la reproducción de eventos fallidos no está disponible en v1.13 y está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
 
 ## Relacionado {#related}
 

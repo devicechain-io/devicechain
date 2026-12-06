@@ -69,7 +69,7 @@ These records are not dead letters. An ingest failure is an event refused at the
 
 ## Failed-event replay Preview {#replay}
 
-The failed-event replay Preview is unavailable in v1.12 and is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
+The failed-event replay Preview is unavailable in v1.13 and is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
 
 ## Related {#related}
 

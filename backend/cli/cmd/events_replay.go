@@ -18,7 +18,7 @@ import (
 
 const (
 	failedEventReplayAvailable   = false
-	failedEventReplayUnavailable = "Failed-event replay is not available in v1.12"
+	failedEventReplayUnavailable = "Failed-event replay is not available in v1.13"
 	failedEventReplayPlanned     = "It is planned for a later release."
 )
 
@@ -61,7 +61,7 @@ func init() {
 	f.StringVar(&since, "since", "", "include failures since an RFC3339 time or relative duration")
 	f.StringVar(&until, "until", "", "include failures until an RFC3339 time or relative duration")
 	f.IntVar(&opts.Limit, "limit", 100, "maximum candidates (1–100)")
-	f.BoolVar(&opts.DryRun, "dry-run", false, "preview a replay (unavailable in v1.12)")
+	f.BoolVar(&opts.DryRun, "dry-run", false, "preview a replay (unavailable in v1.13)")
 	f.StringVar(&opts.RequestID, "request-id", "", "reuse this ID with the same selectors to recover an earlier submission")
 	f.StringVarP(&output, "output", "o", "table", "output format (table or json)")
 	eventsFailedCmd.AddCommand(cmd)
