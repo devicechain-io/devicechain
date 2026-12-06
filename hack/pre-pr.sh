@@ -73,9 +73,10 @@ apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(cor
 tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
 docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
 published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
-ci-select|discover: leg selection self-tests and tables|python3 go|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
+ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
 release-notes|docs: release-notes fragments|python3|^docs/release-notes/|^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$
-docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^\.github/release-highlights\.json$|^hack/check-(docs-adr-refs|release-highlights)\.sh$
+docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^hack/check-docs-adr-refs\.sh$
+release-highlights|docs: no ADR references in the published release highlights|jq|^\.github/release-highlights\.json$|^hack/check-release-highlights\.sh$
 docs-locale-parity|docs: locale parity + structure parity|node|^docs/|^hack/check-docs-locale-parity\.sh$
 alert-runbooks|docs: every shipped alert links to its runbook entry|helm yaml|^deploy/helm/|^docs/|^hack/check-alert-runbooks\.sh$
 dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^backend/.*\.go$|^hack/check-dashboards\.sh$
@@ -137,7 +138,7 @@ unmet() { # <needs...>
   local n
   for n in "$@"; do
     case "$n" in
-      go | node | helm | shellcheck | openssl)
+      go | node | helm | shellcheck | openssl | jq)
         command -v "$n" >/dev/null 2>&1 || { echo "$n is not on PATH"; return; } ;;
       python3)
         python3 -c 'import sys' >/dev/null 2>&1 || { echo "python3 is not runnable"; return; } ;;
@@ -266,8 +267,9 @@ run_release_notes() {
 run_docs_adr_refs() {
   selftest_if_changed '^hack/check-docs-adr-refs\.sh$' hack/check-docs-adr-refs.sh --self-test
   hack/check-docs-adr-refs.sh
-  hack/check-release-highlights.sh --publish-safety
 }
+
+run_release_highlights() { hack/check-release-highlights.sh --publish-safety; }
 
 run_docs_locale_parity() {
   selftest_if_changed '^hack/check-docs-locale-parity\.sh$' hack/check-docs-locale-parity.sh --self-test
