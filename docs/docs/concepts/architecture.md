@@ -119,7 +119,7 @@ The others are:
 - the device self-registration endpoint (`POST /provisioning/{tenant}/register`) on `device-management`
 - the update-artifact upload (`PUT /updates/artifacts/{token}/content`) and download (`GET /updates/download/{artifact}`) endpoints on `update-management`
 - the tenant logo upload and download endpoint (`/branding/logo`) on `user-management`
-- the endpoint where services obtain their short-lived service token (`/auth/service-token`) on `user-management`, served on the same internal port and never through the ingress
+- the endpoints where services obtain their short-lived service token on `user-management`, served on the same internal port and never through the ingress: `/auth/service-token` (the shared service secret) and `/auth/area-service-token` (the area-bound mint, where the automation area presents its own mounted credential)
 
 :::tip Try it
 

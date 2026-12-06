@@ -193,9 +193,12 @@ What it does not do, stated plainly:
 
 ## Endpoints that never leave the cluster {#internal-endpoints}
 
-Two endpoints exist only for the platform's own services. `/auth/service-token` exchanges the shared service
-secret for a short-lived token, and `/auth/jwks` is the key set every service uses to validate tokens.
-`user-management` serves both on a separate internal port (8082), not on the public one. The chart publishes that
+Three endpoints exist only for the platform's own services. `/auth/service-token` exchanges the shared service
+secret for a short-lived token. `/auth/area-service-token` is the area-bound mint: the automation area presents
+its own credential, mounted into its pod, the token's subject is derived from that credential rather than
+named by the caller, and the authority ceiling is always enforced. `/auth/jwks` is the key set every service
+uses to validate tokens. `user-management` serves all three on a separate internal port (8082), not on the
+public one. The automation pod still holds the shared secret in its instance configuration. The chart publishes that
 port on the cluster-internal Service only. No ingress, route or load balancer refers to it.
 
 This means the public port answers 404 for both paths whatever sits in front of it, including no ingress at all.
@@ -203,9 +206,10 @@ Nothing at the edge is a security control:
 
 - **A bring-your-own ingress controller needs no rule for these paths.** Route to the Services the chart
   creates, as you would anyway, and the mint is not reachable from outside.
-- **The mint is protected by the shared service secret.** The secret is compared in constant time, and an instance
-  with no secret configured refuses to mint. The internal port keeps the endpoint off the public network; the
-  secret is what authenticates a caller that can reach it.
+- **The mints are protected by a credential.** The shared service secret (compared in constant time; an instance
+  with no secret configured refuses to mint) authenticates `/auth/service-token`, and an area's own credential
+  authenticates `/auth/area-service-token`. The internal port keeps both endpoints off the public network; the
+  credential is what authenticates a caller that can reach it.
 - **The chart sets no nginx snippet annotation.** A configuration snippet lets whoever can write an Ingress object
   inject nginx configuration, and nothing here needs one. `ingress-nginx`, on a cluster that still runs it, still
   accepts snippets in this release, because instances not yet upgraded rely on them; a later release turns them off

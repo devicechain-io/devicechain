@@ -194,9 +194,12 @@ Lo que no hace, dicho con claridad:
 
 ## Endpoints que nunca salen del clúster {#internal-endpoints}
 
-Dos endpoints existen solo para los servicios de la propia plataforma. `/auth/service-token` intercambia el secreto
-de servicio compartido por un token de corta duración, y `/auth/jwks` es el conjunto de claves que todos los servicios
-usan para validar tokens. `user-management` sirve ambos en un puerto interno independiente (8082), no en el público.
+Tres endpoints existen solo para los servicios de la propia plataforma. `/auth/service-token` intercambia el secreto
+de servicio compartido por un token de corta duración. `/auth/area-service-token` es la emisión ligada a un área: el área
+de automatización presenta su propia credencial, montada en su pod, el sujeto del token se deriva de esa credencial en
+lugar de nombrarlo quien llama, y el techo de autoridades se aplica siempre. `/auth/jwks` es el conjunto de claves que
+todos los servicios usan para validar tokens. `user-management` sirve los tres en un puerto interno independiente (8082),
+no en el público. El pod de automatización sigue conteniendo el secreto compartido en su configuración de instancia.
 El chart publica ese puerto solo en el Service interno del clúster. Ningún ingress, ruta ni balanceador de carga hace
 referencia a él.
 
@@ -205,9 +208,10 @@ ingress. Nada en el borde es un control de seguridad:
 
 - **Un controlador de ingress propio no necesita ninguna regla para estas rutas.** Enruta a los Services que crea
   el chart, como harías de todos modos, y el emisor de tokens no es alcanzable desde fuera.
-- **El emisor de tokens está protegido por el secreto de servicio compartido.** El secreto se compara en tiempo
-  constante, y una instancia sin secreto configurado se niega a emitir. El puerto interno mantiene el endpoint fuera
-  de la red pública; el secreto es lo que autentica a quien logra alcanzarlo.
+- **Los emisores de tokens están protegidos por una credencial.** El secreto de servicio compartido (se compara en
+  tiempo constante; una instancia sin secreto configurado se niega a emitir) autentica `/auth/service-token`, y la
+  credencial propia de un área autentica `/auth/area-service-token`. El puerto interno mantiene ambos endpoints fuera
+  de la red pública; la credencial es lo que autentica a quien logra alcanzarlos.
 - **El chart no establece ninguna anotación snippet de nginx.** Un snippet de configuración permite a quien pueda
   escribir un objeto Ingress inyectar configuración de nginx, y aquí nada necesita uno. `ingress-nginx`, en un clúster que
   aún lo ejecuta, sigue aceptando snippets en esta versión, porque las instancias que aún no se han actualizado
