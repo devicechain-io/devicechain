@@ -3,11 +3,14 @@
 
 //go:build integration
 
-// The inactivity sweep against a REAL PostgreSQL: it must never WAIT for a row lock. A
-// transaction that waits for a lock while holding others can be in a wait-for cycle, and the
-// sweep used to be one UPDATE over a sequential scan that locked rows in heap order and
-// waited for any row a writer held, while holding every row it had already flipped. A batch
-// locks its rows in token order, so the two closed a cycle (40P01 after deadlock_timeout).
+// The inactivity sweep against a REAL PostgreSQL: it must not wait for a row a writer holds,
+// and where PostgreSQL makes it wait anyway it must not close a cycle. A transaction that
+// waits for a lock while holding others can be in a wait-for cycle, and the sweep used to be
+// one UPDATE over a sequential scan that locked rows in heap order and waited for any row a
+// writer held, while holding every row it had already flipped. A batch locks its rows in token
+// order, so the two closed a cycle (40P01 after deadlock_timeout). SKIP LOCKED removed the
+// ordinary wait but not the one on an update chain, so the sweep now also locks in the
+// batches' order (TestTheSweepLocksInBatchOrder).
 //
 // Run as projection_integration_test.go describes.
 package model
@@ -17,6 +20,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,7 +152,7 @@ func TestTheSweepAndABatchCannotDeadlock(t *testing.T) {
 		defer close(done)
 		swept, sweepErr = api.SweepInactive(core.WithSystemContext(context.Background()), sweepAt())
 	}()
-	// Wait until the sweep is waiting on a lock, or has finished (after the fix it never waits).
+	// Wait until the sweep is waiting on a lock, or has finished (SKIP LOCKED skips the held row, so it finishes).
 	sqldb, _ := api.RDB.Database.DB()
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		var waiting int
@@ -197,6 +201,120 @@ func TestTheSweepAndABatchCannotDeadlock(t *testing.T) {
 	if activeOf(t, api, "dl", "dl-x") {
 		t.Error("the left-behind device (x) was not flipped by the next pass")
 	}
+}
+
+// THE SWEEP LOCKS IN THE BATCHES' ORDER. SKIP LOCKED does not keep the sweep from ever
+// waiting (see SweepInactive: when the transaction it saw holding a row finishes just as it
+// tries the lock, PostgreSQL follows the update chain and waits for whoever holds the newest
+// version), so what keeps it out of a cycle is taking its rows in the order every batch takes
+// them. That wait is a race inside one statement and cannot be staged from outside; the ORDER
+// can. The sweep's locking read runs here as a cursor over the very SQL SweepInactive embeds
+// (sweepCandidates), and after the first FETCH a second session probes which row is held.
+//
+// The tokens are chosen so that heap order, the database's default collation (en_US on the
+// stock images) and Go's bytewise sort.Strings disagree: "lo-a" is stored first and sorts first
+// in en_US, "lo-B" sorts first bytewise, and bytewise is the order the batches lock in. The
+// negative control is the same read without its ORDER BY, which must take the heap's first row
+// — or this test cannot tell the orders apart.
+func TestTheSweepLocksInBatchOrder(t *testing.T) {
+	stored := []string{"lo-a", "lo-B"} // heap order
+	batchOrder := append([]string(nil), stored...)
+	sort.Strings(batchOrder) // exactly as mergeTenantBatch orders its tokens
+	if batchOrder[0] == stored[0] {
+		t.Fatalf("batch order %v equals heap order %v: the case cannot tell them apart", batchOrder, stored)
+	}
+	for _, tc := range []struct {
+		name      string
+		ordered   bool
+		wantFirst string
+	}{
+		{"batch order (the sweep)", true, batchOrder[0]},
+		{"heap order (negative control)", false, stored[0]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newPostgresProjectionApi(t, "lockorder")
+			seedStale(t, api, "lo", stored...)
+			ctx := context.Background()
+			frag, args, err := inactivitySQL("postgres", sweepAt())
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := api.RDB.DB(core.WithSystemContext(ctx)).ToSQL(func(tx *gorm.DB) *gorm.DB {
+				var ids []uint
+				q := sweepCandidates(tx, frag, args)
+				if !tc.ordered {
+					q = q.Session(&gorm.Session{})
+					q.Statement.Clauses = removeOrderBy(q.Statement.Clauses)
+				}
+				return q.Find(&ids)
+			})
+			if hasOrder := strings.Contains(read, sweepOrder); hasOrder != tc.ordered {
+				t.Fatalf("the read %q carries the sweep order = %v; want %v", read, hasOrder, tc.ordered)
+			}
+			if !strings.Contains(read, "SKIP LOCKED") {
+				t.Fatalf("the read %q is not the sweep's SKIP LOCKED read", read)
+			}
+			sqldb, err := api.RDB.Database.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep, err := sqldb.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sweep.Close()
+			if _, err := sweep.ExecContext(ctx, `BEGIN`); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _, _ = sweep.ExecContext(ctx, `ROLLBACK`) }()
+			if _, err := sweep.ExecContext(ctx, `DECLARE sweep NO SCROLL CURSOR FOR `+read); err != nil {
+				t.Fatalf("declare %q: %v", read, err)
+			}
+			var first uint
+			if err := sweep.QueryRowContext(ctx, `FETCH NEXT FROM sweep`).Scan(&first); err != nil {
+				t.Fatalf("first fetch: %v", err)
+			}
+			// Which row does the sweep hold after its first lock? Probe both without waiting.
+			held := map[string]bool{}
+			tdb := api.RDB.DB(core.WithTenant(ctx, "lo"))
+			for _, tok := range stored {
+				var rows []DeviceState
+				err := tdb.Transaction(func(tx *gorm.DB) error {
+					return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+						Where("device_token = ?", tok).Find(&rows).Error
+				})
+				var pgErr *pgconn.PgError
+				switch {
+				case err == nil && len(rows) == 1:
+				case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+					held[tok] = true
+				default:
+					t.Fatalf("probe %s: %d rows, %v", tok, len(rows), describeDBError(err))
+				}
+			}
+			if len(held) != 1 || !held[tc.wantFirst] {
+				t.Fatalf("after one fetch the sweep holds %v; want only %s", held, tc.wantFirst)
+			}
+			var want DeviceState
+			if err := tdb.Where("device_token = ?", tc.wantFirst).First(&want).Error; err != nil {
+				t.Fatal(err)
+			}
+			if first != want.ID {
+				t.Errorf("the first fetch returned id %d; want %d (%s)", first, want.ID, tc.wantFirst)
+			}
+		})
+	}
+}
+
+// removeOrderBy drops the ORDER BY clause, for the negative control's heap-order read.
+func removeOrderBy(clauses map[string]clause.Clause) map[string]clause.Clause {
+	out := make(map[string]clause.Clause, len(clauses))
+	for name, c := range clauses {
+		if name != "ORDER BY" {
+			out[name] = c
+		}
+	}
+	return out
 }
 
 // A deliberate lock cycle proves that the server's deadlock diagnostics survive the driver.
