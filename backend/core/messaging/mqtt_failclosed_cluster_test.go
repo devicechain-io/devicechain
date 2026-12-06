@@ -89,12 +89,17 @@ func TestMqttCaptureGapThreeNode(t *testing.T) {
 		comparable, status := applyCaptureGapRead(&tracker, snapshot, reason)
 		g.publish(&tracker, comparable, status)
 	}
+	window := capturegap.RefineWindow
+	capturegap.RefineWindow = 2 * time.Second
+	t.Cleanup(func() { capturegap.RefineWindow = window })
 	settle := func() {
-		// Advance through the guard and recovery polls with real broker sequences.
+		// Advance through the guard and recovery polls with real broker sequences,
+		// then through the refinement window, after which the incident is counted.
 		at = at.Add(2 * time.Second)
-		for range 3 {
+		for range 6 {
 			sample()
 		}
+		require.Nil(t, tracker.Refining)
 	}
 	sample()
 	leader := move(leaderOfStream(info))
