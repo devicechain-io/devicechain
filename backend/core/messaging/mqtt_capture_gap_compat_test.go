@@ -80,12 +80,12 @@ func TestMqttCaptureGapCheckpointReadableByFirstShape(t *testing.T) {
 	estimate := capturegap.Result{At: at, Lower: 374, Estimate: 486, Upper: 598, Width: 224}
 	tracker := &state.record.Tracker
 	tracker.History = []capturegap.Snapshot{pre}
-	tracker.Incident = &capturegap.Incident{At: at, Pre: pre, ExpectedLeader: "n2", Tolerance: 7,
-		Interrupted: true, Merged: time.Second}
 	tracker.Refining = &capturegap.Refinement{
 		Pre: pre, Tolerance: 7, Leader: "n2", Settled: at, Until: at.Add(30 * time.Second),
 		Result: estimate, MinLow: 380, MaxHigh: 590, MinMid: 485,
 	}
+	tracker.Incident = &capturegap.Incident{At: at, Pre: pre, ExpectedLeader: "n2", Tolerance: 7,
+		Interrupted: true, Merged: time.Second, Absorbed: tracker.Refining}
 	tracker.LastUnestimated = capturegap.Result{
 		At: at, Reason: capturegap.RecoveryTimeout, Observed: 118746, ObservedKnown: true,
 	}
@@ -94,7 +94,7 @@ func TestMqttCaptureGapCheckpointReadableByFirstShape(t *testing.T) {
 	require.NoError(t, state.save())
 
 	for _, field := range []string{`"Refining"`, `"LastUnestimated"`, `"Tolerance"`, `"Observed"`, `"ObservedKnown"`,
-		`"MQTTLastAt"`, `"Interrupted"`, `"Merged"`, `"Settled"`, `"UnestimatedCount"`, `"LastPublishedUnestimated"`} {
+		`"MQTTLastAt"`, `"Interrupted"`, `"Merged"`, `"Absorbed"`, `"Settled"`, `"UnestimatedCount"`, `"LastPublishedUnestimated"`} {
 		require.Contains(t, string(store.value), field, "the fixture must exercise every added field")
 	}
 
@@ -163,4 +163,53 @@ func TestMqttCaptureGapCheckpointFromFirstShapeResumes(t *testing.T) {
 	require.True(t, tracker.LastUnestimated.At.Equal(at))
 	require.Equal(t, capturegap.RecoveryTimeout, tracker.LastUnestimated.Reason)
 	require.EqualValues(t, 5, tracker.Total, "an unestimated incident adds nothing to the total")
+}
+
+// A sampler term changes hands while a settled incident is narrowing, and the
+// successor's first read comes 25 s after its predecessor's last: within the
+// production lease, and too long for any checkpoint to bracket. The persisted
+// narrowing incident survives the claim, keeps narrowing, and is counted; the
+// gap itself is loud.
+func TestMqttCaptureGapSuccessorFinishesPersistedRefinement(t *testing.T) {
+	var store captureGapTestKV
+	generation := time.Unix(1796532400, 0).UTC()
+	state, err := claimCaptureGapState(&store, "capture", generation, 1)
+	require.NoError(t, err)
+	base := time.Unix(1796532500, 0).UTC()
+	read := func(second int, leader string, mqtt, capture uint64) capturegap.Snapshot {
+		at := base.Add(time.Duration(second) * time.Second)
+		return capturegap.Snapshot{Started: at.Add(-time.Millisecond), At: at,
+			CaptureGeneration: generation, MQTTGeneration: generation,
+			CaptureLeader: leader, MQTTLeader: "mqtt", CaptureSeq: capture, MQTTBefore: mqtt, MQTTAfter: mqtt}
+	}
+	tracker := &state.record.Tracker
+	tracker.Observe(read(1, "old", 1000, 600))
+	require.True(t, tracker.Election("election", "new", base.Add(3*time.Second), base.Add(3*time.Second)))
+	// The new leader drains 100 it had in flight over the first reads.
+	for i, drained := range []uint64{0, 0, 0, 50} {
+		n := uint64(i) * 1000
+		tracker.Observe(read(4+i, "new", 3100+n, 2064+n+drained))
+	}
+	require.NotNil(t, tracker.Refining)
+	require.EqualValues(t, 586, tracker.LastCovered.Lower, "100 in flight at the election, 50 landed")
+	require.NoError(t, state.save())
+
+	successor, err := claimCaptureGapState(&store, "capture", generation, 2)
+	require.NoError(t, err)
+	tracker = &successor.record.Tracker
+	require.NotNil(t, tracker.Refining, "the narrowing incident is in the checkpoint")
+	require.False(t, tracker.Observe(read(32, "new", 31100, 30164)))
+	require.Equal(t, capturegap.AdvisoryInterrupted, tracker.Last.Reason)
+	require.EqualValues(t, 1, tracker.UnestimatedCount)
+	require.NotNil(t, tracker.Refining, "still narrowing after the gap")
+	require.EqualValues(t, 536, tracker.LastCovered.Lower, "narrowed by what landed in the gap")
+	require.Zero(t, tracker.Total)
+	for second := 33; tracker.Refining != nil; second++ {
+		n := uint64(second-32) * 1000
+		tracker.Observe(read(second, "new", 31100+n, 30164+n))
+		require.Less(t, second, 60)
+	}
+	require.EqualValues(t, 536, tracker.Total)
+	require.Equal(t, tracker.LastCovered, tracker.LastPositive)
+	require.Equal(t, capturegap.AdvisoryInterrupted, tracker.Last.Reason, "the gap stays the newest outcome")
 }

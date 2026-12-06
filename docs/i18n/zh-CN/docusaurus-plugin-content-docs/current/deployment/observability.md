@@ -270,6 +270,7 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 Ingest 将其显示为没有估算的事件，并触发 `MqttCaptureGapUnestimated`：缺少估算绝不会被当作没有丢失。每次记录时还会使 `devicechain_eventsources_mqtt_capture_gap_unestimated_total` 加一，告警读取的正是它，因此开始很久之后才结束的事件也会告警。
 代理断开连接或采样器交接可能漏掉让捕获回到同一服务器的选举，因此采样器无法观测的时间段本身被当作一次事件：有检查点包住时给出估算，MQTT 存储在此期间没有存储任何消息时记为零，其余情况记为未估算。
 估算仍在收窄时发生的第二次选举，会与第一次一起从第一次的检查点开始测量，因此第一次的临时界限绝不会被当作最终值计入。
+如果第二次没有得到估算，或者采样器交接留下的时间段太长、无法与第一次一起测量，第一次会单独继续收窄并被计入，第二次记为未估算。
 活动采样器有可比较区间时，`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1，其余情况为 0。
 
 上限位于 `instance.config.infrastructure.nats`：高吞吐流使用 `streamMaxBytes`，其他使用 `streamMaxBytesCold`，以及 `streamMaxMsgs`。JetStream 卷按总和配置，因此提高上限时同步扩卷，参见[初始化实例](./bootstrap.md)。为每个事件各保存一条消息的三个流还按时间确定大小，参见[事件流能撑过多长时间的故障](#outage-runway)。
