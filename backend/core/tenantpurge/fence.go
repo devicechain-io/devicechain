@@ -34,6 +34,14 @@ import (
 // to watch. A pass only plants while the tenant row still says purging, and completion is
 // the act that removes that row, so there is no pass in which re-opening is wrong.
 //
+// 🔴 BUT ONLY A LIFTED ROW IS WRITTEN. The conflict arm carries the state-change predicate
+// (completed_at IS NOT NULL), so a pass that finds its fence already standing leaves the
+// row as it is. Without it every pass of every open purge — open for the settle window plus
+// the token hold, 12 hours by default, ticking once a minute per replica — rewrote a row
+// whose completed_at was already NULL, a new tuple version and its WAL in every area schema,
+// on an otherwise idle instance. The device-state affinity routine (rdb.AffinityPlantFence)
+// carries the same predicate.
+//
 // Passes repeat because a writer already inside its transaction when the fence landed
 // still commits, so a first sweep can leave rows a later one collects — which is why
 // completion requires the settle window rather than a single clean scan.
@@ -79,8 +87,9 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 				continue
 			}
 			stmt := fmt.Sprintf(
-				`INSERT INTO %q.%s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
-					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL`, schema, rdb.FenceTable)
+				`INSERT INTO %[1]q.%[2]s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
+					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL `+
+					`WHERE %[2]s.completed_at IS NOT NULL`, schema, rdb.FenceTable)
 			if e := tx.Exec(stmt, tenant, planted, now.UTC()).Error; e != nil {
 				return fmt.Errorf("planting the erasure fence in %q: %w", schema, e)
 			}

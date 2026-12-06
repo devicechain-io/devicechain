@@ -57,7 +57,8 @@ func TestAffinityPurgeRoutinesUseTenantPredicates(t *testing.T) {
 		switch routine.name {
 		case AffinityPlantFence:
 			require.Contains(t, routine.body, "SELECT $1, pg_catalog.current_setting(")
-			require.Contains(t, routine.body, "ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL")
+			require.Contains(t, routine.body, "ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL\n"+
+				"\t\tWHERE purged_tenants.completed_at IS NOT NULL;")
 		case AffinityLiftFence:
 			require.Contains(t, routine.body, "WHERE token = $1 AND completed_at IS NULL")
 		case AffinitySweep:

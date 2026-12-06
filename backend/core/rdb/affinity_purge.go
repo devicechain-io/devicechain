@@ -31,13 +31,27 @@ const affinityPurgeForeignExecute = `a.privilege_type = 'EXECUTE' AND a.grantee 
 // The routines take just the tenant token. The purge transaction supplies its
 // timestamps through local settings to preserve fence history and audit rekeying.
 // Neither setting controls which tenant or table the routines can affect.
+//
+// The plant's conflict arm writes only a LIFTED fence (completed_at IS NOT NULL), so a
+// pass that finds its fence standing writes no new row version; see tenantpurge.PlantFence.
+//
+// 🔴 A BODY CHANGE HERE IS A ROLLING-UPGRADE CHANGE. Check 11 approves only these exact
+// bodies, so a pod refuses to start over any other. The bootstrap Job re-installs them
+// (CREATE OR REPLACE) on every install and upgrade, before any pod of the release starts,
+// and checks them in the same transaction, so this release's pods never meet an older body.
+// The other direction is the hazard: a previous release's pod that restarts mid-roll meets
+// THIS body and refuses unless its own list names it. The plant's state-change predicate
+// was added before any tagged release shipped these routines, so no previous release holds
+// an older body to approve; a later change must keep the old body approved for a release
+// before it installs the new one.
 var affinityPurgeRoutines = []affinityPurgeRoutine{
 	{name: AffinityPlantFence, result: "void", language: "sql", body: `
 		INSERT INTO "device-state".purged_tenants (token, epoch, planted_at, completed_at)
 		SELECT $1, pg_catalog.current_setting('devicechain.purge_epoch')::pg_catalog.timestamptz,
 			pg_catalog.current_setting('devicechain.purge_at')::pg_catalog.timestamptz, NULL
 		WHERE pg_catalog.btrim($1) <> ''
-		ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL;
+		ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL
+		WHERE purged_tenants.completed_at IS NOT NULL;
 	`},
 	{name: AffinityLiftFence, result: "void", language: "sql", body: `
 		UPDATE "device-state".purged_tenants

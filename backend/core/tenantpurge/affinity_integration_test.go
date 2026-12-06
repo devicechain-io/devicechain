@@ -90,6 +90,14 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tenantpurge.PlantFence(ctx, db, plan, "affinity-keep", epoch, epoch, nil)
 	require.NoError(t, err)
+	// A re-plant of a standing fence writes no new row version through the routine either.
+	// Each PlantFence is a savepoint of its own here, so an update would move both.
+	standingKeep := readFenceVersion(t, db, "device-state", "affinity-keep")
+	_, err = tenantpurge.PlantFence(ctx, db, plan, "affinity-keep", epoch, epoch, nil)
+	require.NoError(t, err)
+	replanted := readFenceVersion(t, db, "device-state", "affinity-keep")
+	require.Equal(t, standingKeep.Xmin, replanted.Xmin, "the routine re-wrote a standing fence")
+	require.Equal(t, standingKeep.Ctid, replanted.Ctid, "the routine re-wrote a standing fence")
 	var writeable bool
 	require.NoError(t, db.Raw(`SELECT has_table_privilege(current_user, '"device-state".purged_tenants', 'INSERT,UPDATE')
 		OR has_table_privilege(current_user, '"device-state".device_states', 'DELETE')`).Scan(&writeable).Error)
