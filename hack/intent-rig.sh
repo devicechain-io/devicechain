@@ -2142,12 +2142,15 @@ feed_tail_resume() {
 # automation_state: one digest of the area's whole schema: every row of every table, each with its xmin (an
 # insert, update or delete moves it, even one that rewrites a row unchanged), and every sequence's position.
 # A read path that writes anything, by any role, changes it. Nothing when it could not be read.
+# purged_tenants is left out: it is the tenant-purge fence's table, and after S4b's purge the platform
+# rewrites its row on its own schedule (completed_at moved every ~40 s on an idle instance, no request in
+# flight), so it would turn the judge red with nothing read.
 automation_state() {
   local rows seqs
   rows="$(psql_in "$auto_db" "SELECT c.relname || '=' || (xpath('/row/d/text()', query_to_xml(format(
       'SELECT count(*) || '':'' || coalesce(md5(string_agg(r, ''|'' ORDER BY r)), '''') AS d FROM (SELECT t.xmin::text || '':'' || t::text AS r FROM %I.%I t) s',
       n.nspname, c.relname), false, true, '')))[1]::text
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '$area' AND c.relkind IN ('r', 'p') ORDER BY c.relname")" || return 0
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '$area' AND c.relkind IN ('r', 'p') AND c.relname <> 'purged_tenants' ORDER BY c.relname")" || return 0
   seqs="$(psql_in "$auto_db" "SELECT sequencename || '=' || coalesce(last_value::text, '-') FROM pg_sequences WHERE schemaname = '$area' ORDER BY 1")" || return 0
   [[ "$(grep -c '=[0-9]*:' <<<"$rows")" -ge 5 ]] || return 0
   printf '%s\n%s\n' "$rows" "$seqs" | sha256sum | cut -c1-16
