@@ -32,10 +32,11 @@ const (
 // ends. A tenant holds at most one of them.
 const MaxActive = 2
 
-// MinSpoolBytes is the smallest spool that fits every slot at the file ceiling. A smaller
-// volume would be exceeded by a legitimate export, and exceeding an emptyDir's size limit
-// evicts the whole pod, so a smaller spool is refused rather than used.
-const MinSpoolBytes = MaxActive * bulkevidence.MaxFileSize
+// MinSpoolBytes fits every slot at the file ceiling plus 32 MiB of filesystem headroom.
+// Filesystem quota accounting counts unlinked files while they are open. The margin keeps
+// two full slots plus filesystem overhead below the emptyDir size limit, which can trigger
+// pod eviction if exceeded. Keep the chart's evidenceSpoolMiB minimum in sync.
+const MinSpoolBytes = MaxActive*bulkevidence.MaxFileSize + (32 << 20)
 
 // spoolPattern names staged files, so a restart can find and remove what a previous
 // container left behind (an emptyDir outlives a container restart in the same pod).
@@ -79,7 +80,7 @@ func OpenSpool(dir string, capacity int64) (*Spool, error) {
 		return nil, fmt.Errorf("evidence spool %q must be a clean absolute path", dir)
 	}
 	if capacity < MinSpoolBytes {
-		return nil, fmt.Errorf("evidence spool holds %d bytes; %d downloads at the %d-byte file ceiling need %d",
+		return nil, fmt.Errorf("evidence spool holds %d bytes; %d downloads at the %d-byte file ceiling plus filesystem headroom need %d bytes",
 			capacity, MaxActive, bulkevidence.MaxFileSize, MinSpoolBytes)
 	}
 	info, err := os.Stat(dir)
