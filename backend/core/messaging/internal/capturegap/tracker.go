@@ -34,6 +34,9 @@ type Snapshot struct {
 	CaptureGeneration, MQTTGeneration time.Time
 	CaptureLeader, MQTTLeader         string
 	CaptureSeq, MQTTBefore, MQTTAfter uint64
+	// MQTTLastAt is when the MQTT store last stored a message, by the broker's
+	// clock, as of the closing read. Zero when unknown.
+	MQTTLastAt time.Time `json:",omitzero"`
 }
 
 type Result struct {
@@ -63,6 +66,13 @@ type Incident struct {
 	// healthy reads before the incident, beyond what their brackets allow. It is
 	// how far the capture apply lag wandered on its own, in sequences.
 	Tolerance float64 `json:",omitempty"`
+	// Interrupted marks an incident opened because leader advisories may have
+	// been missed, not because one arrived.
+	Interrupted bool `json:",omitempty"`
+	// Merged is how long a predecessor this incident absorbed spent settled and
+	// narrowing. Its checkpoint is that predecessor's, and that healthy,
+	// observed time does not count against the checkpoint's age.
+	Merged time.Duration `json:",omitempty"`
 }
 
 // Refinement is a settled incident whose estimate may still fall.
@@ -70,6 +80,7 @@ type Refinement struct {
 	Pre       Snapshot
 	Tolerance float64
 	Leader    string
+	Settled   time.Time `json:",omitzero"`
 	Until     time.Time
 	Result    Result
 	MinLow    float64
@@ -91,7 +102,10 @@ type Tracker struct {
 	// LastUnestimated is the latest incident that ended without an estimate. Its
 	// loss is unknown and may be large, which must never read as no loss.
 	LastUnestimated Result `json:",omitempty"`
-	Total           float64
+	// UnestimatedCount counts every incident that ended without an estimate, so
+	// each can be alerted on when it is recorded, however long ago it began.
+	UnestimatedCount uint64 `json:",omitempty"`
+	Total            float64
 }
 
 // Reject preserves healthy history across unreadable brackets. A rejection
@@ -144,7 +158,7 @@ func (t *Tracker) Invalidate(at time.Time, reason string) {
 	t.finishRefinement()
 	if i := t.Incident; i != nil {
 		at = i.At
-		t.LastUnestimated = Result{At: at, Reason: reason}
+		t.unestimated(at, reason)
 		if reason == RecoveryTimeout {
 			t.observe(i.Pre, t.LastRead)
 		}
@@ -172,14 +186,24 @@ func (t *Tracker) Election(id, leader string, eventAt, receivedAt time.Time) boo
 }
 
 func (t *Tracker) transition(at time.Time, leader string) {
-	t.finishRefinement()
 	if t.Incident == nil {
 		earliest := at
 		if !t.RejectedAt.IsZero() && t.RejectedAt.Before(earliest) {
 			earliest = t.RejectedAt
 		}
-		pre := t.preCheckpoint(earliest)
-		t.Incident = &Incident{At: earliest, Pre: pre, Tolerance: t.tolerance(pre.At)}
+		if r := t.Refining; r != nil {
+			// The settled incident is still narrowing: its bound can hold writes the
+			// new leader had in flight, so it is not final loss. The new incident is
+			// measured from the same checkpoint and counts both.
+			t.Refining = nil
+			t.Incident = &Incident{At: earliest, Pre: r.Pre, Tolerance: r.Tolerance}
+			if !r.Settled.IsZero() && earliest.After(r.Settled) {
+				t.Incident.Merged = earliest.Sub(r.Settled)
+			}
+		} else {
+			pre := t.preCheckpoint(earliest)
+			t.Incident = &Incident{At: earliest, Pre: pre, Tolerance: t.tolerance(pre.At)}
+		}
 	}
 	t.Incident.advance(at)
 	t.Incident.ExpectedLeader = leader
@@ -265,13 +289,14 @@ func (t *Tracker) Observe(next Snapshot) bool {
 		t.transition(next.Started, next.CaptureLeader)
 	}
 	switch {
+	case t.Incident == nil && t.AdvisoryGap:
+		if t.interrupted(next) {
+			t.LastRead = next
+			t.History = appendRecent(t.History, next)
+			return t.Last.Reason == ""
+		}
 	case t.Incident == nil && !previous.At.IsZero() && next.At.Sub(previous.At) > maxWindow:
 		t.Invalidate(next.At, NoCheckpoint)
-		previous = Snapshot{}
-	case t.Incident == nil && t.AdvisoryGap:
-		t.finishRefinement()
-		t.Last = Result{At: next.At, Reason: AdvisoryInterrupted}
-		t.AdvisoryGap = false
 		previous = Snapshot{}
 	}
 	t.LastRead = next
@@ -293,6 +318,64 @@ func (t *Tracker) Observe(next Snapshot) bool {
 	return !previous.At.IsZero()
 }
 
+// interrupted opens an incident over a window in which leader advisories may
+// have been missed: from the last read, when they were known to arrive, to now.
+// A same-server election in it is seen by no read and by no advisory. It reports
+// whether the window was too long to estimate across and has already ended.
+func (t *Tracker) interrupted(next Snapshot) bool {
+	start := t.LastRead.At
+	if start.IsZero() || next.Started.Before(start) {
+		start = next.Started
+	}
+	t.transition(start, next.CaptureLeader)
+	i := t.Incident
+	i.Interrupted = true
+	if next.At.Sub(i.At) <= maxWindow && (i.Pre.At.IsZero() || next.At.Sub(i.Pre.At)-i.Merged <= maxWindow) {
+		return false
+	}
+	t.endUnestimated(next, AdvisoryInterrupted)
+	t.History, t.Incident = nil, nil
+	t.RejectedAt = time.Time{}
+	t.CoveredThrough = next.At
+	t.AdvisoryGap = false
+	return true
+}
+
+// endUnestimated ends the open incident without an estimate, and loudly, unless
+// the MQTT store provably stored nothing capture could have missed.
+func (t *Tracker) endUnestimated(post Snapshot, reason string) {
+	i := t.Incident
+	if t.idle(i, post) {
+		t.Last = Result{At: i.At}
+		t.LastCovered = t.Last
+		return
+	}
+	t.unestimated(i.At, reason)
+	t.observe(i.Pre, post)
+}
+
+func (t *Tracker) unestimated(at time.Time, reason string) {
+	t.Last = Result{At: at, Reason: reason}
+	t.LastUnestimated = t.Last
+	t.UnestimatedCount++
+}
+
+// idle is the proof that nothing was lost without a checkpoint: the MQTT store
+// last stored a message a whole window before the incident began (the margin
+// also absorbs broker clock skew), and no read since has seen its sequence move.
+func (t *Tracker) idle(i *Incident, post Snapshot) bool {
+	if post.MQTTLastAt.IsZero() || !post.MQTTLastAt.Before(i.At.Add(-maxWindow)) {
+		return false
+	}
+	moved := func(s Snapshot) bool { return s.MQTTBefore != post.MQTTAfter || s.MQTTAfter != post.MQTTAfter }
+	for _, s := range t.History {
+		if !s.At.Before(i.At.Add(-maxWindow)) && moved(s) {
+			return false
+		}
+	}
+	return !moved(post)
+}
+
 func (t *Tracker) settle(next Snapshot) bool {
 	incident := t.Incident
 	tolerance := incident.Tolerance
@@ -311,15 +394,17 @@ func (t *Tracker) settle(next Snapshot) bool {
 	if len(incident.Recovery) < 3 || recoveryElapsed < settleFor {
 		return false
 	}
-	if incident.Pre.At.IsZero() || next.At.Sub(incident.Pre.At)-incident.Paused > maxWindow {
-		t.Last = Result{At: incident.At, Reason: NoCheckpoint}
-		t.LastUnestimated = t.Last
-		t.observe(incident.Pre, next)
+	if incident.Pre.At.IsZero() || next.At.Sub(incident.Pre.At)-incident.Paused-incident.Merged > maxWindow {
+		reason := NoCheckpoint
+		if incident.Interrupted {
+			reason = AdvisoryInterrupted
+		}
+		t.endUnestimated(next, reason)
 	} else {
 		low, high := signedBounds(incident.Pre, incident.Recovery[0])
 		r := &Refinement{
 			Pre: incident.Pre, Tolerance: tolerance, Leader: next.CaptureLeader,
-			Until: next.At.Add(RefineWindow), Result: Result{At: incident.At},
+			Settled: next.At, Until: next.At.Add(RefineWindow), Result: Result{At: incident.At},
 			MinLow: low, MaxHigh: high, MinMid: (low + high) / 2,
 		}
 		for _, post := range incident.Recovery {

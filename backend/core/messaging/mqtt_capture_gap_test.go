@@ -488,3 +488,57 @@ devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{reason="
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "an unknown deficit is absent, never zero")
 }
+
+// Each unestimated incident is counted once, when it is recorded, by whichever
+// sampler records it; a successor exports what a lost reply kept its
+// predecessor from exporting, and nothing it already had.
+func TestMqttCaptureGapUnestimatedIncidentsAreCounted(t *testing.T) {
+	const total = "devicechain_eventsources_mqtt_capture_gap_unestimated_total"
+	newMetrics := func() (*captureGapMetrics, *prometheus.Registry) {
+		ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+		reg := prometheus.NewRegistry()
+		ms.UseMetricsRegistry(reg)
+		return newCaptureGapMetrics(ms), reg
+	}
+	g, reg := newMetrics()
+	count, err := testutil.GatherAndCount(reg, total)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "the series exists at zero before the first incident")
+
+	var store captureGapTestKV
+	state, err := claimCaptureGapState(&store, "capture", time.Unix(1000, 0), 1)
+	require.NoError(t, err)
+	g.resume(&state.record)
+	tracker := &state.record.Tracker
+	require.NoError(t, g.publishCheckpoint(state, false, "waiting"))
+	require.Zero(t, testutil.ToFloat64(g.unestimatedTotal))
+	tracker.UnestimatedCount = 1
+	require.NoError(t, g.publishCheckpoint(state, false, capturegap.RecoveryTimeout))
+	require.NoError(t, g.publishCheckpoint(state, false, "covered"))
+	require.EqualValues(t, 1, testutil.ToFloat64(g.unestimatedTotal))
+	require.EqualValues(t, 1, state.record.LastPublishedUnestimated)
+
+	// A second incident is recorded and committed, but the reply is lost and
+	// the term ends before it is exported.
+	tracker.UnestimatedCount = 2
+	successor, _ := newMetrics()
+	successor.resume(&state.record)
+	successor.publish(tracker, false, "waiting")
+	require.EqualValues(t, 1, testutil.ToFloat64(successor.unestimatedTotal))
+
+}
+
+// The idle proof needs when the MQTT store last stored anything, as of the
+// bracket's closing read.
+func TestMqttCaptureGapReadCarriesMqttLastStoredTime(t *testing.T) {
+	epoch := time.Unix(1000, 0)
+	js := &captureGapTestJS{
+		capture: &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "capture"}},
+		mqtt:    &nats.StreamInfo{Created: epoch, Cluster: &nats.ClusterInfo{Leader: "mqtt"}},
+	}
+	js.mqtt.State.LastSeq, js.mqtt.State.LastTime = 42, epoch.Add(-time.Minute)
+	snapshot, reason := readCaptureGap(context.Background(), js, "capture")
+	require.Empty(t, reason)
+	require.True(t, snapshot.MQTTLastAt.Equal(epoch.Add(-time.Minute)))
+	require.EqualValues(t, 42, snapshot.MQTTAfter)
+}

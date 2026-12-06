@@ -267,17 +267,25 @@ func TestMqttCaptureGapLowerBoundAllowsForWanderAtTheCheckpoint(t *testing.T) {
 	require.EqualValues(t, 140, tracker.LastCovered.Estimate)
 }
 
-// A second election while the first incident is still narrowing counts the
-// first with what it had, then opens the second from a fresh checkpoint.
-func TestMqttCaptureGapElectionWhileRefiningCountsTheFirst(t *testing.T) {
+// A second election while the first incident is still narrowing does not count
+// the first's provisional bound: the second is measured from the first's
+// checkpoint and counts both once it settles.
+func TestMqttCaptureGapElectionWhileRefiningMergesTheFirst(t *testing.T) {
 	var tracker Tracker
-	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	pre := checkpoint(1, "old", 1000, 1000, 600)
+	tracker.Observe(pre)
 	require.True(t, settleAt(&tracker, checkpoint(4, "new", 3100, 3100, 2164)))
 	require.NotNil(t, tracker.Refining)
 	require.Zero(t, tracker.Total)
 	require.True(t, tracker.Election("second", "newer", time.Unix(1008, 0), time.Unix(1008, 0)))
 	require.Nil(t, tracker.Refining)
-	require.EqualValues(t, 536, tracker.Total)
-	require.EqualValues(t, 536, tracker.LastPositive.Lower)
+	require.Zero(t, tracker.Total)
+	require.True(t, tracker.LastPositive.At.IsZero())
 	require.NotNil(t, tracker.Incident)
+	require.Equal(t, pre, tracker.Incident.Pre)
+	require.Equal(t, 2*time.Second, tracker.Incident.Merged, "settled at 1006, re-elected at 1008")
+	// 100 more lost in the second election.
+	require.True(t, settleAt(&tracker, checkpoint(9, "newer", 8100, 8100, 7064)))
+	tracker.finishRefinement()
+	require.EqualValues(t, 636, tracker.Total)
 }

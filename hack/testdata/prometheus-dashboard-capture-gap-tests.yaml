@@ -1,0 +1,62 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# Instant fixtures for the Ingest panel "MQTT capture incident without an estimate, in the
+# range", evaluated by the promqlguard Go gate with Prometheus itself, $__range_s = 3600.
+# Every expression must match the shipped panel after substitution.
+#
+# After a sampler handover the old pod can still export an older incident. A query that
+# takes the namespace-wide maximum deficit shows 118746 in the first two cases below.
+tests:
+  - name: a newer incident with an unknown deficit reads Unknown
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", job="devicechain/event-sources", pod="old", reason="recovery_timeout"}'
+        values: 1000
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain", job="devicechain/event-sources", pod="old"}'
+        values: 118746
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", job="devicechain/event-sources", pod="successor", reason="advisory_interrupted"}'
+        values: 2000
+    promql_expr_test:
+      - expr: '(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain"} and on(pod) (max by (pod) (devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"}) == scalar(max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"})))) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600) * 0 - 1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+
+  - name: a newer incident with a smaller known deficit shows its own
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", job="devicechain/event-sources", pod="old", reason="recovery_timeout"}'
+        values: 1000
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain", job="devicechain/event-sources", pod="old"}'
+        values: 118746
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", job="devicechain/event-sources", pod="successor", reason="recovery_timeout"}'
+        values: 2000
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain", job="devicechain/event-sources", pod="successor"}'
+        values: 500
+    promql_expr_test:
+      - expr: '(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain"} and on(pod) (max by (pod) (devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"}) == scalar(max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"})))) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600) * 0 - 1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 500
+
+  - name: one incident with a known deficit
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain", job="devicechain/event-sources", pod="sampler", reason="recovery_timeout"}'
+        values: 1000
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain", job="devicechain/event-sources", pod="sampler"}'
+        values: 42
+    promql_expr_test:
+      - expr: '(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain"} and on(pod) (max by (pod) (devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"}) == scalar(max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"})))) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600) * 0 - 1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 42
+
+  - name: no incident reads None
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-other", job="devicechain/event-sources", pod="other"}'
+        values: 7
+    promql_expr_test:
+      - expr: '(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace="dci-devicechain"} and on(pod) (max by (pod) (devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"}) == scalar(max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"})))) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace="dci-devicechain"} > 0) > time() - 3600) * 0 - 1)'
+        eval_time: 0m
+        exp_samples: []
