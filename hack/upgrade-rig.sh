@@ -96,7 +96,9 @@
 #                                 and writes exactly one version; every judge is shown red against a defect
 #                                 planted on the instance.
 #                                 Skips BY NAME unless DC_EXPECT_AUTOMATION=1, and then `ranwhat` refuses a
-#                                 run that did not do it. Its publish check (D5) skips by name only on a tree
+#                                 run that did not do it. The stage applies only to v1.10.x baselines: v1.11.0
+#                                 already ships automation enabled, so `DC_BASELINE_TAG=v1.11.0` runs WITHOUT
+#                                 DC_EXPECT_AUTOMATION. Its publish check (D5) skips by name only on a tree
 #                                 without the publish seam
 #   hack/upgrade-rig.sh all      up, then whichever drill `mode` names
 #   hack/upgrade-rig.sh down      dcctl destroy the instance (with the working tree's
@@ -1378,41 +1380,58 @@ unreachable one."
 # ---------------------------------------------------------------------------
 
 cmd_up() {
-  need_all
-  mkdir -p "$work"
-  chmod 700 "$work"
-  # The marker from a previous session must not certify this one. See ran_file. The
-  # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-  rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
-  build_apiprobe
-  extract_baseline
-  build_baseline_dcctl
-  create_cluster
-  ensure_registry
+  local mode="${1:-}" host=localhost
+  local area area_args=() baseline_cluster_flags=(--compact)
 
-  # Every area the coverage table writes to, ASKED FOR rather than assumed.
-  #
-  # 🔴 outbound-connectors is held out of the `default` profile, so a stock
-  # install serves no route for it — and the connector row would be refused by an
-  # ingress that has nothing behind it, reported as though the API had declined
-  # the request. Reading the list from apiprobe means the day the table gains
-  # another opt-in area, this keeps working.
-  local area area_args=()
-  while read -r area; do
-    [[ -n "$area" ]] || continue
-    area_args+=(--enable-area "$area")
-  done < <(rig_areas)
-  [[ ${#area_args[@]} -gt 0 ]] || fail "apiprobe named no functional areas; the seed would have nothing to write to"
+  if [[ "$mode" == --tokceil ]]; then
+    # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
+    local cluster="$2"
+    host="$3"
+    shift 3
+    local install_target=(--cluster "$cluster")
+    baseline_cluster_flags=(--no-monitoring)
+    area_args=("$@")
+    resolve_baseline_tag
+    mkdir -p "$work"
+    extract_baseline
+    build_baseline_dcctl
+    pin_baseline_charts
+    ensure_registry
+  else
+    need_all
+    mkdir -p "$work"
+    chmod 700 "$work"
+    # The marker from a previous session must not certify this one. See ran_file. The
+    # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
+    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
+    build_apiprobe
+    extract_baseline
+    build_baseline_dcctl
+    create_cluster
+    ensure_registry
 
-  pin_baseline_charts
-  choose_cluster_target
-  load_cluster_target
+    # Every area the coverage table writes to, ASKED FOR rather than assumed.
+    #
+    # 🔴 outbound-connectors is held out of the `default` profile, so a stock
+    # install serves no route for it — and the connector row would be refused by an
+    # ingress that has nothing behind it, reported as though the API had declined
+    # the request. Reading the list from apiprobe means the day the table gains
+    # another opt-in area, this keeps working.
+    while read -r area; do
+      [[ -n "$area" ]] || continue
+      area_args+=(--enable-area "$area")
+    done < <(rig_areas)
+    [[ ${#area_args[@]} -gt 0 ]] || fail "apiprobe named no functional areas; the seed would have nothing to write to"
 
-  say "installing $baseline_tag with its own dcctl"
-  note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
-  # --no-escrow: a throwaway instance destroyed by `down`, and the flag's own
-  # documentation names exactly this case. It also keeps the run non-interactive,
-  # which a passphrase prompt would not.
+    pin_baseline_charts
+    choose_cluster_target
+    load_cluster_target
+
+    say "installing $baseline_tag with its own dcctl"
+    note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
+  fi
+
+  # --no-escrow is for a throwaway instance and keeps bootstrap non-interactive.
   #
   # 🔴 THE BASELINE'S OWN COMMAND SHAPE, DETECTED FROM ITS TREE. A release cut after
   # the install/bootstrap split provisions the cluster with `dcctl install` and
@@ -1432,17 +1451,18 @@ cmd_up() {
     # runs on would never be prepared. The baseline's operator is the one under test:
     # the upgrade phase re-installs at the TARGET tag and `cmd_operator` measures that
     # the controller moved, which it cannot do if both ends were the same build.
-    "$baseline_dcctl" install local --yes --compact \
+    "$baseline_dcctl" install local --yes "${baseline_cluster_flags[@]}" \
       "${install_target[@]}" --version "$baseline_tag"
     "$baseline_dcctl" bootstrap local "$instance" --yes \
-      "${install_target[@]}" --host localhost --no-escrow \
+      "${install_target[@]}" --host "$host" --no-escrow \
       --version "$baseline_tag" "${area_args[@]}"
   else
     note "$baseline_tag predates 'dcctl install': a single bootstrap provisions everything"
-    "$baseline_dcctl" bootstrap local "$instance" --yes --compact \
-      "${install_target[@]}" --host localhost --no-escrow \
+    "$baseline_dcctl" bootstrap local "$instance" --yes "${baseline_cluster_flags[@]}" \
+      "${install_target[@]}" --host "$host" --no-escrow \
       --version "$baseline_tag" "${area_args[@]}"
   fi
+  [[ "$mode" != --tokceil ]] || return 0
 
   wait_for_every_api
   # The seed signs the artifact it assigns wherever the baseline can, so only a baseline
@@ -1660,9 +1680,32 @@ it there. Read the two together before reading either as an upgrade defect."
   # returns when the workloads report Ready, and the ingress still has to pick the
   # new pods up as healthy upstreams.
   wait_for_every_api
+  assert_rollout_fence_dormant
 
   record_drill_ran data
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
+}
+
+# assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the
+# instance's database: no private schema, no table, no SECURITY DEFINER routine.
+#
+# 🔴 THE MIXED STATE IS THE POINT. dcctl provisions before the services roll, so the baseline's
+# pods are still running then: a baseline automation pod refuses to start beside a definer
+# routine its build has not approved, and a baseline user-management pod refuses every tenant
+# purge over a table it cannot classify. Only the first `dcctl rollout-fence raise` creates the
+# fence, once no baseline pod is left; this drill never raises, so there must be none of it.
+assert_rollout_fence_dormant() {
+  local pod schemas definers
+  pod="$(pg_pod)"
+  rdb_db="$(rdb_database "$pod" devices)"
+  schemas="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_namespace WHERE nspname = 'dc_rollout_fence'" | tr -d '\r')"
+  definers="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_proc WHERE prosecdef" | tr -d '\r')"
+  [[ "$schemas" == 0 && "$definers" == 0 ]] ||
+    fail "after the upgrade $rdb_db holds the rollout fence schema ($schemas) and $definers SECURITY DEFINER
+routine(s). dcctl upgrade must leave the fence to the first raise: the baseline's pods, still running
+while dcctl provisions, refuse a definer routine they have not approved (automation) and a table
+they cannot classify (the tenant purge)."
+  say "rollout fence dormant: $rdb_db holds no fence schema and no SECURITY DEFINER routine"
 }
 
 # ---------------------------------------------------------------------------
@@ -8194,7 +8237,14 @@ mode)
   upgrade_mode
   printf '\n'
   ;;
-up) cmd_up ;;
+up)
+  if [[ "${2:-}" == --tokceil ]]; then
+    shift
+    cmd_up "$@"
+  else
+    cmd_up
+  fi
+  ;;
 upgrade) cmd_upgrade ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;

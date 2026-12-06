@@ -37,8 +37,9 @@ func TestReplayCoverageWaitsForOldWriters(t *testing.T) {
 	require.False(t, covered)
 
 	t.Setenv("DC_REPLAY_WRITER_ROLLOUT", "Recreate")
-	require.NoError(t, replay.RecordSourceCoverage(ctx))
+	require.ErrorContains(t, replay.RecordSourceCoverage(ctx), "live publisher rollout fence")
+	require.Zero(t, headsRead)
 	covered, err = api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
 	require.NoError(t, err)
-	require.True(t, covered)
+	require.False(t, covered)
 }

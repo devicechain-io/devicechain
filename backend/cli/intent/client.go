@@ -63,7 +63,7 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 		return RouteAbsent, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var manifest struct {
 		Format int
@@ -81,7 +81,7 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 	}
 	if len(schema.ValidateWithVariables(document, vars)) > 0 {
 		switch document {
-		case statusQuery, plansQuery, shadowReportQuery:
+		case statusQuery, plansQuery, shadowReportQuery, configurationCountsQuery:
 			if len(schema.Validate(`{ intent(token: "probe") { token } }`)) == 0 {
 				return PreviewAbsent, nil
 			}
@@ -127,6 +127,9 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 		}
 	}
 	if absent > 0 {
+		if document == configurationCountsQuery && first != RouteAbsent && !a.seen && !mixed {
+			return errors.New("intent configuration counts are unavailable on this automation version")
+		}
 		if a.seen || mixed || first == PreviewAbsent {
 			return errors.New("still upgrading; retry")
 		}
@@ -137,6 +140,9 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 	}
 	err := a.Client.Query(ctx, a.Endpoint, document, vars, out)
 	if mismatch(err, a.Endpoint) {
+		if document == configurationCountsQuery {
+			return errors.New("intent configuration counts are unavailable on this pod; retry after the upgrade")
+		}
 		return errors.New("still upgrading; retry")
 	}
 	return refusal(err)

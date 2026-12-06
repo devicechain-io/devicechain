@@ -25,8 +25,8 @@ La autenticación por certificado llega por etapas. En la consola puedes crear a
 añadir credenciales de certificado a los dispositivos y crear perfiles de aprovisionamiento por
 certificado. Un dispositivo cuyo certificado está registrado como credencial puede conectarse con él
 al broker MQTT, y un dispositivo cuyo certificado encadena con el ancla de confianza de un perfil de
-certificado se registra solo en su primera conexión. Adoptar un dispositivo que creaste de antemano y
-renovar un certificado todavía no están disponibles. Consulta
+certificado se registra solo en su primera conexión. La renovación en el mismo dispositivo está
+disponible en vista previa y se puede habilitar mediante GraphQL. Consulta
 [Qué funciona hoy con certificados](#certificates-today).
 :::
 
@@ -185,11 +185,12 @@ id externo. Un inquilino puede tener hasta ocho perfiles por certificado.
   encadena con las anclas de más de un perfil, gana el perfil cuyo ancla está más cerca del certificado,
   y un empate se rechaza. Los pasos y la regla del client id están en
   [Conectar con un certificado](/guides/device-x509#registration).
-- **Adoptar y renovar todavía no están disponibles.** Un dispositivo que creaste de antemano y reservaste
-  para un perfil de certificado no puede registrarse por certificado, ni tampoco uno cuyo aprovisionamiento
-  se restableció; dale tú una credencial de certificado. Un dispositivo que ya tiene un certificado y
-  presenta otro distinto se rechaza hasta que llegue la renovación. Añade el certificado nuevo como
-  credencial antes de que caduque el anterior.
+- **Dispositivos existentes.** Añade manualmente una credencial de certificado a los dispositivos
+  precreados por la vía habitual o cuyo aprovisionamiento se haya restablecido. Un dispositivo apto
+  puede volver a inscribirse en su registro existente tras [restablecer los certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+  Habilita la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en el perfil para
+  aceptar certificados de reemplazo que cumplan los requisitos. También puedes fijar un certificado
+  nuevo manualmente antes de que caduque el anterior.
 - **Necesita el broker de DeviceChain.** El broker predeterminado pide a cada dispositivo un certificado
   de cliente. Una instancia devuelta a la imagen del broker original sigue atendiendo a los dispositivos
   con token y contraseña y rechaza los de certificado. Consulta

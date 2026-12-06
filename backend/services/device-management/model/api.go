@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
@@ -85,6 +86,11 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
+	// older profile publishers have drained.
+	ProfileCapabilitiesEnabled bool
+
+	commandEvidence commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache
@@ -104,6 +110,8 @@ type Api struct {
 	// controlObs counts what control admission would have said about committed effects
 	// (api_control_observation.go). It records and refuses nothing.
 	controlObs controlObserver
+
+	ControlJournal *controljournal.Journal
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 
@@ -118,8 +126,17 @@ type Api struct {
 
 	RDB              *rdb.RdbManager
 	TokenQuarantine  TokenQuarantineBroker
+	tokenPruneMu     sync.Mutex
 	tokenPruneTenant string
 	tokenPruneToken  string
+	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
+	tokenWindow tokenWindowCache
+
+	TokenQuarantineEarlyReleases prometheus.Counter
+	// Tests can exercise early release before the instance-wide fence is implemented.
+	tokenQuarantineFenceForTest bool
+
+	deviceGenerationInvalidator atomic.Pointer[deviceGenerationInvalidator]
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.

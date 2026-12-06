@@ -228,8 +228,8 @@ func TestIntentCommandFixtures(t *testing.T) {
 	for _, f := range fixtures {
 		covered = append(covered, f.name)
 	}
-	// Preview and shadow reads have their own table and JSON fixture matrices.
-	covered = append(covered, "preview", "status", "plans", "shadow-report")
+	// Preview, counts and shadow reads have their own table and JSON fixtures.
+	covered = append(covered, "preview", "counts", "status", "plans", "shadow-report")
 	sort.Strings(discovered)
 	sort.Strings(covered)
 	if !reflect.DeepEqual(discovered, covered) {

@@ -138,7 +138,9 @@ type AdminTenantTier {
     The tier's settings as a JSON object serialized to a string, or null when it has none.
     The keys are the governance setting names listed by governanceDimensions (the rate and
     burst fields) together with `shedPriority`, `heldCommandCeiling`,
-    `geoFencePositionCeiling`, `geoFenceCeiling` and `geoFencePositionBudget`. A tenant that
+    `geoFencePositionCeiling`, `geoFenceCeiling`, `geoFencePositionBudget` and
+    `subscriptionsPerTenant` (a positive integer, omitted to inherit the instance allowance).
+    A tenant that
     has no setting of its own for a key takes the tier's value.
     """
     # The tier's settings as a JSON object string (null when unset).
@@ -1738,6 +1740,13 @@ type Query {
         """(Preview: may change in a minor release.) Token of the tenant."""
         tenant: String!
     ): AdminTenantAgentActuation!
+    """Control admission policy for the named tenant. Requires tenant:read."""
+    tenantControlAdmissionPolicy(
+        """The tenant whose policy to read."""
+        tenant: String!
+    ): ControlAdmissionPolicy!
+    """Read the instance default for control admission. Requires settings:read."""
+    instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
     The governance dimensions the platform defines, so an editor can offer exactly the
     settings a tier or tenant may carry. The answer does not depend on the tenant. Requires
@@ -2554,6 +2563,50 @@ type Mutation {
         """(Preview: may change in a minor release.) True to suspend agent actions in the tenant; false to restore its own policy."""
         suspended: Boolean!
     ): AdminTenantAgentActuation!
+    """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
+    setTenantControlAdmissionPolicy(
+        """The tenant whose policy to update."""
+        tenant: String!
+        """The requested mode, INHERIT or SHADOW."""
+        requestedMode: String!
+        """The current decimal revision of the tenant policy."""
+        expectedRevision: String!
+        """The operator's reason for the policy change."""
+        reason: String!
+    ): ControlAdmissionPolicy!
+    """Set the SHADOW instance default using its current decimal revision. Requires settings:write."""
+    setInstanceControlAdmissionPolicy(
+        """The requested instance default, SHADOW."""
+        requestedMode: String!
+        """The current decimal revision of the instance policy."""
+        expectedRevision: String!
+        """The operator's reason for the policy change."""
+        reason: String!
+    ): ControlAdmissionInstancePolicy!
+}
+
+"""The requested and effective control admission modes for a tenant."""
+type ControlAdmissionPolicy {
+    """The tenant token."""
+    tenant: String!
+    """The mode requested for the tenant."""
+    requestedMode: String!
+    """The mode applied by the platform."""
+    effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
+    activationRevision: String!
+    """The decimal revision of the effective tenant policy in the owning services."""
+    effectiveRevision: String!
+}
+
+"""The instance default and the revision used to detect concurrent policy changes."""
+type ControlAdmissionInstancePolicy {
+    """The mode requested as the instance default."""
+    requestedMode: String!
+    """The mode applied by the platform."""
+    effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
+    activationRevision: String!
 }
 
 """

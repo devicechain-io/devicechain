@@ -334,6 +334,9 @@ const (
 
 type DeviceManagementConfiguration struct {
 	RdbConfiguration config.MicroserviceDatastoreConfiguration
+	// ProfileCapabilitiesEnabled is enabled after all device-management replicas
+	// support profile roles. Its zero value keeps authoring off during upgrades.
+	ProfileCapabilitiesEnabled bool
 	// DeviceAuthMode selects how inbound events are authenticated (one of the
 	// AuthMode* constants). Empty is treated as AuthModeRequired (the hardened
 	// default); relax to "optional"/"disabled" only for a trusted transport.

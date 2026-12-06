@@ -93,7 +93,7 @@ func (ep *EventPersistenceWorker) writeEach(tx *gorm.DB, batch []pendingEvent) (
 		pevent, err := ep.baseEvent(p.ctx, *p.event)
 		if err == nil {
 			var won bool
-			won, err = claimTrackedSource(p.ctx, tx, *p.event)
+			won, err = ep.claimLiveTrackedSource(p.ctx, tx, *p.event)
 			if err == nil && won {
 				_, err = ep.writeEvent(p.ctx, tx, pevent, *p.event)
 			}
@@ -117,19 +117,22 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 			return ep.writeEach(tx, batch)
 		}
 	}
-	// Claim tracked sources before the optimistic savepoint. On a failed group,
-	// the entire transaction (receipts included) rolls back before writeEach.
+	// Receipts begin at replay activation. Accounting for events already
+	// persisted while replay was off is deferred to v1.13.
 	var skipped map[int]bool
-	for i, p := range batch {
-		won, err := claimTrackedSource(p.ctx, tx, *p.event)
-		if err != nil {
-			return i, err
-		}
-		if !won {
-			if skipped == nil {
-				skipped = make(map[int]bool)
+	if ep.replayEnabled {
+		// Claim before the savepoint so a failed group rolls back its receipts.
+		for i, p := range batch {
+			won, err := claimTrackedSource(p.ctx, tx, *p.event)
+			if err != nil {
+				return i, err
 			}
-			skipped[i] = true
+			if !won {
+				if skipped == nil {
+					skipped = make(map[int]bool)
+				}
+				skipped[i] = true
+			}
 		}
 	}
 	groups, seq, failedAt, err := ep.groupBatch(batch, skipped)

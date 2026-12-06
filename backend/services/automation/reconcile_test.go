@@ -424,6 +424,7 @@ func TestTheLifecycleStopsTheReconcilerBeforeTheManagersAndStartsItAfter(t *test
 	require.NoError(t, plane.Initialize(context.Background()))
 	Svc, Reconciler = service.FromManagers(rig.ms, service.Managers{GraphQL: plane}), r
 	Pruner = testPruner(t, rig)
+	testConfigurationCountRefresh(t, rig)
 	cb := lifecycleCallbacks()
 
 	require.NoError(t, cb.Starter.Postprocess(context.Background()))
@@ -478,6 +479,7 @@ func TestTheLifecycleRunsTheReconciler(t *testing.T) {
 	r, err := buildIntentReconciler(rig.ms, rig.store, rig.device, func() bool { return true }, testInterval)
 	require.NoError(t, err)
 	Reconciler, Pruner = r, testPruner(t, rig)
+	testConfigurationCountRefresh(t, rig)
 	interval, ok := series(t, rig.reg, "devicechain_automation_intent_reconciler_pass_interval_seconds", nil)
 	require.True(t, ok)
 	require.True(t, math.IsNaN(interval), "the interval is NaN until the task starts, got %v", interval)

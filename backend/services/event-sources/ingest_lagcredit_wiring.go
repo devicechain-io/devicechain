@@ -92,7 +92,7 @@ func ingestContentionFactor(tenant string) float64 {
 }
 
 // buildLagCreditIngest builds the lag-credited gate over the BASE ceilings buildRateLimiter resolved.
-func buildLagCreditIngest(sharedReadings func(string, int) bool) *processor.LagCreditIngest {
+func buildLagCreditIngest() *processor.LagCreditIngest {
 	return processor.NewLagCreditIngest(processor.LagCreditIngestConfig{
 		Ceiling: ingestBaseCeiling,
 		Reading: governance.ReadingCeiling(ingestBaseCeiling),
@@ -102,9 +102,8 @@ func buildLagCreditIngest(sharedReadings func(string, int) bool) *processor.LagC
 				IngestShedCauseCounter.WithLabelValues(streamLabel(stream), route.String(), cause.String()).Inc()
 				onRateShed(source, tenant)
 			},
-			SharedReadings: sharedReadings,
-			ReadingShed:    onReadingShed,
-			Unresolved:     ingestUnresolved,
+			ReadingShed: onReadingShed,
+			Unresolved:  ingestUnresolved,
 			Credit: func(stream string, credit time.Duration) {
 				IngestLagCreditHistogram.WithLabelValues(streamLabel(stream)).Observe(credit.Seconds())
 			},

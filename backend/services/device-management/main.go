@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -163,6 +164,8 @@ var (
 	// repeat the operation. SessionKicksPending and SessionKickOldestAge are what an alert reads.
 	SessionKickDrain        *core.PeriodicTask
 	SessionKickDrainMetrics *core.PeriodicTaskMetrics
+
+	tokenQuarantineEarlyReleases prometheus.Counter
 
 	// AgentProposalReaper moves agent proposals nobody approved in time to EXPIRED. The approval
 	// paths enforce the expiry themselves, so it only makes the ledger say so.
@@ -315,6 +318,8 @@ func buildMetrics() {
 	AgentEffectsDrainMetrics = Microservice.NewPeriodicTaskMetrics("agent_effects_drain")
 	AgentEffectsExhausted = Microservice.NewCounter("agent_effects_exhausted_total",
 		"Agent effect outbox rows retained after exhausting their publication attempts.")
+	tokenQuarantineEarlyReleases = Microservice.NewCounter("device_token_quarantine_early_releases_total",
+		"Device token quarantines released before retention expired after downstream streams drained.")
 	SessionKickDrainMetrics = Microservice.NewPeriodicTaskMetrics("session_kick_drain")
 	SessionKicksPending = Microservice.NewGauge("session_kicks_pending",
 		"Devices whose broker sessions a provisioning revoke or reset still owes an ended-session "+
@@ -439,7 +444,9 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
-		processor.WithDeviceGenerationCheck(Api.EventInDeviceGeneration),
+		processor.WithDeviceGenerationCheck(Api,
+			Configuration.InMemoryCache.PerDeviceCacheEntries,
+			time.Duration(Configuration.InMemoryCache.TtlSeconds)*time.Second),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -511,8 +518,10 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// Wrap api around rdb manager, then wrap a caching decorator over it for the hot
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
+	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
+	api.TokenQuarantineEarlyReleases = tokenQuarantineEarlyReleases
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
@@ -720,27 +729,36 @@ func installReplayLifecycleFence(api *model.Api, open func() (*messaging.Distrib
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	var floorErr error
+	controlFloorWriter, floorErr = nmgr.NewWriter(streams.ControlClaimHeads)
+	if floorErr != nil {
+		log.Warn().Err(floorErr).Msg("Claim floor facts are unavailable; committed heads remain pending")
+	}
 	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
-	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
-	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-	ttl, fenceErr := installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
-		lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
-		if err == nil {
-			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-			if ttl < messaging.ReplayDeviceFenceMinTTL {
-				replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+	var ttl time.Duration
+	var fenceErr error
+	if replayEnabled {
+		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
+		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+		ttl, fenceErr = installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
+			lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
+			if err == nil {
+				replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+				if ttl < messaging.ReplayDeviceFenceMinTTL {
+					replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+				}
 			}
+			return lock, ttl, err
+		})
+		switch {
+		case fenceErr != nil:
+			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
+			log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
+		case ttl < messaging.ReplayDeviceFenceMinTTL:
+			replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+			log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
+				Msg("Failed-event replay unavailable due to short broker lock TTL")
 		}
-		return lock, ttl, err
-	})
-	switch {
-	case fenceErr != nil:
-		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
-		log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
-	case ttl < messaging.ReplayDeviceFenceMinTTL:
-		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
-		log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
-			Msg("Failed-event replay unavailable due to short broker lock TTL")
 	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
@@ -1268,6 +1286,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	subscriptionPeer, subscriptionPeerErr := servicePeers.UserManagement(auth.TenantRead)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -1338,6 +1357,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
 			}
@@ -1418,8 +1438,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return nil
 		},
 		GraphQL: &service.GraphQLSpec{
-			Schema:   graphql.SchemaContent,
-			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
+			Schema:                graphql.SchemaContent,
+			Resolver:              func() interface{} { return &graphql.SchemaResolver{} },
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before
 			// the subscription server accepts a client.
@@ -1507,6 +1528,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err = OwnershipDrain.Start(ctx); err != nil {
+		return err
+	}
+	if stopControlFloorRelay, err = startControlFloorRelay(context.WithoutCancel(ctx), Api, controlFloorWriter); err != nil {
 		return err
 	}
 
@@ -1785,6 +1809,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// ack/clear mutation tries to publish an alarm event to a NATS connection that is
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
+	if stopControlFloorRelay != nil {
+		stopControlFloorRelay()
+	}
 	if replayBroker != nil {
 		replayBroker.Close()
 	}
@@ -1798,6 +1825,14 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
 	if Api != nil {
 		Api.StopControlObservation(ctx)
+		if closeErr := Api.CloseCommandEvidence(); closeErr != nil {
+			log.Warn().Err(closeErr).Msg("Closing the command evidence pools")
+		}
+		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if journalErr := Api.ControlJournal.Close(journalCtx); journalErr != nil {
+			log.Warn().Err(journalErr).Msg("Control admission journal drain ended")
+		}
 	}
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {

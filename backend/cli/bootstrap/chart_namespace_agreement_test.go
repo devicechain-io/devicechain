@@ -711,6 +711,13 @@ func TestPodObjectReferencesDidNotGainTheNamespacePrefix(t *testing.T) {
 			}
 			add("serviceAccountName", m["serviceAccountName"], "ServiceAccount", "dc-acme")
 			if s, ok := m["secret"].(map[string]interface{}); ok {
+				// The cursor Secret comes from outside the release, like the mint Secret below.
+				if m["name"] == "intent-event-keys" {
+					if want := intentEventKeysSecretName("acme"); s["secretName"] != want || s["optional"] != true {
+						t.Errorf("%s %s must mount the optional cursor Secret %q: %v", doc, path, want, s)
+					}
+					return
+				}
 				// An area-bound area's mint credential is a Secret dcctl writes before the release
 				// (ensureAreaMintSecrets), not a chart object; its name is built from the instance id
 				// too, so it is held to that name and to dcctl's, and not looked for in the render.

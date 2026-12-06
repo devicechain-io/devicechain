@@ -324,6 +324,9 @@ func KvPurgeExemptions() []string {
 			"vpartition-to-shard-group assignment and the tenant tokens pinned to a vpartition by " +
 			"hand. It holds no tenant data, only where a tenant's data lives, and it must SURVIVE " +
 			"the purge, because the sweep reaches the tenant's stores through that placement",
+		kv.BucketMqttCaptureGap + ": the account-wide MQTT capture sampler's checkpoints and " +
+			"estimates. The keys identify capture streams, and the values contain stream sequence " +
+			"counts, timestamps and sampler state without tenant or device identifiers",
 		kv.BucketLocks + " and " + kv.BucketLeases + ": coordination state keyed by functional area " +
 			"and partition. No tenant is expressible in either today — the partitions in use are " +
 			"fixed names, or name an operator-configured event source, never a tenant — and both " +

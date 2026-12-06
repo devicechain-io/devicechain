@@ -130,7 +130,7 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 Every 15 seconds each automation pod evaluates the published intents that are due, at most two at a time. An evaluation only reads device-management: the members of the target and what they hold for the key, whether the intent's owner could run the bulk change it would create, and whether a bulk change could start in the tenant. When what it read differs from the last evaluation, it records a **plan**: the devices by outcome and the size of the bulk change the intent would create. Nothing is sent to a device and no bulk change is created. An intent is evaluated no more often than its `reconcile.minIntervalSeconds`, and less often when its evaluations are slow.
 
-Three GraphQL reads serve what the evaluations recorded. Each needs `intent:read`; members limited to part of the tenant and service tokens are refused.
+Read what the evaluations recorded through GraphQL or the [dcctl commands above](#read-shadow-evaluations). These reads require `intent:read`. Members limited to part of the tenant and service tokens are refused.
 
 - `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
 - `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
@@ -147,11 +147,41 @@ query Report($token: String!, $from: String!) {
 }
 ```
 
-The `dcctl intent` commands do not print the status, the plans or the report in this release; read them through GraphQL.
-
 ## What the numbers mean {#what-the-numbers-mean}
 
-The **desired record** is the configuration DeviceChain holds for each device, not what the device has reported. A `driftedCount` of 0 means that record matches the intent; it does not prove devices applied it. The `dcctl intent` commands print no device counts; `Intent.status`, `intentPlans` and `intentShadowReport` serve them through GraphQL, and each count's description says it is counted from the desired record. Their listing totals count intent or version records, and version numbers and epoch identify revisions. Tables with totals end with `Counts are from the desired record, not from device reports.` JSON listings carry `"countBasis": "desired-record"` at the top level.
+The **desired record** is the configuration DeviceChain holds for each device. A `driftedCount` of 0 means that record matches the intent. The device counts in `dcctl intent plans`, `dcctl intent shadow-report` and the corresponding GraphQL evaluation fields come from the desired record. To check whether devices applied the configuration, use their reported state. Listing totals count records, such as intents, versions or plans. Version numbers and epochs identify revisions. The `list` and `versions` JSON outputs label `countBasis` as `desired-record`.
+
+## Configuration counts (Preview) {#configuration-counts}
+
+Use `dcctl intent counts lamps` to read the published intent's frozen group. Add
+`--profile dock-sensor` to count only members with that active profile at observation time.
+Use `-o json` for structured output. The GraphQL query is
+`intentConfigurationCounts(token: String!, profileToken: String)`. The MCP tool
+`get_intent_configuration_counts` accepts `token` and optional `profileToken` under the
+`intents` OAuth scope. All three require tenant-wide `intent:read` and `device:read`.
+
+The desired-record buckets describe the current declarations and stored desired values.
+The reported buckets describe the last accepted configuration report and its revision document.
+Confirmed means the device reported applying a document with the intended key state.
+Rejected means it rejected a document carrying the intended value or, for `UNSET`,
+omitting the key. Pending covers a received-only report or a document with a different key state.
+Never reported includes devices that have only synced. Unverified means the report evidence
+could not be checked. Each set of buckets sums to the member count. Quiet can overlap any
+reported bucket and means the newest recorded configuration sync or report was over 72 hours
+old at observation time.
+
+An explicit count read requests an asynchronous refresh. The area starts at most one refresh
+per intent every five minutes while the intent has been requested in the previous 24 hours.
+`observedAt` records when device-management read the data. A snapshot expires after ten minutes.
+An unavailable observation returns `UNKNOWN` and a reason. A prior success for that scope can
+appear as a separately labelled last-good snapshot. Draft, suspended, and retired intents
+return `NOT_OBSERVING`. Counts are read-only Preview data with no freshness SLO.
+
+The observation bound is 10,000 members for standard intents and up to 100,000 for compatible
+larger published intents. The observation has a 20-second processing budget, reads at most
+4 KiB per document and 128 MiB of document bodies, and returns at most 128 profile cohorts.
+Evidence outside the document budgets contributes to `unverified`. The group total remains
+available when a profile breakdown exceeds its own cap.
 
 ## Author and publish through GraphQL {#author-and-publish}
 
@@ -213,3 +243,13 @@ An intent that reaches `SHADOW` is not acting on devices in this release, and `l
 
 
 See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).
+
+## Watch intent events (Preview)
+
+Run `dcctl intent status TOKEN --watch` with your tenant sign-in flags to print the current lifecycle and evaluation status, then pull new events. Use `-o json` for JSON Lines with `snapshot`, `event`, and `checkpoint` records. Save the cursor after consuming its record and resume with `--watch --after CURSOR`. Deduplicate retried events by their event IDs. Diagnostics go to stderr.
+
+GraphQL clients can pull a page with `intentEvents(token: "TOKEN", first: 25)` to replay up to seven days of available history, or add `start: TAIL` for the current snapshot and a cursor at the journal head. Pass each page's `nextCursor` as `after` for the next pull, including after an empty page. Omit `start` when resuming. Drain pages while `hasMore` is true, then wait before polling again. Page sizes range from 1 to 100. The MCP tool `list_intent_events` pulls one page with an optional cursor under the caller's own token.
+
+The feed reports lifecycle, evaluation status, and owner-standing changes. It requires tenant-wide `intent:read`. A cursor has a 24-hour resume lease. If it expires or the journal no longer covers it, the server returns `CURSOR_EXPIRED`. Explicitly start a new watch for the current snapshot or request history again for the available replay window. Keep the cursor with the intent and tenant that issued it.
+
+`dcctl` provisions the cursor key in the automation runtime Secret and replaces it during relational recovery. If you manage the runtime Secret yourself, store a random 32-byte key encoded in hex under `intent-event-keys`. To rotate with overlap, publish both keys separated by a comma, with the current key first. After all replicas can read both keys, put the new key first. Keep the previous key for 24 hours after its last use. When restoring the relational store yourself, replace the entire keyring with a fresh key before serving traffic. Previously issued cursors then require a fresh start.

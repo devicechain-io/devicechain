@@ -16,7 +16,7 @@ import (
 
 // Register before starting, so even a failed assertion after a committed start
 // releases its slot. Cleanup outlives the test's request context and keeps its tenant.
-func cleanupFleetTestOperation(t *testing.T, api *Api, ctx context.Context, token string) {
+func cleanupFleetTestOperation(t testing.TB, api *Api, ctx context.Context, token string) {
 	t.Helper()
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

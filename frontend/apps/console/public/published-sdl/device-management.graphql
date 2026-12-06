@@ -13,6 +13,80 @@
 # is how to read the API without deploying one.
 # ---------------------------------------------------------------------------
 
+"""Preview. The answer to a configuration-key-state count request: either a counted snapshot, or a refusal with a code."""
+type ConfigurationKeyStateCountAnswer {
+  """True when the target could not be observed. No snapshot is returned and code says why."""
+  rejected: Boolean!
+  """Why the request was refused. Null when it was answered."""
+  code: String
+  """The token of the group the counts describe."""
+  groupToken: String!
+  """The published version of that group the counts describe."""
+  groupVersion: Int!
+  """The intent version the counts were requested for."""
+  intentVersion: Int!
+  """The counts. Null when the request was refused."""
+  snapshot: ConfigurationKeyStateCountSnapshot
+}
+
+"""Preview. Counts of a group's members by configuration state, as read at one moment."""
+type ConfigurationKeyStateCountSnapshot {
+  """When the configuration evidence was read."""
+  observedAt: String!
+  """Counts across every member of the group."""
+  group: ConfigurationKeyStateCohort!
+  """True when members' current profiles could not be read, so the per-profile counts are empty."""
+  profileUnavailable: Boolean!
+  """The same counts split by each member's current device profile."""
+  profiles: [ConfigurationKeyStateProfile!]!
+}
+
+"""Preview. The counts for the members that currently use one device profile."""
+type ConfigurationKeyStateProfile {
+  """The device profile token."""
+  token: String!
+  """Counts across the members using that profile."""
+  counts: ConfigurationKeyStateCohort!
+}
+
+"""Preview. Counts for one cohort of devices: how their desired records and their reported configuration compare to the intent."""
+type ConfigurationKeyStateCohort {
+  """Members of the cohort."""
+  memberCount: Int!
+  """Members classified by their desired record."""
+  desiredRecord: ConfigurationKeyStateDesiredCounts!
+  """Members classified by the configuration they last reported."""
+  reported: ConfigurationKeyStateReportedCounts!
+  """Members with a recorded configuration signal whose newest signal is over 72 hours old."""
+  quiet: Int!
+}
+
+"""Preview. Members of a cohort classified by their desired record for the key, from current declarations and desired records."""
+type ConfigurationKeyStateDesiredCounts {
+  """Members whose desired record already holds the intended value."""
+  inSync: Int!
+  """Members whose desired record holds a different value than intended."""
+  drifted: Int!
+  """Members whose device profile does not declare the key."""
+  keyUndeclared: Int!
+  """Members whose profile declares the key with a value type that differs from the intended value's type."""
+  declaredTypeMismatch: Int!
+}
+
+"""Preview. Members of a cohort classified by the configuration they last reported, from last accepted configuration reports and revision evidence."""
+type ConfigurationKeyStateReportedCounts {
+  """Members that have never reported configuration."""
+  neverReported: Int!
+  """Members whose last accepted report confirms the intended value."""
+  confirmed: Int!
+  """Members that rejected a configuration carrying the intended value, or omitting the key for UNSET."""
+  rejected: Int!
+  """Members that have been sent the intended value and have not yet reported on it."""
+  pending: Int!
+  """Members whose reports cannot be matched to the intended revision, so the outcome is not known."""
+  unverified: Int!
+}
+
 #
 # Device Management GraphQL Schema
 #
@@ -268,6 +342,10 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     never changes.
     """
     configurationDeclaration: [ConfigurationKey!]!
+    """Preview. The draft capability roles. Publish the profile to make them effective."""
+    capabilityBindings: [ProfileCapabilityBinding!]!
+    """Revision for replacing the draft capability bindings. Starts at zero."""
+    capabilityBindingRevision: Int!
     """
     The profile's DRAFT payload decoder: the rules that turn a binary frame or a webhook's JSON
     into measurements, or null when none is saved. Like every draft field, it reaches devices
@@ -428,6 +506,8 @@ type DeviceProfileVersion {
     changes after publication.
     """
     configurationDeclaration: [ConfigurationKey!]!
+    """Preview. Capability roles frozen into this exact version. Older versions return an empty list."""
+    capabilityBindings: [ProfileCapabilityBinding!]!
     """
     The payload decoder frozen into this version, or null when it declared none, including
     every version published before decoders existed. It never changes after publication.
@@ -2890,6 +2970,14 @@ type Device implements Model & TokenReference & NamedEntity & MetadataEntity & E
     enabled: Boolean!
     """When the device was disabled, as an RFC 3339 timestamp; null while it is enabled."""
     disabledAt: String
+    """
+    When this device's claim on its token began, as an RFC 3339 timestamp, for a device whose
+    token earlier belonged to a device that was deleted. A message the platform received for the
+    token before this instant was sent for that earlier device, never for this one. Null when every
+    message received for the token belongs to this device. Requires tenant-wide device:read.
+    A scoped caller receives a field error.
+    """
+    tokenIncarnationOpenedAt: String
     """
     The gateway this device is behind, or null when it is behind none. Only that gateway's
     credential may publish this device's telemetry on the gateway's own topics; the device's
@@ -6017,6 +6105,8 @@ should tolerate a value it does not know.
 enum SemanticPack {
     """Brick (pack id brick): buildings, equipment and points."""
     BRICK
+    """Preview. DeviceChain lighting capability roles (pack id devicechain-lighting)."""
+    DEVICECHAIN_LIGHTING
     """The NGSI-LD core vocabulary (pack id ngsi-ld)."""
     NGSI_LD
     """SAREF for buildings (pack id s4bldg)."""
@@ -6031,6 +6121,64 @@ enum SemanticPack {
     SDM_PARKING
     """Smart Data Models, street lighting domain (pack id sdm-streetlighting)."""
     SDM_STREETLIGHTING
+}
+
+"""Preview. The capability roles exposed by a device's effective profile version."""
+type DeviceCapabilityDiscovery {
+    """Token of the device profile the device's type adopts."""
+    profileToken: String!
+    """The published profile version the bindings were read from (the profile's active version)."""
+    profileVersion: Int!
+    """The capability roles bound on that published version, each with its concrete endpoint."""
+    capabilityBindings: [ProfileCapabilityBinding!]!
+}
+
+"""Preview. The part a capability plays on a profile: a value the device is told, or a value it reports."""
+enum ProfileCapabilityRole {
+    """A writable value declared as a profile configuration key."""
+    SETPOINT
+    """A reading declared as a profile metric."""
+    MEASURE
+}
+
+"""Preview. The kind of profile declaration a capability role is bound to."""
+enum ProfileCapabilityEndpointKind {
+    """The role is bound to a declared configuration key."""
+    CONFIGURATION_KEY
+    """The role is bound to a declared metric."""
+    METRIC
+}
+
+"""The concrete, typed endpoint for one capability role."""
+type ProfileCapabilityBinding {
+    """Expanded capability IRI."""
+    capabilityIri: String!
+    """The role the endpoint plays for the capability."""
+    role: ProfileCapabilityRole!
+    """Key of the profile's configuration key or metric that carries the role."""
+    endpointKey: String!
+    """Whether endpointKey names a configuration key or a metric."""
+    endpointKind: ProfileCapabilityEndpointKind!
+    """Value type of the bound endpoint, as declared on the profile."""
+    valueType: String!
+    """Canonical UCUM unit."""
+    unit: String!
+    """Id of the vocabulary pack that defines the capability."""
+    packId: String!
+    """Version of that vocabulary pack the binding was validated against."""
+    packVersion: String!
+}
+
+"""Preview. One capability role to bind on a profile draft."""
+input ProfileCapabilityBindingInput {
+    """Capability IRI or CURIE from an enabled vocabulary."""
+    capability: String!
+    """The role the endpoint plays for the capability."""
+    role: ProfileCapabilityRole!
+    """Key of the profile's declared configuration key or metric that carries the role."""
+    endpointKey: String!
+    """Optional canonical UCUM unit. Omission uses the capability's unit."""
+    unit: String
 }
 
 """A tenant's semantic configuration."""
@@ -7052,12 +7200,66 @@ type ControlAdmissionEntry {
     claimToken: String
 }
 
+"""The command admission snapshot served to command delivery."""
+type CommandControlEvidence {
+    """The decimal coverage epoch of the tenant claim floor the snapshot was read against."""
+    floorCoverageEpoch: String
+    """The reason the snapshot could not be obtained, when the read failed."""
+    reason: String
+    """The decimal generation of the tenant claim head, or zero for an absent head."""
+    claimGeneration: String
+    """The time at which the database snapshot was taken."""
+    observedAt: String
+    """One evidence entry per requested device when the snapshot is available."""
+    entries: [CommandControlEvidenceEntry!]
+}
+
+"""A service-only observation of the claim store for the tenant's current placement."""
+type CommandControlFloor {
+    """PRESENT when the tenant has a committed claim head, ABSENT when it has none."""
+    presence: String!
+    """The decimal generation of the tenant claim head, or zero when it is absent."""
+    generation: String!
+    """The decimal coverage epoch of the tenant claim head, or zero when it is absent."""
+    coverageEpoch: String!
+    """The database time at which the floor was read."""
+    observedAt: String!
+    """The evidence shard group that holds the tenant's claim store."""
+    group: Int!
+    """The decimal generation of the tenant's placement on that shard."""
+    placement: String!
+    """The decimal tenant incarnation the floor was read in."""
+    incarnation: String!
+}
+
+"""The evidence for one device and command point within a snapshot."""
+type CommandControlEvidenceEntry {
+    """The requested device token."""
+    deviceToken: String!
+    """Whether the device and relevant claim coverage could be evaluated."""
+    state: String!
+    """The shadow verdict, when available."""
+    outcome: String
+    """The reason that the verdict would refuse the command."""
+    wouldRefuseCode: String
+    """The token of the claim that determined the verdict, when applicable."""
+    claimToken: String
+    """The earliest known time at which the verdict may expire."""
+    validUntil: String
+    """A fingerprint of resolved and unresolved coverage for this device."""
+    coverageEpoch: String
+    """The device incarnation and committed version of the membership inputs."""
+    membershipVersion: String
+}
+
 """Deletion and reuse status for a device token in the caller's tenant."""
 type DeviceTokenQuarantine {
     """The deletion generation to supply when authorizing certificate recovery."""
     deletionGeneration: ID!
     """Whether ordinary creation is currently refused for this token."""
     quarantined: Boolean!
+    """UTC RFC 3339 time when ordinary creation can retry, or null if unknown or already allowed."""
+    availableAt: String
 }
 
 """
@@ -7066,6 +7268,15 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """
+    Preview. Discover the bindings on a device's active published profile version.
+    Returns null when there is no live device with that token and an active profile.
+    Requires unscoped device:read.
+    """
+    deviceCapabilityDiscovery(
+        """Token of the device to discover."""
+        deviceToken: String!
+    ): DeviceCapabilityDiscovery
     """The token's current deletion generation and quarantine state, or null when no deletion record exists. Requires device:write."""
     deviceTokenQuarantine(
         """The device token whose deletion record to look up."""
@@ -7081,6 +7292,15 @@ type Query {
         """Preview. Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
+    """Service-only command admission evidence with freshness and bounded read failure codes."""
+    commandControlEvidence(
+        """The devices, command point, and origin of the command to evaluate."""
+        input: ControlAdmissionInput!
+        """Include current membership version provenance for dispatch evidence."""
+        dispatch: Boolean
+    ): CommandControlEvidence!
+    """The tenant's current claim floor, for command delivery's dispatch evidence. Served to command delivery's service token only."""
+    commandControlFloor: CommandControlFloor!
     """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
     controlAdmission(
         """Preview. The devices, the point and the effect to ask about."""
@@ -7470,6 +7690,18 @@ type Query {
         """Preview. Maximum devices to observe, from 1 to 100,000. If omitted, the bound is 10,000."""
         observationBound: Int
     ): ConfigurationKeyStateDigest!
+    """
+    Preview. For the automation area only. Observe desired records and reported configuration
+    for a frozen intent target.
+    """
+    configurationKeyStateCounts(
+        """Preview. The frozen intent target to observe, as the automation area encodes it."""
+        spec: String!
+        """Preview. The intent version the counts are requested for."""
+        intentVersion: Int!
+        """Preview. Maximum devices to observe. A larger group is refused rather than counted in part."""
+        observationBound: Int!
+    ): ConfigurationKeyStateCountAnswer!
     """
     Preview. For platform services only, as configurationKeyStateDigest. One page of the rows
     configurationKeyStateDigest covers, ascending by device id. Pass each page's nextCursor as
@@ -8596,6 +8828,18 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    Preview. Replace a profile's draft capability roles using its current revision.
+    Pass an empty list to clear them. Requires unscoped device:write and enabled authoring.
+    """
+    setDeviceProfileCapabilityBindings(
+        """Token of the profile to change."""
+        token: String!
+        """The profile's current capability-binding revision; a stale value is refused."""
+        expectedRevision: Int!
+        """The complete replacement list of draft bindings. An empty list clears them."""
+        bindings: [ProfileCapabilityBindingInput!]!
+    ): DeviceProfile
     """
     Preview. Place a control hold on a device or a published group version, held by the caller
     until it expires, is renewed or is released. The hold records and refuses nothing in this

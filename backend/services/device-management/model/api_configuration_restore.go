@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
 )
@@ -141,8 +142,10 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 	shared := string(AttributeScopeShared)
 	writes := make([]configurationWrite, 0)
 	var minted *DeviceConfigurationRevision
+	var audit *AttributeReceipt
 	var touched membershipChange
 	stamp := attributeStampFor(ctx)
+	read := api.prefetchAttributeControl(ctx, deviceType, shared, deviceId)
 
 	err = api.runDeviceAttributeTx(ctx, path, func(tx *gorm.DB) error {
 		writes, minted, touched = nil, nil, membershipChange{}
@@ -189,10 +192,12 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 			patch = append(patch, op)
 		}
-		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch, stamp)
+		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch, stamp,
+			attributeControlAttempt{kind: control.KindDirect, read: read})
 		if err != nil {
 			return err
 		}
+		audit = receipt
 		changed := make([]string, 0, len(receipt.Changes))
 		for _, change := range receipt.Changes {
 			if change.RowsAffected == 0 {
@@ -266,7 +271,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 	for _, w := range writes {
 		changedKeys = append(changedKeys, w.request.AttrKey)
 	}
-	api.observeControlAttributeEffect(ctx, path, deviceType, shared, deviceId, changedKeys, stamp)
+	api.observeControlAttributeEffect(ctx, path, deviceType, shared, deviceId, changedKeys, stamp, audit)
 	for _, w := range writes {
 		if w.removed {
 			api.emitDeviceAttribute(ctx, &DeviceAttributeEvent{DeviceToken: deviceToken, AttrKey: w.request.AttrKey,

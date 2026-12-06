@@ -30,6 +30,8 @@ const (
 	orderedBackoffStart = 500 * time.Millisecond
 	// orderedBackoffMax caps the doubling. The backoff resets on the first success.
 	orderedBackoffMax = 2 * time.Second
+	// Quota refusals may briefly wait for a grant on an adapter's shared writer.
+	orderedCreditHold = time.Second
 )
 
 // orderedWriter is the NATS OrderedWriter. See the interface for the contract; the notes
@@ -292,6 +294,36 @@ func (o *orderedWriter) publishGuardedAck(ctx context.Context, msg Message, done
 	if len(spans) > 0 {
 		finished := done
 		done = func(err error) { finishPublish(spans, err); finished(err) }
+	}
+	if msg.liveReadingCredit != nil && !msg.BypassBackpressure {
+		if err := o.nmgr.publishBackpressure(ctx, o.suffix); err != nil {
+			o.pending <- orderedPending{err: err, reported: true, done: done}
+			return
+		}
+	}
+	conn := o.conn.Load()
+	if conn == nil {
+		conn = o.nmgr.nc
+	}
+	holdUntil := sent.Add(orderedCreditHold)
+	err = msg.spendLiveReadingCredit(conn, nm)
+	for msg.holdLiveReadingCredit && errors.Is(err, ErrLiveReadingCredit) && time.Now().Before(holdUntil) {
+		err = waitForLiveReadingCredit(ctx, o.draining)
+		if err == nil {
+			err = o.nmgr.publishBackpressure(ctx, o.suffix)
+		}
+		if err == nil {
+			sent = time.Now()
+			deadline, callerBound = sent.Add(publishWait), false
+			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+				deadline, callerBound = d, true
+			}
+			err = msg.spendLiveReadingCredit(conn, nm)
+		}
+	}
+	if err != nil {
+		o.pending <- orderedPending{err: err, reported: true, done: done}
+		return
 	}
 	fut, err := o.js.PublishMsgAsync(nm)
 	if err != nil {

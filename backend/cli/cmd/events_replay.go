@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,15 +16,25 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const (
+	failedEventReplayAvailable   = false
+	failedEventReplayUnavailable = "Failed-event replay is not available in v1.12"
+	failedEventReplayPlanned     = "It is planned for a later release."
+)
+
 func init() {
 	var opts failedevents.ReplayOptions
 	var since, until, output string
 	cmd := &cobra.Command{
 		Use:          "replay",
-		Short:        "Recover selected failed events after fixing the cause",
+		Short:        failedEventReplayUnavailable,
+		Long:         failedEventReplayUnavailable + ", including dry runs. " + failedEventReplayPlanned,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !failedEventReplayAvailable {
+				return errors.New(failedEventReplayUnavailable + ". " + failedEventReplayPlanned)
+			}
 			input := opts
 			for flag, value := range map[string]string{"since": since, "until": until} {
 				if value == "" {
@@ -50,7 +61,7 @@ func init() {
 	f.StringVar(&since, "since", "", "include failures since an RFC3339 time or relative duration")
 	f.StringVar(&until, "until", "", "include failures until an RFC3339 time or relative duration")
 	f.IntVar(&opts.Limit, "limit", 100, "maximum candidates (1–100)")
-	f.BoolVar(&opts.DryRun, "dry-run", false, "preview without creating a replay job or writing events")
+	f.BoolVar(&opts.DryRun, "dry-run", false, "preview a replay (unavailable in v1.12)")
 	f.StringVar(&opts.RequestID, "request-id", "", "reuse this ID with the same selectors to recover an earlier submission")
 	f.StringVarP(&output, "output", "o", "table", "output format (table or json)")
 	eventsFailedCmd.AddCommand(cmd)

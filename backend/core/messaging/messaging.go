@@ -244,6 +244,9 @@ func (m Message) WithOrigin(o Origin) Message {
 // consumer wire. The reference disposition, with the full rationale, is the settler
 // in event-sources' gateway_jetstream.go (ADR-030).
 type Message struct {
+	liveReadingCredit     func() error
+	holdLiveReadingCredit bool
+
 	Subject      string
 	Key          []byte
 	Value        []byte

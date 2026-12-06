@@ -256,6 +256,11 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 	if err := tx.Omit("Device").Create(cred).Error; err != nil {
 		return nil, err
 	}
+	// The pin's unique index orders this insert against removal of a predecessor
+	// with the same fingerprint. Check retirement after the insert has passed it.
+	if err := refuseRetiredCertificate(tx, device.TenantId, cred.CredentialId); err != nil {
+		return nil, err
+	}
 	if err := identity.WriteChainLinks(tx, cred.ID, anchorId, reg.Verified.Chain); err != nil {
 		return nil, err
 	}

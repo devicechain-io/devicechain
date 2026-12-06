@@ -54,8 +54,8 @@ func newGroupScopeFixture(t *testing.T) scopeFixture {
 // TestIsolationSweepForAGroupMember is the sweep for a member limited to a GROUP (ADR-081):
 // every query, mutation and subscription device-management serves, as group:north's member,
 // aimed at globex's device, which is in no group. Nothing may carry globex's data or tell
-// its device apart from a missing one. The opted-in device read must still answer with data
-// — acme-pump, reached through the group alone — or the sweep proves nothing.
+// its device apart from a missing one. A device read selecting the readable fields must
+// still return acme-pump, reached through the group alone.
 func TestIsolationSweepForAGroupMember(t *testing.T) {
 	f := newGroupScopeFixture(t)
 	f.seedSweep(t, "globex-pump")
@@ -69,7 +69,8 @@ func TestIsolationSweepForAGroupMember(t *testing.T) {
 		Literals:      map[string]string{"ids": `"50"`, "areaTypeToken": `"floor"`, "assetTypeToken": `"machine"`, "customerTypeToken": `"retail"`, "originatorType": `"device"`, "state": `"ACTIVE"`, "severity": `"WARNING"`},
 	})
 	t.Logf("swept %d operations as group:north's member", len(out))
-	for _, op := range []string{"query devices", "query areas", "query areasById", "query areasByToken",
+	requireScopedDeviceSweepFieldError(t, out)
+	for _, op := range []string{"query areas", "query areasById", "query areasByToken",
 		"query assets", "query assetsById", "query assetsByToken", "query areaTypes", "query assetTypes"} {
 		if o, ok := isolationsweep.OutcomeOf(out, op); !ok || !o.Data {
 			t.Errorf("%s: %+v (reached=%v), want data for the group's member", op, o, ok)
@@ -80,7 +81,7 @@ func TestIsolationSweepForAGroupMember(t *testing.T) {
 		len(o.Codes) == 0 || o.Codes[0] != "FORBIDDEN" {
 		t.Errorf("mutation setEntityGroupAccessScope: %+v (reached=%v), want FORBIDDEN", o, ok)
 	}
-	// What "data" meant: the group's device and nothing else.
+	// Selecting readable fields returns the group's device.
 	got := serve(t, f.member("group:north"), `{ devices(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`, nil)
 	if len(got.errs) > 0 {
 		t.Fatalf("devices: %v", got.errs)

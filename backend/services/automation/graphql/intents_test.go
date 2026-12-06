@@ -34,6 +34,7 @@ var queryDocs = map[string]string{
 	"intentVersions":     `{ intentVersions(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
 	"intentPlans":        `{ intentPlans(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
 	"intentShadowReport": `{ intentShadowReport(token: "t", from: "2026-01-01T00:00:00Z") { plansRecorded } }`,
+	"intentEvents":       `{ intentEvents(token: "t") { nextCursor } }`,
 }
 
 // served returns the names of the root fields of one operation type ("query" or "mutation"),

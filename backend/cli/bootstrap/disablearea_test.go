@@ -302,7 +302,7 @@ func areaSecretNames(t *testing.T, c *fake.Clientset) []string {
 	return out
 }
 
-// seedAreaSecrets writes the four Secrets dcctl writes for the area, plus two it must not touch.
+// seedAreaSecrets writes the Secrets dcctl writes for the area, plus two it must not touch.
 func seedAreaSecrets(t *testing.T, c *fake.Clientset) {
 	t.Helper()
 	own := instanceOwner(cleanupInstance, testUID)
@@ -314,8 +314,9 @@ func seedAreaSecrets(t *testing.T, c *fake.Clientset) {
 	seedOwnedSecret(t, c, "dci-"+cleanupInstance+"-config", own)
 }
 
-func TestTheAreaSecretsAreTheFourDcctlWrites(t *testing.T) {
+func TestTheAreaSecretsAreTheSecretsDcctlWrites(t *testing.T) {
 	want := []string{
+		"dci-guide-automation-intent-events",
 		"dci-guide-config-automation",
 		"dci-guide-config-automation-migrate",
 		"dci-guide-mint-automation",
@@ -332,9 +333,9 @@ func TestTheAreaSecretsAreTheFourDcctlWrites(t *testing.T) {
 	}
 }
 
-// 🔴 ALL FOUR, AND ONLY THEM: the migrate document carries the instance owner's database
-// credential, so leaving it behind is a credential with no consumer.
-func TestRemovingAreaSecretsDeletesTheFourAndNothingElse(t *testing.T) {
+// The migrate document carries the instance owner's database credential, so
+// leaving it behind is a credential with no consumer.
+func TestRemovingAreaSecretsDeletesOnlyTheAreasSecrets(t *testing.T) {
 	c := fake.NewSimpleClientset()
 	seedAreaSecrets(t, c)
 	st := cleanupState()
@@ -686,7 +687,7 @@ func TestCleanupOrderAndWhatARefusalKeeps(t *testing.T) {
 			t.Errorf("Secrets left %v, want %v", got, want)
 		}
 		if len(actions) == 0 {
-			t.Error("cleanup that deleted four Secrets reported no action")
+			t.Error("cleanup that deleted the area's Secrets reported no action")
 		}
 	})
 }
@@ -790,7 +791,7 @@ func TestASettledDisableIsANoOpOrFinishesTheCleanup(t *testing.T) {
 
 // 🔴🔴 THE DECLARATION IS NOT THE RELEASE. "Not declared, last run Ready" is also what a hand-edited
 // or restored declaration says over a release that still RUNS the area, and the settled path
-// drops the area's login and deletes its four Secrets. So it asks the cluster first, under the
+// drops the area's login and deletes its Secrets. So it asks the cluster first, under the
 // lock: while anything of the area is still deployed it removes NOTHING and hands the run to
 // the whole disable, which takes the area out of the release before it removes anything.
 func TestASettledDisableAsksTheClusterBeforeItRemovesAnything(t *testing.T) {

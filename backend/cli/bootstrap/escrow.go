@@ -1267,6 +1267,9 @@ func parseDeployedConfig(raw []byte, instanceId, secretName string) (*config.Ins
 	if err := json.Unmarshal(raw, cfg); err != nil {
 		return nil, fmt.Errorf("decoding the configuration of the existing instance %q: %w", instanceId, err)
 	}
+	if _, err := checkedFailedReplayDocument(raw, false); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 

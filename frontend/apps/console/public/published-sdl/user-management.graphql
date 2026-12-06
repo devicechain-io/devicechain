@@ -536,6 +536,12 @@ type TenantGovernance {
     """
     # Read by device-management when an integration is created.
     integrationsPerTenant: Int
+
+    """
+    Maximum concurrent GraphQL subscriptions for this tenant across serving replicas,
+    as set by its tier. Null means the instance subscription allowance applies.
+    """
+    subscriptionsPerTenant: Int
     """
     Where the tenant is in its deletion lifecycle: `active` for a normal tenant, or
     `purging` once the tenant has been deleted and its data is being erased. Never null.
@@ -1178,6 +1184,8 @@ type Query {
     # The ingest governance overrides for the caller's tenant (requires
     # tenant:read); read by the enforcing service over a service token.
     tenantGovernance: TenantGovernance!
+    """Control admission policy for the current tenant, served to the owning area services."""
+    tenantControlAdmissionPolicy: ControlAdmissionPolicy!
     """
     (Preview: may change in a minor release.) Service-only: whether each named person still holds an
     enabled, unscoped membership of this tenant with every listed authority. Answers only the
@@ -1983,4 +1991,18 @@ type Mutation {
 schema {
     query: Query
     mutation: Mutation
+}
+
+"""The requested and effective control admission modes for a tenant."""
+type ControlAdmissionPolicy {
+    """The tenant token."""
+    tenant: String!
+    """The mode requested for the tenant."""
+    requestedMode: String!
+    """The mode applied by the platform."""
+    effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
+    activationRevision: String!
+    """The decimal revision of the effective tenant policy in the owning services."""
+    effectiveRevision: String!
 }

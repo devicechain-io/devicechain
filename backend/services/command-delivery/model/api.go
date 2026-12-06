@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -236,6 +237,8 @@ type Api struct {
 	// campaignNow is the clock the campaign scheduler stamps with (a campaign's creation and
 	// enable instants, a claim's time). Nil is time.Now; a test sets it to drive time.
 	campaignNow func() time.Time
+	// campaignBatchCommittedHook lets tests pause the original firing replica before settlement.
+	campaignBatchCommittedHook func(*CommandBatch)
 	// campaignLog, when set, receives the campaign scheduler's error log in place of the
 	// global logger. Nil is the global logger as it stands at each call; a test sets it to
 	// observe that log, because writing the global zerolog logger races goroutines the
@@ -304,10 +307,14 @@ type Api struct {
 	// this service is about to create, and the answer is recorded on the command row. Nil records
 	// no evidence and changes nothing else. Whatever it answers, and however it fails, no
 	// enqueue is refused and no dispatch is altered: see control_evidence.go.
-	ControlEvidence ControlEvidenceReader
+	ControlEvidence     ControlEvidenceReader
+	ControlFloorTenants func(context.Context) ([]string, error)
 	// ControlEvidenceMetrics, when set, counts what the evidence reads came back with. Nil is a
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
+	ControlJournal         *controljournal.Journal
+	dispatchFloor          *dispatchFloor
+	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
 	// nobody.
@@ -331,7 +338,7 @@ type Api struct {
 
 // NewApi creates a new API instance.
 func NewApi(rdb *rdb.RdbManager) *Api {
-	api := &Api{neverHeld: &neverHeldTenants{}}
+	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}}
 	api.RDB = rdb
 	return api
 }
@@ -582,8 +589,12 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// Control-admission evidence: asked once every check above has passed and before the
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
-	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name,
-		ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}, confirmed)
+	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
+	receipt := api.controlEnqueueReceipt(ctx, effect)
+	if receipt != nil {
+		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
+	}
+	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name, effect, confirmed, receipt)
 	created := &Command{
 		TokenReference: rdb.TokenReference{
 			Token: request.Token,
@@ -601,8 +612,10 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		// The stamp is the gate's answer as given: nil (no gate, or a device the answer did
 		// not name) stays NULL, and an owner-less device is stamped empty — both invisible to
 		// every scoped member, and told apart by whoever reads the row.
-		ScopeAnchors: rdb.Anchors(anchors),
-		OriginClass:  originClassOf(class),
+		ScopeAnchors:  rdb.Anchors(anchors),
+		OriginClass:   originClassOf(class),
+		ControlWriter: effect.writerValue(),
+		ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true},
 	}
 	if request.DeliveryMode != nil {
 		created.DeliveryMode = sql.NullString{String: strings.TrimSpace(*request.DeliveryMode), Valid: true}
@@ -699,6 +712,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// so a move inside the transaction stays green. If this call is ever relocated, the
 	// check has to be a live Postgres one.
 	api.nudgeDispatch(ctx, created)
+	api.journalCommandEnqueue(ctx, receipt, created)
 	return created, nil
 }
 
@@ -1270,7 +1284,10 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
-	res := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: id}}).
+	ctx, capture := api.beginDispatchCapture(ctx, now)
+	var cmd Command
+	cmd.ID = id
+	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
@@ -1288,6 +1305,11 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	if res.RowsAffected != 1 {
 		return "", false, nil
 	}
+	route, _ := ctx.Value(dispatchRouteKey{}).(string)
+	if route == "" {
+		route = "MARK_SENT"
+	}
+	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, route, capture)
 	return nonce, true, nil
 }
 
@@ -1935,7 +1957,9 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
-	res := api.RDB.DB(ctx).Model(&Command{}).
+	ctx, capture := api.beginDispatchCapture(ctx, now)
+	var cmd Command
+	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
@@ -1955,6 +1979,7 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 		// the minted nonce anyway would give the caller a name that matches no row.
 		return "", false, nil
 	}
+	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, "MARK_SENT_BY_TOKEN", capture)
 	return nonce, true, nil
 }
 
@@ -1993,13 +2018,9 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 // sibling write stamps from the pod clock and the stranded horizon is computed from it, so one
 // comparison must not span two clocks.
 //
-// 🔴 THE BATCH BRAKE IS CHECKED TWICE, AND ONLY THE SECOND IS AIRTIGHT. The first write,
-// stopCancelledBatchCommand, lands a called-off batch's command on CANCELLED so the record says
-// what happened. It is a separate statement, so a cancel can commit between it and the
-// rotation; the rotation therefore carries the same cancelled-batch predicate in its own WHERE
-// clause, and a cancel that lands in that gap makes the rotation match nothing. The row then
-// stays SENT until the stranded pass retires it (to CANCELLED, through the same brake), and the
-// device is not actuated either way.
+// The rotation's WHERE clause excludes cancelled batches. If the rotation matches nothing,
+// stopCancelledBatchCommand settles a called-off batch's command as CANCELLED using the same
+// nonce. A successful confirmation needs just the rotation UPDATE.
 //
 // 🔴 A CONFIRM REFUSED BECAUSE THE WINDOW CLOSED PARKS THE ROW, AND IT USED TO LEAVE IT SENT.
 // The sweep can claim a command moments before its maintenance window closes, and a busy
@@ -2025,16 +2046,21 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 		return "", false, nil
 	}
 	where, args := "token = ? AND dispatch_nonce = ?", []any{token, nonce}
-	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
-	if err != nil {
-		return "", false, err
+	captured := time.Now()
+	ctx, capture := api.beginDispatchCapture(ctx, captured)
+	var cmd Command
+	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: capture, command: &cmd})
+	if won {
+		api.journalDispatch(ctx, &cmd, CommandSent.String(), sql.NullString{String: nonce, Valid: true}, next, "CONFIRM_DISPATCH", capture)
 	}
-	if stopped {
-		return "", false, nil
-	}
-	next, won, err := api.rotateDispatch(ctx, where, args)
 	if err != nil || won {
 		return next, won, err
+	}
+	// Rotation already checks cancellation. Settle a cancelled batch only when
+	// the rotation loses, using the original nonce to identify the dispatch.
+	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
+	if err != nil || stopped {
+		return "", false, err
 	}
 	if err := api.parkOutsideWindow(ctx, where, args); err != nil {
 		return "", false, err
@@ -2067,13 +2093,22 @@ func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any)
 		}).Error
 }
 
-// rotateDispatch is ConfirmDispatch's conditional UPDATE, split out only so the folded
-// cancelled-batch predicate can be tested on its own: the interleaving it closes (a cancel
-// committing between the brake write and this one) cannot be staged through ConfirmDispatch.
-func (api *Api) rotateDispatch(ctx context.Context, where string, args []any) (string, bool, error) {
+type rotationReceipt struct {
+	capture dispatchCapture
+	command *Command
+}
+
+// rotateDispatch is ConfirmDispatch's conditional UPDATE. Its cancellation predicate
+// decides whether the transport may use the returned nonce.
+func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, receipts ...*rotationReceipt) (string, bool, error) {
 	next := newDispatchNonce()
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
-	res := api.RDB.DB(ctx).Model(&Command{}).
+	query := api.RDB.DB(ctx).Model(&Command{})
+	if len(receipts) != 0 {
+		receipt := receipts[0]
+		query = receipt.capture.returning(query.Model(receipt.command))
+	}
+	res := query.
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where(heldSQL, heldArgs...).

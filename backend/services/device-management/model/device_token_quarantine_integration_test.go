@@ -49,6 +49,8 @@ func recreateDeviceAfterTokenQuarantine(t *testing.T, api *Api, ctx context.Cont
 	require.NotNil(t, row.DrainedAt)
 	expires := row.DrainedAt.Add(window + time.Second)
 	api.ownershipNow = func() time.Time { return expires }
+	api.tokenPruneTenant, api.tokenPruneToken = tenant, ""
+	require.NoError(t, api.PruneDeviceTokenTombstones(ctx))
 	device, err := api.CreateDevice(ctx, request)
 	require.NoError(t, err)
 	return device
@@ -174,7 +176,7 @@ func (b *pgQuarantineRetentionHold) DownstreamWindow(ctx context.Context, tenant
 	}
 }
 
-func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
+func TestTokenQuarantinePostgresRecoveryCanCommitDuringPruneRetentionRead(t *testing.T) {
 	f := newPgFixture(t)
 	broker := &quarantineTestBroker{window: time.Hour}
 	f.api.TokenQuarantine, f.api.SessionKicker = broker, nil
@@ -187,29 +189,45 @@ func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
 	removed, err := f.api.DeleteDevice(ctx, request.Token)
 	require.NoError(t, err)
 	require.True(t, removed)
+	// The Postgres deletion trigger writes the tombstone awaiting the session sweep, and a
+	// draining tombstone's pass only advances the drain: retention is read once it has drained.
+	// With no session kicker one pass records the drain, and the window then runs from it.
 	row, _, err := other.DeviceTokenQuarantine(ctx, request.Token)
 	require.NoError(t, err)
 	require.NotNil(t, row)
+	require.True(t, row.draining())
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(ctx))
+	row, _, err = other.DeviceTokenQuarantine(ctx, request.Token)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.False(t, row.draining())
+	require.NotNil(t, row.DrainedAt)
 
 	hold := &pgQuarantineRetentionHold{
 		quarantineTestBroker: *broker, tenant: f.tenant, reached: make(chan struct{}), release: make(chan struct{}),
 	}
 	f.api.TokenQuarantine = hold
 	f.api.tokenPruneTenant = f.tenant
+	// Even at the cached deadline the prune pass must read live retention before deleting.
+	f.api.ownershipNow = func() time.Time { return row.reuseDeadline(broker.window) }
 	var released sync.Once
 	unblock := func() { released.Do(func() { close(hold.release) }) }
 	defer unblock()
 	pruned, recovered := make(chan error, 1), make(chan error, 1)
 	go func() { pruned <- f.api.PruneDeviceTokenTombstones(ctx) }()
-	awaitSignal(t, hold.reached, "pruner to hold the token lock")
+	awaitSignal(t, hold.reached, "pruner to read live retention")
 	go func() {
 		_, err := other.CreateDeviceWithTokenOverride(ctx, request, row.Generation)
 		recovered <- err
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
+	select {
+	case err := <-recovered:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovery waited for the broker")
+	}
 	unblock()
 	require.NoError(t, <-pruned)
-	require.NoError(t, <-recovered)
 	require.EqualValues(t, 1, f.count(&Device{}))
 }
 

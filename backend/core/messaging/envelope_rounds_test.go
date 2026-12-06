@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 )
 
 // fakeBroker is a stream that is a map: it stores a message under its dedup id and answers a
@@ -537,4 +538,103 @@ func TestRoundEngineShutdownDuringDuplicateRecoveryIsErrRoundWalkStopped(t *test
 			require.ErrorIs(t, o.errs[2], ErrRoundWalkStopped)
 		})
 	}
+}
+
+type creditCheckingRoundWriter struct{ fakeWriter }
+
+func (w creditCheckingRoundWriter) PublishAcked(ctx context.Context, msg Message, done func(PubAckInfo, error)) {
+	if msg.liveReadingCredit != nil {
+		if err := msg.liveReadingCredit(); err != nil {
+			done(PubAckInfo{}, err)
+			return
+		}
+	}
+	w.fakeWriter.PublishAcked(ctx, msg, done)
+}
+
+func TestEnvelopeSplitsAtAvailableReadingCredit(t *testing.T) {
+	broker := newFakeBroker()
+	requests := []int{}
+	engine, err := NewRoundEngine(RoundEngineConfig{
+		Kind: eventenvelope.KindUnresolved, DedupKind: "C",
+		Writer: creditCheckingRoundWriter{fakeWriter{broker}}, Rounds: fakeRoundPub{broker},
+		AvailableReadings: func(string) int { return 3 },
+		DebitReadings: func(_ string, n int) error {
+			requests = append(requests, n)
+			if n > 3 {
+				return ErrLiveReadingCredit
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	out := newRoundOutcomes()
+	first, second, third := out.member(1, false), out.member(2, false), out.member(3, false)
+	first.LiveReadings, second.LiveReadings, third.LiveReadings = 1, 2, 2
+	key, _, _ := RoundKeyOf("acme", 515, time.Time{})
+	engine.Publish(t.Context(), key, []RoundMember{first, second, third})
+	engine.Wait()
+	require.Equal(t, []int{3, 2}, requests)
+	require.Len(t, broker.msgs, 2)
+	for i := uint32(1); i <= 3; i++ {
+		require.Equal(t, 1, out.n[i])
+		require.NoError(t, out.errs[i])
+	}
+}
+
+func TestOversizedEnvelopeMemberDoesNotStartARetryWalk(t *testing.T) {
+	broker := newFakeBroker()
+	attempts := 0
+	engine, err := NewRoundEngine(RoundEngineConfig{
+		Kind: eventenvelope.KindUnresolved, DedupKind: "C",
+		Writer: creditCheckingRoundWriter{fakeWriter{broker}}, Rounds: fakeRoundPub{broker},
+		DebitReadings: func(string, int) error {
+			attempts++
+			return ErrLiveReadingOversize
+		},
+	})
+	require.NoError(t, err)
+	out := newRoundOutcomes()
+	member := out.member(1, false)
+	member.LiveReadings = 3
+	key, _, _ := RoundKeyOf("acme", 515, time.Time{})
+	engine.Publish(t.Context(), key, []RoundMember{member})
+	engine.Wait()
+	require.Equal(t, 1, attempts)
+	require.ErrorIs(t, out.errs[1], ErrLiveReadingOversize)
+	require.Empty(t, broker.msgs)
+}
+
+func TestCaptureRoundWithMissingCapabilitySettlesWithoutRetry(t *testing.T) {
+	broker := newFakeBroker()
+	attempts := 0
+	engine, err := NewRoundEngine(RoundEngineConfig{
+		Kind: eventenvelope.KindUnresolved, DedupKind: "C",
+		Writer: creditCheckingRoundWriter{fakeWriter{broker}}, Rounds: fakeRoundPub{broker},
+		DebitReadings: func(string, int) error {
+			attempts++
+			return LiveReadingResult(readingquota.ErrPermission)
+		},
+	})
+	require.NoError(t, err)
+	out := newRoundOutcomes()
+	first, second := out.member(1, false), out.member(2, false)
+	first.LiveReadings, second.LiveReadings = 1, 1
+	key, _, _ := RoundKeyOf("acme", 515, time.Time{})
+	engine.Publish(t.Context(), key, []RoundMember{first, second})
+	engine.Wait()
+	require.Equal(t, 1, attempts)
+	require.Zero(t, engine.Retries.Load())
+	require.ErrorIs(t, out.errs[1], readingquota.ErrPermission)
+	require.ErrorIs(t, out.errs[2], readingquota.ErrPermission)
+	require.Empty(t, broker.msgs)
+}
+
+func TestBurstDecreaseDoesNotPermanentlyRejectAnEnvelopeGroup(t *testing.T) {
+	out := newRoundOutcomes()
+	members := []RoundMember{out.member(1, false), out.member(2, false)}
+	engine := new(RoundEngine)
+	engine.settle(members, ErrLiveReadingOversize)
+	require.ErrorIs(t, out.errs[1], ErrLiveReadingCredit)
+	require.ErrorIs(t, out.errs[2], ErrLiveReadingCredit)
 }

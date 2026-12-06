@@ -90,7 +90,7 @@ func TestDiscoveryOffersGrantableScopes(t *testing.T) {
 			if !slices.Contains(toolNames(list.Tools), "list_suppression_windows") {
 				t.Error("read-only discovery omitted suppression windows")
 			}
-			for _, tool := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report"} {
+			for _, tool := range []string{"list_intents", "get_intent", "get_intent_versions", "list_intent_plans", "get_intent_shadow_report", "list_intent_events"} {
 				if !slices.Contains(toolNames(list.Tools), tool) {
 					t.Errorf("discovery omitted %s", tool)
 				}

@@ -6,9 +6,9 @@ package main
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/config"
@@ -16,7 +16,6 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
-	esconfig "github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -24,6 +23,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -179,7 +179,25 @@ func requireReplayWriterDrain(ctx context.Context) error {
 	if os.Getenv("DC_REPLAY_WRITER_ROLLOUT") != "Recreate" {
 		return errors.New("failed-event replay requires a Recreate rollout to drain previous event writers")
 	}
-	return ctx.Err()
+	_, err := replayCeilingAfterPublisherRolloutFence(ctx)
+	return err
+}
+
+// The shared rollout fence will supply activation evidence for every enabled live
+// publisher and both writer areas. Replay also needs an authority-versioned ceiling
+// source. The cached governance resolver has no such version.
+func replayCeilingAfterPublisherRolloutFence(ctx context.Context) (processor.ReplayCeilingSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := readingquota.RequireReplayActivation(); err != nil {
+		return nil, err
+	}
+	dir := os.Getenv("DC_READING_QUOTA_AUTHORITY_DIR")
+	if dir == "" {
+		return nil, errors.New("failed-event replay requires a mounted versioned ceiling source")
+	}
+	return mountedReplayCeiling(filepath.Join(dir, "ceilings")), nil
 }
 
 // Create messaging components used by this microservice.
@@ -191,7 +209,8 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	stopStreamSharding = stop
 	var lifecycleLock *messaging.DistributedLock
 	if failedReplay != nil {
-		if err := nmgr.ServeIngestReadingAdmission(context.Background(), failedReplay.AdmitLiveReadings); err != nil {
+		failedReplay.WritersDrained = requireReplayWriterDrain
+		if err := failedReplay.WritersDrained(context.Background()); err != nil {
 			return err
 		}
 		lifecycleLock, err = nmgr.NewReplayDeviceFence()
@@ -203,20 +222,15 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 			log.Warn().Err(err).Msg("Failed-event replay unavailable")
 		}
 	}
+
+	var replayTracking []processor.ProcessorOption
 	if lifecycleLock != nil {
-		failedReplay.WritersDrained = requireReplayWriterDrain
-		if err := failedReplay.WritersDrained(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
+		if err != nil {
 			return err
 		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
-	if err != nil {
-		return err
-	}
-	if lifecycleLock != nil {
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
 			return errors.New("failed-event replay is missing its capability key")
@@ -251,11 +265,8 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 			return err
 		}
 		replayBroker = broker
+		replayTracking = append(replayTracking, processor.WithReplayTracking(floor))
 	}
-	if !hasFloor {
-		floor = math.MaxUint64
-	}
-	keyCoverage := processor.WithReplayIncarnationFloor(floor)
 
 	// Create reader for resolved events (wildcard across tenants).
 	readers, err := shardgroups.NewReaders(nmgr, streams.ResolvedEvents)
@@ -272,7 +283,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	FailedEventsWriter = fevents
 
 	// Add and initialize inbound events processor.
-	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter, keyCoverage)
+	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter, replayTracking...)
 	err = EventPersistenceProcessor.Initialize(context.Background())
 	if err != nil {
 		return err
@@ -280,7 +291,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	AdditionalPersistenceProcessors = nil
 	for _, reader := range readers[1:] {
-		p := newEventPersistenceProcessor(reader, FailedEventsWriter, keyCoverage)
+		p := newEventPersistenceProcessor(reader, FailedEventsWriter, replayTracking...)
 		if err := p.Initialize(context.Background()); err != nil {
 			return err
 		}
@@ -494,6 +505,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
+	subscriptionPeer, subscriptionPeerErr := peers.UserManagement(auth.TenantRead)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -510,6 +522,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// which store, which migrations, which oncreate callback, which schema, and the wiring
 	// in AfterRdb that has to happen between two of the constructions.
 	Svc = service.New(Microservice, service.Spec{
+		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
 			AppendOnly: appendOnlyModels,
 			// 🔴 THE EVENT STORE, NOT THE RELATIONAL ONE. This service's tables are
@@ -605,46 +618,39 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireRollupTail(ctx); err != nil {
 				return err
 			}
+			if err := configureReadingQuota(peers); err != nil {
+				return err
+			}
 			if infra.Messaging.FailedEventReplay {
-				seam, err := peers.UserManagement(auth.TenantRead)
+				// Coordinator ruling on Blocker 3. #3540 never shipped in a tag,
+				// and v1.12 strips the replay key and refuses enablement. This
+				// branch has no Preview-on installations to bridge.
+				ceiling, err := replayCeilingAfterPublisherRolloutFence(ctx)
 				if err != nil {
-					return err
-				}
-				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-				raw, err := os.ReadFile(filepath.Join(core.MicroserviceConfigDir, "event-sources"))
-				if err != nil {
-					return err
-				}
-				var sources esconfig.EventSourcesConfiguration
-				if err := core.LoadConfiguration(raw, &sources); err != nil {
-					return err
-				}
-				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
-					RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
-				}, governance.Ingest)
-				priority := governance.NewShedPriorityResolver(seam.Client, seam.URL)
-				floor := func() int { return sources.Contention.ManualFloor }
-				shed := governance.ShedCeiling(limits.Ceiling, floor, priority.Resolve)
-				ceiling := governance.ReadingCeiling(func(tenant string) core.TenantCeiling {
-					if floor() > 0 {
-						if _, known := priority.Resolve(tenant); !known {
-							return core.TenantCeiling{Source: core.CeilingPending}
-						}
+					log.Warn().Err(err).Msg("Failed-event replay unavailable")
+				} else {
+					seam, err := peers.UserManagement(auth.TenantRead)
+					if err != nil {
+						return err
 					}
-					return shed(tenant)
-				})
-				failedReplay = &processor.FailedReplay{
-					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
-					Ceiling: ceiling,
+					directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+					failedReplay = &processor.FailedReplay{
+						API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
+						Ceiling: ceiling,
+					}
+					// Built here, once per process: the probe runs per start, and a collector
+					// registered twice panics.
+					replayResolverProbeState = newReplayResolverProbeState()
 				}
 			}
 			return wireUsage(ctx)
 		},
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{
-			Schema: graphql.SchemaContent,
+			Schema:                graphql.SchemaContent,
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
-				return &graphql.SchemaResolver{Replay: failedReplay}
+				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS
@@ -721,17 +727,19 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	replay := failedReplay
-	if replay == nil {
-		replay = &processor.FailedReplay{API: Api}
+	if replay := failedReplay; replay != nil {
+		work, cancel := context.WithCancel(context.Background())
+		stopFailedReplay = cancel
+		done := make(chan struct{})
+		failedReplayDone = done
+		go func() {
+			defer close(done)
+			var probe sync.WaitGroup
+			probe.Go(func() { runReplayResolverProbe(work) })
+			replay.Run(work)
+			probe.Wait()
+		}()
 	}
-	work, cancel := context.WithCancel(context.Background())
-	stopFailedReplay = cancel
-	failedReplayDone = make(chan struct{})
-	go func() {
-		defer close(failedReplayDone)
-		replay.Run(work)
-	}()
 
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {
@@ -760,11 +768,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return startReadingQuota()
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if readingQuotaServer != nil {
+		if err := readingQuotaServer.Shutdown(ctx); err != nil {
+			log.Error().Err(err).Msg("Reading quota control shutdown failed")
+		}
+	}
 	if replayBroker != nil {
 		defer replayBroker.Close()
 	}

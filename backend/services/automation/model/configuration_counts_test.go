@@ -1,0 +1,198 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-automation/schema"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func configurationCountStorage(t *testing.T) storage {
+	t.Helper()
+	st := sqliteStorage(t)
+	db := st.api(nil).RDB.Database
+	require.NoError(t, schema.NewConfigurationCountsSchema().Migrate(db))
+	require.NoError(t, schema.NewConfigurationCountsSchema().Migrate(db))
+	return st
+}
+
+type countObserverFunc func(context.Context, string, int32, int) (*ConfigurationCountObservation, error)
+
+func (f countObserverFunc) ConfigurationCounts(ctx context.Context, spec string, version int32, bound int) (*ConfigurationCountObservation, error) {
+	return f(ctx, spec, version, bound)
+}
+
+func TestConfigurationCountDemandCadenceAndLastGood(t *testing.T) {
+	st := configurationCountStorage(t)
+	api := st.api(newStoreSeam())
+	other := st.api(newStoreSeam())
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	api.Now = func() time.Time { return now }
+	other.Now = api.Now
+	ctx := tenantCtx(tenantA)
+	in := mustPublish(t, api, tenantA, create(t, api, tenantA, "counts", spec{}))
+	mustPublish(t, api, tenantB, create(t, api, tenantB, in.Token, spec{}))
+	active := func(context.Context, string) bool { return true }
+	calls := 0
+	observe := countObserverFunc(func(ctx context.Context, doc string, version int32, bound int) (*ConfigurationCountObservation, error) {
+		calls++
+		tenant, _ := core.TenantFromContext(ctx)
+		require.Equal(t, tenantA, tenant)
+		require.EqualValues(t, 1, version)
+		require.Equal(t, 10_000, bound)
+		require.NotEmpty(t, doc)
+		if calls > 1 {
+			return nil, ErrSeamUnserved
+		}
+		return &ConfigurationCountObservation{
+			ObservedAt: now,
+			Group: ConfigurationCohort{MemberCount: 2, DesiredRecord: DesiredConfigurationCounts{InSync: 2},
+				Reported: ReportedConfigurationCounts{Confirmed: 1, NeverReported: 1}, Quiet: 1},
+			Profiles: map[string]ConfigurationCohort{
+				"active": {MemberCount: 1, DesiredRecord: DesiredConfigurationCounts{InSync: 1},
+					Reported: ReportedConfigurationCounts{Confirmed: 1}},
+			},
+		}, nil
+	})
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+	require.Zero(t, calls, "ordinary publication must not create demand")
+	got, err := api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "UNKNOWN", got.Availability)
+	require.Nil(t, got.Snapshot)
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+	require.NoError(t, other.RefreshConfigurationCounts(t.Context(), observe, active))
+	require.Equal(t, 1, calls)
+	got, err = other.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "AVAILABLE", got.Availability)
+	require.EqualValues(t, 2, got.Snapshot.MemberCount)
+	filtered, err := api.ReadConfigurationCounts(ctx, in.Token, ptr("active"))
+	require.NoError(t, err)
+	require.Equal(t, "AVAILABLE", filtered.Availability)
+	require.EqualValues(t, 1, filtered.Snapshot.MemberCount)
+	empty, err := api.ReadConfigurationCounts(ctx, in.Token, ptr("other"))
+	require.NoError(t, err)
+	require.Equal(t, "AVAILABLE", empty.Availability)
+	require.Zero(t, empty.Snapshot.MemberCount)
+	foreign, err := api.ReadConfigurationCounts(tenantCtx(tenantB), in.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "UNKNOWN", foreign.Availability)
+	require.Nil(t, foreign.Snapshot)
+
+	now = now.Add(5 * time.Minute)
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, func(_ context.Context, tenant string) bool { return tenant == tenantA }))
+	require.Equal(t, 2, calls)
+	got, err = api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "UNKNOWN", got.Availability)
+	require.Equal(t, "FEATURE_UNAVAILABLE", got.Reason)
+	require.Nil(t, got.Snapshot)
+	require.EqualValues(t, 2, got.LastGoodSnapshot.MemberCount)
+	now = now.Add(5 * time.Minute)
+	require.NoError(t, st.raw("UPDATE intent_configuration_counts SET reason = '' WHERE tenant_id = ?", tenantA))
+	got, err = api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "UNKNOWN", got.Availability)
+	require.Equal(t, "EXPIRED", got.Reason)
+	require.Nil(t, got.Snapshot)
+	require.EqualValues(t, 2, got.LastGoodSnapshot.MemberCount)
+}
+
+func TestConfigurationCountCompletionFencesLifecycleLeaseAndPurge(t *testing.T) {
+	for _, change := range []string{"lease", "version", "generation", "suspend", "tenant lifecycle", "purge"} {
+		t.Run(change, func(t *testing.T) {
+			st := configurationCountStorage(t)
+			api := st.api(newStoreSeam())
+			ctx := tenantCtx(tenantA)
+			in := mustPublish(t, api, tenantA, create(t, api, tenantA, "counts", spec{}))
+			_, err := api.ReadConfigurationCounts(ctx, in.Token, nil)
+			require.NoError(t, err)
+			active := true
+			calls := 0
+			observe := countObserverFunc(func(context.Context, string, int32, int) (*ConfigurationCountObservation, error) {
+				calls++
+				switch change {
+				case "lease":
+					require.NoError(t, st.raw("UPDATE intent_configuration_counts SET lease_generation = lease_generation + 1"))
+				case "version":
+					require.NoError(t, st.raw("UPDATE intents SET published_version = 2 WHERE id = ?", in.ID))
+				case "generation":
+					require.NoError(t, st.raw("UPDATE intents SET epoch = epoch + 1 WHERE id = ?", in.ID))
+				case "suspend":
+					require.NoError(t, st.raw("UPDATE intents SET lifecycle = 'SUSPENDED' WHERE id = ?", in.ID))
+				case "tenant lifecycle":
+					active = false
+				case "purge":
+					require.NoError(t, st.raw("INSERT INTO purged_tenants (token, epoch, planted_at) VALUES (?, ?, ?)", tenantA, time.Now(), time.Now()))
+					// The write callback also enforces the fence. Completion must stop
+					// before its locking read, so it cannot contend with the erasure.
+					require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:counts-purge-lock-order", func(tx *gorm.DB) {
+						if tx.Statement.Table == "intents" {
+							t.Error("completion reached the intent lock after the erasure fence was planted")
+						}
+					}))
+				}
+				return &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{}}, nil
+			})
+			err = api.RefreshConfigurationCounts(t.Context(), observe, func(context.Context, string) bool { return active })
+			require.True(t, err == nil || errors.Is(err, rdb.ErrTenantPurged), "%v", err)
+			require.Equal(t, 1, calls)
+			var stored int64
+			require.NoError(t, api.RDB.Database.Raw("SELECT count(*) FROM intent_configuration_counts WHERE snapshot IS NOT NULL").Scan(&stored).Error)
+			require.Zero(t, stored, "a stale worker published its snapshot")
+		})
+	}
+}
+
+func TestConfigurationCountRefreshLeavesShadowEvaluationAlone(t *testing.T) {
+	st := configurationCountStorage(t)
+	fleet := mixedFleet()
+	const token = "counts-shadow"
+	rig := newRig(t, st, fleet, token, spec{})
+	require.Equal(t, intent.OutcomeRecorded, rig.run().Outcome)
+	plans, journal := rig.plans(), rig.journal()
+	runtime := rig.runtime()
+	previewCalls := fleet.count(opPreview)
+
+	api := st.api(newStoreSeam())
+	ctx := tenantCtx(tenantA)
+	_, err := api.ReadConfigurationCounts(ctx, token, nil)
+	require.NoError(t, err)
+	confirmed := int32(0)
+	observe := countObserverFunc(func(context.Context, string, int32, int) (*ConfigurationCountObservation, error) {
+		return &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{},
+			Group: ConfigurationCohort{MemberCount: 5, DesiredRecord: DesiredConfigurationCounts{InSync: 3, Drifted: 2},
+				Reported: ReportedConfigurationCounts{Confirmed: confirmed, NeverReported: 5 - confirmed}}}, nil
+	})
+	active := func(context.Context, string) bool { return true }
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+
+	// A report arrived without a change to declarations, desired values or membership.
+	confirmed = 3
+	require.NoError(t, st.raw("UPDATE intent_configuration_counts SET next_eligible_at = ?", time.Now().Add(-time.Minute)))
+	require.NoError(t, api.RefreshConfigurationCounts(t.Context(), observe, active))
+	answer, err := api.ReadConfigurationCounts(ctx, token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "AVAILABLE", answer.Availability)
+	require.EqualValues(t, 3, answer.Snapshot.Reported.Confirmed)
+	require.Equal(t, runtime, rig.runtime())
+	require.Equal(t, plans, rig.plans())
+	require.Equal(t, journal, rig.journal())
+
+	require.Equal(t, intent.OutcomeUnchanged, rig.run().Outcome)
+	require.Equal(t, runtime.LastInputsDigest, rig.runtime().LastInputsDigest)
+	require.Equal(t, plans, rig.plans())
+	require.Equal(t, journal, rig.journal())
+	require.Equal(t, previewCalls, fleet.count(opPreview))
+}

@@ -153,6 +153,17 @@ func (r *roundPublisher) Publish(ctx context.Context, msg Message) (out PubAckIn
 	}
 	pctx, callerBound, cancel := publishContext(ctx)
 	defer cancel()
+	if msg.liveReadingCredit != nil {
+		if err := pctx.Err(); err != nil {
+			return PubAckInfo{}, err
+		}
+		if err := r.nmgr.publishBackpressure(ctx, r.suffix); err != nil {
+			return PubAckInfo{}, err
+		}
+		if err := msg.spendLiveReadingCredit(r.nmgr.nc, nm); err != nil {
+			return PubAckInfo{}, err
+		}
+	}
 	deadline, _ := pctx.Deadline()
 	var delay time.Duration
 	for {

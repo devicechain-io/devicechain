@@ -5,12 +5,14 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 )
 
 // The served admission evidence (Preview): what control admission WOULD say about an effect.
@@ -95,15 +97,21 @@ func (r *ControlAdmissionEntryResolver) ClaimToken() *string      { return contr
 func (r *SchemaResolver) ControlAdmission(ctx context.Context, args struct {
 	Input ControlAdmissionInput
 }) (*ControlAdmissionResolver, error) {
+	return r.controlAdmission(ctx, args.Input, false, false)
+}
+
+func (r *SchemaResolver) controlAdmission(ctx context.Context, input ControlAdmissionInput, includeCoverageEpoch, includeMembershipVersion bool) (*ControlAdmissionResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.DeviceRead); err != nil {
 		return nil, err
 	}
 	evidence, err := r.GetApi(ctx).ControlAdmissionEvidenceFor(ctx, &model.ControlAdmissionRequest{
-		DeviceTokens: args.Input.DeviceTokens,
-		PointKey:     args.Input.PointKey,
-		OriginClass:  args.Input.Effect.OriginClass,
-		Kind:         control.Kind(args.Input.Effect.Kind),
-		Writer:       args.Input.Effect.Writer,
+		IncludeCoverageEpoch:     includeCoverageEpoch,
+		IncludeMembershipVersion: includeMembershipVersion,
+		DeviceTokens:             input.DeviceTokens,
+		PointKey:                 input.PointKey,
+		OriginClass:              input.Effect.OriginClass,
+		Kind:                     control.Kind(input.Effect.Kind),
+		Writer:                   input.Effect.Writer,
 	})
 	if err != nil {
 		return nil, err
@@ -135,4 +143,117 @@ func (s *controlScopeStates) of(token string) (string, error) {
 // ScopeState is whether the claim's scope resolves to devices now. Reading it repairs nothing.
 func (r *ControlClaimResolver) ScopeState() (string, error) {
 	return r.scopeStates.of(r.M.Token)
+}
+
+type CommandControlEvidenceResolver struct {
+	ControlAdmissionResolver
+	failure control.Reason
+}
+
+func (r *CommandControlEvidenceResolver) Reason() *string { return controlOptional(string(r.failure)) }
+func (r *CommandControlEvidenceResolver) ClaimGeneration() *string {
+	if r.M == nil {
+		return nil
+	}
+	return r.ControlAdmissionResolver.ClaimGeneration()
+}
+
+func (r *CommandControlEvidenceResolver) ObservedAt() *string {
+	if r.M == nil {
+		return nil
+	}
+	return controlOptional(controlTime(r.M.At))
+}
+
+func (r *CommandControlEvidenceResolver) FloorCoverageEpoch() *string {
+	if r.M == nil {
+		return nil
+	}
+	epoch := strconv.FormatInt(r.M.CoverageEpoch, 10)
+	return &epoch
+}
+
+func (r *CommandControlEvidenceResolver) Entries() *[]*ControlAdmissionEntryResolver {
+	if r.M == nil {
+		return nil
+	}
+	entries := r.ControlAdmissionResolver.Entries()
+	return &entries
+}
+
+func (r *ControlAdmissionEntryResolver) CoverageEpoch() *string {
+	return controlOptional(r.M.CoverageEpoch)
+}
+
+func (r *ControlAdmissionEntryResolver) MembershipVersion() *string {
+	return controlOptional(r.M.MembershipVersion)
+}
+
+func (r *ControlAdmissionEntryResolver) ValidUntil() *string {
+	if r.M.ValidUntil.IsZero() {
+		return nil
+	}
+	return controlOptional(controlTime(r.M.ValidUntil))
+}
+
+func (r *SchemaResolver) CommandControlEvidence(ctx context.Context, args struct {
+	Input    ControlAdmissionInput
+	Dispatch *bool
+}) (*CommandControlEvidenceResolver, error) {
+	if err := authorizeCommandEvidence(ctx); err != nil {
+		return nil, err
+	}
+	result, err := r.controlAdmission(ctx, args.Input, true, args.Dispatch != nil && *args.Dispatch)
+	if err == nil {
+		return &CommandControlEvidenceResolver{ControlAdmissionResolver: *result}, nil
+	}
+	var unavailable *model.ControlAdmissionUnavailableError
+	if !errors.As(err, &unavailable) {
+		return nil, err
+	}
+	reason := controljournal.ClaimReadFailure(err).Reason
+	if errors.Is(err, model.ErrControlProtocolUnsupported) {
+		reason = control.ReasonUnsupportedProtocol
+	}
+	return &CommandControlEvidenceResolver{failure: reason}, nil
+}
+
+func authorizeCommandEvidence(ctx context.Context) error {
+	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+		return err
+	}
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || auth.IsAgentOrigin(claims) || claims.Subject != "command-delivery" {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+type CommandControlFloorResolver struct{ floor control.ClaimFloor }
+
+func (r *CommandControlFloorResolver) Presence() string { return r.floor.Presence }
+func (r *CommandControlFloorResolver) Generation() string {
+	return strconv.FormatInt(r.floor.Generation, 10)
+}
+func (r *CommandControlFloorResolver) CoverageEpoch() string {
+	return strconv.FormatInt(r.floor.CoverageEpoch, 10)
+}
+func (r *CommandControlFloorResolver) ObservedAt() string { return controlTime(r.floor.ObservedAt) }
+func (r *CommandControlFloorResolver) Group() int32       { return int32(r.floor.Group) }
+func (r *CommandControlFloorResolver) Placement() string {
+	return strconv.FormatUint(r.floor.Placement, 10)
+}
+func (r *CommandControlFloorResolver) Incarnation() string {
+	return strconv.FormatInt(r.floor.Incarnation, 10)
+}
+
+func (r *SchemaResolver) CommandControlFloor(ctx context.Context) (*CommandControlFloorResolver, error) {
+	if err := authorizeCommandEvidence(ctx); err != nil {
+		return nil, err
+	}
+	floor, err := r.GetApi(ctx).ReadControlFloor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &CommandControlFloorResolver{floor: floor}, nil
 }

@@ -712,6 +712,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		return err
 	}
 	peers := svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
+	subscriptionPeer, subscriptionPeerErr := peers.UserManagement(auth.TenantRead)
 
 	// Install the operator-configured rule-duration ceiling into rules.DefaultLimits BEFORE
 	// anything can compile a rule — the GraphQL publish gate is not serving yet and the fact
@@ -798,6 +799,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return createNatsComponents(nmgr, peers)
 		}},
 		GraphQL: &service.GraphQLSpec{
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
+
 			// The GraphQL surface carries the scaffold health/metrics server (/healthz, /readyz,
 			// /metrics), the ADR-044 detection-rule validation gate (validateDetectionRules — pure,
 			// compiles through the stateless DETECT compiler), and the slice-7b rule-health read

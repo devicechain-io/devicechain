@@ -26,6 +26,11 @@ import (
 // goes to a subject nothing the area holds is subscribed to.
 func InboxPrefix(area string) string { return "_INBOX_" + sanitizeName(area) }
 
+// StreamLeaderElectedSubject is the broker advisory for elections on one stream.
+func StreamLeaderElectedSubject(stream string) string {
+	return "$JS.EVENT.ADVISORY.STREAM.LEADER_ELECTED." + stream
+}
+
 // CacheEvictSubjects is the wildcard over every cache-eviction subject one area broadcasts
 // on and listens to (CacheEvictSubject with any cache name).
 func CacheEvictSubjects(instanceId, functionalArea string) string {
@@ -49,6 +54,8 @@ func KvBucketNames(instanceId string, b kv.Bucket, area string) []string {
 		return []string{LockBucketName(instanceId)}
 	case kv.BucketLeases:
 		return []string{LeaseBucketName(instanceId)}
+	case kv.BucketMqttCaptureGap:
+		return []string{MqttCaptureGapBucketName(instanceId)}
 	case kv.BucketCredentialAttempts:
 		return []string{CredentialAttemptsBucketName(instanceId)}
 	case kv.BucketDeviceCredentialAttempts:

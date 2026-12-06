@@ -52,20 +52,21 @@ func validationErrors(s *graphql.Schema, text string) []*gqlerrors.QueryError {
 
 var topLevelField = regexp.MustCompile(`^query \w+(?:\([^)]*\))? \{\s*(\w+)[ (]`)
 
-// sixSeamQueries are the seam queries device-management serves and the operation each is
+// seamQueries are the seam queries device-management serves and the operation each is
 // counted under: all of them, and nothing else, is what the client may send.
-var sixSeamQueries = map[string]string{
+var seamQueries = map[string]string{
 	"configurationKeyStateDigest": OpDigest,
 	"groupTargetsIntersect":       OpIntersect,
 	"configurationKeyState":       OpPage,
 	"previewIntentBulkChange":     OpPreview,
 	"bulkChangeGranteeStanding":   OpStanding,
 	"intentBulkChangeReadiness":   OpReadiness,
+	"configurationKeyStateCounts": OpCounts,
 }
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// Exactly the six seam queries are registered, each under its own operation, plus the bounded
+	// Exactly the seven seam queries are registered, each under its own operation, plus the bounded
 	// digest and the legacy intersection (the same field and operation, distinct text): a loop over a
 	// registry that lost one would validate what is left and pass.
 	registered := map[string]string{}
@@ -74,10 +75,10 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 8, "six seam queries plus the bounded digest and the legacy intersection")
+	require.Len(t, docs, 9, "seven seam queries plus the bounded digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
-	require.Equal(t, sixSeamQueries, registered)
-	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness},
+	require.Equal(t, seamQueries, registered)
+	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts},
 		"every operation has a document, and every document an operation")
 
 	s := deviceManagementTenantSchema(t)

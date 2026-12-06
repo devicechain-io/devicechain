@@ -4,7 +4,11 @@
 package cmd
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -75,5 +79,90 @@ func TestEventsFailedIsRegistered(t *testing.T) {
 	c, _, err := rootCmd.Find([]string{"events", "failed"})
 	if err != nil || c != eventsFailedCmd {
 		t.Fatalf("events failed not found: %v", err)
+	}
+}
+
+func TestEventsFailedReplayHelp(t *testing.T) {
+	cmd, _, err := rootCmd.Find([]string{"events", "failed", "replay"})
+	if err != nil || cmd.Name() != "replay" {
+		t.Fatalf("events failed replay not found: %v", err)
+	}
+	if !strings.Contains(cmd.Short, "not available in v1.12") ||
+		!strings.Contains(cmd.Long, "planned for a later release") ||
+		!strings.Contains(cmd.Long, "including dry runs") {
+		t.Errorf("replay help must describe the release lock: %q / %q", cmd.Short, cmd.Long)
+	}
+	for _, name := range []string{"id", "reason", "device", "source-area", "since", "until", "limit", "dry-run", "request-id", "output"} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Errorf("replay flag --%s was removed", name)
+		}
+	}
+}
+
+func TestEventsFailedReplayRefusesBeforeRequest(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	cmd, _, err := rootCmd.Find([]string{"events", "failed", "replay"})
+	if err != nil || cmd.Name() != "replay" || cmd.RunE == nil {
+		t.Fatalf("events failed replay not found: %v", err)
+	}
+	ctx := cmd.Context()
+	cmd.SetContext(context.Background())
+	t.Cleanup(func() { cmd.SetContext(ctx) })
+	cmd.InheritedFlags()
+
+	for _, tc := range []struct {
+		name  string
+		flags map[string]string
+	}{
+		{name: "without credentials or with an invalid selector", flags: map[string]string{
+			"tenant": "", "email": "", "password": "", "since": "invalid",
+		}},
+		{name: "submission", flags: map[string]string{
+			"tenant": "acme", "email": "ops@example.invalid", "password": "pw",
+			"server": strings.TrimPrefix(server.URL, "http://"), "device": "sensor-17", "dry-run": "false",
+		}},
+		{name: "dry run", flags: map[string]string{
+			"tenant": "acme", "email": "ops@example.invalid", "password": "pw",
+			"server": strings.TrimPrefix(server.URL, "http://"), "device": "sensor-17", "dry-run": "true",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, value := range tc.flags {
+				flag := cmd.Flags().Lookup(name)
+				if flag == nil {
+					t.Fatalf("missing --%s", name)
+				}
+				previous := flag.Value.String()
+				t.Cleanup(func() {
+					if err := flag.Value.Set(previous); err != nil {
+						t.Error(err)
+					}
+				})
+				if err := flag.Value.Set(value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests.Store(0)
+			const want = "Failed-event replay is not available in v1.12. It is planned for a later release."
+			if err := cmd.RunE(cmd, nil); err == nil || err.Error() != want {
+				t.Errorf("replay returned %v, want %q", err, want)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Errorf("replay sent %d requests, want zero", got)
+			}
+		})
+	}
+}
+
+func TestBrokerReplayGrantsHelp(t *testing.T) {
+	flag := brokerPermissionsCmd.Flags().Lookup("failed-event-replay")
+	if flag == nil || !strings.Contains(flag.Usage, "do not unlock replay in v1.12") {
+		t.Errorf("broker grants help must describe the release lock: %v", flag)
 	}
 }

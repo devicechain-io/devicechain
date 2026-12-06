@@ -215,32 +215,71 @@ func (api *Api) staticDeviceTargets(ctx context.Context, group *EntityGroup,
 // 🔴 IT PAGES DEVICES, NOT EDGES. Nothing makes a (group, device) pair of edges unique: an
 // edge's own token is, so two edges with different tokens may name the same device. A page
 // of edge rows therefore returned that device once per edge, to a caller that takes a page
-// to be a list of targets. The edges are only the membership test here (the IN subquery);
+// to be a list of targets. The edges are only the membership test here (their DISTINCT ids);
 // what is limited, ordered and returned is the device row, which exists once. It also means
 // the token is the device's own, never the copy an edge carries, and an edge whose device is
 // gone names nothing.
+//
+// 🔴 TWO STATEMENTS, NEVER ONE JOIN. This was one query, `devices.id IN (<edge subquery>)
+// ORDER BY devices.id LIMIT n`, and its plan was the planner's to choose. Against statistics
+// that had not yet seen a large group's rows (a bulk import walked before autoanalyze runs),
+// the planner estimated one edge and one device and chose a nested-loop semi join that walks
+// the tenant's devices and rescans the group's edges for each one: a 100,000-member chunk
+// became ~10^10 row visits, a walk that never finishes while holding its snapshot header.
+// Split, neither statement has a join to get wrong: the first reads the next keyset page of
+// DISTINCT target ids from the group's own edges, the second looks those ids up within their
+// own id range. Each is linear in what it reads whatever the statistics say.
+//
+// A page of edge ids can yield fewer devices than ids (an edge whose device is deleted), so the
+// two steps repeat from the last edge id until the page holds limit devices or an edge page
+// comes back SHORT. Only a short edge page ends the walk, so a short device page still means
+// exhausted, as callers read it (len(members) < limit). The members, their order and the page
+// boundaries are the ones the single query returned.
 func staticGroupDevices(db *gorm.DB, group *EntityGroup, afterId uint64, limit int) ([]EntityMember, error) {
-	edges := db.Model(&EntityRelationship{}).
-		// The tenant on BOTH tables: the store adds it to the edge, and nothing adds it to a
-		// table that is only joined.
-		Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id").
-		Where("rt.token = ?", MembershipRelationshipType).
-		Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
-		Where("entity_relationships.source_id = ?", group.ID).
-		// Constrain to the group's family for the same reason staticGroupMembers does:
-		// edge creation does not enforce that a member's family matches the group, and
-		// target ids are per-table, so a stray group→area edge would otherwise surface
-		// an area's id as if it were a device's.
-		Where("entity_relationships.target_type = ?", group.MemberType).
-		Select("entity_relationships.target_id")
 	members := make([]EntityMember, 0, limit)
-	q := db.Model(&Device{}).Where("devices.id IN (?)", edges)
-	if afterId > 0 {
-		q = q.Where("devices.id > ?", afterId)
-	}
-	if err := q.Select("devices.id", "devices.token").Order("devices.id").Limit(limit).
-		Find(&members).Error; err != nil {
-		return nil, err
+	after := afterId
+	for len(members) < limit {
+		want := limit - len(members)
+		edges := db.Model(&EntityRelationship{}).
+			// The tenant on BOTH tables: the store adds it to the edge, and nothing adds it to a
+			// table that is only joined.
+			Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id").
+			Where("rt.token = ?", MembershipRelationshipType).
+			Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
+			Where("entity_relationships.source_id = ?", group.ID).
+			// Constrain to the group's family for the same reason staticGroupMembers does:
+			// edge creation does not enforce that a member's family matches the group, and
+			// target ids are per-table, so a stray group→area edge would otherwise surface
+			// an area's id as if it were a device's.
+			Where("entity_relationships.target_type = ?", group.MemberType)
+		if after > 0 {
+			edges = edges.Where("entity_relationships.target_id > ?", after)
+		}
+		var ids []uint64
+		if err := edges.Distinct("entity_relationships.target_id").
+			Order("entity_relationships.target_id").Limit(want).
+			Pluck("entity_relationships.target_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		// The id RANGE is redundant with the list and is there for the planner: it makes the
+		// read an index range on (tenant_id, id) or the primary key, never a scan of every
+		// device of the tenant with the list as a filter, which is what cold statistics chose
+		// for the list alone (each chunk then cost a scan of the tenant, quadratic again).
+		var found []EntityMember
+		if err := db.Model(&Device{}).Where("devices.id IN ?", ids).
+			Where("devices.id BETWEEN ? AND ?", ids[0], ids[len(ids)-1]).
+			Select("devices.id", "devices.token").Order("devices.id").
+			Find(&found).Error; err != nil {
+			return nil, err
+		}
+		members = append(members, found...)
+		if len(ids) < want {
+			break // a short edge page: the group is exhausted
+		}
+		after = ids[len(ids)-1]
 	}
 	return members, nil
 }

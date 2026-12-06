@@ -9,7 +9,7 @@ La página **Fallos de ingesta** lista los eventos que la plataforma rechazó o 
 
 Es un informe, no una cola. No se reenvía nada y los eventos originales no se guardan en los datos de tu tenant. Corrige la causa y los siguientes eventos del dispositivo se aceptan.
 
-Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido) y nunca cumplen los requisitos para la reproducción.
+Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido).
 
 ## Quién puede verla {#who}
 
@@ -40,7 +40,7 @@ Las etiquetas sobre la tabla son los motivos. Cada una muestra cuántos registro
 | **Dispositivo desconocido** | Ningún dispositivo tiene el token que nombró el emisor. Registra el dispositivo o corrige el token que envía. |
 | **Credencial rechazada** | La credencial que presentó el dispositivo faltaba o era incorrecta. Revisa la credencial del dispositivo. |
 | **No es dispositivo de esta pasarela** | Una pasarela publicó para un dispositivo que no tiene asignado o que no existe. |
-| **Dispositivo deshabilitado** | El dispositivo existe y se ha deshabilitado. |
+| **Dispositivo deshabilitado** | Un registro de fallo existente puede mostrar este motivo si el dispositivo estaba deshabilitado cuando llegó el evento. |
 | **Mensaje inválido** | No se pudo leer el mensaje, o se rechazó un valor suyo. El texto del error indica cuál. |
 | **Error de la plataforma** | No se pudo alcanzar un servicio de la plataforma que el evento necesitaba, o falló el almacenamiento del evento. No puedes corregirlo desde el dispositivo; avisa a tu operador. |
 | **Alias de integración cambiado** | El evento de una integración nombró un dispositivo que ya no tiene el alias con el que se asoció. |
@@ -55,7 +55,7 @@ Para saber qué revisar en cada motivo, consulta [Por qué no aparecen los datos
 - **Motivo**: las etiquetas descritas arriba.
 - **Dispositivo**: escribe un token de dispositivo en **Filtrar por token de dispositivo…** para ver solo los rechazos de ese dispositivo.
 
-La lista muestra 25 filas por página. Si nada coincide, la página lo indica y añade que un dispositivo cuyos datos faltan por otra causa no aparece aquí: por ejemplo, los eventos de un dispositivo deshabilitado se descartan y se cuentan, no se listan.
+La lista muestra 25 filas por página y te indica si no hay registros que coincidan. En v1.12 el resolvedor descarta el tráfico de los dispositivos deshabilitados y lo cuenta en `devicechain_devicemanagement_resolve_device_disabled_total`. Para diagnosticar ese tráfico, comprueba el estado del dispositivo y pide al operador que revise el contador.
 
 ## Por qué una fila puede representar muchos eventos {#flood-bound}
 
@@ -67,27 +67,9 @@ Una flota con una credencial equivocada puede sufrir miles de rechazos por segun
 
 Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado en la entrada, y el registro es tuyo para leerlo. Una dead letter es un mensaje del que un servicio de la plataforma desistió después de aceptarlo y se conserva para los operadores; se lee con `dcctl dead-letters` y no aparece aquí.
 
-## Reproducir telemetría recuperable {#replay}
+## Vista previa de la reproducción de eventos fallidos {#replay}
 
-Después de corregir la causa, previsualiza el reintento con el permiso `device:write` para todo el inquilino. La vista previa verifica el archivo conservado y el dispositivo actual sin crear un trabajo ni escribir eventos.
-
-```sh
-dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSWORD" \
-  --reason decode-failed --device sensor-17 --since 6h --dry-run
-```
-
-Quita `--dry-run` para enviar el trabajo. Cada selector acota el mismo conjunto. Puedes repetir `--id` con los identificadores opacos de `dcctl events failed -o json` o usar `--source-area` para filtrar por el servicio que registró el fallo. Una solicitud GraphQL puede consultar hasta 100 candidatos en total. Cada inquilino puede enviar una solicitud de recuperación por segundo en todo el servicio, con una ráfaga de diez. Las previsualizaciones de solo lectura tienen un límite independiente de hasta una solicitud por segundo por inquilino, con una ráfaga de hasta diez entre todas las réplicas configuradas. El chart reparte ese límite entre las réplicas de event-management. Define el número de réplicas en el chart para actualizar la cuota de todos los pods. En un despliegue personalizado, configura `DC_REPLAY_PREVIEW_REPLICAS` en todos los pods de event-management con el número total de réplicas y reinícialos cuando cambie. Las previsualizaciones admiten hasta diez réplicas. El servicio solo crea un trabajo si la selección contiene elementos pendientes. El trabajador realiza hasta diez intentos por segundo por inquilino, con una ráfaga de diez. Las lecturas recuperadas tienen un presupuesto propio basado en el límite de ingesta configurado y los ajustes de cada inquilino. La reproducción y la ingesta en directo pueden superar juntas ese límite. La contención puede reducir la tasa de ingesta en directo de forma independiente.
-
-La reproducción requiere una credencial directa y que la misma encarnación del dispositivo siga habilitada al guardar el evento. Si el broker o el transporte solo acredita el token del dispositivo, el resultado es `BROKER_ASSERTED`. Un mensaje en cola puede sobrevivir al dispositivo que lo publicó y el token puede reutilizarse. Pide al remitente que reenvíe los datos si recibe este código o si falla la autenticación o la delegación. La reproducción recupera el historial de eventos sin ejecutar las actualizaciones de estado ni las automatizaciones en tiempo real.
-
-- `WOULD_REPLAY` indica que se superaron las comprobaciones de lectura. El archivo puede caducar o el dispositivo puede cambiar antes de la ejecución.
-- `REPLAYED` indica que se guardó el evento. `DUPLICATE` indica que ya estaba guardado o recuperado.
-- `NOT_REPLAYABLE` incluye un código de rechazo. `STILL_FAILING` incluye el nuevo motivo del fallo.
-- `PAYLOAD_GONE` indica que ya no hay una carga útil recuperable. `PENDING` indica que el trabajo espera su ejecución o una dependencia. `UNAVAILABLE` indica que la vista previa no pudo completar las comprobaciones de lectura.
-
-El servicio registra la identidad del solicitante, los selectores y los resultados. La CLI muestra los identificadores del trabajo y de la solicitud. Si se interrumpe, repite el comando con los mismos selectores y `--request-id` para recuperar el trabajo original. Usa fechas absolutas si vas a reutilizar el identificador.
-
-Habilita `instance.config.infrastructure.messaging.failedEventReplay` cuando todos los pods de resolución y persistencia ejecuten la versión con seguimiento de origen y se haya retirado la cuenta compartida transitoria del broker. La reproducción registra como punto de corte la posición actual del broker para cada generación del flujo de origen. Solo se admiten los orígenes posteriores a su punto de corte y los fallos de los últimos 31 días. Volver a crear un flujo de origen establece un nuevo punto de corte. Los dispositivos registrados antes de la primera activaci?n conservan sus claves de evento. Los nuevos dispositivos directos usan claves por encarnaci?n, lo que permite a un dispositivo de reemplazo reutilizar el token y los identificadores alternativos de su predecesor. Device-management sigue protegiendo la habilitación, la inhabilitación y la eliminación de dispositivos al desactivar la vista previa. Si usas un broker externo, aplica los permisos vigentes de cada servicio que genera `dcctl broker permissions --instance-id acme` antes de actualizar device-management, aunque la vista previa siga desactivada. Antes de volver a una versión anterior a esta protección, deja que terminen las réplicas de event-management que ejecutan la reproducción. La reproducción requiere que los bloqueos del broker duren al menos 30 segundos. Si duran menos, la API de reproducción indica el motivo y siguen funcionando las API de dispositivos, la resolución y la persistencia ordinaria. Corrige la duración y reinicia los servicios de reproducción para activar la vista previa. Aplica el cambio al actualizar la infraestructura para que el broker conceda los permisos a las cuentas dedicadas. Si usas un broker externo, genera los permisos con `dcctl broker permissions --instance-id acme --failed-event-replay`.
+La vista previa de la reproducción de eventos fallidos no está disponible en v1.12 y está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
 
 ## Relacionado {#related}
 

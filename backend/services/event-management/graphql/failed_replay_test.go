@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReplayDryRunDescribesDurableAllowance(t *testing.T) {
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{}, gql.UseStringDescriptions())
+	result := schema.Exec(t.Context(), `{ __type(name: "ReplayFailedEventsInput") {
+		inputFields { name description }
+	} }`, "", nil)
+	require.Empty(t, result.Errors)
+	fields := strings.Split(string(result.Data), `"name":"dryRun","description":"`)
+	require.Len(t, fields, 2)
+	description, _, _ := strings.Cut(fields[1], `"`)
+	require.Contains(t, description, "consumes a durable")
+}
+
 func TestFailedReplayBoundsAndClaims(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Subject = "actor"
@@ -55,7 +68,7 @@ func TestFailedReplayBoundsAndClaims(t *testing.T) {
 
 func TestFailedReplayAliasesShareCandidateBudget(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Subject = "actor"
@@ -73,7 +86,7 @@ func TestFailedReplayAliasesShareCandidateBudget(t *testing.T) {
 
 func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	acme := core.WithTenant(context.Background(), "acme")
 	foreign := scopedCtx(api, "foreign", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(foreign)
@@ -93,4 +106,21 @@ func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {
 	result := schema.Exec(foreign, query, "", map[string]any{"id": id})
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"failedEventReplay":null}`, string(result.Data))
+}
+
+func TestFailedReplayMutationReportsReleaseLock(t *testing.T) {
+	api := failedEventsApi(t)
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	worker := &processor.FailedReplay{Unavailable: errors.New("replay worker was reached")}
+	schema := gqlcore.MustParseSchema(SchemaContent, NewSchemaResolver(worker, false))
+	query := `mutation($dryRun: Boolean!) {
+		replayFailedEvents(input: {dryRun: $dryRun, deviceToken: "target", requestId: "release-lock"}) { id }
+	}`
+	for _, dryRun := range []bool{true, false} {
+		result := schema.Exec(ctx, query, "", map[string]any{"dryRun": dryRun})
+		require.Len(t, result.Errors, 1)
+		require.Equal(t, "Failed-event replay is not available in this release; it is planned for a later release.", result.Errors[0].Message)
+	}
 }
