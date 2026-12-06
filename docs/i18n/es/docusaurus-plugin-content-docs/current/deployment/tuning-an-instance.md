@@ -103,7 +103,7 @@ Una superposición solo puede fijar los valores siguientes. Todo lo demás se re
 | `resources`, `useMeasuredRequests`, `goMemLimitPercent`, `gogc`, `goMemLimit` | CPU y memoria, y el comportamiento de memoria de Go, de todas las áreas |
 | `functionalAreas.<area>.replicas`, `.strategy`, `.resources`, `.measuredRequests`, `.goMemLimitPercent`, `.memoryLimitFloor`, `.memoryLimitFloorWithEnvelopes`, `.gogc`, `.goMemLimit`, `.avoidEventStorePrimary`, `.eventPathSpread` | Lo mismo, para un área |
 | `functionalAreas.<area>.config` | La configuración propia de esa área. Una clave desconocida detiene el servicio al arrancar |
-| `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce` (por defecto) u `observe`: si user-management solo registra una solicitud de token de servicio que pide más de lo que su llamante puede tener, o la rechaza (véase [Endurecimiento para producción](./production-hardening.md#service-token-ceiling)). Solo user-management |
+| `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce` (por defecto) u `observe`: si user-management solo registra una solicitud de token de servicio con secreto compartido que pide más de lo que su llamante puede tener, o la rechaza (la emisión ligada a un área siempre la rechaza) (véase [Endurecimiento para producción](./production-hardening.md#service-token-ceiling)). Solo user-management |
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | El listener de profiling de diagnóstico, desactivado por defecto (véase [Observabilidad](./observability.md)). Su `address` no es ajustable |
 | `frontend.replicas`, `frontend.resources` | Los pods de la consola |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Reglas de alerta y paneles |

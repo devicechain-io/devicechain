@@ -53,6 +53,6 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#projectionrelaysourcedataloss"
             summary: "Device-state affinity relay found missing source work on {{ "{{" }} $labels.stream {{ "}}" }}"
-            description: "Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it."
+            description: "Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it."
         {{- end }}
 {{- end }}

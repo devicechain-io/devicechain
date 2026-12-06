@@ -1447,7 +1447,7 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 | --- | --- | --- |
 | `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
 | `projection.coalesceWindowMillis` | `0` | Ventana máxima para fusionar entre lotes eventos repetidos del mismo inquilino y dispositivo en una réplica. Admite de `0` a `500` ms. Usa `150` para una ventana breve o `0` para el procesamiento por lotes habitual. |
-| `projection.deviceAffinity` | `off` | Ajuste de arranque. La versión 1.12 rechaza `on` porque aún no admite la afinidad. Omite la clave durante una actualización gradual desde la versión 1.11. |
+| `projection.deviceAffinity` | `off` | Ajuste de arranque. Déjalo en `off`: la versión 1.13 sigue negándose a dar servicio con `on`, porque los escritores por dispositivo no están en esta compilación. Omite la clave durante una actualización gradual desde la versión 1.11. |
 | `projection.maxBatch` | `64` | Máximo de entregas recogidas por lote de entrada, de `1` a `64`. `1` recoge una entrega cada vez. La fusión entre lotes puede combinar miembros de varios lotes de entrada. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
 
@@ -1494,8 +1494,8 @@ base de datos y, en el registro de `device-state`, `Giving up on`, que indica la
 dispositivo.
 
 `ProjectionRelaySourceDataLoss` (critical) solo existe en una instancia con la afinidad de
-device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en esta
-versión no puede dar servicio). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
+device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en la
+versión 1.13 no puede dar servicio, así que esta alerta está inactiva en esta compilación). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
 había guardado como avance desaparece de su flujo de origen, por retención o por una purga, y ningún
 borrado de inquilino registrado lo explica. El retransmisor detiene ese origen en lugar de saltarse
 trabajo que nunca entregó. Revisa los límites de retención y de almacenamiento del flujo de origen, y
