@@ -37,9 +37,10 @@ const (
 // device itself, inside it, which is what an event already being resolved when the delete
 // committed could always do.
 //
-// Before r40 this answer was not kept at all: every event read its device's row
-// (DeviceTokenIsCurrent), which cost half of device-management's CPU at 14k events/s. At about
-// one event a second per device the window removes all but one read in five.
+// v1.12 did not keep this answer at all: every event read its device's row
+// (DeviceTokenIsCurrent), which cost half of device-management's CPU at 14k events/s on the
+// GKE r40 shape. At that load's rate of about one event every 833 ms per device, the window
+// leaves one read in about seven events (BenchmarkGenerationCheckWarmResolve).
 const deviceCurrentWindow = 5 * time.Second
 
 // deviceGenerationMemo keeps one settled incarnation per tenant and token, and when the device

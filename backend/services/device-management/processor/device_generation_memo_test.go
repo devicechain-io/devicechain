@@ -50,49 +50,47 @@ func TestTheIncarnationRowIsReadOncePerDeviceNotPerEvent(t *testing.T) {
 	}
 }
 
+// The resolver already holds the predecessor when its token is withdrawn and reused, and the
+// withdrawal's device-by-token eviction reaches the memo. An eviction lost altogether is
+// TestADeviceByTokenEvictionRefusesTheWithdrawnDeviceInsideTheWindow's window, which
+// TestTheCurrentWindowIsShorterThanTheTokenQuarantine keeps shorter than any reuse.
 func TestResolveRefusesAWithdrawnDeviceWithAWarmGeneration(t *testing.T) {
-	// An eviction that is lost altogether is TestADeviceByTokenEvictionRefusesTheWithdrawnDeviceInsideTheWindow's
-	// window, which TestTheCurrentWindowIsShorterThanTheTokenQuarantine keeps shorter than any reuse.
-	for _, scenario := range []string{"resolver already holds the device"} {
-		t.Run(scenario, func(t *testing.T) {
-			rig := newCountingResolveRig(t, false, nil)
-			db := rig.db.WithContext(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
-			var iproc InboundEventsProcessor
-			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
-			rig.rez.deviceGeneration = iproc.deviceGeneration
-			rig.resolve(tempEvent("21"))
+	rig := newCountingResolveRig(t, false, nil)
+	db := rig.db.WithContext(rig.ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
+	var iproc InboundEventsProcessor
+	WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
+	rig.rez.deviceGeneration = iproc.deviceGeneration
+	rig.resolve(tempEvent("21"))
 
-			old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
-			require.NoError(t, err)
-			require.Len(t, old, 1)
-			withdraw := func() {
-				require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
-				successor := &model.Device{DeviceTypeId: old[0].DeviceTypeId}
-				successor.Token = old[0].Token
-				mustCreate(t, db, successor, "successor")
-				require.NotEqual(t, old[0].ID, successor.ID)
-				opened := time.Now().Add(time.Hour)
-				require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
-					TenantId: old[0].TenantId, Token: old[0].Token, Generation: 1,
-					DeviceId: &successor.ID, OpenedAt: &opened,
-				}).Error)
-			}
-
-			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
-				require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
-				withdraw()
-				rig.capi.EvictDeviceByToken(ctx, device.Token)
-				current, err := rig.capi.DevicesByToken(ctx, []string{device.Token})
-				require.NoError(t, err)
-				require.Len(t, current, 1)
-				require.NotEqual(t, device.ID, current[0].ID, "the lookup eviction succeeded")
-				return iproc.deviceGeneration(ctx, device, admitted)
-			}
-			_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
-			require.ErrorIs(t, err, errStaleDeviceIncarnation)
-		})
+	old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+	withdraw := func() {
+		require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
+		successor := &model.Device{DeviceTypeId: old[0].DeviceTypeId}
+		successor.Token = old[0].Token
+		mustCreate(t, db, successor, "successor")
+		require.NotEqual(t, old[0].ID, successor.ID)
+		opened := time.Now().Add(time.Hour)
+		require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
+			TenantId: old[0].TenantId, Token: old[0].Token, Generation: 1,
+			DeviceId: &successor.ID, OpenedAt: &opened,
+		}).Error)
 	}
+
+	rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+		require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
+		withdraw()
+		rig.capi.EvictDeviceByToken(ctx, device.Token)
+		current, err := rig.capi.DevicesByToken(ctx, []string{device.Token})
+		require.NoError(t, err)
+		require.Len(t, current, 1)
+		require.NotEqual(t, device.ID, current[0].ID, "the lookup eviction succeeded")
+		return iproc.deviceGeneration(ctx, device, admitted)
+	}
+	_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
+	require.ErrorIs(t, err, errStaleDeviceIncarnation)
 }
 
 type scriptedGenerations struct {
