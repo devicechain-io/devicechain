@@ -5,6 +5,8 @@ package processor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -22,9 +24,10 @@ type currentTokensRead func(ctx context.Context, tenant string, ids []uint) (map
 // the number of distinct statement shapes small.
 const maxDeviceCurrentBatch = 64
 
-// deviceCurrentReadTimeout bounds one read. A read answers several resolvers' checks, so it
-// cannot run under any one of their contexts; this bound is what stops a stalled statement
-// from holding the tenant's queue (and so every later check of that tenant) indefinitely. A
+// deviceCurrentReadTimeout bounds the wait for one read. A read answers several resolvers'
+// checks, so it cannot run under any one of their contexts; this bound is what stops a stalled
+// statement from holding the tenant's queue (and so every later check of that tenant)
+// indefinitely, whether or not the statement honours its cancelled context (readBounded). A
 // read that outlives it fails its checks, as a failed per-event read did, and the queue moves
 // on to a fresh read. Each check also stops waiting when its own context ends.
 const deviceCurrentReadTimeout = 15 * time.Second
@@ -126,6 +129,37 @@ func (r *deviceCurrentReads) drain(ctx context.Context, tenant string) {
 	}
 }
 
+// currentTokensResult is what one read returned.
+type currentTokensResult struct {
+	tokens map[uint]string
+	err    error
+}
+
+// errDeviceCurrentReadTimedOut fails the checks of a read that did not return within its bound.
+var errDeviceCurrentReadTimedOut = errors.New("the device token-current read did not return in time")
+
+// readBounded runs one read and waits for it no longer than r.timeout. The read's context is
+// cancelled at the bound, but a read need not honour that, so the wait does not depend on it:
+// at the bound the batch fails (never "current") and the drain moves on to a fresh read. An
+// abandoned read keeps running on its own goroutine until it returns, and what it returns then
+// is discarded: it answers no check, because the checks it was read for were already failed
+// and every later check waits for a read that started after it asked.
+func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	result := make(chan currentTokensResult, 1) // buffered: an abandoned read never blocks
+	go func() {
+		tokens, err := r.read(ctx, tenant, ids)
+		result <- currentTokensResult{tokens, err}
+	}()
+	select {
+	case got := <-result:
+		return got.tokens, got.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w (%s): %w", errDeviceCurrentReadTimedOut, r.timeout, ctx.Err())
+	}
+}
+
 // answer reads one batch of one tenant and answers each of its checks.
 func (r *deviceCurrentReads) answer(ctx context.Context, tenant string, batch []*deviceCurrentCheck) {
 	ids := make([]uint, 0, len(batch))
@@ -136,9 +170,7 @@ func (r *deviceCurrentReads) answer(ctx context.Context, tenant string, batch []
 			ids = append(ids, c.id)
 		}
 	}
-	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), r.timeout)
-	tokens, err := r.read(ctx, tenant, ids)
-	cancel()
+	tokens, err := r.readBounded(core.WithTenant(ctx, tenant), tenant, ids)
 	for _, c := range batch {
 		if err != nil {
 			c.err = err
