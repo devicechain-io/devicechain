@@ -148,16 +148,23 @@ spec:
   external-broker MQTT source, is fenced by a per-source lease (one pod reads each such
   source, the others stand by) and needs no rollout strategy.
   */}}
-  {{- $replayEnabled := ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay }}
-  {{- if $root.Values.instance.existingSecret }}
-  {{- $replayEnabled = $root.Values.failedEventReplayEnabled }}
-  {{- end }}
-  {{- $replayArea := and $replayEnabled (has $area (list "event-management" "device-management")) }}
+  {{- /*
+  Failed-event replay intent lives OUTSIDE the shared instance config, in
+  failedEventReplayEnabled, on both the inline and the existing-Secret path: the instance
+  config is also read by older pods during a roll, and the chart strips the key from both
+  documents it writes (devicechain.lockFailedEventReplay).
+
+  🔴 The intent does NOT choose the rollout strategy. Whether the event writers must be
+  recreated depends on whether the event-identity watermark is already sealed, which only
+  the running instance knows; the chart renders offline and cannot. dcctl decides it and
+  supplies functionalAreas.<area>.strategy, and the chart renders what it was given, so the
+  same values render the same Deployment under install, upgrade and `helm template` alike.
+  Deriving Recreate here would recreate both writer areas on every rollout for as long as
+  replay is on. Pinned by TestReplayWritersRenderTheSuppliedStrategy
+  (backend/cli/bootstrap/replay_render_test.go).
+  */}}
+  {{- $replayArea := and $root.Values.failedEventReplayEnabled (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
-  {{- if $replayArea }}
-  {{- /* Drain the previous writer and lifecycle replicas before the first coverage cutoff. */}}
-  {{- $strategy = "Recreate" }}
-  {{- end }}
   {{- $replicas := int (get $areaCfg "replicas" | default $root.Values.replicas) }}
   {{/*
   Areas that can only ever have ONE SERVING pod, whatever the rollout strategy. This is a

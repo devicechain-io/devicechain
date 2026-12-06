@@ -528,6 +528,43 @@ func TestMqttCaptureGapUnestimatedIncidentsAreCounted(t *testing.T) {
 
 }
 
+// When ONLY the unestimated-incident count advances, the publication watermark
+// still reaches the KV store, so a successor that claims the next epoch from the
+// committed bytes does not export the same incident a second time.
+func TestMqttCaptureGapUnestimatedWatermarkSurvivesHandover(t *testing.T) {
+	newMetrics := func() *captureGapMetrics {
+		ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+		ms.UseMetricsRegistry(prometheus.NewRegistry())
+		return newCaptureGapMetrics(ms)
+	}
+	var store captureGapTestKV
+	generation := time.Unix(1000, 0)
+	state, err := claimCaptureGapState(&store, "capture", generation, 1)
+	require.NoError(t, err)
+	g := newMetrics()
+	g.resume(&state.record)
+	require.NoError(t, g.publishCheckpoint(state, false, "waiting"))
+
+	// The incident is committed with the tracker before it is exported.
+	at := time.Unix(1796532455, 0)
+	state.record.Tracker.Last = capturegap.Result{At: at, Reason: capturegap.RecoveryTimeout}
+	state.record.Tracker.LastUnestimated = state.record.Tracker.Last
+	state.record.Tracker.UnestimatedCount = 1
+	require.NoError(t, state.save())
+	require.NoError(t, g.publishCheckpoint(state, false, capturegap.RecoveryTimeout))
+	require.EqualValues(t, 1, testutil.ToFloat64(g.unestimatedTotal))
+	require.Zero(t, state.record.Tracker.Total, "only the unestimated count advanced")
+
+	successor, err := claimCaptureGapState(&store, "capture", generation, 2)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, successor.record.Tracker.UnestimatedCount)
+	require.EqualValues(t, 1, successor.record.LastPublishedUnestimated, "the watermark was not committed")
+	next := newMetrics()
+	next.resume(&successor.record)
+	require.NoError(t, next.publishCheckpoint(successor, false, "waiting"))
+	require.Zero(t, testutil.ToFloat64(next.unestimatedTotal), "the successor counted its predecessor's incident again")
+}
+
 // The idle proof needs when the MQTT store last stored anything, as of the
 // bracket's closing read.
 func TestMqttCaptureGapReadCarriesMqttLastStoredTime(t *testing.T) {

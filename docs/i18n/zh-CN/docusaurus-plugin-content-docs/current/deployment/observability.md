@@ -270,6 +270,7 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 Ingest 将其显示为没有估算的事件，并触发 `MqttCaptureGapUnestimated`：缺少估算绝不会被当作没有丢失。每次记录时还会使 `devicechain_eventsources_mqtt_capture_gap_unestimated_total` 加一，告警读取的正是它，因此开始很久之后才结束的事件也会告警。
 代理断开连接或采样器交接可能漏掉让捕获回到同一服务器的选举，因此采样器无法观测的时间段本身被当作一次事件：有检查点包住时给出估算，MQTT 存储在此期间没有存储任何消息时记为零，其余情况记为未估算。
 估算仍在收窄时发生的第二次选举，会与第一次一起从第一次的检查点开始测量，因此第一次的临时界限绝不会被当作最终值计入。
+如果第二次没有得到估算，或者采样器交接留下的时间段太长、无法与第一次一起测量，第一次会单独继续收窄并被计入，第二次记为未估算。
 活动采样器有可比较区间时，`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1，其余情况为 0。
 
 上限位于 `instance.config.infrastructure.nats`：高吞吐流使用 `streamMaxBytes`，其他使用 `streamMaxBytesCold`，以及 `streamMaxMsgs`。JetStream 卷按总和配置，因此提高上限时同步扩卷，参见[初始化实例](./bootstrap.md)。为每个事件各保存一条消息的三个流还按时间确定大小，参见[事件流能撑过多长时间的故障](#outage-runway)。
@@ -777,7 +778,7 @@ UPDATE "event-management".calculated_backfills
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
 | `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
-| `projection.deviceAffinity` | `off` | 启动时读取。v1.12 尚不支持设备亲和性，因此会拒绝 `on`。从 v1.11 滚动升级期间请省略此键。 |
+| `projection.deviceAffinity` | `off` | 启动时读取。请保持 `off`：v1.13 仍会拒绝以 `on` 提供服务，因为本版本不含按设备划分的写入器。从 v1.11 滚动升级期间请省略此键。 |
 | `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
 
@@ -791,7 +792,7 @@ UPDATE "event-management".calculated_backfills
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
 
-`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；本版本中尚不能提供服务）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
+`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；v1.13 中尚不能提供服务，因此该告警在本版本中处于休眠状态）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
 
 ## 复制 {#replication}
 

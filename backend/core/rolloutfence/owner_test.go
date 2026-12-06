@@ -172,7 +172,11 @@ func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t
 		"cli/bootstrap/rolloutfence.go":           true,
 		"cli/bootstrap/rolloutfence_inventory.go": true,
 		"cli/bootstrap/rolloutfencedb.go":         true,
-		"cli/cmd/rollout_fence.go":                true,
+		// The replay preflight reads process evidence and judges it (AssessEvidence); it reads
+		// no floor and gates no write. Its controls are the envtest matrix in
+		// replay_preflight_apiserver_test.go.
+		"cli/bootstrap/replay_preflight.go": true,
+		"cli/cmd/rollout_fence.go":          true,
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

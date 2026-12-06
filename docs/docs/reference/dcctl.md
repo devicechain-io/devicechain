@@ -41,7 +41,7 @@ dcctl [command]
 * [dcctl relationship](#dcctl-relationship)	 - Add, list and remove typed entity relationships
 * [dcctl resgen](#dcctl-resgen)	 - Generate configuration resources
 * [dcctl restore](#dcctl-restore)	 - Verify a backup and print a restore plan, or restore its object store
-* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Preview. Inspect an instance's protocol floors
 * [dcctl secrets](#dcctl-secrets)	 - Inspect and verify instance secret material
 * [dcctl setup](#dcctl-setup)	 - Preview. Guided set-up: a cluster, then an instance on it
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
@@ -521,7 +521,7 @@ dcctl broker permissions [flags]
 ```
       --device-state-affinity             include the broker grants for device-state affinity
       --enable-area stringArray           also include this area's login on top of --profile; repeat for more
-      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
+      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.13)
   -h, --help                              help for permissions
       --instance-id string                the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string                    limit the output to the areas of this deployment profile (default: every area)
@@ -2149,15 +2149,15 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.12
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.13
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Failed-event replay is not available in v1.12
+Failed-event replay is not available in v1.13
 
 ### Synopsis
 
-Failed-event replay is not available in v1.12, including dry runs. It is planned for a later release.
+Failed-event replay is not available in v1.13, including dry runs. It is planned for a later release.
 
 ```
 dcctl events failed replay [flags]
@@ -2167,7 +2167,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string        filter by the claimed device token
-      --dry-run              preview a replay (unavailable in v1.12)
+      --dry-run              preview a replay (unavailable in v1.13)
   -h, --help                 help for replay
       --id stringArray       opaque failure ID (repeatable)
       --limit int            maximum candidates (1–100) (default 100)
@@ -4106,7 +4106,7 @@ Freeze target writers while planning; a plan is an observation, not a reservatio
 target holding any object that differs from the backup, or is not in it, unless --overwrite-target is given;
 objects already identical are left alone, so an interrupted restore is finished by running it again.
 Every object is checked against the verified backup before it is committed, and the target is read back at
-the end. Stream restore is not implemented: --apply without --only object-store is refused.
+the end. Stream restore is experimental and unsupported in this release: it runs only with --only streams and DCCTL_EXPERIMENTAL_STREAM_RESTORE=1, and otherwise --apply without --only object-store is refused.
 
 ```
 dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-store) [flags]
@@ -4142,7 +4142,7 @@ dcctl restore <instance> --from <backup-set> (--plan | --apply --only object-sto
 
 ## dcctl rollout-fence {#dcctl-rollout-fence}
 
-Inspect an instance's protocol floors
+Preview. Inspect an instance's protocol floors
 
 ### Synopsis
 
@@ -4166,15 +4166,15 @@ dcctl rollout-fence [flags]
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Show floors, process evidence and blockers for the next protocol level
+* [dcctl rollout-fence status](#dcctl-rollout-fence-status)	 - Preview. Show floors, process evidence and blockers for the next protocol level
 
 ## dcctl rollout-fence status {#dcctl-rollout-fence-status}
 
-Show floors, process evidence and blockers for the next protocol level
+Preview. Show floors, process evidence and blockers for the next protocol level
 
 ### Synopsis
 
-Show floors, process evidence and blockers for the next protocol level.
+Preview. Show floors, process evidence and blockers for the next protocol level.
 
 Exit code 0 means success, 1 an operational failure, and 2 invalid arguments.
 
@@ -4198,7 +4198,7 @@ dcctl rollout-fence status [flags]
 
 ### SEE ALSO
 
-* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Inspect an instance's protocol floors
+* [dcctl rollout-fence](#dcctl-rollout-fence)	 - Preview. Inspect an instance's protocol floors
 
 ## dcctl secrets {#dcctl-secrets}
 
