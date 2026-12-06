@@ -308,7 +308,7 @@ func (api *Api) MergeLatestMeasurements(ctx context.Context, deviceToken string,
 	if len(rows) == 0 {
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	return api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		return upsertLatestMeasurements(tx, rows)
 	})
 }
@@ -321,7 +321,7 @@ func (api *Api) MergeLatestLocations(ctx context.Context, deviceToken string, in
 	if row == nil {
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	return api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		return upsertLatestLocations(tx, []LatestLocation{*row})
 	})
 }
@@ -421,6 +421,35 @@ func (api *Api) MergeProjectionEvent(ctx context.Context, update ProjectionUpdat
 // and an event that still loses is left unacknowledged for the broker to redeliver, not
 // applied.
 func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUpdate) error {
+	if api.AffinityMutationsEnabled() {
+		return fmt.Errorf("projection affinity requires a bucket transaction and checkpoint for resolved deliveries")
+	}
+	tenants, byTenant := groupProjectionBatch(updates)
+	ctx, ev := withEvictions(ctx)
+	var parentRows int64
+	if api.OnProjectionParentWrites != nil {
+		ctx = context.WithValue(ctx, projectionParentWritesKey{}, &parentRows)
+	}
+	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return mergeProjectionBatchTx(tx, tenants, byTenant, updates)
+	}); err != nil {
+		return err
+	}
+	api.reportEvictions(ev)
+	if api.OnProjectionParentWrites != nil {
+		api.OnProjectionParentWrites(parentRows)
+	}
+	return nil
+}
+
+// MergeProjectionBatchTx folds a batch through the caller's transaction on the API's
+// database handle. Affinity callers use it after taking the bucket fence.
+func (api *Api) MergeProjectionBatchTx(tx *gorm.DB, updates []ProjectionUpdate) error {
+	tenants, byTenant := groupProjectionBatch(updates)
+	return mergeProjectionBatchTx(tx, tenants, byTenant, updates)
+}
+
+func groupProjectionBatch(updates []ProjectionUpdate) ([]string, map[string]map[string][]int) {
 	byTenant := map[string]map[string][]int{}
 	for i, u := range updates {
 		devices := byTenant[u.Tenant]
@@ -435,26 +464,15 @@ func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUp
 		tenants = append(tenants, t)
 	}
 	sort.Strings(tenants)
+	return tenants, byTenant
+}
 
-	ctx, ev := withEvictions(ctx)
-	var parentRows int64
-	if api.OnProjectionParentWrites != nil {
-		ctx = context.WithValue(ctx, projectionParentWritesKey{}, &parentRows)
-	}
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, t := range tenants {
-			tdb := tx.WithContext(core.WithTenant(ctx, t))
-			if err := mergeTenantBatch(tdb, byTenant[t], updates); err != nil {
-				return &BatchRefusal{Tenant: t, Err: err}
-			}
+func mergeProjectionBatchTx(tx *gorm.DB, tenants []string, byTenant map[string]map[string][]int, updates []ProjectionUpdate) error {
+	for _, t := range tenants {
+		tdb := tx.WithContext(core.WithTenant(tx.Statement.Context, t))
+		if err := mergeTenantBatch(tdb, byTenant[t], updates); err != nil {
+			return &BatchRefusal{Tenant: t, Err: err}
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	api.reportEvictions(ev)
-	if api.OnProjectionParentWrites != nil {
-		api.OnProjectionParentWrites(parentRows)
 	}
 	return nil
 }

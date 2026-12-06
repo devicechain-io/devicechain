@@ -100,12 +100,19 @@ func TestMqttCaptureGapRetainsPreElectionCheckpointOnReadFailure(t *testing.T) {
 		js.mqtt.State.LastSeq = uint64(2000 + 1000*i)
 		sample(5 + i)
 	}
+	require.EqualValues(t, 486, g.report.Load().last.Lower, "the settled estimate is shown at once")
+	require.Zero(t, testutil.ToFloat64(g.gaps), "and counted once it stops narrowing")
+	for i := int64(3); i <= 3+int64(capturegap.RefineWindow/time.Second); i++ {
+		js.capture.State.LastSeq = uint64(1514 + 1000*i)
+		js.mqtt.State.LastSeq = uint64(2000 + 1000*i)
+		sample(5 + i)
+	}
 	require.EqualValues(t, 486, testutil.ToFloat64(g.gaps))
 	require.EqualValues(t, 486, g.report.Load().positive.Lower)
 	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
 
 	js.mqtt.Config.Metadata = map[string]string{mqttFailClosedOwnerKey: ms.InstanceId}
-	sample(8)
+	sample(9 + int64(capturegap.RefineWindow/time.Second))
 	require.Zero(t, testutil.ToFloat64(g.enabled))
 	require.Equal(t, capturegap.ModeChanged, g.report.Load().status)
 	require.Empty(t, tracker.History)
@@ -247,8 +254,9 @@ func TestMqttCaptureGapSamplerResumesOpenIncident(t *testing.T) {
 	require.NoError(t, err)
 	var committed captureGapRecord
 	require.NoError(t, json.Unmarshal(entry.Value(), &committed))
-	require.EqualValues(t, 486, committed.Tracker.LastPositive.Lower)
-	require.True(t, committed.Tracker.LastPositive.At.Equal(electedAt))
+	require.NotNil(t, committed.Tracker.Refining, "the resumed incident settles and narrows")
+	require.EqualValues(t, 486, committed.Tracker.LastCovered.Lower)
+	require.True(t, committed.Tracker.LastCovered.At.Equal(electedAt))
 }
 
 func captureGapTestBucket(t *testing.T, nmgr *NatsManager) nats.KeyValue {
@@ -279,6 +287,9 @@ func (js *captureGapAdvisoryTestJS) StreamInfo(name string, opts ...nats.JSOpt) 
 }
 
 func TestMqttCaptureGapSameLeaderBrokerAdvisory(t *testing.T) {
+	window := capturegap.RefineWindow
+	capturegap.RefineWindow = 2 * time.Second
+	t.Cleanup(func() { capturegap.RefineWindow = window })
 	nmgr, _ := newJetStreamToggleManager(t)
 	nmgr.Microservice.FunctionalArea = "event-sources"
 	nmgr.Microservice.UseMetricsRegistry(prometheus.NewRegistry())
@@ -433,4 +444,47 @@ func TestMqttCaptureGapCoverageHeartbeatRequiresAdvisoriesAndComparableRead(t *t
 	check(1000)
 	g.publish(&tracker, false, "capture_unavailable")
 	check(1000)
+}
+
+// An incident that ended without an estimate is exported as such, with the
+// deficit it saw when there is one; nothing is exported before the first.
+func TestMqttCaptureGapUnestimatedIncidentIsExported(t *testing.T) {
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-sources"}
+	reg := prometheus.NewRegistry()
+	ms.UseMetricsRegistry(reg)
+	g := newCaptureGapMetrics(ms)
+	const (
+		stamp    = "devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds"
+		observed = "devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences"
+		gaps     = "devicechain_eventsources_mqtt_capture_gap_estimated_total"
+	)
+	var tracker capturegap.Tracker
+	g.publish(&tracker, true, "covered")
+	count, err := testutil.GatherAndCount(reg, stamp, observed)
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	at := time.Unix(1796532455, 500_000_000)
+	tracker.Last = capturegap.Result{At: at, Reason: capturegap.RecoveryTimeout}
+	tracker.LastUnestimated = capturegap.Result{
+		At: at, Reason: capturegap.RecoveryTimeout, Observed: 118746, ObservedKnown: true,
+	}
+	g.publish(&tracker, false, capturegap.RecoveryTimeout)
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP devicechain_eventsources_mqtt_capture_gap_estimated_total Estimated MQTT capture sequence shortfall around capture leadership changes in fail-open mode.
+# TYPE devicechain_eventsources_mqtt_capture_gap_estimated_total counter
+devicechain_eventsources_mqtt_capture_gap_estimated_total 0
+# HELP devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences Sequence deficit observed across the latest unestimated MQTT capture incident; neither a lower nor an upper bound.
+# TYPE devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences gauge
+devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences 118746
+# HELP devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds Event time of the latest MQTT capture incident that ended without an estimate; its loss is unknown and may be large.
+# TYPE devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds gauge
+devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{reason="recovery_timeout"} 1.7965324555e+09
+`), stamp, observed, gaps))
+
+	tracker.LastUnestimated.ObservedKnown = false
+	g.publish(&tracker, false, capturegap.RecoveryTimeout)
+	count, err = testutil.GatherAndCount(reg, stamp, observed)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "an unknown deficit is absent, never zero")
 }

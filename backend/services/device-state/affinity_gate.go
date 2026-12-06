@@ -19,11 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// errAffinityWriterNotBuilt is where an `on` pod stops once every startup check has passed: the
-// fenced bucket writers are not in this build, and a pod that reached this point
-// would otherwise serve with no projection at all.
+// errAffinityWriterNotBuilt keeps activation closed until the writer and fact
+// handoff have passed acceptance against the provisioned topology.
 var errAffinityWriterNotBuilt = errors.New("projection.deviceAffinity=on refused: the database boundary verified, " +
-	"but the fenced affinity bucket writers are not in this build")
+	"but the fenced writers and fact redelivery are not ready for activation")
 
 // affinityGate is what an `on` pod carries from its configuration into its managers: the legacy
 // role it must prove excluded, and the runtime login it serves as.
@@ -85,7 +84,7 @@ func (g *affinityGate) afterRdb(ctx context.Context, m *rdb.RdbManager) error {
 }
 
 // components is the `on` pod's broker oncreate callback: it verifies again — this runs on every
-// broker (re)start — and then refuses, since the writers are not built yet.
+// broker (re)start — and keeps activation closed.
 func (g *affinityGate) components(broker *messaging.NatsManager) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

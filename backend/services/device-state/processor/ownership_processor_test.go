@@ -14,6 +14,7 @@ import (
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	dmproto "github.com/devicechain-io/dc-device-management/proto"
+	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -23,9 +24,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type factAck struct{ acked int }
+type factAck struct {
+	acked int
+	delay time.Duration
+}
 
 func (a *factAck) Ack() error { a.acked++; return nil }
+
+func (a *factAck) NakWithDelay(delay time.Duration) error {
+	a.delay = delay
+	return nil
+}
+
+func TestAffinityNonOwnerDefersOwnershipFact(t *testing.T) {
+	api := &recordingApplier{err: model.ErrAffinityBucketUnowned}
+	ack := &factAck{}
+	msg := factMessage(t, "instance1.acme-tenant.device-ownership", messaging.MaxDeliver, ack)
+	(&OwnershipProcessor{Api: api}).handle(t.Context(), msg)
+	require.Zero(t, ack.acked)
+	require.Positive(t, ack.delay)
+}
 
 // recordingApplier records what the consumer asked of the projection, under which context.
 type recordingApplier struct {

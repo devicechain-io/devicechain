@@ -156,6 +156,8 @@ type natsAck struct{ nm *nats.Msg }
 
 func (a natsAck) Ack() error { return a.nm.Ack() }
 
+func (a natsAck) NakWithDelay(delay time.Duration) error { return a.nm.NakWithDelay(delay) }
+
 // InProgress restarts the message's ack-wait without acknowledging it.
 func (a natsAck) InProgress() error { return a.nm.InProgress() }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
@@ -76,4 +77,17 @@ func TestDeletionConsumerUsesSubjectTenantAndDisposesFacts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAffinityNonOwnerDefersDeletionFact(t *testing.T) {
+	data, err := entityevent.MarshalEntityDeletedEvent(&entityevent.EntityDeletedEvent{
+		EntityType: entity.TypeDevice, EntityToken: "truck-7", EntityId: 17, DeletedTime: time.Now(),
+	})
+	require.NoError(t, err)
+	api := &deletedApplier{err: model.ErrAffinityBucketUnowned}
+	ack := &factAck{}
+	msg := messaging.NewConsumedMessage("instance.tenant-a.entity-deleted", data, messaging.MaxDeliver, nil, ack)
+	(&DeletionProcessor{Api: api}).handle(t.Context(), msg)
+	require.Zero(t, ack.acked)
+	require.Positive(t, ack.delay)
 }

@@ -430,6 +430,12 @@ func exceptionGrant(g *grant, instance, area string) {
 		// holds no publish grant on any bucket it does not own.
 		ledger, _ := messaging.ProjectionPurgeLedger(instance)
 		g.api("STREAM.INFO." + ledger)
+		// Even without an affinity ledger the eraser must prove all the
+		// bucket feeds are absent before choosing its ordinary sweep.
+		_, buckets := messaging.ProjectionFeeds(instance, nil)
+		for _, bucket := range buckets {
+			g.api("STREAM.INFO." + bucket.Stream)
+		}
 		for _, st := range streams.All {
 			if st.Shape == streams.ShapeAdvisory {
 				continue
@@ -694,20 +700,21 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 		admin.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer,
 			"CONSUMER.CREATE."+consumer, "CONSUMER.CREATE."+consumer+".>", "CONSUMER.DURABLE.CREATE."+consumer)
 		relay.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer)
+		purge.api("STREAM.INFO."+feed.Stream, "STREAM.MSG.GET."+feed.Stream)
+		scan := feed.Stream + "." + messaging.ProjectionPurgeScanConsumer
+		purge.api("CONSUMER.INFO."+scan, "CONSUMER.CREATE."+scan+".>",
+			"CONSUMER.MSG.NEXT."+scan, "CONSUMER.DELETE."+scan)
 	}
 	for _, source := range sources {
 		consumer := source.Stream + "." + source.Durable
 		relay.api("CONSUMER.MSG.NEXT."+consumer, "STREAM.MSG.GET."+source.Stream)
 		relay.publish("$JS.ACK." + consumer + ".>")
-		purge.api("STREAM.INFO."+source.Stream, "STREAM.MSG.GET."+source.Stream)
-		scan := source.Stream + "." + messaging.ProjectionPurgeScanConsumer
-		purge.api("CONSUMER.INFO."+scan, "CONSUMER.CREATE."+scan+".>",
-			"CONSUMER.MSG.NEXT."+scan, "CONSUMER.DELETE."+scan)
 	}
 	for _, bucket := range buckets {
+		consumer := bucket.Stream + "." + bucket.Durable
 		admin.api("STREAM.CREATE." + bucket.Stream)
-		relay.api("STREAM.MSG.GET." + bucket.Stream)
-		relay.publish(bucket.Filter)
+		relay.api("STREAM.MSG.GET."+bucket.Stream, "CONSUMER.MSG.NEXT."+consumer)
+		relay.publish(bucket.Filter, "$JS.ACK."+consumer+".>")
 		purge.api("STREAM.PURGE." + bucket.Stream)
 		purge.publish(messaging.ProjectionBucketFenceFilter(bucket))
 	}

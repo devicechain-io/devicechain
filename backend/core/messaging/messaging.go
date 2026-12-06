@@ -451,6 +451,15 @@ func (m Message) Ack() error {
 	return m.ack.Ack()
 }
 
+// NakWithDelay releases the local reader slot and asks the broker to redeliver.
+func (m Message) NakWithDelay(delay time.Duration) error {
+	defer m.Release()
+	if n, ok := m.ack.(interface{ NakWithDelay(time.Duration) error }); ok {
+		return n.NakWithDelay(delay)
+	}
+	return errors.New("message delivery does not support a delayed negative acknowledgement")
+}
+
 // progressAcknowledger is the optional half of an Acknowledger that can tell the broker a
 // message is still being worked on, restarting its ack-wait clock without settling it.
 type progressAcknowledger interface {

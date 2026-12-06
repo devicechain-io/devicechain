@@ -36,6 +36,9 @@ func setAffinityPurgeTime(tx *gorm.DB, at time.Time) error {
 }
 
 func sweepAffinity(tx *gorm.DB, tenant string, epoch time.Time) (map[string]int64, error) {
+	if err := rdb.LockAffinityTenantPurge(tx, tenant); err != nil {
+		return nil, err
+	}
 	if err := setAffinityPurgeEpoch(tx, epoch); err != nil {
 		return nil, err
 	}
