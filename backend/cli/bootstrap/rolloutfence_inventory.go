@@ -25,6 +25,10 @@ import (
 type fencePod struct {
 	rolloutfence.Process
 	name, replicaSet, container string
+	// replicaSetUID is the controlling ReplicaSet of a Deployment Pod, empty for any
+	// other Pod. ready is the Pod's Ready condition. The replay preflight judges both.
+	replicaSetUID types.UID
+	ready         bool
 }
 
 type fenceInventory struct {
@@ -173,13 +177,16 @@ func listFencePods(ctx context.Context, kube kubernetes.Interface, instance stri
 	if err != nil {
 		return nil, fmt.Errorf("listing rollout fence ReplicaSets in %s: %w", ns, err)
 	}
-	type workload struct{ area, set string }
+	type workload struct {
+		area, set string
+		setUID    types.UID
+	}
 	byReplicaSet := make(map[types.UID]workload)
 	setsByDeployment := rolloutReplicaSetsByDeployment(replicaSets.Items)
 	for uid, d := range byUID {
 		for _, rs := range setsByDeployment[uid] {
 			if rs.UID != "" && fenceWorkloadController(rs, "Deployment") != nil {
-				byReplicaSet[rs.UID] = workload{area: d.Name, set: rs.Name}
+				byReplicaSet[rs.UID] = workload{area: d.Name, set: rs.Name, setUID: rs.UID}
 			}
 		}
 	}
@@ -218,6 +225,7 @@ func listFencePods(ctx context.Context, kube kubernetes.Interface, instance stri
 				return
 			}
 			p := observeFencePod(pod, area, w.set, container)
+			p.replicaSetUID = w.setUID
 			switch {
 			case job:
 				p.State = rolloutfence.ActiveJob
@@ -346,6 +354,9 @@ func observeFencePod(pod *corev1.Pod, area, set, container string) fencePod {
 	if pod.DeletionTimestamp != nil {
 		p.State = rolloutfence.Terminating
 	}
+	p.ready = slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 	return p
 }
 
