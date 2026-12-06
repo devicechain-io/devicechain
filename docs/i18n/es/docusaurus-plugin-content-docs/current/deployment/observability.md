@@ -416,6 +416,7 @@ resultado:
 | `JetStreamCaptureBacklogGrowing` | warning | El aviso temprano de `JetStreamCaptureBacklogWillOverflow`. El stream de captura, que guarda los eventos de los dispositivos MQTT hasta que `event-sources` los reenvía, se llenará en menos de veinte minutos al ritmo al que creció su atraso sin reenviar en los últimos cinco, y ese atraso es al menos el 10% del límite. El broker ya confirmó cada uno de esos eventos a su dispositivo, así que nada puede rechazarlos: una vez lleno, el stream descarta los más antiguos sin reenviar (`JetStreamDurableLostUnread`) y los dispositivos nunca se enteran. En una prueba de carga la alerta crítica saltó dos minutos antes de que empezara la pérdida; esta deja tiempo para añadir capacidad antes. | Los dispositivos publican más rápido de lo que `event-sources` reenvía. Añade ya réplicas de `event-sources`, cada una con su propia ventana de publicación, y revisa su CPU y `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}`. Si salta `JetStreamIngestBackpressureEngaged`, el consumidor lento está más abajo. Para ganar tiempo, sube `streamMaxBytes` junto con el volumen de JetStream. |
 | `JetStreamCaptureLeaderChanged` | warning | El stream de captura cambió de líder en los últimos 15 minutos durante la ingesta activa. La información del broker se consulta cada 30 segundos. Una elección entre muestras que vuelve al mismo broker puede pasar inadvertida. | Consulta `MqttCaptureGapSuspected` y el panel Ingest. Revisa la CPU y los logs del broker para detectar `Leader falling behind, stepping down` y comprueba si los líderes de captura e inbound-events comparten broker. Programa los reinicios planificados con poco tráfico. |
 | `MqttCaptureGapSuspected` | warning | Una elección del líder de captura MQTT con cobertura en modo fail-open tuvo un límite inferior conservador positivo en los últimos 15 minutos. | Consulta la estimación y la cobertura en Ingest. Revisa el líder y el cuórum de captura, así como los logs, la CPU y el almacenamiento del broker. Con `infrastructure.nats.mqttFailClosed` activado, la ingesta QoS 1 lee del almacén de mensajes MQTT y evita esta brecha de captura. |
+| `MqttCaptureGapUnestimated` | warning | Un incidente de captura MQTT en modo fail-open registrado en los últimos 15 minutos terminó sin estimación: el déficit de captura no se estabilizó en 20 segundos (`recovery_timeout`, normalmente un broker sobrecargado durante el cambio), no había un punto de control anterior (`no_checkpoint`), el muestreador perdió de vista los cambios de líder durante más tiempo del que puede estimar mientras los dispositivos publicaban (`advisory_interrupted`, una desconexión del broker o un relevo del muestreador) o un stream cambió durante el incidente. El número de eventos confirmados que la captura no registró es desconocido y puede ser grande. | Consulta en Ingest el déficit observado, que no es ni un límite inferior ni uno superior. Revisa la CPU del broker y el líder y el cuórum de captura, y concilia los dispositivos con los eventos almacenados en la ventana del incidente. Con `infrastructure.nats.mqttFailClosed` activado, la ingesta QoS 1 evita esta brecha de captura. |
 | `JetStreamReaderForeignDropped` | warning | El lector de captura de dispositivos descartó, en los últimos 15 minutos, mensajes guardados bajo un subject que no lee (`devicechain_*_jetstream_reader_foreign_dropped_total`). El broker le entrega todo el stream de captura, y el lector se queda solo con los subjects en los que los dispositivos publican telemetría. Una publicación de un dispositivo nunca llega ahí bajo otro subject, así que un mensaje descartado entró en el stream por otra vía, muy probablemente un consumidor push de otro stream cuyo subject de entrega es un subject de telemetría de dispositivo. No se reenvió nada y no falta ningún evento de dispositivo. Busca el consumidor push (`nats consumer ls` en cada stream) y la credencial que lo creó. event-sources registra el subject y la secuencia del primer mensaje que descarta. |
 | `FailedEventsSustained` | warning | Se han rechazado o no se han podido almacenar eventos a más de uno por segundo por un mismo motivo durante 15 minutos. Puede ser un solo dispositivo enviando a esa velocidad o muchos dispositivos fallando a la vez. | La etiqueta `reason` indica el motivo. Abre **Fallos de ingesta** en la consola (o consulta `failedEvents`) para ver los dispositivos y lo que dijo la plataforma: `unauthenticated` es una credencial incorrecta o ausente en muchos dispositivos, `device_not_found` son dispositivos nunca registrados o que envían un token equivocado, `not_gateway_child` es una pasarela que publica para dispositivos que no tiene, `api_call_failed` es un servicio de la plataforma que falla. No se reenvía nada: corrige la causa y los siguientes eventos de los dispositivos se aceptan. Consulta [Por qué no aparecen los datos de mi dispositivo](../guides/why-isnt-my-data-showing-up.md). |
 | `JetStreamStreamNearFull` | info | Un flujo que guarda registros para un operador, en lugar de mensajes que procesa un servicio, lleva 10 minutos por encima del 80% de su límite (en bytes o en mensajes). Son los registros de mensajes que fallaron (`failed-decode`, `failed-events`, `connector-dispatch.dead`), `max-deliveries`, y `dead-letters` mientras `user-management`, que guarda sus cartas muertas, no informe de que lo lee. Nada procesa lo que contienen, así que cuando se llenan descartan registros que nadie ha mirado. Los flujos que leen los servicios no se cubren: conservan una semana de historial que normalmente está cerca del límite, y las alertas de esta tabla vigilan a sus consumidores. | Busca qué lo está llenando: un decodificador que rechaza los mensajes de un dispositivo, eventos que no se pueden resolver o guardar, un conector cuyo destino rechaza todos los envíos. En `dead-letters`, comprueba que `user-management` está en marcha. Aumenta el límite solo si hay que conservar los registros más tiempo. La configuración predeterminada de Alertmanager de kube-prometheus-stack suprime las alertas `info`, así que enrútela explícitamente si la quiere recibir. `failed-events` lo lee el índice de eventos fallidos (event-management), así que mientras ese lector informa, esta alerta lo deja fuera y `JetStreamDurableUnreadNearFull` vigila el atraso del lector. |
@@ -425,12 +426,17 @@ resultado:
 Un muestreador por cuenta del broker y stream de captura compara los avances de secuencia del almacén
 MQTT y del stream de captura en cada elección observada. Conserva el punto de control anterior a la
 elección aunque fallen las lecturas y espera a que el nuevo líder se estabilice antes de guardar el
-resultado. El contador `devicechain_eventsources_mqtt_capture_gap_estimated_total` acumula las
-estimaciones centrales en el muestreador que las guarda. Ingest muestra el último incidente con
-cobertura en el intervalo seleccionado, con el punto medio y los dos límites debidos al desfase de
-muestreo. La métrica de baja precisión señala los incidentes en los que la mitad del ancho del
-intervalo supera el 10% del punto medio. Los límites se aplican a un conjunto de mensajes QoS 1 coincidente y estabilizado. Otros
-temas MQTT, niveles de QoS y escrituras todavía en curso pueden afectar al déficit de secuencias.
+resultado. Un líder recién elegido puede tener más escrituras en curso que el anterior y tardar
+segundos en aplicarlas, lo que parece una pérdida adicional hasta que llegan, así que un incidente
+estabilizado sigue afinándose durante 30 segundos: su estimación es el menor déficit observado y su
+límite inferior descuenta cuánto osciló el déficit entre lecturas sanas antes de la elección. Solo
+entonces el contador `devicechain_eventsources_mqtt_capture_gap_estimated_total` suma el límite
+inferior del incidente, en el muestreador que lo guarda. Ingest muestra el último incidente con
+cobertura en el intervalo seleccionado, con la estimación y los dos límites, en cuanto se estabiliza.
+La métrica de baja precisión señala los incidentes en los que la mitad del ancho del intervalo supera
+el 10% de la estimación. Los límites se aplican a un conjunto de mensajes QoS 1 coincidente y
+estabilizado. Otros temas MQTT, niveles de QoS y un líder nuevo cuyo retardo de aplicación siga siendo
+mayor que el del anterior pueden afectar todavía al déficit de secuencias.
 
 `MqttCaptureGapSuspected` usa el último límite inferior positivo y la hora del incidente. Un intervalo
 amplio que empieza en cero es inconcluyente. La serie
@@ -438,8 +444,20 @@ amplio que empieza en cero es inconcluyente. La serie
 los fallos de lectura o la cobertura incompleta tras un cambio de modo, un reinicio de secuencias o
 una recuperación sin puntos de control utilizables. La serie
 `devicechain_eventsources_mqtt_capture_gap_incident_coverage_status` conserva el último resultado de cobertura.
-Una desconexión del broker puede ocultar una
-elección que vuelva al mismo líder. `devicechain_eventsources_mqtt_capture_accounting_enabled` vale 1
+Una elección que termina sin estimación se conserva en
+`devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds` (la hora del incidente, con el
+motivo como etiqueta) y, cuando alguna lectura posterior a la elección era utilizable, en
+`devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences`, el déficit observado. Ingest
+la muestra como un incidente sin estimación y se dispara `MqttCaptureGapUnestimated`: la falta de
+estimación nunca se lee como ausencia de pérdida. Cada uno incrementa además
+`devicechain_eventsources_mqtt_capture_gap_unestimated_total` cuando se registra, y eso es lo que lee la
+alerta, así que un incidente que termina mucho después de empezar sigue avisando. Una desconexión del
+broker o un relevo del muestreador pueden ocultar una elección que devuelva la captura al mismo
+servidor, así que el intervalo que el muestreador no pudo vigilar se trata como un incidente propio: se
+estima cuando un punto de control lo delimita, se cierra en cero cuando el almacén MQTT no guardó nada
+en él y queda sin estimación en los demás casos. Una segunda elección mientras una estimación todavía
+se afina se mide junto con la primera desde el punto de control de esta, así que el límite provisional
+de la primera nunca se cuenta como definitivo. `devicechain_eventsources_mqtt_capture_accounting_enabled` vale 1
 cuando el muestreador activo tiene un intervalo comparable y 0 en los demás casos.
 
 Los límites son `streamMaxBytes` (los flujos de alto volumen), `streamMaxBytesCold` (los demás) y
@@ -1474,6 +1492,14 @@ historial de eventos almacenado no se ve afectado. La causa habitual es que la b
 servicio rechaza o falla las escrituras durante más tiempo que la ventana de reentrega. Revisa la
 base de datos y, en el registro de `device-state`, `Giving up on`, que indica la escritura y el
 dispositivo.
+
+`ProjectionRelaySourceDataLoss` (critical) solo existe en una instancia con la afinidad de
+device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en esta
+versión no puede dar servicio). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
+había guardado como avance desaparece de su flujo de origen, por retención o por una purga, y ningún
+borrado de inquilino registrado lo explica. El retransmisor detiene ese origen en lugar de saltarse
+trabajo que nunca entregó. Revisa los límites de retención y de almacenamiento del flujo de origen, y
+si algo lo purgó.
 
 ## Replicación {#replication}
 

@@ -100,7 +100,7 @@ func TestProfileSnapshotStoredKeysArePinned(t *testing.T) {
 	wantDecoderOutput := []string{"key", "expr", "map", "maxKeys", "prefix", "when"}
 	wantDecoderVector := []string{"expect", "input", "name"}
 	wantDecoderVectorInput := []string{"decoded", "fCnt", "fPort", "frameBase64", "frameHex", "json", "link"}
-	wantTop := []string{"commands", "configuration", "decoder", "location", "metrics", "rules"}
+	wantTop := []string{"capabilityBindings", "commands", "configuration", "decoder", "location", "metrics", "rules"}
 
 	enum := datatypes.JSON([]byte(`["LOW","HIGH"]`))
 	encoder := datatypes.JSON([]byte(`{"fPort":1,"fields":[{"const":"01"}]}`))
@@ -146,6 +146,11 @@ func TestProfileSnapshotStoredKeysArePinned(t *testing.T) {
 			ExpectedAccuracyMeters:        &accuracy,
 			ExpectedUpdateIntervalSeconds: &interval,
 		},
+		CapabilityBindings: []ProfileCapabilityBinding{{
+			CapabilityIRI: "https://devicechain.io/vocab/lighting#dimLevel", Role: "setpoint",
+			EndpointKey: "dim", EndpointKind: "CONFIGURATION_KEY", ValueType: "DOUBLE",
+			Unit: "%", PackID: "devicechain-lighting", PackVersion: "1",
+		}},
 		Configuration: []ConfigurationKey{{Key: "mode", ValueType: "STRING", Description: "d"}},
 		Decoder:       fullDecoderDocument(t),
 	}
@@ -190,6 +195,12 @@ func TestProfileSnapshotStoredKeysArePinned(t *testing.T) {
 		t.Fatalf("configuration is not a one-element list of objects: %v", err)
 	}
 	checkKeys(t, "a stored configuration key", cfg[0], wantConfiguration)
+	var bindings []map[string]json.RawMessage
+	if err := json.Unmarshal(doc["capabilityBindings"], &bindings); err != nil || len(bindings) != 1 {
+		t.Fatalf("capabilityBindings is not a one-element list of objects: %v", err)
+	}
+	checkKeys(t, "a stored capability binding", bindings[0],
+		[]string{"capabilityIri", "endpointKey", "endpointKind", "packId", "packVersion", "role", "unit", "valueType"})
 
 	var dec map[string]json.RawMessage
 	if err := json.Unmarshal(doc["decoder"], &dec); err != nil {

@@ -156,6 +156,8 @@ type natsAck struct{ nm *nats.Msg }
 
 func (a natsAck) Ack() error { return a.nm.Ack() }
 
+func (a natsAck) NakWithDelay(delay time.Duration) error { return a.nm.NakWithDelay(delay) }
+
 // InProgress restarts the message's ack-wait without acknowledging it.
 func (a natsAck) InProgress() error { return a.nm.InProgress() }
 
@@ -1546,6 +1548,9 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, msgs ...Me
 		// deadline publishes nothing; it states the rule here instead of relying
 		// on the client's internals alone.
 		err := pctx.Err()
+		if err == nil {
+			err = msgs[i].spendLiveReadingCredit(w.nmgr.nc, nm)
+		}
 		if err == nil {
 			// Timed around the request alone (and its in-process re-sends), success or
 			// failure: a publish the expired-deadline guard above never sent is not a

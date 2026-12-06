@@ -205,6 +205,51 @@ func TestRetentionUsesInsertionTimeAndCapsDurableRows(t *testing.T) {
 	require.Equal(t, "new", rows[0].EffectID)
 }
 
+func TestRetentionCapacityAndAppendPruneAreTenantLocal(t *testing.T) {
+	for _, test := range []string{"capacity", "prune"} {
+		t.Run(test, func(t *testing.T) {
+			db := journalDB(t)
+			require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+			j := &Journal{db: db, maxRows: 2, metrics: &metrics{
+				dropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dropped"}, []string{"stage", "reason"}),
+			}}
+			a := core.WithTenant(context.Background(), "A")
+			b := core.WithTenant(context.Background(), "B")
+			appendRows := func(ctx context.Context, tenant string, stage Stage, ids ...string) {
+				t.Helper()
+				var rows []Row
+				for _, id := range ids {
+					rows = append(rows, Row{TenantId: tenant, Stage: stage, EffectID: id})
+				}
+				require.NoError(t, j.append(ctx, tenant, rows))
+			}
+			effects := func(ctx context.Context) []string {
+				t.Helper()
+				var ids []string
+				require.NoError(t, db.DB(ctx).Model(&Row{}).Order("effect_id").Pluck("effect_id", &ids).Error)
+				return ids
+			}
+			if test == "prune" {
+				old := time.Now().Add(-8 * 24 * time.Hour)
+				for _, tenant := range []string{"A", "B"} {
+					require.NoError(t, db.DB(core.WithTenant(context.Background(), tenant)).
+						Create(&Row{TenantId: tenant, Stage: StageCommandEnqueue, EffectID: "old", InsertedAt: &old}).Error)
+				}
+			}
+			appendRows(a, "A", StageCommandEnqueue, "a1", "a2", "a3")
+			require.Equal(t, []string{"a1", "a2"}, effects(a))
+			require.Equal(t, float64(1), testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandEnqueue), "retention_limit")))
+			if test == "prune" {
+				require.Equal(t, []string{"old"}, effects(b), "A's append prunes only A")
+				return
+			}
+			appendRows(b, "B", StageCommandDispatch, "b1")
+			require.Equal(t, []string{"b1"}, effects(b), "B retains capacity even after A fills its own")
+			require.Zero(t, testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandDispatch), "retention_limit")))
+		})
+	}
+}
+
 func TestJournalUsesSeparateBoundedPostgresPool(t *testing.T) {
 	db, err := gorm.Open(postgres.Open("host=localhost user=postgres dbname=shadow_fixture"), &gorm.Config{DisableAutomaticPing: true})
 	require.NoError(t, err)

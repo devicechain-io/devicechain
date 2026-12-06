@@ -431,17 +431,18 @@ func TestAHandlerWithNoLedgerCountsAtThePlatformDefault(t *testing.T) {
 // The manager builds the handler's ledger from the instance document's allowance, and a
 // document that carries none means the platform default rather than zero.
 func TestManagerWiresTheTenantAllowance(t *testing.T) {
-	build := func(t *testing.T, max int) *GraphQLManager {
+	build := func(t *testing.T, max int, resolve func(string) int) *GraphQLManager {
 		ms := &core.Microservice{InstanceId: "test", FunctionalArea: "allowance"}
 		ms.UseMetricsRegistry(prometheus.NewRegistry())
 		ms.InstanceConfiguration.Infrastructure.GraphQL.MaxSubscriptionsPerTenant = max
 		gate := core.NewReadinessGate()
 		gate.MarkReadyWithoutAuthSurface()
 		gql := &GraphQLManager{
-			Microservice: ms,
-			Schema:       MustParseSchema(limitsSchema, &limitsResolver{entered: make(chan int64, 8)}),
-			Gate:         gate,
-			Port:         ephemeralPort,
+			Microservice:          ms,
+			Schema:                MustParseSchema(limitsSchema, &limitsResolver{entered: make(chan int64, 8)}),
+			Gate:                  gate,
+			Port:                  ephemeralPort,
+			SubscriptionAllowance: resolve,
 		}
 		require.NoError(t, gql.ExecuteInitialize(context.Background()))
 		require.NoError(t, gql.ExecuteStart(context.Background()))
@@ -452,7 +453,7 @@ func TestManagerWiresTheTenantAllowance(t *testing.T) {
 	}
 
 	t.Run("configured", func(t *testing.T) {
-		ledger := build(t, 2).subscriptions.Occupancy
+		ledger := build(t, 2, nil).subscriptions.Occupancy
 		for i := 0; i < 2; i++ {
 			_, err := ledger.Admit(context.Background(), "acme")
 			require.NoError(t, err)
@@ -460,8 +461,20 @@ func TestManagerWiresTheTenantAllowance(t *testing.T) {
 		_, err := ledger.Admit(context.Background(), "acme")
 		require.Error(t, err)
 	})
+	t.Run("tier", func(t *testing.T) {
+		gql := build(t, 2, func(tenant string) int {
+			require.Equal(t, "acme", tenant)
+			return 1
+		})
+		ledger := gql.subscriptions.Occupancy
+		release, err := ledger.Admit(context.Background(), "acme")
+		require.NoError(t, err)
+		defer release()
+		_, err = ledger.Admit(context.Background(), "acme")
+		require.ErrorContains(t, err, "subscriptions per tenant")
+	})
 	t.Run("absent", func(t *testing.T) {
-		ledger := build(t, 0).subscriptions.Occupancy
+		ledger := build(t, 0, nil).subscriptions.Occupancy
 		_, err := ledger.Admit(context.Background(), "acme")
 		require.NoError(t, err, "an instance document with no allowance refused the first subscription")
 	})
@@ -691,4 +704,27 @@ func TestTheManagerKeepsItsSharedPlacesAliveAndGivesThemBackOnStop(t *testing.T)
 		_, err := other.Admit(context.Background(), "acme")
 		require.NoError(t, err, "place %d was not given back by the stop", i+1)
 	}
+}
+
+func TestSubscriptionLedgerAppliesTierAllowanceWithPlatformFallback(t *testing.T) {
+	ceilings := map[string]int{"small": 1, "large": 3, "invalid": -1}
+	ledger := newSubscriptionLedger(nil, 2, 0, func(tenant string) int { return ceilings[tenant] })
+	ctx := context.Background()
+	check := func(tenant string, cap int) {
+		t.Helper()
+		for i := 0; i < cap; i++ {
+			release, err := ledger.Admit(ctx, tenant)
+			require.NoError(t, err)
+			t.Cleanup(release)
+		}
+		_, err := ledger.Admit(ctx, tenant)
+		require.ErrorContains(t, err, "subscriptions per tenant")
+	}
+	check("small", 1)
+	check("large", 3)
+	check("existing", 2)
+	check("invalid", 2)
+	ceilings["large"] = 1
+	_, err := ledger.Admit(ctx, "large")
+	require.ErrorContains(t, err, "subscriptions per tenant")
 }

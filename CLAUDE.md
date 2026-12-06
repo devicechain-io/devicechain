@@ -131,10 +131,11 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               restore that lost the login or the Secrets is named and repaired by
                               `dcctl upgrade`; and, since v1.12, that a published intent is evaluated in
                               SHADOW exactly as a ledger of the planted fleet says (status, plans, STATUS
-                              journal, shadow report), that nothing is actuated (no bulk change, line,
+                              journal, shadow report, and since v1.13 the events feed, whose polls write
+                              nothing), that nothing is actuated (no bulk change, line,
                               command or desired-record write), that retiring it leaves the devices alone
                               (S6), and that a disabled area evaluates nothing and ticks again when
-                              re-enabled (S7); twenty-six planted defects (N1-N24), each judged by the
+                              re-enabled (S7); twenty-seven planted defects (N1-N25), each judged by the
                               same function as the clean run and each marked per expectation at the commit
                               it ran on, and `selftest` feeds every judge recorded good and bad evidence
                               with no cluster. DC_INTENT_RIG_REQUIRE_ALL defaults to 1: a skipped stage
@@ -289,6 +290,13 @@ done
 "$root/hack/check-go-mod-tidy.sh" || rc=1
 exit "$rc"
 ```
+
+🔴 **Then run `hack/pre-pr.sh` before pushing.** A green per-module gate says nothing about the repo-wide
+guards (data-access, docs ADR/locale parity, sdldesc, published SDL, apiprobe sweeps, core/test repo scanners,
+the purge catalog, ci-select, release notes, alert runbooks, dashboards, egress, helm, shellcheck/actionlint);
+it runs CI's own commands for those, selected by the diff against origin/main (`--all` forces every one,
+`--list` names them), and a check whose tool is missing prints SKIP — not verified, CI will still run it.
+Under mcp-gate the same script is the `run_prepr` tool (offline container: no helm/node/shellcheck there).
 
 This sweep and the `go` CI job now cover the same set, and they do so for the same reason: both
 derive the module list from `go.work` rather than from a glob of directory names. That was not

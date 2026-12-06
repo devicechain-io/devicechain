@@ -335,7 +335,7 @@ func TestIntegrationReplayRechecksDeviceWhileHoldingFence(t *testing.T) {
 	event.SenderPrincipalKind = &direct
 	locked := false
 	replay := FailedReplay{
-		API: api, Instance: "inst", Ceiling: core.StaticCeiling(10, 10),
+		API: api, Instance: "inst", Ceiling: fixedReplayCeiling(1, 10, 10),
 		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
 			require.Equal(t, messaging.ReplayDeviceLock(tenant, "dev"), key)
 			locked = true

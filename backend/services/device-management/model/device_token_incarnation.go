@@ -51,15 +51,23 @@ func (api *Api) DeviceTokenGeneration(ctx context.Context, device *Device) (Devi
 	return api.deviceTokenGeneration(ctx, device.TenantId, device.Token, device.ID)
 }
 
-// DeviceTokenIsCurrent verifies the memo's device with a primary-key lookup of its ID.
-func (api *Api) DeviceTokenIsCurrent(ctx context.Context, device *Device) (bool, error) {
-	var row Device
-	err := api.RDB.DB(ctx).Select("id").Where("tenant_id = ? AND token = ?", device.TenantId, device.Token).
-		Take(&row, device.ID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
+// CurrentDeviceTokens reads, with ONE statement, which of a tenant's devices still exist and
+// the token each holds now, keyed by device ID. A device absent from the answer no longer
+// exists. The resolver asks it for every device whose events wait on the same read
+// (processor.deviceCurrentReads), so its cost is per read, not per event.
+func (api *Api) CurrentDeviceTokens(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
+	var rows []Device
+	if len(ids) > 0 {
+		if err := api.RDB.DB(ctx).Select("id", "token").Where("tenant_id = ? AND id IN ?", tenant, ids).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
 	}
-	return err == nil, err
+	tokens := make(map[uint]string, len(rows))
+	for _, row := range rows {
+		tokens[row.ID] = row.Token
+	}
+	return tokens, nil
 }
 
 type deviceGenerationInvalidator func(tenant, token string)

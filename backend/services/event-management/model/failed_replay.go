@@ -79,6 +79,9 @@ type ReplayCutoff struct {
 func (ReplayCutoff) AuditExempt() bool { return true }
 
 func (api *Api) RecordReplayCutoff(ctx context.Context, cutoff ReplayCutoff) error {
+	if cutoff.Generation == replayQuotaFenceGeneration {
+		return errors.New("replay cutoff uses the reserved quota holder fence generation")
+	}
 	return api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&cutoff).Error
 }
 
@@ -89,6 +92,9 @@ func (api *Api) ReplaySourceCovered(ctx context.Context, route string, generatio
 
 func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64) (ReplayCutoff, bool, error) {
 	var cutoff ReplayCutoff
+	if generation == replayQuotaFenceGeneration {
+		return cutoff, false, nil
+	}
 	result := api.RDB.DB(ctx).
 		Where("route = ? AND generation = ?", route, generation).Limit(1).Find(&cutoff)
 	return cutoff, result.RowsAffected == 1, result.Error
@@ -96,7 +102,7 @@ func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64
 
 func (api *Api) ReplayCutoffs(ctx context.Context) ([]ReplayCutoff, error) {
 	var cutoffs []ReplayCutoff
-	err := api.RDB.DB(ctx).Find(&cutoffs).Error
+	err := api.RDB.DB(ctx).Where("generation <> ?", replayQuotaFenceGeneration).Find(&cutoffs).Error
 	return cutoffs, err
 }
 
@@ -140,12 +146,15 @@ func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, sour
 	return res.RowsAffected == 1, res.Error
 }
 
-// ReplayBudget is locked by every admission and item claim for the same tenant.
+// ReplayBudget is locked by every admission and item claim for the same tenant. Readings are
+// counted by the reading quota (replay_quota.go); the row's reading_* columns are no longer
+// read or written. Dry runs have their own allowance so that previews, however many replicas
+// serve them, never spend the submission allowance or each other's.
 type ReplayBudget struct {
 	TenantId  string       `gorm:"primaryKey;size:128"`
 	Admission ReplayBucket `gorm:"embedded;embeddedPrefix:admission_"`
 	Attempt   ReplayBucket `gorm:"embedded;embeddedPrefix:attempt_"`
-	Reading   ReplayBucket `gorm:"embedded;embeddedPrefix:reading_"`
+	DryRun    ReplayBucket `gorm:"embedded;embeddedPrefix:dry_run_"`
 }
 
 func (ReplayBudget) AuditExempt() bool { return true }
@@ -326,9 +335,13 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		item.Generation++
 		item.ClaimUntil = now.Add(30 * time.Second)
 		claimCtx := ReplayWorkerContext(ctx, item.JobID)
-		if err := tx.WithContext(claimCtx).Model(&ReplayItem{}).Where("job_id = ? AND position = ?", item.JobID, item.Position).
-			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil}).Error; err != nil {
-			return err
+		// Settlement can win after the read above. Recheck the pending generation in
+		// the update so an expired claim cannot take an item that has just settled.
+		updated := tx.WithContext(claimCtx).Model(&ReplayItem{}).
+			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation-1, ReplayPending).
+			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil})
+		if updated.Error != nil || updated.RowsAffected == 0 {
+			return updated.Error
 		}
 		if err := tx.Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
 			"attempt_at": budget.Attempt.At, "attempt_tokens": budget.Attempt.Tokens,
@@ -357,24 +370,25 @@ func (api *Api) DebitReplayAdmission(ctx context.Context) error {
 	})
 }
 
+// DebitReplayDryRun bounds dry runs across replicas with an allowance of their own.
+func (api *Api) DebitReplayDryRun(ctx context.Context) error {
+	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		budget, now, err := lockReplayBudget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !budget.DryRun.Debit(now, 1, 10, 1) {
+			return ErrReplayAdmissionLimited
+		}
+		return tx.Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
+			"dry_run_at": budget.DryRun.At, "dry_run_tokens": budget.DryRun.Tokens,
+		}).Error
+	})
+}
+
 // ReplayWorkerContext attributes worker state transitions to the durable job.
 func ReplayWorkerContext(ctx context.Context, jobID string) context.Context {
 	return rdb.WithAuditActor(ctx, "failed-event-replay:"+jobID)
-}
-
-// DebitIngestReadings accounts for new live and replay readings in the same tenant row.
-func DebitIngestReadings(ctx context.Context, tx *gorm.DB, rate float64, burst, readings int) (bool, error) {
-	if rate <= 0 || burst <= 0 || readings > burst {
-		return false, nil
-	}
-	budget, now, err := lockReplayBudget(ctx, tx)
-	if err != nil || !budget.Reading.Debit(now, rate, float64(burst), float64(readings)) {
-		return false, err
-	}
-	err = tx.WithContext(ctx).Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
-		"reading_at": budget.Reading.At, "reading_tokens": budget.Reading.Tokens,
-	}).Error
-	return err == nil, err
 }
 
 // SettleReplayItem compares the claim generation so a slow worker cannot settle another

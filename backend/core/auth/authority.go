@@ -104,6 +104,10 @@ const (
 	// identity. Neither is in the viewer baseline.
 	MemberRead  Authority = "member:read"
 	MemberWrite Authority = "member:write"
+	// MemberVerify is reserved for dashboard-management's internal query. It has no role tier.
+	MemberVerify Authority = "member:verify"
+	// ShareLinkRead is reserved for dashboard-management's share-link peers.
+	ShareLinkRead Authority = "share-link:read"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -139,6 +143,14 @@ const (
 	// previous-release user-management pod refuses a role containing a name it does not
 	// know, even when the edit changes something unrelated to that authority.
 	FleetOperate Authority = "fleet:operate"
+
+	// FleetExportEvidence will permit a whole-tenant human member to download a signed
+	// bulk-change evidence file (Preview). It is RESERVED in v1.13: nothing checks it yet,
+	// so naming it in a role grants nothing. It ships a minor before anything checks it,
+	// for the reason fleet:operate did: role writes validate the whole authority set, so a
+	// previous-release user-management pod refuses a role containing a name it does not
+	// know. No OAuth ceiling or service token may carry it.
+	FleetExportEvidence Authority = "fleet:export-evidence"
 
 	// ControlHold permits placing, renewing, releasing and reading control holds (Preview
 	// from v1.11): a person's recorded claim on a device's, or a published group version's,
@@ -548,6 +560,7 @@ var vocabulary = map[Authority]Tiers{
 	// it is not simply state:read is on the constant.
 	StateDemote:           tenant,
 	FleetOperate:          tenant,
+	FleetExportEvidence:   tenant,
 	ControlHold:           tenant,
 	LocationRead:          tenant,
 	LocationInstalledRead: tenant,
@@ -600,8 +613,15 @@ func ValidAuthority(s string) bool {
 	if Authority(s) == AuthorityAll {
 		return true
 	}
+
 	_, ok := vocabulary[Authority(s)]
 	return ok
+}
+
+// ValidServiceAuthority includes capabilities reserved to inter-service tokens.
+// The mint ceiling separately limits which caller may name each capability.
+func ValidServiceAuthority(s string) bool {
+	return Authority(s) == MemberVerify || Authority(s) == ShareLinkRead || ValidAuthority(s)
 }
 
 // TiersOf returns the set of tiers an authority belongs to. It reports ok=false for

@@ -30,6 +30,9 @@ func TestServiceTokenHandlerEnforcesCeilingBeforeSigning(t *testing.T) {
 		{"event-management", auth.AuthorityAll, "event-management", auth.CeilingWildcard, http.StatusForbidden, 0},
 		{"unknown-service", auth.DeviceRead, auth.UnknownCallerLabel, auth.CeilingUnknownCaller, http.StatusForbidden, 0},
 		{"event-processing", auth.CommandWrite, "event-processing", auth.CeilingWithin, http.StatusOK, 1},
+		{"dashboard-management", auth.MemberVerify, "dashboard-management", auth.CeilingWithin, http.StatusOK, 1},
+		{"device-management", auth.MemberVerify, "device-management", auth.CeilingOver, http.StatusForbidden, 0},
+		{"dashboard-management", auth.MemberRead, "dashboard-management", auth.CeilingOver, http.StatusForbidden, 0},
 	}
 
 	observers := map[string]*ServiceCeilingObserver{

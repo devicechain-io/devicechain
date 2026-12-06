@@ -34,6 +34,14 @@ import (
 // to watch. A pass only plants while the tenant row still says purging, and completion is
 // the act that removes that row, so there is no pass in which re-opening is wrong.
 //
+// 🔴 BUT ONLY A LIFTED ROW IS WRITTEN. The conflict arm carries the state-change predicate
+// (completed_at IS NOT NULL), so a pass that finds its fence already standing leaves the
+// row as it is. Without it every pass of every open purge — open for the settle window plus
+// the token hold, 12 hours by default, ticking once a minute per replica — rewrote a row
+// whose completed_at was already NULL, a new tuple version and its WAL in every area schema,
+// on an otherwise idle instance. The device-state affinity routine (rdb.AffinityPlantFence)
+// carries the same predicate.
+//
 // Passes repeat because a writer already inside its transaction when the fence landed
 // still commits, so a first sweep can leave rows a later one collects — which is why
 // completion requires the settle window rather than a single clean scan.
@@ -61,10 +69,30 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 				return perr
 			}
 		}
+		affinity, err := affinityPurgeEnabled(tx, plan)
+		if err != nil {
+			return fmt.Errorf("checking the device-state purge mode: %w", err)
+		}
 		for _, schema := range schemas {
+			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := rdb.LockAffinityTenantPurge(tx, tenant); err != nil {
+					return err
+				}
+				if err := setAffinityPurgeEpoch(tx, planted); err != nil {
+					return err
+				}
+				if err := setAffinityPurgeTime(tx, now); err != nil {
+					return err
+				}
+				if err := tx.Exec(`SELECT "device-state".`+rdb.AffinityPlantFence+`(?::pg_catalog.text)`, tenant).Error; err != nil {
+					return fmt.Errorf("planting the erasure fence in %q: %w", schema, err)
+				}
+				continue
+			}
 			stmt := fmt.Sprintf(
-				`INSERT INTO %q.%s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
-					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL`, schema, rdb.FenceTable)
+				`INSERT INTO %[1]q.%[2]s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
+					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL `+
+					`WHERE %[2]s.completed_at IS NOT NULL`, schema, rdb.FenceTable)
 			if e := tx.Exec(stmt, tenant, planted, now.UTC()).Error; e != nil {
 				return fmt.Errorf("planting the erasure fence in %q: %w", schema, e)
 			}
@@ -122,7 +150,23 @@ func LiftFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, at t
 				return perr
 			}
 		}
+		affinity, err := affinityPurgeEnabled(tx, plan)
+		if err != nil {
+			return fmt.Errorf("checking the device-state purge mode: %w", err)
+		}
 		for _, schema := range schemas {
+			if affinity && schema == rdb.AffinityPurgeSchema {
+				if err := rdb.LockAffinityTenantPurge(tx, tenant); err != nil {
+					return err
+				}
+				if err := setAffinityPurgeTime(tx, at); err != nil {
+					return err
+				}
+				if err := tx.Exec(`SELECT "device-state".`+rdb.AffinityLiftFence+`(?::pg_catalog.text)`, tenant).Error; err != nil {
+					return fmt.Errorf("lifting the erasure fence in %q: %w", schema, err)
+				}
+				continue
+			}
 			stmt := fmt.Sprintf(
 				`UPDATE %q.%s SET completed_at = ? WHERE token = ? AND completed_at IS NULL`,
 				schema, rdb.FenceTable)

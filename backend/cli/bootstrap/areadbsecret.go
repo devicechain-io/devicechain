@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -128,8 +129,8 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 }
 
 // areaDatabaseLogins is ensureAreaDatabaseSecrets on the run's cluster. Indirected so the
-// steps that call it can be driven without one; it is reached only when the instance runs an
-// area-bound relational area, so an instance that runs none opens no client for it.
+// steps that call it can be driven without one. An instance that needs no separate logins
+// opens no client for it.
 var areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
 	if len(want) == 0 {
 		return nil, nil
@@ -195,16 +196,21 @@ func withAreaDatabaseLoginGenerations(vals map[string]interface{}, gens map[stri
 	inst["areaDatabaseLoginGenerations"] = m
 }
 
-// areaDatabaseSecretValues names, for instance.areaDatabaseSecrets, the Secret dcctl writes for
-// every area that signs in as a login of its own, whether this instance runs it or not: the chart
-// reads an entry only for an enabled area, and naming all of them keeps a run that enables the area
-// later (or a values overlay that does) from rendering into the refusal for a login dcctl does
-// provision.
+// areaDatabaseSecretValues names the Secrets dcctl writes under instance.areaDatabaseSecrets.
+// It includes the unconditional area login names for all profiles and the two device-state
+// names when the chart will wire affinity credentials.
 func areaDatabaseSecretValues(st *State) map[string]interface{} {
 	areas := config.AreaDatabaseLoginAreas()
 	out := make(map[string]interface{}, len(areas))
 	for _, a := range areas {
 		out[a] = areaDatabaseSecretName(st.Instance, a)
+	}
+	if hasAreaLogin(st, deviceStateArea) {
+		enabled, err := instanceAreas(st)
+		if err == nil && slices.Contains(enabled, functionalarea.DeviceState) {
+			out[deviceStateArea] = areaDatabaseSecretName(st.Instance, deviceStateArea)
+			out[deviceStateOwnerArea] = areaDatabaseSecretName(st.Instance, deviceStateOwnerArea)
+		}
 	}
 	return out
 }
@@ -226,6 +232,9 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 	ns := InstanceNamespace(st.Instance)
 	areas := make([]string, 0, len(st.mintedAreaLogins))
 	for a := range st.mintedAreaLogins {
+		if a == deviceStateOwnerArea || isFenceLogin(a) {
+			continue // Neither is a Deployment's login: the affinity bootstrap Job, or the fence control path.
+		}
 		areas = append(areas, a)
 	}
 	slices.Sort(areas)

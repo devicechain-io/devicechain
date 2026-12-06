@@ -91,6 +91,7 @@ backend/core/natsauth/identity_account_test.go
 backend/core/rdb/partialupdatetest/savescan_test.go
 backend/core/replication/replication.go
 backend/core/resolvedevent/state_claim_test.go
+backend/core/rolloutfence/owner_test.go
 backend/core/ruletest/scenario.go
 backend/core/ruletest/scenario_test.go
 backend/core/secrets/selftest_rig_message_test.go
@@ -127,6 +128,7 @@ backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/boundary_test.go
 backend/services/automation/graphql/limits_test.go
 backend/services/automation/model/evaluate_test.go
+backend/services/automation/model/feed_roll_integration_test.go
 backend/services/automation/seamclient/documents_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
@@ -136,6 +138,7 @@ backend/services/command-delivery/model/control_evidence_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
 backend/services/device-management/config/chart_floor_test.go
+backend/services/device-management/evidencekeys/keyring_test.go
 backend/services/device-management/graphql/console_picker_documents_test.go
 backend/services/device-management/graphql/profile_configuration_declaration_test.go
 backend/services/device-management/model/attribute_writer_self_test.go

@@ -13,11 +13,14 @@ import (
 	"sync"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/semantic"
+	"github.com/devicechain-io/dc-microservice/semantic/capability"
 	"github.com/devicechain-io/dc-microservice/semantic/packs"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 // This file is the semantic layer's write path: a tenant's context (which vocabulary packs it
@@ -44,6 +47,21 @@ var shippedPacks = sync.OnceValue(func() []packMeta {
 		out = append(out, packMeta{ID: p.ID, Prefix: p.Prefix, Namespace: p.Namespace, Version: p.Version})
 	}
 	return out
+})
+
+var lightingCapabilityPack = &semantic.Pack{
+	ID: capability.LightingPackID, Version: capability.LightingPackVersion, Prefix: capability.LightingPrefix,
+	Namespace: strings.TrimSuffix(capability.DimLevel, "dimLevel"),
+}
+
+// The capability pack uses the same namespace and enablement rules as the
+// ontology packs. Its role definitions live in the capability contract.
+var deviceSemanticRegistry = sync.OnceValue(func() *semantic.Registry {
+	reg, err := semantic.NewRegistry(append(packs.All(), lightingCapabilityPack), packs.Unit)
+	if err != nil {
+		panic(err)
+	}
+	return reg
 })
 
 // packOf returns the pack whose namespace contains iri.
@@ -79,8 +97,12 @@ func SemanticCURIE(iri string, custom map[string]string) string {
 // one. An empty context enables nothing, so every binding is refused until a context exists:
 // the layer is opt-in per tenant.
 func (api *Api) tenantSemanticContext(ctx context.Context) (*SemanticContext, error) {
+	return readTenantSemanticContext(api.RDB.DB(ctx))
+}
+
+func readTenantSemanticContext(db *gorm.DB) (*SemanticContext, error) {
 	var rows []SemanticContext
-	if err := api.RDB.DB(ctx).Limit(1).Find(&rows).Error; err != nil {
+	if err := db.Limit(1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -140,12 +162,27 @@ func tenantContextOf(c *SemanticContext) (semantic.TenantContext, error) {
 	return semantic.TenantContext{EnabledPacks: append([]string(nil), c.EnabledPacks...), CustomPrefixes: custom}, nil
 }
 
+func ontologyContext(tc semantic.TenantContext) semantic.TenantContext {
+	if !containsString(tc.EnabledPacks, capability.LightingPackID) {
+		return tc
+	}
+	enabled := make([]string, 0, len(tc.EnabledPacks)-1)
+	for _, pack := range tc.EnabledPacks {
+		if pack != capability.LightingPackID {
+			enabled = append(enabled, pack)
+		}
+	}
+	tc.EnabledPacks = enabled
+	return tc
+}
+
 func (api *Api) tenantValidatorContext(ctx context.Context) (semantic.TenantContext, error) {
 	c, err := api.tenantSemanticContext(ctx)
 	if err != nil {
 		return semantic.TenantContext{}, err
 	}
-	return tenantContextOf(c)
+	tc, err := tenantContextOf(c)
+	return ontologyContext(tc), err
 }
 
 // SetSemanticContext replaces the caller tenant's semantic context.
@@ -176,25 +213,55 @@ func (api *Api) SetSemanticContext(ctx context.Context, request *SemanticContext
 		}
 	}
 	next := semantic.TenantContext{EnabledPacks: enabled, CustomPrefixes: custom}
-	if err := packs.MustDefault().ValidateContext(next); err != nil {
+	reg := packs.MustDefault()
+	if containsString(enabled, capability.LightingPackID) {
+		if !api.ProfileCapabilitiesEnabled {
+			return nil, capabilityError(capability.DependencyUnavailable, "profile capability authoring is disabled")
+		}
+		reg = deviceSemanticRegistry()
+	}
+	if err := reg.ValidateContext(next); err != nil {
 		return nil, semanticRefusal("", err)
 	}
 
-	row, err := api.tenantSemanticContext(ctx)
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
+	var stored *SemanticContext
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Hold the profile activation lock through the live-binding check and context commit.
+		if err := lockTenantCreates(tx, tenant, "active_rules"); err != nil {
+			return err
+		}
+		var err error
+		stored, err = writeSemanticContext(tx, next)
+		return err
+	})
+	return stored, err
+}
+
+func writeSemanticContext(tx *gorm.DB, next semantic.TenantContext) (*SemanticContext, error) {
+	row, err := readTenantSemanticContext(tx)
 	if err != nil {
 		return nil, err
 	}
-	if err := api.refuseOrphaningContext(ctx, next); err != nil {
+	checkCapabilities := containsString(row.EnabledPacks, capability.LightingPackID) &&
+		!containsString(next.EnabledPacks, capability.LightingPackID)
+	if err := refuseOrphaningContext(tx, next, checkCapabilities); err != nil {
 		return nil, err
 	}
 
-	versions := make(map[string]string, len(enabled))
+	versions := make(map[string]string, len(next.EnabledPacks))
 	for _, p := range shippedPacks() {
-		if containsString(enabled, p.ID) {
+		if containsString(next.EnabledPacks, p.ID) {
 			versions[p.ID] = p.Version
 		}
 	}
-	customJSON, err := json.Marshal(custom)
+	if containsString(next.EnabledPacks, capability.LightingPackID) {
+		versions[capability.LightingPackID] = capability.LightingPackVersion
+	}
+	customJSON, err := json.Marshal(next.CustomPrefixes)
 	if err != nil {
 		return nil, err
 	}
@@ -203,13 +270,13 @@ func (api *Api) SetSemanticContext(ctx context.Context, request *SemanticContext
 		return nil, err
 	}
 
-	row.EnabledPacks = rdb.Anchors(enabled)
+	row.EnabledPacks = rdb.Anchors(next.EnabledPacks)
 	row.CustomPrefixes = datatypes.JSON(customJSON)
 	row.PackVersions = datatypes.JSON(versionsJSON)
 	// A tenant's first context is a create; the unique index on live rows makes the loser of
 	// two concurrent first sets fail rather than leave two contexts. That loss is CONFLICT:
 	// the request was sound, another one won, and reading the context and retrying resolves it.
-	if err := api.RDB.DB(ctx).Save(row).Error; err != nil {
+	if err := tx.Save(row).Error; err != nil {
 		if conflict.Is(err) {
 			return nil, conflict.New("another request set this tenant's semantic context at the same time; read it and retry")
 		}
@@ -218,7 +285,7 @@ func (api *Api) SetSemanticContext(ctx context.Context, request *SemanticContext
 	// Answer with the row as STORED, re-read rather than the value just written: the
 	// database keeps updatedAt to the microsecond, and a response carrying the in-memory
 	// nanoseconds would differ from every later read of the same row.
-	return api.tenantSemanticContext(ctx)
+	return readTenantSemanticContext(tx)
 }
 
 // refuseOrphaningContext refuses a context under which any stored binding would be
@@ -233,14 +300,15 @@ func (api *Api) SetSemanticContext(ctx context.Context, request *SemanticContext
 //
 // 🔴 A SMALL WINDOW REMAINS, AND THIS IS WHAT IT IS. A binding write that validated
 // against the old context and commits AFTER this check ran is not seen by it. Closing that
-// needs one tenant lock held from validation to commit across every binding write path; until
-// then, such an orphan is caught by the next setSemanticContext, never silently accepted.
-func (api *Api) refuseOrphaningContext(ctx context.Context, next semantic.TenantContext) error {
-	iris, err := api.boundIRIs(ctx)
+// needs one tenant lock held from validation to commit across the legacy semantic
+// annotation writers. Profile capability roles already use that lock.
+func refuseOrphaningContext(tx *gorm.DB, next semantic.TenantContext, checkCapabilities bool) error {
+	iris, err := boundIRIs(tx)
 	if err != nil {
 		return err
 	}
 	reg := packs.MustDefault()
+	next = ontologyContext(next)
 	counts := map[string]int{} // what the binding needs -> how many bindings
 	total := 0
 	for _, iri := range iris {
@@ -249,6 +317,16 @@ func (api *Api) refuseOrphaningContext(ctx context.Context, next semantic.Tenant
 		}
 		total++
 		counts[semanticVocabularyOf(iri)]++
+	}
+	if checkCapabilities {
+		n, err := countLiveProfileBindings(tx)
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			counts[fmt.Sprintf("pack %q", capability.LightingPackID)] += n
+			total += n
+		}
 	}
 	if total == 0 {
 		return nil
@@ -282,39 +360,39 @@ func semanticVocabularyOf(iri string) string {
 
 // boundIRIs lists every expanded IRI the tenant's draft model binds, one entry per use. It
 // reads only the binding columns of rows that have one.
-func (api *Api) boundIRIs(ctx context.Context) ([]string, error) {
+func boundIRIs(db *gorm.DB) ([]string, error) {
 	var out []string
 
 	var dts []DeviceType
-	if err := api.RDB.DB(ctx).Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&dts).Error; err != nil {
+	if err := db.Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&dts).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range dts {
 		out = append(out, r.SemanticTypes...)
 	}
 	var ats []AssetType
-	if err := api.RDB.DB(ctx).Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&ats).Error; err != nil {
+	if err := db.Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&ats).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range ats {
 		out = append(out, r.SemanticTypes...)
 	}
 	var areas []AreaType
-	if err := api.RDB.DB(ctx).Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&areas).Error; err != nil {
+	if err := db.Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&areas).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range areas {
 		out = append(out, r.SemanticTypes...)
 	}
 	var cts []CustomerType
-	if err := api.RDB.DB(ctx).Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&cts).Error; err != nil {
+	if err := db.Select("semantic_types").Where("semantic_types IS NOT NULL").Find(&cts).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range cts {
 		out = append(out, r.SemanticTypes...)
 	}
 	var rts []EntityRelationshipType
-	if err := api.RDB.DB(ctx).Select("semantic_predicate", "semantic_inverse").
+	if err := db.Select("semantic_predicate", "semantic_inverse").
 		Where("semantic_predicate IS NOT NULL OR semantic_inverse IS NOT NULL").Find(&rts).Error; err != nil {
 		return nil, err
 	}
@@ -327,7 +405,7 @@ func (api *Api) boundIRIs(ctx context.Context) ([]string, error) {
 		}
 	}
 	var mds []MetricDefinition
-	if err := api.RDB.DB(ctx).Select("semantic_property", "semantic_point_class").
+	if err := db.Select("semantic_property", "semantic_point_class").
 		Where("semantic_property IS NOT NULL OR semantic_point_class IS NOT NULL").Find(&mds).Error; err != nil {
 		return nil, err
 	}

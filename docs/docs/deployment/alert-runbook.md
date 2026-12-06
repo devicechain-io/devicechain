@@ -649,6 +649,14 @@ device-state is discarding events it could not apply to live device state
 
 **What it means and what to do.** In the last 15 minutes, device-state gave up on events after their last delivery attempt and discarded them. Each one was not applied to its device's live state, so that device's connectivity, latest readings or last position can be out of date until a newer event for it arrives. The event history is unaffected. The usual cause is device-state's database refusing or failing its writes for longer than the redelivery window: check its database, and the device-state log for 'Giving up on', which names the write and the device.
 
+### ProjectionRelaySourceDataLoss {#projectionrelaysourcedataloss}
+
+**Severity:** `critical` · **Rule group:** `devicechain.device-state`
+
+Device-state affinity relay found missing source work on ‹value›
+
+**What it means and what to do.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+
 ## `devicechain.edge`
 
 ### Lwm2mIngestDroppingNotifications {#lwm2mingestdroppingnotifications}
@@ -772,6 +780,14 @@ the table that remembers deleted entities is over 1 GiB
 the platform has been refusing more than one event a second for the same reason for 15 minutes
 
 **What it means and what to do.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+
+### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
+
+**Severity:** `warning` · **Rule group:** `devicechain.event-management`
+
+the failed-event replay resolver probe was denied
+
+**What it means and what to do.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
 
 ## `devicechain.event-processing`
 
@@ -1067,6 +1083,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **What it means and what to do.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**Severity:** `warning` · **Rule group:** `devicechain.governance`
+
+GraphQL subscriptions were admitted without a shared count
+
+**What it means and what to do.** ‹job› admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant's allowance until shared counting recovers.
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **Severity:** `warning` · **Rule group:** `devicechain.governance`
@@ -1260,6 +1284,14 @@ Fail-open MQTT capture accounting is uncovered
 MQTT capture sequence gap suspected
 
 **What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
+
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
+
+MQTT capture incident ended without a gap estimate
+
+**What it means and what to do.** A fail-open MQTT capture incident recorded in the last 15 minutes ended without an estimate, so the number of acknowledged events capture missed is unknown and may be large. The reason label on the unestimated incident series says why: recovery_timeout means the capture deficit never settled, often because the broker was overloaded; advisory_interrupted means the sampler lost sight of capture leader changes, through a broker disconnect or a sampler handover, for longer than it can estimate across while devices were publishing. Open Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

@@ -51,6 +51,8 @@ func Print(w io.Writer, value any, format string) error {
 		return printPlans(w, v)
 	case *ShadowReport:
 		return printShadowReport(w, v)
+	case *ConfigurationCounts:
+		return printConfigurationCounts(w, v)
 	case []Intent:
 		if _, err := fmt.Fprintln(w, "token\tname\tlifecycle\towner\tpublishedVersion"); err != nil {
 			return err

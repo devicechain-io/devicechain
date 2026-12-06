@@ -184,9 +184,9 @@ var rawSQLAllowList = []siteEntry{
 			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_dispatch_worker.go", Func: "Api.syncControlFloors", Count: 1,
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.ControlFloorTenants", Count: 1,
 		Why: "the claim floor sync's cross-tenant candidate read on one evidence shard, under the system " +
-			"context of Journal.EvidenceShardDB (declared in core/test/systemcontext_repo_test.go): a UNION of " +
+			"context declared in core/test/systemcontext_repo_test.go: a UNION of " +
 			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
 			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
 			"that tenant's own context",
@@ -249,6 +249,21 @@ var rawSQLAllowList = []siteEntry{
 			"(the two table names are literals, the predicate and order are literals at the two call " +
 			"sites) and every table's branch carries tenant_id = ? AND intent_id = ? bound to the " +
 			"caller's tenant and the intent just read under it, which is why the guard cannot read it statically",
+	},
+	{
+		Path: "backend/services/automation/model/api_journal.go", Func: "Api.ReadJournal", Count: 1,
+		Why: "the intent journal page: one keyset-ordered UNION ALL over intent_events and " +
+			"intent_evaluation_events, which the model's query builder cannot express. The text is the " +
+			"constant journalProjectionSQL plus the constant seek predicate and order (assembled by " +
+			"concatenation, which is why the guard cannot read it), and BOTH branches carry " +
+			"tenant_id = ? AND intent_id = ? bound to the caller's tenant and the intent just read under it",
+	},
+	{
+		Path: "backend/services/automation/model/api_feed.go", Func: "readFeedPage", Count: 2,
+		Why: "the intent events feed's tail-head probe and its page read, both over the same constant " +
+			"journalProjectionSQL as ReadJournal plus constant fragments: both table branches bind " +
+			"tenant_id = ? AND intent_id = ? to the tenant the intent was just read under, inside the " +
+			"tenant's own read-only transaction",
 	},
 
 	// --- tenant-write ---
@@ -317,6 +332,14 @@ var rawSQLAllowList = []siteEntry{
 		Path: "backend/services/device-management/internal/intentseam/seam.go", Func: "Seam.Run", Count: 1,
 		Why: "SET LOCAL statement_timeout for the seam statement's own read-only transaction; the only " +
 			"formatted-in value is the statement's timeout in milliseconds, a package constant. It reads and writes no table",
+	},
+	{
+		Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "Seam.Counts", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam), read-only (a READ ONLY transaction). Every device-management table it names carries its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL); the counts tests check the built text and its binding and the cost fixtures run it on PostgreSQL 16 and 17. The reported/desired state count statement: the observation SQL plus LEFT JOINs to device_configuration_states and device_configuration_revisions, each with its own tenant_id = ? in ON. The member bound is a bound parameter.",
+	},
+	{
+		Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "readCountEvidence", Count: 2,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam), read-only (a READ ONLY transaction). Every device-management table it names carries its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL); the counts tests check the built text and its binding and the cost fixtures run it on PostgreSQL 16 and 17. The size probe (octet_length, so a TOASTed body is never fetched) and the bounded body read over revision IDs this snapshot already selected, both WHERE tenant_id = ? AND id IN ?; the batch is capped so neither bind parameters nor resident bodies grow with the work budget.",
 	},
 	{
 		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "resolveTarget", Count: 2,
@@ -452,16 +475,58 @@ var rawSQLAllowList = []siteEntry{
 			"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
 			"CRL-writer lock.",
 	},
-	// --- erasure ---
+	// --- device-state affinity (projection.deviceAffinity, off by default) ---
 	{
-		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 1,
-		Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +
-			"tenant is a bound parameter",
+		Path: "backend/core/rdb/affinity_purge.go", Func: "InstallAffinityPurge", Count: 3,
+		Why: "DDL and grants in the affinity bootstrap transaction, run as the device-state schema owner: " +
+			"CREATE/REVOKE/GRANT on the three fixed purge routines, GRANT USAGE on the schema, and GRANT " +
+			"SELECT on a fixed list of device-state tables to the instance login, every identifier a " +
+			"package constant quoted by QuoteIdentifier. No statement reads or writes a tenant row",
 	},
 	{
-		Path: "backend/core/tenantpurge/fence.go", Func: "LiftFence", Count: 1,
+		Path: "backend/core/tenantpurge/affinity.go", Func: "affinityPurgeEnabled", Count: 1,
+		Why: "SELECT EXISTS over the instance-wide affinity bootstrap marker (classified ClassExempt: no " +
+			"tenant bindings), named by the plan entry that matched the constant marker table and quoted " +
+			"by Table.quoted. It reads no tenant row",
+	},
+	{
+		Path: "backend/core/tenantpurge/affinity.go", Func: "sweepAffinity", Count: 1,
+		Why: "the erasure sweep on an affinity instance: calls the owner-held sweep_tenant routine (a " +
+			"constant name) with the purged tenant as its only, bound, argument; every DELETE in the " +
+			"routine is WHERE tenant_id = $1 and the core purge checks the returned counts against its plan",
+	},
+	{
+		Path: "backend/services/device-state/affinity/relay_store.go", Func: "sqlRelayTx.dispose", Count: 1,
+		Why: "the affinity relay's poison-member record: INSERT ... ON CONFLICT DO NOTHING of one row whose " +
+			"tenant_id is the tenant the relay read from that member's own envelope, bound as a parameter. " +
+			"The relay serves every tenant on a source shard by design; it writes, never reads, tenant rows " +
+			"here, and the tenant purge deletes them by tenant_id",
+	},
+	{
+		Path: "backend/services/device-state/affinity/affinitytest/fixture.go", Func: "New", Count: 3,
+		Why: "integration-test fixture only (imported by _test files): creates and drops a throwaway " +
+			"database and its three roles, every identifier from a random it-dsaff-* instance id quoted by " +
+			"QuoteIdentifier. Role and database DDL; no tenant row",
+	},
+	{
+		Path: "backend/services/device-state/affinity/affinitytest/fixture.go", Func: "Fixture.Exec", Count: 1,
+		Why: "integration-test fixture only: runs the setup statements its own tests pass in, failing the " +
+			"test on the first error. It is the fixture's statement runner, not a data path",
+	},
+
+	// --- erasure ---
+	{
+		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 2,
+		Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +
+			"tenant is a bound parameter. The second site is the same write on a device-state affinity " +
+			"instance, through the owner-held plant_tenant_fence routine, whose only argument is that " +
+			"bound tenant token",
+	},
+	{
+		Path: "backend/core/tenantpurge/fence.go", Func: "LiftFence", Count: 2,
 		Why: "lifts the erasure fence for the tenant being purged, under a system context; the tenant " +
-			"is a bound parameter",
+			"is a bound parameter. The second site is the same lift on a device-state affinity instance, " +
+			"through the owner-held lift_tenant_fence routine, whose only argument is that bound tenant token",
 	},
 	{
 		Path: "backend/core/tenantpurge/sweep.go", Func: "Sweep", Count: 2,

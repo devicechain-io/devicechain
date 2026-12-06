@@ -25,6 +25,11 @@ ADR-022 review hardening:
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
+{{- /* device-state signs in as a login of its own only with projection.deviceAffinity on: its `on`
+pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, the list is unchanged. */}}
+{{- if include "devicechain.deviceAffinityOn" . }}
+{{- $dbLoginAreas = append $dbLoginAreas "device-state" }}
+{{- end }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- range $area := $enabledAreas }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
@@ -241,6 +246,11 @@ spec:
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- /* This build accounts for the rollout fence in the instance database: a verify-only area
+        approves its SECURITY DEFINER routines, and the tenant purge classifies its tables. A Pod of
+        an earlier release would refuse both, so dcctl installs the fence only once every live area
+        Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
+        devicechain.io/rollout-fence: "v1"
         {{- range $b := $mintAreas }}
         {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret
@@ -296,6 +306,10 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            {{- if and (eq $area "user-management") (include "devicechain.deviceAffinityOn" $root) }}
+            - name: DC_NATS_PROJECTION_FEEDS
+              value: "true"
+            {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
             - name: DC_MICROSERVICE_ID
@@ -370,7 +384,7 @@ spec:
                   key: password
                   optional: true
             - name: DC_SERVICE_TOKEN_CEILING_MODE
-              value: {{ get $areaCfg "serviceTokenCeilingMode" | default "observe" | quote }}
+              value: {{ get $areaCfg "serviceTokenCeilingMode" | default "enforce" | quote }}
             {{- end }}
             {{- /* The device auth callout's SEEDS, from the instance's own callout Secret
             (devicechain.calloutSecret) into device-management and NO OTHER AREA — that
@@ -540,6 +554,11 @@ spec:
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
+            {{- if eq $area "automation" }}
+            - name: intent-event-keys
+              mountPath: /etc/dci-intent-events
+              readOnly: true
+            {{- end }}
             {{- if $mountRootKey }}
             - name: root-key
               mountPath: /etc/dci-root-key
@@ -577,6 +596,15 @@ spec:
               - key: {{ if $mountRootKey }}instance{{ else }}instance-runtime{{ end }}
                 path: instance
             {{- end }}
+        {{- if eq $area "automation" }}
+        - name: intent-event-keys
+          secret:
+            secretName: {{ printf "dci-%s-automation-intent-events" $root.Values.instance.id }}
+            optional: true
+            items:
+              - key: intent-event-keys
+                path: intent-event-keys
+        {{- end }}
         {{- if $mountRootKey }}
         - name: root-key
           secret:

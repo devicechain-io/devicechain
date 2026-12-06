@@ -393,6 +393,9 @@ const mqttPlatformPrincipal = string(functionalarea.EventSources)
 // event source and the presence canary connect with it), and the transitional shared login while
 // the instance still has one. Every other static login is NATS-protocol only.
 func mqttCapableUsers(st *State) []string {
+	if st.RecoveryHold {
+		return nil
+	}
 	users := []string{natsauth.LoginUser(mqttPlatformPrincipal)}
 	if sharedLoginRetainedFor(st) {
 		users = append(users, natsauth.ServiceUser)

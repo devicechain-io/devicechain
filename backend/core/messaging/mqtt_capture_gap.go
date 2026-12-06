@@ -27,18 +27,24 @@ const (
 )
 
 type captureGapReport struct {
-	last, positive, outcome capturegap.Result
-	status                  string
-	coveredAt               time.Time
+	last, positive, outcome, unestimated capturegap.Result
+	status                               string
+	coveredAt                            time.Time
 }
 
 type captureGapMetrics struct {
-	stream   string
-	gaps     prometheus.Counter
-	enabled  prometheus.Gauge
-	required prometheus.Gauge
-	report   atomic.Pointer[captureGapReport]
-	total    float64
+	stream string
+	gaps   prometheus.Counter
+	// unestimatedTotal counts incidents that ended without an estimate when
+	// they are recorded, so an alert sees each one whenever it began.
+	unestimatedTotal prometheus.Counter
+	enabled          prometheus.Gauge
+	required         prometheus.Gauge
+	report           atomic.Pointer[captureGapReport]
+	total            float64
+	// unestimated is the tracker's unestimated-incident count this process has
+	// already added to unestimatedTotal.
+	unestimated uint64
 }
 
 func newCaptureGapMetrics(ms *core.Microservice) *captureGapMetrics {
@@ -48,6 +54,8 @@ func newCaptureGapMetrics(ms *core.Microservice) *captureGapMetrics {
 	g := &captureGapMetrics{
 		gaps: ms.NewCounter("mqtt_capture_gap_estimated_total",
 			"Estimated MQTT capture sequence shortfall around capture leadership changes in fail-open mode."),
+		unestimatedTotal: ms.NewCounter("mqtt_capture_gap_unestimated_total",
+			"MQTT capture incidents that ended without an estimate, counted when recorded; the loss of each is unknown and may be large."),
 		enabled: ms.NewGauge("mqtt_capture_accounting_enabled",
 			"1 when fail-open MQTT capture accounting has a comparable sample interval, 0 otherwise."),
 		required: ms.NewGauge("mqtt_capture_gap_coverage_required",
@@ -87,6 +95,10 @@ func (g *captureGapMetrics) registerIncidentMetrics(ms *core.Microservice) {
 	add("mqtt_capture_gap_low_precision", "1 when the latest covered incident's timing half-width exceeds 10% of its midpoint.")
 	add("mqtt_capture_gap_last_positive_lower", "Conservative sequence shortfall of the latest positive MQTT capture incident.")
 	add("mqtt_capture_gap_last_positive_timestamp_seconds", "Event time of the latest positive conservative MQTT capture gap.")
+	add("mqtt_capture_gap_unestimated_timestamp_seconds",
+		"Event time of the latest MQTT capture incident that ended without an estimate; its loss is unknown and may be large.", "reason")
+	add("mqtt_capture_gap_unestimated_observed_sequences",
+		"Sequence deficit observed across the latest unestimated MQTT capture incident; neither a lower nor an upper bound.")
 	reg.MustRegister(c)
 }
 
@@ -113,6 +125,12 @@ func (c captureGapCollector) Collect(ch chan<- prometheus.Metric) {
 	emit("mqtt_capture_gap_last_positive_lower", report.positive.Lower)
 	emit("mqtt_capture_gap_last_positive_timestamp_seconds", captureGapTimestamp(report.positive.At))
 	emit("mqtt_capture_gap_incident_timestamp_seconds", captureGapTimestamp(report.last.At))
+	if u := report.unestimated; !u.At.IsZero() {
+		emit("mqtt_capture_gap_unestimated_timestamp_seconds", captureGapTimestamp(u.At), u.Reason)
+		if u.ObservedKnown {
+			emit("mqtt_capture_gap_unestimated_observed_sequences", u.Observed)
+		}
+	}
 	emit("mqtt_capture_gap_low_precision", boolGauge(report.last.LowPrecision()))
 	if !report.last.At.IsZero() {
 		emit("mqtt_capture_gap_incident_sequences", report.last.Lower, "lower")
@@ -135,20 +153,25 @@ func (g *captureGapMetrics) publish(tracker *capturegap.Tracker, comparable bool
 		g.gaps.Add(tracker.Total - g.total)
 		g.total = tracker.Total
 	}
+	if tracker.UnestimatedCount > g.unestimated {
+		g.unestimatedTotal.Add(float64(tracker.UnestimatedCount - g.unestimated))
+		g.unestimated = tracker.UnestimatedCount
+	}
 	coveredAt := g.report.Load().coveredAt
 	if status == "covered" {
 		coveredAt = tracker.LastRead.At
 	}
 	g.report.Store(&captureGapReport{
 		last: tracker.LastCovered, positive: tracker.LastPositive, outcome: tracker.Last, status: status,
-		coveredAt: coveredAt,
+		unestimated: tracker.LastUnestimated, coveredAt: coveredAt,
 	})
 }
 
 func (g *captureGapMetrics) publishCheckpoint(state *captureGapState, comparable bool, status string) error {
 	g.publish(&state.record.Tracker, comparable, status)
-	if g.total > state.record.LastPublishedTotal {
-		state.record.LastPublishedTotal = g.total
+	if g.total > state.record.LastPublishedTotal || g.unestimated > state.record.LastPublishedUnestimated {
+		state.record.LastPublishedTotal = max(state.record.LastPublishedTotal, g.total)
+		state.record.LastPublishedUnestimated = max(state.record.LastPublishedUnestimated, g.unestimated)
 		return state.save()
 	}
 	return nil
@@ -175,6 +198,20 @@ func (g *captureGapMetrics) run(ctx context.Context, nmgr *NatsManager) {
 		case <-time.After(captureGapRetry):
 		}
 	}
+}
+
+// resume seeds this process's counters from a claimed checkpoint. A committed
+// checkpoint may have outlived the reply to its writer. Only increments that
+// reached the publication watermark can seed a counter.
+func (g *captureGapMetrics) resume(record *captureGapRecord) {
+	if record.Tracker.Total < g.total {
+		g.total = record.LastPublishedTotal
+	}
+	g.total = max(g.total, record.LastPublishedTotal)
+	if record.Tracker.UnestimatedCount < g.unestimated {
+		g.unestimated = record.LastPublishedUnestimated
+	}
+	g.unestimated = max(g.unestimated, record.LastPublishedUnestimated)
 }
 
 func (g *captureGapMetrics) takeTerm(ctx context.Context, nmgr *NatsManager) error {
@@ -222,12 +259,7 @@ func (g *captureGapMetrics) takeTerm(ctx context.Context, nmgr *NatsManager) err
 	if err != nil {
 		return err
 	}
-	// A committed checkpoint may have outlived the reply to its writer. Only
-	// increments that reached the publication watermark can seed the counter.
-	if state.record.Tracker.Total < g.total {
-		g.total = state.record.LastPublishedTotal
-	}
-	g.total = max(g.total, state.record.LastPublishedTotal)
+	g.resume(&state.record)
 	if err := g.publishCheckpoint(state, false, "waiting"); err != nil {
 		return err
 	}
@@ -374,7 +406,7 @@ func readCaptureGap(ctx context.Context, js nats.JetStreamContext, stream string
 	if err != nil || bracket.Err() != nil || !captureGapMqttStore(after) {
 		return sample, "mqtt_after_unavailable"
 	}
-	sample.MQTTAfter = after.State.LastSeq
+	sample.MQTTAfter, sample.MQTTLastAt = after.State.LastSeq, after.State.LastTime
 	if !captureGapMqttEligible(after) {
 		return sample, capturegap.ModeChanged
 	}

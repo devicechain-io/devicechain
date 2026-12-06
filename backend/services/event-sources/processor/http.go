@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
+	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -79,7 +80,9 @@ type HttpEventSource struct {
 	// It is asked AFTER both stages of the tenant's own ceiling, so a tenant over its
 	// ceiling is answered 429 and never the shared 503. A refused request has been
 	// read and decoded. Never nil (the constructor refuses one).
-	admit func(tenant, source string) error
+	admit             func(tenant, source string) error
+	liveReadings      LiveReadingSpend
+	credentialBinding CredentialVerifier
 	// earlyClose accounts for a connection that closed without ever delivering a
 	// request, which is what a header-timeout close looks like from the outside. nil
 	// disables the accounting.
@@ -201,6 +204,13 @@ func (es *HttpEventSource) handler() http.Handler {
 // the publish itself failed (it may or may not have been stored, so a retry can
 // duplicate it). The tenant's ceiling is checked first, so a tenant over it gets 429
 // even while the pipeline is refusing.
+// UseLiveReadingCredits installs local spending and a verifier that accepts
+// only credentials proven against the tenant's registry. The regular ingress
+// policy check can accept requests with authentication disabled.
+func (es *HttpEventSource) UseLiveReadingCredits(spend LiveReadingSpend, binding CredentialVerifier) {
+	es.liveReadings, es.credentialBinding = spend, binding
+}
+
 func (es *HttpEventSource) handleEvent(w http.ResponseWriter, r *http.Request) {
 	tracing.HTTP(w, r, "ingest.http", es.handleTracedEvent)
 }
@@ -287,7 +297,8 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 
 	// The reading stage: what the request turned out to carry, so a tenant cannot send
 	// 256 readings for the price of one message.
-	if !es.readings(es.Id, tenant, time.Time{}, false, OriginUntrusted, readingsOf(payload)) {
+	readings := readingsOf(payload)
+	if !es.readings(es.Id, tenant, time.Time{}, false, OriginUntrusted, readings) {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "ingest rate limit exceeded for tenant (counted in readings)", http.StatusTooManyRequests)
 		return
@@ -307,6 +318,27 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 		writeBackpressured(w)
 		return
 	}
+	if es.liveReadings != nil && readings > 0 {
+		if es.credentialBinding == nil {
+			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		presented := presentedCredential(event)
+		if presented.Type == "" || presented.Id == "" {
+			writeUnauthorized(w)
+			return
+		}
+		switch es.credentialBinding.Verify(r.Context(), tenant, presented) {
+		case credcheck.Accepted:
+			es.liveReadings.bind(event, tenant, es.Id, readings)
+		case credcheck.Rejected:
+			writeUnauthorized(w)
+			return
+		default:
+			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	// HTTP carries no capture sequence — there is no broker redelivery to dedup on
 	// this path — so it publishes no dedup id (see processor.DedupID).
 	//
@@ -322,6 +354,15 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 	if err := es.decoded(es.Id, tenant, event, payload, ""); err != nil {
 		// The gate can close between the admit check and the publish; that refusal is
 		// the same answer as the one above.
+		if errors.Is(err, messaging.ErrLiveReadingOversize) {
+			http.Error(w, messaging.ErrLiveReadingOversize.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if errors.Is(err, messaging.ErrLiveReadingCredit) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "live reading quota exhausted for tenant", http.StatusTooManyRequests)
+			return
+		}
 		if messaging.IsRefusal(err) {
 			writeBackpressured(w)
 			return

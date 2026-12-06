@@ -114,6 +114,9 @@ func PrepareRestore(dir, instance string, forceForeign bool) (*RestorePlan, erro
 	}
 	defer root.Close()
 	for _, e := range m.Entries {
+		if e.isCheckpoint() {
+			continue
+		}
 		if !expected[e.Kind+"/"+e.Name] {
 			return nil, fmt.Errorf("unclassified restore entry %s %q", e.Kind, e.Name)
 		}

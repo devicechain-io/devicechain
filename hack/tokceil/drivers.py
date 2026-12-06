@@ -19,6 +19,7 @@ pod. Derived values are HMACs of the superuser password, so nothing has to be st
 between Jobs, and nothing secret is ever printed.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -240,6 +241,86 @@ def mqtt_connect_hold(device, hold=4.0):
             time.sleep(hold)
             sock.sendall(bytes([0xE0, 0]))
     return "accepted"
+
+
+# ---------------------------------------------------------------- GraphQL subscription (graphql-transport-ws)
+
+def _ws_send(sock, doc):
+    data, mask = json.dumps(doc).encode(), os.urandom(4)
+    n = len(data)
+    head = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack("!H", n))
+    sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+
+def _ws_exact(sock, n):
+    out = b""
+    while len(out) < n:
+        chunk = sock.recv(n - len(out))
+        if not chunk:
+            raise ConnectionError("subscription socket closed")
+        out += chunk
+    return out
+
+
+def _ws_recv(sock):
+    """One server message as a dict; None for a close frame. Server frames are unmasked."""
+    while True:
+        first, second = _ws_exact(sock, 2)
+        n = second & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", _ws_exact(sock, 2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", _ws_exact(sock, 8))[0]
+        payload = _ws_exact(sock, n)
+        opcode = first & 0x0F
+        if opcode == 0x8:
+            return None
+        if opcode == 0x1:
+            doc = json.loads(payload)
+            if doc.get("type") == "ping":
+                _ws_send(sock, {"type": "pong"})
+                continue
+            return doc
+
+
+def measurement_stream(device, value):
+    """Subscribe to device's measurementStream on event-management, post one reading, and
+    wait for it to arrive. Admission consults the tenant tier's subscription allowance, which
+    is event-management's {tenant:read} mint. Returns the outcome."""
+    host = f"event-management.{NS}.svc"
+    with socket.create_connection((host, 8080), timeout=30) as sock:
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall((f"GET /graphql HTTP/1.1\r\nHost: {host}:8080\r\nUpgrade: websocket\r\n"
+                      f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                      "Sec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(1)
+            if not chunk:
+                return "upgrade closed"
+            head += chunk
+        if not head.startswith(b"HTTP/1.1 101"):
+            return "upgrade " + head.split(b"\r\n", 1)[0].decode(errors="replace")
+        _ws_send(sock, {"type": "connection_init", "payload": {"Authorization": f"Bearer {tenant()}"}})
+        ack = _ws_recv(sock)
+        if not ack or ack.get("type") != "connection_ack":
+            return f"init {ack}"
+        _ws_send(sock, {"id": "1", "type": "subscribe", "payload": {
+            "query": "subscription($d:String!){measurementStream(deviceToken:$d){name}}",
+            "variables": {"d": device}}})
+        time.sleep(3)
+        status = post_measurement(device, value)
+        if not 200 <= status < 300:
+            return f"post HTTP {status}"
+        while True:
+            message = _ws_recv(sock)
+            if message is None:
+                return "closed before a reading arrived"
+            if message.get("type") == "next" and message.get("id") == "1":
+                _ws_send(sock, {"id": "1", "type": "complete"})
+                return "received"
+            if message.get("type") in ("error", "complete"):
+                return f"{message.get('type')} {message.get('payload')}"
 
 
 # ---------------------------------------------------------------- seed
@@ -491,6 +572,16 @@ def drive(suffix, threshold):
             refused += rejected and status == 200
         workflow("ai-infer-refused", refused == 2, f"{refused}/2 provider refusals")
     step("ai-infer-refused", infer)
+
+    # event-management {tenant:read}: a live measurement subscription. Its admission reads the
+    # tenant tier's subscription allowance. A reading below the rule's threshold raises nothing.
+    def stream():
+        listener = f"tc-sub-{suffix}"
+        make_device(listener, SENSOR_TYPE)
+        time.sleep(3)
+        outcome = measurement_stream(listener, threshold - 20)
+        workflow("em-measurement-stream", outcome == "received", outcome)
+    step("em-measurement-stream", stream)
 
     # event-management {device:read}: a deleted device feeds the anchor sweep's holder repair.
     def delete():

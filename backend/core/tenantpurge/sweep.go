@@ -6,6 +6,7 @@ package tenantpurge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,22 +188,45 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 				return fmt.Errorf("preparing to sweep %q: %w", tenant, err)
 			}
 		}
+		affinity, err := affinityPurgeEnabled(tx, plan)
+		if err != nil {
+			return fmt.Errorf("checking the device-state purge mode: %w", err)
+		}
+		var affinityCounts map[string]int64
 		for _, e := range plan.Actionable() {
-			where, args, err := tenantPredicate(idx, e.Table, tenant, 0)
-			if err != nil {
-				return err
-			}
 			t0 := time.Now()
-			out := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s", e.Table.quoted(), where), args...)
-			took := time.Since(t0)
-			if out.Error != nil {
-				return fmt.Errorf("sweep %s: %w", e.Table, out.Error)
+			var count int64
+			if affinity && e.Table.Schema == rdb.AffinityPurgeSchema {
+				// The owner routine deletes the device-state tables together and
+				// returns a count for each. An uncovered entry aborts the sweep.
+				if affinityCounts == nil {
+					affinityCounts, err = sweepAffinity(tx, tenant, epoch)
+					if err != nil {
+						return fmt.Errorf("sweeping device-state: %w", err)
+					}
+				}
+				var ok bool
+				count, ok = affinityCounts[e.Table.Name]
+				if !ok || e.Class != ClassDirect || e.Column != "tenant_id" || e.Table.Name == "audit_events" {
+					return fmt.Errorf("device-state affinity sweep does not cover %s as a tenant deletion", e.Table)
+				}
+				delete(affinityCounts, e.Table.Name)
+			} else {
+				where, args, err := tenantPredicate(idx, e.Table, tenant, 0)
+				if err != nil {
+					return err
+				}
+				out := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s", e.Table.quoted(), where), args...)
+				if out.Error != nil {
+					return fmt.Errorf("sweep %s: %w", e.Table, out.Error)
+				}
+				count = out.RowsAffected
 			}
-			if out.RowsAffected > 0 {
+			if count > 0 {
 				res.Tables = append(res.Tables, TableResult{
-					Table: e.Table, Class: e.Class, Origin: e.Origin, Rows: out.RowsAffected, Elapsed: took,
+					Table: e.Table, Class: e.Class, Origin: e.Origin, Rows: count, Elapsed: time.Since(t0),
 				})
-				res.Rows += out.RowsAffected
+				res.Rows += count
 			}
 		}
 
@@ -211,21 +235,35 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 		// a redaction that committed while the sweep rolled back would leave a journal
 		// that could no longer say who did what, over data still present.
 		for _, e := range plan.OfClass(ClassRedacted) {
-			stmt, args, err := redactStatement(e, tenant, retained)
-			if err != nil {
-				return err
-			}
 			t0 := time.Now()
-			out := tx.Exec(stmt, args...)
-			took := time.Since(t0)
-			if out.Error != nil {
-				return fmt.Errorf("redacting %s: %w", e.Table, out.Error)
+			var count int64
+			if affinity && e.Table.Schema == rdb.AffinityPurgeSchema {
+				var ok bool
+				count, ok = affinityCounts[e.Table.Name]
+				if !ok || e.Table.Name != "audit_events" || e.Column != "tenant_id" ||
+					!slices.Equal(e.Redact, []string{"actor", "entity_label", "on_behalf_of"}) {
+					return fmt.Errorf("device-state affinity sweep does not cover %s as a redaction", e.Table)
+				}
+				delete(affinityCounts, e.Table.Name)
+			} else {
+				stmt, args, err := redactStatement(e, tenant, retained)
+				if err != nil {
+					return err
+				}
+				out := tx.Exec(stmt, args...)
+				if out.Error != nil {
+					return fmt.Errorf("redacting %s: %w", e.Table, out.Error)
+				}
+				count = out.RowsAffected
 			}
-			if out.RowsAffected > 0 {
+			if count > 0 {
 				res.Redacted = append(res.Redacted, TableResult{
-					Table: e.Table, Class: e.Class, Origin: e.Origin, Rows: out.RowsAffected, Elapsed: took,
+					Table: e.Table, Class: e.Class, Origin: e.Origin, Rows: count, Elapsed: time.Since(t0),
 				})
 			}
+		}
+		if affinity && (affinityCounts == nil || len(affinityCounts) != 0) {
+			return fmt.Errorf("device-state affinity sweep does not match the classification plan")
 		}
 		return nil
 	})

@@ -1,0 +1,166 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package messaging
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/messaging/internal/capturegap"
+	"github.com/stretchr/testify/require"
+)
+
+// The capture-gap checkpoint record has exactly one released shape to stay
+// compatible with, and it is not v1.12's: v1.12.0 keeps its capture-gap tracker
+// in memory only (unexported fields, no bucket, no key), so a v1.12 sampler that
+// takes the lease mid-roll never reads what a v1.13 sampler wrote. The other
+// reader and writer of this record is the first persisted shape (#3560), whose
+// types are frozen below exactly as they were. A record written by either shape
+// must decode in the other with encoding/json's defaults, which ignore unknown
+// fields and leave absent ones zero.
+
+type captureGapSnapshotV1 struct {
+	Started, At                       time.Time
+	CaptureGeneration, MQTTGeneration time.Time
+	CaptureLeader, MQTTLeader         string
+	CaptureSeq, MQTTBefore, MQTTAfter uint64
+}
+
+type captureGapResultV1 struct {
+	At                            time.Time
+	Lower, Estimate, Upper, Width float64
+	Reason                        string
+}
+
+type captureGapIncidentV1 struct {
+	At             time.Time
+	Pre            captureGapSnapshotV1
+	ExpectedLeader string
+	RecoveryAfter  time.Time
+	Recovery       []captureGapSnapshotV1
+	LastEvidenceAt time.Time
+	Resuming       bool
+	Paused         time.Duration
+	RecoveryPaused time.Duration
+}
+
+type captureGapTrackerV1 struct {
+	History                         []captureGapSnapshotV1
+	LastRead                        captureGapSnapshotV1
+	Incident                        *captureGapIncidentV1
+	RejectedAt                      time.Time
+	AdvisoryGap                     bool
+	AdvisoryIDs                     []string
+	CoveredThrough                  time.Time
+	Last, LastCovered, LastPositive captureGapResultV1
+	Total                           float64
+}
+
+type captureGapRecordV1 struct {
+	LeaseGeneration    time.Time
+	Fence              uint64
+	Tracker            captureGapTrackerV1
+	LastPublishedTotal float64
+}
+
+// A record carrying every field this shape added decodes in the first shape,
+// with every field the two share intact.
+func TestMqttCaptureGapCheckpointReadableByFirstShape(t *testing.T) {
+	var store captureGapTestKV
+	generation := time.Unix(1796532400, 0).UTC()
+	state, err := claimCaptureGapState(&store, "capture", generation, 1)
+	require.NoError(t, err)
+
+	at := time.Unix(1796532455, 500_000_000).UTC()
+	pre := capturegap.Snapshot{At: at.Add(-time.Second), CaptureLeader: "n1", CaptureSeq: 10, MQTTBefore: 20, MQTTAfter: 21,
+		MQTTLastAt: at.Add(-2 * time.Second)}
+	estimate := capturegap.Result{At: at, Lower: 374, Estimate: 486, Upper: 598, Width: 224}
+	tracker := &state.record.Tracker
+	tracker.History = []capturegap.Snapshot{pre}
+	tracker.Incident = &capturegap.Incident{At: at, Pre: pre, ExpectedLeader: "n2", Tolerance: 7,
+		Interrupted: true, Merged: time.Second}
+	tracker.Refining = &capturegap.Refinement{
+		Pre: pre, Tolerance: 7, Leader: "n2", Settled: at, Until: at.Add(30 * time.Second),
+		Result: estimate, MinLow: 380, MaxHigh: 590, MinMid: 485,
+	}
+	tracker.LastUnestimated = capturegap.Result{
+		At: at, Reason: capturegap.RecoveryTimeout, Observed: 118746, ObservedKnown: true,
+	}
+	tracker.LastCovered, tracker.Total, tracker.UnestimatedCount = estimate, 374, 2
+	state.record.LastPublishedTotal, state.record.LastPublishedUnestimated = 374, 2
+	require.NoError(t, state.save())
+
+	for _, field := range []string{`"Refining"`, `"LastUnestimated"`, `"Tolerance"`, `"Observed"`, `"ObservedKnown"`,
+		`"MQTTLastAt"`, `"Interrupted"`, `"Merged"`, `"Settled"`, `"UnestimatedCount"`, `"LastPublishedUnestimated"`} {
+		require.Contains(t, string(store.value), field, "the fixture must exercise every added field")
+	}
+
+	// Negative control: a strict codec would refuse this record, so the plain
+	// decode below is what tolerates the added fields.
+	strict := json.NewDecoder(bytes.NewReader(store.value))
+	strict.DisallowUnknownFields()
+	require.Error(t, strict.Decode(&captureGapRecordV1{}))
+
+	var old captureGapRecordV1
+	require.NoError(t, json.Unmarshal(store.value, &old))
+	require.True(t, old.LeaseGeneration.Equal(generation))
+	require.EqualValues(t, 1, old.Fence)
+	require.EqualValues(t, 374, old.LastPublishedTotal)
+	require.EqualValues(t, 374, old.Tracker.Total)
+	require.EqualValues(t, 486, old.Tracker.LastCovered.Estimate)
+	require.NotNil(t, old.Tracker.Incident)
+	require.Equal(t, "n2", old.Tracker.Incident.ExpectedLeader)
+	require.EqualValues(t, 21, old.Tracker.Incident.Pre.MQTTAfter)
+	require.Len(t, old.Tracker.History, 1)
+}
+
+// A record from the first shape carries none of the added fields. It is claimed
+// as is: nothing is refining, no unestimated incident is invented, and an open
+// incident resumes with zero tolerance.
+func TestMqttCaptureGapCheckpointFromFirstShapeResumes(t *testing.T) {
+	at := time.Unix(1796532455, 0).UTC()
+	pre := captureGapSnapshotV1{At: at.Add(-time.Second), CaptureLeader: "n1", CaptureSeq: 10, MQTTBefore: 20, MQTTAfter: 21}
+	payload, err := json.Marshal(captureGapRecordV1{
+		LeaseGeneration: at.Add(-time.Minute),
+		Fence:           3,
+		Tracker: captureGapTrackerV1{
+			History:      []captureGapSnapshotV1{pre},
+			LastRead:     pre,
+			Incident:     &captureGapIncidentV1{At: at, Pre: pre, ExpectedLeader: "n2", LastEvidenceAt: at},
+			LastCovered:  captureGapResultV1{At: at.Add(-time.Hour), Lower: 5, Estimate: 6, Upper: 7, Width: 2},
+			LastPositive: captureGapResultV1{At: at.Add(-time.Hour), Lower: 5, Estimate: 6, Upper: 7, Width: 2},
+			Total:        5,
+		},
+		LastPublishedTotal: 5,
+	})
+	require.NoError(t, err)
+	for _, field := range []string{`"Refining"`, `"LastUnestimated"`, `"Tolerance"`, `"Observed"`} {
+		require.NotContains(t, string(payload), field)
+	}
+
+	// The current shape knows every field the first one wrote.
+	strict := json.NewDecoder(bytes.NewReader(payload))
+	strict.DisallowUnknownFields()
+	require.NoError(t, strict.Decode(&captureGapRecord{}))
+
+	store := captureGapTestKV{revision: 1, value: payload}
+	state, err := claimCaptureGapState(&store, "capture", at.Add(-time.Minute), 4)
+	require.NoError(t, err)
+	tracker := &state.record.Tracker
+	require.Nil(t, tracker.Refining)
+	require.Zero(t, tracker.LastUnestimated)
+	require.NotNil(t, tracker.Incident)
+	require.Zero(t, tracker.Incident.Tolerance)
+	require.True(t, tracker.Incident.Resuming, "a successor resumes the open incident")
+	require.EqualValues(t, 5, tracker.Total)
+	require.EqualValues(t, 5, state.record.LastPublishedTotal)
+
+	// The resumed incident still ends loudly when it times out.
+	tracker.Invalidate(at.Add(time.Minute), capturegap.RecoveryTimeout)
+	require.True(t, tracker.LastUnestimated.At.Equal(at))
+	require.Equal(t, capturegap.RecoveryTimeout, tracker.LastUnestimated.Reason)
+	require.EqualValues(t, 5, tracker.Total, "an unestimated incident adds nothing to the total")
+}

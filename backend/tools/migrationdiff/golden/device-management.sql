@@ -69,6 +69,7 @@ ALTER SEQUENCE "device-management".pending_entity_deletions_id_seq OWNED BY "dev
 ALTER SEQUENCE "device-management".profile_decoder_healths_id_seq OWNED BY "device-management".profile_decoder_healths.id;
 ALTER SEQUENCE "device-management".profile_decoder_samples_id_seq OWNED BY "device-management".profile_decoder_samples.id;
 ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device-management".provisioning_profiles.id;
+ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
 ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write;
@@ -382,6 +383,9 @@ ALTER TABLE ONLY "device-management".provisioning_profiles
 ALTER TABLE ONLY "device-management".provisioning_profiles ALTER COLUMN id SET DEFAULT nextval('"device-management".provisioning_profiles_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "device-management".secrets
+ ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval('"device-management".secrets_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".semantic_contexts
  ADD CONSTRAINT semantic_contexts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAULT nextval('"device-management".semantic_contexts_id_seq'::regclass);
@@ -599,6 +603,10 @@ CREATE INDEX "idx_device-management_provisioning_profiles_deleted_at" ON "device
 CREATE INDEX "idx_device-management_provisioning_profiles_device_type_id" ON "device-management".provisioning_profiles USING btree (device_type_id);
 CREATE INDEX "idx_device-management_provisioning_profiles_tenant_id" ON "device-management".provisioning_profiles USING btree (tenant_id);
 CREATE INDEX "idx_device-management_provisioning_profiles_token" ON "device-management".provisioning_profiles USING btree (token);
+CREATE INDEX "idx_device-management_secrets_deleted_at" ON "device-management".secrets USING btree (deleted_at);
+CREATE INDEX "idx_device-management_secrets_name" ON "device-management".secrets USING btree (name);
+CREATE INDEX "idx_device-management_secrets_scope" ON "device-management".secrets USING btree (scope);
+CREATE INDEX "idx_device-management_secrets_tenant_id" ON "device-management".secrets USING btree (tenant_id);
 CREATE INDEX "idx_device-management_semantic_contexts_deleted_at" ON "device-management".semantic_contexts USING btree (deleted_at);
 CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-management".semantic_contexts USING btree (tenant_id);
 CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
@@ -1087,6 +1095,12 @@ CREATE SEQUENCE "device-management".profile_decoder_samples_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".provisioning_profiles_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".secrets_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -1753,7 +1767,8 @@ CREATE TABLE "device-management".device_profiles (
  location_declaration jsonb,
  active_since timestamp with time zone,
  configuration_declaration jsonb,
- decoder_declaration jsonb
+ decoder_declaration jsonb,
+ capability_binding_draft jsonb
 );
 CREATE TABLE "device-management".device_replacements (
  id bigint NOT NULL,
@@ -2444,6 +2459,20 @@ CREATE TABLE "device-management".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "device-management".secrets (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(16) NOT NULL,
+ name character varying(256) NOT NULL,
+ ciphertext bytea NOT NULL,
+ nonce bytea NOT NULL,
+ wrapped_dek bytea NOT NULL,
+ kek_version bigint NOT NULL,
+ alg character varying(32) NOT NULL
+);
 CREATE TABLE "device-management".semantic_contexts (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -2545,6 +2574,7 @@ CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pen
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
 DELETE FROM "device-management".device_token_tombstones

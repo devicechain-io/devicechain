@@ -178,9 +178,15 @@ var creators = map[string]creator{
 	"core/messaging/retention_migration.go": {1, "recreates a declared stream after a retention change"},
 	"core/messaging/kv.go":                  {1, "creates buckets declared in core/kv"},
 	"core/messaging/mqtt_failclosed.go":     {1, "creates the gateway message store, listed in this package's gateway inventory"},
-	"core/test/jscluster.go":                {1, "test cluster helper; not an instance"},
-	"edge/dc-edge-agent/agent/agent.go":     {1, "the edge agent's local spool; an edge unit, never in the cluster"},
-	"edge/dc-edge-agent/agent/commands.go":  {2, "the edge agent's command inbox, responses and ledger; an edge unit, never in the cluster"},
+	"core/messaging/projection_feed.go": {1, "the 16 device-state affinity bucket feeds; created only by the affinity bootstrap Job " +
+		"with projection.deviceAffinity on, which cannot serve in this release. Each holds relayed copies of resolved " +
+		"events, not a record of its own; their backup class is decided with the affinity cutover"},
+	"core/messaging/projection_purge.go": {1, "the device-state affinity tenant-erasure ledger; created only by the affinity " +
+		"bootstrap Job with projection.deviceAffinity on, which cannot serve in this release. Its backup class is decided " +
+		"with the affinity cutover"},
+	"core/test/jscluster.go":               {1, "test cluster helper; not an instance"},
+	"edge/dc-edge-agent/agent/agent.go":    {1, "the edge agent's local spool; an edge unit, never in the cluster"},
+	"edge/dc-edge-agent/agent/commands.go": {2, "the edge agent's command inbox, responses and ledger; an edge unit, never in the cluster"},
 }
 
 // createMethods are the client methods that create JetStream state. A reference counts whether it is

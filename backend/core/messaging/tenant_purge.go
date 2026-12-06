@@ -6,7 +6,9 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -146,8 +148,47 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	ctx, cancel := context.WithTimeout(ctx, PurgeTimeout)
 	defer cancel()
 
-	// The declared suffixes already include dead-letter streams; supplement them only
-	// with the configured group streams.
+	js, err := nc.JetStream()
+	if err != nil {
+		return res, err
+	}
+	ledger, _ := ProjectionPurgeLedger(instanceId)
+	_, err = js.StreamInfo(ledger, nats.Context(ctx))
+	projectionSources := make(map[string]ProjectionFeed)
+	projectionBuckets := make(map[string]ProjectionFeed)
+	var bucketsToVerify []ProjectionFeed
+	switch {
+	case err == nil:
+		sources, buckets := ProjectionFeeds(instanceId, shardGroups)
+		bucketsToVerify = buckets
+		if err := verifyProjectionPurgeLedger(ctx, js, sources[0], 0); err != nil {
+			return res, err
+		}
+		for _, source := range sources {
+			projectionSources[source.Stream] = source
+		}
+		for i, bucket := range buckets {
+			projectionBuckets[bucket.Stream] = bucket
+			suffixes = append(suffixes, projectionBucketSuffix(i))
+		}
+	case errors.Is(err, nats.ErrStreamNotFound) && os.Getenv(EnvProjectionFeeds) != "true":
+		// A partially provisioned or damaged topology cannot prove erasure
+		// through the ordinary sweep, which does not visit affinity buckets.
+		_, buckets := ProjectionFeeds(instanceId, nil)
+		for _, bucket := range buckets {
+			_, err := js.StreamInfo(bucket.Stream, nats.Context(ctx))
+			if err == nil {
+				return res, fmt.Errorf("projection erasure ledger %s is missing while bucket feed %s exists", ledger, bucket.Stream)
+			}
+			if !errors.Is(err, nats.ErrStreamNotFound) {
+				return res, fmt.Errorf("checking projection bucket %s without an erasure ledger: %w", bucket.Stream, err)
+			}
+		}
+	default:
+		return res, fmt.Errorf("determine projection erasure mode: %w", err)
+	}
+
+	// The declared suffixes already include dead-letter streams.
 	for _, suffix := range suffixes {
 		// The advisory capture holds the BROKER'S notices, whose subjects carry no tenant:
 		// there is no tenant filter to purge it by, and nothing on it belongs to a tenant.
@@ -157,7 +198,15 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 		}
 		stream := StreamName(instanceId, suffix)
 		for _, filter := range TenantSubjectFilters(instanceId, tenant, suffix) {
-			n, err := purgeSubject(ctx, nc, stream, filter)
+			var n int64
+			var err error
+			if source, found := projectionSources[stream]; found {
+				n, err = purgeProjectionSource(ctx, nc, js, source, filter)
+			} else if bucket, found := projectionBuckets[stream]; found {
+				n, err = purgeProjectionBucket(ctx, nc, js, bucket, tenant, filter)
+			} else {
+				n, err = purgeSubject(ctx, nc, stream, filter)
+			}
 			if err != nil {
 				return res, err
 			}
@@ -165,6 +214,18 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 				res.PerStream[stream] += n
 				res.Messages += n
 			}
+		}
+	}
+
+	for _, bucket := range bucketsToVerify {
+		filter := strings.Replace(bucket.Filter, ".*.", "."+tenant+".", 1)
+		_, err := js.GetLastMsg(bucket.Stream, filter, nats.Context(ctx))
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+		case err != nil:
+			return res, fmt.Errorf("verifying projection erasure on %s: %w", bucket.Stream, err)
+		default:
+			return res, fmt.Errorf("projection erasure is incomplete: %s still contains tenant data", bucket.Stream)
 		}
 	}
 
@@ -208,12 +269,16 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 // not a failed purge, it is a purge with NO filter — which JetStream executes happily,
 // against every tenant on the stream.
 func purgeSubject(ctx context.Context, nc *nats.Conn, stream, filter string) (int64, error) {
+	return purgeSubjectBefore(ctx, nc, stream, filter, 0)
+}
+
+func purgeSubjectBefore(ctx context.Context, nc *nats.Conn, stream, filter string, before uint64) (int64, error) {
 	if strings.TrimSpace(filter) == "" {
 		return 0, fmt.Errorf("refusing to purge %s with an empty subject filter: JetStream would "+
 			"delete every tenant's messages on that stream", stream)
 	}
 
-	payload, err := json.Marshal(&nats.StreamPurgeRequest{Subject: filter})
+	payload, err := json.Marshal(&nats.StreamPurgeRequest{Subject: filter, Sequence: before})
 	if err != nil {
 		return 0, err
 	}

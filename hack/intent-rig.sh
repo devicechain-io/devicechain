@@ -5,7 +5,7 @@
 # The intent-area LIFECYCLE rig: the automation area is enabled, enabled again, disabled, disabled
 # again, enabled again over its kept data, and brought back after a restore, on a real instance,
 # and every claim about that is judged by the platform's own state (Secrets, the database role, pods,
-# the mint endpoint's counters, the stored rows), with twenty-six planted defects (N1-N24), each of which must
+# the mint endpoint's counters, the stored rows), with twenty-seven planted defects (N1-N25), each of which must
 # turn its judge red. Since v1.12 it also judges the intent itself: a published intent is evaluated in SHADOW
 # by the reconciler, what it records is what the rig planted, nothing is actuated, retiring it leaves the
 # devices alone (S6), and a disabled area evaluates nothing (S7).
@@ -114,17 +114,25 @@
 #                         created, and no desired record of the fleet moved except by the person's own writes.
 #                         Then retire, shrink the group by 3, wait three intervals: the group lost 3, the retired
 #                         intent was not evaluated, planned or journalled and serves no status, and the bulk
-#                         change, command and desired-record judges hold again.
+#                         change, command and desired-record judges hold again. The events feed (intentEvents,
+#                         drained two a page through its own cursors) serves CREATED,PUBLISHED and the STATUS
+#                         journal's CONVERGING,SATISFIED; after the retire it serves RETIRED, TAIL serves the
+#                         RETIRED snapshot and a resume from its cursor nothing new, and the polls are WRITE-FREE:
+#                         every row of the automation schema with its xmin, and every sequence, is byte-identical
+#                         across them.
 #                         N10 a person sets the pinned key on one remaining member mid-window (desired records)
 #                         N11 a person creates a one-device bulk change mid-window (bulk changes and lines)
 #                         N12 the group is not shrunk (the precondition judge)
 #                         N16 one device the ledger counts as in sync is planted drifted: the first plan, the newest
-#                             plan, the STATUS journal and the shadow report each disagree with the ledger
+#                             plan, the STATUS journal, the shadow report and the events feed each disagree with
+#                             the ledger
 #                         N17 the intent is suspended before its status is read (status rests on a plan)
 #                         N18 a write the ledger does not record, while published: a third plan (plans served)
 #                         N19 a person sends one command to a member mid-window (commands)
 #                         N20 the retired-window judges read over the SHADOW window: activity is not zero, and the
 #                             evaluations judge read over the retired window is
+#                         N25 a person creates a DRAFT intent inside the feed's poll window: a write through the
+#                             same area and role (the write-free judge)
 #   S7  a disabled area does not tick  (IL-5)  a SHADOW intent ticks (its claim generation moves); the area is
 #                         disabled and, for three intervals, nothing claims, plans or journals it; after the
 #                         re-enable it ticks again
@@ -222,7 +230,7 @@ declare -A STAGE_CONTROLS=(
   [S4b]="N7"
   [S5a]="N9"
   [S5b]="N8 N8b"
-  [S6]="N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24"
+  [S6]="N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25"
   [S7]="N13 N21"
 )
 
@@ -254,6 +262,7 @@ declare -A CONTROL_JUDGES=(
   [N22]="j_count_eq"
   [N23]="j_count_eq"
   [N24]="j_count_eq"
+  [N25]="j_same"
 )
 
 # The expectations of each control, one mark each (control-<N>-<key>). `verdict` requires ALL of a control's
@@ -277,7 +286,7 @@ declare -A CONTROL_EXPECT=(
   [N13]="window"
   [N14]="refuse survive"
   [N15]="hook"
-  [N16]="plan plan2 journal report"
+  [N16]="plan plan2 journal report feed"
   [N17]="status"
   [N18]="plans"
   [N19]="command"
@@ -286,6 +295,7 @@ declare -A CONTROL_EXPECT=(
   [N22]="attempt"
   [N23]="revision"
   [N24]="publication"
+  [N25]="write"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
@@ -629,7 +639,7 @@ selftest_judges() {
 
   # the verdict: a control counts only when EVERY expectation went red
   local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds first_reds
-  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N13 N21)"
+  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21)"
   first_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b)"
   st_pass "everything passed, every expectation red" j_verdict "$all_stages" "$all_reds" "" 1
   st_pass "everything passed, without REQUIRE_ALL" j_verdict "$all_stages" "$all_reds" "" 0
@@ -793,7 +803,7 @@ selftest_helpers() {
 # The tables must be consistent: no control without a stage, no stage control without a judge, no judge
 # without a recorded pass AND a recorded fail.
 selftest_tables() {
-  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24" n s j seen="" fns found
+  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24 N25" n s j seen="" fns found
   for s in "${STAGES[@]}"; do
     [[ -v "STAGE_CONTROLS[$s]" ]] || fail "selftest: stage $s has no STAGE_CONTROLS entry"
     seen+=" ${STAGE_CONTROLS[$s]}"
@@ -2087,10 +2097,69 @@ ledger_plan1() { printf 'state=CONVERGING member=%s insync=%s drift=%s lines=%s 
 ledger_plan2() { printf 'member=%s insync=%s drift=0 lines=0 joined=0 left=0 shadow=true' "$FLEET_N" "$FLEET_N"; }
 ledger_report() { printf 'plans=2 bulkChanges=1 lines=%s refusals=none states=CONVERGING,SATISFIED,none timesSum=window' "$((FLEET_N - FLEET_SYNC))"; }
 
+# --- the events feed (V11-3): served from the same journals, and read-only ---------------------------------
+
+# feed_events <token>: the intent's events feed drained from the start of its history, two events a page,
+# each page resumed from the cursor the last one returned, as "KIND" or "KIND=code" (STATUS as
+# STATUS=<state>[:<code>] or STATUS=CLEARED), comma-separated. Prints nothing when the area did not
+# answer, a page was malformed or the drain never reached the head.
+feed_events() {
+  local after="" page out="" n
+  enter_owner "$tenant_a" 2>/dev/null || return 0
+  for ((n = 0; n < 50; n++)); do
+    page="$(aq 'query($t:String!,$a:String){intentEvents(token:$t,after:$a,first:2){edges{cursor event{kind code statusChange{state code cleared}}} nextCursor hasMore}}' \
+      "$(jq -n --arg t "$1" --arg a "$after" '{t:$t,a:(if $a == "" then null else $a end)}')" 2>/dev/null)" || return 0
+    jq -e '.intentEvents | (.edges | type == "array" and length <= 2 and all(.[]; (.cursor | type == "string" and length > 0) and (.event.kind | type == "string")))
+      and (.nextCursor | type == "string" and length > 0) and (.hasMore | type == "boolean")' >/dev/null <<<"$page" || return 0
+    out+="$(jq -r '.intentEvents.edges[].event | if .statusChange then "STATUS=" + (if .statusChange.cleared then "CLEARED"
+      elif .statusChange.code then "\(.statusChange.state):\(.statusChange.code)" else .statusChange.state end)
+      elif .code then "\(.kind)=\(.code)" else .kind end' <<<"$page" | tr '\n' ',')"
+    after="$(jq -r '.intentEvents.nextCursor' <<<"$page")"
+    if [[ "$(jq -r '.intentEvents.hasMore' <<<"$page")" == false ]]; then
+      echo "${out%,}"
+      return 0
+    fi
+  done
+}
+# feed_lifecycle / feed_statuses <feed>: the lifecycle kinds, and the STATUS states, in feed order.
+feed_lifecycle() { tr ',' '\n' <<<"$1" | grep -E '^(CREATED|PUBLISHED|ROLLED_BACK|SUSPENDED|RESUMED|RETIRED)$' | paste -sd, - || true; }
+feed_statuses() { tr ',' '\n' <<<"$1" | sed -n 's/^STATUS=//p' | paste -sd, - || true; }
+
+# feed_tail_resume <token>: a TAIL read, then one read resumed from its cursor: "<lifecycle> <events served
+# after the head>". Nothing when either read did not answer.
+feed_tail_resume() {
+  local tail next
+  enter_owner "$tenant_a" 2>/dev/null || return 0
+  tail="$(aq 'query($t:String!){intentEvents(token:$t,start:TAIL){edges{cursor} nextCursor snapshot{lifecycle epoch}}}' \
+    "$(jq -n --arg t "$1" '{t:$t}')" 2>/dev/null)" || return 0
+  jq -e '.intentEvents | (.edges == []) and (.nextCursor | type == "string" and length > 0) and (.snapshot.lifecycle | type == "string")' >/dev/null <<<"$tail" || return 0
+  next="$(aq 'query($t:String!,$a:String!){intentEvents(token:$t,after:$a){edges{cursor} hasMore}}' \
+    "$(jq -n --arg t "$1" --arg a "$(jq -r '.intentEvents.nextCursor' <<<"$tail")" '{t:$t,a:$a}')" 2>/dev/null)" || return 0
+  jq -e '.intentEvents | (.edges | type == "array") and (.hasMore | type == "boolean")' >/dev/null <<<"$next" || return 0
+  printf '%s %s\n' "$(jq -r '.intentEvents.snapshot.lifecycle' <<<"$tail")" "$(jq -r '.intentEvents.edges | length' <<<"$next")"
+}
+
+# automation_state: one digest of the area's whole schema: every row of every table, each with its xmin (an
+# insert, update or delete moves it, even one that rewrites a row unchanged), and every sequence's position.
+# A read path that writes anything, by any role, changes it. Nothing when it could not be read.
+# purged_tenants is left out: it is the tenant-purge fence's table, and after S4b's purge the platform
+# rewrites its row on its own schedule (completed_at moved every ~40 s on an idle instance, no request in
+# flight), so it would turn the judge red with nothing read.
+automation_state() {
+  local rows seqs
+  rows="$(psql_in "$auto_db" "SELECT c.relname || '=' || (xpath('/row/d/text()', query_to_xml(format(
+      'SELECT count(*) || '':'' || coalesce(md5(string_agg(r, ''|'' ORDER BY r)), '''') AS d FROM (SELECT t.xmin::text || '':'' || t::text AS r FROM %I.%I t) s',
+      n.nspname, c.relname), false, true, '')))[1]::text
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '$area' AND c.relkind IN ('r', 'p') AND c.relname <> 'purged_tenants' ORDER BY c.relname")" || return 0
+  seqs="$(psql_in "$auto_db" "SELECT sequencename || '=' || coalesce(last_value::text, '-') FROM pg_sequences WHERE schemaname = '$area' ORDER BY 1")" || return 0
+  [[ "$(grep -c '=[0-9]*:' <<<"$rows")" -ge 5 ]] || return 0
+  printf '%s\n%s\n' "$rows" "$seqs" | sha256sum | cut -c1-16
+}
+
 s6_shadow_and_retire() {
   stage_begin S6 "a published intent is evaluated in SHADOW, actuates nothing, and retiring it leaves devices alone"
   local rid tok iid cg_pub base_ops base_lines base_cmds t0 h0 h1 cg_r tr act st plans i unchanged journal report
-  local channels writes=0 revisions=0 messages=0 original_heads repaired_heads
+  local channels writes=0 revisions=0 messages=0 original_heads repaired_heads feed lifecycle="CREATED,PUBLISHED" s0 s1
   resolve_dbs
   make_owner "$tenant_a"
   rid="${mode:0:1}$(date -u +%m%d%H%M%S)"
@@ -2146,11 +2215,15 @@ s6_shadow_and_retire() {
   [[ "$plans" == total=2* && "$plans" != *"joined=null"* && "$plans" != *"left=null"* &&
      "$journal" =~ ^[A-Z_]+(:[A-Z_]+)?(,[A-Z_]+(:[A-Z_]+)?)*$ && -n "$report" ]] ||
     fail "plan, journal or report evidence was missing or malformed"
+  # The events feed serves the same journals through the area's own read path, resumed from its own cursors.
+  feed="$(feed_events "$tok")"
+  [[ "$feed" == CREATED,PUBLISHED,* ]] || fail "the events feed was missing, malformed or did not open with CREATED,PUBLISHED: '$feed'"
   green "one plan per observed fleet: two, and none for the unchanged evaluation" j_count_eq "plans served" "$(plans_total "$tok")" 2
   if [[ "$mode" == control ]]; then
     expect_red N16 plan2 "the second plan against the same ledger" j_same "the newest plan" "total=2 newest=$(ledger_plan2)" "$plans"
     expect_red N16 journal "the status transitions against the same ledger" j_same "STATUS journal" "CONVERGING,SATISFIED" "$journal"
     expect_red N16 report "the shadow report against the same ledger" j_same "shadow report" "$(ledger_report)" "$report"
+    expect_red N16 feed "the events feed against the same ledger" j_same "events feed: lifecycle | STATUS" "$lifecycle | CONVERGING,SATISFIED" "$(feed_lifecycle "$feed") | $(feed_statuses "$feed")"
     # N18: a write the ledger does not record (the device N16 left drifted is fixed by hand): a third
     # observation, so a third plan, and the plans judge (green just above) goes red.
     set_attr "$(dev_tok "$FLEET_SYNC")" "$pin_key" LONG "$pin_value"
@@ -2167,6 +2240,7 @@ s6_shadow_and_retire() {
     green "the newest plan is the fixed fleet, with no member joining or leaving" j_same "the newest plan" "total=2 newest=$(ledger_plan2)" "$plans"
     green "the status went from CONVERGING to SATISFIED, each recorded once" j_same "STATUS journal" "CONVERGING,SATISFIED" "$journal"
     green "the shadow report sums what was planted" j_same "shadow report" "$(ledger_report)" "$report"
+    green "the events feed serves the lifecycle and each status transition once, in order" j_same "events feed: lifecycle | STATUS" "$lifecycle | CONVERGING,SATISFIED" "$(feed_lifecycle "$feed") | $(feed_statuses "$feed")"
   fi
   # Nothing was actuated while the intent was in SHADOW.
   green "no bulk change, no line, none initiated by an intent" j_same "bulk changes since publish" "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$base_ops" "$base_lines")"
@@ -2184,10 +2258,12 @@ s6_shadow_and_retire() {
     green "suspendIntent" j_text_has "lifecycle of $tok" "$(lifecycle_op suspendIntent "$tok")" SUSPENDED
     need_num "served status after the suspend" "$(status_plan_present "$tok")"
     expect_red N17 status "the status read after a suspend" j_count_eq "served status rests on a plan" "$(status_plan_present "$tok")" 1
+    lifecycle+=",SUSPENDED"
   fi
 
   # --- RETIRE (V11-2): the group shrinks, and nothing touches a device ---
   green "retireIntent" j_text_has "lifecycle of $tok" "$(lifecycle_op retireIntent "$tok")" RETIRED
+  lifecycle+=",RETIRED"
   tr="$(db_now)"
   cg_r="$(claim_gen "$iid")"
   if [[ "$mode" != control ]]; then
@@ -2208,6 +2284,32 @@ s6_shadow_and_retire() {
   green "no command" j_count_eq "commands since publish" "$(commands_since "$base_cmds")" 0
   green "every desired record is byte-identical" j_same "desired records of the fleet" "$h1" "$(heads)"
   judge_channels "$channels" "$writes" "$revisions" "$messages"
+
+  # --- the events feed is read-only: polls write nothing (V11-3) ---
+  # The window is the retired one, where nothing evaluates this intent: every row of the area's schema, with
+  # its xmin, and every sequence is digested before and after a full history drain, a TAIL read and a resume
+  # from the TAIL cursor, all through the served API (the area's runtime role).
+  s0="$(automation_state)"
+  [[ -n "$s0" ]] || fail "the automation schema's state could not be read"
+  feed="$(feed_events "$tok")"
+  if [[ "$mode" == control ]]; then
+    # N25: a person creates a DRAFT intent inside the poll window: a write through the same area and role.
+    enter_owner "$tenant_a"
+    [[ -n "$(aq 'mutation($r:IntentCreateRequest!){createIntent(request:$r){draftDigest}}' \
+      "$(jq -n --arg t "rig-n25-$rid" --arg s "$(intent_spec "$fleet_group")" '{r:{token:$t,name:"Intent rig write control",spec:$s}}')" | jq -r '.createIntent.draftDigest // empty')" ]] ||
+      fail "control N25: could not create the planted draft"
+  fi
+  st="$(feed_tail_resume "$tok")"
+  s1="$(automation_state)"
+  [[ -n "$s1" ]] || fail "the automation schema's state could not be read after the polls"
+  green "the events feed serves the whole lifecycle, the retire included" j_same "events feed: lifecycle" "$lifecycle" "$(feed_lifecycle "$feed")"
+  green "TAIL serves the retired snapshot, and a resume from its cursor serves nothing new" j_same "TAIL lifecycle, events after the head" "RETIRED 0" "$st"
+  if [[ "$mode" == control ]]; then
+    expect_red N25 write "the write-free judge across a poll window a draft was created in" j_same "automation rows, xmins and sequences across the polls" "$s0" "$s1"
+    green "retire the planted draft" j_text_has "lifecycle of rig-n25-$rid" "$(lifecycle_op retireIntent "rig-n25-$rid")" RETIRED
+  else
+    green "a feed poll writes nothing: the area's schema is byte-identical across the polls" j_same "automation rows, xmins and sequences across the polls" "$s0" "$s1"
+  fi
   if [[ "$mode" == control ]]; then
     # N20 (evals): the evaluations judge of the SHADOW window, read over the retired one: nothing ran.
     need_num "evaluations claimed since the retire" "$(claim_gen "$iid")"

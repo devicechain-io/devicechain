@@ -649,6 +649,14 @@ device-state is discarding events it could not apply to live device state
 
 **Qué significa y qué hacer.** In the last 15 minutes, device-state gave up on events after their last delivery attempt and discarded them. Each one was not applied to its device's live state, so that device's connectivity, latest readings or last position can be out of date until a newer event for it arrives. The event history is unaffected. The usual cause is device-state's database refusing or failing its writes for longer than the redelivery window: check its database, and the device-state log for 'Giving up on', which names the write and the device.
 
+### ProjectionRelaySourceDataLoss {#projectionrelaysourcedataloss}
+
+**Gravedad:** `critical` · **Grupo de reglas:** `devicechain.device-state`
+
+Device-state affinity relay found missing source work on ‹value›
+
+**Qué significa y qué hacer.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+
 ## `devicechain.edge`
 
 ### Lwm2mIngestDroppingNotifications {#lwm2mingestdroppingnotifications}
@@ -772,6 +780,14 @@ the table that remembers deleted entities is over 1 GiB
 the platform has been refusing more than one event a second for the same reason for 15 minutes
 
 **Qué significa y qué hacer.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+
+### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-management`
+
+the failed-event replay resolver probe was denied
+
+**Qué significa y qué hacer.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
 
 ## `devicechain.event-processing`
 
@@ -1067,6 +1083,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **Qué significa y qué hacer.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.governance`
+
+Se admitieron suscripciones GraphQL sin un recuento compartido
+
+**Qué significa y qué hacer.** ‹job› admitió suscripciones GraphQL usando solo los recuentos locales de sus réplicas. Comprueba el estado de JetStream y el acceso al bucket de ocupación de suscripciones. Cada réplica sigue aplicando el límite localmente, así que entre todas pueden superar el límite de un inquilino hasta que se restablezca el recuento compartido.
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.governance`
@@ -1260,6 +1284,14 @@ La contabilidad de captura MQTT en modo fail-open ha perdido la cobertura
 Posible brecha en las secuencias de captura MQTT
 
 **Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+Un incidente de captura MQTT terminó sin estimación de la brecha
+
+**Qué significa y qué hacer.** Un incidente de la captura MQTT en modo fail-open registrado en los últimos 15 minutos terminó sin estimación, así que el número de eventos confirmados que la captura no registró es desconocido y puede ser grande. La etiqueta reason de la serie del incidente sin estimación indica el motivo: recovery_timeout significa que el déficit de captura nunca se estabilizó, a menudo porque el broker estaba sobrecargado; advisory_interrupted significa que el muestreador perdió de vista los cambios de líder de la captura, por una desconexión del broker o un relevo del muestreador, durante más tiempo del que puede estimar mientras los dispositivos publicaban. Abre Ingest para ver el déficit observado, que no es ni un límite inferior ni uno superior. Revisa la CPU del broker y el líder y el cuórum de la captura, y concilia los dispositivos con los eventos almacenados en la ventana del incidente.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

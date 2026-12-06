@@ -121,7 +121,17 @@
         },
         "areaDatabaseSecrets": {
           "type": "object",
-          "description": "Per-area relational-store logins: a map of area name to the name of the Secret holding that area's own database login (keys `username` and `password`). Only areas whose serving pods sign in as a login of their own have one (today automation); it is projected into that area's Deployment ALONE as DC_RDB_USER and DC_RDB_PASSWORD, and the pod does not start without it. The login is <id>_<area>, owns nothing and may only read and write rows; the area's schema is migrated by its own migration Job, signed in as the instance's login. An enabled area that is not listed is refused at render, since the release cannot create the login: dcctl writes dci-<id>-rdb-<area> and sets this; without dcctl, create the login and its Secret before the install or upgrade and name the Secret here.",
+          "description": "Names of Secrets holding relational-store logins (keys username and password). Serving logins use <id>_<area> and are projected into that area's Deployment as DC_RDB_USER and DC_RDB_PASSWORD. Automation uses its own serving login and its migration Job signs in as the instance's login. When device-state affinity is on, the chart requires the device-state and device-state-owner entries. dcctl creates the logins and Secrets and sets these values. With Helm alone, create the logins and Secrets before the install or upgrade and name them here.",
+          "properties": {
+            "device-state": {
+              "type": "string",
+              "description": "Secret for the <id>_device-state runtime login used by device-state pods when affinity is on. dcctl names it dci-<id>-rdb-device-state."
+            },
+            "device-state-owner": {
+              "type": "string",
+              "description": "Secret for the <id>_device-state-owner schema owner used only by the device-state affinity bootstrap Job. This login needs CONNECT and CREATE on the instance database. dcctl names the Secret dci-<id>-rdb-device-state-owner."
+            }
+          },
           "additionalProperties": {
             "type": "string"
           }
@@ -1035,7 +1045,7 @@
               "observe",
               "enforce"
             ],
-            "default": "observe",
+            "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
           },
           "image": {

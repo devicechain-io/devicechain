@@ -62,6 +62,14 @@ const (
 	// hop earlier.
 	captureStream = "device-events-capture"
 
+	// jsAPIWait bounds each JetStream API call (stream create, consumer info, ...) the agent
+	// makes against its own embedded broker. The client library default is 5s, but the broker
+	// runs SyncAlways, so a create is an fsync of the store: on a box with a slow or contended
+	// disk (an SD card, a loaded CI runner) that legitimately takes longer, and a 5s ceiling
+	// turned a slow-but-healthy boot into "bootstrap capture stream: context deadline
+	// exceeded" and a crash loop. A genuinely wedged broker still fails, 30s later.
+	jsAPIWait = 30 * time.Second
+
 	// forwarderDurable is the durable consumer that drains the spool to the uplink.
 	// What actually lets an un-acked event survive an agent restart is the stream's
 	// WorkQueue retention (un-acked messages stay in the stream); a durable consumer
@@ -444,7 +452,7 @@ func (a *Agent) bootstrapStream() (string, error) {
 		return "", err
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(nats.MaxWait(jsAPIWait))
 	if err != nil {
 		return "", err
 	}
@@ -548,7 +556,7 @@ func (a *Agent) connect() error {
 	if err != nil {
 		return err
 	}
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(nats.MaxWait(jsAPIWait))
 	if err != nil {
 		nc.Close()
 		return err

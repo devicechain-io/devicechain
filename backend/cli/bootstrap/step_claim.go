@@ -43,6 +43,9 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 		if err != nil {
 			return err
 		}
+		if err := checkRecoveryDeclaration(existing, st.RecoveryHold); err != nil {
+			return err
+		}
 		// 🔴 A RE-RUN THAT MOVES THE IMAGE VERSION OF AN EXISTING DECLARATION is a version move like
 		// `dcctl upgrade`'s, and is refused the same way: never to an earlier release (there is no
 		// downgrade), and not while event envelopes may remain.
@@ -173,8 +176,14 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 	// --allow-legacy-db-removal) over a LIVE instance clears the mark instead: had it
 	// written one, its failure would hand the next plain bootstrap a running instance.
 	st.DeclarationWritten = true
-	if err := writeInstanceDeclaration(ctx, st.KubeContext, st.Instance, spec, st.DcctlVersion, !st.OverLiveInstance); err != nil {
-		return err
+	if st.RecoveryHold {
+		if err := writeHeldInstanceDeclaration(ctx, st, spec, existing == nil); err != nil {
+			return err
+		}
+	} else {
+		if err := writeInstanceDeclaration(ctx, st.KubeContext, st.Instance, spec, st.DcctlVersion, !st.OverLiveInstance); err != nil {
+			return err
+		}
 	}
 	// The operator's tuning rides on the declaration, so the first upgrade finds it there.
 	if valuesOverlayChanges(st) {

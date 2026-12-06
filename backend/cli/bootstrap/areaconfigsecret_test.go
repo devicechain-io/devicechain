@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,11 +18,104 @@ import (
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/yaml"
 )
+
+func TestIntentEventCursorKeyLifecycle(t *testing.T) {
+	ctx := t.Context()
+	st := boundState(t)
+	ns := InstanceNamespace(st.Instance)
+	name := "dci-" + st.Instance + "-automation-intent-events"
+	c := fake.NewSimpleClientset()
+	api := c.CoreV1().Secrets(ns)
+
+	write := func() {
+		t.Helper()
+		_, doc, err := releaseValues(ctx, shippedChart(t), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set, err := prepareInstanceConfigSecrets(st, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeInstanceConfigSecrets(ctx, c, st, set); err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range set.Secrets {
+			got, err := api.Get(ctx, spec.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Data[intentEventKeysEntry]) != 0 || got.StringData[intentEventKeysEntry] != "" {
+				t.Errorf("cursor key leaked into configuration Secret %s", spec.Name)
+			}
+		}
+	}
+	read := func() string {
+		t.Helper()
+		got, err := api.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The fake client does not convert StringData to Data as the API server does.
+		if len(got.StringData) != 0 {
+			got.Data = map[string][]byte{intentEventKeysEntry: []byte(got.StringData[intentEventKeysEntry])}
+			got.StringData = nil
+			if _, err := api.Update(ctx, got, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		key := string(got.Data[intentEventKeysEntry])
+		if decoded, err := hex.DecodeString(key); err != nil || len(decoded) != 32 || len(got.Data) != 1 ||
+			key == strings.Repeat("0", 64) {
+			t.Fatal("expected a Secret containing one 32-byte hex cursor key")
+		}
+		return key
+	}
+
+	write()
+	installed := read()
+	write()
+	if read() != installed {
+		t.Fatal("upgrade changed the cursor key")
+	}
+	st.Restore.RdbFrom = "snapshot"
+	write()
+	restored := read()
+	if restored == installed {
+		t.Fatal("relational restore kept the pre-restore cursor key")
+	}
+	st.Restore = RestorePlan{}
+	write()
+	if read() != restored {
+		t.Fatal("upgrade changed the post-restore cursor key")
+	}
+	if _, err := removeAreaSecrets(ctx, c, st, "automation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the cursor Secret survived disabling automation: %v", err)
+	}
+
+	legacy := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime), Namespace: ns},
+		Data:       map[string][]byte{intentEventKeysEntry: []byte(installed)},
+	}
+	setAnnotations(legacy, instanceOwner(st.Instance, st.InstanceUID), "2026-01-01T00:00:00Z")
+	if _, err := api.Create(ctx, legacy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	write()
+	if read() != installed {
+		t.Fatal("the cursor key from the old runtime Secret was lost")
+	}
+}
 
 // boundState is a full-profile state (automation deployed) whose broker authenticates, rendered
 // inline through helmValues.
@@ -720,9 +814,8 @@ func secretRefs(t *testing.T, d map[string]interface{}) (secrets, configMaps []s
 	return slices.Compact(secrets), slices.Compact(configMaps)
 }
 
-// The automation pod references exactly its runtime document, its mint credential, its own database
-// login and the microservice ConfigMap; never the instance document, never the migrate document. Every other
-// area still mounts the instance document. On both config paths.
+// On both config paths automation references its runtime document, mint credential, database
+// login, cursor Secret and microservice ConfigMap. Every other area mounts the instance document.
 func TestTheAreaBoundPodsMountClosure(t *testing.T) {
 	for name, vals := range map[string]func(t *testing.T) map[string]interface{}{
 		"inline": func(t *testing.T) map[string]interface{} { return helmValues(boundState(t)) },
@@ -738,15 +831,20 @@ func TestTheAreaBoundPodsMountClosure(t *testing.T) {
 			v := vals(t)
 			docs := renderChartDocs(t, shippedChart(t), v)
 			migrate := areaConfigSecretName("acme", "automation", config.PurposeMigrate)
+			cursor := intentEventKeysSecretName("acme")
 			seen := false
 			// Inline, the chart renders the Secret the pod mounts, holding the reduction of the instance
 			// Secret's document; under existingSecret it renders neither (dcctl writes both).
 			rendered := map[string]string{}
 			for _, d := range docs {
 				if d["kind"] == "Secret" {
+					name := d["metadata"].(map[string]interface{})["name"].(string)
 					sd, _ := d["stringData"].(map[string]interface{})
+					if _, containsKey := sd[intentEventKeysEntry]; containsKey || name == cursor {
+						t.Errorf("the chart rendered a cursor key Secret or entry in %s", name)
+					}
 					doc, _ := sd["instance"].(string)
-					rendered[d["metadata"].(map[string]interface{})["name"].(string)] = doc
+					rendered[name] = doc
 				}
 			}
 			if external, _ := v["instance"].(map[string]interface{})["existingSecret"].(string); external != "" {
@@ -776,16 +874,36 @@ func TestTheAreaBoundPodsMountClosure(t *testing.T) {
 					if !slices.Contains(secrets, "dci-acme-config") {
 						t.Errorf("%s does not mount the instance document", area)
 					}
+					if slices.Contains(secrets, cursor) {
+						t.Errorf("%s mounts automation's cursor Secret", area)
+					}
 					continue
 				}
 				seen = true
-				want := []string{"dci-acme-config-automation", "dci-acme-mint-automation", areaDatabaseSecretName("acme", "automation")}
+				want := []string{"dci-acme-config-automation", "dci-acme-mint-automation", areaDatabaseSecretName("acme", "automation"), cursor}
 				slices.Sort(want)
 				if !slices.Equal(secrets, want) {
 					t.Errorf("automation references Secrets %v, want exactly %v", secrets, want)
 				}
 				if !slices.Equal(cms, []string{"dct-acme-config"}) {
 					t.Errorf("automation references ConfigMaps %v", cms)
+				}
+				var deploy appsv1.Deployment
+				if err := json.Unmarshal(b, &deploy); err != nil {
+					t.Fatal(err)
+				}
+				pod := deploy.Spec.Template.Spec
+				if !slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool {
+					return v.Name == "intent-event-keys" && v.Secret != nil && v.Secret.SecretName == cursor &&
+						v.Secret.Optional != nil && *v.Secret.Optional && len(v.Secret.Items) == 1 &&
+						v.Secret.Items[0].Key == intentEventKeysEntry && v.Secret.Items[0].Path == intentEventKeysEntry
+				}) {
+					t.Error("automation needs an optional volume scoped to the cursor key")
+				}
+				if !slices.ContainsFunc(pod.Containers[0].VolumeMounts, func(m corev1.VolumeMount) bool {
+					return m.Name == "intent-event-keys" && m.MountPath == "/etc/dci-intent-events" && m.ReadOnly
+				}) {
+					t.Error("automation needs a separate read-only mount for cursor keys")
 				}
 			}
 			if !seen {

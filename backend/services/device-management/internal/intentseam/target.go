@@ -220,18 +220,24 @@ ORDER BY devices.id`
 // Extension point: a later column of the page (an origin class, a write time) is added to r and
 // to the page projection only. The digest line is fixed by intent.ObservationHasher's format and
 // changes only together with intent.CompilerBuild.
-func observationSQL(tenant, key string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any) {
+func observationSQL(tenant, key string, t *frozenTarget, afterID int64, limit int, ordered, includeProfile bool) (string, []any) {
 	members, margs := membersSQL(tenant, t, afterID, limit, ordered)
+	var typeProfile, memberProfile, rowProfile string
+	if includeProfile {
+		typeProfile = ", CASE WHEN pv.id IS NOT NULL THEN dp.token END AS profile_token"
+		memberProfile = ", tp.profile_token"
+		rowProfile = ", c.profile_token"
+	}
 	q := `WITH m AS MATERIALIZED (` + members + `),
 type_profiles AS MATERIALIZED (
-SELECT mt.device_type_id, dp.active_version, pv.id AS pv_id
+SELECT mt.device_type_id, dp.active_version, pv.id AS pv_id` + typeProfile + `
 FROM (SELECT DISTINCT device_type_id FROM m WHERE device_type_id IS NOT NULL) mt
 LEFT JOIN device_types dt ON dt.tenant_id = ? AND dt.deleted_at IS NULL AND dt.id = mt.device_type_id
 LEFT JOIN device_profiles dp ON dp.tenant_id = ? AND dp.deleted_at IS NULL AND dp.id = dt.profile_id
 LEFT JOIN device_profile_versions pv ON pv.tenant_id = ? AND pv.deleted_at IS NULL AND pv.device_profile_id = dp.id AND pv.version = dp.active_version
 ),
 c AS MATERIALIZED (
-SELECT m.id, m.token, tp.active_version, tp.pv_id FROM m
+SELECT m.id, m.token, tp.active_version, tp.pv_id` + memberProfile + ` FROM m
 LEFT JOIN type_profiles tp ON tp.device_type_id = m.device_type_id
 ),
 decl AS MATERIALIZED (
@@ -240,7 +246,7 @@ FROM device_profile_versions pvs
 WHERE pvs.tenant_id = ? AND pvs.deleted_at IS NULL AND pvs.id IN (SELECT DISTINCT c.pv_id FROM c WHERE c.pv_id IS NOT NULL)
 ),
 r AS MATERIALIZED (
-SELECT c.id, c.token, d.declared_value_type,
+SELECT c.id, c.token, d.declared_value_type` + rowProfile + `,
 (c.active_version IS NOT NULL AND c.pv_id IS NULL) AS broken,
 (ea.value IS NOT NULL) AS present,
 CASE WHEN ea.value IS NULL THEN '' ELSE ea.value_type END AS value_type,
@@ -260,7 +266,7 @@ LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND
 // ascending id order in intent.ObservationHasher's line format. The members are bounded at one
 // more than maxMembers, so a larger target is detected without being hashed whole.
 func digestSQL(tenant, key string, t *frozenTarget, maxMembers int) (string, []any) {
-	q, args := observationSQL(tenant, key, t, 0, maxMembers+1, false)
+	q, args := observationSQL(tenant, key, t, 0, maxMembers+1, false, false)
 	q += `SELECT count(*) AS member_count,
 count(*) FILTER (WHERE r.broken) AS broken_count,
 count(*) FILTER (WHERE r.present) AS present_count,
@@ -273,7 +279,7 @@ FROM r`
 
 // pageSQL projects r to one page of rows.
 func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (string, []any) {
-	q, args := observationSQL(tenant, key, t, afterID, limit, true)
+	q, args := observationSQL(tenant, key, t, afterID, limit, true, false)
 	q += `SELECT r.id, r.token, r.declared_value_type, r.broken, r.present, r.value_type, r.value_digest FROM r ORDER BY r.id`
 	return q, args
 }

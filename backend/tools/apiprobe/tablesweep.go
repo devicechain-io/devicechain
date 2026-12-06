@@ -145,6 +145,7 @@ var tableSweepExemptions = map[string]string{
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_configuration_counts": "written only by ReadConfigurationCounts (backend/services/automation/model/configuration_counts.go) when it marks demand for a PUBLISHED, observing intent, and then filled by the reconciler tick; the seed holds only a DRAFT intent and never publishes it, so the row is never created and intentConfigurationCounts answers NOT_OBSERVING from the stored lifecycle alone",
 	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
 		"does not run (it records a plan only after an evaluation observes the intent's target through " +
 		"device-management); the table's tenant column is proved by the purge coverage gate.",
@@ -183,6 +184,17 @@ var tableSweepExemptions = map[string]string{
 	"device-state.latest_locations": "the latest-location projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.latest_measurement_texts": "Long latest STRING values, written from device traffic; covered by the device-state projection tests.",
+	"device-state.projection_affinity_source_dedup": "the device-state affinity applied-member ledger, which " +
+		"only the fenced affinity bucket writers write: they are not in this build, and an affinity instance " +
+		"refuses to serve without them. It is also off on the drill instance (projection.deviceAffinity defaults " +
+		"to off), where the migration creates the table empty. Its tenant column is proved by the purge " +
+		"coverage gate and the affinity purge integration test.",
+	"device-state.projection_affinity_source_dispositions": "the affinity relay's poison-member record " +
+		"(backend/services/device-state/affinity/relay_store.go, sqlRelayTx.dispose), written only by the " +
+		"relay, which runs only with projection.deviceAffinity on, on an instance provisioned for it by the " +
+		"affinity bootstrap Job. The drill instance runs with it off (the default), where the migration " +
+		"creates the table empty. Its tenant column is proved by the purge coverage gate and the affinity " +
+		"purge integration test.",
 	"device-state.latest_measurements": "the latest-measurement projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.dropped_measurements": "the record of measurement keys the platform discarded at resolution, " +
@@ -411,6 +423,11 @@ var tableSweepExemptions = map[string]string{
 		"instance sentinel. Nothing in user-management writes a tenant-scoped secret, so no " +
 		"tenant can own a row here. The table carries tenant_id only because it is core's shared " +
 		"secret-store table, which the other secret-store areas do fill per tenant.",
+	"device-management.secrets": "device-management's secret store holds only INSTANCE-scoped rows — " +
+		"the sealed bulk-change evidence registry and signing-key seeds, whose tenant_id is the empty " +
+		"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
+		"can own a row here. The table carries tenant_id only because it is core's shared " +
+		"secret-store table.",
 	"ai-inference.secrets": "ai-inference's secret store holds only INSTANCE-scoped rows — an AI " +
 		"provider's write-only API key, keyed by AIProviderSecretRef (scope instance, tenant_id the " +
 		"empty instance sentinel). Providers are instance-wide, operator-managed records; nothing in " +

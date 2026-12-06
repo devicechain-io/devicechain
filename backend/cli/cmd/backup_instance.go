@@ -31,6 +31,7 @@ import (
 
 type backupOptions struct {
 	InstanceID, KubeContext, Destination, NatsURL, BlobDirectory string
+	Checkpoint                                                   bool
 	RestorePlan                                                  *backup.RestorePlan
 	PlanOutput                                                   io.Writer
 }
@@ -82,55 +83,12 @@ func backupInstance(ctx context.Context, opts backupOptions) error {
 	}
 	url := opts.NatsURL
 	if url == "" {
-		restCfg, err := bootstrap.RestConfig(opts.KubeContext)
-		if err != nil {
-			return err
-		}
-		typed, err := kubernetes.NewForConfig(restCfg)
-		if err != nil {
-			return err
-		}
-		ns := bootstrap.InstanceNamespace(opts.InstanceID)
-		pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=nats,app.kubernetes.io/instance=dc-nats,app.kubernetes.io/component=nats"})
-		if err != nil {
-			return err
-		}
-		if len(pods.Items) == 0 {
-			return fmt.Errorf("no broker pod in %s", ns)
-		}
-		roundTripper, upgrader, err := spdy.RoundTripperFor(restCfg)
-		if err != nil {
-			return err
-		}
-		target := typed.CoreV1().RESTClient().Post().Resource("pods").Namespace(ns).Name(pods.Items[0].Name).SubResource("portforward").URL()
-		dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, target)
-		stop, ready := make(chan struct{}), make(chan struct{})
+		stop := make(chan struct{})
 		defer close(stop)
-		fw, err := portforward.New(dialer, []string{fmt.Sprintf("0:%d", cfg.Infrastructure.Nats.Port)}, stop, ready, io.Discard, io.Discard)
+		url, err = backupPortForward(ctx, opts.KubeContext, opts.InstanceID, cfg.Infrastructure.Nats.Port, stop)
 		if err != nil {
 			return err
 		}
-		done := make(chan error, 1)
-		go func() { done <- fw.ForwardPorts() }()
-		timer := time.NewTimer(20 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-ready:
-		case err := <-done:
-			return fmt.Errorf("broker port-forward stopped: %v", err)
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return fmt.Errorf("broker port-forward did not become ready")
-		}
-		ports, err := fw.GetPorts()
-		if err != nil {
-			return err
-		}
-		if len(ports) != 1 {
-			return fmt.Errorf("broker port-forward reported no unique port")
-		}
-		url = fmt.Sprintf("nats://127.0.0.1:%d", ports[0].Local)
 	}
 	nc, err := backupBroker(ctx, url, cfg.Infrastructure.Nats)
 	if err != nil {
@@ -146,6 +104,36 @@ func backupInstance(ctx context.Context, opts backupOptions) error {
 			return err
 		}
 		return backup.WritePlan(opts.PlanOutput, actions)
+	}
+	if opts.Checkpoint {
+		var release func()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		checkpoint, evidenceErr, err := backup.CreateCheckpoint(ctx, nc, opts.InstanceID, opts.Destination, export,
+			cfg.Infrastructure.Nats.ShardGroups, areas, func(ctx context.Context) (backup.CheckpointCut, func(context.Context) error, error) {
+				if opts.NatsURL != "" {
+					return backup.CheckpointCut{}, nil, fmt.Errorf("checkpoint requires the instance's Kubernetes broker connection")
+				}
+				cut, verify, cleanup, err := bootstrap.BeginStreamCheckpoint(ctx, opts.KubeContext, opts.InstanceID, string(decl.UID))
+				release = cleanup
+				return cut, verify, err
+			})
+		if err != nil {
+			return err
+		}
+		if evidenceErr != nil {
+			// The set is written and usable as an ordinary backup, but the checkpoint that was
+			// asked for does not exist, so the command must not report success.
+			return fmt.Errorf("backup written to %s without a usable checkpoint: %w", opts.Destination, evidenceErr)
+		}
+		points := checkpoint.Databases
+		_, err = fmt.Fprintf(opts.PlanOutput, "Verified checkpoint %s\n  --restore-rdb-from %s --restore-rdb-at %s\n  --restore-tsdb-from %s --restore-tsdb-at %s\n",
+			checkpoint.ID, points.Relational.Archive, points.Relational.At.Format(time.RFC3339Nano),
+			points.EventStore.Archive, points.EventStore.At.Format(time.RFC3339Nano))
+		return err
 	}
 	return backup.Create(ctx, nc, opts.InstanceID, opts.Destination, export, cfg.Infrastructure.Nats.ShardGroups, areas)
 }
@@ -210,6 +198,19 @@ func withInstanceDirectoryHint(err error, root, instance string) error {
 // instance config, pin its server name even over loopback, and use the admin
 // principal's own inbox and login. Never fall back from a missing area login.
 func backupBroker(ctx context.Context, url string, cfg config.NatsConfiguration) (*nats.Conn, error) {
+	user, password, inbox := cfg.Auth.User, cfg.Auth.Password, ""
+	if cfg.Auth.AreaLogins {
+		user = natsauth.LoginUser(config.NatsAdminPrincipal)
+		password = cfg.Auth.AreaPasswords[config.NatsAdminPrincipal]
+		if password == "" {
+			return nil, fmt.Errorf("instance broker administrator login is missing from dci-<instance>-nats-broker-admin")
+		}
+		inbox = messaging.InboxPrefix(config.NatsAdminPrincipal)
+	}
+	return connectBackupBroker(ctx, url, cfg, user, password, inbox)
+}
+
+func connectBackupBroker(ctx context.Context, url string, cfg config.NatsConfiguration, user, password, inbox string) (*nats.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -226,14 +227,8 @@ func backupBroker(ctx context.Context, url string, cfg config.NatsConfiguration)
 		tlsConfig.ServerName = cfg.Hostname
 		opts = append(opts, nats.Secure(tlsConfig))
 	}
-	user, password := cfg.Auth.User, cfg.Auth.Password
-	if cfg.Auth.AreaLogins {
-		user = natsauth.LoginUser(config.NatsAdminPrincipal)
-		password = cfg.Auth.AreaPasswords[config.NatsAdminPrincipal]
-		if password == "" {
-			return nil, fmt.Errorf("instance broker administrator login is missing from dci-<instance>-nats-broker-admin")
-		}
-		opts = append(opts, nats.CustomInboxPrefix(messaging.InboxPrefix(config.NatsAdminPrincipal)))
+	if inbox != "" {
+		opts = append(opts, nats.CustomInboxPrefix(inbox))
 	}
 	if user != "" {
 		opts = append(opts, nats.UserInfo(user, password))
@@ -244,4 +239,55 @@ func backupBroker(ctx context.Context, url string, cfg config.NatsConfiguration)
 		return nil, installflow.RedactURLError(err)
 	}
 	return nc, nil
+}
+
+func backupPortForward(ctx context.Context, kubeContext, instance string, port uint32, stop <-chan struct{}) (string, error) {
+	restCfg, err := bootstrap.RestConfig(kubeContext)
+	if err != nil {
+		return "", err
+	}
+	typed, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return "", err
+	}
+	ns := bootstrap.InstanceNamespace(instance)
+	pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=nats,app.kubernetes.io/instance=dc-nats,app.kubernetes.io/component=nats"})
+	if err != nil {
+		return "", err
+	}
+	if len(pods.Items) == 0 {
+		return "", fmt.Errorf("no broker pod in %s", ns)
+	}
+	roundTripper, upgrader, err := spdy.RoundTripperFor(restCfg)
+	if err != nil {
+		return "", err
+	}
+	target := typed.CoreV1().RESTClient().Post().Resource("pods").Namespace(ns).Name(pods.Items[0].Name).SubResource("portforward").URL()
+	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, target)
+	ready := make(chan struct{})
+	fw, err := portforward.New(dialer, []string{fmt.Sprintf("0:%d", port)}, stop, ready, io.Discard, io.Discard)
+	if err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- fw.ForwardPorts() }()
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ready:
+	case err := <-done:
+		return "", fmt.Errorf("broker port-forward stopped: %v", err)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		return "", fmt.Errorf("broker port-forward did not become ready")
+	}
+	ports, err := fw.GetPorts()
+	if err != nil {
+		return "", err
+	}
+	if len(ports) != 1 {
+		return "", fmt.Errorf("broker port-forward reported no unique port")
+	}
+	return fmt.Sprintf("nats://127.0.0.1:%d", ports[0].Local), nil
 }

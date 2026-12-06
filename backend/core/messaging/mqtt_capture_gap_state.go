@@ -17,6 +17,9 @@ type captureGapRecord struct {
 	Fence              uint64
 	Tracker            capturegap.Tracker
 	LastPublishedTotal float64
+	// LastPublishedUnestimated is the unestimated-incident count a sampler has
+	// exported, so a successor exports only the increments that never were.
+	LastPublishedUnestimated uint64 `json:",omitempty"`
 }
 
 // captureGapState owns one KV revision. A failed write stops the term. The

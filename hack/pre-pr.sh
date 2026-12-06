@@ -1,0 +1,615 @@
+#!/usr/bin/env bash
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# hack/pre-pr.sh -- run, before pushing, the repo-wide CI guards that a per-module
+# `gofmt / tidy / build / vet / test` never reaches.
+#
+# A module that is formatted, tidy, built, vetted and tested can still fail CI, because a
+# good part of CI is not about any one module: grep- and AST-guards over the whole tree
+# (data-access, the docs ADR guard, locale parity), tests in one module that read every
+# other module's source (core/test's repo scanners, apiprobe's sweeps, the purge catalog),
+# and generated artifacts that must be regenerated beside the change that moves them (the
+# published SDL, the alert runbook). None of that runs when only the touched module is
+# gated, so it fails AFTER the push. This runs exactly the commands the CI jobs run (see
+# the job/step named beside each check), selected by what the branch changed.
+#
+#   hack/pre-pr.sh                 checks the diff against origin/main selects
+#   hack/pre-pr.sh --all           every check
+#   hack/pre-pr.sh --only a,b      just these checks (names from --list)
+#   hack/pre-pr.sh --list          the checks, their CI job and what selects them
+#   hack/pre-pr.sh --base REF      diff against REF instead of origin/main
+#   hack/pre-pr.sh --require-all   a SKIPPED check (missing tool) fails the run
+#   hack/pre-pr.sh --self-test     plant one defect per cheap check in a temp copy, prove it goes red
+#
+# What changed = `git diff --name-only <merge-base of REF and HEAD>..HEAD`, plus staged and
+# unstaged edits, plus untracked files that are not ignored. A guard's own --self-test runs
+# when that guard (or what it builds) changed, and under --all. With no git metadata (the
+# mcp-gate container mounts a worktree whose .git points at a host path) every check is
+# selected, without the guard self-tests, and the script says so.
+#
+# A check whose tool is missing (helm, node, shellcheck, PyYAML, release tags...) is SKIPPED
+# with the reason on its own line and named again in the summary as NOT verified. A skip is
+# not a pass: CI will still run it. Pass --require-all to make a skip fail the run.
+#
+# Platform notes: every check here runs in Git Bash on Windows as well as on Linux, except
+# the bare-table and index-helper guards' --self-tests (run only when that guard or rdbguard
+# changes, or under --all), which cannot pass on Windows and are skipped there, loudly. Needs no network beyond what CI's own
+# commands need (Go module downloads into your module cache, when it is cold).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+SELF="$ROOT/hack/pre-pr.sh"
+
+# CI runs these guards in workspace mode with no GOFLAGS. The mcp-gate container presets
+# GOWORK=off and GOFLAGS=-mod=mod for its per-module gate, and -mod=mod is refused outright
+# in workspace mode; the commands that want GOWORK=off (the mint skew test) set it themselves.
+unset GOWORK GOFLAGS
+
+is_windows() {
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return 0 ;; esac
+  return 1
+}
+
+# ---------------------------------------------------------------------------------------
+# The checks. One line each: name | CI job/step it mirrors | needs | selecting path regex.
+# The command for each is the function run_<name with - replaced by _> below.
+# ---------------------------------------------------------------------------------------
+GO_SRC='^(backend|deploy)/.*\.go$'
+SDL='\.(graphql|graphqls)$'
+CHECK_TABLE=$(
+  cat <<'EOF'
+inline-id-conditions|data-access|go|^(backend|deploy)/.*\.go$|^hack/check-inline-id-conditions\.sh$
+bare-table|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdbguard/|^hack/check-bare-table-statements\.sh$
+raw-sql|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdbguard/|^hack/check-raw-sql-statements\.sh$
+raw-joins|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdbguard/|^hack/check-raw-joins\.sh$
+index-helper-callers|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdbguard/|^hack/check-index-helper-callers\.sh$
+rejection-code-labels|data-access|go|^backend/services/command-delivery/|^backend/core/.*\.go$|^hack/check-rejection-code-labels\.sh$
+partial-update-guards|data-access|go|^backend/.*\.go$|\.(graphql|graphqls)$|^hack/check-partial-update-guards\.sh$
+core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|deploy)/.*\.go$|^backend/.*/go\.mod$|^go\.work$
+mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
+apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
+tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
+docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
+published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
+ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
+release-notes|docs: release-notes fragments|python3|^docs/release-notes/|^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$
+docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^hack/check-docs-adr-refs\.sh$
+release-highlights|docs: no ADR references in the published release highlights|jq|^\.github/release-highlights\.json$|^hack/check-release-highlights\.sh$
+docs-locale-parity|docs: locale parity + structure parity|node|^docs/|^hack/check-docs-locale-parity\.sh$
+alert-runbooks|docs: every shipped alert links to its runbook entry|helm yaml|^deploy/helm/|^docs/|^hack/check-alert-runbooks\.sh$
+dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^backend/.*\.go$|^hack/check-dashboards\.sh$
+egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/core/egress/|^hack/check-egress-ranges\.sh$
+helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
+shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
+actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
+EOF
+)
+# The two regexes above are spelled out inline in the table, which is what is matched; the
+# variables document the shapes most rows share.
+: "$GO_SRC" "$SDL"
+
+check_names() { cut -d'|' -f1 <<<"$CHECK_TABLE"; }
+check_field() { # <name> <field#>
+  awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }' <<<"$CHECK_TABLE"
+}
+check_regex() { # everything after the third |, re-joined: the selecting alternatives
+  awk -F'|' -v n="$1" '$1 == n { r = $4; for (i = 5; i <= NF; i++) r = r "|" $i; print r }' <<<"$CHECK_TABLE"
+}
+
+# ---------------------------------------------------------------------------------------
+# What changed.
+# ---------------------------------------------------------------------------------------
+CHANGED=""
+changed() { # <regex>: did the branch touch a path matching it?
+  [ -n "$CHANGED" ] && grep -Eq -- "$1" <<<"$CHANGED"
+}
+
+collect_changed() { # <base ref>; prints the file list, or fails when git cannot answer
+  local base mb
+  base="$1"
+  git rev-parse --git-dir >/dev/null 2>&1 || return 1
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || return 1
+  mb="$(git merge-base "$base" HEAD)" || return 1
+  {
+    git diff --name-only "$mb" HEAD
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  } | sort -u
+}
+
+# ---------------------------------------------------------------------------------------
+# Requirements. Prints the first unmet one with why; prints nothing when all are met.
+# ---------------------------------------------------------------------------------------
+ACTIONLINT=""
+find_actionlint() {
+  if command -v actionlint >/dev/null 2>&1; then
+    ACTIONLINT="$(command -v actionlint)"
+  elif command -v go >/dev/null 2>&1 && [ -x "$(go env GOPATH 2>/dev/null)/bin/actionlint" ]; then
+    ACTIONLINT="$(go env GOPATH)/bin/actionlint"
+  elif command -v go >/dev/null 2>&1 && [ -x "$(go env GOPATH 2>/dev/null)/bin/actionlint.exe" ]; then
+    ACTIONLINT="$(go env GOPATH)/bin/actionlint.exe"
+  fi
+  [ -n "$ACTIONLINT" ]
+}
+
+unmet() { # <needs...>
+  local n
+  for n in "$@"; do
+    case "$n" in
+      go | node | helm | shellcheck | openssl | jq)
+        command -v "$n" >/dev/null 2>&1 || { echo "$n is not on PATH"; return; } ;;
+      python3)
+        python3 -c 'import sys' >/dev/null 2>&1 || { echo "python3 is not runnable"; return; } ;;
+      yaml)
+        python3 -c 'import yaml' >/dev/null 2>&1 || { echo "python3 has no PyYAML (pip install pyyaml)"; return; } ;;
+      git)
+        git rev-parse --git-dir >/dev/null 2>&1 || { echo "no git metadata (the script enumerates tracked files)"; return; } ;;
+      git-history)
+        if [ -n "${DC_BASELINE_TAG:-}" ]; then
+          git rev-parse --verify --quiet "${DC_BASELINE_TAG}^{commit}" >/dev/null 2>&1 \
+            || { echo "DC_BASELINE_TAG=$DC_BASELINE_TAG does not resolve here"; return; }
+        else
+          git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 \
+            || { echo "no release tag reachable (git fetch --tags, or set DC_BASELINE_TAG)"; return; }
+        fi ;;
+      actionlint)
+        find_actionlint || { echo "actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12)"; return; } ;;
+      *) echo "unknown requirement $n (a bug in this script)"; return ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------------------
+# The commands. Each is what the named CI step runs; a guard's --self-test is added when the
+# guard itself (or the analyzer it builds) changed, which is the only way to break it.
+# These run in a child bash (see run_one), so set -e holds inside them.
+# ---------------------------------------------------------------------------------------
+selftest_if_changed() { # <regex> <command...>
+  local re="$1"; shift
+  if [ "${PREPR_ALL:-0}" = 1 ] || changed "$re"; then
+    echo "+ $* (the guard or what it builds changed)"
+    "$@"
+  fi
+}
+
+run_inline_id_conditions() {
+  selftest_if_changed '^hack/check-inline-id-conditions\.sh$' hack/check-inline-id-conditions.sh --self-test
+  hack/check-inline-id-conditions.sh
+}
+# These two guards' self-tests match "file:line" in the finding text, and a Windows temp path
+# ("C:/Users/...") carries a drive colon the match does not expect, so they fail in Git Bash
+# whatever the tree holds. Skipped there, loudly; CI runs them on Linux.
+linux_only_selftest() { # <regex> <command...>
+  if is_windows; then
+    if [ "${PREPR_ALL:-0}" = 1 ] || changed "$1"; then
+      echo "SKIPPED ON WINDOWS (NOT verified): $2 --self-test -- it cannot pass in Git Bash; CI runs it on Linux." \
+        | tee -a "${PREPR_NOTES:-/dev/null}"
+    fi
+    return 0
+  fi
+  selftest_if_changed "$@"
+}
+
+run_bare_table() {
+  linux_only_selftest '^(hack/check-bare-table-statements\.sh|backend/tools/rdbguard/)' hack/check-bare-table-statements.sh --self-test
+  hack/check-bare-table-statements.sh
+}
+run_raw_sql() {
+  selftest_if_changed '^(hack/check-raw-sql-statements\.sh|backend/tools/rdbguard/)' hack/check-raw-sql-statements.sh --self-test
+  hack/check-raw-sql-statements.sh
+}
+run_raw_joins() {
+  selftest_if_changed '^(hack/check-raw-joins\.sh|backend/tools/rdbguard/)' hack/check-raw-joins.sh --self-test
+  hack/check-raw-joins.sh
+}
+run_index_helper_callers() {
+  linux_only_selftest '^(hack/check-index-helper-callers\.sh|backend/tools/rdbguard/)' hack/check-index-helper-callers.sh --self-test
+  hack/check-index-helper-callers.sh
+}
+run_rejection_code_labels() {
+  selftest_if_changed '^hack/check-rejection-code-labels\.sh$' hack/check-rejection-code-labels.sh --self-test
+  hack/check-rejection-code-labels.sh
+}
+run_partial_update_guards() {
+  selftest_if_changed '^hack/check-partial-update-guards\.sh$' hack/check-partial-update-guards.sh --self-test
+  hack/check-partial-update-guards.sh
+}
+
+# Every test in backend/core/test that reads the whole repository (the *_repo_test.go
+# files: the undeclared-WithSystemContext scan, the authority catalog, ...). They run in
+# core's `go` leg, which a change to another module does not select.
+run_core_repo_scanners() {
+  local names
+  names="$(sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' backend/core/test/*_repo_test.go | sort -u | paste -sd'|' -)"
+  [ -n "$names" ] || { echo "found no Test functions in backend/core/test/*_repo_test.go"; return 1; }
+  (cd backend/core && go test -count=1 -run "^($names)\$" ./test/)
+}
+
+# The exact self-tests step: GOWORK=off, the four files, against the previous release tag.
+run_mint_skew() {
+  (cd backend/core/test && GOWORK=off DC_MINT_SKEW_CHECK=1 go test -count=1 -v -run '^TestServiceMintSkew' \
+    servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go)
+}
+
+run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 ./...); }
+
+run_tenant_purge() {
+  (cd backend/core && go test -count=1 ./tenantpurge/...)
+  (cd backend/tools/migrationdiff && go test -count=1 ./...)
+}
+
+run_docsgql() {
+  (cd backend/tools/docsgql && go test -count=1 ./...)
+  (cd backend/tools/docsgql && go run . ../../..)
+  (cd backend/tools/docsgql && go run ./cmd/sdldesc -coverage ../../..)
+}
+
+run_published_sdl() { (cd frontend && node apps/console/scripts/published-sdl.mjs --check); }
+
+run_ci_select() {
+  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(ci-select\.py|go-leg\.sh)$'; then
+    python3 hack/ci-select.py --self-test
+    hack/go-leg.sh --self-test
+  fi
+  python3 hack/ci-select.py check
+}
+
+run_release_notes() {
+  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$'; then
+    (cd hack && python3 -m unittest -v test_assemble_release_notes)
+    python3 hack/assemble-release-notes.py --self-test
+  fi
+  python3 hack/assemble-release-notes.py --check
+}
+
+run_docs_adr_refs() {
+  selftest_if_changed '^hack/check-docs-adr-refs\.sh$' hack/check-docs-adr-refs.sh --self-test
+  hack/check-docs-adr-refs.sh
+}
+
+run_release_highlights() { hack/check-release-highlights.sh --publish-safety; }
+
+run_docs_locale_parity() {
+  selftest_if_changed '^hack/check-docs-locale-parity\.sh$' hack/check-docs-locale-parity.sh --self-test
+  hack/check-docs-locale-parity.sh
+  node docs/scripts/check-structure-parity.mjs
+}
+
+run_alert_runbooks() {
+  selftest_if_changed '^hack/check-alert-runbooks\.sh$' hack/check-alert-runbooks.sh --self-test
+  hack/check-alert-runbooks.sh
+}
+
+run_dashboards() {
+  selftest_if_changed '^hack/check-dashboards\.sh$' hack/check-dashboards.sh --self-test
+  hack/check-dashboards.sh
+}
+
+# CI's step runs only --self-test, which includes the real comparison.
+run_egress_ranges() { hack/check-egress-ranges.sh --self-test; }
+
+run_helm() {
+  local key
+  key="$(openssl rand -base64 32)"
+  helm lint deploy/helm/devicechain
+  helm template deploy/helm/devicechain --set "instance.config.infrastructure.secrets.rootKey=$key" >/dev/null
+  echo "helm template rendered with a throwaway root key"
+}
+
+run_shellcheck() {
+  selftest_if_changed '^hack/shellcheck\.sh$' hack/shellcheck.sh --self-test
+  hack/shellcheck.sh
+}
+
+# CI lints every workflow. Here only the changed ones, when the diff is known: an unchanged
+# workflow cannot start failing, and actionlint spawns shellcheck once per run: block, which
+# on Windows takes well over ten minutes for ci.yml alone.
+run_actionlint() {
+  local files=() f
+  find_actionlint
+  if [ "${PREPR_ALL:-0}" != 1 ] && [ -n "$CHANGED" ]; then
+    while IFS= read -r f; do
+      [ -f "$f" ] && files+=("$f")
+    done <<<"$(grep -E '^\.github/workflows/.*\.ya?ml$' <<<"$CHANGED" || true)"
+    [ "${#files[@]}" -gt 0 ] || { echo "no changed workflow file left to lint (deleted only)"; return 0; }
+    echo "+ actionlint on the ${#files[@]} changed workflow file(s); CI lints them all"
+  fi
+  "$ACTIONLINT" -shellcheck="$(command -v shellcheck)" "${files[@]}"
+}
+
+# ---------------------------------------------------------------------------------------
+# Running.
+# ---------------------------------------------------------------------------------------
+usage() {
+  sed -n '17,24p' "$SELF" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+list_checks() {
+  local n
+  printf '%-24s %-6s %s\n' CHECK NEEDS "CI JOB / STEP"
+  while IFS= read -r n; do
+    printf '%-24s %-6s %s\n' "$n" "$(check_field "$n" 3 | tr ' ' ',')" "$(check_field "$n" 2)"
+    printf '%-24s        selected by: %s\n' "" "$(check_regex "$n")"
+  done <<<"$(check_names)"
+}
+
+# Internal: run one check's commands in a fresh bash, so set -e applies inside them (a
+# function invoked under `||` or `if` would run with -e silently off).
+run_one() { # <name>
+  local fn="run_${1//-/_}"
+  CHANGED="${PREPR_CHANGED:-}"
+  declare -F "$fn" >/dev/null || { echo "no such check: $1" >&2; exit 2; }
+  "$fn"
+}
+
+hint_for() { # <log>: one line of help for the failures that are about the machine, not the change
+  if grep -Eq 'GOPROXY=off|module lookup disabled|missing go\.sum entry' "$1"; then
+    echo "      hint: the Go module cache is missing a dependency. Locally: go mod download in the"
+    echo "            module named above. Under mcp-gate: warm_modules for that module, then re-run."
+  fi
+}
+
+main() {
+  local all=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --all) all=1 ;;
+      --only) [ $# -ge 2 ] || usage; only="$2"; shift ;;
+      --only=*) only="${1#--only=}" ;;
+      --base) [ $# -ge 2 ] || usage; base="$2"; shift ;;
+      --base=*) base="${1#--base=}" ;;
+      --require-all) require_all=1 ;;
+      --list) list_checks; exit 0 ;;
+      --self-test) self_test; exit $? ;;
+      --run-one) [ $# -ge 2 ] || usage; run_one "$2"; exit $? ;;
+      -h | --help) usage ;;
+      *) echo "unknown argument: $1" >&2; usage ;;
+    esac
+    shift
+  done
+
+  local n selected=()
+  if [ -n "$only" ]; then
+    local o
+    for o in ${only//,/ }; do
+      grep -qx -- "$o" <<<"$(check_names)" || { echo "unknown check: $o (see --list)" >&2; exit 2; }
+      selected+=("$o")
+    done
+  elif [ "$all" = 1 ]; then
+    while IFS= read -r n; do selected+=("$n"); done <<<"$(check_names)"
+  else
+    if CHANGED="$(collect_changed "$base")"; then
+      if [ -z "$CHANGED" ]; then
+        echo "pre-pr: nothing changed against $base -- no check selected (use --all to run them anyway)"
+        exit 0
+      fi
+      echo "pre-pr: $(wc -l <<<"$CHANGED" | tr -d ' ') changed file(s) against $base"
+      while IFS= read -r n; do
+        if changed "$(check_regex "$n")"; then selected+=("$n"); fi
+      done <<<"$(check_names)"
+    else
+      echo "pre-pr: cannot ask git what changed against $base (no git metadata, or no such ref)"
+      # Every check, but not the guards' own --self-tests: those can only be broken by an
+      # edit to the guard, CI runs them regardless, and the slowest copies the backend tree
+      # once per planted case (tens of minutes on a container bind mount).
+      echo "pre-pr: running EVERY check instead (guard --self-tests only under --all)"
+      while IFS= read -r n; do selected+=("$n"); done <<<"$(check_names)"
+    fi
+  fi
+  export PREPR_ALL="$all" PREPR_CHANGED="$CHANGED"
+
+  local logs passed=() failed=() skipped=() total
+  total="$(check_names | wc -l | tr -d ' ')"
+  logs="$(mktemp -d)"
+  export PREPR_NOTES="$logs/notes" # a check's partial skips, printed under its PASS/FAIL line
+  : >"$PREPR_NOTES"
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$logs'" EXIT
+  [ "${#selected[@]}" -gt 0 ] || { echo "pre-pr: no check selected by this diff ($total available; --all runs them)"; exit 0; }
+
+  local why start rc log
+  for n in "${selected[@]}"; do
+    # shellcheck disable=SC2046 # the needs field is a space-separated word list
+    why="$(unmet $(check_field "$n" 3))"
+    if [ -n "$why" ]; then
+      printf 'SKIP  %-24s NOT verified here: %s\n' "$n" "$why"
+      skipped+=("$n")
+      continue
+    fi
+    log="$logs/$n.log"
+    start=$SECONDS
+    rc=0
+    bash "$SELF" --run-one "$n" >"$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then
+      printf 'PASS  %-24s (%ss)\n' "$n" "$((SECONDS - start))"
+      passed+=("$n")
+    else
+      printf 'FAIL  %-24s (%ss, exit %s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$(check_field "$n" 2)"
+      tail -n 40 "$log" | sed 's/^/      | /'
+      hint_for "$log"
+      failed+=("$n")
+    fi
+    if [ -s "$PREPR_NOTES" ]; then
+      sed 's/^/      ! /' "$PREPR_NOTES"
+      : >"$PREPR_NOTES"
+    fi
+  done
+
+  echo
+  echo "pre-pr: ${#passed[@]} passed, ${#failed[@]} failed, ${#skipped[@]} skipped, $((total - ${#selected[@]})) not selected by this diff"
+  [ "${#failed[@]}" -eq 0 ] || echo "pre-pr: FAILED: ${failed[*]}"
+  if [ "${#skipped[@]}" -gt 0 ]; then
+    echo "pre-pr: SKIPPED (NOT verified -- CI will still run them): ${skipped[*]}"
+  fi
+  [ "${#failed[@]}" -eq 0 ] || return 1
+  if [ "$require_all" = 1 ] && [ "${#skipped[@]}" -gt 0 ]; then
+    echo "pre-pr: --require-all: a skipped check fails the run"
+    return 1
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------------------
+# --self-test: a check is worth nothing until it has been shown to fail. Copy the tree,
+# prove the cheap checks PASS on the clean copy (the positive control: a check that fails
+# on everything would pass the plants below too), then plant ONE defect per check, alone,
+# and require that check -- and only that run -- to go red, naming the check.
+# ---------------------------------------------------------------------------------------
+self_test() {
+  local tmp copy bad=0
+  tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$tmp'" EXIT
+  copy="$tmp/repo"
+  mkdir -p "$copy"
+  echo "self-test: copying the working tree to $copy"
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    git ls-files -z --cached --others --exclude-standard \
+      | tar --null --ignore-failed-read -cf - -T - 2>/dev/null | tar -xf - -C "$copy"
+  else
+    tar --exclude=./.git --exclude=node_modules -cf - . | tar -xf - -C "$copy"
+  fi
+  # The copy has no .git, so it must not find an enclosing repository either.
+  export GIT_CEILING_DIRECTORIES="$tmp"
+
+  local cheap=(inline-id-conditions bare-table raw-sql raw-joins core-repo-scanners docsgql
+    published-sdl release-notes docs-adr-refs docs-locale-parity helm)
+  local runnable=() n why
+  for n in "${cheap[@]}"; do
+    # shellcheck disable=SC2046
+    why="$(unmet $(check_field "$n" 3))"
+    if [ -n "$why" ]; then
+      echo "self-test: SKIP $n -- $why (its negative control does not run here)"
+    else
+      runnable+=("$n")
+    fi
+  done
+  [ "${#runnable[@]}" -gt 0 ] || { echo "self-test FAILED: no check is runnable here"; return 1; }
+  local list
+  list="$(IFS=,; echo "${runnable[*]}")"
+
+  # Positive control.
+  local out rc=0
+  out="$(bash "$copy/hack/pre-pr.sh" --only "$list" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "self-test FAILED: the clean copy does not pass ($list):"
+    echo "$out" | sed 's/^/  | /'
+    return 1
+  fi
+  echo "self-test: ok   clean copy passes: $list"
+
+  local pkg="$copy/backend/services/ai-inference/model"
+  local gofile="$pkg/prepr_planted.go"
+  local hdr='// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+'
+  # plant <check> <description> <file> <content> [append]: write (or append), expect red, undo.
+  plant() {
+    local check="$1" what="$2" file="$3" content="$4" mode="${5:-new}" saved="" prc=0 pout
+    case " ${runnable[*]} " in *" $check "*) ;; *) return 0 ;; esac
+    if [ "$mode" = append ]; then
+      saved="$tmp/saved"
+      cp "$file" "$saved"
+      printf '%s\n' "$content" >>"$file"
+    else
+      mkdir -p "$(dirname "$file")"
+      printf '%s\n' "$content" >"$file"
+    fi
+    pout="$(bash "$copy/hack/pre-pr.sh" --only "$check" 2>&1)" || prc=$?
+    if [ "$mode" = append ]; then cp "$saved" "$file"; else rm -f "$file"; fi
+    if [ "$prc" = 0 ]; then
+      echo "self-test: BAD  $check stayed green on: $what"
+      bad=1
+    elif ! grep -Eq "^FAIL +$check " <<<"$pout"; then
+      echo "self-test: BAD  $check exited $prc on '$what' without reporting FAIL for it:"
+      echo "$pout" | tail -n 15 | sed 's/^/  | /'
+      bad=1
+    else
+      echo "self-test: ok   $check goes red on: $what"
+    fi
+  }
+
+  plant inline-id-conditions "a bare value passed to Where" "$gofile" "$hdr
+import \"gorm.io/gorm\"
+
+func prePrPlanted(db *gorm.DB, ids []uint, out *[]AIProvider) error { return db.Where(ids).Find(out).Error }"
+
+  plant bare-table "a statement naming its table as a string" "$gofile" "$hdr
+import \"gorm.io/gorm\"
+
+func prePrPlanted(db *gorm.DB, out *[]AIProvider) error { return db.Table(\"devices\").Find(out).Error }"
+
+  plant raw-sql "raw SQL over a tenant-scoped table" "$gofile" "$hdr
+import \"gorm.io/gorm\"
+
+func prePrPlanted(db *gorm.DB) error { return db.Exec(\"DELETE FROM devices WHERE token = ?\", \"x\").Error }"
+
+  plant raw-joins "a join with no tenant equality" "$gofile" "$hdr
+import \"gorm.io/gorm\"
+
+func prePrPlanted(db *gorm.DB) *gorm.DB { return db.Joins(\"JOIN devices d ON d.id = x.device_id\") }"
+
+  plant core-repo-scanners "an undeclared core.WithSystemContext" "$gofile" "$hdr
+import (
+	\"context\"
+
+	\"github.com/devicechain-io/dc-microservice/core\"
+)
+
+func prePrPlanted(ctx context.Context) context.Context { return core.WithSystemContext(ctx) }"
+
+  local sdl="$copy/backend/services/device-state/graphql/schema.graphql"
+  plant docsgql "an undescribed type in a served schema" "$sdl" '
+type PrePrPlanted {
+  planted: Int
+}' append
+
+  plant published-sdl "a served schema edited without regenerating the published SDL" "$sdl" '
+"""Planted by hack/pre-pr.sh --self-test."""
+type PrePrPlanted {
+  """Planted."""
+  planted: Int
+}' append
+
+  plant release-notes "a fragment with only one locale" "$copy/docs/release-notes/unreleased/prepr-planted.md" '---
+section: whats-new
+---
+
+## en
+
+- Planted by hack/pre-pr.sh --self-test.'
+
+  local page
+  page="$(find "$copy/docs/docs" -name '*.md' | sort)"
+  page="${page%%$'\n'*}"
+  plant docs-adr-refs "an ADR citation in a published page" "$page" '
+This is secured at the broker (ADR-025).' append
+
+  plant docs-locale-parity "an English page with no translations" "$copy/docs/docs/prepr-planted.md" '# Planted
+
+Planted by hack/pre-pr.sh --self-test.'
+
+  plant helm "a template that cannot render" "$copy/deploy/helm/devicechain/templates/prepr-planted.yaml" \
+    '{{ .Values.prePrPlanted.nope.nope }}'
+
+  # The selection itself: a docs-only diff must not select a Go check, a Go change must.
+  local re
+  re="$(check_regex core-repo-scanners)"
+  if grep -Eq -- "$re" <<<"docs/docs/intro.md"; then
+    echo "self-test: BAD  a docs page selects core-repo-scanners"; bad=1
+  elif ! grep -Eq -- "$re" <<<"backend/services/ai-inference/model/api.go"; then
+    echo "self-test: BAD  a services Go file does not select core-repo-scanners"; bad=1
+  else
+    echo "self-test: ok   selection: a docs page skips the Go scanners, a Go file selects them"
+  fi
+
+  [ "$bad" = 0 ] || { echo "self-test FAILED"; return 1; }
+  echo "self-test passed: ${#runnable[@]} checks green on the clean copy, each red on its own planted defect"
+}
+
+main "$@"

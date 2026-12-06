@@ -598,7 +598,7 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 		return pendingMerge{}, false
 	}
 
-	pt, err := presenceTransitionFor(event)
+	update, err := ProjectionUpdateForEvent(tenant, event)
 	if err != nil {
 		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Skipping unmappable state-change event for device %s", event.SourceDeviceToken))
 		// Poison message: redelivery cannot make the state mappable. Dropping it is the
@@ -609,6 +609,18 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 		return pendingMerge{}, false
 	}
 
+	if sp.metrics != nil && sp.metrics.admitted != nil {
+		sp.metrics.admitted.Inc()
+	}
+	return pendingMerge{msg: msg, ctx: msgctx, update: update, done: done}, true
+}
+
+// ProjectionUpdateForEvent builds the same fold input for either delivery path.
+func ProjectionUpdateForEvent(tenant string, event *resolvedevent.ResolvedEvent) (model.ProjectionUpdate, error) {
+	pt, err := presenceTransitionFor(event)
+	if err != nil {
+		return model.ProjectionUpdate{}, err
+	}
 	update := model.ProjectionUpdate{
 		Tenant:      tenant,
 		DeviceToken: event.SourceDeviceToken,
@@ -629,10 +641,7 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 	case eventtype.Location:
 		update.Locations = locationInputs(event)
 	}
-	if sp.metrics != nil && sp.metrics.admitted != nil {
-		sp.metrics.admitted.Inc()
-	}
-	return pendingMerge{msg: msg, ctx: msgctx, update: update, done: done}, true
+	return update, nil
 }
 
 // mergeBatch merges batch in one transaction and acknowledges it, or — when that transaction

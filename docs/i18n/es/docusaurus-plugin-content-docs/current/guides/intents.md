@@ -151,6 +151,42 @@ query Report($token: String!, $from: String!) {
 
 El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención. Los recuentos de dispositivos de `dcctl intent plans`, `dcctl intent shadow-report` y los campos de evaluación correspondientes de GraphQL se calculan a partir del registro deseado. Para comprobar si los dispositivos aplicaron la configuración, consulta el estado que han comunicado. Los totales de los listados cuentan registros, como intenciones, versiones o planes. Los números de versión y las épocas identifican revisiones. La salida JSON de `list` y `versions` indica `desired-record` en `countBasis`.
 
+## Recuentos de configuración (vista previa) {#configuration-counts}
+
+Usa `dcctl intent counts lamps` para consultar el grupo fijado al publicar la intención.
+Añade `--profile dock-sensor` para contar solo los miembros que tengan ese perfil activo en
+el momento de la observación. Usa `-o json` para obtener una salida estructurada. La consulta
+GraphQL es `intentConfigurationCounts(token: String!, profileToken: String)`. La herramienta
+MCP `get_intent_configuration_counts` acepta `token` y el argumento opcional `profileToken`
+con el ámbito OAuth `intents`. Las tres interfaces requieren `intent:read` y `device:read`
+para todo el tenant.
+
+Las categorías del registro deseado describen las declaraciones y los valores deseados
+almacenados. Las categorías de configuración reportada describen el último informe aceptado
+y el documento de esa revisión. Confirmado significa que el dispositivo informó que aplicó
+un documento con el estado de clave previsto. Rechazado significa que rechazó un documento
+que contenía el valor previsto o, para `UNSET`, que omitía la clave. Pendiente incluye un
+informe de solo recepción o un documento con otro estado de la clave. Sin informe incluye
+dispositivos que solo se han sincronizado. Sin verificar significa que no se pudo comprobar
+la evidencia. Cada conjunto de categorías suma el total de miembros. El recuento de
+inactividad puede solaparse con cualquier categoría e indica que la última sincronización o
+el último informe de configuración registrado tenía más de 72 horas al observarlo.
+
+Una consulta explícita solicita una actualización asíncrona. El área inicia como máximo una
+actualización por intención cada cinco minutos si se ha consultado en las últimas 24 horas.
+`observedAt` indica cuándo se leyeron los datos. La instantánea caduca a los diez minutos.
+Si no hay una observación disponible, la respuesta lleva `UNKNOWN` y un motivo. La última
+instantánea válida del mismo ámbito puede aparecer con una etiqueta propia. Las intenciones
+en borrador, suspendidas y retiradas devuelven `NOT_OBSERVING`. Los recuentos son datos de
+vista previa de solo lectura y no tienen un SLO de actualización.
+
+El límite de observación es de 10 000 miembros para las intenciones normales y de hasta
+100 000 para las intenciones publicadas de mayor tamaño compatibles. La observación tiene
+un presupuesto de procesamiento de 20 segundos, lee hasta 4 KiB por documento y 128 MiB en
+total, y devuelve hasta 128 cohortes de perfiles. La evidencia fuera de los límites de
+documentos se cuenta como `unverified`. El total del grupo sigue disponible si el desglose
+por perfiles supera su propio límite.
+
 ## Crear y publicar con GraphQL {#author-and-publish}
 
 Las intenciones se escriben contra el endpoint GraphQL del área de automatización, `/api/automation/graphql`, como una persona con sesión iniciada: toda mutación se rechaza a un agente o a un token de servicio (`AGENT_NOT_PERMITTED`) y a un miembro limitado a una parte del tenant. `createIntent` requiere `intent:write`; `publishIntent` y `rollbackIntent` requieren además `device:read`. La especificación es un único documento JSON pasado como cadena. Esta pide que los dispositivos de la versión 3 del grupo dinámico publicado `quay-lamps` mantengan el valor de configuración `dim` = `40`:
@@ -211,3 +247,13 @@ Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta ent
 
 
 Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
+
+## Seguir eventos de una intención (Vista previa)
+
+Ejecuta `dcctl intent status TOKEN --watch` con las opciones de inicio de sesión de tu tenant para mostrar el ciclo de vida y el estado de evaluación actuales y consultar los eventos nuevos. Usa `-o json` para recibir registros `snapshot`, `event` y `checkpoint` en formato JSON Lines. Guarda el cursor tras procesar su registro y reanuda con `--watch --after CURSOR`. Usa el identificador de cada evento para eliminar duplicados. Los diagnósticos se escriben en stderr.
+
+En GraphQL, consulta `intentEvents(token: "TOKEN", first: 25)` para recuperar hasta siete días del historial disponible, o añade `start: TAIL` para obtener el estado actual y un cursor al final del diario. Usa el `nextCursor` de cada página como `after` en la siguiente consulta, incluso si la página está vacía. Omite `start` al reanudar. Consulta las páginas pendientes mientras `hasMore` sea verdadero y espera antes de volver a consultar. Cada página puede contener de 1 a 100 eventos. La herramienta MCP `list_intent_events` consulta una página con un cursor opcional y usa el token de quien la invoca.
+
+El feed muestra cambios en el ciclo de vida, el estado de evaluación y la habilitación del propietario. Requiere `intent:read` para todo el tenant. El cursor permite reanudar durante 24 horas. Si caduca o el diario deja de cubrirlo, el servidor devuelve `CURSOR_EXPIRED`. Inicia un seguimiento nuevo para obtener el estado actual o vuelve a consultar el historial disponible. Conserva el cursor con la intención y el tenant que lo emitieron.
+
+`dcctl` aprovisiona la clave del cursor en el Secret de ejecución de automation y la reemplaza durante la recuperación de la base de datos relacional. Si gestionas ese Secret, guarda una clave aleatoria de 32 bytes codificada en hexadecimal bajo `intent-event-keys`. Para cambiar de clave sin interrumpir la reanudación, añade la nueva después de la actual, separadas por una coma. Cuando todas las réplicas puedan leer ambas, coloca primero la nueva. Conserva la anterior durante 24 horas después de su último uso. Si restauras la base de datos relacional por tu cuenta, reemplaza todas las claves por una nueva antes de aceptar tráfico. Los cursores previos requerirán un nuevo inicio.

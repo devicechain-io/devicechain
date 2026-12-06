@@ -20,6 +20,8 @@ import (
 
 type Api struct {
 	RDB *rdb.RdbManager
+
+	affinityMutation AffinityMutation
 	// demotions publishes operator presence demotions onto the inbound-events stream.
 	// It is wired during startup rather than at construction because it needs an
 	// initialized NatsManager, which does not exist when the Api is built; nil means
@@ -220,7 +222,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 	// row lock (SELECT … FOR UPDATE), so same-device merges serialize and a later
 	// write can't regress LastActivityTime or clobber a reconnect.
 	found := &DeviceState{}
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("device_token = ?", deviceToken).First(found)
 		if result.Error != nil {
@@ -656,22 +658,39 @@ func (api *Api) SweepInactive(ctx context.Context, now time.Time) (int64, error)
 	if err != nil {
 		return 0, err
 	}
+	if api.AffinityMutationsEnabled() {
+		return api.sweepAffinityInactive(ctx, now, frag, args)
+	}
 	// Only INFERRED devices are swept: an ASSERTED device's offline is an
 	// authoritative DEATH/LWT, never a data-silence timeout (ADR-067 decision 6), so
 	// the sweep must not flip it. The predicate is applied in the statement so an
 	// asserted device is never even considered.
 	//
-	// 🔴 THE SWEEP NEVER WAITS FOR A ROW LOCK. It selects its candidates in a subquery that
-	// locks them FOR UPDATE SKIP LOCKED, and the UPDATE touches exactly those rows. The
-	// sweep used to be one UPDATE over a sequential scan: it locked rows in heap order and,
-	// meeting a row a writer held, WAITED for it while holding every row it had already
-	// flipped. A batch locks its device rows in token order, so a batch holding one stale
-	// row and wanting another that the sweep already held closed a cycle with it
-	// (40P01 after deadlock_timeout), and with batches of tens of events that happened
-	// every few seconds and stalled every writer. A transaction that never waits for a row
-	// lock cannot be in a wait-for cycle. What it costs: a row a writer holds at that
-	// instant is left for the next pass (the device is being written, so it is not
-	// silent), as is a row whose writer rolls back.
+	// 🔴 THE SWEEP LOCKS IN THE BATCHES' ORDER, BECAUSE SKIP LOCKED DOES NOT MEAN "NEVER
+	// WAITS". It selects its candidates in a subquery that locks them FOR UPDATE SKIP LOCKED,
+	// and the UPDATE touches exactly those rows. SKIP LOCKED skips a row whose OWN version is
+	// held, but when the version the statement's snapshot sees was updated by a transaction
+	// that has since COMMITTED, PostgreSQL follows the update chain to the newest version and
+	// waits, unconditionally and whatever the wait policy, for whoever holds that one (the
+	// server reports it as "while locking updated version (b,o) of tuple"). On device_states,
+	// rewritten by every event, that is the ordinary case, not a corner: a batch commits a
+	// row after the sweep's snapshot, the next batch takes it, and the sweep waits for that
+	// batch while holding every row it has already locked.
+	//
+	// A wait cannot close a cycle when every party takes the rows in ONE order, so the
+	// candidates are locked in the order every batch takes them: ascending (tenant, token)
+	// as Go's sort.Strings compares them, i.e. bytewise, which on PostgreSQL is COLLATE "C"
+	// (the database's default collation may sort differently). The LockRows node sits above
+	// the Sort, so the sort order IS the lock order; the ties a unique (tenant, token) key
+	// cannot have are broken by id anyway, so the order is total. Without it the sweep locked
+	// in heap order, and a batch holding one stale row and wanting another the sweep held
+	// closed a cycle with it (40P01 after deadlock_timeout, TestTwoSweepsAndBatchesDoNotDeadlock
+	// in CI; the deterministic form is TestTheSweepLocksInBatchOrder). Two sweeps take the same
+	// order too. The v1.12 batch writers lock in this order as well, so a rolling upgrade
+	// adds no new cycle; a v1.12 sweep running beside them keeps its old heap order, and with
+	// it the old (rare) deadlock, until its pod is replaced. What SKIP LOCKED still buys: a row
+	// a writer holds at that instant is left for the next pass (the device is being written,
+	// so it is not silent), as is a row whose writer rolls back.
 	//
 	// The staleness predicate is stated ONCE, in the subquery: the locking read has already
 	// rechecked it against the latest version of each row it locked, and the sweep holds
@@ -682,10 +701,7 @@ func (api *Api) SweepInactive(ctx context.Context, now time.Time) (int64, error)
 	// The callbacks that ran on the single statement still run: both statements are built
 	// from the same session, and the system context the sweep runs under adds no tenant
 	// predicate to either.
-	candidates := api.RDB.DB(ctx).Model(&DeviceState{}).Select("id").
-		Where("active = ? AND presence_source <> ?", true, PresenceSourceAsserted).
-		Where(frag, args...).
-		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	candidates := sweepCandidates(api.RDB.DB(ctx), frag, args)
 	//
 	// 🔴 THE PLAN MUST NOT MATTER. `id IN (subquery)` lets the planner pick a nested loop that
 	// runs the locking subquery once per outer row: O(rows x candidates), and, worse, a row it
@@ -709,6 +725,25 @@ func (api *Api) SweepInactive(ctx context.Context, now time.Time) (int64, error)
 		return 0, res.Error
 	}
 	return res.RowsAffected, nil
+}
+
+// sweepOrder is the order SweepInactive locks its candidates in on PostgreSQL: the batches'
+// (tenant, token) order, bytewise as sort.Strings compares (see "THE SWEEP LOCKS IN THE
+// BATCHES' ORDER" there), then id.
+const sweepOrder = `tenant_id COLLATE "C" ASC, device_token COLLATE "C" ASC, id ASC`
+
+// sweepCandidates is SweepInactive's locking read: the ids of the stale INFERRED rows,
+// locked FOR UPDATE SKIP LOCKED, on PostgreSQL in sweepOrder. SQLite drops the locking
+// clause, has no "C" collation and no concurrent writer to order against, so it is left
+// unordered there.
+func sweepCandidates(db *gorm.DB, frag string, args []any) *gorm.DB {
+	q := db.Model(&DeviceState{}).Select("id").
+		Where("active = ? AND presence_source <> ?", true, PresenceSourceAsserted).
+		Where(frag, args...)
+	if db.Dialector.Name() == "postgres" {
+		q = q.Order(sweepOrder)
+	}
+	return q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 }
 
 // inactivitySQL is the SQL twin of isInactive: it returns the fragment and args

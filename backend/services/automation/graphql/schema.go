@@ -112,6 +112,8 @@ type SchemaResolver struct {
 	Lifecycle *Lifecycle
 	// IntentStore is the intent resource. Nil refuses every intent operation DEPENDENCY_UNAVAILABLE.
 	IntentStore *model.Api
+	// FeedCursors reloads the area's projected keyring so staged rotations reach running pods.
+	FeedCursors func() (*model.FeedCursors, error)
 	// BoundaryHeld reports whether the broker is known to refuse an anonymous client right now
 	// (the area's broker watcher). While it is false, every mutation that could lead an intent to
 	// act is refused BOUNDARY_NOT_HELD; the reads and the two mutations that only stop an intent
@@ -130,27 +132,27 @@ func (r *SchemaResolver) boundaryHeld() bool {
 // intentCaller is the guard every operation on this plane passes, in this order, before it reads
 // anything:
 //  1. an unauthenticated request is refused;
-//  2. a member limited to part of the tenant is refused (an intent spans a group, most of it
-//     outside any one member's scope);
-//  3. a service token is refused: no service ceiling holds an intent authority, and this plane is
-//     read by a person or an agent under their own token;
-//  4. the required authority is checked;
+//  2. the shared authorizer requires tenant-wide membership and the required authority;
+//  3. a service token is refused: this plane is read by a person or an agent under their own token;
+//  4. every additional required authority is checked;
 //  5. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed).
 //
 // It returns the tenant.
-func (r *SchemaResolver) intentCaller(ctx context.Context, required auth.Authority) (string, error) {
+func (r *SchemaResolver) intentCaller(ctx context.Context, required auth.Authority, additional ...auth.Authority) (string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims == nil {
 		return "", auth.ErrUnauthenticated
 	}
-	if _, scoped := auth.ScopeFromContext(ctx); scoped {
-		return "", auth.ErrScopeUnsupported
+	if err := auth.Authorize(ctx, required); err != nil {
+		return "", err
 	}
 	if claims.TokenType == auth.TokenTypeService {
 		return "", auth.ErrForbidden
 	}
-	if err := auth.Authorize(ctx, required); err != nil {
-		return "", err
+	for _, authority := range additional {
+		if err := auth.Authorize(ctx, authority); err != nil {
+			return "", err
+		}
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {

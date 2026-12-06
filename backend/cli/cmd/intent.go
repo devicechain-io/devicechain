@@ -62,6 +62,14 @@ func newIntentCommand() *cobra.Command {
 		parent.AddCommand(c)
 	}
 	addIntentShadowReadCommands(parent)
+	counts := &cobra.Command{
+		Use: "counts TOKEN", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentRead,
+		Short: "Preview. Read desired and reported configuration counts for an intent",
+		Long:  "Preview. Read configuration counts for a published intent's frozen group or one current profile within it. Requires tenant-wide intent:read and device:read. Use -o table or -o json.",
+	}
+	counts.Flags().String("profile", "", "Preview. Limit the count to a current device profile in the group")
+	counts.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	parent.AddCommand(counts)
 	addIntentWriteCommands(parent)
 	parent.AddCommand(newIntentPreviewCommand())
 	return parent
@@ -80,6 +88,9 @@ func addIntentShadowReadCommands(parent *cobra.Command) {
 		c.Long = c.Short + ". " + read.detail + "\n\nRequires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade."
 		c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
 		switch read.name {
+		case "status":
+			c.Flags().Bool("watch", false, "Preview. Pull new events after printing the current snapshot")
+			c.Flags().String("after", "", "Preview. Resume a watch after this saved cursor")
 		case "plans":
 			c.Flags().Int("page-number", 1, "Preview. Page to read (starting at 1)")
 			c.Flags().Int("page-size", 100, "Preview. Plans per page")
@@ -195,11 +206,26 @@ func runIntentRead(cmd *cobra.Command, args []string) error {
 	if format != "table" && format != "json" {
 		return fmt.Errorf("unknown output format %q: expected table or json", format)
 	}
+	watch, after := false, ""
+	if cmd.Name() == "status" {
+		watch, _ = cmd.Flags().GetBool("watch")
+		after, _ = cmd.Flags().GetString("after")
+		if cmd.Flags().Changed("after") && (!watch || after == "") {
+			return fmt.Errorf("--after requires --watch and a nonempty cursor")
+		}
+	}
 	client, endpoint, err := intentSession(cmd)
 	if err != nil {
 		return err
 	}
 	api := &intent.API{Client: client, Endpoint: endpoint}
+	if watch {
+		err := api.Watch(cmd.Context(), args[0], after, format, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		if err != nil && err == cmd.Context().Err() {
+			return nil
+		}
+		return err
+	}
 	var value any
 	switch cmd.Name() {
 	case "list":
@@ -223,6 +249,13 @@ func runIntentRead(cmd *cobra.Command, args []string) error {
 			to = &end
 		}
 		value, err = api.ShadowReport(cmd.Context(), args[0], from, to)
+	case "counts":
+		var profile *string
+		if cmd.Flags().Changed("profile") {
+			token, _ := cmd.Flags().GetString("profile")
+			profile = &token
+		}
+		value, err = api.ConfigurationCounts(cmd.Context(), args[0], profile)
 	default:
 		return fmt.Errorf("unknown intent command %q", cmd.Name())
 	}

@@ -38,25 +38,28 @@ see [Profiling a service](./observability.md#profiling).
 
 ## Service-token authority ceiling {#service-token-ceiling}
 
-In v1.12, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `observe`.
+From v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `enforce`.
 User-management compares each authenticated, valid shared-secret mint request with the
-authorities allowed for its caller, records the verdict, and issues the token as before.
+authorities allowed for its caller and records the verdict on
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. A mint outside the
+caller's ceiling, with wildcard authority, or from an unknown caller returns HTTP 403 with code
+`SERVICE_TOKEN_CEILING_VIOLATION` and no token. Existing tokens remain valid until their normal
+expiration.
+
 The chart sets `DC_SERVICE_TOKEN_CEILING_MODE` only on user-management. The service reads it at
 startup, logs the effective mode, and publishes
-`devicechain_usermanagement_service_token_ceiling_mode{mode="observe"}` (or `mode="enforce"`) with value 1.
+`devicechain_usermanagement_service_token_ceiling_mode{mode="enforce"}` (or `mode="observe"`) with value 1.
+Verify the gauge on each replica after a change.
 
-Keep `observe` during the rolling upgrade. Before enabling enforcement, capture
-`devicechain_usermanagement_service_token_checks_total{caller,verdict}` on every user-management
-replica during a GKE traffic window and a v1.11-to-v1.12 upgrade drill. Exercise each caller's
-mint paths and account for replica restarts. Require an increase for `within_ceiling` for
-each caller and investigate any increases for `over_ceiling`, `wildcard`, or `unknown_caller`.
+Every DeviceChain service asks only for authorities inside its own ceiling, and a v1.12 service
+asks for nothing a v1.13 user-management refuses, so the rolling upgrade needs no preparation.
+If you run a modified service, a duplicated area under another name, or anything else that mints
+with the shared secret, check the counter on v1.12 before you upgrade: any increase for
+`over_ceiling`, `wildcard` or `unknown_caller` is a mint that v1.13 refuses.
 
-Once that evidence confirms all legitimate callers are within their ceilings and every serving
-user-management replica runs v1.12, set the Helm value to `enforce` and roll user-management.
-Verify the mode gauge on each replica. A mint outside the caller's ceiling, with wildcard
-authority, or from an unknown caller returns HTTP 403 with code `SERVICE_TOKEN_CEILING_VIOLATION`.
-Existing tokens remain valid until their normal expiration. To return to observation, set the
-value to `observe` and roll user-management again.
+`observe` keeps the v1.12 behaviour: the verdict is recorded and the token is issued anyway. To
+keep it, set the value to `observe` (for example in a `dcctl --values` overlay) and roll
+user-management; set it back to `enforce`, or remove it, to enforce again.
 
 ## Your own ingress or edge {#edge-rule}
 

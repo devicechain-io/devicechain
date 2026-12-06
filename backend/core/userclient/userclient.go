@@ -232,7 +232,7 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 		return fmt.Errorf("userclient: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &StatusError{URL: url, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+		return &StatusError{URL: url, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 
 	var envelope struct {
@@ -301,6 +301,7 @@ type StatusError struct {
 	URL        string
 	StatusCode int
 	Body       string // the response body, trimmed
+	RetryAfter string // the optional Retry-After response header
 }
 
 // Error is "userclient: <url> returned <code>: <body>".

@@ -29,6 +29,10 @@ var authorityExemptions = []authorityExemption{
 		Reason: "derived under act:updates; the rollout proposal mutation is not in this release"},
 	{Authority: string(auth.AnnotationPropose), Kind: "future",
 		Reason: "derived under act:annotate; the assistant-annotation proposal mutation is not in this release"},
+	// Reserved a minor before anything checks it, so every user-management replica of the
+	// release that turns signed bulk-change evidence export on accepts roles naming it.
+	{Authority: string(auth.FleetExportEvidence), Kind: "future",
+		Reason: "reserved for signed bulk-change evidence export; its download and metadata checks are not in this release"},
 }
 
 var (

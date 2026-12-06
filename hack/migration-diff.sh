@@ -274,6 +274,40 @@ if [ "$MODE" = "verify" ]; then
     exit 1
   }
 
+  # The fence's ownership, privilege and writer-exclusion checks need a real
+  # server. This verify block runs on both supported PostgreSQL majors.
+  echo "==> Running core's rollout fence PostgreSQL suite"
+  if ! fence_pg_out="$(cd "$ROOT/backend/core" &&
+      DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
+      go test -count=1 -v -timeout 2m -run Postgres ./rolloutfence 2>&1)"; then
+    printf '%s\n' "$fence_pg_out"
+    echo "core's rollout fence PostgreSQL suite FAILED" >&2
+    exit 1
+  fi
+  printf '%s\n' "$fence_pg_out"
+  if grep -q -- '--- SKIP' <<<"$fence_pg_out"; then
+    echo "core's rollout fence PostgreSQL suite SKIPPED against a live server" >&2
+    exit 1
+  fi
+  if ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion (' <<<"$fence_pg_out" ||
+     ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements (' <<<"$fence_pg_out"; then
+    echo "core's rollout fence PostgreSQL suite did not run its ownership and writer checks" >&2
+    exit 1
+  fi
+
+  # The user-management migration must refuse a table owned by the wrong role.
+  if ! fence_migration_out="$(cd "$ROOT/backend/services/user-management" &&
+      DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
+      go test -count=1 -v -timeout 2m -run '^TestRolloutFenceOwnershipPostgres$' ./schema 2>&1)"; then
+    printf '%s\n' "$fence_migration_out"
+    exit 1
+  fi
+  printf '%s\n' "$fence_migration_out"
+  if ! grep -q -- '--- PASS: TestRolloutFenceOwnershipPostgres (' <<<"$fence_migration_out"; then
+    echo "user-management's rollout fence PostgreSQL migration test did not run" >&2
+    exit 1
+  fi
+
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
   # and whether one instance's login is refused by another instance's database — the
   # property these exist for — is the server's behaviour, which nothing short of a

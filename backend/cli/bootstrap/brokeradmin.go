@@ -116,8 +116,7 @@ func hookJobFailure(ctx context.Context, typed kubernetes.Interface, instance st
 }
 
 // releaseHookFailure is hookJobsFailure for every hook Job this run's release can hold: the
-// broker administrator's, and the migration Job of every area-bound relational area it runs
-// (areaMigrateHookJob). An instance that runs none of those areas is reported exactly as before.
+// broker administrator's, area migration Jobs, and the device-state affinity bootstrap Job.
 func releaseHookFailure(ctx context.Context, st *State, err error) error {
 	if err == nil {
 		return nil
@@ -132,7 +131,20 @@ func releaseHookJobs(st *State) []hookJob {
 	jobs := []hookJob{brokerAdminHookJob(st.Instance)}
 	if need, err := instanceConnectionNeed(st); err == nil {
 		for _, a := range need.Areas {
-			jobs = append(jobs, areaMigrateHookJob(st.Instance, a.Area))
+			switch a.Area {
+			case deviceStateArea:
+				// The schema owner's Job migrates for this runtime login.
+			case deviceStateOwnerArea:
+				name := st.Instance + "-device-state-affinity"
+				name = strings.TrimSuffix(name[:min(len(name), maxJobNameLen)], "-")
+				jobs = append(jobs, hookJob{
+					name:  name,
+					what:  "The device-state affinity bootstrap Job",
+					retry: "Fix what the Job reports and run the install or upgrade again.",
+				})
+			default:
+				jobs = append(jobs, areaMigrateHookJob(st.Instance, a.Area))
+			}
 		}
 	}
 	return jobs

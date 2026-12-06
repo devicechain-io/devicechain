@@ -244,6 +244,9 @@ func (m Message) WithOrigin(o Origin) Message {
 // consumer wire. The reference disposition, with the full rationale, is the settler
 // in event-sources' gateway_jetstream.go (ADR-030).
 type Message struct {
+	liveReadingCredit     func() error
+	holdLiveReadingCredit bool
+
 	Subject      string
 	Key          []byte
 	Value        []byte
@@ -446,6 +449,15 @@ func (m Message) Ack() error {
 		return nil
 	}
 	return m.ack.Ack()
+}
+
+// NakWithDelay releases the local reader slot and asks the broker to redeliver.
+func (m Message) NakWithDelay(delay time.Duration) error {
+	defer m.Release()
+	if n, ok := m.ack.(interface{ NakWithDelay(time.Duration) error }); ok {
+		return n.NakWithDelay(delay)
+	}
+	return errors.New("message delivery does not support a delayed negative acknowledgement")
 }
 
 // progressAcknowledger is the optional half of an Acknowledger that can tell the broker a

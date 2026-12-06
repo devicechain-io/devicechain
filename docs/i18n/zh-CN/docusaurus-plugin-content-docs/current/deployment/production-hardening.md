@@ -33,22 +33,23 @@ API 端口根本不提供这些路径。Kubernetes 探针和 chart 的 Prometheu
 
 ## 服务令牌权限上限 {#service-token-ceiling}
 
-在 v1.12 中，`functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `observe`。
-user-management 会将通过共享密钥认证的有效签发请求与调用方允许的权限逐一比对，记录判定结果，
-并照常签发令牌。Helm Chart 仅为 user-management 设置 `DC_SERVICE_TOKEN_CEILING_MODE`。
-服务启动时读取该变量，记录实际模式，并将
-`devicechain_usermanagement_service_token_ceiling_mode{mode="observe"}`（或 `mode="enforce"`）指标设为 1。
-
-滚动升级期间保持 `observe`。启用强制模式前，在 GKE 流量观测窗口及 v1.11 到 v1.12 的升级演练中，
-对每个 user-management 副本采集 `devicechain_usermanagement_service_token_checks_total{caller,verdict}`。
-逐一触发每个调用方的签发路径，并考虑副本重启导致的计数变化。确认每个调用方的
-`within_ceiling` 计数都有增加，并排查 `over_ceiling`、`wildcard` 或 `unknown_caller` 的任何增量。
-
-证据表明所有合法调用方均未超出各自的权限上限，且所有提供服务的 user-management 副本都已运行 v1.12 后，
-将 Helm 值设为 `enforce`，并滚动更新 user-management。逐个副本核对模式指标。
+自 v1.13 起，`functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `enforce`。
+user-management 会将通过共享密钥认证的有效签发请求与调用方允许的权限逐一比对，并在
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}` 上记录判定结果。
 超出调用方权限上限、请求通配权限或来自未知调用方的签发请求会收到带有
-`SERVICE_TOKEN_CEILING_VIOLATION` 错误码的 HTTP 403 响应。已签发的令牌在正常到期前仍有效。
-如需恢复观测模式，将值改回 `observe`，再滚动更新 user-management。
+`SERVICE_TOKEN_CEILING_VIOLATION` 错误码的 HTTP 403 响应，且不会签发令牌。已签发的令牌在正常到期前仍有效。
+
+Helm Chart 仅为 user-management 设置 `DC_SERVICE_TOKEN_CEILING_MODE`。服务启动时读取该变量，
+记录实际模式，并将 `devicechain_usermanagement_service_token_ceiling_mode{mode="enforce"}`
+（或 `mode="observe"`）指标设为 1。修改后请逐个副本核对该指标。
+
+每个 DeviceChain 服务只请求其自身上限内的权限，v1.12 的服务也不会请求 v1.13 的
+user-management 会拒绝的权限，因此滚动升级无需任何准备。如果运行了修改过的服务、以其他名称复制的
+功能区，或其他任何使用共享密钥签发令牌的组件，请在升级前于 v1.12 上检查该计数器：
+`over_ceiling`、`wildcard` 或 `unknown_caller` 的任何增量都是 v1.13 会拒绝的签发请求。
+
+`observe` 保留 v1.12 的行为：记录判定结果，但仍签发令牌。如需保留该行为，将值设为 `observe`
+（例如在 `dcctl --values` 覆盖文件中），再滚动更新 user-management；将其改回 `enforce` 或删除该值即可重新启用强制模式。
 
 ## 自有入口或边缘 {#edge-rule}
 

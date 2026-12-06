@@ -308,7 +308,7 @@ func (api *Api) MergeLatestMeasurements(ctx context.Context, deviceToken string,
 	if len(rows) == 0 {
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	return api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		return upsertLatestMeasurements(tx, rows)
 	})
 }
@@ -321,7 +321,7 @@ func (api *Api) MergeLatestLocations(ctx context.Context, deviceToken string, in
 	if row == nil {
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	return api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		return upsertLatestLocations(tx, []LatestLocation{*row})
 	})
 }
@@ -405,13 +405,16 @@ func (api *Api) MergeProjectionEvent(ctx context.Context, update ProjectionUpdat
 // meet the same way when a third writer created a row between one's read and its inserts.
 // lockOrCreate is the cure for both: there is no "existing first" any more.
 //
-// The inactivity sweep is not a party to this order, and cannot be: it never waits for a row
-// lock (SweepInactive locks its candidates FOR UPDATE SKIP LOCKED and leaves a row a batch
-// holds for its next pass), and a transaction that never waits cannot be in a wait-for cycle.
-// It used to be one UPDATE over a sequential scan, which locked rows in heap order and waited
-// for any row a batch held while holding every row it had already flipped, so it closed a
-// cycle with ANY batch of more than one device; that stayed cheap while batches held one or
-// two events and stalled every writer for deadlock_timeout once they held tens.
+// The inactivity sweep is a party to this order too. It locks its candidates FOR UPDATE SKIP
+// LOCKED and leaves a row a batch holds for its next pass, but SKIP LOCKED does not keep it
+// from ever waiting: when the batch it saw holding a row commits just as it tries the lock,
+// PostgreSQL follows the row's update chain and waits for whoever holds the newest version.
+// So SweepInactive takes its rows in this same ascending (tenant, token) order, bytewise
+// (COLLATE "C", as sort.Strings compares), and a wait it does make cannot close a cycle. In
+// heap order it closed one with a batch, rarely, as 40P01 on either side. It used to be one
+// UPDATE over a sequential scan that waited for any row a batch held, which closed a cycle
+// with ANY batch of more than one device; that stayed cheap while batches held one or two
+// events and stalled every writer for deadlock_timeout once they held tens.
 //
 // One shape outside the batch can still meet a batch in a deadlock: during a rolling upgrade
 // an older writer locks in its own order. A batch that loses is a *BatchRefusal; one that lost
@@ -421,6 +424,35 @@ func (api *Api) MergeProjectionEvent(ctx context.Context, update ProjectionUpdat
 // and an event that still loses is left unacknowledged for the broker to redeliver, not
 // applied.
 func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUpdate) error {
+	if api.AffinityMutationsEnabled() {
+		return fmt.Errorf("projection affinity requires a bucket transaction and checkpoint for resolved deliveries")
+	}
+	tenants, byTenant := groupProjectionBatch(updates)
+	ctx, ev := withEvictions(ctx)
+	var parentRows int64
+	if api.OnProjectionParentWrites != nil {
+		ctx = context.WithValue(ctx, projectionParentWritesKey{}, &parentRows)
+	}
+	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return mergeProjectionBatchTx(tx, tenants, byTenant, updates)
+	}); err != nil {
+		return err
+	}
+	api.reportEvictions(ev)
+	if api.OnProjectionParentWrites != nil {
+		api.OnProjectionParentWrites(parentRows)
+	}
+	return nil
+}
+
+// MergeProjectionBatchTx folds a batch through the caller's transaction on the API's
+// database handle. Affinity callers use it after taking the bucket fence.
+func (api *Api) MergeProjectionBatchTx(tx *gorm.DB, updates []ProjectionUpdate) error {
+	tenants, byTenant := groupProjectionBatch(updates)
+	return mergeProjectionBatchTx(tx, tenants, byTenant, updates)
+}
+
+func groupProjectionBatch(updates []ProjectionUpdate) ([]string, map[string]map[string][]int) {
 	byTenant := map[string]map[string][]int{}
 	for i, u := range updates {
 		devices := byTenant[u.Tenant]
@@ -435,26 +467,15 @@ func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUp
 		tenants = append(tenants, t)
 	}
 	sort.Strings(tenants)
+	return tenants, byTenant
+}
 
-	ctx, ev := withEvictions(ctx)
-	var parentRows int64
-	if api.OnProjectionParentWrites != nil {
-		ctx = context.WithValue(ctx, projectionParentWritesKey{}, &parentRows)
-	}
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, t := range tenants {
-			tdb := tx.WithContext(core.WithTenant(ctx, t))
-			if err := mergeTenantBatch(tdb, byTenant[t], updates); err != nil {
-				return &BatchRefusal{Tenant: t, Err: err}
-			}
+func mergeProjectionBatchTx(tx *gorm.DB, tenants []string, byTenant map[string]map[string][]int, updates []ProjectionUpdate) error {
+	for _, t := range tenants {
+		tdb := tx.WithContext(core.WithTenant(tx.Statement.Context, t))
+		if err := mergeTenantBatch(tdb, byTenant[t], updates); err != nil {
+			return &BatchRefusal{Tenant: t, Err: err}
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	api.reportEvictions(ev)
-	if api.OnProjectionParentWrites != nil {
-		api.OnProjectionParentWrites(parentRows)
 	}
 	return nil
 }

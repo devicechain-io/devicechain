@@ -247,6 +247,7 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 | `JetStreamCaptureBacklogGrowing` | warning | `JetStreamCaptureBacklogWillOverflow` 的早期预警。捕获流保存来自 MQTT 设备的事件，直到 `event-sources` 转发它们。按其未转发积压在过去五分钟的增长速度，该流将在二十分钟内写满，且积压已至少达到上限的 10%。代理已经向设备确认了其中每一个事件，因此无法拒绝它们：流一旦写满，就会丢弃最旧的未转发事件（`JetStreamDurableLostUnread`），而设备永远不会得知。在一次负载测试中，严重级别的告警在丢失开始前两分钟触发；此告警则为先行扩容留出时间。 | 设备发布的速度超过了 `event-sources` 转发的速度。请立即增加 `event-sources` 副本，每个副本都有自己的发布窗口，并检查其 CPU 以及 `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}`。如果 `JetStreamIngestBackpressureEngaged` 正在触发，慢的消费者在更下游。若需争取时间，请同时调高 `streamMaxBytes` 和 JetStream 卷。 |
 | `JetStreamCaptureLeaderChanged` | warning | 过去 15 分钟内，捕获流在接入活跃时更换了主节点。每 30 秒采样一次代理的流信息。如果两次采样之间的选举回到同一个代理，可能无法观测到。 | 查看 `MqttCaptureGapSuspected` 和 Ingest 仪表板。检查代理 CPU、日志中的 `Leader falling behind, stepping down`，以及捕获流和 inbound-events 流的主节点是否在同一个代理上。请在低流量时段安排计划内的重启。 |
 | `MqttCaptureGapSuspected` | warning | 在故障开放模式下，过去 15 分钟内一次有计量覆盖的 MQTT 捕获流主节点选举得出了大于零的保守下界。 | 在 Ingest 中查看估算值和计量覆盖情况。检查捕获流的主节点与仲裁状态，以及代理的日志、CPU 和存储。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入从 MQTT 消息存储读取，可避免这种捕获缺口。 |
+| `MqttCaptureGapUnestimated` | warning | 过去 15 分钟内记录的一次故障开放模式下的 MQTT 捕获事件在结束时没有得到估算：捕获缺口在 20 秒内没有稳定（`recovery_timeout`，通常是变更期间代理过载），选举前没有检查点（`no_checkpoint`），采样器在设备持续发布期间失去对主节点变更的观测且持续时间超出可估算范围（`advisory_interrupted`，代理断开连接或采样器交接），或者期间某个流发生了变化。捕获遗漏的已确认事件数量未知，且可能很大。 | 在 Ingest 中查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点与仲裁状态，并核对设备与事件窗口内已存储的事件。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入可避免这种捕获缺口。 |
 | `JetStreamReaderForeignDropped` | warning | 过去 15 分钟内，设备捕获读取器丢弃了存放在它不读取的 subject 下的消息（`devicechain_*_jetstream_reader_foreign_dropped_total`）。代理把整个捕获流交给该读取器，读取器只保留设备发布遥测所用的 subject。设备的发布不会以其他 subject 落入其中，因此被丢弃的消息是经由别的途径写入该流的，最可能是另一个流上的推送消费者，其投递 subject 是某个设备遥测 subject。没有任何消息被转发，也没有缺失任何设备事件。请找出该推送消费者（在每个流上执行 `nats consumer ls`）以及创建它的登录凭据。event-sources 会记录它丢弃的第一条消息的 subject 和序号。 |
 | `FailedEventsSustained` | warning | 同一原因的事件被拒绝或无法存储的速率持续 15 分钟超过每秒一条。这可能是单个设备以该速率发送，也可能是许多设备同时失败。 | `reason` 标签给出原因。在控制台打开**摄取失败（Ingest failures）**（或查询 `failedEvents`）查看受影响的设备和平台的说明：`unauthenticated` 表示许多设备的凭据错误或缺失，`device_not_found` 表示设备从未注册或发送了错误的令牌，`not_gateway_child` 表示网关为不属于它的设备发布，`api_call_failed` 表示某个平台服务故障。不会重新发送任何内容：修复原因后，设备的下一批事件即被接受。参见[为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)。 |
 | `JetStreamStreamNearFull` | info | 保存运营方记录而非供服务处理消息的流，字节或消息占用超过 80% 持续十分钟，包括 `failed-decode`、`failed-events`、`connector-dispatch.dead`、`max-deliveries`，以及用户管理未报告读取时的 `dead-letters`。无人处理这些记录，满后会丢弃尚未查看的内容。服务读取的流不在此范围，因为通常保留一周历史、常接近上限，改监控消费者。 | 找到填满原因：拒绝载荷的解码器、解析/存储失败事件、目标拒绝所有发送的连接器。`dead-letters` 检查用户管理是否运行。仅在需要更长保留时提高上限。kube-prometheus-stack 默认 Alertmanager 抑制 `info`，要接收需明确路由。 `failed-events` 由失败事件索引（event-management）读取，因此只要该读取方在上报，此告警就不再覆盖它，改由 `JetStreamDurableUnreadNearFull` 监视该读取方的积压。 |
@@ -254,15 +255,21 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 | `JetStreamDurableStalledBehindStream` | critical | 消费者至少两分钟未获得消息，流却已丢弃它前面的消息。仍在读取的慢消费者不触发，其损失由 `JetStreamDurableLostUnread` 报告。 | 服务仍运行才能报告，但消费者不读取。检查处理是否卡在数据库等依赖，或 Pod 等待就绪。无法快速修复时，提高流上限以停止丢弃。 |
 
 每个代理账户和捕获流由一个采样器负责。它比较每次观测到选举前后 MQTT 消息存储和捕获流的序列推进量。
-读取失败时保留选举前的检查点，并在新主节点稳定后保存结果。
-`devicechain_eventsources_mqtt_capture_gap_estimated_total` 计数器在提交结果的采样器上累计中点估算值。
-Ingest 显示所选时段内最近一次有覆盖的事件，包括中点和采样时间差产生的上下界。采样范围的一半超过中点的 10% 时，低精度指标会标记该事件。
-这些界限适用于已稳定且可对应的 QoS 1 消息。其他 MQTT 主题、QoS 级别以及尚未完成的写入也会影响序列缺口。
+读取失败时保留选举前的检查点，并在新主节点稳定后保存结果。新选出的主节点可能比原主节点有更多尚未应用的写入，并需要数秒才能应用完，在此之前这些写入看起来像额外的丢失；
+因此事件稳定后还会继续收窄 30 秒：估算值取观测到的最小缺口，下界扣除选举前健康读取之间缺口的波动幅度。
+之后，`devicechain_eventsources_mqtt_capture_gap_estimated_total` 计数器才会在提交结果的采样器上累加该事件的下界。
+事件一旦稳定，Ingest 就会显示所选时段内最近一次有覆盖的事件，包括估算值和上下界。范围的一半超过估算值的 10% 时，低精度指标会标记该事件。
+这些界限适用于已稳定且可对应的 QoS 1 消息。其他 MQTT 主题、QoS 级别，以及应用延迟持续高于原主节点的新主节点，仍可能影响序列缺口。
 
 `MqttCaptureGapSuspected` 使用最近一次为正的下界及其事件时间。下界为零且范围较宽时，结果仍不确定。
 `devicechain_eventsources_mqtt_capture_gap_coverage_status` 报告采样器状态，包括读取失败，
 以及模式切换、流序列重置或恢复后缺少可用检查点导致的覆盖不完整。
-`devicechain_eventsources_mqtt_capture_gap_incident_coverage_status` 保留最近一次覆盖结果。代理断开连接时可能漏掉回到同一主节点的选举。
+`devicechain_eventsources_mqtt_capture_gap_incident_coverage_status` 保留最近一次覆盖结果。
+没有得到估算的选举保存在 `devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds`（事件时间，原因作为标签）中；
+如果选举后有可用的读取，还会保存在 `devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences`（观测到的缺口）中。
+Ingest 将其显示为没有估算的事件，并触发 `MqttCaptureGapUnestimated`：缺少估算绝不会被当作没有丢失。每次记录时还会使 `devicechain_eventsources_mqtt_capture_gap_unestimated_total` 加一，告警读取的正是它，因此开始很久之后才结束的事件也会告警。
+代理断开连接或采样器交接可能漏掉让捕获回到同一服务器的选举，因此采样器无法观测的时间段本身被当作一次事件：有检查点包住时给出估算，MQTT 存储在此期间没有存储任何消息时记为零，其余情况记为未估算。
+估算仍在收窄时发生的第二次选举，会与第一次一起从第一次的检查点开始测量，因此第一次的临时界限绝不会被当作最终值计入。
 活动采样器有可比较区间时，`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1，其余情况为 0。
 
 上限位于 `instance.config.infrastructure.nats`：高吞吐流使用 `streamMaxBytes`，其他使用 `streamMaxBytesCold`，以及 `streamMaxMsgs`。JetStream 卷按总和配置，因此提高上限时同步扩卷，参见[初始化实例](./bootstrap.md)。为每个事件各保存一条消息的三个流还按时间确定大小，参见[事件流能撑过多长时间的故障](#outage-runway)。
@@ -783,6 +790,8 @@ UPDATE "event-management".calculated_backfills
 `projection.maxBatch` 默认为 64，即允许的最大值。每个批在写入前按租户拆分，租户多时 32 的批每个租户只写少量行；更高的上限让积压或更长的 `projection.lingerMillis` 能填满更多行。没有积压时，一个批只容纳约“副本事件速率乘以 `projection.lingerMillis`”个事件，因此在每秒几千事件和默认等待下，上限并不是结束批的原因。启动日志列出实际值。实时状态仍落后时，消费者触发 `JetStreamDurableFallingBehind`，参见[持续落后](#consumer-backlog)。
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
+
+`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；本版本中尚不能提供服务）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
 
 ## 复制 {#replication}
 

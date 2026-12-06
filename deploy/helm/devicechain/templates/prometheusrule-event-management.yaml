@@ -50,6 +50,16 @@ spec:
   groups:
     - name: devicechain.event-management
       rules:
+        - alert: FailedReplayResolverPermissionDenied
+          expr: max(devicechain_eventmanagement_failed_replay_resolver_probe_failed{namespace="{{ $ns }}", reason="permission"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#failedreplayresolverpermissiondenied"
+            summary: "the failed-event replay resolver probe was denied"
+            description: "The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness."
         - alert: FailedEventsSustained
           expr: sum by (reason) (rate(devicechain_eventmanagement_failed_events_recorded_total{namespace="{{ $ns }}"}[5m])) > 1
           for: 15m

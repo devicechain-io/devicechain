@@ -48,6 +48,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/purge"
 )
@@ -62,6 +63,10 @@ const (
 // under the token and this epoch together (tenantpurge.RetainedTenant), so the journal
 // assertions read them there.
 var drillEpoch = time.Date(2026, 10, 1, 12, 0, 0, 123456000, time.UTC)
+
+type drillEvidenceSecret secrets.Secret
+
+func (drillEvidenceSecret) TableName() string { return "device-management.secrets" }
 
 func drillConn(t *testing.T) (*gorm.DB, context.Context) {
 	t.Helper()
@@ -175,6 +180,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	             VALUES (?, ?, ?, now(), 'STATUS', 'SATISFIED', 1, 1, 1)`, base+34, tenant, base+30)
 	mustExec(t, db, `INSERT INTO "automation".intent_prune_queue (intent_id, tenant_id, due_at, journal_from)
 	             VALUES (?, ?, now(), now())`, base+30, tenant)
+	mustExec(t, db, `INSERT INTO "automation".intent_configuration_counts
+	               (tenant_id, intent_id, requested_at, next_eligible_at, epoch, version)
+	             VALUES (?, ?, now(), now(), 1, 1)`, tenant, base+30)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
@@ -230,6 +238,14 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		VALUES (?, ?, 0, 'failure', 'REPLAYED', 'COMMITTED', 1, now())`, tenant, tenant+"-job")
 	mustExec(t, db, `INSERT INTO "event-management".replay_receipts
 		(tenant_id, incarnation, source, created_at) VALUES (?, 12, 'inbound-events:1:2:0', now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_quota_accounts
+		(tenant_id, generation, rate_per_second, burst, free, reserved, refill_at)
+		VALUES (?, 1, 100, 100, 90, 10, now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_quota_registrations
+		(tenant_id, holder, scope) VALUES (?, 'pod/1', 'mqtt')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_quota_reservations
+		(tenant_id, id, request_id, holder, scope, generation, tokens, state, created_at)
+		VALUES (?, 'reservation', 'request', 'pod/1', 'mqtt', 1, 10, 'OPEN', now())`, tenant)
 }
 
 // materializationOf returns the hypertable holding a continuous aggregate's rows.
@@ -302,10 +318,22 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	seedShared(t, db)
 	seedTenant(t, db, victim, 1000)
 	seedTenant(t, db, bystander, 2000)
+	evidenceKey := drillEvidenceSecret{
+		Scope: string(secrets.ScopeInstance), Name: "purge-drill-evidence-issuer",
+		Ciphertext: []byte{1}, Nonce: []byte{2}, WrappedDEK: []byte{3}, KEKVersion: 1, Alg: "fixture",
+	}
+	keyRows := db.Where("tenant_id = ? AND scope = ? AND name = ?", "", evidenceKey.Scope, evidenceKey.Name).
+		Session(&gorm.Session{})
+	require.NoError(t, keyRows.FirstOrCreate(&evidenceKey).Error)
+	require.Empty(t, evidenceKey.TenantId)
 	mustExec(t, db, `INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence)
 		VALUES ('inbound-events', 1, 10) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('inbound-events', 2, 10, ?)`, victim).Error)
+	mustExec(t, db, `INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence)
+		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
+	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
+		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
 
 	// Materialize the telemetry the seed just wrote, so the continuous aggregate holds a
 	// physical copy of both tenants' buckets BEFORE the sweep runs. Without this the
@@ -316,12 +344,23 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 
 	seedPlan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
+	// The v1.12 classifier also recognizes a character tenant_id on a new table.
+	// Keep counts directly sweepable while old user-management pods still serve purges.
+	var countTenantColumn, evidenceTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
+			countTenantColumn = entry.Column
+		}
+		if entry.Table.String() == "device-management.secrets" && entry.Class == tenantpurge.ClassDirect {
+			evidenceTenantColumn = entry.Column
+		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
 	}
+	require.Equal(t, "tenant_id", countTenantColumn)
+	require.Equal(t, "tenant_id", evidenceTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would
@@ -365,8 +404,15 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	t.Cleanup(func() { _ = tenantpurge.LiftFence(context.Background(), db, plan, victim, time.Now().UTC(), nil) })
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
+	// The instance evidence key rides the empty-tenant sentinel in a direct
+	// table; a tenant's sweep must leave it in place.
+	var survivingEvidenceKey drillEvidenceSecret
+	require.NoError(t, keyRows.Take(&survivingEvidenceKey).Error)
+	require.Equal(t, evidenceKey.Ciphertext, survivingEvidenceKey.Ciphertext)
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
+	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
+		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+

@@ -182,6 +182,13 @@ READERS = [
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
+    # The fence's live-suite gate and its no-consumer guard: the CI script and allow-list it
+    # pins, and every non-test .go file under backend/ that could import the fence.
+    ("backend/core", "rolloutfence", [
+        "hack/migration-diff.sh",
+        "hack/silent-skip-allowlist.txt",
+        "backend/**/*.go",
+    ], NONTEST, "rolloutfence/owner_test.go:23,33,153"),
     ("backend/core", "backupset", [
         "backend/**/*.go",
         "docs/**/disaster-recovery.md",
@@ -256,6 +263,7 @@ READERS = [
         "deploy/images/timescaledb/**",
     ], [], "model/authored_sim_*_test.go and the PG17 integration operand"),
     ("backend/services/device-management", "processor", ["frontend/testdata/connect-snippets/**"], [], "processor/connect_snippet_golden_test.go:32"),
+    ("backend/services/device-management", "evidencekeys", ["backend/core/bulkevidence/golden_test.go"], [], "evidencekeys/keyring_test.go (pinnedSummary)"),
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.
     ("backend/services/device-management", "graphql", ["frontend/apps/console/src/lib/api/**"], [], "graphql/console_picker_documents_test.go:27"),
@@ -366,7 +374,7 @@ READERS = [
 # go.work lookup) but do not, or do so only at run time and never from a test. `check` accepts
 # these without a READERS row; each needs its reason.
 IN_MODULE = {
-    ("backend/services/automation", "model"): "walks ../ (the automation area's own sources) to prove no code writes an acting intent",
+    ("backend/services/automation", "model"): "walks ../ (the automation area's own sources) to prove no code writes an acting intent; feed_roll_integration_test.go checks the PREVIOUS release tag out with git (a frozen tree, not this one) to run it as the old pod",
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",

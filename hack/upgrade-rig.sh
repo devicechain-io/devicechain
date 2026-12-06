@@ -1680,9 +1680,32 @@ it there. Read the two together before reading either as an upgrade defect."
   # returns when the workloads report Ready, and the ingress still has to pick the
   # new pods up as healthy upstreams.
   wait_for_every_api
+  assert_rollout_fence_dormant
 
   record_drill_ran data
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
+}
+
+# assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the
+# instance's database: no private schema, no table, no SECURITY DEFINER routine.
+#
+# 🔴 THE MIXED STATE IS THE POINT. dcctl provisions before the services roll, so the baseline's
+# pods are still running then: a baseline automation pod refuses to start beside a definer
+# routine its build has not approved, and a baseline user-management pod refuses every tenant
+# purge over a table it cannot classify. Only the first `dcctl rollout-fence raise` creates the
+# fence, once no baseline pod is left; this drill never raises, so there must be none of it.
+assert_rollout_fence_dormant() {
+  local pod schemas definers
+  pod="$(pg_pod)"
+  rdb_db="$(rdb_database "$pod" devices)"
+  schemas="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_namespace WHERE nspname = 'dc_rollout_fence'" | tr -d '\r')"
+  definers="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_proc WHERE prosecdef" | tr -d '\r')"
+  [[ "$schemas" == 0 && "$definers" == 0 ]] ||
+    fail "after the upgrade $rdb_db holds the rollout fence schema ($schemas) and $definers SECURITY DEFINER
+routine(s). dcctl upgrade must leave the fence to the first raise: the baseline's pods, still running
+while dcctl provisions, refuse a definer routine they have not approved (automation) and a table
+they cannot classify (the tenant purge)."
+  say "rollout fence dormant: $rdb_db holds no fence schema and no SECURITY DEFINER routine"
 }
 
 # ---------------------------------------------------------------------------

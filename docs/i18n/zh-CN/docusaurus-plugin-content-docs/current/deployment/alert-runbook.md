@@ -649,6 +649,14 @@ device-state is discarding events it could not apply to live device state
 
 **含义与处理方式.** In the last 15 minutes, device-state gave up on events after their last delivery attempt and discarded them. Each one was not applied to its device's live state, so that device's connectivity, latest readings or last position can be out of date until a newer event for it arrives. The event history is unaffected. The usual cause is device-state's database refusing or failing its writes for longer than the redelivery window: check its database, and the device-state log for 'Giving up on', which names the write and the device.
 
+### ProjectionRelaySourceDataLoss {#projectionrelaysourcedataloss}
+
+**严重程度:** `critical` · **规则组:** `devicechain.device-state`
+
+Device-state affinity relay found missing source work on ‹value›
+
+**含义与处理方式.** Only on an instance with device-state affinity on. A resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+
 ## `devicechain.edge`
 
 ### Lwm2mIngestDroppingNotifications {#lwm2mingestdroppingnotifications}
@@ -772,6 +780,14 @@ the table that remembers deleted entities is over 1 GiB
 the platform has been refusing more than one event a second for the same reason for 15 minutes
 
 **含义与处理方式.** Events are being refused or could not be stored at more than one a second for the reason named by the reason label, and have been for 15 minutes. That can be a single device sending that fast (2 a second from one device is enough to fire it) or many devices failing together: a credential or certificate that is wrong across many devices (unauthenticated), devices that were never registered (device_not_found), a gateway publishing for devices it does not hold (not_gateway_child), or a failing dependency (api_call_failed). The tenants' failedEvents query and the Ingest failures view in the console show which devices and what the platform said, at most ten rows per device an hour with the rest counted. Nothing is re-sent: the events were not stored, and fixing the cause makes the devices' next events succeed.
+
+### FailedReplayResolverPermissionDenied {#failedreplayresolverpermissiondenied}
+
+**严重程度:** `warning` · **规则组:** `devicechain.event-management`
+
+the failed-event replay resolver probe was denied
+
+**含义与处理方式.** The dedicated replay requester was denied by the broker. Check its login and grants for the resolver subject and requester reply inbox. Apply the instance's current replay grants, then check that the probe succeeds. The probe only reads resolver readiness.
 
 ## `devicechain.event-processing`
 
@@ -1067,6 +1083,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **含义与处理方式.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**严重程度:** `warning` · **规则组:** `devicechain.governance`
+
+GraphQL 订阅在没有共享计数的情况下被接受
+
+**含义与处理方式.** ‹job› 仅使用副本本地计数接受了 GraphQL 订阅。请检查 JetStream 的状态以及对订阅占用存储桶的访问。每个副本仍在本地执行上限，因此在共享计数恢复之前，所有副本合计可能接受超过租户上限的订阅。
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **严重程度:** `warning` · **规则组:** `devicechain.governance`
@@ -1257,9 +1281,17 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-?? MQTT ??????
+疑似 MQTT 捕获序列缺口
 
 **含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的估算范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+
+### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
+
+**严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
+
+MQTT 捕获事件结束时没有缺口估算
+
+**含义与处理方式.** 过去 15 分钟内记录的一次故障开放模式下的 MQTT 捕获事件在结束时没有得到估算，因此捕获遗漏的已确认事件数量未知，且可能很大。未估算事件序列上的 reason 标签说明原因：recovery_timeout 表示捕获缺口始终没有稳定下来，通常是因为代理过载；advisory_interrupted 表示采样器因代理断开连接或采样器交接，在设备持续发布期间失去了对捕获流主节点变更的观测，且持续时间超出了可估算的范围。打开 Ingest 查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点和仲裁状态，并核对设备与事件窗口内已存储的事件。
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
