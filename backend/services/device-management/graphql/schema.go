@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 
+	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/model"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -30,7 +31,9 @@ const ContextCachedApiKey = gqlcore.ContextKey("cached-api")
 // policy the event resolver applies rather than one of its own.
 const ContextDeviceAuthModeKey = gqlcore.ContextKey("device-auth-mode")
 
-type SchemaResolver struct{}
+type SchemaResolver struct {
+	EvidenceExport *evidenceexport.Service
+}
 
 // ErrNoNatsManager reports a missing or invalid subscription dependency in the context.
 var ErrNoNatsManager = errors.New("no NATS manager in context")

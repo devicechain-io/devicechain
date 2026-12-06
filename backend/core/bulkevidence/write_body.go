@@ -124,13 +124,8 @@ func (s BodySummary) checkFileSize() error {
 	// The unsigned body already determines the trailer length. The future
 	// key ID, signing timestamp and signature have fixed encoded widths.
 	raw, err := ledger.Canonical(Trailer{
-		Type: "trailer",
-		Manifest: Manifest{
-			Version: Version, Algorithm: Algorithm, KeyID: "sha256:" + strings.Repeat("0", 64),
-			IssuerID: s.IssuerID, TenantID: s.TenantID, ChangeToken: s.ChangeToken,
-			CapturedAt: s.CapturedAt, SignedAt: s.CapturedAt, Counts: s.Counts,
-			BodyBytes: s.BodyBytes, BodySHA256: s.BodySHA256,
-		},
+		Type:      "trailer",
+		Manifest:  s.manifest(s.CapturedAt, "sha256:"+strings.Repeat("0", 64)),
 		Signature: strings.Repeat("A", base64.RawURLEncoding.EncodedLen(ed25519.SignatureSize)),
 	})
 	if err != nil {
@@ -140,4 +135,40 @@ func (s BodySummary) checkFileSize() error {
 		return ErrLimit
 	}
 	return nil
+}
+
+func (s BodySummary) manifest(signedAt Timestamp, keyID string) Manifest {
+	return Manifest{
+		Version: Version, Algorithm: Algorithm, KeyID: keyID,
+		IssuerID: s.IssuerID, TenantID: s.TenantID, ChangeToken: s.ChangeToken,
+		CapturedAt: s.CapturedAt, SignedAt: signedAt, Counts: s.Counts,
+		BodyBytes: s.BodyBytes, BodySHA256: s.BodySHA256,
+	}
+}
+
+// SignedTrailer issues the canonical trailer, including its final LF, for a
+// successfully staged body.
+func (s BodySummary) SignedTrailer(signedAt Timestamp, key ed25519.PrivateKey) ([]byte, error) {
+	if signedAt < s.CapturedAt {
+		return nil, ErrSchema
+	}
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, ErrSignature
+	}
+	m := s.manifest(signedAt, KeyID(key.Public().(ed25519.PublicKey)))
+	input, err := SigningInput(m)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := ledger.Canonical(Trailer{
+		Type: "trailer", Manifest: m,
+		Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, input)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxRecordSize || s.BodyBytes+int64(len(raw))+1 > MaxFileSize {
+		return nil, ErrLimit
+	}
+	return append(raw, '\n'), nil
 }

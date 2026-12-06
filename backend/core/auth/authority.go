@@ -144,6 +144,9 @@ const (
 	// know, even when the edit changes something unrelated to that authority.
 	FleetOperate Authority = "fleet:operate"
 
+	// FleetExportEvidence permits a whole-tenant human member to extract signed bulk-change evidence.
+	FleetExportEvidence Authority = "fleet:export-evidence"
+
 	// ControlHold permits placing, renewing, releasing and reading control holds (Preview
 	// from v1.11): a person's recorded claim on a device's, or a published group version's,
 	// control points.
@@ -552,6 +555,7 @@ var vocabulary = map[Authority]Tiers{
 	// it is not simply state:read is on the constant.
 	StateDemote:           tenant,
 	FleetOperate:          tenant,
+	FleetExportEvidence:   tenant,
 	ControlHold:           tenant,
 	LocationRead:          tenant,
 	LocationInstalledRead: tenant,

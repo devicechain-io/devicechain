@@ -21,6 +21,25 @@ import (
 
 var pinnedExpected = Expected{IssuerID: "instance-1", TenantID: "tenant-a", ChangeToken: "change-1"}
 
+func TestTransferChecksCompleteFramingAndBinding(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		tenant string
+		change string
+		want   error
+	}{
+		{goldenBundle, "tenant-a", "change-1", nil},
+		{goldenBundle, "tenant-b", "change-1", ErrTenant},
+		{goldenBundle, "tenant-a", "change-2", ErrChange},
+		{strings.TrimSuffix(goldenBundle, "\n"), "tenant-a", "change-1", ErrFraming},
+		{goldenBundle + "x", "tenant-a", "change-1", ErrFraming},
+	} {
+		if err := CheckFraming(strings.NewReader(tc.body), tc.tenant, tc.change); !errors.Is(err, tc.want) {
+			t.Fatalf("transfer check returned %v, want %v", err, tc.want)
+		}
+	}
+}
+
 func readTrust(t *testing.T, text string) Trust {
 	t.Helper()
 	trust, err := ParseTrust(strings.NewReader(text))

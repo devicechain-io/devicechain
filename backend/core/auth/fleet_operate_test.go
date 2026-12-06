@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestFleetEvidenceAuthorityIsTenantOnly(t *testing.T) {
+	tiers, ok := TiersOf(FleetExportEvidence)
+	if !ok || len(tiers) != 1 || tiers[0] != TierTenant || string(FleetExportEvidence) != "fleet:export-evidence" {
+		t.Fatalf("unexpected evidence authority tier: %v, known=%v", tiers, ok)
+	}
+	for scope, ceiling := range scopeAllowances {
+		if slices.Contains(ceiling, string(FleetExportEvidence)) {
+			t.Errorf("OAuth scope %s contains fleet:export-evidence", scope)
+		}
+	}
+	for area, ceiling := range serviceCallers {
+		if slices.Contains(ceiling, FleetExportEvidence) {
+			t.Errorf("service ceiling %s contains fleet:export-evidence", area)
+		}
+	}
+}
+
 // The early vocabulary entry lets upgraded pods accept custom roles before any
 // fleet API ships, while keeping the capability within one tenant.
 func TestFleetOperateVocabularyAndTier(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestFleetEvidenceRequiresTenant(t *testing.T) {
@@ -168,12 +169,15 @@ func newFleetEvidenceTestSnapshot(t *testing.T) fleetEvidenceSnapshot {
 	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, bob)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
-	// SQLite's older engine spells PostgreSQL's byte-length expression differently.
+	// The projection builds the SELECT through a model query. Translate the
+	// byte-length expression before GORM renders the SQL for SQLite.
 	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:evidence_sqlite_octets", func(tx *gorm.DB) {
-		query := tx.Statement.SQL.String()
-		if strings.Contains(query, "octet_length(body)") {
-			tx.Statement.SQL.Reset()
-			tx.Statement.SQL.WriteString(strings.ReplaceAll(query, "octet_length(body)", "length(CAST(body AS BLOB))"))
+		selected := tx.Statement.Clauses["SELECT"]
+		expr, ok := selected.Expression.(clause.Expr)
+		if ok && strings.Contains(expr.SQL, "octet_length(body)") {
+			expr.SQL = strings.ReplaceAll(expr.SQL, "octet_length(body)", "length(CAST(body AS BLOB))")
+			selected.Expression = expr
+			tx.Statement.Clauses["SELECT"] = selected
 		}
 	}))
 	require.NoError(t, db.Model(op).Update("dispatch", FleetDispatchDispatched).Error)

@@ -118,3 +118,31 @@ Ejecutar cambios masivos añade carga de escritura a la base de datos relacional
 Coloca Postgres y NATS JetStream en discos separados. En un disco compartido, los fsync adicionales se encolan con las escrituras propias de JetStream y pueden aumentar la latencia de las confirmaciones de mensajes.
 
 Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-bulk-change) para ver todas las opciones.
+
+## Exportación de evidencia firmada (vista previa) {#signed-evidence}
+
+Un miembro humano con acceso a todo el inquilino y con `device:read` y
+`fleet:export-evidence` puede exportar una instantánea firmada de un cambio de
+configuración `DISPATCHED` o `ABORTED` mientras se conserve su evidencia. El estado
+`OPEN` indica que algunos resultados todavía pueden cambiar. El archivo incluye
+aprobaciones, resultados y valores de configuración normalizados. Guárdelo con
+controles de acceso adecuados para estos datos.
+
+Ejecute los dos primeros comandos con sus credenciales de inquilino habituales
+y la configuración HTTPS de la instancia. Obtenga el paquete de confianza y el
+identificador del emisor esperado de un operador de confianza antes de verificar
+un archivo. Archive el paquete con los registros de auditoría y busque una copia
+actualizada antes de usar evidencia archivada.
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence
+dcctl bulk-change evidence trust --out TRUST.json
+dcctl bulk-change evidence verify change.dcevidence --trust TRUST.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+La verificación usa archivos locales e informa la hora de captura firmada, el
+estado de la evidencia y el paquete de confianza usado. Un paquete archivado
+permite verificar firmas de una clave retirada dentro de su intervalo de firma.
+Un paquete que registra una revocación rechaza todas las firmas de esa clave. La
+atestación cubre los registros que DeviceChain tenía en el momento de la captura.
+La instancia conserva las claves públicas retiradas o revocadas durante al menos 400 días.

@@ -118,3 +118,18 @@ dcctl 在命令开始时登录，因此通过 `--otp` 提供的代码通常足�
 请将 Postgres 和 NATS JetStream 放在不同的磁盘上。在共享磁盘上，额外的 fsync 会与 JetStream 自身的写入排队，可能提高消息确认的延迟。
 
 所有选项请参阅[命令参考](../reference/dcctl.md#dcctl-bulk-change)。
+
+## 导出签名证据（预览） {#signed-evidence}
+
+拥有整个租户访问权限且具备 `device:read` 和 `fleet:export-evidence` 的人类成员，可以在证据保留期内导出状态为 `DISPATCHED` 或 `ABORTED` 的配置变更签名快照。`OPEN` 表示部分结果仍可能变化。文件包含审批记录、结果和规范化后的配置值，请设置适合这些数据的访问控制。
+
+前两个命令使用常规租户登录凭据和实例 HTTPS 设置。验证前，请从可信的实例运维人员处获取信任包和预期的签发者 ID。将信任包与审计记录一同保存，并在使用归档证据前检查是否有更新版本。
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence
+dcctl bulk-change evidence trust --out TRUST.json
+dcctl bulk-change evidence verify change.dcevidence --trust TRUST.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+验证仅使用本地文件，并报告签名记录的采集时间、证据状态和所用的信任包。归档的信任包可以验证已退役密钥在有效签名期间签发的证据。包含吊销记录的信任包会拒绝该密钥的所有签名。证明范围涵盖采集时 DeviceChain 持有的记录。
+实例会保留已退役或吊销的公钥至少 400 天。

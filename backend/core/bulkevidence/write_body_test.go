@@ -5,6 +5,8 @@ package bulkevidence
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +69,14 @@ func TestWriteBodyMatchesGolden(t *testing.T) {
 		CapturedAt: m.CapturedAt, Counts: m.Counts, BodyBytes: m.BodyBytes, BodySHA256: m.BodySHA256}
 	if summary != want {
 		t.Fatalf("got summary %+v, want %+v", summary, want)
+	}
+	seed, err := hex.DecodeString(testSeedHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := summary.SignedTrailer(m.SignedAt, ed25519.NewKeyFromSeed(seed))
+	if err != nil || out.String()+string(signed) != goldenBundle {
+		t.Fatalf("issued evidence differs from the pinned v1 bytes: %v", err)
 	}
 	// Increasing the original four-digit body length to nine digits makes
 	// the trailer five bytes longer. The complete file includes its final LF.

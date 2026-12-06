@@ -118,3 +118,29 @@ Running bulk changes adds write load on the relational database (Postgres). Meas
 Put Postgres and NATS JetStream on separate disks. On a shared disk, the extra fsyncs queue with JetStream's own writes and can raise the latency of message acknowledgements.
 
 See the [command reference](../reference/dcctl.md#dcctl-bulk-change) for every flag.
+
+## Signed evidence export (Preview) {#signed-evidence}
+
+A whole-tenant human member with `device:read` and `fleet:export-evidence` can
+export a signed snapshot of a `DISPATCHED` or `ABORTED` configuration change while
+its evidence is retained. `OPEN` means some outcomes may still change. The file
+contains recorded approvals, outcomes, and normalized configuration values.
+Store it with access controls appropriate for that data.
+
+Run the first two commands with your usual tenant sign-in and HTTPS instance
+settings. Obtain the trust bundle and expected issuer ID from a trusted instance
+operator before verifying a file. Keep the bundle with the audit records and
+check for an updated copy before relying on archived evidence.
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence
+dcctl bulk-change evidence trust --out TRUST.json
+dcctl bulk-change evidence verify change.dcevidence --trust TRUST.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+Verification uses local files. It reports the signed capture time, evidence
+state, and trust bundle used. An archived bundle can verify evidence from a
+retired key within its signing interval. A bundle that records revocation
+rejects every signature from that key. The attestation covers the records
+DeviceChain held at capture time.
+The instance retains retired and revoked public keys for at least 400 days.

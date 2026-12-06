@@ -48,6 +48,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/purge"
 )
@@ -62,6 +63,10 @@ const (
 // under the token and this epoch together (tenantpurge.RetainedTenant), so the journal
 // assertions read them there.
 var drillEpoch = time.Date(2026, 10, 1, 12, 0, 0, 123456000, time.UTC)
+
+type drillEvidenceSecret secrets.Secret
+
+func (drillEvidenceSecret) TableName() string { return "device-management.secrets" }
 
 func drillConn(t *testing.T) (*gorm.DB, context.Context) {
 	t.Helper()
@@ -313,6 +318,14 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	seedShared(t, db)
 	seedTenant(t, db, victim, 1000)
 	seedTenant(t, db, bystander, 2000)
+	evidenceKey := drillEvidenceSecret{
+		Scope: string(secrets.ScopeInstance), Name: "purge-drill-evidence-issuer",
+		Ciphertext: []byte{1}, Nonce: []byte{2}, WrappedDEK: []byte{3}, KEKVersion: 1, Alg: "fixture",
+	}
+	keyRows := db.Where("tenant_id = ? AND scope = ? AND name = ?", "", evidenceKey.Scope, evidenceKey.Name).
+		Session(&gorm.Session{})
+	require.NoError(t, keyRows.FirstOrCreate(&evidenceKey).Error)
+	require.Empty(t, evidenceKey.TenantId)
 	mustExec(t, db, `INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence)
 		VALUES ('inbound-events', 1, 10) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
@@ -333,17 +346,21 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	require.NoError(t, err)
 	// The v1.12 classifier also recognizes a character tenant_id on a new table.
 	// Keep counts directly sweepable while old user-management pods still serve purges.
-	var countTenantColumn string
+	var countTenantColumn, evidenceTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
 			countTenantColumn = entry.Column
+		}
+		if entry.Table.String() == "device-management.secrets" && entry.Class == tenantpurge.ClassDirect {
+			evidenceTenantColumn = entry.Column
 		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
 	}
 	require.Equal(t, "tenant_id", countTenantColumn)
+	require.Equal(t, "tenant_id", evidenceTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would
@@ -387,6 +404,9 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	t.Cleanup(func() { _ = tenantpurge.LiftFence(context.Background(), db, plan, victim, time.Now().UTC(), nil) })
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
+	var retainedKey drillEvidenceSecret
+	require.NoError(t, keyRows.Take(&retainedKey).Error)
+	require.Equal(t, evidenceKey.Ciphertext, retainedKey.Ciphertext)
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,

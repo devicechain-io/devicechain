@@ -7303,6 +7303,11 @@ type Query {
         """Preview. The bulk change's token."""
         token: String!
     ): BulkChange
+    """Preview. Advisory signed-evidence availability for one bulk change. Requires device:read and fleet:export-evidence from a whole-tenant human member."""
+    bulkChangeEvidenceExport(
+        """Preview. Token of the bulk change in the authenticated tenant."""
+        token: String!
+    ): BulkChangeEvidenceExport
     """Preview. Bulk changes, newest first. Needs device:read."""
     bulkChanges(
         """Preview. Paging and filters."""
@@ -10740,6 +10745,21 @@ enum BulkChangeEnforcement {
 }
 
 # Bulk changes (Preview)
+
+"""Preview. Eligibility to download a signed point-in-time bulk-change evidence file."""
+type BulkChangeEvidenceExport {
+  """Preview. Whether the operation header is eligible for export. The download checks the complete evidence again."""
+  ready: Boolean!
+  """Preview. Evidence file format versions served by this replica."""
+  formatVersions: [Int!]!
+  """Preview. The recorded evidence state, OPEN or CLOSED when eligible."""
+  evidenceState: String!
+  """Preview. Instance-relative download route when the operation is eligible."""
+  downloadRoute: String
+  """Preview. Stable refusal code when the operation is ineligible."""
+  code: String
+}
+
 """Preview. Where an operation is in dispatching its lines. A paused or dispatched operation is a resting state, not a failure."""
 enum BulkChangeDispatch {
   """Preview. Reserved for a later release."""

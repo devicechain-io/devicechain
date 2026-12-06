@@ -45,6 +45,17 @@ type Result struct {
 // Verify reads and verifies exactly one v1 evidence file. It holds at most one
 // record and the bounded contract and event references while hashing the body.
 func Verify(r io.Reader, trust Trust, expected Expected) (Result, error) {
+	return readBundle(r, expected, &trust)
+}
+
+// CheckFraming validates completeness, body integrity and the requested tenant
+// and change. Verify authenticates the signature against independent trust.
+func CheckFraming(r io.Reader, tenant, change string) error {
+	_, err := readBundle(r, Expected{TenantID: tenant, ChangeToken: change}, nil)
+	return err
+}
+
+func readBundle(r io.Reader, expected Expected, trust *Trust) (Result, error) {
 	f := frameReader{reader: bufio.NewReaderSize(r, 64<<10)}
 	magic, err := f.line()
 	if err != nil {
@@ -92,7 +103,7 @@ func Verify(r io.Reader, trust Trust, expected Expected) (Result, error) {
 				return Result{}, fmt.Errorf("%w: expected EOF after trailer", ErrFraming)
 			}
 			bodySHA256 := digestString([sha256.Size]byte(h.Sum(nil)))
-			return state.finish(trailer, trust, expected, bodyBytes, bodySHA256)
+			return state.finish(trailer, expected, trust, bodyBytes, bodySHA256)
 		}
 		if err := state.readRecord(record.Type, line); err != nil {
 			return Result{}, err
@@ -102,12 +113,12 @@ func Verify(r io.Reader, trust Trust, expected Expected) (Result, error) {
 	}
 }
 
-func (s *bodyState) finish(t Trailer, trust Trust, expected Expected, bodyBytes int64, bodySHA256 string) (Result, error) {
+func (s *bodyState) finish(t Trailer, expected Expected, trust *Trust, bodyBytes int64, bodySHA256 string) (Result, error) {
 	m := t.Manifest
 	if m.Version != Version || m.Algorithm != Algorithm {
 		return Result{}, fmt.Errorf("%w: unsupported manifest version or signature algorithm", ErrSchema)
 	}
-	if m.IssuerID != expected.IssuerID || m.IssuerID != trust.issuer {
+	if trust != nil && (m.IssuerID != expected.IssuerID || m.IssuerID != trust.issuer) {
 		return Result{}, ErrIssuer
 	}
 	if m.TenantID != expected.TenantID {
@@ -134,13 +145,16 @@ func (s *bodyState) finish(t Trailer, trust Trust, expected Expected, bodyBytes 
 		return Result{}, err
 	}
 
-	public, err := trust.keyFor(m)
-	if err != nil {
-		return Result{}, err
-	}
 	signature, err := decodeBase64URL(t.Signature, ed25519.SignatureSize)
 	if err != nil {
 		return Result{}, ErrSignature
+	}
+	if trust == nil {
+		return Result{}, nil
+	}
+	public, err := trust.keyFor(m)
+	if err != nil {
+		return Result{}, err
 	}
 	input, err := SigningInput(m)
 	if err != nil {

@@ -36,7 +36,7 @@ func bulkChangeTestSDL(t *testing.T) string {
 
 // bulkChangeOperations are the operations a build that serves bulk changes adds to Query and Mutation.
 var bulkChangeOperations = []string{
-	"bulkChange", "bulkChanges", "bulkChangeLines", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
+	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
 	"createBulkChange", "startBulkChange", "pauseBulkChange", "resumeBulkChange", "abortBulkChange",
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }
@@ -129,6 +129,7 @@ func TestBulkChangeDocumentsMatchServedSchema(t *testing.T) {
 		"plan": planQuery, "create": createQuery, "start": startQuery, "status": statusQuery,
 		"lines": linesQuery, "pause": pauseQuery, "resume": resumeQuery, "abort": abortQuery,
 		"resume preview": resumePreviewQuery,
+		"evidence":       evidenceQuery,
 	} {
 		if errs := schema.ValidateWithVariables(document, variables); len(errs) != 0 {
 			t.Errorf("%s: %v", name, errs)

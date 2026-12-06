@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
+	"gorm.io/gorm/logger"
 )
 
 // logSink is where the global zerolog logger writes for the whole of this package's test
@@ -20,5 +21,6 @@ var logSink *dctest.LogSink
 // is safe.
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
+	logger.Default = logger.Default.LogMode(logger.Silent)
 	os.Exit(m.Run())
 }

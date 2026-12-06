@@ -674,6 +674,7 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
 * [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device configuration bulk change
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export or verify signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
 * [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device configuration bulk change
@@ -774,6 +775,125 @@ dcctl bulk-change create [flags]
 ### SEE ALSO
 
 * [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+
+## dcctl bulk-change evidence {#dcctl-bulk-change-evidence}
+
+Preview. Export or verify signed bulk-change evidence
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help              Preview. help for bulk changes
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant to inspect (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+* [dcctl bulk-change evidence export](#dcctl-bulk-change-evidence-export)	 - Preview. Download one bulk change's signed evidence
+* [dcctl bulk-change evidence trust](#dcctl-bulk-change-evidence-trust)	 - Preview. Export the instance's public evidence trust bundle
+* [dcctl bulk-change evidence verify](#dcctl-bulk-change-evidence-verify)	 - Preview. Verify evidence offline with independently obtained public trust
+
+## dcctl bulk-change evidence export {#dcctl-bulk-change-evidence-export}
+
+Preview. Download one bulk change's signed evidence
+
+```
+dcctl bulk-change evidence export TOKEN [flags]
+```
+
+### Options
+
+```
+      --out string   Preview. Destination file
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help              Preview. help for bulk changes
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant to inspect (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export or verify signed bulk-change evidence
+
+## dcctl bulk-change evidence trust {#dcctl-bulk-change-evidence-trust}
+
+Preview. Export the instance's public evidence trust bundle
+
+```
+dcctl bulk-change evidence trust [flags]
+```
+
+### Options
+
+```
+      --out string   Preview. Destination file
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help              Preview. help for bulk changes
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant to inspect (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export or verify signed bulk-change evidence
+
+## dcctl bulk-change evidence verify {#dcctl-bulk-change-evidence-verify}
+
+Preview. Verify evidence offline with independently obtained public trust
+
+```
+dcctl bulk-change evidence verify FILE [flags]
+```
+
+### Options
+
+```
+      --change string   Preview. Expected bulk change token, if known
+      --issuer string   Preview. Expected evidence issuer ID
+      --trust string    Preview. Trusted public bundle file
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help              Preview. help for bulk changes
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant to inspect (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export or verify signed bulk-change evidence
 
 ## dcctl bulk-change lines {#dcctl-bulk-change-lines}
 

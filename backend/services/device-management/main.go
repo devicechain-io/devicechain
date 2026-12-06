@@ -14,6 +14,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/automationreview"
 	"github.com/devicechain-io/dc-device-management/config"
+	"github.com/devicechain-io/dc-device-management/evidenceexport"
+	"github.com/devicechain-io/dc-device-management/evidencekeys"
 	"github.com/devicechain-io/dc-device-management/graphql"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
@@ -29,6 +31,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -1307,6 +1310,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// NATS JetStream KV buckets (ADR-007), so the Api that wraps them cannot be built until
 	// the broker manager exists — which is why almost everything below is in AfterNats
 	// rather than AfterRdb.
+	var evidence *evidenceexport.Service
 	Svc = service.New(Microservice, service.Spec{
 		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
@@ -1351,7 +1355,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		// Runs once the broker manager is initialized and before the GraphQL manager is
 		// built — the one point in the sequence where this service can have both a
 		// relational handle and a broker to build KV buckets from.
-		AfterNats: func(_ context.Context, m *service.Managers) error {
+		AfterNats: func(ctx context.Context, m *service.Managers) error {
 			var err error
 			Api, CachedApi, err = buildApis(m.Nats, RdbManager, DeviceSecretKey, EnrollmentKeys, Configuration)
 			if err != nil {
@@ -1416,6 +1420,18 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			wireDetectionRuleValidator(Api, servicePeers, Microservice.InstanceConfiguration.Infrastructure.EventProcessing.Endpoint(), safetyGates)
 			wireRuleComparer(Api, servicePeers, Microservice.InstanceConfiguration.Infrastructure.EventProcessing.Endpoint())
 			wirePrincipalStanding(Api, servicePeers)
+			store, err := secrets.NewFromConfig(ctx, Microservice.InstanceConfiguration.Infrastructure.Secrets, RdbManager.Database)
+			if err != nil {
+				return err
+			}
+			_, strict := governance.NewTenantLifecycleGatesFor(servicePeers, safetyGates)
+			database := RdbManager.Database
+			evidence = evidenceexport.New(Api, evidencekeys.New(store), func(ctx context.Context, tenant string) bool {
+				return strict != nil && !strict(tenant) && rdb.CheckTenantFence(ctx, database, tenant) == nil
+			}, Api.PrincipalStanding)
+			handler := evidence.Handler(evidenceBearer(Microservice.Readiness.Validator, Microservice.Readiness.AudiencePolicy))
+			Microservice.Mux().Handle(evidenceexport.DownloadPath, handler)
+			Microservice.Mux().Handle(evidenceexport.TrustPath, handler)
 
 			// Wire the per-tenant geofence caps and the counter that reports their refusals. The
 			// counter is set unconditionally, unlike the resolver: with no resolver the platform
@@ -1439,7 +1455,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		},
 		GraphQL: &service.GraphQLSpec{
 			Schema:                graphql.SchemaContent,
-			Resolver:              func() interface{} { return &graphql.SchemaResolver{} },
+			Resolver:              func() interface{} { return &graphql.SchemaResolver{EvidenceExport: evidence} },
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before

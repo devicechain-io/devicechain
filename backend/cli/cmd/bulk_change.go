@@ -103,7 +103,7 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		c.Flags().StringP("output", "o", "table", formats)
 		parent.AddCommand(c)
 	}
-	parent.AddCommand(newBulkChangeStateCommand())
+	parent.AddCommand(newBulkChangeStateCommand(), newBulkChangeEvidenceCommand())
 }
 
 // newBulkChangeStateCommand is `bulk-change state`: a read of what a set of devices looks like
