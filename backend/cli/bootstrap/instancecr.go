@@ -454,7 +454,7 @@ func writeInstanceCR(ctx context.Context, dyn dynamic.Interface, id string, spec
 // the first-bootstrap record. Only the bootstrap's write (writeBootstrapDecl) decides
 // it; every other writer carries it.
 func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, spec dcv1beta1.InstanceSpec,
-	dcctlVersion, phase string, mark firstBootstrapMark) error {
+	dcctlVersion, phase string, mark firstBootstrapMark, hold ...bool) error {
 	if err := ValidateInstanceSpec(spec); err != nil {
 		return err
 	}
@@ -462,6 +462,10 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	// would not survive it. See unknownDeclarationFields.
 	existing, err := readInstanceCRForWrite(ctx, dyn, id)
 	if err != nil {
+		return err
+	}
+	recovery := len(hold) == 1 && hold[0]
+	if err := checkRecoveryDeclaration(existing, recovery); err != nil {
 		return err
 	}
 	if existing != nil && existing.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
@@ -514,6 +518,9 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	inst.Spec = spec
 	applyProvenance(inst, dcctlVersion)
 	setPhase(inst, phase)
+	if recovery {
+		inst.Annotations[recoveryHoldAnnotation] = "held"
+	}
 	switch mark {
 	case markUnfinished:
 		inst.Annotations[dcv1beta1.AnnotationBootstrapUnfinished] = dcv1beta1.BootstrapUnfinished

@@ -38,7 +38,7 @@ func FinishBootstrapPhase(ctx context.Context, st *State, runErr error) error {
 // from a kubeconfig inside, none of it was reachable by a test. The connection is a
 // function rather than a client so a dry run still connects to nothing.
 func finishBootstrapPhase(ctx context.Context, st *State, runErr error, connect func() (dynamic.Interface, error)) error {
-	if st.DryRun {
+	if st.DryRun || st.RecoveryHold {
 		return nil
 	}
 	if runErr != nil && !st.DeclarationWritten {

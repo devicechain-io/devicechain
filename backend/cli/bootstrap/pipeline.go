@@ -72,6 +72,11 @@ var bareSemver = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?
 type State struct {
 	Instance    string
 	KubeContext string
+
+	RecoveryHold     bool
+	recoveryPassword string
+	recoveryHash     string
+
 	// ClusterUID identifies the CLUSTER this instance is being built on — the
 	// kube-system namespace's UID, which survives a rebuild under the same context
 	// name and is therefore what the shared prerequisite state is filed under.
@@ -518,6 +523,9 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 		run.pipelineStepDone(step.Name, st)
+		if st.RecoveryHold && step.Name == "Install instance (Helm)" {
+			return nil
+		}
 	}
 	return nil
 }

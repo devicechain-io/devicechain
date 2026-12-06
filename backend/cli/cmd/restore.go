@@ -5,8 +5,10 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/devicechain-io/dcctl/backup"
+	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/spf13/cobra"
 )
 
@@ -15,6 +17,10 @@ import (
 // than read as "everything", so a later release that applies streams too does
 // not change what an existing command line does.
 const restoreOnlyObjectStore = "object-store"
+
+func experimentalStreamRestore() bool {
+	return os.Getenv("DCCTL_EXPERIMENTAL_STREAM_RESTORE") == "1"
+}
 
 func newRestoreCmd() *cobra.Command {
 	var opts backupOptions
@@ -38,16 +44,27 @@ func newRestoreCmd() *cobra.Command {
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			streams := only == "streams" && experimentalStreamRestore()
 			if plan && apply {
 				return fmt.Errorf("--plan and --apply are mutually exclusive")
 			}
 			if !plan && !apply {
 				return fmt.Errorf("--plan or --apply is required")
 			}
-			if plan && (only != "" || overwriteTarget) {
+			if streams && (forceForeign || overwriteTarget || opts.NatsURL != "") {
+				switch {
+				case forceForeign:
+					return fmt.Errorf("streams refuse --force-foreign")
+				case overwriteTarget:
+					return fmt.Errorf("streams refuse --overwrite-target")
+				default:
+					return fmt.Errorf("streams use the held broker through Kubernetes port-forward")
+				}
+			}
+			if plan && !streams && (only != "" || overwriteTarget) {
 				return fmt.Errorf("--only and --overwrite-target apply only to --apply")
 			}
-			if apply && only != restoreOnlyObjectStore {
+			if apply && only != restoreOnlyObjectStore && !streams {
 				return fmt.Errorf("--apply restores only the object store in this release: pass --only %s (stream restore is not implemented)", restoreOnlyObjectStore)
 			}
 			if from == "" {
@@ -58,6 +75,26 @@ func newRestoreCmd() *cobra.Command {
 				return err
 			}
 			opts.InstanceID, opts.RestorePlan, opts.PlanOutput = args[0], verified, cmd.OutOrStdout()
+			if streams {
+				return bootstrap.WithHeldStreamTarget(cmd.Context(), opts.KubeContext, opts.InstanceID, apply, func(target bootstrap.HeldStreamTarget) error {
+					stop := make(chan struct{})
+					defer close(stop)
+					url, err := backupPortForward(cmd.Context(), opts.KubeContext, opts.InstanceID, target.Nats.Port, stop)
+					if err != nil {
+						return err
+					}
+					nc, err := connectBackupBroker(cmd.Context(), url, target.Nats, bootstrap.StreamRecoveryUser, target.Password, bootstrap.StreamRecoveryInbox)
+					if err != nil {
+						return err
+					}
+					defer nc.Close()
+					actions, err := verified.RestoreStreams(cmd.Context(), nc, target.Nats.ShardGroups, target.Areas, target.Generation, target.Journal, target.Save)
+					if err != nil {
+						return err
+					}
+					return backup.WritePlan(opts.PlanOutput, actions)
+				})
+			}
 			if apply {
 				return restoreObjects(cmd.Context(), opts, overwriteTarget)
 			}

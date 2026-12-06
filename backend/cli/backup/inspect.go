@@ -167,6 +167,10 @@ func verify(root *os.Root, e Entry) error {
 		return fmt.Errorf("open snapshot: %w", err)
 	}
 	defer f.Close()
+	return verifySnapshot(f, e)
+}
+
+func verifySnapshot(f *os.File, e Entry) error {
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat snapshot: %w", err)

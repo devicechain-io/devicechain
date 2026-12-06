@@ -925,6 +925,9 @@ var applyOperatorManifests = operator.Apply
 // stepHelmInstall installs (or upgrades) the per-instance chart via the Helm Go
 // SDK, blocking until the rendered workloads are ready.
 func stepHelmInstall(ctx context.Context, st *State) error {
+	if st.RecoveryHold {
+		return prepareHeldInstanceConfig(ctx, st)
+	}
 	// A fresh shard-group install must fit the broker that the infra step just
 	// provisioned, before any hook creates the multiplied stream reservations.
 	cfg, err := shardGroupsFromValues(authoringValues(st))

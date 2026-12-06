@@ -864,6 +864,9 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 				"re-run to start from a clean read", instance)
 	}
 
+	if err := checkRecoveryDeclaration(inst, false); err != nil {
+		return err
+	}
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
 		!(st.MqttDeviceUplinksChange && !sameBoolPtr(inst.Spec.MQTTDeviceUplinks, st.MqttDeviceUplinks)) &&
