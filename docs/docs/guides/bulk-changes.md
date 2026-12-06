@@ -111,6 +111,35 @@ Resolving, and creating a reversal with an override, need your own sign-in with 
 
 dcctl signs in when the command starts, so a code given with `--otp` is normally fresh enough. When the server still asks for a fresher one (for example, the sign-in used a recovery code, which does not count here), the command signs in again once and asks for a new authenticator code at the terminal. Without a terminal it stops and names `--otp`: run the command again with a new code. The request is sent again only after that refusal, which writes nothing.
 
+## Signed evidence (Preview) {#signed-evidence}
+
+A bulk change's evidence can be exported as one signed file: its contract and approvals, every target with its posting and settlement outcome, and its journal, captured from one consistent view of what the instance recorded. An auditor verifies the file offline, without access to the instance. A `DISPATCHED` or `ABORTED` change can be exported while its evidence is retained; `OPEN` evidence means some outcomes may still settle, and a later export captures them. The file holds approved configuration values and the names of the people who proposed and approved the change, so store it as you would those records.
+
+**The instance operator sets up the issuer once and hands out its trust.** Sign in with an identity that holds `settings:write` (initializing) or `settings:read` (trust); no tenant is selected:
+
+```bash
+dcctl bulk-change evidence initialize --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+dcctl bulk-change evidence trust --out trust.json --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+```
+
+Until `initialize` has run, every export is refused with `EVIDENCE_UNAVAILABLE`. `trust` prints the issuer ID and writes the public trust document: the instance's evidence keys with when each was activated, retired or revoked. Give the document and the issuer ID to auditors through a channel of your own, not through the instance they are checking. Fetch it and hand it over again after any key change and after a restore: a revoked key fails verification only for a verifier whose trust document says it is revoked. Restoring an older backup can bring back an older key registry; compare the restored instance's trust document with the last one you handed out before exports resume. The same operations are on device-management's admin API, `/api/device-management/admin/graphql`, which accepts identity tokens only.
+
+**A tenant member exports.** It needs `device:read` and `fleet:export-evidence`, a whole-tenant membership and HTTPS:
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT --server dc.example.com --tls --email you@example.com --password "$DC_PASSWORD"
+```
+
+The file is written to `--out` only once it has arrived complete and names your tenant and that change; a failed or interrupted download leaves `--out` as it was. `EVIDENCE_BUSY` means the instance is already preparing other exports; retry shortly. **still upgrading; retry** means the request reached a replica that does not serve evidence yet.
+
+**An auditor verifies**, with the operator's trust document and issuer ID and the tenant the file must belong to:
+
+```bash
+dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+`verify` reads local files only. It exits non-zero on any failure, and only after every check passed prints the issuer, tenant, change, capture time, evidence state and the ID of the trust document used. The signature attests to what the instance recorded at capture time, in the issuer's clock; it is not a statement by the devices.
+
 ## Sizing {#sizing}
 
 Running bulk changes adds write load on the relational database (Postgres). Measured with one tenant posting at the cap of 50 posts per second, the Postgres primary flushed its write-ahead log roughly 40% more often and used about 0.3 of a CPU core more. NATS JetStream load did not change.
