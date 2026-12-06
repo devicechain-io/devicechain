@@ -792,6 +792,11 @@ brokerAdmin:
   # shortfall, because the broker would discard the oldest messages at once, unread ones
   # included. Set it for the one upgrade that deliberately shortens the runway, then unset it.
   allowCeilingShrink: false
+  # MQTT 5 Preview (off). dcctl sets it when the Preview is activated: the Job then also creates
+  # and verifies the Preview's work queues, their readers and the worker heartbeat bucket, over a
+  # login of its own read from the Secret dci-<id>-nats-mqtt5-ops (user, password, generation),
+  # which this Job alone mounts. Do not set it by hand.
+  mqtt5Preview: false
   resources:
     requests:
       cpu: 50m

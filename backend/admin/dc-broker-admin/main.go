@@ -15,6 +15,11 @@
 // lift the replica factor, and (for the one declared case) wait for a reader to drain a stream
 // created under an older retention before recreating it. It is idempotent. It holds no right to
 // publish into any stream and is not a service: it serves nothing, and it exits.
+//
+// With the MQTT 5 Preview enabled it also creates and verifies the Preview's work queues, their
+// readers and the worker heartbeat bucket, over a second login of its own in the MQTT5_OPS account
+// (messaging.ReconcileMQTT5Topology). Unlike a platform stream, a Preview queue that went missing
+// is never recreated: it is reported as an incident and the Job fails.
 package main
 
 import (
@@ -63,6 +68,40 @@ type reconcileRun struct {
 	// allowShrink lets the reconcile lower a per-event stream's ceiling below what it holds,
 	// discarding its oldest messages at once. Off unless asked for: see messaging.shrinkRefusal.
 	allowShrink bool
+	// mqtt5 is the MQTT 5 Preview's activation, when the chart enabled it: its generation and the
+	// hook's MQTT5_OPS login, all three from the Secret only this Job mounts. Nil when off, and then
+	// nothing about the run differs from a build without the Preview.
+	mqtt5 *mqtt5Activation
+}
+
+// mqtt5Activation is what the hook needs to reconcile the Preview's topology.
+type mqtt5Activation struct {
+	generation, user, password string
+}
+
+// The MQTT 5 Preview hook environment, set only when the chart enables the Preview
+// (templates/broker-admin-job.yaml, brokerAdmin.mqtt5Preview).
+const (
+	envMQTT5Generation  = "DC_MQTT5_PREVIEW_GENERATION"
+	envMQTT5OpsUser     = "DC_MQTT5_OPS_USER"
+	envMQTT5OpsPassword = "DC_MQTT5_OPS_PASSWORD"
+)
+
+// parseMQTT5Activation reads the Preview's activation from the environment. All three or none: a
+// login with no generation, or a generation with no login, is a broken render, never "off".
+func parseMQTT5Activation(getenv func(string) string) (*mqtt5Activation, error) {
+	a := &mqtt5Activation{getenv(envMQTT5Generation), getenv(envMQTT5OpsUser), getenv(envMQTT5OpsPassword)}
+	switch {
+	case a.generation == "" && a.user == "" && a.password == "":
+		return nil, nil
+	case a.generation == "" || a.user == "" || a.password == "":
+		return nil, fmt.Errorf("the MQTT 5 Preview needs %s, %s and %s together; only some are set",
+			envMQTT5Generation, envMQTT5OpsUser, envMQTT5OpsPassword)
+	}
+	if err := messaging.CheckMQTT5Generation(a.generation); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
@@ -108,6 +147,11 @@ func parseReconcile(args []string, getenv func(string) string) (*reconcileRun, e
 	if len(r.areas) == 0 {
 		return nil, errors.New("--areas is empty: there is nothing to reconcile for an installation with no areas")
 	}
+	mqtt5, err := parseMQTT5Activation(getenv)
+	if err != nil {
+		return nil, err
+	}
+	r.mqtt5 = mqtt5
 	return r, nil
 }
 
@@ -143,5 +187,20 @@ func (r *reconcileRun) run(ctx context.Context, getenv func(string) string, out 
 	}
 	fmt.Fprintf(out, "reconciled %d streams and buckets for %d areas (%d created, %d updated, %d migrated)\n",
 		len(report.Actions), len(r.areas), report.Count("created"), report.Count("updated"), report.Count("migrated"))
+	if r.mqtt5 == nil {
+		return nil
+	}
+
+	// The Preview's topology, after the platform's and over its own login. A missing queue or reader
+	// of a completed generation is printed as an incident and fails the Job: nothing recreates it.
+	preview, err := admin.ReconcileMQTT5Preview(ctx, r.mqtt5.generation, r.mqtt5.user, r.mqtt5.password, messaging.MQTT5QueueLimits{})
+	for _, a := range preview.Actions {
+		fmt.Fprintf(out, "%-9s %-8s %s\n", a.Action, a.Kind, a.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("reconciling the MQTT 5 Preview topology (generation %s): %w", r.mqtt5.generation, err)
+	}
+	fmt.Fprintf(out, "reconciled MQTT 5 Preview generation %s (%d created, %d updated)\n",
+		r.mqtt5.generation, preview.Count("created"), preview.Count("updated"))
 	return nil
 }

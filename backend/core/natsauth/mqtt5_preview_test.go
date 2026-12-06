@@ -72,7 +72,7 @@ func TestMQTT5PreviewAccountBoundary(t *testing.T) {
 			workerJS, err := worker.JetStream(nats.MaxWait(time.Second))
 			require.NoError(t, err)
 
-			queue := mqtt5LaneStream(mqtt5TestInstance, "1", "events")
+			queue := messaging.MQTT5QueueStream(mqtt5TestInstance, "1", messaging.MQTT5LaneEvents)
 			subject := mqtt5TestSubject
 			queueAdmin := opsJS
 			_, err = queueAdmin.AddStream(&nats.StreamConfig{

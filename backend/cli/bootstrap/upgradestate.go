@@ -553,7 +553,11 @@ func applyDeployedInfrastructure(st *State, deployed *config.InstanceConfigurati
 	// Before anything is minted: a login this run introduces is not one the services run on, and the
 	// retirement of the shared login is keyed off exactly that (decideSharedLogin).
 	noteLoginsPresentAtStart(st)
-	return introduceLogins(st)
+	if err := introduceLogins(st); err != nil {
+		return err
+	}
+	// The MQTT 5 Preview's logins, only when this run's state carries its activation generation.
+	return introduceMQTT5PreviewLogins(st)
 }
 
 // refuseNoSystemLogin refuses an upgrade of an instance whose broker runs the device auth

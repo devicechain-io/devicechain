@@ -4,8 +4,6 @@
 package natsauth
 
 import (
-	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -14,11 +12,11 @@ import (
 const (
 	MQTT5PreviewAccount = "MQTT5_PREVIEW"
 	MQTT5OpsAccount     = "MQTT5_OPS"
-	MQTT5OpsAPIPrefix   = "$MQTT5.API"
+	MQTT5OpsAPIPrefix   = messaging.MQTT5OpsAPIPrefix
 
-	mqtt5Listener = "mqtt5-preview-listener"
-	mqtt5Worker   = "mqtt5-preview-worker"
-	mqtt5Ops      = "mqtt5-ops"
+	mqtt5Listener = messaging.MQTT5ListenerPrincipal
+	mqtt5Worker   = messaging.MQTT5WorkerPrincipal
+	mqtt5Ops      = messaging.MQTT5OpsPrincipal
 )
 
 var (
@@ -26,24 +24,6 @@ var (
 	MQTT5PreviewWorkerUser   = LoginUser(mqtt5Worker)
 	MQTT5OpsUser             = LoginUser(mqtt5Ops)
 )
-
-type mqtt5QueueGrant struct {
-	lane   string
-	routes []string
-}
-
-func mqtt5QueueGrants(instance string) []mqtt5QueueGrant {
-	return []mqtt5QueueGrant{
-		{"events", []string{messaging.DeviceEventsWildcard(instance), messaging.GatewayEventsWildcard(instance)}},
-		{"responses", []string{messaging.DeviceScopedSubject(instance, "*", messaging.SubjectCommandResponses, "*")}},
-		{"reports", []string{messaging.DeviceScopedSubject(instance, "*", messaging.SubjectDeviceReports, "*")}},
-		{"raw-uplinks", []string{messaging.DeviceUplinkWildcard(instance)}},
-	}
-}
-
-func mqtt5LaneStream(instance, generation, lane string) string {
-	return messaging.StreamName(instance, "mqtt5q-"+lane+"-g"+generation)
-}
 
 // AddMQTT5PreviewPermissions adds the dedicated queue and operations accounts to a broker render.
 // The returned subjects are the exact JetStream services that the queue account exports to Ops.
@@ -53,19 +33,15 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 	if err := checkInstanceToken(instance); err != nil {
 		return nil, err
 	}
-	gen, err := strconv.ParseUint(generation, 10, 64)
-	if err != nil || gen == 0 || strconv.FormatUint(gen, 10) != generation {
-		return nil, fmt.Errorf("MQTT 5 broker activation generation must be a canonical positive integer")
+	if err := messaging.CheckMQTT5Generation(generation); err != nil {
+		return nil, err
 	}
 
 	listener, worker, ops := newGrant(), newGrant(), newGrant()
-	for _, queue := range mqtt5QueueGrants(instance) {
-		stream := mqtt5LaneStream(instance, generation, queue.lane)
-		durable := stream + "-handoff"
-		for _, route := range queue.routes {
-			tail := strings.TrimPrefix(route, instance+".")
-			listener.publish("$DC." + instance + ".mqtt5q." + queue.lane + "." + tail)
-		}
+	for _, lane := range messaging.MQTT5Lanes() {
+		stream := messaging.MQTT5QueueStream(instance, generation, lane)
+		durable := messaging.MQTT5QueueDurable(instance, generation, lane)
+		listener.publish(messaging.MQTT5QueuePublishSubjects(instance, lane)...)
 		listener.api("STREAM.INFO." + stream)
 		worker.api("STREAM.INFO."+stream, "CONSUMER.INFO."+stream+"."+durable,
 			"CONSUMER.MSG.NEXT."+stream+"."+durable)
@@ -74,7 +50,7 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 			"CONSUMER.CREATE."+stream+"."+durable, "CONSUMER.DURABLE.CREATE."+stream+"."+durable,
 			"CONSUMER.INFO."+stream+"."+durable)
 	}
-	bucket := instance + "_mqtt5-workers-g" + generation
+	bucket := messaging.MQTT5WorkerBucket(instance, generation)
 	heartbeat := messaging.KvStreamName(bucket)
 	listener.api("STREAM.INFO."+heartbeat, "DIRECT.GET."+heartbeat+".>")
 	worker.publish("$KV." + bucket + ".>")
