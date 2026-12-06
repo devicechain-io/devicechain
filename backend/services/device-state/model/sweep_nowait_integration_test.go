@@ -20,7 +20,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,32 +208,33 @@ func TestTheSweepAndABatchCannotDeadlock(t *testing.T) {
 // version), so what keeps it out of a cycle is taking its rows in the order every batch takes
 // them. That wait is a race inside one statement and cannot be staged from outside; the ORDER
 // can. The sweep's locking read runs here as a cursor over the very SQL SweepInactive embeds
-// (sweepCandidates), and after the first FETCH a second session probes which row is held.
+// (sweepCandidates), and after each FETCH a second session probes which rows are held.
 //
-// The tokens are chosen so that heap order, the database's default collation (en_US on the
-// stock images) and Go's bytewise sort.Strings disagree: "lo-a" is stored first and sorts first
-// in en_US, "lo-B" sorts first bytewise, and bytewise is the order the batches lock in. The
-// negative control is the same read without its ORDER BY, which must take the heap's first row
-// — or this test cannot tell the orders apart.
+// Tenant "lo-B" comes before "lo-a" bytewise, but after it in the heap and in en_US.
+// Its tokens sort after the other tenant's tokens, so putting token first also changes
+// the lock order. Within each tenant, the uppercase suffix comes first bytewise.
 func TestTheSweepLocksInBatchOrder(t *testing.T) {
-	stored := []string{"lo-a", "lo-B"} // heap order
-	batchOrder := append([]string(nil), stored...)
-	sort.Strings(batchOrder) // exactly as mergeTenantBatch orders its tokens
-	if batchOrder[0] == stored[0] {
-		t.Fatalf("batch order %v equals heap order %v: the case cannot tell them apart", batchOrder, stored)
+	type row struct{ tenant, token string }
+	stored := []row{
+		{"lo-a", "a-a"},
+		{"lo-a", "a-B"},
+		{"lo-B", "z-a"},
+		{"lo-B", "z-B"},
 	}
 	for _, tc := range []struct {
-		name      string
-		ordered   bool
-		wantFirst string
+		name    string
+		ordered bool
+		want    []row
 	}{
-		{"batch order (the sweep)", true, batchOrder[0]},
-		{"heap order (negative control)", false, stored[0]},
+		{"batch order (the sweep)", true, []row{{"lo-B", "z-B"}, {"lo-B", "z-a"}, {"lo-a", "a-B"}, {"lo-a", "a-a"}}},
+		{"heap order (negative control)", false, stored[:1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newPostgresProjectionApi(t, "lockorder")
-			seedStale(t, api, "lo", stored...)
-			ctx := context.Background()
+			for _, key := range stored {
+				seedStale(t, api, key.tenant, key.token)
+			}
+			ctx := t.Context()
 			frag, args, err := inactivitySQL("postgres", sweepAt())
 			if err != nil {
 				t.Fatal(err)
@@ -270,37 +270,38 @@ func TestTheSweepLocksInBatchOrder(t *testing.T) {
 			if _, err := sweep.ExecContext(ctx, `DECLARE sweep NO SCROLL CURSOR FOR `+read); err != nil {
 				t.Fatalf("declare %q: %v", read, err)
 			}
-			var first uint
-			if err := sweep.QueryRowContext(ctx, `FETCH NEXT FROM sweep`).Scan(&first); err != nil {
-				t.Fatalf("first fetch: %v", err)
-			}
-			// Which row does the sweep hold after its first lock? Probe both without waiting.
-			held := map[string]bool{}
-			tdb := api.RDB.DB(core.WithTenant(ctx, "lo"))
-			for _, tok := range stored {
-				var rows []DeviceState
-				err := tdb.Transaction(func(tx *gorm.DB) error {
-					return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
-						Where("device_token = ?", tok).Find(&rows).Error
-				})
-				var pgErr *pgconn.PgError
-				switch {
-				case err == nil && len(rows) == 1:
-				case errors.As(err, &pgErr) && pgErr.Code == "55P03":
-					held[tok] = true
-				default:
-					t.Fatalf("probe %s: %d rows, %v", tok, len(rows), describeDBError(err))
+			wantHeld := map[row]bool{}
+			for i, want := range tc.want {
+				var fetched uint
+				if err := sweep.QueryRowContext(ctx, `FETCH NEXT FROM sweep`).Scan(&fetched); err != nil {
+					t.Fatalf("fetch %d: %v", i+1, err)
 				}
-			}
-			if len(held) != 1 || !held[tc.wantFirst] {
-				t.Fatalf("after one fetch the sweep holds %v; want only %s", held, tc.wantFirst)
-			}
-			var want DeviceState
-			if err := tdb.Where("device_token = ?", tc.wantFirst).First(&want).Error; err != nil {
-				t.Fatal(err)
-			}
-			if first != want.ID {
-				t.Errorf("the first fetch returned id %d; want %d (%s)", first, want.ID, tc.wantFirst)
+				wantHeld[want] = true
+				// Each probe uses a separate transaction, so only the cursor's locks persist.
+				for _, key := range stored {
+					var state DeviceState
+					tdb := api.RDB.DB(core.WithTenant(ctx, key.tenant))
+					err := tdb.Transaction(func(tx *gorm.DB) error {
+						return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+							Where("device_token = ?", key.token).First(&state).Error
+					})
+					var pgErr *pgconn.PgError
+					locked := errors.As(err, &pgErr) && pgErr.Code == "55P03"
+					if err != nil && !locked {
+						t.Fatalf("probe %s/%s: %v", key.tenant, key.token, describeDBError(err))
+					}
+					if locked != wantHeld[key] {
+						t.Fatalf("after fetch %d (want %s/%s), %s/%s held = %t, want %t",
+							i+1, want.tenant, want.token, key.tenant, key.token, locked, wantHeld[key])
+					}
+				}
+				var state DeviceState
+				if err := api.RDB.DB(core.WithTenant(ctx, want.tenant)).Where("device_token = ?", want.token).First(&state).Error; err != nil {
+					t.Fatal(err)
+				}
+				if fetched != state.ID {
+					t.Fatalf("fetch %d returned id %d; want %d (%s/%s)", i+1, fetched, state.ID, want.tenant, want.token)
+				}
 			}
 		})
 	}
