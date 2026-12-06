@@ -542,7 +542,16 @@ type Query {
   Omit after for recent history, or request TAIL for the current snapshot and journal head.
   Resume exclusively with an opaque cursor from the same intent and tenant.
   """
-  intentEvents(token: String!, after: String, first: Int = 25, start: IntentEventStart): IntentEventPage
+  intentEvents(
+    """Preview. The intent's token. Requires intent:read."""
+    token: String!
+    """Preview. The cursor an earlier page returned as nextCursor; the next page starts after it. A cursor from another intent or tenant, or one past its expiry, is refused."""
+    after: String
+    """Preview. How many events to return in one page. Defaults to 25; the service caps it."""
+    first: Int = 25
+    """Preview. Where a read without a cursor begins: HISTORY replays recent journal history, TAIL returns only the current snapshot and a cursor at the journal head. Ignored when after is given."""
+    start: IntentEventStart
+  ): IntentEventPage
     """
     Preview. What the automation area serves in this release: whether intents may act, the compiler
     build and the platform limits. Requires intent:read. Refused to a member limited to part of the
@@ -630,51 +639,85 @@ type Query {
     ): IntentPreview!
 }
 
+"""Preview. Where an intent events read without a cursor begins."""
 enum IntentEventStart {
+  """Replay the recent journal history, oldest first."""
   HISTORY
+  """Skip the history: return the current snapshot and a cursor at the journal head."""
   TAIL
 }
 
+"""Preview. One page of an intent's journal, with the cursor to resume from."""
 type IntentEventPage {
+  """The page's events, oldest first, each with a cursor that resumes after it."""
   edges: [IntentEventEdge!]!
+  """The cursor to pass as after to read the next page; valid until expiresAt."""
   nextCursor: String!
+  """True when more events were already available beyond this page."""
   hasMore: Boolean!
+  """The earliest time the journal is retained from for this read, as an RFC 3339 timestamp. Events before it are no longer available."""
   coverageFrom: String!
+  """When nextCursor stops being accepted, as an RFC 3339 timestamp. Reading to the end of the journal extends it."""
   expiresAt: String!
+  """The intent's current lifecycle and status. Present on a TAIL read."""
   snapshot: IntentWatchSnapshot
 }
 
+"""Preview. One journal event and the cursor that resumes after it."""
 type IntentEventEdge {
+  """The opaque cursor to pass as after to continue after this event."""
   cursor: String!
+  """The journal event."""
   event: IntentJournalEvent!
 }
 
+"""Preview. One entry of an intent's journal: a lifecycle change or a recorded evaluation status."""
 type IntentJournalEvent {
+  """The event's stable identifier within the journal."""
   id: ID!
+  """The token of the intent the event belongs to."""
   token: String!
+  """What happened, for example CREATED, PUBLISHED, ROLLED_BACK, SUSPENDED, RESUMED, RETIRED or STATUS."""
   kind: String!
+  """When the event was recorded, as an RFC 3339 timestamp."""
   at: String!
+  """The intent's epoch when the event was recorded, as a decimal string."""
   epoch: String!
+  """The intent version the event concerns, when it concerns one."""
   version: Int
+  """The machine-readable reason code the event carries, when it has one."""
   code: String
+  """For a STATUS event, how the evaluation status changed."""
   statusChange: IntentJournalStatusChange
 }
 
+"""Preview. The evaluation status an event set or cleared."""
 type IntentJournalStatusChange {
+  """The state the intent's status moved to; absent when the status was cleared."""
   state: IntentState
+  """The reason code of the new status, when it has one."""
   code: String
+  """True when the event cleared the status rather than set it."""
   cleared: Boolean!
 }
 
+"""Preview. The intent's current lifecycle and status at the moment a TAIL read was taken."""
 type IntentWatchSnapshot {
+  """The intent's lifecycle at the time of the read."""
   lifecycle: IntentLifecycle!
+  """The intent's epoch at the time of the read, as a decimal string."""
   epoch: String!
+  """The intent's latest evaluation status, when it has been evaluated."""
   status: IntentWatchStatus
 }
 
+"""Preview. The latest evaluation status of an intent."""
 type IntentWatchStatus {
+  """The evaluation state."""
   state: IntentState!
+  """The reason code of the state, when it has one."""
   code: String
+  """When the intent was last evaluated, as an RFC 3339 timestamp."""
   evaluatedAt: String!
 }
 

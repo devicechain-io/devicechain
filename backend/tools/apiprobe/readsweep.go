@@ -514,6 +514,8 @@ var sweepTokenArgs = map[string]string{
 	// The intent's recorded plans: the ambiguous token is the intent's, and the list is empty for a
 	// draft the probe never publishes.
 	"automation.intentPlans.token": "intent",
+	// The intent's events feed: the same intent read as a page of its journal (empty for the probe's draft).
+	"automation.intentEvents.token": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",

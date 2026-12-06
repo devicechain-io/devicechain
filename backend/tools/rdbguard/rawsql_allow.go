@@ -250,6 +250,21 @@ var rawSQLAllowList = []siteEntry{
 			"sites) and every table's branch carries tenant_id = ? AND intent_id = ? bound to the " +
 			"caller's tenant and the intent just read under it, which is why the guard cannot read it statically",
 	},
+	{
+		Path: "backend/services/automation/model/api_journal.go", Func: "Api.ReadJournal", Count: 1,
+		Why: "the intent journal page: one keyset-ordered UNION ALL over intent_events and " +
+			"intent_evaluation_events, which the model's query builder cannot express. The text is the " +
+			"constant journalProjectionSQL plus the constant seek predicate and order (assembled by " +
+			"concatenation, which is why the guard cannot read it), and BOTH branches carry " +
+			"tenant_id = ? AND intent_id = ? bound to the caller's tenant and the intent just read under it",
+	},
+	{
+		Path: "backend/services/automation/model/api_feed.go", Func: "readFeedPage", Count: 2,
+		Why: "the intent events feed's tail-head probe and its page read, both over the same constant " +
+			"journalProjectionSQL as ReadJournal plus constant fragments: both table branches bind " +
+			"tenant_id = ? AND intent_id = ? to the tenant the intent was just read under, inside the " +
+			"tenant's own read-only transaction",
+	},
 
 	// --- tenant-write ---
 	{
