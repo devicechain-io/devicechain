@@ -63,6 +63,8 @@ var toolAuthorities = map[string][]coreauth.Authority{
 	"list_intent_plans":        {coreauth.IntentRead},
 	"get_intent_shadow_report": {coreauth.IntentRead},
 	"list_intent_events":       {coreauth.IntentRead},
+	// automation/graphql/counts.go — IntentConfigurationCounts
+	"get_intent_configuration_counts": {coreauth.IntentRead, coreauth.DeviceRead},
 	// device-management/graphql: agent proposal resolvers.
 	"propose_alarm_action": {coreauth.AlarmPropose},
 	// command-delivery/graphql/agent_proposals.go and caller-token device facts.

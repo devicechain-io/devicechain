@@ -15,6 +15,23 @@ import (
 
 const desiredRecordPhrase = "Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported."
 
+const currentDesiredRecordPhrase = "Classified from current declarations and desired records."
+const reportedConfigurationPhrase = "Classified from last accepted configuration reports and revision evidence."
+
+var configurationCountLabels = map[string]string{
+	"IntentConfigurationCountSnapshot.memberCount":          "Members of the observed cohort.",
+	"IntentConfigurationCountSnapshot.quiet":                "Members with a recorded configuration signal whose newest signal is over 72 hours old.",
+	"IntentDesiredConfigurationCounts.inSync":               currentDesiredRecordPhrase,
+	"IntentDesiredConfigurationCounts.drifted":              currentDesiredRecordPhrase,
+	"IntentDesiredConfigurationCounts.keyUndeclared":        currentDesiredRecordPhrase,
+	"IntentDesiredConfigurationCounts.declaredTypeMismatch": currentDesiredRecordPhrase,
+	"IntentReportedConfigurationCounts.neverReported":       reportedConfigurationPhrase,
+	"IntentReportedConfigurationCounts.confirmed":           reportedConfigurationPhrase,
+	"IntentReportedConfigurationCounts.rejected":            reportedConfigurationPhrase,
+	"IntentReportedConfigurationCounts.pending":             reportedConfigurationPhrase,
+	"IntentReportedConfigurationCounts.unverified":          reportedConfigurationPhrase,
+}
+
 // Exact schema coordinates only: a new numeric field is denied until labelled or reviewed here.
 var numericLabelExemptions = map[string]string{
 	"AutomationLimits.maxIntentsPerTenant":          "Platform ceiling, not an observed count.",
@@ -47,6 +64,8 @@ var numericLabelExemptions = map[string]string{
 	"IntentVersionSearchCriteria.pageNumber":        "Requested page position.",
 	"IntentVersionSearchCriteria.pageSize":          "Requested page size ceiling.",
 	"Mutation.rollbackIntent(version:)":             "Version identifier to publish again.",
+	"IntentConfigurationCounts.intentVersion":       "Published intent version identifier.",
+	"IntentConfigurationCounts.groupVersion":        "Frozen group version identifier.",
 	"Query.intentEvents(first:)":                    "Requested event page size ceiling.",
 	"IntentJournalEvent.version":                    "Published version identifier.",
 }
@@ -71,6 +90,14 @@ func scanNumericLabels(sdl string, exemptions map[string]string) []string {
 			if strings.TrimSpace(reason) == "" {
 				problems = append(problems, coordinate+": exemption needs a written reason")
 			}
+			return
+		}
+		if label, count := configurationCountLabels[coordinate]; count {
+			if description == nil || !strings.Contains(strings.Join(strings.Fields(*description), " "), label) {
+				problems = append(problems, coordinate+": missing configuration count source")
+				return
+			}
+			labelled++
 			return
 		}
 		if description == nil || !strings.Contains(strings.Join(strings.Fields(*description), " "), desiredRecordPhrase) {
@@ -112,7 +139,7 @@ func scanNumericLabels(sdl string, exemptions map[string]string) []string {
 	return problems
 }
 
-func TestServedNumericFieldsHaveDesiredRecordLabels(t *testing.T) {
+func TestServedNumericFieldsHaveSourceLabels(t *testing.T) {
 	require.Empty(t, scanNumericLabels(SchemaContent, numericLabelExemptions))
 }
 

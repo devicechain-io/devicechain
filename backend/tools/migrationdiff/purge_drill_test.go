@@ -175,6 +175,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	             VALUES (?, ?, ?, now(), 'STATUS', 'SATISFIED', 1, 1, 1)`, base+34, tenant, base+30)
 	mustExec(t, db, `INSERT INTO "automation".intent_prune_queue (intent_id, tenant_id, due_at, journal_from)
 	             VALUES (?, ?, now(), now())`, base+30, tenant)
+	mustExec(t, db, `INSERT INTO "automation".intent_configuration_counts
+	               (tenant_id, intent_id, requested_at, next_eligible_at, epoch, version)
+	             VALUES (?, ?, now(), now(), 1, 1)`, tenant, base+30)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
@@ -316,12 +319,19 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 
 	seedPlan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
+	// The v1.12 classifier also recognizes a character tenant_id on a new table.
+	// Keep counts directly sweepable while old user-management pods still serve purges.
+	var countTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
+			countTenantColumn = entry.Column
+		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
 	}
+	require.Equal(t, "tenant_id", countTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would

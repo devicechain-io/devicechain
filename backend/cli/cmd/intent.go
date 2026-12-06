@@ -62,6 +62,14 @@ func newIntentCommand() *cobra.Command {
 		parent.AddCommand(c)
 	}
 	addIntentShadowReadCommands(parent)
+	counts := &cobra.Command{
+		Use: "counts TOKEN", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentRead,
+		Short: "Preview. Read desired and reported configuration counts for an intent",
+		Long:  "Preview. Read configuration counts for a published intent's frozen group or one current profile within it. Requires tenant-wide intent:read and device:read. Use -o table or -o json.",
+	}
+	counts.Flags().String("profile", "", "Preview. Limit the count to a current device profile in the group")
+	counts.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	parent.AddCommand(counts)
 	addIntentWriteCommands(parent)
 	parent.AddCommand(newIntentPreviewCommand())
 	return parent
@@ -241,6 +249,13 @@ func runIntentRead(cmd *cobra.Command, args []string) error {
 			to = &end
 		}
 		value, err = api.ShadowReport(cmd.Context(), args[0], from, to)
+	case "counts":
+		var profile *string
+		if cmd.Flags().Changed("profile") {
+			token, _ := cmd.Flags().GetString("profile")
+			profile = &token
+		}
+		value, err = api.ConfigurationCounts(cmd.Context(), args[0], profile)
 	default:
 		return fmt.Errorf("unknown intent command %q", cmd.Name())
 	}

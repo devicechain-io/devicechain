@@ -37,7 +37,7 @@ func TestTheStatusEpochMigrationAddsANullableColumnAndReplays(t *testing.T) {
 }
 
 func TestTheChainAppendsShadowStorageAfterStatusEpoch(t *testing.T) {
-	require.Equal(t, ShadowStorageSchemaID, Migrations[len(Migrations)-1].ID)
-	require.Equal(t, IntentStatusEpochSchemaID, Migrations[len(Migrations)-2].ID)
-	require.Equal(t, IntentReconcileSchemaID, Migrations[len(Migrations)-3].ID)
+	require.Equal(t, IntentReconcileSchemaID, Migrations[2].ID)
+	require.Equal(t, IntentStatusEpochSchemaID, Migrations[3].ID)
+	require.Equal(t, ShadowStorageSchemaID, Migrations[4].ID)
 }

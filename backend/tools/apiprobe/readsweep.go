@@ -514,6 +514,9 @@ var sweepTokenArgs = map[string]string{
 	// The intent's recorded plans: the ambiguous token is the intent's, and the list is empty for a
 	// draft the probe never publishes.
 	"automation.intentPlans.token": "intent",
+	// The intent's configuration counts: a draft the probe never publishes answers NOT_OBSERVING from the
+	// stored lifecycle alone, with no observation demand marked and nothing written.
+	"automation.intentConfigurationCounts.token": "intent",
 	// The intent's events feed: the same intent read as a page of its journal (empty for the probe's draft).
 	"automation.intentEvents.token": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
@@ -742,6 +745,7 @@ var sweepExemptions = map[string]string{
 	"automation.intentShadowReport":                 "takes a REQUIRED time window (`from`) that no value this tool can defend: a window the probe invents reads a draft intent that never ran and answers an all-zero report, which is a clean sweep that read nothing. It holds no row of its own: it aggregates the intent_events, intent_evaluation_events and intent_plans rows the sweep reads through intent, intentPlans and intentVersions",
 	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
+	"device-management.configurationKeyStateCounts": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it counts the desired records and reported configuration of devices the sweep reads through their own doors",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
 	"device-management.previewIntentBulkChange":     "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it runs the planner planBulkChange runs, and writes nothing",

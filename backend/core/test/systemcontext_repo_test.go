@@ -57,6 +57,8 @@ var sanctionedSystemContexts = map[string][]string{
 	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
 	// and names the tenant in its predicate.
 	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
+	// Count refresh discovers only due tenant/intent keys before claiming under each tenant.
+	"backend/services/automation/model/configuration_counts.go": {"Api.configurationCountCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",

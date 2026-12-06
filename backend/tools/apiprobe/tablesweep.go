@@ -145,6 +145,7 @@ var tableSweepExemptions = map[string]string{
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_configuration_counts": "written only by ReadConfigurationCounts (backend/services/automation/model/configuration_counts.go) when it marks demand for a PUBLISHED, observing intent, and then filled by the reconciler tick; the seed holds only a DRAFT intent and never publishes it, so the row is never created and intentConfigurationCounts answers NOT_OBSERVING from the stored lifecycle alone",
 	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
 		"does not run (it records a plan only after an evaluation observes the intent's target through " +
 		"device-management); the table's tenant column is proved by the purge coverage gate.",

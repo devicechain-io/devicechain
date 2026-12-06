@@ -151,6 +151,38 @@ query Report($token: String!, $from: String!) {
 
 The **desired record** is the configuration DeviceChain holds for each device. A `driftedCount` of 0 means that record matches the intent. The device counts in `dcctl intent plans`, `dcctl intent shadow-report` and the corresponding GraphQL evaluation fields come from the desired record. To check whether devices applied the configuration, use their reported state. Listing totals count records, such as intents, versions or plans. Version numbers and epochs identify revisions. The `list` and `versions` JSON outputs label `countBasis` as `desired-record`.
 
+## Configuration counts (Preview) {#configuration-counts}
+
+Use `dcctl intent counts lamps` to read the published intent's frozen group. Add
+`--profile dock-sensor` to count only members with that active profile at observation time.
+Use `-o json` for structured output. The GraphQL query is
+`intentConfigurationCounts(token: String!, profileToken: String)`. The MCP tool
+`get_intent_configuration_counts` accepts `token` and optional `profileToken` under the
+`intents` OAuth scope. All three require tenant-wide `intent:read` and `device:read`.
+
+The desired-record buckets describe the current declarations and stored desired values.
+The reported buckets describe the last accepted configuration report and its revision document.
+Confirmed means the device reported applying a document with the intended key state.
+Rejected means it rejected a document carrying the intended value or, for `UNSET`,
+omitting the key. Pending covers a received-only report or a document with a different key state.
+Never reported includes devices that have only synced. Unverified means the report evidence
+could not be checked. Each set of buckets sums to the member count. Quiet can overlap any
+reported bucket and means the newest recorded configuration sync or report was over 72 hours
+old at observation time.
+
+An explicit count read requests an asynchronous refresh. The area starts at most one refresh
+per intent every five minutes while the intent has been requested in the previous 24 hours.
+`observedAt` records when device-management read the data. A snapshot expires after ten minutes.
+An unavailable observation returns `UNKNOWN` and a reason. A prior success for that scope can
+appear as a separately labelled last-good snapshot. Draft, suspended, and retired intents
+return `NOT_OBSERVING`. Counts are read-only Preview data with no freshness SLO.
+
+The observation bound is 10,000 members for standard intents and up to 100,000 for compatible
+larger published intents. The observation has a 20-second processing budget, reads at most
+4 KiB per document and 128 MiB of document bodies, and returns at most 128 profile cohorts.
+Evidence outside the document budgets contributes to `unverified`. The group total remains
+available when a profile breakdown exceeds its own cap.
+
 ## Author and publish through GraphQL {#author-and-publish}
 
 Intents are written against the automation area's GraphQL endpoint, `/api/automation/graphql`, as a signed-in person: every mutation is refused to an agent or a service token (`AGENT_NOT_PERMITTED`) and to a member limited to part of the tenant. `createIntent` needs `intent:write`; `publishIntent` and `rollbackIntent` also need `device:read`. The spec is one JSON document passed as a string. This one asks the devices of version 3 of the published dynamic group `quay-lamps` to hold the configuration value `dim` = `40`:

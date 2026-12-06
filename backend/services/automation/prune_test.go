@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-automation/model"
+	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,14 @@ func testPruner(t *testing.T, rig *reconcilerRig) *intentPruner {
 	p, err := buildIntentPruner(rig.ms, rig.store, time.Hour, model.PruneLimits{})
 	require.NoError(t, err)
 	return p
+}
+
+func testConfigurationCountRefresh(t *testing.T, rig *reconcilerRig) {
+	t.Helper()
+	saved := configurationCountsRefresh
+	t.Cleanup(func() { configurationCountsRefresh = saved })
+	require.NoError(t, schema.NewConfigurationCountsSchema().Migrate(rig.store.RDB.Database))
+	require.NoError(t, wireConfigurationCountRefresh(rig.ms, rig.store, &wiring{}))
 }
 
 func stopPruner(t *testing.T, p *intentPruner) {
@@ -114,8 +123,10 @@ func TestThePodsPlanPruneRunsAtTheBuildsInterval(t *testing.T) {
 // stops and terminates one that has none without complaint.
 func TestTheLifecycleRunsThePlanPrune(t *testing.T) {
 	saved, savedSvc, savedBoundary, savedReconciler, savedPruner := Microservice, Svc, Boundary, Reconciler, Pruner
+	savedCounts := configurationCountsRefresh
 	t.Cleanup(func() {
 		Microservice, Svc, Boundary, Reconciler, Pruner = saved, savedSvc, savedBoundary, savedReconciler, savedPruner
+		configurationCountsRefresh = savedCounts
 	})
 	cb := lifecycleCallbacks()
 
@@ -124,7 +135,7 @@ func TestTheLifecycleRunsThePlanPrune(t *testing.T) {
 	Svc = service.FromManagers(bare.ms, service.Managers{})
 	r, err := buildIntentReconciler(bare.ms, bare.store, bare.device, func() bool { return false }, testInterval)
 	require.NoError(t, err)
-	Reconciler, Pruner = r, nil
+	Reconciler, Pruner, configurationCountsRefresh = r, nil, nil
 	require.ErrorIs(t, cb.Starter.Postprocess(context.Background()), errNoPruner)
 	require.NoError(t, cb.Stopper.Preprocess(context.Background()), "stopping a pod with no prune task is a no-op")
 	require.NoError(t, cb.Terminator.Preprocess(context.Background()))
@@ -137,6 +148,7 @@ func TestTheLifecycleRunsThePlanPrune(t *testing.T) {
 	p, err := buildIntentPruner(rig.ms, rig.store, testInterval, model.PruneLimits{})
 	require.NoError(t, err)
 	Reconciler, Pruner = r, p
+	testConfigurationCountRefresh(t, rig)
 	require.NoError(t, cb.Starter.Postprocess(context.Background()))
 	require.Eventually(t, func() bool { return len(planIDs(t, rig)) == 2 }, 20*time.Second, 5*time.Millisecond, "the Starter runs the prune")
 	require.Equal(t, []int64{ids[0], ids[3]}, planIDs(t, rig))

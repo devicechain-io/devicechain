@@ -151,6 +151,42 @@ query Report($token: String!, $from: String!) {
 
 El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención. Los recuentos de dispositivos de `dcctl intent plans`, `dcctl intent shadow-report` y los campos de evaluación correspondientes de GraphQL se calculan a partir del registro deseado. Para comprobar si los dispositivos aplicaron la configuración, consulta el estado que han comunicado. Los totales de los listados cuentan registros, como intenciones, versiones o planes. Los números de versión y las épocas identifican revisiones. La salida JSON de `list` y `versions` indica `desired-record` en `countBasis`.
 
+## Recuentos de configuración (vista previa) {#configuration-counts}
+
+Usa `dcctl intent counts lamps` para consultar el grupo fijado al publicar la intención.
+Añade `--profile dock-sensor` para contar solo los miembros que tengan ese perfil activo en
+el momento de la observación. Usa `-o json` para obtener una salida estructurada. La consulta
+GraphQL es `intentConfigurationCounts(token: String!, profileToken: String)`. La herramienta
+MCP `get_intent_configuration_counts` acepta `token` y el argumento opcional `profileToken`
+con el ámbito OAuth `intents`. Las tres interfaces requieren `intent:read` y `device:read`
+para todo el tenant.
+
+Las categorías del registro deseado describen las declaraciones y los valores deseados
+almacenados. Las categorías de configuración reportada describen el último informe aceptado
+y el documento de esa revisión. Confirmado significa que el dispositivo informó que aplicó
+un documento con el estado de clave previsto. Rechazado significa que rechazó un documento
+que contenía el valor previsto o, para `UNSET`, que omitía la clave. Pendiente incluye un
+informe de solo recepción o un documento con otro estado de la clave. Sin informe incluye
+dispositivos que solo se han sincronizado. Sin verificar significa que no se pudo comprobar
+la evidencia. Cada conjunto de categorías suma el total de miembros. El recuento de
+inactividad puede solaparse con cualquier categoría e indica que la última sincronización o
+el último informe de configuración registrado tenía más de 72 horas al observarlo.
+
+Una consulta explícita solicita una actualización asíncrona. El área inicia como máximo una
+actualización por intención cada cinco minutos si se ha consultado en las últimas 24 horas.
+`observedAt` indica cuándo se leyeron los datos. La instantánea caduca a los diez minutos.
+Si no hay una observación disponible, la respuesta lleva `UNKNOWN` y un motivo. La última
+instantánea válida del mismo ámbito puede aparecer con una etiqueta propia. Las intenciones
+en borrador, suspendidas y retiradas devuelven `NOT_OBSERVING`. Los recuentos son datos de
+vista previa de solo lectura y no tienen un SLO de actualización.
+
+El límite de observación es de 10 000 miembros para las intenciones normales y de hasta
+100 000 para las intenciones publicadas de mayor tamaño compatibles. La observación tiene
+un presupuesto de procesamiento de 20 segundos, lee hasta 4 KiB por documento y 128 MiB en
+total, y devuelve hasta 128 cohortes de perfiles. La evidencia fuera de los límites de
+documentos se cuenta como `unverified`. El total del grupo sigue disponible si el desglose
+por perfiles supera su propio límite.
+
 ## Crear y publicar con GraphQL {#author-and-publish}
 
 Las intenciones se escriben contra el endpoint GraphQL del área de automatización, `/api/automation/graphql`, como una persona con sesión iniciada: toda mutación se rechaza a un agente o a un token de servicio (`AGENT_NOT_PERMITTED`) y a un miembro limitado a una parte del tenant. `createIntent` requiere `intent:write`; `publishIntent` y `rollbackIntent` requieren además `device:read`. La especificación es un único documento JSON pasado como cadena. Esta pide que los dispositivos de la versión 3 del grupo dinámico publicado `quay-lamps` mantengan el valor de configuración `dim` = `40`:
