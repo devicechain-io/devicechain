@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // AssessEvidence is the raise's own rule over evidence read elsewhere: every case below is a
@@ -44,4 +46,48 @@ func TestAssessEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// DepartureBlockers is the raise's departure rule read-only: over the same ledger rows and the
+// same inventory it must name exactly the departure blockers Status names. The cases are the
+// ones the rule distinguishes — a departed Pod with a fresh heartbeat, one long expired, an
+// older container incarnation that exited, an undrained record nothing accounts for, and a
+// departed Pod the inventory cannot confirm (its UID is alive again).
+func TestDepartureBlockersMatchStatus(t *testing.T) {
+	db, ledger := openLedger(t)
+	live := process(eventArea, "live")
+	fresh := process(eventArea, "gone-fresh")
+	expired := process(eventArea, "gone-expired")
+	exited := process(eventArea, "live")
+	exited.Incarnation = "container-0"
+	unseen := process(eventArea, "unseen")
+	reused := process(eventArea, "live")
+	reused.Incarnation = "container-9"
+	for _, p := range []Process{live, fresh, expired, exited, unseen, reused} {
+		register(t, ledger, p, 1)
+	}
+	expire(t, db, expired)
+	fresh.State, expired.State, exited.State, reused.State = Departed, Departed, ContainerExited, Departed
+	inventory := []Process{live, fresh, expired, exited, reused}
+
+	status, err := ledger.Status(t.Context(), map[string]int64{eventArea: 1}, observed(inventory...))
+	require.NoError(t, err)
+	var want []Blocker
+	for _, b := range status.Blockers {
+		if b.Reason == UnexpiredDeparture || b.Reason == UnconfirmedDeparture {
+			want = append(want, b)
+		}
+	}
+	require.Len(t, want, 4, "the fixture must exercise every departure reason: %+v", status.Blockers)
+
+	var rows []advertisementRow
+	require.NoError(t, db.Find(&rows).Error)
+	evidence := make([]Evidence, 0, len(rows))
+	for _, r := range rows {
+		evidence = append(evidence, Evidence{Area: r.Area, PodUID: r.PodUID, PodName: r.PodName, Incarnation: r.Incarnation,
+			ImageDigest: r.ImageDigest, Level: r.Level, LastSeenMillis: r.LastSeen, Drained: r.ImageDigest == drainedDigest})
+	}
+	now, err := databaseMillis(db)
+	require.NoError(t, err)
+	require.Equal(t, want, DepartureBlockers(inventory, evidence, now, time.Minute))
 }

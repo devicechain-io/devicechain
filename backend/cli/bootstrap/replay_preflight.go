@@ -92,7 +92,9 @@ type replayPreflightInput struct {
 	// Levels is the replay protocol level each required area must advertise.
 	Levels map[string]int64
 	// Evidence is the fence ledger's process evidence, read at AsOfMillis on the database
-	// clock; Lifetime is the instance's heartbeat lifetime.
+	// clock; Lifetime is the instance's heartbeat lifetime. AsOfMillis must come from the same
+	// database clock as the ledger read that returned Evidence, never the local wall clock:
+	// Ledger.Inspect does not return it today, so the activation slice must supply it.
 	Evidence   []rolloutfence.Evidence
 	AsOfMillis int64
 	Lifetime   time.Duration
@@ -165,15 +167,45 @@ func replayPreflight(ctx context.Context, kube kubernetes.Interface, in replayPr
 	if err != nil {
 		return ReplayPreflightReport{}, err
 	}
+	// Evidence the live inventory does not account for is a process that may still hold a
+	// writer's credentials: a Pod force-deleted from a lost node, an earlier incarnation of a
+	// restarted container. verifyFenceDepartures confirms each by name, as a raise does, and
+	// DepartureBlockers applies the raise's departure rule to the result.
+	var evidence []rolloutfence.Evidence
+	for _, e := range in.Evidence {
+		if slices.Contains(required, e.Area) {
+			evidence = append(evidence, e)
+		}
+	}
+	departed, err := verifyFenceDepartures(ctx, kube, in.Instance, pods, evidence)
+	if err != nil {
+		return ReplayPreflightReport{}, err
+	}
+	observed := make([]rolloutfence.Process, 0, len(pods)+len(departed))
+	names := make(map[fenceProcessKey]string, len(pods)+len(departed)+len(evidence))
+	for _, p := range slices.Concat(pods, departed) {
+		observed = append(observed, p.Process)
+		names[fenceProcessKey{p.Area, p.PodUID, p.Incarnation}] = p.name
+	}
+	for _, e := range evidence {
+		if k := (fenceProcessKey{e.Area, e.PodUID, e.Incarnation}); names[k] == "" {
+			names[k] = e.PodName
+		}
+	}
+	for _, b := range rolloutfence.DepartureBlockers(observed, evidence, in.AsOfMillis, in.Lifetime) {
+		block(ReplayPreflightBlocker{Area: b.Area, Pod: names[fenceProcessKey{b.Area, b.PodUID, b.Incarnation}],
+			PodUID: b.PodUID, Incarnation: b.Incarnation,
+			Reason: ReplayPreflightReason(replayEvidenceReasonPrefix + string(b.Reason)), Detail: b.Reason.Message()})
+	}
 	if in.CheckHeld != nil {
 		if err := in.CheckHeld(ctx); err != nil {
 			return ReplayPreflightReport{}, err
 		}
 	}
-	evidence := make(map[fenceProcessKey]*rolloutfence.Evidence, len(in.Evidence))
-	for i := range in.Evidence {
-		e := &in.Evidence[i]
-		evidence[fenceProcessKey{e.Area, e.PodUID, e.Incarnation}] = e
+	byProcess := make(map[fenceProcessKey]*rolloutfence.Evidence, len(evidence))
+	for i := range evidence {
+		e := &evidence[i]
+		byProcess[fenceProcessKey{e.Area, e.PodUID, e.Incarnation}] = e
 	}
 	serving := make(map[string]bool, len(required))
 	for _, p := range pods {
@@ -196,7 +228,7 @@ func replayPreflight(ctx context.Context, kube kubernetes.Interface, in replayPr
 		} else if _, ok := in.Approved[p.Area][p.ImageDigest]; !ok {
 			fail(ReplayUnapprovedImage, fmt.Sprintf("running image %s is not an approved build of %s", p.ImageDigest, p.Area))
 		}
-		if reason := rolloutfence.AssessEvidence(p.Process, evidence[fenceProcessKey{p.Area, p.PodUID, p.Incarnation}],
+		if reason := rolloutfence.AssessEvidence(p.Process, byProcess[fenceProcessKey{p.Area, p.PodUID, p.Incarnation}],
 			in.AsOfMillis, in.Lifetime, in.Levels[p.Area]); reason != "" {
 			fail(ReplayPreflightReason(replayEvidenceReasonPrefix+string(reason)), reason.Message())
 		}

@@ -175,14 +175,7 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 	var blockers []Blocker
 	seen := make(map[processKey]bool, len(processes))
 	active := make(map[string]bool, len(areas))
-	liveUIDs := make(map[string]bool)
-	liveIncarnations := make(map[[2]string]bool)
-	for _, p := range processes {
-		if !p.State.departed() {
-			liveUIDs[p.PodUID] = true
-			liveIncarnations[[2]string{p.PodUID, p.Incarnation}] = true
-		}
-	}
+	live := newLiveProcesses(processes)
 	for _, p := range processes {
 		level, named := required[p.Area]
 		if !named {
@@ -199,15 +192,9 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 		ad, exists := ads[key]
 		var reason Reason
 		if p.State.departed() {
-			conflict := liveIncarnations[[2]string{p.PodUID, p.Incarnation}] || liveIncarnations[[2]string{p.PodUID, ""}] ||
-				(p.State == Departed && liveUIDs[p.PodUID])
-			switch {
-			case !exists || p.PodName == "" || p.PodName != ad.PodName || conflict:
-				reason = UnconfirmedDeparture
-			case ad.ImageDigest == drainedDigest:
-			case ad.LastSeen >= drainCutoff:
-				reason = UnexpiredDeparture
-			case record:
+			var drain bool
+			reason, drain = departedReason(p, ad, exists, live, drainCutoff)
+			if drain && record {
 				if err := ad.query(db).Update("image_digest", drainedDigest).Error; err != nil {
 					return nil, fmt.Errorf("rollout fence: record drain: %w", err)
 				}
@@ -228,11 +215,7 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 		if seen[key] || ad.ImageDigest == drainedDigest {
 			continue
 		}
-		reason := UnconfirmedDeparture
-		if ad.ImageDigest != inventoryOnlyDigest && ad.recent(cutoff) {
-			reason = UnexpiredDeparture
-		}
-		blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, reason})
+		blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, unobservedReason(ad, cutoff)})
 	}
 	for _, area := range areas {
 		if !active[area] {
@@ -244,6 +227,50 @@ func (l *Ledger) blockers(ctx context.Context, db *gorm.DB, required map[string]
 			cmp.Compare(a.Incarnation, b.Incarnation), cmp.Compare(a.Reason, b.Reason))
 	})
 	return blockers, nil
+}
+
+// liveProcesses indexes the processes an inventory still observes as alive.
+type liveProcesses struct {
+	uids         map[string]bool
+	incarnations map[[2]string]bool
+}
+
+func newLiveProcesses(processes []Process) liveProcesses {
+	live := liveProcesses{uids: make(map[string]bool), incarnations: make(map[[2]string]bool)}
+	for _, p := range processes {
+		if !p.State.departed() {
+			live.uids[p.PodUID] = true
+			live.incarnations[[2]string{p.PodUID, p.Incarnation}] = true
+		}
+	}
+	return live
+}
+
+// departedReason judges a process the inventory reports departed against its ledger record.
+// drain is true when the departure is confirmed and old enough that a raise records the drain
+// (and the process stops blocking); a read-only caller treats that as no blocker, as Status does.
+func departedReason(p Process, ad advertisementRow, exists bool, live liveProcesses, drainCutoff int64) (reason Reason, drain bool) {
+	conflict := live.incarnations[[2]string{p.PodUID, p.Incarnation}] || live.incarnations[[2]string{p.PodUID, ""}] ||
+		(p.State == Departed && live.uids[p.PodUID])
+	switch {
+	case !exists || p.PodName == "" || p.PodName != ad.PodName || conflict:
+		return UnconfirmedDeparture, false
+	case ad.ImageDigest == drainedDigest:
+		return "", false
+	case ad.LastSeen >= drainCutoff:
+		return UnexpiredDeparture, false
+	default:
+		return "", true
+	}
+}
+
+// unobservedReason is the blocker for an undrained ledger record that the inventory neither
+// observes alive nor confirms departed.
+func unobservedReason(ad advertisementRow, cutoff int64) Reason {
+	if ad.ImageDigest != inventoryOnlyDigest && ad.recent(cutoff) {
+		return UnexpiredDeparture
+	}
+	return UnconfirmedDeparture
 }
 
 func (l *Ledger) recordProcess(db *gorm.DB, p Process, row advertisementRow, exists bool, now int64) error {
@@ -304,4 +331,49 @@ func AssessEvidence(p Process, recorded *Evidence, asOfMillis int64, lifetime ti
 		}
 	}
 	return assess(p, ad, asOfMillis-lifetime.Milliseconds(), asOfMillis, required)
+}
+
+// DepartureBlockers applies the raise's departure rule, read-only (as Status does), to evidence
+// read through Inspect: a departed process (Departed or ContainerExited, from an inventory that
+// verified it by name) blocks until its drain is confirmed and past twice the heartbeat lifetime,
+// and an undrained record the inventory does not account for blocks outright. processes is the
+// inventory's whole observation, live and departed; only the departure blockers are returned
+// (AssessEvidence judges the live ones). asOfMillis must be the database clock the evidence was
+// read at — the same clock the ledger's own read uses — never a local wall clock.
+func DepartureBlockers(processes []Process, evidence []Evidence, asOfMillis int64, lifetime time.Duration) []Blocker {
+	cutoff := asOfMillis - lifetime.Milliseconds()
+	drainCutoff := asOfMillis - 2*lifetime.Milliseconds()
+	ads := make(map[processKey]advertisementRow, len(evidence))
+	for _, e := range evidence {
+		ad := advertisementRow{Area: e.Area, PodUID: e.PodUID, PodName: e.PodName, Incarnation: e.Incarnation,
+			ImageDigest: e.ImageDigest, Level: e.Level, LastSeen: e.LastSeenMillis}
+		if e.Drained {
+			ad.ImageDigest = drainedDigest
+		}
+		ads[processKey{e.Area, e.PodUID, e.Incarnation}] = ad
+	}
+	live := newLiveProcesses(processes)
+	seen := make(map[processKey]bool, len(processes))
+	var blockers []Blocker
+	for _, p := range processes {
+		key := processKey{p.Area, p.PodUID, p.Incarnation}
+		seen[key] = true
+		if !p.State.departed() {
+			continue
+		}
+		ad, exists := ads[key]
+		if reason, _ := departedReason(p, ad, exists, live, drainCutoff); reason != "" {
+			blockers = append(blockers, Blocker{p.Area, p.PodUID, p.Incarnation, reason})
+		}
+	}
+	for key, ad := range ads {
+		if !seen[key] && ad.ImageDigest != drainedDigest {
+			blockers = append(blockers, Blocker{key.area, key.podUID, key.incarnation, unobservedReason(ad, cutoff)})
+		}
+	}
+	slices.SortFunc(blockers, func(a, b Blocker) int {
+		return cmp.Or(cmp.Compare(a.Area, b.Area), cmp.Compare(a.PodUID, b.PodUID),
+			cmp.Compare(a.Incarnation, b.Incarnation), cmp.Compare(a.Reason, b.Reason))
+	})
+	return blockers
 }

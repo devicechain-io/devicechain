@@ -66,6 +66,8 @@ type replayPodSpec struct {
 	finalizer  bool
 	noEvidence bool
 	evidence   func(*rolloutfence.Evidence)
+	// previous is an earlier, terminated incarnation of the container (a restart).
+	previous string
 }
 
 func replayImage(area string) string {
@@ -183,6 +185,12 @@ func (fx *replayFixture) pod(spec replayPodSpec) *corev1.Pod {
 			Name: spec.area, Image: pod.Spec.Containers[0].Image, ImageID: spec.imageID,
 			ContainerID: incarnation, Ready: spec.ready, State: state,
 		}}
+		if spec.previous != "" {
+			pod.Status.ContainerStatuses[0].RestartCount = 1
+			pod.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 1, Reason: "Error", ContainerID: spec.previous,
+			}}
+		}
 	}
 	if pod, err = fx.kube.CoreV1().Pods(fx.ns).UpdateStatus(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("writing Pod %s status: %v", spec.name, err)
@@ -346,6 +354,26 @@ func replayCases() []replayCase {
 				fx.t.Fatalf("writing Deployment status: %v", err)
 			}
 		}, want: ReplayPreflightBlocker{Area: "device-management", Reason: ReplayRolloutIncomplete}},
+		{name: "evidence for a departed Pod with a fresh heartbeat", live: true, build: func(fx *replayFixture) {
+			fx.baseline()
+			// Force-deleted from a lost node: the Pod object is gone, its last heartbeat is not old.
+			fx.evidence = append(fx.evidence, rolloutfence.Evidence{
+				Area: "event-management", PodUID: "0e4c6a52-0000-4000-8000-00000000dead", PodName: "event-management-gone",
+				Incarnation: "containerd://event-management-gone", ImageDigest: replayApproved,
+				Level: replayFixtureLevel, LastSeenMillis: replayFixtureAsOf - 1000,
+			})
+		}, want: ReplayPreflightBlocker{Area: "event-management", Pod: "event-management-gone", Reason: "EVIDENCE_" + ReplayPreflightReason(rolloutfence.UnexpiredDeparture)}},
+		{name: "evidence for an earlier incarnation of a restarted device-management container", live: true, build: func(fx *replayFixture) {
+			fx.baseline("device-management")
+			fx.deployment("device-management")
+			spec := healthyPod("device-management", "device-management-0")
+			spec.previous = "containerd://device-management-0-before-restart"
+			pod := fx.pod(spec)
+			fx.evidence = append(fx.evidence, rolloutfence.Evidence{
+				Area: "device-management", PodUID: string(pod.UID), PodName: pod.Name, Incarnation: spec.previous,
+				ImageDigest: replayApproved, Level: replayFixtureLevel, LastSeenMillis: replayFixtureAsOf - 1000,
+			})
+		}, want: ReplayPreflightBlocker{Area: "device-management", Pod: "device-management-0", Reason: "EVIDENCE_" + ReplayPreflightReason(rolloutfence.UnexpiredDeparture)}},
 		{name: "a rolled-out event-sources whose Pods are all gone", live: true, build: func(fx *replayFixture) {
 			fx.baseline("event-sources")
 			fx.deployment("event-sources")
@@ -419,6 +447,27 @@ func TestReplayPreflightAgainstAnAPIServer(t *testing.T) {
 		in.WatermarkSealed = true
 		if report, err = replayPreflight(t.Context(), kube, in); err != nil || len(report.Rollout.Recreate) != 0 || len(report.Blockers) != 0 {
 			t.Fatalf("with a sealed watermark: %+v, %v; want no recreate and no blockers", report, err)
+		}
+	})
+
+	// The counterweight to the departure cases below: a departed process whose drain is
+	// recorded, and one whose heartbeat is past twice the lifetime (a raise records its drain),
+	// block nothing — so the check is the raise's rule, not "any extra evidence blocks".
+	t.Run("departures the raise would accept pass", func(t *testing.T) {
+		fx := newReplayFixture(t, kube, "rpfdrained", replayEnabled)
+		fx.baseline()
+		fx.evidence = append(fx.evidence,
+			rolloutfence.Evidence{Area: "event-management", PodUID: "0e4c6a52-0000-4000-8000-00000000d001", PodName: "event-management-drained",
+				Incarnation: "containerd://drained", ImageDigest: replayApproved, Level: replayFixtureLevel, LastSeenMillis: replayFixtureAsOf - 1000, Drained: true},
+			rolloutfence.Evidence{Area: "device-management", PodUID: "0e4c6a52-0000-4000-8000-00000000d002", PodName: "device-management-long-gone",
+				Incarnation: "containerd://long-gone", ImageDigest: replayApproved, Level: replayFixtureLevel,
+				LastSeenMillis: replayFixtureAsOf - 3*rolloutfence.DefaultHeartbeatLifetime.Milliseconds()})
+		report, err := replayPreflight(t.Context(), kube, fx.input())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Blockers) != 0 {
+			t.Fatalf("departures a raise accepts are blocked: %+v", report.Blockers)
 		}
 	})
 
