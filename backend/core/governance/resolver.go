@@ -42,6 +42,8 @@ type tenantResolver[V any] struct {
 	fetch func(ctx context.Context, tenant string) (V, error)
 	def   V
 	ttl   time.Duration
+	// fallbackOnFailure uses def after a failed refresh, even for a known tenant.
+	fallbackOnFailure bool
 	// negativeTTL is how long a FAILED refresh holds off the next attempt for that
 	// tenant (see recordFailureLocked).
 	negativeTTL time.Duration
@@ -227,7 +229,8 @@ func (r *tenantResolver[V]) resolveFresh(tenant string) (V, bool) {
 // both this answer.
 //
 //   - core.CeilingResolved: a REAL fetched value backs it — a cache hit, including a
-//     stale one being refreshed and one whose latest refresh failed.
+//     stale one being refreshed. A failed refresh can still serve this value unless
+//     fallbackOnFailure is set.
 //   - the negative entry's cause (core.CeilingUnreachable or core.CeilingUnknownTenant):
 //     the latest fetch for a tenant with no value failed, and the default is served.
 //   - core.CeilingPending otherwise: nothing has answered yet — a cold miss, or a
@@ -249,7 +252,7 @@ func (r *tenantResolver[V]) resolveOK(tenant string) (V, core.CeilingSource) {
 	r.mu.Unlock()
 
 	switch {
-	case ok && e.have:
+	case ok && e.have && (!r.fallbackOnFailure || e.cause == core.CeilingPending):
 		return e.val, core.CeilingResolved
 	case ok:
 		return r.def, e.cause
@@ -319,8 +322,12 @@ func (r *tenantResolver[V]) refresh(base context.Context, tenant string, sem cha
 		r.mu.Lock()
 		r.recordFailureLocked(tenant, r.now(), err)
 		r.mu.Unlock()
+		message := "Failed to refresh per-tenant setting; keeping last-known (or platform default)"
+		if r.fallbackOnFailure {
+			message = "Failed to refresh per-tenant setting; using platform default"
+		}
 		log.Warn().Err(err).Str("tenant", tenant).Str("setting", r.label).
-			Msg("Failed to refresh per-tenant setting; keeping last-known (or platform default)")
+			Msg(message)
 		return
 	}
 	r.mu.Lock()

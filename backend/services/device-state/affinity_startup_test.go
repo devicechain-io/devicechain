@@ -17,7 +17,7 @@ func TestDeviceAffinityRefusesStartup(t *testing.T) {
 		json string
 		want []string
 	}{
-		{"on", `"on"`, []string{"projection.deviceAffinity=on refused", "bootstrap marker", "database role isolation", "broker streams and durables"}},
+		{"on", `"on"`, []string{"projection.deviceAffinity=on refused", "names no relational store login", "legacy role"}},
 		{"unknown", `"auto"`, []string{"projection.deviceAffinity", "off or on"}},
 		{"empty", `""`, []string{"projection.deviceAffinity", "off or on"}},
 		{"null", `null`, []string{"projection.deviceAffinity", "off or on"}},

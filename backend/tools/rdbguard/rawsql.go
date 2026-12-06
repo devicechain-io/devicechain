@@ -190,7 +190,7 @@ func (s *siteScanner) scanFile(fset *token.FileSet, file *ast.File, rel string, 
 			if id, ok := call.Fun.(*ast.Ident); ok && s.kind == kindRawSQL {
 				if idx, ok := closures[id.Name]; ok && idx < len(call.Args) {
 					if reason := s.rawSQLReason(call.Args[idx], p); reason != "" {
-						if s.absorb(rel, fn, res) {
+						if absorbSite(s.allow, rel, fn, res) {
 							return true
 						}
 						out = append(out, Finding{
@@ -222,7 +222,7 @@ func (s *siteScanner) scanFile(fset *token.FileSet, file *ast.File, rel string, 
 			if reason == "" {
 				return true
 			}
-			if s.absorb(rel, fn, res) {
+			if absorbSite(s.allow, rel, fn, res) {
 				return true
 			}
 			out = append(out, Finding{
@@ -236,9 +236,9 @@ func (s *siteScanner) scanFile(fset *token.FileSet, file *ast.File, rel string, 
 	return out
 }
 
-// absorb counts a flagged site against the allow-list entry for (rel, fn), if any.
-func (s *siteScanner) absorb(rel, fn string, res *Result) bool {
-	for _, e := range s.allow {
+// absorbSite counts a flagged site against the allow-list entry for (rel, fn), if any.
+func absorbSite(allow []siteEntry, rel, fn string, res *Result) bool {
+	for _, e := range allow {
 		if matchesAllowPath(rel, e.Path) && e.Func == fn {
 			res.Allowed[e.key()]++
 			return true

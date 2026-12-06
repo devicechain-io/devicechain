@@ -95,6 +95,15 @@ func WithShardGroupPermissions(cfg *config.NatsShardGroupsConfiguration) Option 
 	}
 }
 
+// WithProjectionFeeds gives the real broker the affinity installation's
+// opt-in permissions and payload allowance.
+func WithProjectionFeeds(cfg *config.NatsShardGroupsConfiguration) Option {
+	return func(s *settings) {
+		natsauth.AddProjectionFeedPermissions(s.instance, s.users, cfg, true)
+		s.extra["max_payload"] = config.DefaultStreamMaxMsgSize + messaging.ProjectionHeaderRoom
+	}
+}
+
 // WithMQTT turns the MQTT gateway on at an ephemeral port (see Broker.MQTTPort), the way the
 // deployed broker runs it.
 func WithMQTT() Option {

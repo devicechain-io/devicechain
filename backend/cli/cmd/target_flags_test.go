@@ -68,6 +68,11 @@ func TestEverySelectorInstanceFlagComesWithServer(t *testing.T) {
 		"dcctl doctor":                          "names the instance whose area objects are read, in the cluster, as ha verify does",
 		"dcctl instances break-glass mfa-reset": "names the instance whose pod runs the reset",
 		"dcctl secrets escrow verify":           "names the instance an escrow artifact is checked against",
+		"dcctl rollout-fence":                   "names a Kubernetes Instance and handles errors for its cluster commands",
+		"dcctl rollout-fence help":              "inherits the Kubernetes Instance flag from rollout-fence",
+		"dcctl rollout-fence abort":             "names the Kubernetes Instance whose pending fence operation is aborted",
+		"dcctl rollout-fence raise":             "names the Kubernetes Instance whose control database holds the fence",
+		"dcctl rollout-fence status":            "names the Kubernetes Instance whose control database and workloads are inspected",
 	}
 	walkRunnable(rootCmd, func(c *cobra.Command) {
 		fs := allFlags(c)

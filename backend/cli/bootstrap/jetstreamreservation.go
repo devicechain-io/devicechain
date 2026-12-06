@@ -17,7 +17,9 @@ import (
 
 	assets "github.com/devicechain-io/dc-deploy"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dcctl/dcdir"
 	tfjson "github.com/hashicorp/terraform-json"
@@ -166,11 +168,17 @@ func requiredVolumeGi(reserved int64) int64 {
 // checkJetStreamReservation judges a reservation against a ceiling and says what to do.
 // derived is true when the ceiling is 90% of a volume (so the volume that would hold the
 // reservation can be named), false when an operator set max_file_store by hand.
-func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, source string, derived bool) error {
+func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, source string, derived bool, projection ...bool) error {
 	if err := n.ShardGroups.Validate(); err != nil {
 		return err
 	}
 	reserved := jetStreamReservation(n)
+	var projectionBytes int64
+	if len(projection) > 0 && projection[0] {
+		bucketBytes := messaging.ProjectionBucketMaxBytes(n.StreamMaxBytesFor(streams.ResolvedEvents), n.StreamMaxMsgSize)
+		projectionBytes = messaging.ProjectionBucketCount*bucketBytes + messaging.ProjectionPurgeLedgerMaxBytes
+		reserved += projectionBytes
+	}
 	if reserved <= ceiling {
 		return nil
 	}
@@ -198,8 +206,12 @@ func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, sourc
 		remedy = "With shard groups this is one server's share: every unsharded stream, and each sharded " +
 			"stream's groups that can be placed on the same server. " + remedy
 	}
+	if projectionBytes > 0 {
+		remedy = fmt.Sprintf("Device-state affinity reserves %d MiB for its %d bucket feeds and tenant-erasure ledger. ",
+			projectionBytes>>20, messaging.ProjectionBucketCount) + remedy
+	}
 	return fmt.Errorf("the services would reserve %d MiB of JetStream storage up front, and this instance's "+
-		"broker holds at most %d MiB (%s). Event-sources would fail to declare its streams and every retry "+
+		"broker holds at most %d MiB (%s). The services could not declare all their streams and every retry "+
 		"would fail the same way. Nothing has been changed. %s",
 		reserved>>20, ceiling>>20, source, remedy)
 }
@@ -265,7 +277,15 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
-	return checkJetStreamReservation(&doc.Infrastructure.Nats, ceiling, source, maxStore == "")
+	affinity := false
+	if deviceAffinityOn(st) {
+		areas, err := instanceAreas(st)
+		if err != nil {
+			return err
+		}
+		affinity = slices.Contains(areas, functionalarea.DeviceState)
+	}
+	return checkJetStreamReservation(&doc.Infrastructure.Nats, ceiling, source, maxStore == "", affinity)
 }
 
 // operatorStatedValue reads the value an operator states for an instance-root variable, from

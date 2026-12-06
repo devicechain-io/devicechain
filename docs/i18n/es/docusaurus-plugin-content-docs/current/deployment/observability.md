@@ -1475,6 +1475,14 @@ servicio rechaza o falla las escrituras durante más tiempo que la ventana de re
 base de datos y, en el registro de `device-state`, `Giving up on`, que indica la escritura y el
 dispositivo.
 
+`ProjectionRelaySourceDataLoss` (critical) solo existe en una instancia con la afinidad de
+device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en esta
+versión no puede dar servicio). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
+había guardado como avance desaparece de su flujo de origen, por retención o por una purga, y ningún
+borrado de inquilino registrado lo explica. El retransmisor detiene ese origen en lugar de saltarse
+trabajo que nunca entregó. Revisa los límites de retención y de almacenamiento del flujo de origen, y
+si algo lo purgó.
+
 ## Replicación {#replication}
 
 Una instancia de alta disponibilidad necesita dos cosas: flujos de JetStream creados con el

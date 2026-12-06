@@ -101,18 +101,7 @@ func (api *Api) runControlFloorSync(ctx context.Context, group int, age, pending
 func (api *Api) syncControlFloors(ctx context.Context, group int, after *string) (populated, complete, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
-	db := api.ControlJournal.EvidenceShardDB(ctx, group)
-	if db == nil {
-		return false, false, false
-	}
-	var page []struct {
-		TenantId string
-		Total    int
-	}
-	err := db.Raw(`SELECT tenant_id, count(*) OVER () AS total FROM (
-		SELECT DISTINCT tenant_id FROM commands WHERE deleted_at IS NULL AND tenant_id > ?
-		UNION SELECT DISTINCT tenant_id FROM command_control_floors WHERE tenant_id > ?
-	) AS tenants ORDER BY tenant_id LIMIT ?`, *after, *after, dispatchFloorPage).Scan(&page).Error
+	page, err := api.ControlJournal.ControlFloorTenants(ctx, group, *after, dispatchFloorPage)
 	if err != nil {
 		return false, false, false
 	}
@@ -167,66 +156,63 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uint) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
-	db := api.ControlJournal.EvidenceShardDB(ctx, group)
-	if db == nil {
-		return
-	}
-	var candidates []Command
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
-	legacy := db.Session(&gorm.Session{NewDB: true}).Table("control_admission_journal AS j").Select("1").
-		Where("j.tenant_id = commands.tenant_id AND j.effect_id = commands.token AND j.attempt = commands.id AND j.stage = ?",
-			controljournal.StageCommandEnqueue)
-	err := db.Select("id", "tenant_id").
-		Where("id > ?", *cursor).
-		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
-		Order("id").Limit(dispatchFloorPage).Find(&candidates).Error
+	candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
 	if err != nil {
 		return
 	}
 	if len(candidates) == 0 {
 		*cursor = 0
-		api.expireDispatchVerdicts(db, time.Now())
+		api.expireDispatchVerdicts(ctx, group, time.Now())
 		return
 	}
 	*cursor = candidates[len(candidates)-1].ID
-	// Select only row locators first. Sample each tenant's exact incarnation
-	// before reading its evidence, and let the append fence recheck it.
 	at := time.Now()
-	captures := make(map[string]dispatchScanCapture)
-	var ids []uint
+	byTenant := make(map[string][]uint)
 	for _, candidate := range candidates {
-		capture, seen := captures[candidate.TenantId]
-		if !seen {
-			capture = api.captureDispatchScan(ctx, db, group, candidate.TenantId, at)
-			captures[candidate.TenantId] = capture
-		}
-		if !capture.at.IsZero() {
-			ids = append(ids, candidate.ID)
-		}
+		byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
 	}
-	if len(ids) == 0 {
+	for tenant, ids := range byTenant {
+		api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at)
+	}
+}
+
+func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) {
 		return
 	}
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	if placement.Group != group {
+		return
+	}
+	db := api.ControlJournal.EvidenceDB(ctx, placement)
+	if db == nil {
+		return
+	}
+	// Sample the tenant's incarnation before reading its commands. The write fence rechecks it.
+	incarnation, err := controljournal.EvidenceIncarnation(db, tenant, at)
+	if err != nil {
+		return
+	}
+	capture := dispatchScanCapture{at: at, placement: placement, incarnation: incarnation}
 	var commands []Command
 	if err := db.Select("id", "created_at", "tenant_id", "token", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
-		Where("id IN ?", ids).Find(&commands).Error; err != nil {
+		Where("tenant_id = ? AND id IN ?", tenant, ids).Find(&commands).Error; err != nil {
 		return
 	}
 	type question struct {
-		tenant, point string
-		effect        ControlEffect
+		point  string
+		effect ControlEffect
 	}
 	groups := make(map[question][]Command)
 	for _, cmd := range commands {
-		q := question{cmd.TenantId, cmd.Name, dispatchControlEffect(cmd)}
+		q := question{cmd.Name, dispatchControlEffect(cmd)}
 		groups[q] = append(groups[q], cmd)
 	}
 	for q, commands := range groups {
-		capture := captures[q.tenant]
-		if !capture.at.IsZero() {
-			api.syncDispatchGroup(ctx, q.tenant, q.point, q.effect, commands, capture)
-		}
+		api.syncDispatchGroup(ctx, tenant, q.point, q.effect, commands, capture)
 	}
 }
 
@@ -236,24 +222,29 @@ type dispatchScanCapture struct {
 	incarnation rdb.TenantIncarnation
 }
 
-func (api *Api) captureDispatchScan(ctx context.Context, db *gorm.DB, group int, tenant string, at time.Time) dispatchScanCapture {
-	placement := api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant))
-	if placement.Group != group {
-		return dispatchScanCapture{}
-	}
-	incarnation, err := controljournal.EvidenceIncarnation(db, tenant, at)
+func (api *Api) expireDispatchVerdicts(ctx context.Context, group int, now time.Time) {
+	cutoff := now.Add(-time.Minute)
+	tenants, err := api.ControlJournal.StaleDispatchVerdictTenants(ctx, group, cutoff, dispatchFloorPage)
 	if err != nil {
-		return dispatchScanCapture{}
+		return
 	}
-	return dispatchScanCapture{at: at, placement: placement, incarnation: incarnation}
-}
-
-func (api *Api) expireDispatchVerdicts(db *gorm.DB, now time.Time) {
-	stale := db.Session(&gorm.Session{NewDB: true}).Model(&commandControlVerdict{}).
-		Select("tenant_id", "placement_epoch", "incarnation", "command_id").
-		Where("refresh_after < ?", now.Add(-time.Minute)).Order("refresh_after").Limit(dispatchFloorPage)
-	_ = db.Where("(tenant_id, placement_epoch, incarnation, command_id) IN (?)", stale).
-		Delete(&commandControlVerdict{}).Error
+	counts := make(map[string]int)
+	for _, tenant := range tenants {
+		counts[tenant]++
+	}
+	for tenant, limit := range counts {
+		db := api.ControlJournal.EvidenceShardDB(core.WithTenant(ctx, tenant), group)
+		if db == nil {
+			continue
+		}
+		stale := db.Session(&gorm.Session{NewDB: true}).Model(&commandControlVerdict{}).
+			Select("placement_epoch", "incarnation", "command_id").
+			Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
+			Order("refresh_after").Limit(limit)
+		_ = db.Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
+			Where("(placement_epoch, incarnation, command_id) IN (?)", stale).
+			Delete(&commandControlVerdict{}).Error
+	}
 }
 
 func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, effect ControlEffect, commands []Command, capture dispatchScanCapture) {

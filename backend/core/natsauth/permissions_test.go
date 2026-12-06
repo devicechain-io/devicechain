@@ -24,6 +24,71 @@ import (
 
 const permInstance = "inst1"
 
+func TestProjectionFeedPermissionsAreOptIn(t *testing.T) {
+	shards := &config.NatsShardGroupsConfiguration{Count: 2, Suffixes: []string{streams.ResolvedEvents}}
+	users, err := ServiceUsers(permInstance)
+	require.NoError(t, err)
+	before, err := json.Marshal(users)
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, shards, false)
+	off, err := json.Marshal(users)
+	require.NoError(t, err)
+	require.Equal(t, before, off)
+
+	AddProjectionFeedPermissions(permInstance, users, shards, true)
+	app := users[AppAccount]
+	sources, buckets := messaging.ProjectionFeeds(permInstance, shards)
+	require.Len(t, sources, 2)
+	require.Len(t, buckets, 16)
+	for _, source := range sources {
+		consumer := source.Stream + "." + source.Durable
+		require.Contains(t, app[AdminUser].Publish.Allow, "$JS.API.CONSUMER.DURABLE.CREATE."+consumer)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.API.CONSUMER.MSG.NEXT."+consumer)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.ACK."+consumer+".>")
+	}
+	for _, bucket := range buckets {
+		require.Contains(t, app[AdminUser].Publish.Allow, "$JS.API.STREAM.CREATE."+bucket.Stream)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, bucket.Filter)
+		require.Contains(t, app[LoginUser(tenantPurgeArea)].Publish.Allow, "$JS.API.STREAM.PURGE."+bucket.Stream)
+		require.NotContains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.API.STREAM.CREATE."+bucket.Stream)
+	}
+}
+
+func TestOnlyTheTenantPurgeLoginCanPublishProjectionPurgeProof(t *testing.T) {
+	users, err := ServiceUsersWithSharedLogin(permInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, nil, true)
+	_, filter := messaging.ProjectionPurgeLedger(permInstance)
+	// The shared login has no allow list, so its protection is the explicit deny.
+	require.Contains(t, users[AppAccount][ServiceUser].Publish.Deny, filter)
+	subject := strings.TrimSuffix(filter, ">") + "source.123.1"
+	for login, permissions := range users[AppAccount] {
+		require.Equal(t, login == LoginUser(tenantPurgeArea), permissions.publishes(subject), login)
+	}
+}
+
+func TestOnlyTheRelayCanPublishOnProjectionBucketSubjects(t *testing.T) {
+	users, err := ServiceUsersWithSharedLogin(permInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, nil, true)
+	_, buckets := messaging.ProjectionFeeds(permInstance, nil)
+	app := users[AppAccount]
+	shared := app[ServiceUser].Publish
+	require.Empty(t, shared.Allow)
+	for _, bucket := range buckets {
+		// The transitional login can publish outside its deny list.
+		require.Contains(t, shared.Deny, bucket.Filter)
+		require.Contains(t, shared.Deny, messaging.ProjectionBucketFenceFilter(bucket))
+		subject := strings.Replace(bucket.Filter, ".*.", ".victim.", 1)
+		for login, permissions := range app {
+			if login == ServiceUser {
+				continue
+			}
+			require.Equal(t, login == LoginUser("device-state"), permissions.publishes(subject), "%s: %s", login, subject)
+		}
+	}
+}
+
 func TestMqttCaptureGapSamplerGrants(t *testing.T) {
 	capture := messaging.StreamName(permInstance, streams.DeviceEventsCapture)
 	otherCapture := messaging.StreamName("inst2", streams.DeviceEventsCapture)
