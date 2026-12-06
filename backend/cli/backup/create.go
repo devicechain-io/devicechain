@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -236,12 +237,66 @@ func streamBundle(ctx context.Context, nc *nats.Conn, name string, w io.Writer) 
 	return z.Close()
 }
 
+// snapshotAssignmentPending is the reason a clustered nats-server gives, as a
+// 500 status on the snapshot's delivery subject, when the stream leader
+// answers a snapshot before its stream assignment is attached. A restored
+// stream has exactly that window: the server acknowledges the restore's
+// completion request first and attaches the assignment a moment later, on
+// the stream's own goroutine. Nothing has been streamed when it is sent, so
+// asking again cannot duplicate archive bytes.
+const snapshotAssignmentPending = "stream assignment not present in clustered mode"
+
+// snapshotAssignmentWait bounds how long a pending assignment is asked about
+// again; a variable only so a test can shorten it.
+var snapshotAssignmentWait = 10 * time.Second
+
+// snapshotStatusError is a status the server sent on the delivery subject in
+// place of an archive chunk.
+type snapshotStatusError struct {
+	status, description string
+	received            int64
+}
+
+func (e *snapshotStatusError) Error() string {
+	if e.description == "" {
+		return "snapshot status: " + e.status
+	}
+	return "snapshot status: " + e.status + " " + e.description
+}
+
+// assignmentPending reports the one status that is transient by
+// construction: the restored stream's assignment is not attached yet, and no
+// archive byte was received before it.
+func (e *snapshotStatusError) assignmentPending() bool {
+	return e.status == "500" && e.description == snapshotAssignmentPending && e.received == 0
+}
+
 // nats.go v1.55.0 has no snapshot helper. Use the server's public
 // $JS.API.STREAM.SNAPSHOT API: jsck checks stored messages, consumers are
 // included, each chunk is acknowledged only after writing, and empty data is EOF.
+//
+// A snapshot refused because the stream's assignment is not attached yet is
+// requested again within snapshotAssignmentWait; every other failure, and
+// that one once anything has been written, stands.
 func snapshot(ctx context.Context, nc *nats.Conn, name string, w io.Writer, metadata *[]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	deadline := time.Now().Add(snapshotAssignmentWait)
+	for {
+		err := snapshotOnce(ctx, nc, name, w, metadata)
+		var status *snapshotStatusError
+		if !errors.As(err, &status) || !status.assignmentPending() || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func snapshotOnce(ctx context.Context, nc *nats.Conn, name string, w io.Writer, metadata *[]byte) error {
 	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
@@ -288,7 +343,7 @@ func snapshot(ctx context.Context, nc *nats.Conn, name string, w io.Writer, meta
 			return err
 		}
 		if status := msg.Header.Get("Status"); status != "" && status != "204" {
-			return fmt.Errorf("snapshot status: %s", msg.Header.Get("Status"))
+			return &snapshotStatusError{status: status, description: msg.Header.Get("Description"), received: received}
 		}
 		if len(msg.Data) == 0 {
 			if received == 0 {
