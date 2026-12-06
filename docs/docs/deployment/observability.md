@@ -441,7 +441,9 @@ warns. A broker disconnect or a sampler handover can hide an election that hands
 same server, so the window the sampler could not watch is treated as an incident of its own: estimated
 when a checkpoint brackets it, settled at zero when the MQTT store stored nothing across it, and
 unestimated otherwise. A second election while an estimate is still narrowing is measured together with
-the first from the first's checkpoint, so the first's provisional bound is never counted as final. `devicechain_eventsources_mqtt_capture_accounting_enabled` is 1 while the active sampler
+the first from the first's checkpoint, so the first's provisional bound is never counted as final. When
+the second ends without an estimate, or a sampler handover leaves a window too long to measure with the
+first, the first keeps narrowing on its own and is counted, and the second is unestimated. `devicechain_eventsources_mqtt_capture_accounting_enabled` is 1 while the active sampler
 has a comparable interval and 0 otherwise.
 
 The ceilings are `streamMaxBytes` (the high-volume streams), `streamMaxBytesCold` (the others) and

@@ -457,7 +457,9 @@ servidor, así que el intervalo que el muestreador no pudo vigilar se trata como
 estima cuando un punto de control lo delimita, se cierra en cero cuando el almacén MQTT no guardó nada
 en él y queda sin estimación en los demás casos. Una segunda elección mientras una estimación todavía
 se afina se mide junto con la primera desde el punto de control de esta, así que el límite provisional
-de la primera nunca se cuenta como definitivo. `devicechain_eventsources_mqtt_capture_accounting_enabled` vale 1
+de la primera nunca se cuenta como definitivo. Cuando la segunda termina sin estimación, o un relevo del
+muestreador deja un intervalo demasiado largo para medirlo junto con la primera, la primera sigue
+afinándose por su cuenta y se cuenta, y la segunda queda sin estimación. `devicechain_eventsources_mqtt_capture_accounting_enabled` vale 1
 cuando el muestreador activo tiene un intervalo comparable y 0 en los demás casos.
 
 Los límites son `streamMaxBytes` (los flujos de alto volumen), `streamMaxBytesCold` (los demás) y
