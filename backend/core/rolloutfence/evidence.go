@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -284,4 +285,23 @@ func assess(p Process, ad advertisementRow, cutoff, now, required int64) Reason 
 	default:
 		return ""
 	}
+}
+
+// AssessEvidence applies the rule a raise applies to one observed process, for a caller that read
+// the evidence through Inspect and judges it outside the ledger (dcctl's replay preflight). recorded
+// is the ledger's evidence for the process's exact area, Pod UID and incarnation, or nil when there
+// is none. asOfMillis is the database clock the evidence was read at, and lifetime the heartbeat
+// lifetime every registrar of the instance uses.
+func AssessEvidence(p Process, recorded *Evidence, asOfMillis int64, lifetime time.Duration, required int64) Reason {
+	var ad advertisementRow
+	if recorded != nil && recorded.Area == p.Area && recorded.PodUID == p.PodUID && recorded.Incarnation == p.Incarnation {
+		ad = advertisementRow{
+			Area: recorded.Area, PodUID: recorded.PodUID, PodName: recorded.PodName, Incarnation: recorded.Incarnation,
+			ImageDigest: recorded.ImageDigest, Level: recorded.Level, LastSeen: recorded.LastSeenMillis,
+		}
+		if recorded.Drained {
+			ad.ImageDigest = drainedDigest
+		}
+	}
+	return assess(p, ad, asOfMillis-lifetime.Milliseconds(), asOfMillis, required)
 }
