@@ -78,24 +78,32 @@ func TestProvisionAndRotateAcrossReplicas(t *testing.T) {
 		t.Fatal("startup provisioned evidence keys")
 	}
 	var wg sync.WaitGroup
-	var first, second []byte
+	var firstIssuer, secondIssuer string
 	wg.Go(func() {
 		var err error
-		first, err = a.TrustBundle(ctx)
+		firstIssuer, err = a.Initialize(ctx)
 		if err != nil {
 			t.Error(err)
 		}
 	})
 	wg.Go(func() {
 		var err error
-		second, err = b.TrustBundle(ctx)
+		secondIssuer, err = b.Initialize(ctx)
 		if err != nil {
 			t.Error(err)
 		}
 	})
 	wg.Wait()
-	if !bytes.Equal(first, second) || len(store.rows) != 2 {
+	if firstIssuer == "" || firstIssuer != secondIssuer || len(store.rows) != 2 {
 		t.Fatalf("replicas did not adopt one issuer and seed, rows=%d", len(store.rows))
+	}
+	first, err := a.TrustBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.TrustBundle(ctx)
+	if err != nil || !bytes.Equal(first, second) {
+		t.Fatalf("replicas publish different trust: %v", err)
 	}
 	initial, err := a.read(ctx)
 	if err != nil {
@@ -155,7 +163,7 @@ func TestSigningRaceRetiredIntervalAndRevocation(t *testing.T) {
 	ctx := context.Background()
 	store := &memoryStore{rows: make(map[secrets.SecretRef][]byte)}
 	a, b := New(store), New(store)
-	issuer, err := a.Issuer(ctx)
+	issuer, err := a.Initialize(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,10 +234,13 @@ func TestRegistryWriteFailureRollsBackSeed(t *testing.T) {
 	ctx := context.Background()
 	store := &memoryStore{rows: make(map[secrets.SecretRef][]byte), failRegistry: true}
 	k := New(store)
-	if _, err := k.TrustBundle(ctx); err == nil || len(store.rows) != 0 {
+	if _, err := k.Initialize(ctx); err == nil || len(store.rows) != 0 {
 		t.Fatalf("failed provisioning left rows: %d, %v", len(store.rows), err)
 	}
 	store.failRegistry = false
+	if _, err := k.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
 	r, err := k.read(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -251,6 +262,9 @@ func TestSigningFailsClosedOnInvalidSeedOrStore(t *testing.T) {
 	ctx := context.Background()
 	store := &memoryStore{rows: make(map[secrets.SecretRef][]byte)}
 	k := New(store)
+	if _, err := k.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
 	r, err := k.read(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -277,6 +291,100 @@ func TestSigningFailsClosedOnInvalidSeedOrStore(t *testing.T) {
 	}
 	if _, err := New(nil).TrustBundle(ctx); err == nil {
 		t.Fatal("unavailable store accepted")
+	}
+}
+
+// Only Initialize creates an issuer. Every other entry point, the tenant-facing reads
+// above all, answers ErrNotInitialized on an empty store and writes nothing.
+func TestNothingButInitializeProvisions(t *testing.T) {
+	ctx := context.Background()
+	store := &memoryStore{rows: make(map[secrets.SecretRef][]byte)}
+	k := New(store)
+	for name, call := range map[string]func() error{
+		"issuer":   func() error { _, err := k.Issuer(ctx); return err },
+		"trust":    func() error { _, err := k.TrustBundle(ctx); return err },
+		"sign":     func() error { _, err := k.Sign(ctx, bulkevidence.BodySummary{IssuerID: "x"}); return err },
+		"prepare":  func() error { _, err := k.Prepare(ctx); return err },
+		"activate": func() error { return k.Activate(ctx, "sha256:00") },
+		"revoke":   func() error { return k.Revoke(ctx, "sha256:00") },
+	} {
+		if err := call(); !errors.Is(err, ErrNotInitialized) {
+			t.Errorf("%s on an empty store = %v, want ErrNotInitialized", name, err)
+		}
+		if len(store.rows) != 0 {
+			t.Fatalf("%s provisioned %d rows", name, len(store.rows))
+		}
+	}
+	// The positive control: the explicit action does provision, and then the reads work.
+	issuer, err := k.Initialize(ctx)
+	if err != nil || issuer == "" || len(store.rows) != 2 {
+		t.Fatalf("Initialize = %q, %v, rows=%d", issuer, err, len(store.rows))
+	}
+	if again, err := k.Initialize(ctx); err != nil || again != issuer || len(store.rows) != 2 {
+		t.Fatalf("a second Initialize = %q, %v, rows=%d; want the same issuer and no new key", again, err, len(store.rows))
+	}
+	if got, err := k.Issuer(ctx); err != nil || got != issuer {
+		t.Fatalf("Issuer after Initialize = %q, %v", got, err)
+	}
+}
+
+// A registry that breaks a lifecycle invariant was not written by this code (a restore that
+// lost a write, a hand edit). Every reader refuses it, Initialize included, instead of
+// publishing trust or signing from it.
+func TestAnInvalidRegistryIsRefusedEverywhere(t *testing.T) {
+	ctx := context.Background()
+	stamp := timestamp(time.Now())
+	key := func(kid, state string, activated, retiredAt, revokedAt bool) keyRecord {
+		r := keyRecord{publicKey: publicKey{KeyID: kid, PublicKey: "AA"}, State: state, CreatedAt: stamp}
+		if activated {
+			r.ActivatedAt = &stamp
+		}
+		if retiredAt {
+			r.RetiredAt = &stamp
+		}
+		if revokedAt {
+			r.RevokedAt = &stamp
+		}
+		return r
+	}
+	for name, keys := range map[string][]keyRecord{
+		"two active":             {key("a", active, true, false, false), key("b", active, true, false, false)},
+		"two pending":            {key("a", active, true, false, false), key("b", pending, false, false, false), key("c", pending, false, false, false)},
+		"active never activated": {key("a", active, false, false, false)},
+		"retired never retired":  {key("a", retired, true, false, false)},
+		"revoked never revoked":  {key("a", revoked, true, true, false)},
+		"pending already used":   {key("a", pending, true, false, false)},
+		"duplicate key ID":       {key("a", active, true, false, false), key("a", retired, true, true, false)},
+		"unknown state":          {key("a", "SUSPENDED", true, false, false)},
+		"no keys":                {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &memoryStore{rows: make(map[secrets.SecretRef][]byte)}
+			tx := &memoryTx{rows: store.rows}
+			if err := saveRegistry(ctx, tx, &registry{IssuerID: "issuer", Keys: keys}); err != nil {
+				t.Fatal(err)
+			}
+			k := New(store)
+			for call, run := range map[string]func() error{
+				"initialize": func() error { _, err := k.Initialize(ctx); return err },
+				"issuer":     func() error { _, err := k.Issuer(ctx); return err },
+				"trust":      func() error { _, err := k.TrustBundle(ctx); return err },
+				"sign":       func() error { _, err := k.Sign(ctx, bulkevidence.BodySummary{IssuerID: "issuer"}); return err },
+			} {
+				if err := run(); !errors.Is(err, ErrInvalidRegistry) {
+					t.Errorf("%s = %v, want ErrInvalidRegistry", call, err)
+				}
+			}
+		})
+	}
+	// The positive control: the same shape with one active key reads.
+	store := &memoryStore{rows: make(map[secrets.SecretRef][]byte)}
+	if err := saveRegistry(ctx, &memoryTx{rows: store.rows}, &registry{IssuerID: "issuer",
+		Keys: []keyRecord{key("a", active, true, false, false), key("b", retired, true, true, false), key("c", revoked, false, false, true)}}); err != nil {
+		t.Fatal(err)
+	}
+	if issuer, err := New(store).Issuer(ctx); err != nil || issuer != "issuer" {
+		t.Fatalf("a valid registry was refused: %q, %v", issuer, err)
 	}
 }
 

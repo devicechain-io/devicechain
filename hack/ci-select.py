@@ -264,6 +264,8 @@ READERS = [
     ], [], "model/authored_sim_*_test.go and the PG17 integration operand"),
     ("backend/services/device-management", "processor", ["frontend/testdata/connect-snippets/**"], [], "processor/connect_snippet_golden_test.go:32"),
     ("backend/services/device-management", "evidencekeys", ["backend/core/bulkevidence/golden_test.go"], [], "evidencekeys/keyring_test.go (pinnedSummary)"),
+    ("backend/services/device-management", "evidenceexport", ["backend/core/bulkevidence/golden_test.go"], [], "evidenceexport/fixture_test.go (pinnedBody)"),
+    ("backend/services/device-management", ".", ["backend/core/bulkevidence/golden_test.go"], [], "evidence_served_test.go (newServedInstance)"),
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.
     ("backend/services/device-management", "graphql", ["frontend/apps/console/src/lib/api/**"], [], "graphql/console_picker_documents_test.go:27"),

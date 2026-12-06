@@ -61,7 +61,17 @@ type Keyring struct {
 	store secrets.SecretStore
 }
 
-// New attaches to the existing store. The first authorized use provisions the key.
+// ErrNotInitialized reports a store that holds no evidence issuer yet. Nothing on a
+// tenant path creates one: the instance operator does, explicitly (Initialize).
+var ErrNotInitialized = errors.New("the evidence issuer is not initialized")
+
+// ErrInvalidRegistry reports a stored registry that cannot be the one this instance
+// published: not canonical, or breaking the lifecycle's invariants (one active key at
+// most, one pending key at most, unique key IDs, a timestamp for every state). A restore
+// that left the registry in such a state must be reconciled by the operator, not read.
+var ErrInvalidRegistry = errors.New("the evidence key registry is invalid")
+
+// New attaches to the existing store. It provisions nothing: Initialize does.
 func New(store secrets.SecretStore) *Keyring {
 	return &Keyring{store: store}
 }
@@ -134,12 +144,14 @@ func (k *Keyring) withRegistry(ctx context.Context, initialize bool, fn func(sec
 		switch {
 		case errors.Is(err, secrets.ErrSecretNotFound) && initialize:
 			r, err = provision(ctx, tx)
+		case errors.Is(err, secrets.ErrSecretNotFound):
+			err = ErrNotInitialized
 		case err == nil:
 			err = json.Unmarshal(raw, r)
 			if err == nil {
 				canonical, canonicalErr := ledger.Canonical(r)
-				if canonicalErr != nil || !bytes.Equal(canonical, raw) || r.IssuerID == "" || len(r.Keys) == 0 {
-					err = errors.New("invalid registry")
+				if canonicalErr != nil || !bytes.Equal(canonical, raw) || r.valid() != nil {
+					err = ErrInvalidRegistry
 				}
 			}
 		}
@@ -157,22 +169,72 @@ func (k *Keyring) withRegistry(ctx context.Context, initialize bool, fn func(sec
 	return nil
 }
 
+// valid checks the lifecycle invariants every writer below keeps. A registry that breaks
+// one was not written by this code, so nothing reads it as if it had been.
+func (r *registry) valid() error {
+	if r.IssuerID == "" || len(r.Keys) == 0 {
+		return ErrInvalidRegistry
+	}
+	seen := make(map[string]bool, len(r.Keys))
+	var activeKeys, pendingKeys int
+	for _, key := range r.Keys {
+		if key.KeyID == "" || seen[key.KeyID] {
+			return ErrInvalidRegistry
+		}
+		seen[key.KeyID] = true
+		var ok bool
+		switch key.State {
+		case pending:
+			pendingKeys++
+			ok = key.ActivatedAt == nil && key.RetiredAt == nil && key.RevokedAt == nil
+		case active:
+			activeKeys++
+			ok = key.ActivatedAt != nil && key.RetiredAt == nil && key.RevokedAt == nil
+		case retired:
+			ok = key.ActivatedAt != nil && key.RetiredAt != nil && key.RevokedAt == nil
+		case revoked:
+			ok = key.RevokedAt != nil
+		}
+		if !ok {
+			return ErrInvalidRegistry
+		}
+	}
+	if activeKeys > 1 || pendingKeys > 1 {
+		return ErrInvalidRegistry
+	}
+	return nil
+}
+
 func (k *Keyring) read(ctx context.Context) (registry, error) {
 	var out registry
-	err := k.withRegistry(ctx, true, func(_ secrets.SecretStore, r *registry) error {
+	err := k.withRegistry(ctx, false, func(_ secrets.SecretStore, r *registry) error {
 		out = *r
 		return nil
 	})
 	return out, err
 }
 
-// Issuer identifies the instance independently of any single key.
+// Initialize creates the instance's evidence issuer and its first active key, or returns
+// the issuer that already exists: every replica that races it adopts the one committed
+// first. It is the operator's explicit action; no tenant request reaches it.
+func (k *Keyring) Initialize(ctx context.Context) (string, error) {
+	var issuer string
+	err := k.withRegistry(ctx, true, func(_ secrets.SecretStore, r *registry) error {
+		issuer = r.IssuerID
+		return nil
+	})
+	return issuer, err
+}
+
+// Issuer identifies the instance independently of any single key. It never provisions:
+// an instance whose operator has not initialized evidence answers ErrNotInitialized.
 func (k *Keyring) Issuer(ctx context.Context) (string, error) {
 	r, err := k.read(ctx)
 	return r.IssuerID, err
 }
 
-// TrustBundle returns the offline verifier's canonical public trust format.
+// TrustBundle returns the offline verifier's canonical public trust format, read from the
+// existing registry. It never provisions and never reads a private seed.
 func (k *Keyring) TrustBundle(ctx context.Context) ([]byte, error) {
 	r, err := k.read(ctx)
 	if err != nil {
