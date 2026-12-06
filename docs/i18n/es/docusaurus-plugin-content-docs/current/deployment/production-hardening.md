@@ -32,7 +32,7 @@ ellas.
 de la operación. El inicio de sesión, el inicio de SSO y el descubrimiento público deben funcionar
 sin token; las operaciones protegidas siguen exigiendo credenciales verificadas y permisos.
 
-La emisión de tokens de servicio `/auth/service-token` y las claves de firma `/auth/jwks` están
+La emisión de tokens de servicio `/auth/service-token` y `/auth/area-service-token` y las claves de firma `/auth/jwks` están
 en el listener interno separado de user-management, no en el puerto 8080. El chart no publica
 ninguna ruta a ese listener; el puerto público devuelve 404 para esas rutas. Mantenga su Service
 interno. Los perfiles Go están deshabilitados por defecto y usan otro listener de loopback al
@@ -41,7 +41,7 @@ habilitarlos; consulte [Perfilar un servicio](./observability.md#profiling).
 ## Techo de autoridades de los tokens de servicio {#service-token-ceiling}
 
 Desde v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` tiene el valor
-predeterminado `enforce`. User-management compara cada solicitud de emisión válida y autenticada
+predeterminado `enforce`. Rige solo la emisión con secreto compartido (`/auth/service-token`); la emisión ligada a un área (`/auth/area-service-token`, usada por el área de automatización) aplica siempre su techo. User-management compara cada solicitud de emisión válida y autenticada
 con el secreto compartido con las autoridades permitidas al llamante y registra el veredicto en
 `devicechain_usermanagement_service_token_checks_total{caller,verdict}`. Una solicitud que supera
 el techo del llamante, que pide la autoridad comodín o que procede de un llamante desconocido

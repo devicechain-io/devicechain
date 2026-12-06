@@ -55,7 +55,7 @@ func newRolloutFenceCommand(
 	const raiseExitHelp = statusExitHelp + " A raise exits with 3 when process evidence blocks it, 4 when writers are busy, 5 when the database refuses a floor decrease, and 6 when guards have not acknowledged the pending epoch."
 	root := &cobra.Command{
 		Use:   "rollout-fence",
-		Short: "Inspect an instance's protocol floors",
+		Short: "Preview. Inspect an instance's protocol floors",
 		Long:  "Inspect an instance's protocol floors.\n\n" + statusExitHelp,
 	}
 	root.PersistentFlags().StringVar(&instance, "instance", "", "Instance ID")
@@ -102,8 +102,8 @@ func newRolloutFenceCommand(
 
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show floors, process evidence and blockers for the next protocol level",
-		Long:  "Show floors, process evidence and blockers for the next protocol level.\n\n" + statusExitHelp,
+		Short: "Preview. Show floors, process evidence and blockers for the next protocol level",
+		Long:  "Preview. Show floors, process evidence and blockers for the next protocol level.\n\n" + statusExitHelp,
 	}
 	configure(statusCmd, func(cmd *cobra.Command, machine bool, args []string) error {
 		if err := validateFenceCommandArgs(cmd, args, instance); err != nil {
