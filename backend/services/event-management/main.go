@@ -638,6 +638,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 						API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
 						Ceiling: ceiling,
 					}
+					// Built here, once per process: the probe runs per start, and a collector
+					// registered twice panics.
+					replayResolverProbeState = newReplayResolverProbeState()
 				}
 			}
 			return wireUsage(ctx)

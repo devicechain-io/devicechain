@@ -11,11 +11,25 @@ import (
 	"github.com/devicechain-io/dc-event-management/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	nats "github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
-func runReplayResolverProbe(ctx context.Context) {
-	state := Microservice.NewGaugeVec("failed_replay_resolver_probe_failed",
+// replayResolverProbeState is built on the initialize path, alongside the replay worker it
+// reports on, and only read by runReplayResolverProbe, which runs on every start.
+var replayResolverProbeState *prometheus.GaugeVec
+
+func newReplayResolverProbeState() *prometheus.GaugeVec {
+	return Microservice.NewGaugeVec("failed_replay_resolver_probe_failed",
 		"Whether the last dedicated replay resolver probe failed, by reason", []string{"reason"})
+}
+
+func runReplayResolverProbe(ctx context.Context) {
+	state := replayResolverProbeState
+	if state == nil {
+		// The replay worker is built together with this gauge; a start without one has no
+		// probe to report.
+		return
+	}
 	permission := state.WithLabelValues("permission")
 	dependency := state.WithLabelValues("dependency")
 	tick := time.NewTicker(30 * time.Second)
