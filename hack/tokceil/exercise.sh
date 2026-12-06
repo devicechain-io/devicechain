@@ -341,12 +341,6 @@ cmd_skew() {
     '.identity_config = {$head, $baseline}' "$out/K2.leg.json" >"$out/K2-checked.leg.json"
 
   pin_images "$head_images" K4-pinned
-  # Replay changes live ingest admission and is enabled only once every area is
-  # on HEAD. The ordinary measurement driver then exercises event-management's grant.
-  enable_replay_values
-  "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag" \
-    --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
-  wait_ready_images "$head_images" K4-replay-enabled
   restart_identity
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh

@@ -40,27 +40,30 @@ habilitarlos; consulte [Perfilar un servicio](./observability.md#profiling).
 
 ## Techo de autoridades de los tokens de servicio {#service-token-ceiling}
 
-En v1.12, `functionalAreas.user-management.serviceTokenCeilingMode` tiene el valor
-predeterminado `observe`. User-management compara cada solicitud de emisión válida y
-autenticada con el secreto compartido con las autoridades permitidas al llamante, registra el
-veredicto y emite el token como antes. El chart configura `DC_SERVICE_TOKEN_CEILING_MODE` solo en
-user-management. El servicio lo lee al arrancar, registra el modo efectivo y publica
-`devicechain_usermanagement_service_token_ceiling_mode{mode="observe"}` (o `mode="enforce"`) con valor 1.
+Desde v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` tiene el valor
+predeterminado `enforce`. User-management compara cada solicitud de emisión válida y autenticada
+con el secreto compartido con las autoridades permitidas al llamante y registra el veredicto en
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. Una solicitud que supera
+el techo del llamante, que pide la autoridad comodín o que procede de un llamante desconocido
+devuelve HTTP 403 con el código `SERVICE_TOKEN_CEILING_VIOLATION` y ningún token. Los tokens ya
+emitidos siguen siendo válidos hasta su vencimiento habitual.
 
-Mantén `observe` durante la actualización progresiva. Antes de activar la aplicación del techo,
-captura `devicechain_usermanagement_service_token_checks_total{caller,verdict}` en cada réplica de
-user-management durante una ventana de tráfico en GKE y un simulacro de actualización de v1.11 a v1.12.
-Ejercita las rutas de emisión de cada llamante y ten en cuenta los reinicios de las réplicas.
-Exige un aumento de `within_ceiling` para cada llamante e investiga cualquier aumento de
-`over_ceiling`, `wildcard` o `unknown_caller`.
+El chart configura `DC_SERVICE_TOKEN_CEILING_MODE` solo en user-management. El servicio lo lee al
+arrancar, registra el modo efectivo y publica
+`devicechain_usermanagement_service_token_ceiling_mode{mode="enforce"}` (o `mode="observe"`) con valor 1.
+Comprueba el indicador en cada réplica después de un cambio.
 
-Cuando las pruebas confirmen que todos los llamantes legítimos respetan sus techos y todas las
-réplicas de user-management que sirven tráfico ejecuten v1.12, cambia el valor de Helm a
-`enforce` y despliega de nuevo user-management. Comprueba el indicador del modo en cada réplica.
-Una solicitud que supera el techo del llamante, que pide la autoridad comodín o que procede de un
-llamante desconocido devuelve HTTP 403 con el código `SERVICE_TOKEN_CEILING_VIOLATION`.
-Los tokens ya emitidos siguen siendo válidos hasta su vencimiento habitual. Para volver a observar,
-cambia el valor a `observe` y despliega de nuevo user-management.
+Cada servicio de DeviceChain pide solo autoridades dentro de su propio techo, y un servicio de
+v1.12 no pide nada que un user-management de v1.13 rechace, así que la actualización progresiva no
+necesita preparación. Si ejecutas un servicio modificado, un área duplicada con otro nombre o
+cualquier otra cosa que emita tokens con el secreto compartido, revisa el contador en v1.12 antes
+de actualizar: cualquier aumento de `over_ceiling`, `wildcard` o `unknown_caller` es una emisión que
+v1.13 rechaza.
+
+`observe` conserva el comportamiento de v1.12: el veredicto se registra y el token se emite de todos
+modos. Para conservarlo, cambia el valor a `observe` (por ejemplo, en un overlay de `dcctl --values`)
+y despliega de nuevo user-management; vuelve a `enforce`, o elimina el valor, para aplicar el techo
+otra vez.
 
 ## Su propia entrada o perímetro {#edge-rule}
 
