@@ -284,7 +284,7 @@ type DeviceCapabilityDiscovery struct {
 // DiscoverDeviceCapabilities resolves the device's currently active profile
 // version and bindings in a single tenant-local read.
 func (api *Api) DiscoverDeviceCapabilities(ctx context.Context, token string) (*DeviceCapabilityDiscovery, error) {
-	tenant, ok := core.TenantFromContext(ctx)
+	_, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return nil, core.ErrNoTenant
 	}
@@ -294,14 +294,21 @@ func (api *Api) DiscoverDeviceCapabilities(ctx context.Context, token string) (*
 		VersionID     sql.NullInt64
 		Snapshot      datatypes.JSON
 	}
-	err := api.RDB.DB(ctx).Raw(`
-SELECT p.token AS profile_token, p.active_version, pv.id AS version_id, pv.snapshot
-FROM devices d
-JOIN device_types dt ON dt.id = d.device_type_id AND dt.tenant_id = d.tenant_id AND dt.deleted_at IS NULL
-JOIN device_profiles p ON p.id = dt.profile_id AND p.tenant_id = dt.tenant_id AND p.deleted_at IS NULL
-LEFT JOIN device_profile_versions pv ON pv.device_profile_id = p.id AND pv.version = p.active_version
-    AND pv.tenant_id = p.tenant_id AND pv.deleted_at IS NULL
-WHERE d.tenant_id = ? AND d.token = ? AND d.deleted_at IS NULL`, tenant, token).Scan(&row).Error
+	// The model query injects the tenant predicate on devices; every joined table also
+	// equates its tenant column, so the statement is tenant-safe by the query itself
+	// (hack/check-raw-joins.sh).
+	err := api.RDB.DB(ctx).Model(&Device{}).
+		Select("device_profiles.token AS profile_token, device_profiles.active_version AS active_version, "+
+			"device_profile_versions.id AS version_id, device_profile_versions.snapshot AS snapshot").
+		Joins("JOIN device_types ON device_types.id = devices.device_type_id AND device_types.tenant_id = devices.tenant_id "+
+			"AND device_types.deleted_at IS NULL").
+		Joins("JOIN device_profiles ON device_profiles.id = device_types.profile_id AND device_profiles.tenant_id = device_types.tenant_id "+
+			"AND device_profiles.deleted_at IS NULL").
+		Joins("LEFT JOIN device_profile_versions ON device_profile_versions.device_profile_id = device_profiles.id "+
+			"AND device_profile_versions.version = device_profiles.active_version "+
+			"AND device_profile_versions.tenant_id = device_profiles.tenant_id AND device_profile_versions.deleted_at IS NULL").
+		Where("devices.token = ?", token).
+		Scan(&row).Error
 	if err != nil || !row.ActiveVersion.Valid {
 		return nil, err
 	}

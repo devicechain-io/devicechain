@@ -6043,11 +6043,15 @@ enum SemanticPack {
 
 """Preview. The capability roles exposed by a device's effective profile version."""
 type DeviceCapabilityDiscovery {
+    """Token of the device profile the device's type adopts."""
     profileToken: String!
+    """The published profile version the bindings were read from (the profile's active version)."""
     profileVersion: Int!
+    """The capability roles bound on that published version, each with its concrete endpoint."""
     capabilityBindings: [ProfileCapabilityBinding!]!
 }
 
+"""Preview. The part a capability plays on a profile: a value the device is told, or a value it reports."""
 enum ProfileCapabilityRole {
     """A writable value declared as a profile configuration key."""
     SETPOINT
@@ -6055,8 +6059,11 @@ enum ProfileCapabilityRole {
     MEASURE
 }
 
+"""Preview. The kind of profile declaration a capability role is bound to."""
 enum ProfileCapabilityEndpointKind {
+    """The role is bound to a declared configuration key."""
     CONFIGURATION_KEY
+    """The role is bound to a declared metric."""
     METRIC
 }
 
@@ -6064,20 +6071,29 @@ enum ProfileCapabilityEndpointKind {
 type ProfileCapabilityBinding {
     """Expanded capability IRI."""
     capabilityIri: String!
+    """The role the endpoint plays for the capability."""
     role: ProfileCapabilityRole!
+    """Key of the profile's configuration key or metric that carries the role."""
     endpointKey: String!
+    """Whether endpointKey names a configuration key or a metric."""
     endpointKind: ProfileCapabilityEndpointKind!
+    """Value type of the bound endpoint, as declared on the profile."""
     valueType: String!
     """Canonical UCUM unit."""
     unit: String!
+    """Id of the vocabulary pack that defines the capability."""
     packId: String!
+    """Version of that vocabulary pack the binding was validated against."""
     packVersion: String!
 }
 
+"""Preview. One capability role to bind on a profile draft."""
 input ProfileCapabilityBindingInput {
     """Capability IRI or CURIE from an enabled vocabulary."""
     capability: String!
+    """The role the endpoint plays for the capability."""
     role: ProfileCapabilityRole!
+    """Key of the profile's declared configuration key or metric that carries the role."""
     endpointKey: String!
     """Optional canonical UCUM unit. Omission uses the capability's unit."""
     unit: String
@@ -7175,7 +7191,10 @@ type Query {
     Returns null when there is no live device with that token and an active profile.
     Requires unscoped device:read.
     """
-    deviceCapabilityDiscovery(deviceToken: String!): DeviceCapabilityDiscovery
+    deviceCapabilityDiscovery(
+        """Token of the device to discover."""
+        deviceToken: String!
+    ): DeviceCapabilityDiscovery
     """The token's current deletion generation and quarantine state, or null when no deletion record exists. Requires device:write."""
     deviceTokenQuarantine(
         """The device token whose deletion record to look up."""
@@ -8720,8 +8739,11 @@ type Mutation {
     Pass an empty list to clear them. Requires unscoped device:write and enabled authoring.
     """
     setDeviceProfileCapabilityBindings(
+        """Token of the profile to change."""
         token: String!
+        """The profile's current capability-binding revision; a stale value is refused."""
         expectedRevision: Int!
+        """The complete replacement list of draft bindings. An empty list clears them."""
         bindings: [ProfileCapabilityBindingInput!]!
     ): DeviceProfile
     """
