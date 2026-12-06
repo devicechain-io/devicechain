@@ -423,6 +423,11 @@ var tableSweepExemptions = map[string]string{
 		"instance sentinel. Nothing in user-management writes a tenant-scoped secret, so no " +
 		"tenant can own a row here. The table carries tenant_id only because it is core's shared " +
 		"secret-store table, which the other secret-store areas do fill per tenant.",
+	"device-management.secrets": "device-management's secret store holds only INSTANCE-scoped rows — " +
+		"the sealed bulk-change evidence registry and signing-key seeds, whose tenant_id is the empty " +
+		"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
+		"can own a row here. The table carries tenant_id only because it is core's shared " +
+		"secret-store table.",
 	"ai-inference.secrets": "ai-inference's secret store holds only INSTANCE-scoped rows — an AI " +
 		"provider's write-only API key, keyed by AIProviderSecretRef (scope instance, tenant_id the " +
 		"empty instance sentinel). Providers are instance-wide, operator-managed records; nothing in " +
