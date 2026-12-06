@@ -6,7 +6,10 @@
 package model
 
 import (
+	"context"
 	"crypto/x509"
+	"encoding/pem"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestX509RetirementPostgresSurvivesDeviceDeleteAndQuarantine(t *testing.T) {
@@ -85,4 +89,100 @@ func TestX509RetirementPostgresSurvivesDeviceDeleteAndQuarantine(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ProvisionCreated, recreated.Outcome)
 	require.Equal(t, created.DeviceToken, recreated.DeviceToken)
+}
+
+// A retirement that commits while an enrollment of the same certificate waits on the pin's
+// unique index must still refuse that enrollment. The enrollment cannot see the retirement before
+// its insert (it is not committed yet); the insert then waits for the retirement to remove the
+// old pin, and only a recheck AFTER the insert can see the retirement and roll the new pin back.
+//
+// The interleaving is forced: a transaction holds the retirement uncommitted, the enrollment is
+// observed blocked on that transaction at its INSERT, and only then does the retirement commit.
+// A check moved back before the insert, or dropped, enrolls the retired certificate here.
+func TestX509EnrollmentRechecksRetirementAfterWaitingOnThePinInsert(t *testing.T) {
+	f := newPgCertFixture(t)
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{
+		Enabled:          dcgraphql.OptionalBoolOf(true),
+		RetireOnFirstUse: dcgraphql.OptionalBoolOf(true),
+	})
+	require.NoError(t, err)
+	f.api.SessionKicker = nil
+	first := newPki(t, f.ca, pkiOpts{cn: "retired-during-enrollment", notAfter: time.Now().Add(2 * time.Hour)})
+	created, err := f.registerLeaf(first)
+	require.NoError(t, err)
+	renewed, err := f.registerLeaf(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName))
+	require.NoError(t, err)
+	require.Equal(t, ProvisionRenewed, renewed.Outcome)
+	fingerprint := x509trust.Fingerprint(first.cert)
+	var owner Device
+	require.NoError(t, f.api.RDB.DB(f.ctx).Where("token = ?", created.DeviceToken).Take(&owner).Error)
+	var predecessor DeviceCredential
+	require.NoError(t, f.api.RDB.DB(f.ctx).Where("device_id = ? AND credential_id = ?", owner.ID, fingerprint).
+		Take(&predecessor).Error)
+	target, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "enroll-target", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+
+	// The retirement, held uncommitted with the old pin already removed.
+	holder := f.api.RDB.DB(f.ctx).Begin()
+	require.NoError(t, holder.Error)
+	committed := false
+	t.Cleanup(func() {
+		if !committed {
+			holder.Rollback()
+		}
+	})
+	var holderPid int
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&holderPid).Error)
+	var anchor DeviceTrustAnchor
+	require.NoError(t, holder.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ?", f.anchor.ID).Take(&anchor).Error)
+	require.NoError(t, f.api.retireX509Predecessor(holder, &anchor, &owner, predecessor.ID, time.Now().UTC(), false))
+
+	leafPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: first.cert.Raw}))
+	anchorToken := f.anchor.Token
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
+			Token: "pin-during-retirement", DeviceToken: target.Token, CredentialType: string(CredentialX509Certificate),
+			TrustAnchorToken: &anchorToken, CertificatePem: &leafPEM, Enabled: true,
+		})
+		done <- err
+	}()
+	waitForPinInsertBlockedBy(t, f.api.RDB.DB(core.WithSystemContext(context.Background())), holderPid, done)
+
+	require.NoError(t, holder.Commit().Error)
+	committed = true
+	select {
+	case err = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the enrollment never finished after the retirement committed")
+	}
+	require.ErrorIs(t, err, ErrProvisioningRevoked, "a certificate retired while its pin insert waited was enrolled")
+	var pins int64
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceCredential{}).Where("credential_id = ?", fingerprint).Count(&pins).Error)
+	require.Zero(t, pins, "the retired certificate is still pinned")
+}
+
+// waitForPinInsertBlockedBy returns once a backend's INSERT into device_credentials waits on a
+// lock holder holds. It fails if the enrollment finishes first: it did not reach the wait.
+func waitForPinInsertBlockedBy(t *testing.T, db *gorm.DB, holder int, done <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("the enrollment finished without waiting on the retirement's pin delete: %v", err)
+		default:
+		}
+		var queries []string
+		require.NoError(t, db.Raw(`SELECT query FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))`, holder).
+			Scan(&queries).Error)
+		for _, q := range queries {
+			if strings.HasPrefix(strings.TrimSpace(q), "INSERT INTO ") && strings.Contains(q, `"device_credentials"`) {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the enrollment never waited at its pin insert; the interleaving under test was never built")
 }

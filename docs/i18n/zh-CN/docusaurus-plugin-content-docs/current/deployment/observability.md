@@ -777,7 +777,7 @@ UPDATE "event-management".calculated_backfills
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
 | `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
-| `projection.deviceAffinity` | `off` | 启动时读取。v1.12 尚不支持设备亲和性，因此会拒绝 `on`。从 v1.11 滚动升级期间请省略此键。 |
+| `projection.deviceAffinity` | `off` | 启动时读取。请保持 `off`：v1.13 仍会拒绝以 `on` 提供服务，因为本版本不含按设备划分的写入器。从 v1.11 滚动升级期间请省略此键。 |
 | `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
 
@@ -791,7 +791,7 @@ UPDATE "event-management".calculated_backfills
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
 
-`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；本版本中尚不能提供服务）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
+`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；v1.13 中尚不能提供服务，因此该告警在本版本中处于休眠状态）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
 
 ## 复制 {#replication}
 

@@ -38,7 +38,7 @@ func TestTheChartMarksEveryAreaPodAsFenceReady(t *testing.T) {
 	require.GreaterOrEqual(t, marked, 10, "the full profile renders every area")
 }
 
-func fenceActivationCluster(instance string, oldPodPhase corev1.PodPhase) *fake.Clientset {
+func fenceActivationCluster(instance string, oldPodPhase corev1.PodPhase, oldPodStatus ...func(*corev1.PodStatus)) *fake.Clientset {
 	ns := InstanceNamespace(instance)
 	controller := true
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "automation", Namespace: ns, UID: "dep-automation"}}
@@ -71,9 +71,15 @@ func fenceActivationCluster(instance string, oldPodPhase corev1.PodPhase) *fake.
 		pod("automation-finished", oldSet, false, corev1.PodSucceeded, nil),
 	}
 	if oldPodPhase != "" {
-		objects = append(objects,
+		for _, p := range []*corev1.Pod{
 			pod("automation-old", oldSet, false, oldPodPhase, nil),
-			pod("event-sources-old", esSet, false, oldPodPhase, nil))
+			pod("event-sources-old", esSet, false, oldPodPhase, nil),
+		} {
+			for _, mutate := range oldPodStatus {
+				mutate(&p.Status)
+			}
+			objects = append(objects, p)
+		}
 	}
 	return fake.NewSimpleClientset(objects...)
 }
@@ -105,6 +111,26 @@ func TestTheFenceWaitsForEveryAreaPodToBeReady(t *testing.T) {
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, []string{"automation-old", "event-sources-old"}, refused.Pods)
 			require.Zero(t, opened, "nothing is installed beside a Pod that would refuse it")
+		})
+	}
+
+	// Failed is not finished when the control plane failed the Pod for a lost node: the
+	// process may still be running there. Either signal keeps the Pod counted as live.
+	for name, mark := range map[string]func(*corev1.PodStatus){
+		"NodeLost": func(s *corev1.PodStatus) { s.Reason = "NodeLost" },
+		"DeletionByPodGC": func(s *corev1.PodStatus) {
+			s.Conditions = append(s.Conditions, corev1.PodCondition{
+				Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByPodGC"})
+		},
+	} {
+		t.Run("an earlier release's Pod Failed with "+name, func(t *testing.T) {
+			opened = 0
+			kube := fenceActivationCluster(instance, corev1.PodFailed, mark)
+			err := activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{})
+			var refused *ErrRolloutFenceEarlierPods
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, []string{"automation-old", "event-sources-old"}, refused.Pods)
+			require.Zero(t, opened, "nothing is installed beside a Pod whose node was lost")
 		})
 	}
 

@@ -1,0 +1,9 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# actionlint configuration. The one self-hosted runner label this repository uses:
+# dc-drill-perf runs ONLY .github/workflows/intent-cost-nightly.yml from refs/heads/main
+# (its org runner group is restricted to that workflow); see that file's header.
+self-hosted-runner:
+  labels:
+    - dc-drill-perf

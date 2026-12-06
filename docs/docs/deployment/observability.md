@@ -1382,7 +1382,7 @@ it is merged again on its own.
 | --- | --- | --- |
 | `projection.writers` | `4` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
 | `projection.coalesceWindowMillis` | `0` | Maximum collection window to fold repeated events for the same tenant and device across batches on one replica. Accepts `0`–`500` ms. Set `150` for a short window or `0` for standard batching. |
-| `projection.deviceAffinity` | `off` | Startup setting. v1.12 refuses `on` because affinity is not yet supported. Omit the key during a rolling upgrade from v1.11. |
+| `projection.deviceAffinity` | `off` | Startup setting. Keep it `off`: v1.13 still refuses to serve with `on`, because the per-device writers are not in this build. Omit the key during a rolling upgrade from v1.11. |
 | `projection.maxBatch` | `64` | Most deliveries collected in each input batch, from `1` to `64`. `1` collects one delivery at a time. Coalescing can fold members from several input batches. |
 | `projection.lingerMillis` | `10` | How long a writer waits for more events before merging a batch that is not full, up to `1000`. The writers take turns receiving a batch, so the wait fills one batch at the replica's whole rate. A writer that finds events waiting does not wait. `0` merges what is already waiting. |
 
@@ -1425,7 +1425,7 @@ Check the database, and the `device-state` log for `Giving up on`, which names t
 device.
 
 `ProjectionRelaySourceDataLoss` (critical) exists only on an instance with device-state affinity
-turned on (`projection.deviceAffinity`, off by default; it cannot serve in this release). It fires
+turned on (`projection.deviceAffinity`, off by default; it cannot serve in v1.13, so this alert is dormant in this build). It fires
 when a resolved event the affinity relay had not yet checkpointed disappears from its source stream,
 through retention or a purge, and no recorded tenant erasure accounts for it. The relay stops that
 source instead of skipping work it never delivered. Check the source stream's retention and storage

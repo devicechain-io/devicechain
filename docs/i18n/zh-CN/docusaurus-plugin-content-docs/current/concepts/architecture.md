@@ -119,7 +119,7 @@ Operator 假定基础设施已经存在，负责 `Instance` 生命周期，而�
 - `device-management` 上的设备自注册端点（`POST /provisioning/{tenant}/register`）
 - `update-management` 上的更新制品上传（`PUT /updates/artifacts/{token}/content`）和下载（`GET /updates/download/{artifact}`）端点
 - `user-management` 上的租户徽标上传与下载端点（`/branding/logo`）
-- `user-management` 上供服务获取短期服务令牌的端点（`/auth/service-token`），在同一内部端口上提供，从不经过 Ingress
+- `user-management` 上供服务获取短期服务令牌的端点，在同一内部端口上提供，从不经过 Ingress：`/auth/service-token`（共享的服务密钥）和 `/auth/area-service-token`（区域绑定签发，自动化区域出示自己挂载的凭据）
 
 :::tip 动手试试
 

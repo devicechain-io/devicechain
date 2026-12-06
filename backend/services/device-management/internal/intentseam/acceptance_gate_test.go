@@ -326,3 +326,40 @@ func TestAcceptancePlantedBudgetsTurnEveryTimedRowRed(t *testing.T) {
 		t.Errorf("the planted budgets flagged %d of 8 timed rows: %v", len(timed), timed)
 	}
 }
+
+// minJudgingCPUs is the smallest host on which the FULL-scale cost gate and acceptance judge
+// their time budgets. Both put many statement streams in flight at once (the acceptance: two
+// processes of four evaluation workers, the ordinary-read loop and every Postgres backend
+// serving them; the cost gate's concurrency row: four digests and four walks beside the same
+// read), and the read's p99 is measured against its quiet baseline. On a host with fewer CPUs
+// than runnable streams the read waits for a CPU, and the gate measures the host's run queue,
+// not the seam. The evidence: on 4-vCPU hosted runners the run queue stood at 5-12 and the
+// read's p99 moved from ~0.7 ms to 6-7 ms in every full run, while the same code passed on a
+// 14-CPU workstation; 12 covers the streams the runs keep in flight.
+const minJudgingCPUs = 12
+
+// hostTooSmallToJudge is the verdict on a host of nproc CPUs: nil when the full-scale gate can
+// judge there, else the failure. A full-scale run on a smaller host must FAIL, never skip:
+// a skipped nightly is green, and green would claim a measurement nothing made.
+func hostTooSmallToJudge(nproc int) error {
+	if nproc >= minJudgingCPUs {
+		return nil
+	}
+	return fmt.Errorf("host too small to judge: %d CPUs, the full-scale gate needs at least %d "+
+		"(fewer CPUs than statement streams in flight, so the time budgets would measure the run queue)", nproc, minJudgingCPUs)
+}
+
+func TestHostTooSmallToJudge(t *testing.T) {
+	for _, c := range []struct {
+		nproc int
+		red   bool
+	}{{1, true}, {4, true}, {minJudgingCPUs - 1, true}, {minJudgingCPUs, false}, {16, false}} {
+		err := hostTooSmallToJudge(c.nproc)
+		if (err != nil) != c.red {
+			t.Errorf("nproc=%d: got %v, want red=%v", c.nproc, err, c.red)
+		}
+		if err != nil && !strings.Contains(err.Error(), "host too small to judge") {
+			t.Errorf("nproc=%d: the failure must say %q: %v", c.nproc, "host too small to judge", err)
+		}
+	}
+}

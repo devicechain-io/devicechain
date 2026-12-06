@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,6 +133,9 @@ func seedCost(t *testing.T) *costFixture {
 
 func buildCostFixture(t *testing.T) (*costFixture, error) {
 	sc := costScaleFromEnv(t)
+	if err := judgeHost(t, newCostReport(t), "cost"); err != nil && sc.full {
+		return nil, err
+	}
 	api := costSeamApi(t)
 	db := api.RDB.Database
 	if err := db.Exec(`CREATE TABLE IF NOT EXISTS public.intentseam_cost_fixture (
@@ -410,6 +414,21 @@ func (r *costReport) record(t *testing.T, name string, fields map[string]any, pl
 			t.Fatal(err)
 		}
 	}
+}
+
+// judgeHost records the host's CPU count in results.jsonl (case "host") and returns the
+// hostTooSmallToJudge verdict. Every run records it; the full-scale runs fail on it, before
+// their fixture is seeded, so too small a host fails in seconds with the reason, not after an hour.
+func judgeHost(t *testing.T, rep *costReport, gate string) error {
+	t.Helper()
+	n := runtime.NumCPU()
+	err := hostTooSmallToJudge(n)
+	fields := map[string]any{"gate": gate, "nproc": n, "gomaxprocs": runtime.GOMAXPROCS(0), "minNproc": minJudgingCPUs, "judged": err == nil}
+	if err != nil {
+		fields["finding"] = err.Error()
+	}
+	rep.record(t, "host", fields, nil)
+	return err
 }
 
 func timed(f func()) time.Duration {
