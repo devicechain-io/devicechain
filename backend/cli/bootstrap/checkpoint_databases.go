@@ -97,7 +97,7 @@ func (d checkpointDatabases) primarySQL(ctx context.Context, cluster *unstructur
 func (d checkpointDatabases) archive(ctx context.Context, namespace, store, server string) (backup.DatabasePoint, checkpointArchive, error) {
 	var point backup.DatabasePoint
 	var archive checkpointArchive
-	if server == "" || strings.ContainsAny(server, "/\\") || server == "." || server == ".." {
+	if strings.Trim(server, ".") == "" || strings.ContainsAny(server, "/\\") {
 		return point, archive, fmt.Errorf("invalid Barman server name")
 	}
 	location, err := readObjectStore(ctx, d.dyn, namespace, store)
