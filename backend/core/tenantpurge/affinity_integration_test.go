@@ -26,8 +26,10 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	owner := rdb.QuoteIdentifier(fmt.Sprintf("purge_owner_%d", time.Now().UnixNano()))
 	legacyName := fmt.Sprintf("purge_legacy_%d", time.Now().UnixNano())
 	legacy := rdb.QuoteIdentifier(legacyName)
+	operatorOwner := rdb.QuoteIdentifier(fmt.Sprintf("purge_operator_%d", time.Now().UnixNano()))
 	require.NoError(t, db.Exec("CREATE ROLE "+owner).Error)
 	require.NoError(t, db.Exec("CREATE ROLE "+legacy).Error)
+	require.NoError(t, db.Exec("CREATE ROLE "+operatorOwner).Error)
 	require.NoError(t, db.Exec("GRANT CREATE ON DATABASE "+rdb.QuoteIdentifier(mgr.Microservice.InstanceId)+" TO "+owner).Error)
 	require.NoError(t, db.Exec(`GRANT USAGE ON SCHEMA "fence-memo" TO `+legacy).Error)
 	require.NoError(t, db.Exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "fence-memo" TO `+legacy).Error)
@@ -49,7 +51,7 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	}
 	for _, suffix := range ledgers {
 		table := `"device-state".projection_affinity_` + suffix
-		require.NoError(t, db.Exec(`CREATE TABLE `+table+` (tenant_id text PRIMARY KEY)`).Error)
+		require.NoError(t, db.Exec(`CREATE TABLE `+table+` (tenant_id varchar(128) PRIMARY KEY)`).Error)
 		require.NoError(t, db.Exec(`INSERT INTO `+table+` VALUES ('affinity-purge'), ('affinity-keep')`).Error)
 	}
 	for _, projection := range projections {
@@ -67,6 +69,20 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	for _, suffix := range shared {
 		require.NoError(t, db.Exec(`GRANT SELECT ON "device-state".projection_affinity_`+suffix+` TO `+legacy).Error)
 	}
+	// Use the ledger types so this overload is an exact match. The canary keeps
+	// normal equality semantics and records whether the sweep invoked it.
+	require.NoError(t, db.Exec(`GRANT USAGE, CREATE ON SCHEMA "device-state" TO `+operatorOwner).Error)
+	require.NoError(t, db.Exec("SET LOCAL ROLE "+operatorOwner).Error)
+	require.NoError(t, db.Exec(`CREATE FUNCTION "device-state".purge_test_equal(pg_catalog.varchar, pg_catalog.text)
+		RETURNS pg_catalog.bool LANGUAGE plpgsql AS $canary$
+		BEGIN
+			PERFORM pg_catalog.set_config('devicechain.test_purge_operator', 'called', true);
+			RETURN $1::pg_catalog.text OPERATOR(pg_catalog.=) $2;
+		END;
+		$canary$`).Error)
+	require.NoError(t, db.Exec(`CREATE OPERATOR "device-state".= (
+		FUNCTION = "device-state".purge_test_equal, LEFTARG = pg_catalog.varchar, RIGHTARG = pg_catalog.text
+	)`).Error)
 	require.NoError(t, db.Exec("SET LOCAL ROLE "+legacy).Error)
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
@@ -82,6 +98,9 @@ func TestProjectionAffinityPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, len(ledgers)+len(projections), res.Rows)
 	require.EqualValues(t, 1, res.Retained())
+	var operatorCalled bool
+	require.NoError(t, db.Raw(`SELECT COALESCE(pg_catalog.current_setting('devicechain.test_purge_operator', true) = 'called', false)`).Scan(&operatorCalled).Error)
+	require.False(t, operatorCalled, "the sweep resolved equality through the ledger schema")
 	res, err = tenantpurge.Residue(ctx, db, plan, "affinity-purge", epoch)
 	require.NoError(t, err)
 	require.Zero(t, res.Rows)

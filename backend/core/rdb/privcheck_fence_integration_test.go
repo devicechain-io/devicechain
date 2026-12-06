@@ -128,4 +128,21 @@ func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 		assert.Contains(t, err.Error(), "dc_rollout_fence.abort_raise(p_epoch bigint) (owned by "+
 			rdb.FenceOwnerRoleName(f.instance)+", which can log in")
 	})
+
+	t.Run("a role named after the fence owner sentinel", func(t *testing.T) {
+		f, install := fenceFixture(t)
+		install()
+		owner := rdb.QuoteIdentifier(rdb.FenceOwner)
+		// Keep the cluster-wide role and ownership change local to the fixture transaction.
+		tx := f.super.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { require.NoError(t, tx.Rollback().Error) })
+		fxExec(t, tx, `CREATE ROLE `+owner+` NOLOGIN`,
+			`ALTER FUNCTION dc_rollout_fence.abort_raise(bigint) OWNER TO `+owner,
+			`SET LOCAL SESSION AUTHORIZATION `+rdb.QuoteIdentifier(f.role))
+		_, err := rdb.VerifyRuntimePrivileges(context.Background(), tx, fxArea, fxManifest())
+		require.Error(t, err)
+		assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
+		assert.Contains(t, err.Error(), "dc_rollout_fence.abort_raise(p_epoch bigint) (owned by "+rdb.FenceOwner)
+	})
 }

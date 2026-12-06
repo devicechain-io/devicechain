@@ -28,3 +28,19 @@ func TestFenceOwnerRoleNameStaysOutOfTheReservedPrefix(t *testing.T) {
 	require.Equal(t, "prod_fence-own", FenceOwnerRoleName("prod"))
 	require.Equal(t, "_pg_fence-own", FenceOwnerRoleName("pg"))
 }
+
+func TestFenceDefinerApprovalRequiresTheInstanceOwner(t *testing.T) {
+	routine := affinityPurgeDefiner{
+		Database: "acme", Schema: "dc_rollout_fence", Signature: "abort_raise(p_epoch bigint)",
+		Owner: FenceOwnerRoleName("acme"), OwnerPrivate: true,
+	}
+	require.True(t, routine.approvedBySignature())
+	routine.OwnerLogin = true
+	require.False(t, routine.approvedBySignature())
+	routine.OwnerLogin = false
+	routine.OwnerPrivate = false
+	require.False(t, routine.approvedBySignature())
+	routine.OwnerPrivate = true
+	routine.Owner = FenceOwner
+	require.False(t, routine.approvedBySignature(), "a catalog role name cannot satisfy the fence owner policy")
+}
