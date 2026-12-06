@@ -50,47 +50,52 @@ func TestTheIncarnationRowIsReadOncePerDeviceNotPerEvent(t *testing.T) {
 	}
 }
 
-// The resolver already holds the predecessor when its token is withdrawn and reused, and the
-// withdrawal's device-by-token eviction reaches the memo. An eviction lost altogether is
-// TestADeviceByTokenEvictionRefusesTheWithdrawnDeviceInsideTheWindow's window, which
-// TestTheCurrentWindowIsShorterThanTheTokenQuarantine keeps shorter than any reuse.
 func TestResolveRefusesAWithdrawnDeviceWithAWarmGeneration(t *testing.T) {
-	rig := newCountingResolveRig(t, false, nil)
-	db := rig.db.WithContext(rig.ctx)
-	require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
-	var iproc InboundEventsProcessor
-	WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
-	rig.rez.deviceGeneration = iproc.deviceGeneration
-	rig.resolve(tempEvent("21"))
+	for _, scenario := range []string{"eviction lost", "resolver already holds the device"} {
+		t.Run(scenario, func(t *testing.T) {
+			rig := newCountingResolveRig(t, false, nil)
+			db := rig.db.WithContext(rig.ctx)
+			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
+			var iproc InboundEventsProcessor
+			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
+			rig.rez.deviceGeneration = iproc.deviceGeneration
+			rig.resolve(tempEvent("21"))
 
-	old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
-	require.NoError(t, err)
-	require.Len(t, old, 1)
-	withdraw := func() {
-		require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
-		successor := &model.Device{DeviceTypeId: old[0].DeviceTypeId}
-		successor.Token = old[0].Token
-		mustCreate(t, db, successor, "successor")
-		require.NotEqual(t, old[0].ID, successor.ID)
-		opened := time.Now().Add(time.Hour)
-		require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
-			TenantId: old[0].TenantId, Token: old[0].Token, Generation: 1,
-			DeviceId: &successor.ID, OpenedAt: &opened,
-		}).Error)
-	}
+			old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
+			require.NoError(t, err)
+			require.Len(t, old, 1)
+			withdraw := func() {
+				require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
+				successor := &model.Device{DeviceTypeId: old[0].DeviceTypeId}
+				successor.Token = old[0].Token
+				mustCreate(t, db, successor, "successor")
+				require.NotEqual(t, old[0].ID, successor.ID)
+				opened := time.Now().Add(time.Hour)
+				require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
+					TenantId: old[0].TenantId, Token: old[0].Token, Generation: 1,
+					DeviceId: &successor.ID, OpenedAt: &opened,
+				}).Error)
+			}
 
-	rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
-		require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
-		withdraw()
-		rig.capi.EvictDeviceByToken(ctx, device.Token)
-		current, err := rig.capi.DevicesByToken(ctx, []string{device.Token})
-		require.NoError(t, err)
-		require.Len(t, current, 1)
-		require.NotEqual(t, device.ID, current[0].ID, "the lookup eviction succeeded")
-		return iproc.deviceGeneration(ctx, device, admitted)
+			if scenario == "eviction lost" {
+				withdraw()
+			}
+			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+				require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
+				if scenario != "eviction lost" {
+					withdraw()
+					rig.capi.EvictDeviceByToken(ctx, device.Token)
+					current, err := rig.capi.DevicesByToken(ctx, []string{device.Token})
+					require.NoError(t, err)
+					require.Len(t, current, 1)
+					require.NotEqual(t, device.ID, current[0].ID, "the lookup eviction succeeded")
+				}
+				return iproc.deviceGeneration(ctx, device, admitted)
+			}
+			_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
+			require.ErrorIs(t, err, errStaleDeviceIncarnation)
+		})
 	}
-	_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
-	require.ErrorIs(t, err, errStaleDeviceIncarnation)
 }
 
 type scriptedGenerations struct {
@@ -215,16 +220,16 @@ func TestTheMemoReadsAgainAfterItsTimeToLive(t *testing.T) {
 	require.Equal(t, 2, reads.reads)
 }
 
-// BenchmarkGenerationCheckWarmResolve measures one warm device's events through the resolver
-// with: no generation check; the incarnation read per event (memo=off); the memo with the
-// device's hold on its token checked per event, as v1.12 shipped it (memo=per-event-current);
-// and the memo as it runs now, both with every event inside one window and with the device
-// reporting at r40's rate (1,080 events in 15 minutes, one every 833 ms, on a clock the memo
-// reads). sqlstmts/op is the statements per event. The database is
-// in-memory SQLite, so the time is a floor: in production each statement is a network round
-// trip and the database's CPU.
+// BenchmarkGenerationCheckWarmResolve measures one warm device's events through ONE resolver:
+// no generation check; the full incarnation read per event (memo=off); the memo with the
+// device's hold on its token read by its own statement per event, as v1.12 shipped it
+// (memo=per-event-read); and the memo over the shared reads as wired now (memo=shared-reads).
+// With one resolver no two checks ever wait together, so the shared reads cost what the
+// per-event read did: one statement per event. That is the point of this arm — nothing is
+// kept — and BenchmarkDeviceCurrentReadsPool measures what a pool saves. sqlstmts/op is the
+// statements per event; the database is in-memory SQLite, so the time is a floor.
 func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
-	for _, arm := range []string{"check=none", "memo=off", "memo=per-event-current", "memo=on", "memo=on@r40-rate"} {
+	for _, arm := range []string{"check=none", "memo=off", "memo=per-event-read", "memo=shared-reads"} {
 		b.Run(arm, func(b *testing.B) {
 			rig := newBenchResolveRig(b, 0, nil)
 			if err := rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}); err != nil {
@@ -233,19 +238,13 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 			switch arm {
 			case "memo=off":
 				rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
-			case "memo=per-event-current", "memo=on", "memo=on@r40-rate":
-				memo := installDeviceGenerationMemo(rig.api, 0, 0)
-				switch arm {
-				case "memo=per-event-current":
-					memo.window = 0
-				case "memo=on@r40-rate":
-					clock := time.Now()
-					memo.now = func() time.Time {
-						clock = clock.Add(time.Second * 15 * 60 / 1080)
-						return clock
-					}
-				}
-				rig.rez.deviceGeneration = memo.check
+			case "memo=per-event-read":
+				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration,
+					perEventCurrentRead(rig.api), 0, 0).check
+			case "memo=shared-reads":
+				var iproc InboundEventsProcessor
+				WithDeviceGenerationCheck(rig.api, 0, 0)(&iproc)
+				rig.rez.deviceGeneration = iproc.deviceGeneration
 			}
 			rig.resolve(tempEvent("21"))
 			rig.resetCounters()
@@ -262,208 +261,14 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 	}
 }
 
-// countingCurrent is a scripted "does the device still hold its token" check that counts its
-// calls. during, when set, runs inside the call, before it answers.
-type countingCurrent struct {
-	calls  int
-	answer bool
-	err    error
-	during func()
-}
-
-func (c *countingCurrent) current(context.Context, *model.Device) (bool, error) {
-	c.calls++
-	if c.during != nil {
-		c.during()
-	}
-	return c.answer, c.err
-}
-
-func settledReads() *scriptedGenerations {
-	return &scriptedGenerations{answers: map[string]model.DeviceGeneration{"tok": {Settled: true}}}
-}
-
-// 🔴 THE R40 REGRESSION, BY COUNT: N events of one warm device cost no statement each. Every
-// event used to verify its device with a primary-key read (DeviceTokenIsCurrent), which was
-// half of device-management's CPU at 14k events/s and doubled the relational database's. The
-// memo is wired as WithDeviceGenerationCheck wires it, over the real cached decorator.
-func TestAWarmDeviceCostsNoStatementPerEvent(t *testing.T) {
-	const events = 50
-	rig := newCountingResolveRig(t, false, nil)
-	require.NoError(t, rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}))
-	var iproc InboundEventsProcessor
-	WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
-	rig.rez.deviceGeneration = iproc.deviceGeneration
-	rig.resolve(tempEvent("21"))
-	rig.resetCounters()
-	for i := 0; i < events; i++ {
-		rig.resolve(tempEvent("22"))
-	}
-	require.Empty(t, rig.statements(), "%d warm events of one device issued statements", events)
-}
-
-// The device's hold on its token is kept for deviceCurrentWindow and no longer: the check is
-// asked again once the window has passed, measured from when the kept answer's read STARTED.
-func TestTheCurrentAnswerIsKeptForItsWindowOnly(t *testing.T) {
-	reads, current := settledReads(), &countingCurrent{answer: true}
-	memo := newDeviceGenerationMemo(reads.read, current.current, 16, time.Hour)
-	clock := time.Now()
-	memo.now = func() time.Time { return clock }
-	check := func() {
-		t.Helper()
-		ok, err := memo.check(context.Background(), memoDevice(1, "tok"), clock)
-		require.NoError(t, err)
-		require.True(t, ok)
-	}
-	check()
-	require.Equal(t, 1, current.calls)
-	clock = clock.Add(deviceCurrentWindow - time.Nanosecond)
-	check()
-	require.Equal(t, 1, current.calls, "inside the window the kept answer is used")
-	clock = clock.Add(time.Nanosecond)
-	check()
-	require.Equal(t, 2, current.calls, "at the window the device is checked again")
-	require.Equal(t, 1, reads.reads, "the incarnation row is kept on its own time to live")
-}
-
-// A device that no longer holds its token, or a check that failed, is asked again on the next
-// event: only a "still current" is kept.
-func TestOnlyAStillCurrentAnswerIsKept(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		answer bool
-		err    error
-	}{{"not current", false, nil}, {"failed", true, errors.New("store down")}} {
-		t.Run(tc.name, func(t *testing.T) {
-			current := &countingCurrent{answer: tc.answer, err: tc.err}
-			memo := newDeviceGenerationMemo(settledReads().read, current.current, 16, time.Hour)
-			for i := 0; i < 2; i++ {
-				ok, err := memo.check(context.Background(), memoDevice(1, "tok"), time.Now())
-				require.False(t, ok && err == nil)
-			}
-			require.Equal(t, 2, current.calls)
-		})
-	}
-}
-
-// An unsettled incarnation is never kept, so neither is the check made beside it.
-func TestACurrentAnswerBesideAnUnsettledGenerationIsNotKept(t *testing.T) {
-	opened := time.Now()
-	reads := &scriptedGenerations{answers: map[string]model.DeviceGeneration{"tok": {OpenedAt: &opened}}}
-	current := &countingCurrent{answer: true}
-	memo := newDeviceGenerationMemo(reads.read, current.current, 16, time.Hour)
-	for i := 0; i < 2; i++ {
-		ok, err := memo.check(context.Background(), memoDevice(1, "tok"), opened.Add(time.Second))
-		require.NoError(t, err)
-		require.True(t, ok)
-	}
-	require.Equal(t, 2, current.calls)
-	require.Equal(t, 2, reads.reads)
-}
-
-// 🔴 A READ THAT OVERLAPPED AN EVICTION IS NOT KEPT. The check that started before a delete
-// committed can answer "current" after the delete's eviction ran; keeping it would serve the
-// deleted device for the whole window on an eviction that had already been delivered.
-func TestACurrentAnswerOverlappingAnEvictionIsNotKept(t *testing.T) {
-	for _, evict := range []string{"this token", "everything"} {
-		t.Run(evict, func(t *testing.T) {
-			current := &countingCurrent{answer: true}
-			reads := settledReads()
-			memo := newDeviceGenerationMemo(reads.read, current.current, 16, time.Hour)
-			current.during = func() {
-				current.during = nil
-				if evict == "this token" {
-					memo.evict("acme", "tok")
-				} else {
-					memo.clear()
-				}
-			}
-			for i := 0; i < 2; i++ {
-				ok, err := memo.check(context.Background(), memoDevice(1, "tok"), time.Now())
-				require.NoError(t, err)
-				require.True(t, ok)
-			}
-			require.Equal(t, 2, current.calls, "the overlapped answer was kept")
-			require.Equal(t, 2, reads.reads, "the overlapped incarnation read was kept")
-			_, _ = memo.check(context.Background(), memoDevice(1, "tok"), time.Now())
-			require.Equal(t, 2, current.calls, "an answer read with no eviction across it is kept")
-		})
-	}
-}
-
-// An eviction drops the kept answer at once: the token's own, or everything (a reconnect, a
-// tenant's erasure). Another token's eviction leaves it.
-func TestAnEvictionDropsTheKeptAnswer(t *testing.T) {
-	current := &countingCurrent{answer: true}
-	memo := newDeviceGenerationMemo(settledReads().read, current.current, 16, time.Hour)
-	check := func() {
-		t.Helper()
-		_, err := memo.check(context.Background(), memoDevice(1, "tok"), time.Now())
-		require.NoError(t, err)
-	}
-	check()
-	memo.evict("acme", "other")
-	check()
-	require.Equal(t, 1, current.calls)
-	memo.evict("acme", "tok")
-	check()
-	require.Equal(t, 2, current.calls)
-	memo.clear()
-	check()
-	require.Equal(t, 3, current.calls)
-}
-
-// 🔴 THE WINDOW IS SHORTER THAN THE QUARANTINE CAN EVER BE, on an instance that ends device
-// sessions. A deleted device's token is not reusable until at least TokenReuseSweepFloor after
-// its deletion committed, and a kept answer was read before that commit. So even with every
-// eviction lost, no answer kept for a deleted device outlives the deletion by enough to admit
-// anything for the token's next holder.
-func TestTheCurrentWindowIsShorterThanTheTokenQuarantine(t *testing.T) {
-	require.Positive(t, deviceCurrentWindow)
-	require.Less(t, deviceCurrentWindow, model.TokenReuseSweepFloor)
-}
-
-// 🔴 THE EVICTIONS REACH THE MEMO THROUGH THE DEVICE-BY-TOKEN CACHE, with nothing else
-// wired: a delete of the device's cached entry (here, and by broadcast on every replica)
-// drops the kept answer, so the next event of the withdrawn device is checked again and
-// refused inside the window. Planted control: the same withdrawal with the memo's clock held
-// and NO eviction is still accepted inside the window, which is the bound this test relies
-// on the eviction to beat; and it is refused once the window has passed.
-func TestADeviceByTokenEvictionRefusesTheWithdrawnDeviceInsideTheWindow(t *testing.T) {
-	for _, scenario := range []string{"evicted", "no eviction, inside the window", "no eviction, window passed"} {
-		t.Run(scenario, func(t *testing.T) {
-			rig := newCountingResolveRig(t, false, nil)
-			db := rig.db.WithContext(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
-			memo := installDeviceGenerationMemo(rig.api, 16, time.Hour)
-			clock := time.Now()
-			memo.now = func() time.Time { return clock }
-			rig.rez.deviceGeneration = memo.check
-			rig.resolve(tempEvent("21"))
-
-			old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
-			require.NoError(t, err)
-			require.Len(t, old, 1)
-			// Withdrawn behind every cache's back: the device row is gone and nothing told the
-			// memo, as when the delete was made on another replica.
-			require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
-
-			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
-				require.Equal(t, old[0].ID, device.ID, "the resolver holds the withdrawn device")
-				switch scenario {
-				case "evicted":
-					require.NoError(t, rig.caches.DeviceByToken.Delete(ctx, "acme|dev"))
-				case "no eviction, window passed":
-					clock = clock.Add(deviceCurrentWindow)
-				}
-				return memo.check(ctx, device, admitted)
-			}
-			_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
-			if scenario == "no eviction, inside the window" {
-				require.NoError(t, err, "control: inside the window with no eviction the kept answer stands")
-				return
-			}
-			require.ErrorIs(t, err, errStaleDeviceIncarnation)
-		})
+// perEventCurrentRead is v1.12's check: its own statement for every event.
+func perEventCurrentRead(api *model.Api) func(context.Context, *model.Device) (bool, error) {
+	return func(ctx context.Context, d *model.Device) (bool, error) {
+		tokens, err := api.CurrentDeviceTokens(ctx, d.TenantId, []uint{d.ID})
+		if err != nil {
+			return false, err
+		}
+		held, ok := tokens[d.ID]
+		return ok && held == d.Token, nil
 	}
 }

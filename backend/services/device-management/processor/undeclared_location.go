@@ -232,12 +232,3 @@ func (l *lruSet[V]) len() int {
 	defer l.mu.Unlock()
 	return l.order.Len()
 }
-
-// clear drops every entry. Like remove, it is not reflected in insertCount, so a caller that
-// reasons from insertCount must not use it.
-func (l *lruSet[V]) clear() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	clear(l.entries)
-	l.order.Init()
-}

@@ -137,13 +137,6 @@ const (
 	quarantineClockAllowance = 5 * time.Second
 )
 
-// TokenReuseSweepFloor is the least time between a token's withdrawal (its device's delete)
-// and the token's next holder, on an instance that ends device sessions (SessionKicker set):
-// the quarantine drains until its final sweep's kick has expired and the clock allowance has
-// passed (SweepSafeAfter), and an operator override is refused while it drains. Anything that
-// keeps "this device still holds its token" must keep it for less.
-const TokenReuseSweepFloor = quarantineKickLifetime + quarantineClockAllowance
-
 // advanceTokenDrain runs under the per-token lock. Sweep confirmations are
 // recorded by the delete follow-up and the background pass. A create does not
 // call it: it reads their progress from the row (checkDeviceTokenOnTx).

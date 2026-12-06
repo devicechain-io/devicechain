@@ -182,7 +182,7 @@ func TestDeviceTokenOverrideRequiresAuthorityAndCommitsAudit(t *testing.T) {
 	var invalidated []string
 	f.api.SetDeviceGenerationInvalidator(func(tenant, token string) {
 		invalidated = append(invalidated, tenant+"/"+token)
-	}, nil)
+	})
 	tenant, _ := core.TenantFromContext(f.ctx)
 	quarantineTestDelete(t, f, "retired")
 	require.Equal(t, []string{tenant + "/retired"}, invalidated)

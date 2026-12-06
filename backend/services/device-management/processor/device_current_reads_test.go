@@ -1,0 +1,398 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package processor
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+)
+
+// scriptedTokens is a currentTokensRead over a table the test edits. Each read is recorded
+// (tenant, the context's tenant, the IDs named) and, when gate is set, waits on it after taking
+// its snapshot of the table, so a test can act while a read is in flight.
+type scriptedTokens struct {
+	mu    sync.Mutex
+	rows  map[string]map[uint]string // tenant -> id -> token
+	reads []scriptedRead
+	err   error
+	// gate, when set, holds the reads of gateTenant ("" for any tenant).
+	gate       chan struct{}
+	gateTenant string
+	inside     chan struct{}
+}
+
+type scriptedRead struct {
+	tenant, ctxTenant string
+	ids               []uint
+}
+
+func newScriptedTokens() *scriptedTokens {
+	return &scriptedTokens{rows: map[string]map[uint]string{}}
+}
+
+func (s *scriptedTokens) set(tenant string, id uint, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rows[tenant] == nil {
+		s.rows[tenant] = map[uint]string{}
+	}
+	s.rows[tenant][id] = token
+}
+
+func (s *scriptedTokens) remove(tenant string, id uint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rows[tenant], id)
+}
+
+func (s *scriptedTokens) read(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
+	s.mu.Lock()
+	ctxTenant, _ := core.TenantFromContext(ctx)
+	s.reads = append(s.reads, scriptedRead{tenant: tenant, ctxTenant: ctxTenant, ids: append([]uint(nil), ids...)})
+	out := map[uint]string{}
+	for _, id := range ids {
+		if token, ok := s.rows[tenant][id]; ok {
+			out[id] = token
+		}
+	}
+	err, gate, inside := s.err, s.gate, s.inside
+	if s.gateTenant != "" && s.gateTenant != tenant {
+		gate = nil
+	}
+	s.mu.Unlock()
+	if gate != nil {
+		// The snapshot is taken: what changes now is not in this read's answer.
+		inside <- struct{}{}
+		<-gate
+	}
+	return out, err
+}
+
+func (s *scriptedTokens) holdNextRead() { s.holdNextReadOf("") }
+
+func (s *scriptedTokens) holdNextReadOf(tenant string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gate, s.gateTenant, s.inside = make(chan struct{}), tenant, make(chan struct{}, 1)
+}
+
+// release lets the held read answer, and stops holding the reads after it.
+func (s *scriptedTokens) release() {
+	s.mu.Lock()
+	gate := s.gate
+	s.gate = nil
+	s.mu.Unlock()
+	close(gate)
+}
+
+func (s *scriptedTokens) recorded() []scriptedRead {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]scriptedRead(nil), s.reads...)
+}
+
+func tenantDevice(tenant string, id uint, token string) *model.Device {
+	d := &model.Device{}
+	d.ID, d.TenantId, d.Token = id, tenant, token
+	return d
+}
+
+type checkResult struct {
+	current bool
+	err     error
+}
+
+func (r *deviceCurrentReads) asyncCheck(ctx context.Context, d *model.Device) <-chan checkResult {
+	out := make(chan checkResult, 1)
+	go func() {
+		current, err := r.check(ctx, d)
+		out <- checkResult{current, err}
+	}()
+	return out
+}
+
+// waitQueued waits until n checks of the tenant wait behind a running read.
+func (r *deviceCurrentReads) waitQueued(t *testing.T, tenant string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r.mu.Lock()
+		q := r.tenants[tenant]
+		got := 0
+		if q != nil {
+			got = len(q.waiting)
+		}
+		r.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d checks of %q queued, want %d", got, tenant, n)
+		}
+		runtime.Gosched()
+	}
+}
+
+func recv(t *testing.T, ch <-chan checkResult) checkResult {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check never answered")
+		return checkResult{}
+	}
+}
+
+// 🔴 THE INTERLEAVING THE REVIEW'S FINDING 2 NAMED, FOR THE DESIGN THAT REPLACES THE FENCE: a
+// read is in flight with the device still holding its token in its snapshot, the delete
+// commits, and THEN an event of that device is checked. The reviewed memo let that check be
+// answered by what was read before the delete; here it must wait for the next read, which
+// starts after it asked and sees the delete. The first check, asked before the delete, keeps
+// the answer of its own read, exactly as a per-event read that ran just before the delete did.
+func TestACheckAskedDuringAReadIsAnsweredOnlyByTheNextRead(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+
+	rows.holdNextRead()
+	before := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	<-rows.inside // the first read has its snapshot: the device holds its token
+
+	rows.remove("acme", 1) // the delete commits
+	after := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	reads.waitQueued(t, "acme", 1)
+	rows.release()
+
+	require.Equal(t, checkResult{current: true}, recv(t, before), "asked before the delete")
+	require.Equal(t, checkResult{current: false}, recv(t, after), "asked after the delete")
+	require.Len(t, rows.recorded(), 2)
+}
+
+// 🔴 THE SAVING: checks that wait together share ONE statement, each device named once. With a
+// read held, five more resolvers ask (one device twice); when it ends, one read answers all of
+// them.
+func TestChecksWaitingTogetherShareOneStatement(t *testing.T) {
+	rows := newScriptedTokens()
+	for id := uint(1); id <= 6; id++ {
+		rows.set("acme", id, "tok")
+	}
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	<-rows.inside
+	var waiting []<-chan checkResult
+	for _, id := range []uint{2, 3, 4, 5, 6, 2} {
+		waiting = append(waiting, reads.asyncCheck(context.Background(), tenantDevice("acme", id, "tok")))
+	}
+	reads.waitQueued(t, "acme", 6)
+	rows.release()
+
+	require.Equal(t, checkResult{current: true}, recv(t, first))
+	for _, ch := range waiting {
+		require.Equal(t, checkResult{current: true}, recv(t, ch))
+	}
+	got := rows.recorded()
+	require.Len(t, got, 2, "seven checks, two statements")
+	require.ElementsMatch(t, []uint{2, 3, 4, 5, 6}, got[1].ids, "each waiting device is named once")
+}
+
+// A tenant's checks are read with its own tenant in the context and never with another
+// tenant's: a read held for one tenant does not hold another's check, which runs its own.
+func TestTenantsAreNeverReadTogether(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	rows.set("other", 2, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextReadOf("acme")
+	acme := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	<-rows.inside
+
+	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("other", 2, "tok"))),
+		"another tenant's check does not wait on this tenant's read")
+	rows.release()
+	require.Equal(t, checkResult{current: true}, recv(t, acme))
+	for _, r := range rows.recorded() {
+		require.Equal(t, r.tenant, r.ctxTenant, "the read runs under its own tenant")
+	}
+	// The same ID under the wrong tenant is not that tenant's device.
+	require.Equal(t, checkResult{current: false}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("other", 1, "tok"))))
+}
+
+// A device that no longer exists, or that holds another token now, does not hold this one.
+func TestADeviceThatIsGoneOrRetokenedIsNotCurrent(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "renamed")
+	reads := newDeviceCurrentReads(rows.read)
+	ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	require.NoError(t, err)
+	require.False(t, ok, "retokened")
+	ok, err = reads.check(context.Background(), tenantDevice("acme", 9, "tok"))
+	require.NoError(t, err)
+	require.False(t, ok, "gone")
+	ok, err = reads.check(context.Background(), tenantDevice("acme", 1, "renamed"))
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+// An idle pool pays one read per check, as the per-event read did, and leaves nothing behind.
+func TestAnIdlePoolReadsOncePerCheck(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+	for i := 0; i < 3; i++ {
+		ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	require.Len(t, rows.recorded(), 3, "nothing is kept between checks")
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	require.Empty(t, reads.tenants)
+}
+
+// A failed read fails every check it was answering, never as "current", and the next read is
+// made afresh.
+func TestAFailedReadFailsItsChecksOnly(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+	boom := errors.New("boom")
+	rows.err = boom
+	ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	require.ErrorIs(t, err, boom)
+	require.False(t, ok)
+	rows.err = nil
+	ok, err = reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+// A check whose context ends stops waiting, and the queue it was in is still read and given
+// up: the next check is answered.
+func TestACancelledCheckDoesNotWedgeTheQueue(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "tok")
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
+	<-rows.inside
+	ctx, cancel := context.WithCancel(context.Background())
+	gone := reads.asyncCheck(ctx, tenantDevice("acme", 1, "tok"))
+	reads.waitQueued(t, "acme", 1)
+	cancel()
+	require.ErrorIs(t, recv(t, gone).err, context.Canceled)
+	rows.release()
+	require.Equal(t, checkResult{current: true}, recv(t, first))
+	require.Equal(t, checkResult{current: true}, recv(t, reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))))
+}
+
+// The model read the resolver uses: one statement, scoped to the tenant it is given, answering
+// each existing device's current token.
+func TestCurrentDeviceTokensReadsOneTenantInOneStatement(t *testing.T) {
+	rig := newCountingResolveRig(t, false, nil)
+	other := core.WithTenant(context.Background(), "other")
+	devs, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
+	require.NoError(t, err)
+	require.Len(t, devs, 1)
+	foreign := &model.Device{DeviceTypeId: devs[0].DeviceTypeId}
+	foreign.Token = "dev"
+	mustCreate(t, rig.db.WithContext(other), foreign, "other tenant's device")
+
+	rig.resetCounters()
+	tokens, err := rig.api.CurrentDeviceTokens(rig.ctx, "acme", []uint{devs[0].ID, foreign.ID, 999999})
+	require.NoError(t, err)
+	require.Equal(t, map[uint]string{devs[0].ID: "dev"}, tokens, "another tenant's device and a missing one are absent")
+	require.Len(t, rig.statements(), 1)
+}
+
+// spinFor busy-waits d, standing in for wall time a resolver or a statement takes. It does not
+// sleep: a sleep's granularity on some platforms is coarser than the times modelled here.
+func spinFor(d time.Duration) {
+	for start := time.Now(); time.Since(start) < d; {
+	}
+}
+
+// BenchmarkDeviceCurrentReadsPool measures the statements per event of a pool of
+// resolution.workers (10, the default) resolvers, each resolving events of distinct devices
+// (r40's fleet: 20,000 devices at one event every 833 ms each, so two events of one device are
+// never in flight together and nothing is saved by naming a device once). Each event spends
+// "work" in the rest of its resolution and then checks its device, whose statement takes
+// "read". per-event-read is v1.12 (one statement per check); shared-reads is the pool as wired
+// now. The times are modelled, not measured: what the benchmark reports is how many statements
+// the same events cost, sqlstmts/op.
+func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
+	const workers, fleet = 10, 20000
+	for _, shape := range []struct{ work, read time.Duration }{
+		{100 * time.Microsecond, 250 * time.Microsecond},
+		{1 * time.Millisecond, 250 * time.Microsecond},
+		{1 * time.Millisecond, 1 * time.Millisecond},
+	} {
+		for _, shared := range []bool{false, true} {
+			arm := "per-event-read"
+			if shared {
+				arm = "shared-reads"
+			}
+			b.Run("work="+shape.work.String()+"/read="+shape.read.String()+"/"+arm, func(b *testing.B) {
+				var mu sync.Mutex
+				statements := 0
+				read := func(_ context.Context, _ string, ids []uint) (map[uint]string, error) {
+					mu.Lock()
+					statements++
+					mu.Unlock()
+					spinFor(shape.read)
+					out := make(map[uint]string, len(ids))
+					for _, id := range ids {
+						out[id] = "tok"
+					}
+					return out, nil
+				}
+				check := func(ctx context.Context, d *model.Device) (bool, error) {
+					tokens, err := read(ctx, d.TenantId, []uint{d.ID})
+					return tokens[d.ID] == d.Token, err
+				}
+				if shared {
+					check = newDeviceCurrentReads(read).check
+				}
+				var next sync.Mutex
+				n := 0
+				take := func() (uint, bool) {
+					next.Lock()
+					defer next.Unlock()
+					if n >= b.N {
+						return 0, false
+					}
+					n++
+					return uint(n%fleet) + 1, true
+				}
+				b.ResetTimer()
+				var wg sync.WaitGroup
+				for w := 0; w < workers; w++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for id, ok := take(); ok; id, ok = take() {
+							spinFor(shape.work)
+							if current, err := check(context.Background(), tenantDevice("acme", id, "tok")); err != nil || !current {
+								b.Error("check failed")
+								return
+							}
+						}
+					}()
+				}
+				wg.Wait()
+				b.StopTimer()
+				b.ReportMetric(float64(statements)/float64(b.N), "sqlstmts/op")
+			})
+		}
+	}
+}
