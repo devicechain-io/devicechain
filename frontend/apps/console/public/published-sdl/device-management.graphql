@@ -268,6 +268,10 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     never changes.
     """
     configurationDeclaration: [ConfigurationKey!]!
+    """Preview. The draft capability roles. Publish the profile to make them effective."""
+    capabilityBindings: [ProfileCapabilityBinding!]!
+    """Revision for replacing the draft capability bindings. Starts at zero."""
+    capabilityBindingRevision: Int!
     """
     The profile's DRAFT payload decoder: the rules that turn a binary frame or a webhook's JSON
     into measurements, or null when none is saved. Like every draft field, it reaches devices
@@ -428,6 +432,8 @@ type DeviceProfileVersion {
     changes after publication.
     """
     configurationDeclaration: [ConfigurationKey!]!
+    """Preview. Capability roles frozen into this exact version. Older versions return an empty list."""
+    capabilityBindings: [ProfileCapabilityBinding!]!
     """
     The payload decoder frozen into this version, or null when it declared none, including
     every version published before decoders existed. It never changes after publication.
@@ -6017,6 +6023,8 @@ should tolerate a value it does not know.
 enum SemanticPack {
     """Brick (pack id brick): buildings, equipment and points."""
     BRICK
+    """Preview. DeviceChain lighting capability roles (pack id devicechain-lighting)."""
+    DEVICECHAIN_LIGHTING
     """The NGSI-LD core vocabulary (pack id ngsi-ld)."""
     NGSI_LD
     """SAREF for buildings (pack id s4bldg)."""
@@ -6031,6 +6039,48 @@ enum SemanticPack {
     SDM_PARKING
     """Smart Data Models, street lighting domain (pack id sdm-streetlighting)."""
     SDM_STREETLIGHTING
+}
+
+"""Preview. The capability roles exposed by a device's effective profile version."""
+type DeviceCapabilityDiscovery {
+    profileToken: String!
+    profileVersion: Int!
+    capabilityBindings: [ProfileCapabilityBinding!]!
+}
+
+enum ProfileCapabilityRole {
+    """A writable value declared as a profile configuration key."""
+    SETPOINT
+    """A reading declared as a profile metric."""
+    MEASURE
+}
+
+enum ProfileCapabilityEndpointKind {
+    CONFIGURATION_KEY
+    METRIC
+}
+
+"""The concrete, typed endpoint for one capability role."""
+type ProfileCapabilityBinding {
+    """Expanded capability IRI."""
+    capabilityIri: String!
+    role: ProfileCapabilityRole!
+    endpointKey: String!
+    endpointKind: ProfileCapabilityEndpointKind!
+    valueType: String!
+    """Canonical UCUM unit."""
+    unit: String!
+    packId: String!
+    packVersion: String!
+}
+
+input ProfileCapabilityBindingInput {
+    """Capability IRI or CURIE from an enabled vocabulary."""
+    capability: String!
+    role: ProfileCapabilityRole!
+    endpointKey: String!
+    """Optional canonical UCUM unit. Omission uses the capability's unit."""
+    unit: String
 }
 
 """A tenant's semantic configuration."""
@@ -7120,6 +7170,12 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """
+    Preview. Discover the bindings on a device's active published profile version.
+    Returns null when there is no live device with that token and an active profile.
+    Requires unscoped device:read.
+    """
+    deviceCapabilityDiscovery(deviceToken: String!): DeviceCapabilityDiscovery
     """The token's current deletion generation and quarantine state, or null when no deletion record exists. Requires device:write."""
     deviceTokenQuarantine(
         """The device token whose deletion record to look up."""
@@ -8659,6 +8715,15 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    Preview. Replace a profile's draft capability roles using its current revision.
+    Pass an empty list to clear them. Requires unscoped device:write and enabled authoring.
+    """
+    setDeviceProfileCapabilityBindings(
+        token: String!
+        expectedRevision: Int!
+        bindings: [ProfileCapabilityBindingInput!]!
+    ): DeviceProfile
     """
     Preview. Place a control hold on a device or a published group version, held by the caller
     until it expires, is renewed or is released. The hold records and refuses nothing in this
