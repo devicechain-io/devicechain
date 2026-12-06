@@ -4255,6 +4255,13 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      # TestResolvedLicensesAndNotices hashes the license of every module in the build list,
+      # test-only ones included, which a fresh runner cache does not hold. Fetched here, through
+      # the shared proxy fallback, rather than by the test mid-run (a dropped connection there
+      # failed it on #3581 and #3593). See hack/tui-audit-prefetch.sh.
+      - name: prefetch the audited dependency sources
+        run: hack/go-mod-download.sh --retry -- hack/tui-audit-prefetch.sh
+
       - name: terminal UI and install command tests (windows)
         working-directory: backend/cli
         run: |
