@@ -62,6 +62,8 @@ var (
 	InactivitySweepMetrics *core.PeriodicTaskMetrics
 	// DroppedEvicted is dropped_measurement_evicted_total, built once for the same reason.
 	DroppedEvicted prometheus.Counter
+	// AffinityRelayMetrics times an `on` pod's relay steps; nil while affinity is off.
+	AffinityRelayMetrics *core.ProcessorMetrics
 )
 
 func main() {
@@ -124,6 +126,7 @@ func newAffinityProjection() (projectionFactory, error) {
 	}
 	topology := affinity.NewRelayTopology(gate.instance, Microservice.InstanceConfiguration.Infrastructure.Nats.ShardGroups)
 	gate.topology = &topology
+	gate.activate = activateAffinity
 	AffinityGate = gate
 	return gate.components, nil
 }
@@ -143,6 +146,10 @@ func buildMetrics() {
 	DroppedEvicted = Microservice.NewCounter("dropped_measurement_evicted_total",
 		"Dropped-measurement records evicted because a device exceeded its bound of distinct (key, reason) pairs; the oldest last-seen goes first.")
 	InactivitySweepMetrics = Microservice.NewPeriodicTaskMetrics("inactivity_sweep")
+	AffinityRelayMetrics = nil
+	if AffinityGate != nil {
+		AffinityRelayMetrics = Microservice.NewProcessorMetrics("affinity_relay")
+	}
 }
 
 // wireDroppedEvictions points the Api's eviction report at dropped_measurement_evicted_total.
@@ -209,7 +216,13 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		}
 		StateProcessors = append(StateProcessors, sp)
 	}
+	return createFactConsumers(nmgr)
+}
 
+// createFactConsumers builds the ownership and deletion fact consumers, shared by the legacy
+// projection and an `on` pod: on the latter the Api routes each fact's mutation to the device's
+// bucket owner, and a non-owner defers it with a delayed nak.
+func createFactConsumers(nmgr *messaging.NatsManager) error {
 	// The device ownership-changed facts: a second, much quieter stream, consumed on its own
 	// so a backlog of events never delays a device leaving its old owner's view. How a fact
 	// and the device's events are ordered against each other is model/ownership.go's.
@@ -384,6 +397,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := StateProcessors.Start(ctx); err != nil {
 		return err
 	}
+	if AffinityRuntime != nil {
+		AffinityRuntime.start(ctx)
+	}
 	if err := OwnershipProcessor.Start(ctx); err != nil {
 		return err
 	}
@@ -412,6 +428,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// database.
 	if err := StateProcessors.Stop(ctx); err != nil {
 		return err
+	}
+	if AffinityRuntime != nil {
+		AffinityRuntime.stop()
 	}
 	if err := OwnershipProcessor.Stop(ctx); err != nil {
 		return err

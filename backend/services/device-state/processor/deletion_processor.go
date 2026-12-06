@@ -33,6 +33,9 @@ type DeletionProcessor struct {
 	// Hold keeps deletion facts outside their delivery budget during store outages.
 	Hold *storehold.Holder
 
+	// Handoff is OwnershipProcessor.Handoff, for deletion facts.
+	Handoff FactHandoff
+
 	procCtx    context.Context
 	procCancel context.CancelFunc
 	readerWG   sync.WaitGroup
@@ -138,7 +141,7 @@ func (op *DeletionProcessor) handle(ctx context.Context, msg messaging.Message) 
 	})
 	if err != nil {
 		if errors.Is(err, model.ErrAffinityBucketUnowned) {
-			deferAffinityFact(msg)
+			handOffAffinityFact(holdCtx, op.Handoff, msg, FactDeletion, tenant, fact.EntityToken)
 			return
 		}
 		switch messaging.Dispose(msg, err) {

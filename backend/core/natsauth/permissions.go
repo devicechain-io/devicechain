@@ -695,6 +695,9 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 	relay.api("STREAM.INFO."+ledgerStream, "STREAM.MSG.GET."+ledgerStream)
 	purge.api("STREAM.MSG.GET." + ledgerStream)
 	purge.publish(ledgerFilter)
+	// Device-fact handoff between affinity pods: a non-owner requests, the bucket owner answers.
+	relay.publish(messaging.ProjectionHandoffFilter(instance))
+	relay.subscribe(messaging.ProjectionHandoffFilter(instance))
 	for _, feed := range slices.Concat(sources, buckets) {
 		consumer := feed.Stream + "." + feed.Durable
 		admin.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer,
@@ -713,7 +716,11 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 	for _, bucket := range buckets {
 		consumer := bucket.Stream + "." + bucket.Durable
 		admin.api("STREAM.CREATE." + bucket.Stream)
-		relay.api("STREAM.MSG.GET."+bucket.Stream, "CONSUMER.MSG.NEXT."+consumer)
+		// STREAM.PURGE lets the bucket writer trim its own feed below its checkpoint (a
+		// subject-filtered purge of the member subjects; the fence markers stay). Without it a
+		// Limits/DiscardNew bucket fills once cumulative traffic passes the source's byte
+		// ceiling, and the relay stops on "maximum bytes exceeded".
+		relay.api("STREAM.MSG.GET."+bucket.Stream, "CONSUMER.MSG.NEXT."+consumer, "STREAM.PURGE."+bucket.Stream)
 		relay.publish(bucket.Filter, "$JS.ACK."+consumer+".>")
 		purge.api("STREAM.PURGE." + bucket.Stream)
 		purge.publish(messaging.ProjectionBucketFenceFilter(bucket))
@@ -734,6 +741,11 @@ func AddProjectionFeedPermissions(instance string, users map[string]map[string]P
 		}
 		g.publish(p.Publish.Allow...)
 		p.Publish = &Rules{Allow: sortedKeys(g.pub), Deny: p.Publish.Deny}
+		// A nil subscribe block is unrestricted already; only a restricted one is widened.
+		if len(g.sub) > 0 && p.Subscribe != nil {
+			g.subscribe(p.Subscribe.Allow...)
+			p.Subscribe = &Rules{Allow: sortedKeys(g.sub), Deny: p.Subscribe.Deny}
+		}
 		app[user] = p
 	}
 }

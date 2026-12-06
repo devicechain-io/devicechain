@@ -24,6 +24,10 @@ const (
 	affinityLeaseTTL   = 30 * time.Second
 	affinityPullWait   = 250 * time.Millisecond
 	affinityRetryDelay = 500 * time.Millisecond
+	// affinityTrimEvery and affinityTrimAfter pace the trim of a bucket feed below its
+	// checkpoint: whichever comes first, applied deliveries or elapsed time.
+	affinityTrimEvery = 1024
+	affinityTrimAfter = 5 * time.Second
 )
 
 type affinityBucketMutation struct {
@@ -39,15 +43,23 @@ type affinityBucketQueue struct {
 }
 
 type affinityBucketWorker struct {
-	writer affinityBucketWriter
-	fence  *affinity.Fence
-	mu     sync.RWMutex
-	queue  *affinityBucketQueue
+	writer  affinityBucketWriter
+	handoff *affinityHandoff
+	fence   *affinity.Fence
+	mu      sync.RWMutex
+	queue   *affinityBucketQueue
 }
 
 type affinityBucketWorkers struct {
 	owner   string
 	buckets [affinity.BucketCount]affinityBucketWorker
+}
+
+// answerHandoffs makes every bucket this pod serves answer device-fact handoffs (affinity_handoff.go).
+func (w *affinityBucketWorkers) answerHandoffs(h *affinityHandoff) {
+	for bucket := range w.buckets {
+		w.buckets[bucket].handoff = h
+	}
 }
 
 func newAffinityBucketWorkers(ctx context.Context, api *model.Api, instance, legacy string, topology affinity.RelayTopology,
@@ -159,8 +171,18 @@ func (w *affinityBucketWorker) serve(ctx context.Context, lease affinity.Lease) 
 		close(queue.closed)
 		w.mu.Unlock()
 	}()
+	if w.handoff != nil {
+		// Answered only while the queue is open: a fact sent after this bucket is given up finds
+		// no responder (or the successor), never a closed queue.
+		handoffs, err := w.handoff.answer(ctx, lease.Bucket)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = handoffs.Unsubscribe() }()
+	}
 
 	renewAt := time.Now().Add(affinityLeaseTTL / 3)
+	trim := affinityBucketTrim{feed: feed, js: w.writer.js, at: time.Now()}
 	for ctx.Err() == nil {
 		if time.Now().After(renewAt) {
 			renewCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -191,11 +213,14 @@ func (w *affinityBucketWorker) serve(ctx context.Context, lease affinity.Lease) 
 				continue
 			}
 			applyCtx, cancel := context.WithTimeout(ctx, affinityLeaseTTL/2)
-			err = w.writer.apply(applyCtx, lease, msgs[0], ackAffinityDelivery)
+			finish := StateMetrics.AffinityDelivery()
+			err = retryFenceBusy(applyCtx, func() error { return w.writer.apply(applyCtx, lease, msgs[0], ackAffinityDelivery) })
+			finish(err)
 			cancel()
 			if err != nil {
 				return err
 			}
+			trim.applied(ctx, msgs[0])
 		}
 	}
 	return ctx.Err()
@@ -206,11 +231,78 @@ func (w *affinityBucketWorker) mutate(ctx context.Context, lease affinity.Lease,
 	stop := context.AfterFunc(ctx, cancel)
 	defer cancel()
 	defer stop()
-	err := w.fence.MutateTenant(mutationCtx, w.writer.api.RDB.DB(mutationCtx), lease, job.tenant, job.run)
-	if errors.Is(err, affinity.ErrFenceBusy) || errors.Is(err, affinity.ErrStaleLease) {
+	err := retryFenceBusy(mutationCtx, func() error {
+		return w.fence.MutateTenant(mutationCtx, w.writer.api.RDB.DB(mutationCtx), lease, job.tenant, job.run)
+	})
+	if errors.Is(err, affinity.ErrStaleLease) {
 		job.result <- errors.Join(model.ErrAffinityBucketUnowned, err)
 		return err
 	}
+	if errors.Is(err, affinity.ErrFenceBusy) {
+		// Still busy after the retries: defer this one mutation, keep the lease.
+		job.result <- errors.Join(model.ErrAffinityBucketUnowned, err)
+		return nil
+	}
 	job.result <- err
 	return nil
+}
+
+// affinityBucketTrim removes a bucket feed's member records below what this owner has applied
+// and acknowledged. A bucket feed is Limits/DiscardNew, sized to a sixteenth of its source, so
+// without the trim it fills once cumulative traffic passes the source's byte ceiling and the
+// relay stops. Nothing reads a member record below the checkpoint: the writer looks only above
+// it, and a relay retry of a trimmed member republishes it into the source-coordinate ledger,
+// which drops it. The purge is filtered to the member subjects, so the erasure fence markers
+// the relay publishes against are kept. A failed trim is retried on the next pass.
+type affinityBucketTrim struct {
+	feed    messaging.ProjectionFeed
+	js      nats.JetStreamContext
+	at      time.Time
+	pending int
+}
+
+func (t *affinityBucketTrim) applied(ctx context.Context, msg *nats.Msg) {
+	t.pending++
+	if t.pending < affinityTrimEvery && time.Since(t.at) < affinityTrimAfter {
+		return
+	}
+	metadata, err := msg.Metadata()
+	if err != nil {
+		return
+	}
+	purgeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// Sequence purges below it, so the applied delivery, now the checkpoint, goes too.
+	err = t.js.PurgeStream(t.feed.Stream, &nats.StreamPurgeRequest{Subject: t.feed.Filter, Sequence: metadata.Sequence.Stream + 1},
+		nats.Context(purgeCtx))
+	if err != nil {
+		log.Warn().Err(err).Str("stream", t.feed.Stream).Msg("Unable to trim the projection bucket feed below its checkpoint")
+		return
+	}
+	t.pending, t.at = 0, time.Now()
+}
+
+// affinityBusyRetries and affinityBusyBackoff bound how long an owner waits out a busy fence.
+const (
+	affinityBusyRetries = 200
+	affinityBusyBackoff = 5 * time.Millisecond
+)
+
+// retryFenceBusy re-runs a fenced operation the fence refused as busy. The fence lock is also
+// taken, briefly, by every other pod's Claim attempt on this bucket (which then finds the lease
+// held and gives up), so a busy fence is the ordinary case for a live owner, not a takeover: a
+// takeover shows up as ErrStaleLease, which is returned at once. The refused attempt wrote
+// nothing and acknowledged nothing, so running it again is the redelivery path.
+func retryFenceBusy(ctx context.Context, run func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := run()
+		if !errors.Is(err, affinity.ErrFenceBusy) || attempt >= affinityBusyRetries || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(affinityBusyBackoff):
+		}
+	}
 }

@@ -47,6 +47,10 @@ type OwnershipProcessor struct {
 	// holds nothing.
 	Hold *storehold.Holder
 
+	// Handoff forwards a fact whose device's projection bucket another pod owns to that owner,
+	// returning once the owner has applied it. Nil defers the fact with a delayed nak.
+	Handoff FactHandoff
+
 	procCtx    context.Context
 	procCancel context.CancelFunc
 	readerWG   sync.WaitGroup
@@ -149,7 +153,7 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 	})
 	if err != nil {
 		if errors.Is(err, model.ErrAffinityBucketUnowned) {
-			deferAffinityFact(msg)
+			handOffAffinityFact(holdCtx, op.Handoff, msg, FactOwnership, tenant, fact.DeviceToken)
 			return
 		}
 		switch messaging.Dispose(msg, err) {
@@ -175,6 +179,13 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 var _ OwnershipApplier = (*model.Api)(nil)
 
 func deferAffinityFact(msg messaging.Message) {
+	if messaging.FinalDelivery(msg) {
+		// A deferral spends a delivery like any other; on the last one the broker will not
+		// redeliver, so the fact is abandoned here, and the repair is the one an exhausted fact
+		// already relies on: the device's next event, or the orphan sweep.
+		log.Warn().Str("subject", msg.Subject).Int("delivered", msg.NumDelivered).
+			Msg("Abandoning a device fact deferred to its bucket owner on its final delivery")
+	}
 	if err := msg.NakWithDelay(500 * time.Millisecond); err != nil {
 		log.Warn().Err(err).Msg("Unable to defer a projection fact to the bucket owner")
 	}

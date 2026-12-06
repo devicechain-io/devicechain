@@ -194,6 +194,25 @@ func (m *StateMetrics) start() func(result string) {
 	return m.messages.Start()
 }
 
+// AffinityDelivery times one delivery an affinity bucket writer applies, on the same series the
+// legacy loop reports (messages, duration, admitted, batch size of one), so the two projection
+// paths compare on one set of queries. A nil error is ok, any other retry.
+func (m *StateMetrics) AffinityDelivery() func(error) {
+	if m == nil {
+		return func(error) {}
+	}
+	finish := m.messages.Start()
+	return func(err error) {
+		if err != nil {
+			finish(core.ResultRetry)
+			return
+		}
+		m.admitted.Inc()
+		m.committed(1)
+		finish(core.ResultOK)
+	}
+}
+
 // handoffBuckets covers the hand-off channel's depth, up to its default capacity.
 var handoffBuckets = []float64{0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512}
 

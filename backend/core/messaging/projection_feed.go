@@ -32,6 +32,18 @@ func ProjectionBucketMaxBytes(sourceBytes int64, sourceMessageBytes int32) int64
 	return max(sourceBytes/ProjectionBucketCount, int64(sourceMessageBytes)+2*ProjectionHeaderRoom)
 }
 
+// ProjectionHandoffSubject is the core (not JetStream) subject a projection bucket's current
+// owner answers device-fact handoffs on: a non-owner pod forwards a fact here and settles it
+// only once the owner replies that it committed it.
+func ProjectionHandoffSubject(instance string, bucket int) string {
+	return fmt.Sprintf("$DC.%s.state-projection-handoff.b%02d", instance, bucket)
+}
+
+// ProjectionHandoffFilter covers every bucket's handoff subject.
+func ProjectionHandoffFilter(instance string) string {
+	return "$DC." + instance + ".state-projection-handoff.>"
+}
+
 // ProjectionFeed names an affinity stream and its exclusive pull durable.
 type ProjectionFeed struct {
 	Stream  string `json:"stream"`

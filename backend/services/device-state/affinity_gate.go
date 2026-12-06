@@ -16,13 +16,15 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nats-io/nats.go"
 	"gorm.io/gorm"
 )
 
-// errAffinityWriterNotBuilt keeps activation closed until the writer and fact
-// handoff have passed acceptance against the provisioned topology.
+// errAffinityWriterNotBuilt is what a gate with no activation bound returns once every check has
+// passed. Production binds activateAffinity (newAffinityProjection); a gate built without it, as
+// the gate's own tests build one, stops at the boundary.
 var errAffinityWriterNotBuilt = errors.New("projection.deviceAffinity=on refused: the database boundary verified, " +
-	"but the fenced writers and fact redelivery are not ready for activation")
+	"but no projection activation is bound to this gate")
 
 // affinityGate is what an `on` pod carries from its configuration into its managers: the legacy
 // role it must prove excluded, and the runtime login it serves as.
@@ -39,6 +41,8 @@ type affinityGate struct {
 	topology *affinity.RelayTopology
 	// db is the runtime login's database, set once the relational manager is initialized.
 	db *gorm.DB
+	// activate builds the data plane once every check below has passed on this connection.
+	activate func(context.Context, *affinityGate, *messaging.NatsManager, nats.JetStreamContext) error
 }
 
 // newAffinityGate resolves an `on` pod's two logins before any manager is built. The legacy role
@@ -84,7 +88,7 @@ func (g *affinityGate) afterRdb(ctx context.Context, m *rdb.RdbManager) error {
 }
 
 // components is the `on` pod's broker oncreate callback: it verifies again — this runs on every
-// broker (re)start — and keeps activation closed.
+// broker (re)start — and only then activates the fenced writers and the relay.
 func (g *affinityGate) components(broker *messaging.NatsManager) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -105,7 +109,10 @@ func (g *affinityGate) components(broker *messaging.NatsManager) error {
 	if err := affinity.VerifyRelayMarker(ctx, g.db, marker); err != nil {
 		return err
 	}
-	return errAffinityWriterNotBuilt
+	if g.activate == nil {
+		return errAffinityWriterNotBuilt
+	}
+	return g.activate(ctx, g, broker, js)
 }
 
 func (g *affinityGate) verifyBrokerFeeds(ctx context.Context, broker *messaging.NatsManager) error {
