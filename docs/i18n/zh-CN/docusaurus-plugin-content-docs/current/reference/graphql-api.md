@@ -63,7 +63,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `update-management` | 空中升级：制品目录、设备分配和按组发布（可选功能区；见下文） |
 | `ai-inference` | 支持自然语言规则编写的单一调用 `inferRuleCandidate`；仅在启用可选推理服务时存在 |
 
-另有四个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：
+另有五个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：
 
 | 端点 | 覆盖内容 |
 |---|---|
@@ -71,6 +71,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `/api/user-management/settings/graphql` | 实例设置 |
 | `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商 |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
+| `/api/device-management/admin/graphql` | 批量变更证据签发者：初始化它并发布其公开信任文档（Preview） |
 
 数据平面服务使用**基于能力的授权**：每个解析器检查调用者租户令牌携带的特定权限，例如 `device:write`。
 部分权限可能与直觉不同：
