@@ -66,6 +66,8 @@ var numericLabelExemptions = map[string]string{
 	"Mutation.rollbackIntent(version:)":             "Version identifier to publish again.",
 	"IntentConfigurationCounts.intentVersion":       "Published intent version identifier.",
 	"IntentConfigurationCounts.groupVersion":        "Frozen group version identifier.",
+	"Query.intentEvents(first:)":                    "Requested event page size ceiling.",
+	"IntentJournalEvent.version":                    "Published version identifier.",
 }
 
 // scanNumericLabels uses the production parser and its served descriptions, not a regex or a

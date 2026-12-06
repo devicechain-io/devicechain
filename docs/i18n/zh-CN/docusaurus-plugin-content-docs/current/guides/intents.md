@@ -236,3 +236,13 @@ mutation Publish($token: String!, $digest: String!) {
 
 
 关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [Preview 策略](../deployment/versioning-policy.md#compatibility-surfaces)。
+
+## 监看意图事件（预览）
+
+使用租户登录参数运行 `dcctl intent status TOKEN --watch`，先显示当前生命周期和评估状态，再轮询新事件。使用 `-o json` 时会以 JSON Lines 格式输出 `snapshot`、`event` 和 `checkpoint` 记录。处理完记录后保存其游标，通过 `--watch --after CURSOR` 恢复，并使用事件 ID 对重试返回的事件去重。诊断信息写入 stderr。
+
+在 GraphQL 中，使用 `intentEvents(token: "TOKEN", first: 25)` 重放最多七天的可用历史，或加上 `start: TAIL` 获取当前快照及日志末尾的游标。下一次请求将上一页的 `nextCursor` 作为 `after`，即使上一页为空也是如此。恢复时省略 `start`。在 `hasMore` 为真时继续读取，读完后等待再轮询。每页可请求 1 到 100 条事件。MCP 工具 `list_intent_events` 使用调用者自己的令牌读取一页，可传入游标。
+
+此事件源记录生命周期、评估状态和所有者资格的变化，需要租户范围的 `intent:read` 权限。游标可在 24 小时内用于恢复。游标过期或日志已不覆盖其位置时，服务器返回 `CURSOR_EXPIRED`。请显式启动新的监看以获取当前快照，或重新请求可用的历史记录。将游标与签发它的意图和租户一同保存。
+
+`dcctl` 将游标密钥预配到 automation 的运行时 Secret 中，并在恢复关系数据库时更换密钥。若自行管理该 Secret，请在 `intent-event-keys` 中存放用十六进制编码的 32 字节随机密钥。如需平滑轮换，请先将新密钥放在当前密钥之后，用逗号分隔。所有副本均可读取两把密钥后，将新密钥移到首位。旧密钥最后一次使用后请保留 24 小时。自行恢复关系数据库时，请在接收流量之前将整个密钥列表替换为一把新密钥。此前签发的游标需要重新开始读取。

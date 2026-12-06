@@ -62,6 +62,7 @@ var toolAuthorities = map[string][]coreauth.Authority{
 	// automation/graphql/history.go — IntentPlans, IntentShadowReport
 	"list_intent_plans":        {coreauth.IntentRead},
 	"get_intent_shadow_report": {coreauth.IntentRead},
+	"list_intent_events":       {coreauth.IntentRead},
 	// automation/graphql/counts.go — IntentConfigurationCounts
 	"get_intent_configuration_counts": {coreauth.IntentRead, coreauth.DeviceRead},
 	// device-management/graphql: agent proposal resolvers.
