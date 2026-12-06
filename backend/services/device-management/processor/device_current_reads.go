@@ -50,6 +50,8 @@ const deviceCurrentReadTimeout = 15 * time.Second
 type deviceCurrentReads struct {
 	read    currentTokensRead
 	timeout time.Duration
+	// beforeWait, when set (tests only), runs between starting a read and waiting for it.
+	beforeWait func()
 
 	mu      sync.Mutex
 	tenants map[string]*deviceCurrentQueue
@@ -152,12 +154,20 @@ func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, ids
 		tokens, err := r.read(ctx, tenant, ids)
 		result <- currentTokensResult{tokens, err}
 	}()
+	if r.beforeWait != nil {
+		r.beforeWait()
+	}
 	select {
 	case got := <-result:
-		return got.tokens, got.err
+		// A result and the bound can be ready together (the drain was descheduled past the
+		// bound while the read returned), and select then picks either. The bound wins: a
+		// result is used only while the bound has not passed.
+		if ctx.Err() == nil {
+			return got.tokens, got.err
+		}
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%w (%s): %w", errDeviceCurrentReadTimedOut, r.timeout, ctx.Err())
 	}
+	return nil, fmt.Errorf("%w (%s): %w", errDeviceCurrentReadTimedOut, r.timeout, context.Cause(ctx))
 }
 
 // answer reads one batch of one tenant and answers each of its checks.

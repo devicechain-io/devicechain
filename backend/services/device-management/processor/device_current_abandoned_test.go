@@ -115,3 +115,28 @@ func TestAReadThatIgnoresItsDeadlineIsAbandonedAndItsLateAnswerDiscarded(t *test
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A read that returns its result after the bound has passed is not used even when the result
+// and the bound are both ready when the drain looks (it was descheduled past the bound): the
+// check fails, never "current". beforeWait holds the drain until the read has returned a
+// matching token AND the bound has passed; select would pick either at random, so the case is
+// run many times.
+func TestAResultReadyAtTheBoundIsNotUsed(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		returned := make(chan struct{})
+		read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
+			<-ctx.Done() // returns only once the bound has passed, with a matching token
+			defer close(returned)
+			return map[uint]string{ids[0]: "tok"}, nil
+		}
+		reads := newDeviceCurrentReads(read)
+		reads.timeout = time.Millisecond
+		reads.beforeWait = func() {
+			<-returned
+			time.Sleep(time.Millisecond) // let the read's send land in the buffer
+		}
+		ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+		require.ErrorIs(t, err, errDeviceCurrentReadTimedOut, "iteration %d", i)
+		require.False(t, ok, "iteration %d", i)
+	}
+}
