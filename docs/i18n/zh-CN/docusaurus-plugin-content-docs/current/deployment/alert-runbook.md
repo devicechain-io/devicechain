@@ -1291,7 +1291,7 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 MQTT 捕获事件结束时没有缺口估算
 
-**含义与处理方式.** 过去 15 分钟内记录的一次故障开放模式下的 MQTT 捕获事件在结束时没有得到估算，因此捕获遗漏的已确认事件数量未知，且可能很大。未估算事件序列上的 reason 标签说明原因：recovery_timeout 表示捕获缺口始终没有稳定下来，通常是因为代理过载；advisory_interrupted 表示采样器因代理断开连接或采样器交接，在设备持续发布期间失去了对捕获流主节点变更的观测，且持续时间超出了可估算的范围。打开 Ingest 查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点和仲裁状态，并核对设备与事件窗口内已存储的事件。
+**含义与处理方式.** 过去 15 分钟内记录的一次故障开放模式下的 MQTT 捕获事件在结束时没有得到估算，因此捕获遗漏的已确认事件数量未知，且可能很大。未估算事件序列上的 reason 标签说明原因：recovery_timeout 表示捕获缺口始终没有稳定下来，通常是因为代理过载；advisory_interrupted 表示采样器因代理断开连接或采样器交接，在设备持续发布期间失去了对捕获流主节点变更的观测，且持续时间超出了可估算的范围；deficit_grew 表示捕获在主节点变更稳定之后停止存储，因此缺口超出了该事件的界限，并且 10 秒后仍未回落。打开 Ingest 查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点和仲裁状态，并核对设备与事件窗口内已存储的事件。
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
