@@ -1408,7 +1408,7 @@
       "id": 141,
       "type": "stat",
       "title": "MQTT capture incident without an estimate, in the range",
-      "description": "The latest fail-open capture leader change in the time range you picked that ended without a gap estimate, for example because the capture deficit never settled while the broker was overloaded. Its loss is unknown and may be large. The number is the sequence deficit seen across it, which is neither a lower nor an upper bound; Unknown means no read after the change was usable. None is the normal reading. Alert: MqttCaptureGapUnestimated.",
+      "description": "The latest fail-open capture leader change in the time range you picked that ended without a gap estimate, for example because the capture deficit never settled while the broker was overloaded. Its loss is unknown and may be large. The number is the sequence deficit seen across the newest such incident, whichever event-sources pod exports it, and is neither a lower nor an upper bound; Unknown means no read after that incident was usable. None is the normal reading. Alert: MqttCaptureGapUnestimated.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -1426,7 +1426,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace=\"$namespace\"}) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"} > 0) > time() - $__range_s)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"} > 0) > time() - $__range_s) * 0 - 1)",
+          "expr": "(max(devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences{namespace=\"$namespace\"} and on(pod) (max by (pod) (devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"}) == scalar(max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"})))) and on() (max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"} > 0) > time() - $__range_s)) or on() ((max(devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{namespace=\"$namespace\"} > 0) > time() - $__range_s) * 0 - 1)",
           "legendFormat": "__auto",
           "instant": true
         }

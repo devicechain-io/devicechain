@@ -1291,7 +1291,7 @@ MQTT capture sequence gap suspected
 
 MQTT capture incident ended without a gap estimate
 
-**What it means and what to do.** A fail-open MQTT capture leader change in the last 15 minutes ended without an estimate, so the number of acknowledged events capture missed is unknown and may be large. The reason label on the unestimated incident series says why: recovery_timeout means the capture deficit never settled, often because the broker was overloaded. Open Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window.
+**What it means and what to do.** A fail-open MQTT capture incident recorded in the last 15 minutes ended without an estimate, so the number of acknowledged events capture missed is unknown and may be large. The reason label on the unestimated incident series says why: recovery_timeout means the capture deficit never settled, often because the broker was overloaded; advisory_interrupted means the sampler lost sight of capture leader changes, through a broker disconnect or a sampler handover, for longer than it can estimate across while devices were publishing. Open Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

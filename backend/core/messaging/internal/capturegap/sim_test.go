@@ -24,6 +24,9 @@ type world struct {
 	jitter  func(at time.Duration) time.Duration
 	oldName string
 	newName string
+	// missed drops the election advisory, as a broker disconnect does: the
+	// sampler learns only that its advisory subscription was interrupted.
+	missed bool
 }
 
 func (w world) elected() time.Duration { return w.stepAt + w.blank }
@@ -74,25 +77,31 @@ func (w world) snapshot(started time.Duration) Snapshot {
 		CaptureGeneration: w.epoch, MQTTGeneration: w.epoch,
 		CaptureLeader: w.leader(capturedAt), MQTTLeader: "mqtt",
 		CaptureSeq: w.capture(capturedAt), MQTTBefore: w.mqtt(started + w.read),
-		MQTTAfter: w.mqtt(capturedAt + w.read),
+		MQTTAfter: w.mqtt(capturedAt + w.read), MQTTLastAt: w.epoch.Add(capturedAt + w.read),
 	}
 }
 
 // run drives a tracker as the sampler does: one bracket per second, three
 // 250 ms polls after an election, from phase until the incident ends.
 func (w world) run(t *Tracker, phase, until time.Duration) {
-	advised := false
+	advised, interrupted := false, false
 	burst := 0
 	for at := phase; at < until; {
 		if !advised && at >= w.elected()+w.advise {
 			advised = true
 			received := w.epoch.Add(w.elected() + w.advise)
-			if t.Election("election", w.newName, w.epoch.Add(w.elected()), received) {
+			if !w.missed && t.Election("election", w.newName, w.epoch.Add(w.elected()), received) {
 				burst = 3
 			}
 		}
 		pending := t.Incident != nil || t.Refining != nil
-		t.Observe(w.snapshot(at))
+		read := w.snapshot(at)
+		if w.missed && advised && !interrupted {
+			// The sampler sees its connection's reconnect count move.
+			interrupted = true
+			t.Interrupted(read.Started)
+		}
+		t.Observe(read)
 		if t.Incident != nil && burst == 0 && !pending {
 			burst = 3
 		}

@@ -36,8 +36,23 @@ func (*leaseSeriesSet) Warnings() annotations.Annotations { return nil }
 // the normal Go gate also exercises the dashboard without requiring Docker.
 // These instant fixtures deliberately use one sample per series at time zero.
 func TestDashboardLeaseQueries(t *testing.T) {
+	runDashboardFixture(t, "messaging.json", []int{103, 109}, "prometheus-dashboard-leases-tests.yaml", nil)
+}
+
+// The ingest panel for a capture incident without an estimate shows the
+// deficit of the NEWEST such incident, whichever pod exports it: after a
+// sampler handover the old pod can still export an older incident's deficit.
+func TestDashboardCaptureGapUnestimatedQuery(t *testing.T) {
+	runDashboardFixture(t, "ingest.json", []int{141}, "prometheus-dashboard-capture-gap-tests.yaml",
+		map[string]string{"$__range_s": "3600"})
+}
+
+// runDashboardFixture evaluates every query of a fixture file against the
+// named panels, after substituting the namespace and any Grafana variables.
+func runDashboardFixture(t *testing.T, boardFile string, panels []int, fixtureFile string, vars map[string]string) {
+	t.Helper()
 	root := filepath.Join("..", "..", "..")
-	raw, err := os.ReadFile(filepath.Join(root, "deploy/helm/devicechain/dashboards/messaging.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "deploy/helm/devicechain/dashboards", boardFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,19 +69,22 @@ func TestDashboardLeaseQueries(t *testing.T) {
 	}
 	queries := map[string]bool{}
 	for _, panel := range board.Panels {
-		if panel.ID != 103 && panel.ID != 109 {
+		if !slices.Contains(panels, panel.ID) {
 			continue
 		}
 		if len(panel.Targets) != 1 {
 			t.Fatalf("panel %d needs one query", panel.ID)
 		}
 		expr := strings.ReplaceAll(panel.Targets[0].Expr, "$namespace", "dci-devicechain")
+		for name, value := range vars {
+			expr = strings.ReplaceAll(expr, name, value)
+		}
 		queries[expr] = true
 	}
-	if len(queries) != 2 {
-		t.Fatal("both lease panels must be tested")
+	if len(queries) != len(panels) {
+		t.Fatalf("every panel of %v must be tested", panels)
 	}
-	raw, err = os.ReadFile(filepath.Join(root, "hack/testdata/prometheus-dashboard-leases-tests.yaml"))
+	raw, err = os.ReadFile(filepath.Join(root, "hack/testdata", fixtureFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +111,7 @@ func TestDashboardLeaseQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(fixture.Tests) < 2 {
-		t.Fatal("missing lease scenarios")
+		t.Fatal("missing scenarios")
 	}
 	engine := promql.NewEngine(promql.EngineOpts{MaxSamples: 100000, Timeout: time.Second})
 	t.Cleanup(func() { _ = engine.Close() })
@@ -172,8 +190,8 @@ func TestDashboardLeaseQueries(t *testing.T) {
 					}
 				}
 			}
-			if len(seen) != 2 {
-				t.Fatal("each scenario must exercise both panels")
+			if len(seen) != len(panels) {
+				t.Fatal("each scenario must exercise every panel")
 			}
 		})
 	}

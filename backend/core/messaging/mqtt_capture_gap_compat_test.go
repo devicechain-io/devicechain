@@ -75,23 +75,26 @@ func TestMqttCaptureGapCheckpointReadableByFirstShape(t *testing.T) {
 	require.NoError(t, err)
 
 	at := time.Unix(1796532455, 500_000_000).UTC()
-	pre := capturegap.Snapshot{At: at.Add(-time.Second), CaptureLeader: "n1", CaptureSeq: 10, MQTTBefore: 20, MQTTAfter: 21}
+	pre := capturegap.Snapshot{At: at.Add(-time.Second), CaptureLeader: "n1", CaptureSeq: 10, MQTTBefore: 20, MQTTAfter: 21,
+		MQTTLastAt: at.Add(-2 * time.Second)}
 	estimate := capturegap.Result{At: at, Lower: 374, Estimate: 486, Upper: 598, Width: 224}
 	tracker := &state.record.Tracker
 	tracker.History = []capturegap.Snapshot{pre}
-	tracker.Incident = &capturegap.Incident{At: at, Pre: pre, ExpectedLeader: "n2", Tolerance: 7}
+	tracker.Incident = &capturegap.Incident{At: at, Pre: pre, ExpectedLeader: "n2", Tolerance: 7,
+		Interrupted: true, Merged: time.Second}
 	tracker.Refining = &capturegap.Refinement{
-		Pre: pre, Tolerance: 7, Leader: "n2", Until: at.Add(30 * time.Second),
+		Pre: pre, Tolerance: 7, Leader: "n2", Settled: at, Until: at.Add(30 * time.Second),
 		Result: estimate, MinLow: 380, MaxHigh: 590, MinMid: 485,
 	}
 	tracker.LastUnestimated = capturegap.Result{
 		At: at, Reason: capturegap.RecoveryTimeout, Observed: 118746, ObservedKnown: true,
 	}
-	tracker.LastCovered, tracker.Total = estimate, 374
-	state.record.LastPublishedTotal = 374
+	tracker.LastCovered, tracker.Total, tracker.UnestimatedCount = estimate, 374, 2
+	state.record.LastPublishedTotal, state.record.LastPublishedUnestimated = 374, 2
 	require.NoError(t, state.save())
 
-	for _, field := range []string{`"Refining"`, `"LastUnestimated"`, `"Tolerance"`, `"Observed"`, `"ObservedKnown"`} {
+	for _, field := range []string{`"Refining"`, `"LastUnestimated"`, `"Tolerance"`, `"Observed"`, `"ObservedKnown"`,
+		`"MQTTLastAt"`, `"Interrupted"`, `"Merged"`, `"Settled"`, `"UnestimatedCount"`, `"LastPublishedUnestimated"`} {
 		require.Contains(t, string(store.value), field, "the fixture must exercise every added field")
 	}
 
