@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +82,85 @@ func quarantineTestDelete(t *testing.T, f *provFixture, token string) {
 	deleted, err := f.api.DeleteDevice(f.ctx, token)
 	require.NoError(t, err)
 	require.True(t, deleted)
+}
+
+type heldPruneRetention struct {
+	*quarantineTestBroker
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (b heldPruneRetention) DownstreamWindow(ctx context.Context, _ string) (time.Duration, error) {
+	close(b.reached)
+	select {
+	case <-b.release:
+		return b.window, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func TestOverlappingTokenPruneLeavesCursorWithActivePass(t *testing.T) {
+	f := newProvFixture(t)
+	broker, now := quarantineTestSetup(t, f, false)
+	require.False(t, f.api.tokenQuarantineRolloutFenceRaised())
+	const expired, recent = "a-expired", "z-recent"
+	db := f.api.RDB.DB(f.ctx)
+	require.NoError(t, db.Create(&DeviceTokenTombstone{
+		TenantId: partialUpdateTenant, Token: expired, DeletedAt: now.Add(-2 * time.Hour), Generation: 1,
+	}).Error)
+	require.NoError(t, db.Create(&DeviceTokenTombstone{
+		TenantId: partialUpdateTenant, Token: recent, DeletedAt: *now, Generation: 2,
+	}).Error)
+	_, cached := f.api.tokenWindow.get(f.ctx, broker, partialUpdateTenant, true)
+	require.True(t, cached)
+	hold := heldPruneRetention{
+		quarantineTestBroker: broker,
+		reached:              make(chan struct{}),
+		release:              make(chan struct{}),
+	}
+	f.api.TokenQuarantine = hold
+	release := sync.OnceFunc(func() { close(hold.release) })
+	var prunes sync.WaitGroup
+	t.Cleanup(func() {
+		release()
+		prunes.Wait()
+	})
+	firstDone := make(chan struct{})
+	var firstErr error
+	prunes.Go(func() {
+		defer close(firstDone)
+		firstErr = f.api.PruneDeviceTokenTombstones(f.ctx)
+	})
+	select {
+	case <-hold.reached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first prune never reached the live retention read")
+	}
+	require.Equal(t, partialUpdateTenant, f.api.tokenPruneTenant)
+	require.Equal(t, expired, f.api.tokenPruneToken)
+
+	secondDone := make(chan error, 1)
+	prunes.Go(func() { secondDone <- f.api.PruneDeviceTokenTombstones(f.ctx) })
+	select {
+	case err := <-secondDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("second prune did not return while the first held the cursor")
+	}
+	require.Equal(t, partialUpdateTenant, f.api.tokenPruneTenant)
+	require.Equal(t, expired, f.api.tokenPruneToken)
+
+	// The active pass still expires its row and wraps this short page's cursor.
+	release()
+	<-firstDone
+	require.NoError(t, firstErr)
+	require.Empty(t, f.api.tokenPruneTenant)
+	require.Empty(t, f.api.tokenPruneToken)
+	var remaining []DeviceTokenTombstone
+	require.NoError(t, db.Where("tenant_id = ?", partialUpdateTenant).Find(&remaining).Error)
+	require.Len(t, remaining, 1)
+	require.Equal(t, recent, remaining[0].Token)
 }
 
 func TestDeletedDeviceTokenQuarantine(t *testing.T) {
