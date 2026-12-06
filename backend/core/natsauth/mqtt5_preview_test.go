@@ -1,0 +1,234 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package natsauth
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
+
+	"github.com/devicechain-io/dc-microservice/messaging"
+	dctest "github.com/devicechain-io/dc-microservice/test"
+)
+
+const (
+	mqtt5TestInstance = "inst"
+	mqtt5TestSubject  = "$DC.inst.mqtt5q.events.acme.devices.dev.events"
+)
+
+func TestMQTT5OffKeepsSharedAPPStreamManagement(t *testing.T) {
+	users, err := ServiceUsersWithSharedLogin(mqtt5TestInstance, []string{"event-sources"})
+	require.NoError(t, err)
+	srv := mqtt5TestBroker(t, users, nil)
+	shared := mqtt5TestDial(t, srv.ClientURL(), ServiceUser, "")
+	js, err := shared.JetStream(nats.MaxWait(time.Second))
+	require.NoError(t, err)
+
+	cfg := nats.StreamConfig{Name: "app_probe", Subjects: []string{"app.probe"}, Storage: nats.FileStorage}
+	_, err = js.AddStream(&cfg)
+	require.NoError(t, err, "a v1.12 shared login must still be able to create its APP stream")
+	cfg.Description = "updated during overlap"
+	_, err = js.UpdateStream(&cfg)
+	require.NoError(t, err, "a v1.12 shared login must still be able to update its APP stream")
+}
+
+func TestMQTT5PreviewAccountBoundary(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			users, err := ServiceUsers(mqtt5TestInstance)
+			require.NoError(t, err)
+			if shared {
+				users, err = ServiceUsersWithSharedLogin(mqtt5TestInstance, []string{"event-sources"})
+				require.NoError(t, err)
+			}
+			exports, err := AddMQTT5PreviewPermissions(mqtt5TestInstance, "1", users)
+			require.NoError(t, err)
+			srv := mqtt5TestBroker(t, users, exports)
+			url := srv.ClientURL()
+			app := mqtt5TestDial(t, url, "app-probe", "")
+			device := mqtt5TestDial(t, url, "device-probe", "")
+			listener := mqtt5TestDial(t, url, MQTT5PreviewListenerUser, mqtt5Listener)
+			worker := mqtt5TestDial(t, url, MQTT5PreviewWorkerUser, mqtt5Worker)
+			ops := mqtt5TestDial(t, url, MQTT5OpsUser, mqtt5Ops)
+
+			appJS, err := app.JetStream(nats.MaxWait(time.Second))
+			require.NoError(t, err)
+			opsJS, err := ops.JetStream(nats.APIPrefix(MQTT5OpsAPIPrefix), nats.MaxWait(time.Second))
+			require.NoError(t, err)
+			listenerJS, err := listener.JetStream(nats.MaxWait(time.Second))
+			require.NoError(t, err)
+			workerJS, err := worker.JetStream(nats.MaxWait(time.Second))
+			require.NoError(t, err)
+
+			queue := mqtt5LaneStream(mqtt5TestInstance, "1", "events")
+			subject := mqtt5TestSubject
+			queueAdmin := opsJS
+			_, err = queueAdmin.AddStream(&nats.StreamConfig{
+				Name: queue, Subjects: []string{subject}, Retention: nats.WorkQueuePolicy,
+				Storage: nats.FileStorage, Discard: nats.DiscardNew, MaxMsgs: 4,
+			})
+			require.NoError(t, err)
+			_, err = appJS.StreamInfo(queue)
+			require.ErrorIs(t, err, nats.ErrStreamNotFound, "the queue must be outside APP")
+			_, err = opsJS.StreamInfo(queue)
+			require.NoError(t, err, "the named cross-account service reaches the Preview queue")
+
+			appConnections := []*nats.Conn{app, device}
+			if shared {
+				appConnections = append(appConnections, mqtt5TestDial(t, url, ServiceUser, ""))
+			}
+			appSubscriptions := make([]*nats.Subscription, 0, len(appConnections))
+			for _, nc := range appConnections {
+				sub, err := nc.SubscribeSync(subject)
+				require.NoError(t, err)
+				require.NoError(t, nc.Flush())
+				appSubscriptions = append(appSubscriptions, sub)
+			}
+			ack, err := listenerJS.Publish(subject, []byte("accepted"), nats.ExpectStream(queue))
+			require.NoError(t, err)
+			require.Equal(t, queue, ack.Stream)
+			require.Positive(t, ack.Sequence)
+			for _, sub := range appSubscriptions {
+				_, err := sub.NextMsg(50 * time.Millisecond)
+				require.ErrorIs(t, err, nats.ErrTimeout, "an APP subscription received a Preview record")
+			}
+
+			_, err = appJS.AddStream(&nats.StreamConfig{Name: "app_twin", Subjects: []string{subject}, Storage: nats.FileStorage})
+			require.NoError(t, err)
+			for _, nc := range appConnections {
+				require.NoError(t, nc.Publish(subject, []byte("app only")))
+				require.NoError(t, nc.Flush())
+			}
+			require.Eventually(t, func() bool {
+				info, err := appJS.StreamInfo("app_twin")
+				return err == nil && info.State.Msgs == uint64(len(appConnections))
+			}, time.Second, 10*time.Millisecond, "the identical spelling works in APP")
+			info, err := workerJS.StreamInfo(queue)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, info.State.Msgs, "an APP connection injected a record into Preview")
+		})
+	}
+}
+
+// mqtt5TestBroker uses the module's account and service-import layout with the generated Go grants.
+// The two APP probes deliberately have permission for the queue spelling, so the broker account
+// boundary has to do the isolating. The shared login uses the actual v1.12-overlap grant.
+func mqtt5TestBroker(t *testing.T, users map[string]map[string]Permissions, adminSubjects []string) *natsserver.Server {
+	t.Helper()
+	brokerUser := func(user string, permissions Permissions) map[string]any {
+		return map[string]any{"user": user, "password": user, "permissions": permissions}
+	}
+	appUsers := []map[string]any{
+		{"user": "app-probe", "password": "app-probe"},
+	}
+	authUsers := []string{"app-probe"}
+	if shared, ok := users[AppAccount][ServiceUser]; ok {
+		appUsers = append(appUsers, brokerUser(ServiceUser, shared))
+		authUsers = append(authUsers, ServiceUser)
+	}
+	accounts := map[string]any{
+		AppAccount:    map[string]any{"jetstream": "enabled", "users": appUsers},
+		SystemAccount: map[string]any{},
+	}
+	if len(adminSubjects) != 0 {
+		authUsers = append(authUsers, MQTT5PreviewListenerUser, MQTT5PreviewWorkerUser, MQTT5OpsUser)
+		exports := make([]map[string]any, 0, len(adminSubjects))
+		imports := make([]map[string]any, 0, len(adminSubjects))
+		for _, subject := range adminSubjects {
+			exports = append(exports, map[string]any{"service": subject, "accounts": []string{MQTT5OpsAccount}})
+			imports = append(imports, map[string]any{
+				"service": map[string]string{"account": MQTT5PreviewAccount, "subject": subject},
+				"to":      MQTT5OpsAPIPrefix + "." + strings.TrimPrefix(subject, jsAPI),
+			})
+		}
+		accounts[MQTT5PreviewAccount] = map[string]any{
+			"jetstream": "enabled",
+			"users": []map[string]any{
+				brokerUser(MQTT5PreviewListenerUser, users[MQTT5PreviewAccount][MQTT5PreviewListenerUser]),
+				brokerUser(MQTT5PreviewWorkerUser, users[MQTT5PreviewAccount][MQTT5PreviewWorkerUser]),
+			},
+			"exports": exports,
+		}
+		accounts[MQTT5OpsAccount] = map[string]any{
+			"users":   []map[string]any{brokerUser(MQTT5OpsUser, users[MQTT5OpsAccount][MQTT5OpsUser])},
+			"imports": imports,
+		}
+	}
+	issuer, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	pub, err := issuer.PublicKey()
+	require.NoError(t, err)
+	seed, err := issuer.Seed()
+	require.NoError(t, err)
+	dir := dctest.JetStreamStoreDir(t)
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(map[string]any{
+		"host":           "127.0.0.1",
+		"port":           -1,
+		"jetstream":      map[string]string{"store_dir": dir},
+		"accounts":       accounts,
+		"system_account": SystemAccount,
+		"authorization": map[string]any{"auth_callout": map[string]any{
+			"issuer": pub, "account": AppAccount, "auth_users": authUsers,
+		}},
+	}))
+	conf := filepath.Join(dir, "nats.conf")
+	require.NoError(t, os.WriteFile(conf, encoded.Bytes(), 0o600))
+	opts, err := natsserver.ProcessConfigFile(conf)
+	require.NoError(t, err)
+	opts.NoLog, opts.NoSigs = true, true
+	srv, err := natsserver.NewServer(opts)
+	require.NoError(t, err)
+	go srv.Start()
+	t.Cleanup(srv.Shutdown)
+	require.True(t, srv.ReadyForConnections(20*time.Second))
+
+	responder := mqtt5TestDial(t, srv.ClientURL(), "app-probe", "")
+	_, err = responder.Subscribe(AuthCalloutRequestSubject, func(msg *nats.Msg) {
+		req, err := jwt.DecodeAuthorizationRequestClaims(string(msg.Data))
+		if err != nil || req.ConnectOptions.Username != "device-probe" {
+			return
+		}
+		user := jwt.NewUserClaims(req.UserNkey)
+		user.Audience = AppAccount
+		user.Pub.Allow = []string{mqtt5TestSubject}
+		user.Sub.Allow = []string{mqtt5TestSubject}
+		deviceJWT, err := user.Encode(issuer)
+		if err != nil {
+			return
+		}
+		reply, err := EncodeAuthResponse(string(seed), req.Server.ID, req.UserNkey, deviceJWT, "")
+		if err == nil {
+			_ = msg.Respond([]byte(reply))
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, responder.Flush())
+	return srv
+}
+
+func mqtt5TestDial(t *testing.T, url, user, principal string) *nats.Conn {
+	t.Helper()
+	opts := []nats.Option{nats.UserInfo(user, user)}
+	if principal != "" {
+		opts = append(opts, nats.CustomInboxPrefix(messaging.InboxPrefix(principal)))
+	}
+	nc, err := nats.Connect(url, opts...)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	return nc
+}
