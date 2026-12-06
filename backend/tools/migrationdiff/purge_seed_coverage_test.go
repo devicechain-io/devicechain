@@ -203,6 +203,7 @@ var purgeSeedExemptions = map[string]string{
 	"device-management.profile_decoder_samples":                  representedTenantPredicate,
 	"device-management.provisioning_profiles":                    representedTenantPredicate,
 	"device-management.purged_tenants":                           purgeTombstone,
+	"device-management.secrets":                                  representedTenantPredicate,
 	"device-management.semantic_contexts":                        representedTenantPredicate,
 	"device-management.static_membership_generations":            representedTenantPredicate,
 	"device-state.audit_events":                                  sharedJournal,
