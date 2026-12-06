@@ -290,6 +290,13 @@ done
 exit "$rc"
 ```
 
+🔴 **Then run `hack/pre-pr.sh` before pushing.** A green per-module gate says nothing about the repo-wide
+guards (data-access, docs ADR/locale parity, sdldesc, published SDL, apiprobe sweeps, core/test repo scanners,
+the purge catalog, ci-select, release notes, alert runbooks, dashboards, egress, helm, shellcheck/actionlint);
+it runs CI's own commands for those, selected by the diff against origin/main (`--all` forces every one,
+`--list` names them), and a check whose tool is missing prints SKIP — not verified, CI will still run it.
+Under mcp-gate the same script is the `run_prepr` tool (offline container: no helm/node/shellcheck there).
+
 This sweep and the `go` CI job now cover the same set, and they do so for the same reason: both
 derive the module list from `go.work` rather than from a glob of directory names. That was not
 always true — CI's discovery used to glob `backend/{cli,core,k8s,edge/*,services/*,sims/*,tools/*}`,
