@@ -175,6 +175,11 @@ func (w *affinityBucketWriter) applyLiveMember(ctx context.Context, tx *gorm.DB,
 		}
 		return err
 	}
+	// apply already refused coordinates outside the ledger's bigint and integer columns;
+	// the bound is restated where the values are narrowed.
+	if position.Seq > math.MaxInt64 || position.Index > math.MaxInt32 {
+		return fmt.Errorf("projection source coordinates out of range for %s/%d", w.feed.Stream, seq)
+	}
 	return tx.Create(&affinity.SourceDedupRow{
 		SourceStream: position.Source, SourceSeq: int64(position.Seq), MemberIndex: int(position.Index),
 		TenantId: update.Tenant, RoutingVersion: affinity.RoutingVersion, Bucket: bucket, AppliedAt: tx.NowFunc(),
