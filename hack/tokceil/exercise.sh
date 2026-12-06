@@ -185,7 +185,7 @@ record_s9() {
   local baseline="$1" verdict=FAIL
   if (cd "$root/backend/core/test" &&
     GOWORK=off DC_MINT_SKEW_CHECK=1 DC_BASELINE_TAG="$baseline" go test -count=1 -v -run '^TestServiceMintSkewRelease$' \
-      servicemint.go systemcontext.go servicemint_skew_repo_test.go) \
+      servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go) \
       >"$out/s9.log" 2>&1 && grep -Fq -- '--- PASS: TestServiceMintSkewRelease ' "$out/s9.log"; then
     verdict=PASS
   fi
