@@ -400,6 +400,17 @@ spec:
             open a device's CONNECT credentials. OPTIONAL at the pod so an instance whose
             broker runs no callout starts; the service itself refuses to start when its
             configuration says the callout runs and a seed is missing. */}}
+            {{- /* The bulk-change evidence spool: device-management stages a signed download here
+            before sending it. Named through the environment, never through the instance document,
+            which every area (and every previous-release pod during a roll) parses strictly. The
+            size is the volume's own limit, so the service can refuse a spool too small for its
+            slots instead of being evicted for outgrowing it. */}}
+            {{- if eq $area "device-management" }}
+            - name: DC_EVIDENCE_SPOOL_DIR
+              value: /var/run/dc-evidence-spool
+            - name: DC_EVIDENCE_SPOOL_BYTES
+              value: {{ mul (int (get $areaCfg "evidenceSpoolMiB" | default 320)) 1048576 | quote }}
+            {{- end }}
             {{- if eq $area "device-management" }}
             {{- range $env, $key := dict "DC_CALLOUT_ISSUER_SEED" "issuerSeed" "DC_CALLOUT_XKEY_SEED" "xkeySeed" }}
             - name: {{ $env }}
@@ -583,6 +594,10 @@ spec:
               mountPath: /etc/dci-mint/{{ $b }}
               readOnly: true
             {{- end }}
+            {{- if eq $area "device-management" }}
+            - name: evidence-spool
+              mountPath: /var/run/dc-evidence-spool
+            {{- end }}
       volumes:
         {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
         at the same path, and never the instance document: that one carries every shared credential
@@ -634,6 +649,11 @@ spec:
             items:
               - key: credential
                 path: credential
+        {{- end }}
+        {{- if eq $area "device-management" }}
+        - name: evidence-spool
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (int (get $areaCfg "evidenceSpoolMiB" | default 320)) }}
         {{- end }}
         {{- if $mountBlob }}
         - name: blob-store

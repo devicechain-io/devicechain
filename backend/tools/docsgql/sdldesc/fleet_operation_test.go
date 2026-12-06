@@ -97,7 +97,7 @@ func TestBulkChangeRenamePreservesV19Contract(t *testing.T) {
 
 // servedBulkChangeOperations are the operations serving bulk changes added to Query and Mutation.
 var servedBulkChangeOperations = []string{
-	"bulkChange", "bulkChanges", "bulkChangeLines", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
+	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
 	"createBulkChange", "startBulkChange", "pauseBulkChange", "resumeBulkChange", "abortBulkChange",
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }
@@ -181,7 +181,7 @@ func preServeSDL(t *testing.T) string {
 }
 
 // Serving bulk changes is additive: against the schema without them, every difference is an added
-// type or field, the thirteen operations are among them, and every added description begins Preview.
+// type or field, the served operations are among them, and every added description begins Preview.
 func TestServedBulkChangesArePreviewAndAdditive(t *testing.T) {
 	before, after := preServeSDL(t), servedSDL(t)
 	old, err := sdlcompat.Parse(before)

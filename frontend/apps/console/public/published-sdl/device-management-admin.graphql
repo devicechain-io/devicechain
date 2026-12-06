@@ -1,0 +1,71 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# ---------------------------------------------------------------------------
+# DeviceChain GraphQL schema: device-management — identity plane.
+#
+#   Endpoint   https://<your-host>/api/device-management/admin/graphql
+#   Authorize  identity token
+#   All areas  https://docs.devicechain.io/schema/index.json
+#
+# Generated from backend/services/device-management/graphql/admin_schema.graphql.
+# Introspection is disabled by default on a DeviceChain instance, so this file
+# is how to read the API without deploying one.
+# ---------------------------------------------------------------------------
+
+#
+# Device Management ADMIN GraphQL Schema
+#
+# The INSTANCE-scoped operator surface of device-management. Served at /admin/graphql behind
+# an IDENTITY token - the same shape user-management's, event-management's and ai-inference's
+# admin planes use. A tenant access token cannot authenticate here, whatever it holds.
+#
+# It holds the bulk-change evidence issuer: initializing it, and publishing the public trust
+# document an auditor verifies evidence files against. Both are instance facts, the operator's
+# to create and to hand out through a channel of their own choosing, never a tenant's.
+#
+# Descriptions: a """string""" above an element is its PUBLIC description - served by
+# introspection, read by every GraphQL tool, published on the docs site - and may not
+# cite a decision record. A # comment is a maintainer note.
+
+schema {
+    query: Query
+    mutation: Mutation
+}
+
+type Query {
+    """
+    Preview. The instance's public trust document for signed bulk-change evidence: its issuer
+    ID and every evidence-signing public key it has published, with each key's activation,
+    retirement and revocation. It holds no private material. Hand it, and the issuer ID, to an
+    auditor through a channel of your own: a verifier must not take its trust from the instance
+    it is checking. Fetch it again after any key is activated, retired or revoked, and after a
+    restore. Fails while the issuer is not initialized, and when the stored registry is invalid.
+    Requires the settings:read authority.
+    """
+    bulkChangeEvidenceTrust: BulkChangeEvidenceTrust!
+}
+
+type Mutation {
+    """
+    Preview. Creates the instance's bulk-change evidence issuer and its first signing key, and
+    returns the issuer ID. Idempotent: on an instance that already has an issuer it changes
+    nothing and returns the existing ID. Until it has run, every evidence download is refused.
+    Requires the settings:write authority.
+    """
+    initializeBulkChangeEvidenceIssuer: String!
+}
+
+"""
+Preview. The public half of the instance's bulk-change evidence keys, as an offline verifier
+reads it.
+"""
+type BulkChangeEvidenceTrust {
+    """Preview. The instance's evidence issuer ID. Evidence files name it, and a verifier is told to expect it."""
+    issuerId: String!
+    """
+    Preview. The trust document, exactly as the offline verifier reads it: canonical JSON with
+    one final line feed. Save it byte for byte.
+    """
+    document: String!
+}

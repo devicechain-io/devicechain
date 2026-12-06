@@ -1048,6 +1048,13 @@
             "default": "enforce",
             "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
           },
+          "evidenceSpoolMiB": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 65536,
+            "default": 320,
+            "description": "device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). A replica stages at most two downloads at once, each at most 128 MiB, so the floor is 256; the default leaves room above it. The pod is evicted if the volume outgrows its limit, which the service's own bounds prevent."
+          },
           "image": {
             "type": "string",
             "description": "Full image reference for this area, overriding <image.registry>/<area>:<image.tag>."

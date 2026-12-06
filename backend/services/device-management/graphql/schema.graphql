@@ -7303,6 +7303,18 @@ type Query {
         """Preview. The bulk change's token."""
         token: String!
     ): BulkChange
+    """
+    Preview. Whether one bulk change's signed evidence file can be downloaded now, and from where.
+    It is advisory: it signs nothing, and the download checks everything again. Needs device:read
+    and fleet:export-evidence, held now by a person with a whole-tenant membership; an agent,
+    service or scoped caller is refused with an error, as is a tenant that is not active. Null when
+    the token names no bulk change in your tenant. Otherwise ready is false and code says why
+    when the change cannot be exported.
+    """
+    bulkChangeEvidenceExport(
+        """Preview. The bulk change's token."""
+        token: String!
+    ): BulkChangeEvidenceExport
     """Preview. Bulk changes, newest first. Needs device:read."""
     bulkChanges(
         """Preview. Paging and filters."""
@@ -10740,6 +10752,25 @@ enum BulkChangeEnforcement {
 }
 
 # Bulk changes (Preview)
+
+"""Preview. Whether a bulk change's signed point-in-time evidence file can be downloaded."""
+type BulkChangeEvidenceExport {
+  """Preview. True when the change can be exported now. The download checks the complete evidence again and can still refuse."""
+  ready: Boolean!
+  """Preview. The evidence file format versions this server writes."""
+  formatVersions: [Int!]!
+  """Preview. The change's recorded evidence state: OPEN while outcomes may still settle, CLOSED once they cannot."""
+  evidenceState: String!
+  """Preview. The instance-relative download route when ready, otherwise null. Request it on the instance you asked, with the same access token."""
+  downloadRoute: String
+  """
+  Preview. Why the change cannot be exported when ready is false, otherwise null: EVIDENCE_NOT_READY
+  (it has not been dispatched or aborted), EVIDENCE_PURGED (its evidence is past retention),
+  EVIDENCE_TOO_LARGE (it exceeds the file's limits) or EVIDENCE_UNAVAILABLE (it cannot be
+  exported for another reason).
+  """
+  code: String
+}
 """Preview. Where an operation is in dispatching its lines. A paused or dispatched operation is a resting state, not a failure."""
 enum BulkChangeDispatch {
   """Preview. Reserved for a later release."""

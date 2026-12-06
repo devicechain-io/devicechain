@@ -68,7 +68,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts (an opt-in area; see below) |
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
 
-Four more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
+Five more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:
 
 | Endpoint | Covers |
@@ -77,6 +77,7 @@ are authorized for the superuser or operator:
 | `/api/user-management/settings/graphql` | instance settings |
 | `/api/ai-inference/admin/graphql` | operator-registered inference providers |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
+| `/api/device-management/admin/graphql` | the bulk-change evidence issuer: initialize it and publish its public trust document (Preview) |
 
 Authorization across the data-plane services is **capability-based**: each resolver checks for a
 specific authority (for example `device:write`) carried on the caller's tenant token. A few
