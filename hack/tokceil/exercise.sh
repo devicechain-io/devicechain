@@ -185,7 +185,7 @@ record_s9() {
   local baseline="$1" verdict=FAIL
   if (cd "$root/backend/core/test" &&
     GOWORK=off DC_MINT_SKEW_CHECK=1 DC_BASELINE_TAG="$baseline" go test -count=1 -v -run '^TestServiceMintSkewRelease$' \
-      servicemint.go systemcontext.go servicemint_skew_repo_test.go) \
+      servicemint.go systemcontext.go logsink.go servicemint_skew_repo_test.go) \
       >"$out/s9.log" 2>&1 && grep -Fq -- '--- PASS: TestServiceMintSkewRelease ' "$out/s9.log"; then
     verdict=PASS
   fi
@@ -206,9 +206,17 @@ record_overlap() {
   # scrape in tokceil-rig.sh reads this dynamically scoped switch for terminating pods.
   # shellcheck disable=SC2034
   local rollout_scrape=1
+  # A HEAD service refuses to start on broker streams that lack what it declares, and only
+  # the chart's pre-upgrade broker administration adds them. So upgrade first (that is what
+  # an operator's upgrade does before any pod rolls), then put every area back on its
+  # baseline image: K3 starts from baseline pods on the HEAD streams and configuration.
+  stage_begin 'K3 prepare: HEAD broker streams under baseline pods'
+  "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag"     --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
+  pin_images "$old_images" K3-baseline-pods
   stage_begin 'K3 event-sources rolling upgrade against the baseline issuer'
   : >"$workflows_file"
-  image="$(jq -er --arg tag "$tag" '."event-sources" | sub("@.*$"; "") | sub(":[^/:]+$"; ":" + $tag)' <<<"$old_images")"
+  # HEAD is built into the local registry; the baseline may come from the published one.
+  image="$client_registry/event-sources:$tag"
   overlap_restore="$(ns get deploy/event-sources -o json | jq -c '{spec: {minReadySeconds: (.spec.minReadySeconds // 0),
     progressDeadlineSeconds: (.spec.progressDeadlineSeconds // 600)}}')"
   # The new pod can serve as soon as it is Ready. Keep the old pod available
@@ -341,12 +349,6 @@ cmd_skew() {
     '.identity_config = {$head, $baseline}' "$out/K2.leg.json" >"$out/K2-checked.leg.json"
 
   pin_images "$head_images" K4-pinned
-  # Replay changes live ingest admission and is enabled only once every area is
-  # on HEAD. The ordinary measurement driver then exercises event-management's grant.
-  enable_replay_values
-  "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag" \
-    --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
-  wait_ready_images "$head_images" K4-replay-enabled
   restart_identity
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh

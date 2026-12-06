@@ -207,10 +207,6 @@ def judge_exercise(leg, required, skew):
         if sample["area"] in callers and set(sample.get("mint_totals", {})) != {"ok", "error"}:
             gaps.append(f"{name}: missing aggregate mint counters on {sample['uid']}")
     pairs = [] if legacy_callers or strategy == "overlap" else required
-    if name in {"K0", "K1-observe", "K1-enforce", "K2"}:
-        # Replay's live admission is enabled after the whole instance moves to
-        # HEAD. K4 still requires the mint in fresh, refresh, and enforce.
-        pairs = [pair for pair in pairs if pair != ("event-management", "tenant:read")]
     return fails, gaps, pairs, legacy_identity
 
 
