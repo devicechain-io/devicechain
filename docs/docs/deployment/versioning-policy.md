@@ -158,6 +158,10 @@ refused. Promotion: **two minors after it joined (default)**.
 
 In **v1.12** the automation area's `Intent.status` field and its `intentPlans` and `intentShadowReport` queries join the preview tier, with their dedicated types (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), the status codes they serve and the refusal codes `INVALID_WINDOW` and `WINDOW_TOO_LARGE`. They require `intent:read`; service tokens and scoped members are refused. Promotion: **two minors after they joined (default)**.
 
+In **v1.13** three more intent surfaces join the preview tier. The intent event feed: the automation area's `intentEvents` query with its dedicated types and cursors, the MCP `list_intent_events` tool, and `dcctl intent status TOKEN --watch` with its `--after` flag; it requires `intent:read`, and scoped members and service tokens are refused. The intent configuration counts: the `intentConfigurationCounts` query with its dedicated types, `dcctl intent counts` with its flags and output, and the MCP `get_intent_configuration_counts` tool; they require tenant-wide `intent:read` and `device:read`. The MCP `list_intent_plans` tool. Promotion: **two minors after they joined (default)**.
+
+In **v1.13** the rollout fence's read side joins the preview tier: `dcctl rollout-fence status` with its flags (`--instance`, `--kube-context`, `--output`), its JSON output with stable reason codes, and its exit statuses (0, 1 and 2). The fence is dormant: no feature reads a protocol floor yet, and the command that raises a floor is hidden and not covered. Promotion: **two minors after it joined (default)**.
+
 In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
 `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,

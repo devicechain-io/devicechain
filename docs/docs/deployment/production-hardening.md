@@ -30,7 +30,7 @@ Developer tools are disabled by default, and schema introspection is disabled wi
 operation. Login, SSO initiation and public discovery must work before a user has a token;
 protected operations still require verified credentials and permissions.
 
-The service-token mint `/auth/service-token` and signing-key set `/auth/jwks` are on
+The service-token mints `/auth/service-token` and `/auth/area-service-token` and the signing-key set `/auth/jwks` are on
 user-management's separate internal listener, not port 8080. The chart publishes no route to
 that listener; the public port returns 404 for those paths. Keep its Service internal.
 Go profiles are off by default and use a separate loopback listener when enabled;
@@ -38,7 +38,7 @@ see [Profiling a service](./observability.md#profiling).
 
 ## Service-token authority ceiling {#service-token-ceiling}
 
-From v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `enforce`.
+From v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `enforce`. It governs the shared-secret mint (`/auth/service-token`) only; the area-bound mint (`/auth/area-service-token`, used by the automation area) always enforces its ceiling.
 User-management compares each authenticated, valid shared-secret mint request with the
 authorities allowed for its caller and records the verdict on
 `devicechain_usermanagement_service_token_checks_total{caller,verdict}`. A mint outside the

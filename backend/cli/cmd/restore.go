@@ -37,7 +37,7 @@ func newRestoreCmd() *cobra.Command {
 			"target holding any object that differs from the backup, or is not in it, unless --overwrite-target is given;\n" +
 			"objects already identical are left alone, so an interrupted restore is finished by running it again.\n" +
 			"Every object is checked against the verified backup before it is committed, and the target is read back at\n" +
-			"the end. Stream restore is not implemented: --apply without --only object-store is refused.",
+			"the end. Stream restore is experimental and unsupported in this release: it runs only with --only streams and DCCTL_EXPERIMENTAL_STREAM_RESTORE=1, and otherwise --apply without --only object-store is refused.",
 		Example: `  dcctl restore acme --from ./acme-backup --plan
   dcctl restore acme --from ./acme-backup --plan --kube-context prod
   dcctl restore acme-copy --from ./acme-backup --plan --force-foreign
@@ -66,7 +66,7 @@ func newRestoreCmd() *cobra.Command {
 				return fmt.Errorf("--only and --overwrite-target apply only to --apply")
 			}
 			if apply && only != restoreOnlyObjectStore && !streams {
-				return fmt.Errorf("--apply restores only the object store in this release: pass --only %s (stream restore is not implemented)", restoreOnlyObjectStore)
+				return fmt.Errorf("--apply restores only the object store in this release: pass --only %s (stream restore is experimental and unsupported; see --help)", restoreOnlyObjectStore)
 			}
 			if from == "" {
 				return fmt.Errorf("--from is required")
