@@ -65,6 +65,18 @@ func TestIntentPlansReturnRecordedPlansAsTheCaller(t *testing.T) {
 	require.Equal(t, []any{"read-only", "intents"}, audit["scopes"])
 }
 
+func TestIntentPlansReturnAnEmptyArrayForAnEmptyPage(t *testing.T) {
+	_, url := newRecordingUpstream(t, `{"data":{"intentPlans":{"results":[],"pagination":{"totalRecords":0}}}}`)
+	cs, _ := servedToolSessionWithScopes(t, automationOnlyClient(url), "read-only intents", []string{"intent:read"})
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_intent_plans", Arguments: map[string]any{"token": "weather"}})
+	mustSucceed(t, res, err)
+
+	var got map[string]any
+	decodeStructured(t, res, &got)
+	require.Equal(t, []any{}, got["plans"])
+	require.Equal(t, float64(0), got["totalRecords"])
+}
+
 // A caller automation refuses (no intent:read: the intents scope was not consented to,
 // or the member is limited to part of the tenant) gets the refusal, not an empty page.
 // The control in the same test is the same tool answering a page, so a tool that turned
