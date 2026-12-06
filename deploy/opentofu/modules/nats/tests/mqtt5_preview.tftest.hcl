@@ -25,7 +25,7 @@ run "fresh_off_has_no_preview_accounts" {
   command = plan
 
   assert {
-    condition     = keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts) == tolist(["APP", "SYS"])
+    condition     = jsonencode(keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts)) == jsonencode(["APP", "SYS"])
     error_message = "A fresh broker with Preview off must render only its existing accounts."
   }
 }
@@ -38,7 +38,7 @@ run "upgrade_off_keeps_shared_app_grant" {
   }
 
   assert {
-    condition     = keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts) == tolist(["APP", "SYS"])
+    condition     = jsonencode(keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts)) == jsonencode(["APP", "SYS"])
     error_message = "A v1.12 broker upgrade with Preview off must render only its existing accounts."
   }
 
