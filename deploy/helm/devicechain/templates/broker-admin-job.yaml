@@ -107,6 +107,18 @@ spec:
                   key: {{ $key }}
                   optional: true
             {{- end }}
+            {{- if $admin.mqtt5Preview }}
+            {{- /* The MQTT 5 Preview's activation: the generation and the hook's MQTT5_OPS login,
+            from the Secret no Deployment mounts. Not optional: a Preview that is on and has no
+            login fails the Job rather than reconciling nothing. */}}
+            {{- range $env, $key := dict "DC_MQTT5_PREVIEW_GENERATION" "generation" "DC_MQTT5_OPS_USER" "user" "DC_MQTT5_OPS_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "mqtt5-ops") | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
           resources:
             {{- toYaml $admin.resources | nindent 12 }}
           volumeMounts:

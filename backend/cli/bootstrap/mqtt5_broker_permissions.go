@@ -19,14 +19,13 @@ type mqtt5PreviewBrokerVars struct {
 }
 
 func mqtt5PreviewBroker(st *State, users map[string]map[string]natsauth.Permissions) (*mqtt5PreviewBrokerVars, error) {
-	generation := st.Values["natsMQTT5PreviewGeneration"]
+	generation := st.Values[mqtt5PreviewGenerationValue]
 	if generation == "" {
 		return nil, nil
 	}
-	passwords := map[string]string{
-		natsauth.MQTT5PreviewListenerUser: st.Values["natsMQTT5PreviewListenerPasswordBcrypt"],
-		natsauth.MQTT5PreviewWorkerUser:   st.Values["natsMQTT5PreviewWorkerPasswordBcrypt"],
-		natsauth.MQTT5OpsUser:             st.Values["natsMQTT5PreviewOpsPasswordBcrypt"],
+	passwords := map[string]string{}
+	for _, l := range mqtt5PreviewLoginTable() {
+		passwords[l.user] = st.Values[l.bcryptValue]
 	}
 	for _, hash := range passwords {
 		if !strings.HasPrefix(hash, "$2") {

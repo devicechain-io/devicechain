@@ -647,6 +647,11 @@ func helmValues(st *State) map[string]interface{} {
 	if v := mqttExposureValues(st); v != nil {
 		vals["mqttExposure"] = v
 	}
+	// The MQTT 5 Preview's topology pass in the broker-admin hook: absent unless the state carries an
+	// activation generation, so an instance without one renders exactly as before the Preview.
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		vals["brokerAdmin"] = map[string]interface{}{"mqtt5Preview": true}
+	}
 	// update-management without the instance store: the chart takes the area out of the pods
 	// that mount the volume, and the service builds no store whatever the instance configures.
 	// See updateStoreMountless. Absent otherwise, so a shareable store renders the default.
@@ -1266,6 +1271,9 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	// ...and every area's own broker login, each in a Secret only that area mounts.
 	if err := writeNatsLoginSecrets(ctx, typed, st); err != nil {
+		return err
+	}
+	if err := writeMQTT5PreviewSecrets(ctx, typed, st); err != nil {
 		return err
 	}
 	// ...and every area-bound area's mint credential, minted when absent and never replaced,

@@ -169,10 +169,18 @@ func requiredVolumeGi(reserved int64) int64 {
 // derived is true when the ceiling is 90% of a volume (so the volume that would hold the
 // reservation can be named), false when an operator set max_file_store by hand.
 func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, source string, derived bool, projection ...bool) error {
+	return checkJetStreamReservationWithPreview(n, 0, ceiling, source, derived, projection...)
+}
+
+// checkJetStreamReservationWithPreview is checkJetStreamReservation with the MQTT 5 Preview's
+// topology counted beside the platform streams (mqtt5PreviewReservation). It is reserved on the same
+// servers from the same max_file_store, so a broker that fits the platform but not the Preview would
+// refuse the hook's queue creation, and the Preview would never become ready. Zero while it is off.
+func checkJetStreamReservationWithPreview(n *config.NatsConfiguration, preview, ceiling int64, source string, derived bool, projection ...bool) error {
 	if err := n.ShardGroups.Validate(); err != nil {
 		return err
 	}
-	reserved := jetStreamReservation(n)
+	reserved := jetStreamReservation(n) + preview
 	var projectionBytes int64
 	if len(projection) > 0 && projection[0] {
 		bucketBytes := messaging.ProjectionBucketMaxBytes(n.StreamMaxBytesFor(streams.ResolvedEvents), n.StreamMaxMsgSize)
@@ -205,6 +213,10 @@ func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, sourc
 	if n.ShardGroups != nil {
 		remedy = "With shard groups this is one server's share: every unsharded stream, and each sharded " +
 			"stream's groups that can be placed on the same server. " + remedy
+	}
+	if preview > 0 {
+		remedy = fmt.Sprintf("The MQTT 5 Preview reserves %d MiB for its four QoS 1 queues and worker heartbeats. ",
+			preview>>20) + remedy
 	}
 	if projectionBytes > 0 {
 		remedy = fmt.Sprintf("Device-state affinity reserves %d MiB for its %d bucket feeds and tenant-erasure ledger. ",
@@ -285,7 +297,7 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 		}
 		affinity = slices.Contains(areas, functionalarea.DeviceState)
 	}
-	return checkJetStreamReservation(&doc.Infrastructure.Nats, ceiling, source, maxStore == "", affinity)
+	return checkJetStreamReservationWithPreview(&doc.Infrastructure.Nats, mqtt5PreviewReservation(st), ceiling, source, maxStore == "", affinity)
 }
 
 // operatorStatedValue reads the value an operator states for an instance-root variable, from
