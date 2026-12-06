@@ -206,6 +206,37 @@ func TestChecksWaitingTogetherShareOneStatement(t *testing.T) {
 	require.ElementsMatch(t, []uint{2, 3, 4, 5, 6}, got[1].ids, "each waiting device is named once")
 }
 
+func TestQueuedChecksForOneDeviceAnswerTheirOwnTokens(t *testing.T) {
+	rows := newScriptedTokens()
+	rows.set("acme", 1, "blocker")
+	rows.set("acme", 2, "old")
+	reads := newDeviceCurrentReads(rows.read)
+	rows.holdNextRead()
+	release := sync.OnceFunc(rows.release)
+	defer release()
+
+	ctx := t.Context()
+	first := reads.asyncCheck(ctx, tenantDevice("acme", 1, "blocker"))
+	select {
+	case <-rows.inside:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first read never started")
+	}
+	rows.set("acme", 2, "current")
+	old := reads.asyncCheck(ctx, tenantDevice("acme", 2, "old"))
+	reads.waitQueued(t, "acme", 1)
+	current := reads.asyncCheck(ctx, tenantDevice("acme", 2, "current"))
+	reads.waitQueued(t, "acme", 2)
+	release()
+
+	require.Equal(t, checkResult{current: true}, recv(t, first))
+	require.Equal(t, checkResult{current: false}, recv(t, old), "the old token was replaced")
+	require.Equal(t, checkResult{current: true}, recv(t, current), "the device still holds the current token")
+	got := rows.recorded()
+	require.Len(t, got, 2, "the waiting checks share one read")
+	require.Equal(t, []uint{2}, got[1].ids, "the shared read names the device once")
+}
+
 // A tenant's checks are read with its own tenant in the context and never with another
 // tenant's: a read held for one tenant does not hold another's check, which runs its own.
 func TestTenantsAreNeverReadTogether(t *testing.T) {
