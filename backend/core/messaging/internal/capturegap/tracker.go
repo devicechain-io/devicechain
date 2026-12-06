@@ -71,8 +71,14 @@ type Incident struct {
 	Interrupted bool `json:",omitempty"`
 	// Merged is how long a predecessor this incident absorbed spent settled and
 	// narrowing. Its checkpoint is that predecessor's, and that healthy,
-	// observed time does not count against the checkpoint's age.
+	// observed time does not count against the checkpoint's age. Time in which
+	// leader advisories may have been missed is not observed, and is not merged.
 	Merged time.Duration `json:",omitempty"`
+	// Absorbed is the narrowing predecessor itself. It is counted with this
+	// incident when this one settles; if this one ends without an estimate, it
+	// was bracketed before this one began, and it resumes narrowing and is
+	// counted on its own.
+	Absorbed *Refinement `json:",omitempty"`
 }
 
 // Refinement is a settled incident whose estimate may still fall.
@@ -155,6 +161,9 @@ func (i *Incident) advance(at time.Time) time.Duration {
 // Invalidate discards checkpoints whose stream identity or eligibility changed.
 // An open incident ends unestimated, and is recorded as such.
 func (t *Tracker) Invalidate(at time.Time, reason string) {
+	if i := t.Incident; i != nil && i.Absorbed != nil {
+		t.Refining = i.Absorbed
+	}
 	t.finishRefinement()
 	if i := t.Incident; i != nil {
 		at = i.At
@@ -196,9 +205,13 @@ func (t *Tracker) transition(at time.Time, leader string) {
 			// new leader had in flight, so it is not final loss. The new incident is
 			// measured from the same checkpoint and counts both.
 			t.Refining = nil
-			t.Incident = &Incident{At: earliest, Pre: r.Pre, Tolerance: r.Tolerance}
-			if !r.Settled.IsZero() && earliest.After(r.Settled) {
-				t.Incident.Merged = earliest.Sub(r.Settled)
+			t.Incident = &Incident{At: earliest, Pre: r.Pre, Tolerance: r.Tolerance, Absorbed: r}
+			observed := earliest
+			if t.AdvisoryGap && t.LastRead.At.Before(observed) {
+				observed = t.LastRead.At
+			}
+			if !r.Settled.IsZero() && observed.After(r.Settled) {
+				t.Incident.Merged = observed.Sub(r.Settled)
 			}
 		} else {
 			pre := t.preCheckpoint(earliest)
@@ -338,6 +351,7 @@ func (t *Tracker) interrupted(next Snapshot) bool {
 	t.RejectedAt = time.Time{}
 	t.CoveredThrough = next.At
 	t.AdvisoryGap = false
+	t.resume(i, next)
 	return true
 }
 
@@ -351,7 +365,24 @@ func (t *Tracker) endUnestimated(post Snapshot, reason string) {
 		return
 	}
 	t.unestimated(i.At, reason)
-	t.observe(i.Pre, post)
+	pre := i.Pre
+	if i.Absorbed != nil {
+		// The shared checkpoint's deficit holds the absorbed incident's loss,
+		// which is counted on its own.
+		if own := t.preCheckpoint(i.At); !own.At.IsZero() {
+			pre = own
+		}
+	}
+	t.observe(pre, post)
+}
+
+// resume restores the narrowing incident an incident absorbed, once that
+// incident has ended without an estimate.
+func (t *Tracker) resume(i *Incident, post Snapshot) {
+	if i.Absorbed != nil {
+		t.Refining = i.Absorbed
+		t.refine(post)
+	}
 }
 
 func (t *Tracker) unestimated(at time.Time, reason string) {
@@ -419,6 +450,9 @@ func (t *Tracker) settle(next Snapshot) bool {
 	t.CoveredThrough = next.At
 	t.Incident = nil
 	t.AdvisoryGap = false
+	if t.Refining == nil {
+		t.resume(incident, next)
+	}
 	return t.Last.Reason == ""
 }
 
@@ -443,7 +477,7 @@ func (t *Tracker) refine(next Snapshot) {
 		return
 	}
 	r.add(signedBounds(r.Pre, next))
-	t.Last, t.LastCovered = r.Result, r.Result
+	t.report(r.Result)
 	if !next.At.Before(r.Until) {
 		t.finishRefinement()
 	}
@@ -457,13 +491,21 @@ func (t *Tracker) finishRefinement() {
 		return
 	}
 	t.Refining = nil
-	t.LastCovered = r.Result
-	if t.Last.At.Equal(r.Result.At) && t.Last.Reason == "" {
-		t.Last = r.Result
-	}
+	t.report(r.Result)
 	t.Total += r.Result.Lower
 	if r.Result.Lower > 0 {
 		t.LastPositive = r.Result
+	}
+}
+
+// report shows a narrowing incident's latest bounds, unless a later incident
+// has already ended: the newest outcome is never replaced by an older one.
+func (t *Tracker) report(r Result) {
+	if !t.LastCovered.At.After(r.At) {
+		t.LastCovered = r
+	}
+	if t.Last.At.Equal(r.At) && t.Last.Reason == "" {
+		t.Last = r
 	}
 }
 
