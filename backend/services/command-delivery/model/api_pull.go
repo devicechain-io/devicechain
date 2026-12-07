@@ -262,6 +262,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
+	capture.resyncHold = true
 	claim := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: c.ID}}).
 		Where("id = ? AND device_token = ?", c.ID, deviceToken).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
