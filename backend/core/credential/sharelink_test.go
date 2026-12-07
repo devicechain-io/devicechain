@@ -5,6 +5,7 @@ package credential
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,10 @@ func TestShareLinkCredentialRoundTripsAndIsKeyed(t *testing.T) {
 	}
 	if len(credential) != ShareLinkCredentialLength || !strings.HasPrefix(credential, "dcsl1_") {
 		t.Fatalf("credential %q has the wrong shape", credential)
+	}
+	secret, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(credential, "dcsl1_"))
+	if err != nil || len(secret) != 32 {
+		t.Fatalf("decoded credential has %d bytes, want 32 (decode error: %v)", len(secret), err)
 	}
 	if strings.Contains(string(digest), credential) || len(digest) != 32 {
 		t.Fatal("the digest is not a 32-byte MAC")

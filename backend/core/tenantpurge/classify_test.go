@@ -50,6 +50,29 @@ func TestDeviceTokenDownstreamCheckpointIsExempt(t *testing.T) {
 	require.NotEmpty(t, entry.Reason)
 }
 
+func TestDashboardSharePurgeSweepsLinksAndAuditsButExemptsBudgets(t *testing.T) {
+	const schema = "dashboard-management"
+	plan, err := classify([]column{
+		col(schema, "dashboard_share_links", "tenant_id", "character varying"),
+		col(schema, "dashboard_share_link_audits", "tenant_id", "character varying"),
+		col(schema, "dashboard_share_budgets", "bucket", "character varying"),
+		col(schema, "dashboard_share_budgets", "window_minute", "bigint"),
+		col(schema, "dashboard_share_budgets", "spent", "integer"),
+		col(schema, "dashboard_share_budgets", "admitted", "bigint"),
+		col(schema, "dashboard_share_budgets", "throttled", "bigint"),
+	}, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, checkClassified(plan))
+	for _, table := range []string{"dashboard_share_links", "dashboard_share_link_audits"} {
+		entry := classOf(t, plan, schema, table)
+		require.Equal(t, ClassDirect, entry.Class)
+		require.Equal(t, "tenant_id", entry.Column)
+	}
+	budget := classOf(t, plan, schema, "dashboard_share_budgets")
+	require.Equal(t, ClassExempt, budget.Class)
+	require.NotEmpty(t, budget.Reason)
+}
+
 // TestTheTwoRealTenantColumnSpellingsAreBothDirect pins that the classifier recognises
 // both spellings that actually exist in the platform: the rdb.TenantScoped embed's
 // tenant_id, and event-processing's plain `tenant` composite-key column. Recognising

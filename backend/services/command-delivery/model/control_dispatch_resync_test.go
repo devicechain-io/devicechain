@@ -27,17 +27,31 @@ func (r *pullDispatchReadSpy) ReadControlFloor(context.Context) (control.ClaimFl
 
 func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		held   bool
-		churn  bool
-		stale  bool
-		result control.Outcome
-		reason control.Reason
+		name           string
+		route          string
+		held           bool
+		churn          bool
+		stale          bool
+		wrongEffect    bool
+		newGeneration  bool
+		readAfterClaim bool
+		expired        bool
+		refreshDue     bool
+		result         control.Outcome
+		reason         control.Reason
 	}{
 		{name: "held after revision moves", held: true, churn: true, result: control.OutcomeWouldRefuse, reason: control.ReasonControlHold},
 		{name: "unheld after revision moves", churn: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
 		{name: "unheld after floor expires", stale: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
 		{name: "unheld with fresh capture", result: control.OutcomeAdmitted, reason: control.ReasonNone},
+		{name: "held for a different effect", held: true, churn: true, wrongEffect: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "held on a superseded generation", held: true, churn: true, newGeneration: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "hold evidence read after the claim", held: true, churn: true, readAfterClaim: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "hold validity expired", held: true, churn: true, expired: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "hold refresh due", held: true, churn: true, refreshDue: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "held after floor expires", held: true, churn: true, stale: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "sweep does not resync", route: "sweep", held: true, churn: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
+		{name: "nudge does not resync", route: "nudge", held: true, churn: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newBatchTestApi(t)
@@ -73,20 +87,37 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			if tt.held {
 				decision.Result, decision.Reason, decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "active-hold"
 			}
+			if tt.expired {
+				decision.ValidUntil = &now
+			}
 			effect := dispatchControlEffect(*cmd)
-			api.dispatchFloor.publishVerdict(key, commandControlVerdict{
+			verdict := commandControlVerdict{
 				Token: cmd.Token, CreatedAt: cmd.CreatedAt, Status: cmd.Status, DispatchNonce: cmd.DispatchNonce,
 				Device: cmd.DeviceToken, Point: cmd.Name, Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
 				Generation: floor.Generation, ReadAt: now, RefreshAfter: until, Decision: decision,
-			})
+			}
+			if tt.wrongEffect {
+				verdict.Token += "-other"
+			}
+			if tt.refreshDue {
+				verdict.RefreshAfter = now
+			}
+			api.dispatchFloor.publishVerdict(key, verdict)
 			before := api.dispatchFloor.version()
 
 			if tt.churn {
 				require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:dispatch-floor-churn", func(tx *gorm.DB) {
 					if tx.Statement.Table == "commands" && tx.RowsAffected == 1 {
-						// A floor publication during the claim advances the revision at the same generation.
 						floor.ObservedAt = floor.ObservedAt.Add(time.Nanosecond)
+						if tt.newGeneration {
+							floor.Generation++
+						}
 						api.dispatchFloor.publishHead(epoch, floor)
+						if tt.readAfterClaim {
+							// The capture time precedes the winning UPDATE.
+							verdict.ReadAt = time.Now()
+							api.dispatchFloor.publishVerdict(key, verdict)
+						}
 					}
 				}))
 			}
@@ -99,28 +130,42 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 				}
 			}))
 
-			pulled, err := api.claimForPull(pullCtx, cmd, cmd.DeviceToken)
-			require.NoError(t, err)
-			require.NotNil(t, pulled)
-			require.Equal(t, CommandSent.String(), pulled.Status)
+			var nonce string
+			baselineReason := tt.route
+			if tt.route == "" {
+				pulled, err := api.claimForPull(pullCtx, cmd, cmd.DeviceToken)
+				require.NoError(t, err)
+				require.NotNil(t, pulled)
+				require.Equal(t, CommandSent.String(), pulled.Status)
+				require.Equal(t, 4, queries, "the pull uses only its existing database queries")
+				nonce = pulled.DispatchNonce.String
+				baselineReason = "PULL_CLAIM"
+			} else {
+				var won bool
+				nonce, won, err = api.MarkSent(WithDispatchRoute(ctx, tt.route), cmd.ID)
+				require.NoError(t, err)
+				require.True(t, won)
+			}
+			require.NotEmpty(t, nonce)
 			if tt.churn {
 				require.Greater(t, api.dispatchFloor.version(), before)
 			}
-			require.Equal(t, 4, queries, "the pull uses only its existing database queries")
-			require.Empty(t, reader.asked(), "a pull never calls the evidence service")
+			require.Empty(t, reader.asked(), "a claim never calls the evidence service")
 			require.Zero(t, reads.floorReads, "claiming from the floor never calls the floor reader")
 			require.NoError(t, api.ControlJournal.Close(context.Background()))
 
 			var row controljournal.Row
 			require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch,
-				cmd.Token+"/"+pulled.DispatchNonce.String).Take(&row).Error)
+				cmd.Token+"/"+nonce).Take(&row).Error)
 			require.Equal(t, tt.reason, row.Decision.Reason)
 			require.Equal(t, tt.result, row.Decision.Result)
 			require.Equal(t, control.ActionContinue, row.Action)
-			require.Equal(t, "PULL_CLAIM", row.BaselineReason)
+			require.Equal(t, baselineReason, row.BaselineReason)
 			require.Equal(t, &floor.Generation, row.Decision.Generation)
-			if tt.held {
+			if tt.result == control.OutcomeWouldRefuse {
 				require.Equal(t, "active-hold", row.Decision.ClaimToken)
+			} else {
+				require.Empty(t, row.Decision.ClaimToken)
 			}
 		})
 	}
