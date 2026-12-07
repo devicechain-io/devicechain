@@ -17,13 +17,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 const serviceCeilingSourcePath = "backend/core/auth/service_ceiling.go"
 
-var mintStableTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+var mintReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
 
 type mintRelease struct {
 	sites   []mintSiteRecord
@@ -157,21 +158,98 @@ func mintGit(root string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// tags arrives in descending version order from git, on HEAD's ancestry only.
-func previousMintReleaseTag(tags, headTags string) string {
-	atHead := strings.Fields(headTags)
-	for _, tag := range strings.Fields(tags) {
-		if mintStableTag.MatchString(tag) && !slices.Contains(atHead, tag) {
-			return tag
+// mintVersion is a release tag's X.Y.Z; a prerelease suffix is reported separately.
+type mintVersion [3]int
+
+func parseMintTag(tag string) (v mintVersion, stable, ok bool) {
+	m := mintReleaseTag.FindStringSubmatch(tag)
+	if m == nil {
+		return v, false, false
+	}
+	for i := range v {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return v, false, false
+		}
+		v[i] = n
+	}
+	return v, m[4] == "", true
+}
+
+// mintBaselineTag picks the release HEAD is upgraded FROM: the old pods a rolling upgrade overlaps.
+//
+// HEAD CARRIES A RELEASE TAG. The baseline is hack/changelog-base.sh's rule: the highest stable
+// tag semver-LOWER than HEAD's own X.Y.Z, whether or not it is reachable. A tag at HEAD (and,
+// for a candidate, the stable release it is a candidate for) is never its own baseline.
+//
+// HEAD CARRIES NO RELEASE TAG. HEAD's version is above every release on its own line, so the
+// baseline is the newest stable tag - upgrade-gate's build-path rule - except a release that
+// belongs to a NEWER line than HEAD's: a patch branched from release/v1.12 after v1.13.0 shipped
+// upgrades from v1.12.0, not from v1.13.0. A tag T is on a newer line exactly when HEAD holds a
+// release tag of an OLDER minor than T that T does not hold (headOnly(T) is
+// `git tag --merged HEAD --no-merged T`): HEAD's side of the fork carries an older release line.
+// main's side of a fork never does: main holds a minor's tags only up to that minor's freeze,
+// which every later release branch also holds. A tag whose commit CONTAINS HEAD (ahead, from
+// `git tag --contains HEAD`) is HEAD's own future - the final of the line HEAD is a commit of - and
+// is never a baseline either.
+//
+// WHY NOT "THE NEWEST STABLE TAG REACHABLE FROM HEAD". That was this judge's rule, and it skips
+// every minor: vX.Y.0 is tagged on release/vX.Y, which main never contains, so main measured
+// itself against the minor BEFORE the last one (v1.11.0 while v1.12.0 and v1.13.0 had shipped),
+// a hop no operator takes - and the skew it missed is the one a real upgrade meets.
+//
+// No candidate is an error, never an empty answer: the caller fails loudly.
+func mintBaselineTag(tags, headTags, ahead []string, headOnly func(tag string) ([]string, error)) (string, error) {
+	var own *mintVersion
+	for _, tag := range headTags {
+		if v, _, ok := parseMintTag(tag); ok && (own == nil || slices.Compare(v[:], own[:]) > 0) {
+			own = &v
 		}
 	}
-	return ""
+	type candidate struct {
+		tag string
+		v   mintVersion
+	}
+	var candidates []candidate
+	for _, tag := range tags {
+		v, stable, ok := parseMintTag(tag)
+		if !ok || !stable || slices.Contains(headTags, tag) {
+			continue
+		}
+		if own != nil && slices.Compare(v[:], own[:]) >= 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{tag, v})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return slices.Compare(b.v[:], a.v[:]) })
+	for _, c := range candidates {
+		if own != nil {
+			return c.tag, nil
+		}
+		if slices.Contains(ahead, c.tag) {
+			continue
+		}
+		held, err := headOnly(c.tag)
+		if err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(held, func(tag string) bool {
+			v, _, ok := parseMintTag(tag)
+			return ok && slices.Compare(v[:2], c.v[:2]) < 0
+		}) {
+			return c.tag, nil
+		}
+	}
+	if own != nil {
+		return "", fmt.Errorf("no stable release tag is lower than HEAD's own v%d.%d.%d; fetch release history or set DC_BASELINE_TAG", own[0], own[1], own[2])
+	}
+	return "", fmt.Errorf("no stable release tag on HEAD's release line or an older one; fetch release history or set DC_BASELINE_TAG")
 }
 
 func mintBaseline(root string) (string, string, error) {
 	tag := os.Getenv("DC_BASELINE_TAG")
 	if tag == "" {
-		tags, err := mintGit(root, "tag", "--merged", "HEAD", "--sort=-version:refname")
+		tags, err := mintGit(root, "tag", "--list")
 		if err != nil {
 			return "", "", err
 		}
@@ -179,9 +257,16 @@ func mintBaseline(root string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		tag = previousMintReleaseTag(string(tags), string(headTags))
-		if tag == "" {
-			return "", "", fmt.Errorf("no previous reachable stable release tag; fetch release history or set DC_BASELINE_TAG")
+		ahead, err := mintGit(root, "tag", "--list", "--contains", "HEAD")
+		if err != nil {
+			return "", "", err
+		}
+		tag, err = mintBaselineTag(strings.Fields(string(tags)), strings.Fields(string(headTags)), strings.Fields(string(ahead)), func(candidate string) ([]string, error) {
+			held, err := mintGit(root, "tag", "--list", "--merged", "HEAD", "--no-merged", "refs/tags/"+candidate)
+			return strings.Fields(string(held)), err
+		})
+		if err != nil {
+			return "", "", err
 		}
 	}
 	ref := "refs/tags/" + tag
@@ -360,12 +445,177 @@ func TestServiceMintSkewKeepsAttributedSites(t *testing.T) {
 	}
 }
 
-func TestServiceMintSkewSelectsPreviousStableRelease(t *testing.T) {
-	tags := "v1.12.0-rc.1\nv1.11.0\nv1.10.2\nv1.10.0\nv1.9.0\n"
-	if got := previousMintReleaseTag(tags, "v1.11.0\n"); got != "v1.10.2" {
-		t.Fatalf("previous mint release = %q, want v1.10.2", got)
+// plantMintHistory builds the release shape this repository has, in a throwaway repository: a
+// minor is frozen on main, and its candidates and final are tagged on a release branch main
+// never contains. Tags named in omit are not planted (a release that has not shipped yet).
+//
+//	main:          c0 (v1.11.0-rc.1, v1.11.0) - f12 - f13 (v1.13.0-rc.1) - tip
+//	release/v1.12: f12 - (v1.12.0-rc.1) - (v1.12.0) - fix
+//	release/v1.13: f13 - (v1.13.0-rc.2) - [pre-final] - (v1.13.0)
+func plantMintHistory(t *testing.T, omit ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=planted", "GIT_AUTHOR_EMAIL=planted@example.invalid",
+			"GIT_COMMITTER_NAME=planted", "GIT_COMMITTER_EMAIL=planted@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
 	}
-	if got := previousMintReleaseTag("v1.12.0-rc.1\nv1.11.0\n", "v1.11.0\n"); got != "" {
-		t.Fatalf("previous mint release = %q, want no baseline", got)
+	commit := func(name string, tags ...string) {
+		t.Helper()
+		git("commit", "-q", "--allow-empty", "--no-verify", "-m", name)
+		for _, tag := range tags {
+			if !slices.Contains(omit, tag) {
+				git("tag", tag)
+			}
+		}
+	}
+	git("init", "-q", "-b", "main")
+	commit("c0", "v1.11.0-rc.1", "v1.11.0")
+	commit("f12")
+	git("branch", "release/v1.12")
+	commit("f13", "v1.13.0-rc.1")
+	git("branch", "release/v1.13")
+	commit("tip")
+	git("checkout", "-q", "release/v1.12")
+	commit("r12a", "v1.12.0-rc.1")
+	commit("r12b", "v1.12.0")
+	commit("r12c")
+	git("checkout", "-q", "release/v1.13")
+	commit("r13a", "v1.13.0-rc.2")
+	commit("r13b")
+	git("branch", "pre-final")
+	commit("r13c", "v1.13.0")
+	return root
+}
+
+// reachableMintRule is the rule this judge used to apply: the newest stable tag reachable from
+// HEAD that does not point at HEAD. Kept here only as the control the table measures against.
+func reachableMintRule(t *testing.T, root string) string {
+	t.Helper()
+	tags, err := mintGit(root, "tag", "--merged", "HEAD", "--sort=-version:refname")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newestStableMintTag(t, root, strings.Fields(string(tags)))
+}
+
+// newestStableMintRule is the build-path rule of upgrade-gate and hack/fleet-baseline-tag.sh: the
+// newest stable tag in the repository that does not point at HEAD, with no regard to HEAD's line.
+func newestStableMintRule(t *testing.T, root string) string {
+	t.Helper()
+	tags, err := mintGit(root, "tag", "--list", "--sort=-version:refname")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newestStableMintTag(t, root, strings.Fields(string(tags)))
+}
+
+func newestStableMintTag(t *testing.T, root string, sorted []string) string {
+	t.Helper()
+	atHead, err := mintGit(root, "tag", "--points-at", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range sorted {
+		if _, stable, ok := parseMintTag(tag); ok && stable && !slices.Contains(strings.Fields(string(atHead)), tag) {
+			return tag
+		}
+	}
+	return ""
+}
+
+func TestServiceMintSkewBaselineSelection(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("the baseline selection is judged against planted git history; git is required")
+	}
+	t.Setenv("DC_BASELINE_TAG", "")
+	falsified := map[string]bool{}
+	cases := []struct {
+		name     string
+		omit     []string
+		at       string
+		override string
+		want     string // "" = selection must fail
+		reach    string // what the old reachable rule answers
+		newest   string // what the newest-stable rule answers
+	}{
+		{name: "main after the newest minor shipped", at: "main",
+			want: "v1.13.0", reach: "v1.11.0", newest: "v1.13.0"},
+		{name: "main while the next minor is in candidates", omit: []string{"v1.13.0"}, at: "main",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.12.0"},
+		{name: "release branch before its final", omit: []string{"v1.13.0"}, at: "pre-final",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.12.0"},
+		{name: "a commit behind its line's final", at: "pre-final",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.13.0"},
+		{name: "a final tag at HEAD is not its own baseline", at: "v1.13.0",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.12.0"},
+		{name: "a candidate re-run after its final shipped", at: "v1.13.0-rc.2",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.13.0"},
+		{name: "an older release branch after a newer minor shipped", at: "release/v1.12",
+			want: "v1.12.0", reach: "v1.12.0", newest: "v1.13.0"},
+		{name: "an older release's final at HEAD", at: "v1.12.0",
+			want: "v1.11.0", reach: "v1.11.0", newest: "v1.13.0"},
+		{name: "the first release has no baseline", at: "v1.11.0",
+			want: "", reach: "", newest: "v1.13.0"},
+		{name: "no stable release at all", omit: []string{"v1.11.0", "v1.12.0", "v1.13.0"}, at: "main",
+			want: "", reach: "", newest: ""},
+		{name: "DC_BASELINE_TAG overrides", at: "main", override: "v1.12.0",
+			want: "v1.12.0", reach: "v1.11.0", newest: "v1.13.0"},
+		{name: "DC_BASELINE_TAG at HEAD is refused", at: "v1.13.0", override: "v1.13.0",
+			want: "", reach: "v1.11.0", newest: "v1.12.0"},
+	}
+	// Planted on the parent test, so a repository outlives the case that first needs it.
+	repos := map[string]string{}
+	for _, tc := range cases {
+		if key := strings.Join(tc.omit, ","); repos[key] == "" {
+			repos[key] = plantMintHistory(t, tc.omit...)
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := repos[strings.Join(tc.omit, ",")]
+			if _, err := mintGit(root, "checkout", "-q", "--detach", tc.at); err != nil {
+				t.Fatal(err)
+			}
+			if tc.override != "" {
+				t.Setenv("DC_BASELINE_TAG", tc.override)
+			}
+			got, commit, err := mintBaseline(root)
+			switch {
+			case tc.want == "" && err == nil:
+				t.Fatalf("baseline at %s = %s, want a loud failure", tc.at, got)
+			case tc.want != "" && err != nil:
+				t.Fatalf("baseline at %s: %v, want %s", tc.at, err, tc.want)
+			case got != tc.want:
+				t.Fatalf("baseline at %s = %s, want %s", tc.at, got, tc.want)
+			case tc.want != "" && commit == "":
+				t.Fatalf("baseline %s resolved to no commit", got)
+			}
+			if tc.override != "" {
+				return // the controls below judge selection, which an override bypasses
+			}
+			if r := reachableMintRule(t, root); r != tc.reach {
+				t.Fatalf("reachable control at %s = %q, want %q", tc.at, r, tc.reach)
+			} else if r != tc.want {
+				falsified["reachable"] = true
+			}
+			if n := newestStableMintRule(t, root); n != tc.newest {
+				t.Fatalf("newest-stable control at %s = %q, want %q", tc.at, n, tc.newest)
+			} else if n != tc.want {
+				falsified["newest"] = true
+			}
+		})
+	}
+	// Each simpler rule must lose at least one case, or the table cannot tell this rule from it.
+	for _, rule := range []string{"reachable", "newest"} {
+		if !falsified[rule] {
+			t.Errorf("no case separates the selection from the %s rule", rule)
+		}
 	}
 }
