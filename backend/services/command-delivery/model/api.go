@@ -334,6 +334,8 @@ type Api struct {
 	// asks every question.
 	neverHeld          *neverHeldTenants
 	controlEvidenceNow func() time.Time
+	// dispatchNow is the re-verdict worker's clock (nil is time.Now). Tests drive its ticks.
+	dispatchNow func() time.Time
 }
 
 // NewApi creates a new API instance.
