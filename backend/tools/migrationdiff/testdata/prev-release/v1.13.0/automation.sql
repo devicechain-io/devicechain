@@ -9,6 +9,8 @@ ALTER TABLE ONLY automation.audit_events
 ALTER TABLE ONLY automation.audit_events ALTER COLUMN id SET DEFAULT nextval('automation.audit_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.automation_migrations
  ADD CONSTRAINT automation_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.intent_configuration_counts
+ ADD CONSTRAINT intent_configuration_counts_pkey PRIMARY KEY (tenant_id, intent_id);
 ALTER TABLE ONLY automation.intent_evaluation_events
  ADD CONSTRAINT intent_evaluation_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_evaluation_events ALTER COLUMN id SET DEFAULT nextval('automation.intent_evaluation_events_id_seq'::regclass);
@@ -45,6 +47,7 @@ CREATE INDEX idx_audit_tenant_time ON automation.audit_events USING btree (tenan
 CREATE INDEX idx_eval_checkpoint ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id) WHERE ((kind)::text = 'STATUS'::text);
 CREATE INDEX idx_eval_event_time ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id);
 CREATE INDEX idx_eval_status_time ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, epoch, at, id) WHERE ((kind)::text = 'STATUS'::text);
+CREATE INDEX idx_intent_configuration_counts_due ON automation.intent_configuration_counts USING btree (next_eligible_at, tenant_id, intent_id);
 CREATE INDEX idx_intent_epoch_due ON automation.intents USING btree (epoch_due_at, id) WHERE (epoch_due_at IS NOT NULL);
 CREATE INDEX idx_intent_event_opening ON automation.intent_events USING btree (tenant_id, intent_id, at, id) WHERE (epoch IS NOT NULL);
 CREATE INDEX idx_intent_event_time ON automation.intent_events USING btree (tenant_id, intent_id, at, id);
@@ -112,6 +115,18 @@ CREATE TABLE automation.audit_events (
 );
 CREATE TABLE automation.automation_migrations (
  id character varying(255) NOT NULL
+);
+CREATE TABLE automation.intent_configuration_counts (
+ tenant_id character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ requested_at timestamp with time zone NOT NULL,
+ next_eligible_at timestamp with time zone NOT NULL,
+ lease_until timestamp with time zone,
+ lease_generation bigint DEFAULT 0 NOT NULL,
+ epoch bigint NOT NULL,
+ version integer NOT NULL,
+ snapshot text,
+ reason character varying(64) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE automation.intent_evaluation_events (
  id bigint NOT NULL,

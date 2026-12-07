@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// v130ConfigSnapshot records the fields accepted by v1.12.0's config.InstanceConfiguration
+// v130ConfigSnapshot records the fields accepted by v1.13.0's config.InstanceConfiguration
 // under encoding/json rules, plus its RetiredConfigKeys. Regenerate the snapshot from
 // the new upgrade source when the previous minor advances.
 type v130ConfigSnapshot struct {
@@ -29,7 +29,7 @@ type v130ConfigNode struct {
 
 func loadV130ConfigSnapshot(t *testing.T) v130ConfigSnapshot {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/instance_config_keys_v1.12.0.json")
+	raw, err := os.ReadFile("testdata/instance_config_keys_v1.13.0.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func loadV130ConfigSnapshot(t *testing.T) v130ConfigSnapshot {
 		t.Fatal(err)
 	}
 	if len(snapshot.Tree.Fields) == 0 {
-		t.Fatal("v1.12.0 config snapshot has no root fields")
+		t.Fatal("v1.13.0 config snapshot has no root fields")
 	}
 	return snapshot
 }
@@ -121,7 +121,7 @@ func TestDefaultInstanceConfigDocumentDecodesOnV130(t *testing.T) {
 			t.Fatal("empty instance configuration document")
 		}
 		if paths := unknownV130ConfigPaths(document, snapshot.Tree, snapshot.Retired, ""); len(paths) != 0 {
-			t.Errorf("unknown v1.12.0 configuration keys: %s; a pod of v1.12.0 decodes this document strictly and refuses an unknown key, so a key added after v1.12.0 must be left out of the document while at its default", strings.Join(paths, ", "))
+			t.Errorf("unknown v1.13.0 configuration keys: %s; a pod of v1.13.0 decodes this document strictly and refuses an unknown key, so a key added after v1.13.0 must be left out of the document while at its default", strings.Join(paths, ", "))
 		}
 	}
 	t.Run("bare defaults", func(t *testing.T) {
@@ -155,7 +155,7 @@ func TestDefaultInstanceConfigDocumentDecodesOnV130(t *testing.T) {
 	// an instance it installs: it composes the document itself (releaseValues ->
 	// composeInstanceConfig) and installs it as the instance's existing Secret, so the document
 	// checked here is the one releaseValues returns, not a render of the install values. A
-	// future profile deliberately opting into a post-v1.12.0 setting needs an explicit allowlist
+	// future profile deliberately opting into a post-v1.13.0 setting needs an explicit allowlist
 	// entry with its setting and reason.
 	for i, p := range renderProfiles {
 		t.Run(p.name, func(t *testing.T) {

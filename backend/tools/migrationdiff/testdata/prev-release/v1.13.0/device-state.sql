@@ -20,6 +20,22 @@ ALTER TABLE ONLY "device-state".latest_locations ALTER COLUMN id SET DEFAULT nex
 ALTER TABLE ONLY "device-state".latest_measurements
  ADD CONSTRAINT latest_measurements_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-state".latest_measurements ALTER COLUMN id SET DEFAULT nextval('"device-state".latest_measurements_id_seq'::regclass);
+ALTER TABLE ONLY "device-state".projection_affinity_bootstrap
+ ADD CONSTRAINT projection_affinity_bootstrap_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "device-state".projection_affinity_bucket_checkpoints
+ ADD CONSTRAINT projection_affinity_bucket_checkpoints_pkey PRIMARY KEY (routing_version, bucket);
+ALTER TABLE ONLY "device-state".projection_affinity_bucket_leases
+ ADD CONSTRAINT projection_affinity_bucket_leases_pkey PRIMARY KEY (routing_version, bucket);
+ALTER TABLE ONLY "device-state".projection_affinity_relay_leases
+ ADD CONSTRAINT projection_affinity_relay_leases_pkey PRIMARY KEY (source_stream);
+ALTER TABLE ONLY "device-state".projection_affinity_relay_progress
+ ADD CONSTRAINT projection_affinity_relay_progress_pkey PRIMARY KEY (source_stream);
+ALTER TABLE ONLY "device-state".projection_affinity_source_dedup
+ ADD CONSTRAINT projection_affinity_source_dedup_pkey PRIMARY KEY (source_stream, source_seq, member_index);
+ALTER TABLE ONLY "device-state".projection_affinity_source_dispositions
+ ADD CONSTRAINT projection_affinity_source_dispositions_pkey PRIMARY KEY (source_stream, source_seq, member_index);
+ALTER TABLE ONLY "device-state".projection_affinity_worker_leases
+ ADD CONSTRAINT projection_affinity_worker_leases_pkey PRIMARY KEY (worker_id);
 ALTER TABLE ONLY "device-state".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 CREATE INDEX "idx_device-state_device_states_deleted_at" ON "device-state".device_states USING btree (deleted_at);
@@ -28,6 +44,8 @@ CREATE INDEX "idx_device-state_latest_locations_tenant_id" ON "device-state".lat
 CREATE INDEX "idx_device-state_latest_measurements_deleted_at" ON "device-state".latest_measurements USING btree (deleted_at);
 CREATE INDEX "idx_device-state_latest_measurements_tenant_id" ON "device-state".latest_measurements USING btree (tenant_id);
 CREATE INDEX idx_audit_tenant_time ON "device-state".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_projection_affinity_source_dedup_tenant ON "device-state".projection_affinity_source_dedup USING btree (tenant_id);
+CREATE INDEX idx_projection_affinity_source_dispositions_tenant ON "device-state".projection_affinity_source_dispositions USING btree (tenant_id);
 CREATE SCHEMA "device-state";
 CREATE SEQUENCE "device-state".audit_events_id_seq
  START WITH 1
@@ -139,7 +157,7 @@ CREATE TABLE "device-state".latest_measurement_texts (
  created_at timestamp with time zone,
  updated_at timestamp with time zone
 )
-WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
+WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast_tuple_target='8160', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
 CREATE TABLE "device-state".latest_measurements (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -157,6 +175,86 @@ CREATE TABLE "device-state".latest_measurements (
  text_digest bytea
 )
 WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
+CREATE TABLE "device-state".projection_affinity_bootstrap (
+ singleton boolean DEFAULT true NOT NULL,
+ instance_id text NOT NULL,
+ protocol_version integer NOT NULL,
+ routing_version integer NOT NULL,
+ bucket_count integer NOT NULL,
+ topology jsonb NOT NULL,
+ source_positions jsonb NOT NULL,
+ created_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_bootstrap_bucket_count_check CHECK ((bucket_count > 0)),
+ CONSTRAINT projection_affinity_bootstrap_singleton_check CHECK (singleton)
+);
+CREATE TABLE "device-state".projection_affinity_bucket_checkpoints (
+ routing_version integer NOT NULL,
+ bucket integer NOT NULL,
+ stream_seq bigint NOT NULL,
+ updated_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_bucket_checkpoints_bucket_check CHECK ((bucket >= 0)),
+ CONSTRAINT projection_affinity_bucket_checkpoints_stream_seq_check CHECK ((stream_seq >= 0))
+);
+CREATE TABLE "device-state".projection_affinity_bucket_leases (
+ routing_version integer NOT NULL,
+ bucket integer NOT NULL,
+ owner_id text,
+ generation bigint NOT NULL,
+ expires_at timestamp with time zone,
+ updated_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_bucket_leases_bucket_check CHECK ((bucket >= 0)),
+ CONSTRAINT projection_affinity_bucket_leases_check CHECK (((owner_id IS NULL) = (expires_at IS NULL))),
+ CONSTRAINT projection_affinity_bucket_leases_generation_check CHECK ((generation > 0))
+);
+CREATE TABLE "device-state".projection_affinity_relay_leases (
+ source_stream text NOT NULL,
+ owner_id text,
+ generation bigint NOT NULL,
+ expires_at timestamp with time zone,
+ updated_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_relay_leases_check CHECK (((owner_id IS NULL) = (expires_at IS NULL))),
+ CONSTRAINT projection_affinity_relay_leases_generation_check CHECK ((generation > 0))
+);
+CREATE TABLE "device-state".projection_affinity_relay_progress (
+ source_stream text NOT NULL,
+ window_first_seq bigint NOT NULL,
+ window_last_seq bigint NOT NULL,
+ committed_seq bigint NOT NULL,
+ updated_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_relay_progress_check CHECK ((window_last_seq >= window_first_seq)),
+ CONSTRAINT projection_affinity_relay_progress_committed_seq_check CHECK ((committed_seq >= 0)),
+ CONSTRAINT projection_affinity_relay_progress_window_first_seq_check CHECK ((window_first_seq > 0))
+);
+CREATE TABLE "device-state".projection_affinity_source_dedup (
+ source_stream text NOT NULL,
+ source_seq bigint NOT NULL,
+ member_index integer NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ routing_version integer NOT NULL,
+ bucket integer NOT NULL,
+ applied_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_source_dedup_bucket_check CHECK ((bucket >= 0)),
+ CONSTRAINT projection_affinity_source_dedup_member_index_check CHECK ((member_index >= 0)),
+ CONSTRAINT projection_affinity_source_dedup_source_seq_check CHECK ((source_seq > 0))
+);
+CREATE TABLE "device-state".projection_affinity_source_dispositions (
+ source_stream text NOT NULL,
+ source_seq bigint NOT NULL,
+ member_index integer NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ disposition text NOT NULL,
+ detail text,
+ recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_source_dispositions_member_index_check CHECK ((member_index >= 0)),
+ CONSTRAINT projection_affinity_source_dispositions_source_seq_check CHECK ((source_seq > 0))
+);
+CREATE TABLE "device-state".projection_affinity_worker_leases (
+ worker_id text NOT NULL,
+ capacity integer NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ updated_at timestamp with time zone DEFAULT now() NOT NULL,
+ CONSTRAINT projection_affinity_worker_leases_capacity_check CHECK ((capacity >= 0))
+);
 CREATE TABLE "device-state".purged_tenants (
  token character varying(128) NOT NULL,
  epoch timestamp with time zone NOT NULL,
