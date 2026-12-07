@@ -119,6 +119,10 @@ func checkMQTT5WorkerBucket(instance, generation string, cfg nats.StreamConfig) 
 		return bad("caps its values, and so the number of workers that can beat")
 	case cfg.DiscardNewPerSubject:
 		return bad("refuses a key's next heartbeat")
+	case cfg.MaxMsgSize > 0:
+		return bad("caps a value's size, which can refuse an ordinary heartbeat")
+	case cfg.AllowMsgTTL || cfg.SubjectDeleteMarkerTTL != 0:
+		return bad("allows per-message TTLs or delete markers, which let a publish expire a heartbeat early")
 	case cfg.AllowRollup || !cfg.DenyPurge:
 		return bad("allows rollups or purges, which a runtime publish could use to remove every heartbeat")
 	case !cfg.DenyDelete:
