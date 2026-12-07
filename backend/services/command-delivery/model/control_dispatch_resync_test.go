@@ -115,7 +115,7 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 						api.dispatchFloor.publishHead(epoch, floor)
 						if tt.readAfterClaim {
 							// The capture time precedes the winning UPDATE.
-							verdict.ReadAt = time.Now()
+							verdict.ReadAt = time.Now().Add(time.Minute)
 							api.dispatchFloor.publishVerdict(key, verdict)
 						}
 					}
