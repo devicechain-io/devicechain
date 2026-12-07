@@ -1125,7 +1125,7 @@ func deployedBrokerHashesIn(ctx context.Context, typed kubernetes.Interface, nam
 			default:
 				// The per-area and administrator logins, by username. Anything else with a hash
 				// is not ours to read and is left out.
-				if isNatsLoginUser(m[2]) {
+				if isNatsLoginUser(m[2]) || isMQTT5PreviewLoginUser(m[2]) {
 					if out.Logins == nil {
 						out.Logins = map[string]string{}
 					}

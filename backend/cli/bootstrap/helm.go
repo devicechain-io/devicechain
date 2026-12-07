@@ -168,6 +168,9 @@ func helmInstall(ctx context.Context, st *State) error {
 			}
 		}
 		carryForwardFromRelease(st, previous)
+		if err := refuseLostMQTT5PreviewActivation(st, previous); err != nil {
+			return err
+		}
 	}
 	// The keys an instance on the old layout holds in its release, read BEFORE any write so a
 	// malformed entry refuses with nothing changed.

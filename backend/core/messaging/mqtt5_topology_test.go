@@ -49,12 +49,19 @@ func TestMQTT5TopologyRerunLeavesIdentitySequencesAndHeldRecordsUnchanged(t *tes
 	_, js := queueBroker(t)
 	first, err := reconcileTopology(t, js)
 	require.NoError(t, err)
-	created := 0
+	created, sealed := 0, 0
 	for _, a := range first {
-		require.Equal(t, "created", a.action, a.name)
-		created++
+		switch {
+		case a.action == "created":
+			created++
+		case a.action == "sealed" && a.kind == "stream":
+			sealed++
+		default:
+			t.Fatalf("a first run %s %s %s", a.action, a.kind, a.name)
+		}
 	}
 	require.Equal(t, 2*int(MQTT5LaneCount)+1, created, "four queues, four readers, one bucket")
+	require.Equal(t, int(MQTT5LaneCount), sealed, "every queue carries the completed generation's seal")
 
 	for _, lane := range MQTT5Lanes() {
 		for _, subject := range []string{
