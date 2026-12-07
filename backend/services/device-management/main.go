@@ -437,6 +437,7 @@ func newAlarmEventDeadLetter(deadLetters *deadletter.Sink) func(context.Context,
 func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 	opts := []processor.InboundOption{
 		processor.WithResolvers(Configuration.Resolution.Workers),
+		processor.WithConnectionPool(Configuration.RdbConfiguration),
 		processor.WithDeadLetters(DeadLetters),
 		processor.WithSplitWriter(InboundSplitWriter),
 		processor.WithIntegrationUplinkReaders(IntegrationUplinkReaders),

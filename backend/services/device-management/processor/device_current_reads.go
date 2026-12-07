@@ -11,8 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
+	dcconfig "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 )
 
@@ -24,8 +27,6 @@ const (
 	// Limit the size and number of distinct shapes of the SQL IN list.
 	maxDeviceCurrentBatch       = 64
 	deviceCurrentReadsPerTenant = 2
-	// Match the default resolver width and leave room in the default database pool for other work.
-	maxDeviceCurrentReads = 10
 	// A batch shares a deadline independent of its callers. A stalled driver can outlive it.
 	deviceCurrentReadTimeout = 15 * time.Second
 )
@@ -48,8 +49,8 @@ var (
 // fails the whole batch (never "current"), and an answer arriving after the deadline is dropped.
 //
 // A tenant runs at most maxPerTenant reads at once, and the pod at most maxReads across every
-// tenant. Both limits count physical reads, including reads whose batches have already timed
-// out: only a return from the underlying read frees its slots.
+// tenant (see deviceCurrentReadCap). Both limits count physical reads, including reads whose
+// batches have already timed out: only a return from the underlying read frees its slots.
 type deviceCurrentReads struct {
 	read         currentTokensRead
 	timeout      time.Duration
@@ -83,11 +84,29 @@ type deviceCurrentCheck struct {
 	err     error
 }
 
+// deviceCurrentReadCap is the most token-current reads a pod runs at once across every tenant:
+// one per resolver, but never more than the database pool has left after config.PoolHeadroom,
+// the connections kept for everything else that draws on the pool (GraphQL, the MQTT connect
+// checks, the other consumers). It is at least 1, so a pool too small to leave the headroom
+// still reads.
+//
+// Fewer live reads than resolvers are never needed, since every waiting check holds a resolver.
+// The pool bound is for the reads that outlive their checks: an abandoned read keeps its
+// connection until the driver returns, and no more than this many can pile up. With the
+// defaults (10 resolvers, a pool of 20) it is 10; it is not capped at a fixed number, so a pod
+// given more resolvers and a pool to match keeps one read per resolver.
+func deviceCurrentReadCap(resolvers, poolConnections int) int {
+	return max(1, min(resolvers, poolConnections-config.PoolHeadroom))
+}
+
+// newDeviceCurrentReads starts with the cap of the default resolver pool and database pool.
+// NewInboundEventsProcessor replaces it with the cap of the pools it was configured with.
 func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
 	return &deviceCurrentReads{
 		read: read, timeout: deviceCurrentReadTimeout, now: time.Now,
-		maxPerTenant: deviceCurrentReadsPerTenant, maxReads: maxDeviceCurrentReads,
-		tenants: make(map[string]*deviceCurrentQueue),
+		maxPerTenant: deviceCurrentReadsPerTenant,
+		maxReads:     deviceCurrentReadCap(config.DefaultResolutionWorkers, rdb.EffectiveMaxOpenConnections(dcconfig.MicroserviceDatastoreConfiguration{})),
+		tenants:      make(map[string]*deviceCurrentQueue),
 	}
 }
 
