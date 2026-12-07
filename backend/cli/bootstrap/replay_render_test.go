@@ -13,6 +13,7 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 	"helm.sh/helm/v3/pkg/releaseutil"
+	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -213,6 +214,42 @@ func renderedStrategy(ch *chart.Chart, vals map[string]interface{}, area string)
 		return "", fmt.Errorf("no Deployment %s rendered", area)
 	}
 	return deploymentStrategy(doc)
+}
+
+func TestReplayWriterRolloutMarkerMatchesDeploymentStrategy(t *testing.T) {
+	t.Parallel()
+	const area = "event-management"
+	for _, strategy := range []appsv1.DeploymentStrategyType{appsv1.RollingUpdateDeploymentStrategyType, appsv1.RecreateDeploymentStrategyType} {
+		t.Run(string(strategy), func(t *testing.T) {
+			ch := replayChart(t, true)
+			vals := replayValues(false, true, map[string]string{area: string(strategy)})
+			docs, err := renderInContext(ch, vals, replayRenderContexts()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var deployment appsv1.Deployment
+			if err := yaml.Unmarshal([]byte(docs["Deployment/"+area]), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			if got := deployment.Spec.Strategy.Type; got != strategy {
+				t.Fatalf("Deployment strategy = %q, want %q", got, strategy)
+			}
+			var markers []string
+			for _, container := range deployment.Spec.Template.Spec.Containers {
+				if container.Name != area {
+					continue
+				}
+				for _, env := range container.Env {
+					if env.Name == "DC_REPLAY_WRITER_ROLLOUT" {
+						markers = append(markers, env.Value)
+					}
+				}
+			}
+			if len(markers) != 1 || markers[0] != string(deployment.Spec.Strategy.Type) {
+				t.Fatalf("DC_REPLAY_WRITER_ROLLOUT = %q, want one value matching Deployment strategy %q", markers, deployment.Spec.Strategy.Type)
+			}
+		})
+	}
 }
 
 // While the lock is in place, any request for replay refuses the render, on both paths.
