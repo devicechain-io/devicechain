@@ -59,10 +59,17 @@ func (s *servedSource) FleetEvidenceStatus(ctx context.Context, token string) (s
 	s.mu.Lock()
 	s.reads = append(s.reads, tenant+"/"+token)
 	s.mu.Unlock()
-	if tenant != "tenant-a" || token != "change-1" {
+	if tenant != "tenant-a" {
 		return "", nil
 	}
-	return "OPEN", nil
+	switch token {
+	case "change-1":
+		return "OPEN", nil
+	case "change-not-ready":
+		return "OPEN", model.ErrFleetEvidenceNotReady
+	default:
+		return "", nil
+	}
 }
 
 func (s *servedSource) WriteFleetEvidenceBody(ctx context.Context, token, issuer string, w io.Writer) (bulkevidence.BodySummary, error) {
@@ -314,6 +321,19 @@ func TestServedEvidenceEndToEndWithTwoTenants(t *testing.T) {
 	s.source.mu.Unlock()
 	if len(captures) != 0 {
 		t.Fatalf("bob's request reached a capture: %v", captures)
+	}
+}
+
+func TestServedEvidenceMetadataRefusesAnIneligibleChange(t *testing.T) {
+	s := newServedInstance(t)
+	const query = `{ bulkChangeEvidenceExport(token: "change-not-ready") { ready code downloadRoute } }`
+	status, out := s.graphQL("/graphql", s.access("tenant-a", "alice"), query)
+	data, _ := out["data"].(map[string]any)
+	meta, _ := data["bulkChangeEvidenceExport"].(map[string]any)
+	route, hasRoute := meta["downloadRoute"]
+	if status != http.StatusOK || gqlErrors(out) != "" || meta["ready"] != false ||
+		meta["code"] != "EVIDENCE_NOT_READY" || !hasRoute || route != nil {
+		t.Fatalf("ineligible change metadata = %d %v, want ready:false, code EVIDENCE_NOT_READY, and downloadRoute:null", status, out)
 	}
 }
 
