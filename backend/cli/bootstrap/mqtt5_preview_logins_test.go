@@ -234,3 +234,58 @@ func renderDocsAndHooks(t *testing.T, vals map[string]interface{}) []map[string]
 	}
 	return out
 }
+
+// A re-run keeps the broker's DEPLOYED hash when it verifies the password, else the RECORDED one when
+// that does, else hashes the password afresh: the order is what keeps a running broker's configuration
+// (and so its servers) unchanged, and a hash that does not verify is never kept.
+func TestMQTT5PreviewLoginsPreferTheDeployedHashThenTheRecordedOne(t *testing.T) {
+	hash := func(pw string) string {
+		h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+		require.NoError(t, err)
+		return string(h)
+	}
+	const pw = "the-recorded-password"
+	deployedGood, recordedGood, stale := hash(pw), hash(pw), hash("another-password")
+	for _, tc := range []struct {
+		name, deployed, recorded string
+		want                     string // "" is a fresh hash
+	}{
+		{"both verify: the deployed one", deployedGood, recordedGood, deployedGood},
+		{"deployed only", deployedGood, "", deployedGood},
+		{"deployed stale: the recorded one", stale, recordedGood, recordedGood},
+		{"none deployed: the recorded one", "", recordedGood, recordedGood},
+		{"recorded stale: the deployed one", deployedGood, stale, deployedGood},
+		{"neither verifies: a fresh hash", stale, stale, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := loginState(t)
+			st.Values[mqtt5PreviewGenerationValue] = "1"
+			deployed := map[string]string{}
+			for _, l := range mqtt5PreviewLoginTable() {
+				st.Values[l.passwordValue] = pw + "-" + l.user
+			}
+			// Only the worker's login carries the case; the other two have no hash anywhere.
+			worker := mqtt5PreviewLoginTable()[1]
+			require.Equal(t, natsauth.MQTT5PreviewWorkerUser, worker.user)
+			st.Values[worker.passwordValue] = pw
+			if tc.recorded != "" {
+				st.Values[worker.bcryptValue] = tc.recorded
+			}
+			if tc.deployed != "" {
+				deployed[worker.user] = tc.deployed
+			}
+			require.NoError(t, introduceMQTT5PreviewLoginsWith(st, deployed))
+			require.Equal(t, pw, st.Values[worker.passwordValue], "a present password was replaced")
+			got := st.Values[worker.bcryptValue]
+			require.NoError(t, bcrypt.CompareHashAndPassword([]byte(got), []byte(pw)), "the kept hash does not verify")
+			if tc.want != "" {
+				require.Equal(t, tc.want, got)
+			} else {
+				require.NotEqual(t, stale, got)
+			}
+			for _, l := range mqtt5PreviewLoginTable() {
+				require.NoError(t, bcrypt.CompareHashAndPassword([]byte(st.Values[l.bcryptValue]), []byte(st.Values[l.passwordValue])), l.user)
+			}
+		})
+	}
+}

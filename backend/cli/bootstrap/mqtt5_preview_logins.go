@@ -65,20 +65,17 @@ func introduceMQTT5PreviewLogins(st *State) error {
 // fresh salt for the same password would change the broker's configuration and restart its servers.
 func introduceMQTT5PreviewLoginsWith(st *State, deployed map[string]string) error {
 	generation := st.Values[mqtt5PreviewGenerationValue]
-	existing, hashes := map[string]string{}, map[string]string{}
+	existing, recorded := map[string]string{}, map[string]string{}
 	for _, l := range mqtt5PreviewLoginTable() {
-		pw := st.Values[l.passwordValue]
-		if pw != "" {
+		if pw := st.Values[l.passwordValue]; pw != "" {
 			existing[l.user] = pw
 		}
-		if h := deployed[l.user]; h != "" && pw != "" && bcrypt.CompareHashAndPassword([]byte(h), []byte(pw)) == nil {
-			hashes[l.user] = h
-		} else if h := st.Values[l.bcryptValue]; h != "" {
-			hashes[l.user] = h
+		if h := st.Values[l.bcryptValue]; h != "" {
+			recorded[l.user] = h
 		}
 	}
 	if generation == "" {
-		if len(existing)+len(hashes) > 0 {
+		if len(existing)+len(recorded) > 0 {
 			return fmt.Errorf("the state records MQTT 5 Preview broker logins but no activation generation; " +
 				"refusing to guess whether the Preview is on")
 		}
@@ -87,7 +84,9 @@ func introduceMQTT5PreviewLoginsWith(st *State, deployed map[string]string) erro
 	if err := messaging.CheckMQTT5Generation(generation); err != nil {
 		return err
 	}
-	logins, err := natsauth.MQTT5PreviewLogins(existing, hashes)
+	// The deployed hash first, then the recorded one, else a fresh hash: the verify that picks one
+	// is natsauth's, so dcctl compares no hash itself here.
+	logins, err := natsauth.MQTT5PreviewLogins(existing, deployed, recorded)
 	if err != nil {
 		return err
 	}
@@ -205,6 +204,8 @@ func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, i
 //   - a broker that runs the Preview while the run found no activation is REFUSED: every Preview
 //     Secret is gone, and rendering "off" would remove both Preview accounts from a live broker in the
 //     infrastructure apply, ahead of every later check.
+//   - a broker that runs the Preview must supply every Preview login hash. An incomplete scrape
+//     would let a present Secret bypass the password check and be re-hashed for the broker.
 //   - a Secret whose password the broker's own hash for that login does not verify is REFUSED: one
 //     side is stale, and hashing the Secret's password would roll the broker onto it under pods still
 //     holding the other.
@@ -221,6 +222,19 @@ func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5De
 				natsLoginSecretName(st.Instance, messaging.MQTT5OpsPrincipal))
 		}
 		return nil
+	}
+	if broker.Accounts {
+		var missingHashes []string
+		for _, l := range mqtt5PreviewLoginTable() {
+			if broker.Hashes[l.user] == "" {
+				missingHashes = append(missingHashes, l.user)
+			}
+		}
+		if len(missingHashes) > 0 {
+			return fmt.Errorf("could not read the deployed bcrypt hash for MQTT 5 Preview login(s) %s. "+
+				"Restore the broker configuration with the original Preview login hashes before retrying",
+				strings.Join(missingHashes, ", "))
+		}
 	}
 	for _, l := range mqtt5PreviewLoginTable() {
 		pw, hash := st.Values[l.passwordValue], broker.Hashes[l.user]

@@ -316,7 +316,7 @@ func applyPreviewUpgradeRelease(t *testing.T, c *fake.Clientset, st *State) {
 
 // Snapshot the actual cluster objects at the start of the upgrade. A refusal during hydration
 // must leave them untouched and stop the path before the infrastructure plan and applyRelease.
-func requirePreviewUpgradeRefusal(t *testing.T, opts UpgradeOptions, damage func(*fake.Clientset, *State), message string) {
+func requirePreviewUpgradeRefusal(t *testing.T, opts UpgradeOptions, damage func(*fake.Clientset, *State), messages ...string) {
 	t.Helper()
 	ctx := t.Context()
 	var beforeSecrets *corev1.SecretList
@@ -332,7 +332,9 @@ func requirePreviewUpgradeRefusal(t *testing.T, opts UpgradeOptions, damage func
 		require.NoError(t, err)
 		readStart = len(c.Actions())
 	})
-	require.ErrorContains(t, err, message)
+	for _, message := range messages {
+		require.ErrorContains(t, err, message)
+	}
 	require.ErrorContains(t, err, "Nothing has been changed")
 	require.Nil(t, st)
 	for _, action := range c.Actions()[readStart:] {
@@ -433,6 +435,51 @@ func TestAnUpgradeRefusesAPreviewSecretTheBrokerDoesNotTrust(t *testing.T) {
 	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, _ *State) {
 		patchSecretIn(t, c, "prod", mqtt5PreviewLoginTable()[0].principal, natsLoginPasswordKey, "stale-password")
 	}, "does not verify")
+}
+
+// An active broker must supply every deployed hash before an upgrade can settle its Preview logins.
+func TestAnUpgradeRefusesMissingDeployedMQTT5PreviewHashes(t *testing.T) {
+	logins := mqtt5PreviewLoginTable()
+	for _, tc := range []struct {
+		name         string
+		brokenLogins []mqtt5PreviewLogin
+		password     string
+		loseSecret   bool
+		wantLogins   string
+	}{
+		{
+			name:         "missing hash with a present Secret",
+			brokenLogins: logins[1:2],
+			wantLogins:   natsauth.MQTT5PreviewWorkerUser,
+		},
+		{
+			name:         "unparseable hash with a lost Secret",
+			brokenLogins: logins[2:],
+			password:     "unparseable-hash",
+			loseSecret:   true,
+			wantLogins:   natsauth.MQTT5OpsUser,
+		},
+		{
+			name:         "accounts present with no scraped hashes",
+			brokenLogins: logins,
+			wantLogins:   natsauth.MQTT5PreviewListenerUser + ", " + natsauth.MQTT5PreviewWorkerUser + ", " + natsauth.MQTT5OpsUser,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+				for _, login := range tc.brokenLogins {
+					written.Values[login.bcryptValue] = tc.password
+					if tc.loseSecret {
+						deletePreviewSecrets(c, login.principal)
+					}
+				}
+				cm := previewBrokerConfigMap(t, written.Instance, written)
+				_, err := c.CoreV1().ConfigMaps(cm.Namespace).Update(t.Context(), cm, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}, "could not read the deployed bcrypt hash for MQTT 5 Preview login(s) "+tc.wantLogins,
+				"Restore the broker configuration with the original Preview login hashes before retrying")
+		})
+	}
 }
 
 func patchSecretIn(t *testing.T, c *fake.Clientset, instance, principal, key, value string) {
