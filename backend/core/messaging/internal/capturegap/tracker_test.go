@@ -202,14 +202,59 @@ func TestMqttCaptureGapIgnoresReplayedSnapshot(t *testing.T) {
 	require.Zero(t, tracker.Total)
 }
 
+// Capture can apply more than the MQTT store accepted since the checkpoint by
+// as much as its lag wandered before it: the bounds clamp at zero.
 func TestMqttCaptureGapCaptureAdvancesMoreThanMQTT(t *testing.T) {
 	var tracker Tracker
+	tracker.Observe(checkpoint(0, "old", 900, 903, 530))
 	tracker.Observe(checkpoint(1, "old", 1000, 1003, 600))
 	require.True(t, settleAt(&tracker, checkpoint(4, "new", 1100, 1104, 730)))
+	require.EqualValues(t, 27, tracker.Last.Upper, "the tolerance")
 	require.Zero(t, tracker.Last.Lower)
 	require.Zero(t, tracker.Last.Estimate)
-	require.Zero(t, tracker.Last.Upper)
+	tracker.finishRefinement()
 	require.Zero(t, tracker.Total)
+	require.Zero(t, tracker.UnestimatedCount)
+}
+
+// Beyond that it cannot have: the checkpoint was taken with capture further
+// behind than its lag ever wandered, so the reads bracket nothing and the
+// incident ends without an estimate rather than at zero.
+func TestMqttCaptureGapCaptureAdvancesBeyondTolerance(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(0, "old", 900, 903, 530))
+	tracker.Observe(checkpoint(1, "old", 1000, 1003, 600))
+	require.False(t, settleAt(&tracker, checkpoint(4, "new", 1100, 1104, 732)))
+	require.Equal(t, Result{At: time.Unix(1004, 0).Add(-time.Millisecond), Reason: RecoveryUnusable}, tracker.Last)
+	require.Equal(t, tracker.Last, tracker.LastUnestimated, "no deficit was observed")
+	require.EqualValues(t, 1, tracker.UnestimatedCount)
+	require.Zero(t, tracker.Total)
+	require.Nil(t, tracker.Incident)
+	require.Nil(t, tracker.Refining)
+}
+
+// A read during refinement that falls below the checkpoint by more than the
+// tolerance shows the same thing about the checkpoint the estimate was
+// narrowed from: the incident ends without one instead of at its lower bound.
+func TestMqttCaptureGapRefinementFallsBeyondTolerance(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(0, "old", 900, 903, 530))
+	tracker.Observe(checkpoint(1, "old", 1000, 1003, 600))
+	require.True(t, settleAt(&tracker, checkpoint(4, "new", 1100, 1104, 640)))
+	require.EqualValues(t, 30, tracker.Last.Lower, "settled on a positive deficit")
+	settled := tracker.Last.At
+	require.NotNil(t, tracker.Refining)
+	// Below the checkpoint, within the tolerance: the lag wandering, as before.
+	tracker.Observe(checkpoint(7, "new", 4100, 4104, 3714))
+	require.NotNil(t, tracker.Refining)
+	require.Zero(t, tracker.UnestimatedCount)
+	require.Empty(t, tracker.Last.Reason)
+	tracker.Observe(checkpoint(9, "new", 6000, 6004, 6000))
+	require.Nil(t, tracker.Refining)
+	require.Equal(t, Result{At: settled, Reason: RecoveryUnusable}, tracker.Last)
+	require.Equal(t, tracker.Last, tracker.LastUnestimated)
+	require.EqualValues(t, 1, tracker.UnestimatedCount)
+	require.Zero(t, tracker.Total, "the lower bound it had is not counted")
 }
 
 func TestMqttCaptureGapOriginalLeaderReturns(t *testing.T) {

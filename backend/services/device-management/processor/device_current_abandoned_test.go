@@ -74,6 +74,7 @@ func TestAReadThatIgnoresItsDeadlineIsAbandonedAndItsLateAnswerDiscarded(t *test
 	baseline := runtime.NumGoroutine()
 	stubborn := newStubbornRead()
 	reads := newDeviceCurrentReads(stubborn.read)
+	reads.maxPerTenant = 1
 	reads.timeout = 50 * time.Millisecond
 	handed := make(chan struct{}, 4)
 	reads.afterRead = func() { handed <- struct{}{} }
@@ -161,7 +162,7 @@ func TestAResultInHandAfterTheDeadlineIsNotUsed(t *testing.T) {
 	}
 }
 
-// Abandoned reads across tenants are capped: with maxAbandoned of them still running, every
+// Abandoned reads across tenants are capped: with maxReads of them still running, every
 // tenant's checks fail at once without a statement, and the first abandoned read to return
 // lets the next tenant read again.
 func TestAbandonedReadsAcrossTenantsAreCapped(t *testing.T) {
@@ -179,7 +180,7 @@ func TestAbandonedReadsAcrossTenantsAreCapped(t *testing.T) {
 	}
 	reads := newDeviceCurrentReads(read)
 	reads.timeout = 20 * time.Millisecond
-	reads.maxAbandoned = 2
+	reads.maxReads = 2
 	handed := make(chan struct{}, 4)
 	reads.afterRead = func() { handed <- struct{}{} }
 	defer func() {

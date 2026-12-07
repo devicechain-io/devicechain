@@ -8,6 +8,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,6 +164,7 @@ func TestACheckAskedDuringAReadIsAnsweredOnlyByTheNextRead(t *testing.T) {
 	rows := newScriptedTokens()
 	rows.set("acme", 1, "tok")
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 
 	rows.holdNextRead()
 	before := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
@@ -187,6 +189,7 @@ func TestChecksWaitingTogetherShareOneStatement(t *testing.T) {
 		rows.set("acme", id, "tok")
 	}
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
 	<-rows.inside
@@ -211,6 +214,7 @@ func TestQueuedChecksForOneDeviceAnswerTheirOwnTokens(t *testing.T) {
 	rows.set("acme", 1, "blocker")
 	rows.set("acme", 2, "old")
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	release := sync.OnceFunc(rows.release)
 	defer release()
@@ -314,6 +318,7 @@ func TestACancelledCheckDoesNotWedgeTheQueue(t *testing.T) {
 	rows := newScriptedTokens()
 	rows.set("acme", 1, "tok")
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
 	<-rows.inside
@@ -334,6 +339,7 @@ func TestTheCheckThatStartedAReadStopsWaitingWhenItsContextEnds(t *testing.T) {
 	rows := newScriptedTokens()
 	rows.set("acme", 1, "tok")
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	ctx, cancel := context.WithCancel(context.Background())
 	leader := reads.asyncCheck(ctx, tenantDevice("acme", 1, "tok"))
@@ -354,6 +360,7 @@ func TestAFailedReadFailsEveryCheckOfItsBatch(t *testing.T) {
 		rows.set("acme", id, "tok")
 	}
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 1, "tok"))
 	<-rows.inside
@@ -410,6 +417,7 @@ func TestMoreChecksThanOneBatchAreReadInTurn(t *testing.T) {
 		rows.set("acme", id, "tok")
 	}
 	reads := newDeviceCurrentReads(rows.read)
+	reads.maxPerTenant = 1
 	rows.holdNextRead()
 	first := reads.asyncCheck(context.Background(), tenantDevice("acme", 0, "tok"))
 	<-rows.inside
@@ -464,6 +472,8 @@ func spinFor(d time.Duration) {
 // now. The times are modelled, not measured: what the benchmark reports is how many statements
 // the same events cost, sqlstmts/op.
 func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
+	b.Run("latency-bound/K=1", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 1) })
+	b.Run("latency-bound/K=2", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 2) })
 	const workers, fleet = 10, 20000
 	for _, shape := range []struct{ work, read time.Duration }{
 		{100 * time.Microsecond, 250 * time.Microsecond},
@@ -528,4 +538,59 @@ func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
 			})
 		}
 	}
+}
+
+// benchmarkLatencyBoundDeviceCurrentReads runs a saturated pod serving one hot tenant.
+// A finite connection pool and blocking, jittered statement latency let reads overlap as
+// they would against a database. The CPU work represents work outside the currency check.
+func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
+	const workers = 10
+	const poolSize = 20
+	connections := make(chan struct{}, poolSize)
+	var statements atomic.Int64
+	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
+		select {
+		case connections <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { <-connections }()
+		stmt := statements.Add(1)
+		latency := 2*time.Millisecond + time.Duration(stmt%5)*250*time.Microsecond
+		timer := time.NewTimer(latency)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		tokens := make(map[uint]string, len(ids))
+		for _, id := range ids {
+			tokens[id] = "tok"
+		}
+		return tokens, nil
+	}
+	reads := newDeviceCurrentReads(read)
+	reads.maxPerTenant = k
+
+	b.ResetTimer()
+	var pool sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		pool.Go(func() {
+			ctx := context.Background()
+			d := tenantDevice("acme", uint(worker), "tok")
+			for event := worker; event < b.N; event += workers {
+				spinFor(10 * time.Microsecond)
+				d.ID = uint(event + 1)
+				if current, err := reads.check(ctx, d); !current || err != nil {
+					b.Errorf("current = %t, err = %v", current, err)
+					return
+				}
+			}
+		})
+	}
+	pool.Wait()
+	b.StopTimer()
+	b.ReportMetric(float64(statements.Load())/float64(b.N), "statements/event")
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "events/s")
 }

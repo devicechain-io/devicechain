@@ -27,17 +27,21 @@ const (
 	ModeChanged         = "mode_changed"
 	AdvisoryInterrupted = "advisory_interrupted"
 	// DeficitGrew marks a settled incident whose deficit rose above its own
-	// upper bound after it settled and was still there when it stopped
-	// narrowing: capture stopped storing after the reads that bracketed it, so
-	// the loss is not the incident's estimate and may be far larger.
+	// upper bound after it settled and stayed high across a trailing window.
+	// Capture may have stopped storing after the reads that bracketed it, so
+	// the loss may be far larger than the incident's estimate.
 	DeficitGrew = "deficit_grew"
+	// RecoveryUnusable marks an incident whose every recovery read put the
+	// deficit below its checkpoint by more than the tolerance: capture appeared
+	// to have stored more than the MQTT store accepted, which it cannot have. The
+	// checkpoint was taken with capture far behind, so the reads bracket nothing,
+	// and the loss is unknown rather than zero.
+	RecoveryUnusable = "recovery_unusable"
 )
 
-// GrewFor is how long every read must show the deficit above a settled
-// incident's upper bound before the incident ends without an estimate. Capture
-// can fall behind and catch up; a deficit that has not drained in this long is
-// treated as loss. A rise still pending when the refinement window closes holds
-// the window open until it drains or has lasted this long. Tests shorten it.
+// GrewFor is the minimum span of the trailing reads used to confirm a rise
+// above a settled incident's recovery upper bound plus tolerance. A pending
+// rise can extend refinement for one more observed window. Tests shorten it.
 var GrewFor = 10 * time.Second
 
 // Snapshot brackets a capture read with the account's MQTT sequence before and after.
@@ -108,12 +112,18 @@ type Refinement struct {
 	// Seen is the largest deficit any read since the checkpoint allows. The
 	// reported upper bound never falls below it.
 	Seen float64 `json:",omitempty"`
-	// Above is the first of the consecutive reads, up to the latest, whose
-	// deficit is above the upper bound the recovery brackets allow. Zero when
-	// the latest read's is not.
+	// Above tracks the first consecutive above-bound read for v1.13 samplers
+	// that take over this record. Zero when the latest read is in bounds.
 	Above time.Time `json:",omitzero"`
-	// Grew marks a rise that has lasted GrewFor.
+	// Grew marks a rise confirmed across GrewFor.
 	Grew bool `json:",omitempty"`
+	// RiseReads holds the trailing votes for the current recovery upper bound.
+	RiseReads []riseRead `json:",omitempty"`
+}
+
+type riseRead struct {
+	At    time.Time
+	Above bool
 }
 
 // Tracker is stored with the sampler fence in one account-scoped record.
@@ -387,6 +397,10 @@ func (t *Tracker) endUnestimated(post Snapshot, reason string) {
 		return
 	}
 	t.unestimated(i.At, reason)
+	if reason == RecoveryUnusable {
+		// The reads after it are below the checkpoint: no deficit was observed.
+		return
+	}
 	pre := i.Pre
 	if i.Absorbed != nil {
 		// The shared checkpoint's deficit holds the absorbed incident's loss,
@@ -405,8 +419,9 @@ func (t *Tracker) resume(i *Incident, post Snapshot) {
 		t.Refining = r
 		// The deficit at the end of that incident already holds its loss,
 		// reported loudly on its own: only a rise past it is new.
-		if _, high := signedBounds(r.Pre, post); post.CaptureLeader == r.Leader {
-			r.MaxHigh = max(r.MaxHigh, high)
+		if _, high := signedBounds(r.Pre, post); post.CaptureLeader == r.Leader && high > r.MaxHigh {
+			r.MaxHigh = high
+			r.RiseReads = nil
 		}
 		t.refine(post)
 	}
@@ -470,8 +485,15 @@ func (t *Tracker) settle(next Snapshot) bool {
 			r.MaxHigh = max(r.MaxHigh, high)
 			r.add(low, high)
 		}
-		t.Refining = r
-		t.Last, t.LastCovered = r.Result, r.Result
+		if r.MaxHigh < -tolerance {
+			// No recovery read allows a deficit within the tolerance of the
+			// checkpoint, or above it: they bracket nothing, and settling on them
+			// would read as no loss.
+			t.endUnestimated(next, RecoveryUnusable)
+		} else {
+			t.Refining = r
+			t.Last, t.LastCovered = r.Result, r.Result
+		}
 	}
 	// The caller persists the result and covered-through checkpoint in one write.
 	t.CoveredThrough = next.At
@@ -505,22 +527,65 @@ func (t *Tracker) refine(next Snapshot) {
 		return
 	}
 	low, high := signedBounds(r.Pre, next)
-	r.Seen = max(r.Seen, high)
-	switch {
-	case low-r.Tolerance <= max(0, r.MaxHigh+r.Tolerance):
-		r.Above = time.Time{}
-	case r.Above.IsZero():
-		r.Above = next.At
-	case next.At.Sub(r.Above) >= GrewFor:
-		r.Grew = true
+	if high < -r.Tolerance {
+		// The deficit is below the checkpoint by more than the tolerance: the
+		// checkpoint was taken with capture far behind, so the bounds it gave
+		// are not evidence of how much was lost.
+		t.Refining = nil
+		t.report(r.Result)
+		t.ended(r, RecoveryUnusable)
+		return
 	}
+	r.Seen = max(r.Seen, high)
+	above := low-r.Tolerance > max(0, r.MaxHigh+r.Tolerance)
+	pending := r.trackRise(next.At, above)
 	r.add(low, high)
 	t.report(r.Result)
-	// A rise still pending when the window closes holds it open, for at most
-	// GrewFor, until it drains or is confirmed.
-	if r.Grew || (!next.At.Before(r.Until) && r.Above.IsZero()) {
+	if r.Grew || (!next.At.Before(r.Until) && !pending) {
 		t.finishRefinement()
 	}
+}
+
+// trackRise reports whether the rise still needs observation at the refinement
+// deadline. The window keeps the read nearest to the cutoff on its older side,
+// so its endpoints span GrewFor even when the reads do not land on the cutoff.
+func (r *Refinement) trackRise(at time.Time, above bool) bool {
+	switch {
+	case !above:
+		r.Above = time.Time{}
+	case r.Above.IsZero():
+		r.Above = at
+	}
+	if !above && len(r.RiseReads) == 0 {
+		return false
+	}
+
+	cutoff := at.Add(-GrewFor)
+	first := 0
+	for first+1 < len(r.RiseReads) && !r.RiseReads[first+1].At.After(cutoff) {
+		first++
+	}
+	r.RiseReads = append(r.RiseReads[first:], riseRead{At: at, Above: above})
+	var votes int
+	for _, read := range r.RiseReads {
+		if read.Above {
+			votes++
+		}
+	}
+	if votes == 0 {
+		r.RiseReads = nil
+		return false
+	}
+
+	start := r.RiseReads[0].At
+	full := at.Sub(start) >= GrewFor
+	// Two-thirds tolerates about one noisy read every three seconds at the
+	// sampler's one-second cadence. The latest read must still be above the
+	// threshold so earlier votes cannot confirm a rise after capture drains.
+	if above && full && 3*votes >= 2*len(r.RiseReads) {
+		r.Grew = true
+	}
+	return !full || start.Before(r.Until)
 }
 
 // finishRefinement counts a settled incident once its estimate stops being
@@ -533,7 +598,7 @@ func (t *Tracker) finishRefinement() {
 	t.Refining = nil
 	t.report(r.Result)
 	if r.Grew {
-		t.grew(r)
+		t.ended(r, DeficitGrew)
 		return
 	}
 	t.Total += r.Result.Lower
@@ -542,15 +607,19 @@ func (t *Tracker) finishRefinement() {
 	}
 }
 
-// grew ends a settled incident without an estimate: its deficit rose above its
-// bounds after it settled and stayed there. Like any unestimated incident it is
-// counted for the alert and not added to the estimated total.
-func (t *Tracker) grew(r *Refinement) {
-	t.LastUnestimated = Result{At: r.Result.At, Reason: DeficitGrew}
+// ended ends a settled incident without an estimate: its deficit rose above its
+// bounds after it settled and stayed there (DeficitGrew), or fell below its
+// checkpoint by more than the tolerance (RecoveryUnusable). Like any
+// unestimated incident it is counted for the alert and not added to the
+// estimated total.
+func (t *Tracker) ended(r *Refinement, reason string) {
+	t.LastUnestimated = Result{At: r.Result.At, Reason: reason}
 	t.UnestimatedCount++
-	t.observe(r.Pre, t.LastRead)
+	if reason == DeficitGrew {
+		t.observe(r.Pre, t.LastRead)
+	}
 	if t.Last.At.Equal(r.Result.At) && t.Last.Reason == "" {
-		t.Last = Result{At: r.Result.At, Reason: DeficitGrew}
+		t.Last = Result{At: r.Result.At, Reason: reason}
 	}
 }
 

@@ -296,21 +296,23 @@ func (e *snapshotStatusError) transient() bool {
 // A snapshot refused because the stream's assignment is not attached yet, or
 // because a consumer's leader did not answer, is requested again within
 // snapshotAssignmentWait; every other failure, and those once anything has been
-// written, stands.
+// written, stands. No attempt starts after snapshotAssignmentWait: a refusal
+// with no more of it left than the pause before the next attempt stands too.
 func snapshot(ctx context.Context, nc *nats.Conn, name string, w io.Writer, metadata *[]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	const pause = 50 * time.Millisecond
 	deadline := time.Now().Add(snapshotAssignmentWait)
 	for {
 		err := snapshotOnce(ctx, nc, name, w, metadata)
 		var status *snapshotStatusError
-		if !errors.As(err, &status) || !status.transient() || !time.Now().Before(deadline) {
+		if !errors.As(err, &status) || !status.transient() || time.Until(deadline) <= pause {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(pause):
 		}
 	}
 }

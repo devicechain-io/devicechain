@@ -124,6 +124,7 @@
           "MaxEventFutureSkewSeconds": {},
           "MembershipCacheTtlSeconds": {},
           "MetricDefCacheTtlSeconds": {},
+          "ProfileCapabilitiesEnabled": {},
           "Provisioning": {
             "fields": {
               "MaxConcurrentRegistrations": {},

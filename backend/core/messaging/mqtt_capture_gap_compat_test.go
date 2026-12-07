@@ -66,6 +66,159 @@ type captureGapRecordV1 struct {
 	LastPublishedTotal float64
 }
 
+// v1.13.0-rc.4's Refinement, used in both places it can appear in the KV
+// record. The surrounding structs embed the shared fields and override the
+// fields along each path so decoding always uses the frozen refinement type.
+type captureGapRefinementV113 struct {
+	Pre       capturegap.Snapshot
+	Tolerance float64
+	Leader    string
+	Settled   time.Time `json:",omitzero"`
+	Until     time.Time
+	Result    capturegap.Result
+	MinLow    float64
+	MaxHigh   float64
+	MinMid    float64
+	Seen      float64   `json:",omitempty"`
+	Above     time.Time `json:",omitzero"`
+	Grew      bool      `json:",omitempty"`
+}
+
+type captureGapIncidentV113 struct {
+	capturegap.Incident
+	Absorbed *captureGapRefinementV113 `json:",omitempty"`
+}
+
+type captureGapTrackerV113 struct {
+	capturegap.Tracker
+	Incident *captureGapIncidentV113
+	Refining *captureGapRefinementV113 `json:",omitempty"`
+}
+
+type captureGapRecordV113 struct {
+	captureGapRecord
+	Tracker captureGapTrackerV113
+}
+
+func TestMqttCaptureGapGrowthWindowReadableByV113(t *testing.T) {
+	var store captureGapTestKV
+	at := time.Unix(1796532455, 0).UTC()
+	state, err := claimCaptureGapState(&store, "capture", at, 1)
+	require.NoError(t, err)
+
+	read := func(second int, deficit uint64) capturegap.Snapshot {
+		when := at.Add(time.Duration(second) * time.Second)
+		seq := uint64(second+1) * 1000
+		return capturegap.Snapshot{Started: when, At: when, CaptureLeader: "n1", CaptureSeq: seq,
+			MQTTBefore: seq + deficit, MQTTAfter: seq + deficit}
+	}
+	tracker := &state.record.Tracker
+	tracker.Refining = &capturegap.Refinement{
+		Pre: read(0, 0), Tolerance: 10, Leader: "n1", Settled: at, Until: at.Add(30 * time.Second),
+		Result: capturegap.Result{At: at}, MaxHigh: 100, MinLow: 100, MinMid: 100,
+	}
+	require.NoError(t, state.save())
+	require.NotContains(t, string(store.value), `"RiseReads"`)
+
+	tracker.Observe(read(1, 500))
+	tracker.Observe(read(2, 100))
+	tracker.Observe(read(3, 500))
+	require.NoError(t, state.save())
+	require.Contains(t, string(store.value), `"RiseReads"`)
+	strict := json.NewDecoder(bytes.NewReader(store.value))
+	strict.DisallowUnknownFields()
+	require.ErrorContains(t, strict.Decode(&captureGapRecordV113{}), `unknown field "RiseReads"`)
+
+	var old captureGapRecordV113
+	require.NoError(t, json.Unmarshal(store.value, &old))
+	require.EqualValues(t, 1, old.Fence)
+	require.NotNil(t, old.Tracker.Refining)
+	require.Equal(t, tracker.Refining.Result, old.Tracker.Refining.Result)
+	require.Equal(t, tracker.Refining.Pre, old.Tracker.Refining.Pre)
+	require.Equal(t, tracker.Refining.Above, old.Tracker.Refining.Above)
+	require.Equal(t, tracker.Refining.Seen, old.Tracker.Refining.Seen)
+
+	var restored captureGapRecord
+	require.NoError(t, json.Unmarshal(store.value, &restored))
+	require.Len(t, restored.Tracker.Refining.RiseReads, 3)
+	require.Equal(t, tracker.Refining.RiseReads, restored.Tracker.Refining.RiseReads)
+
+	// A second election nests the same refinement inside the open incident.
+	election := at.Add(4 * time.Second)
+	require.True(t, tracker.Election("next", "n2", election, election))
+	require.NoError(t, state.save())
+	require.Contains(t, string(store.value), `"RiseReads"`)
+	var absorbed captureGapRecordV113
+	require.NoError(t, json.Unmarshal(store.value, &absorbed))
+	require.Nil(t, absorbed.Tracker.Refining)
+	require.NotNil(t, absorbed.Tracker.Incident)
+	require.Equal(t, old.Tracker.Refining, absorbed.Tracker.Incident.Absorbed)
+}
+
+// A v1.13 sampler that held the lease mid-rise writes a refinement with Above
+// set and no RiseReads. A v1.14 sampler that decodes it starts its growth window
+// at its own first read: the half-observed rise neither fires at once nor is
+// lost, and a deficit that drains instead ends the incident covered. (A lease
+// claim also opens a handover incident that absorbs the refinement; this pins
+// the decoded refinement itself, which resume hands back to refine.)
+func TestMqttCaptureGapV113RiseTakenOverByGrowthWindow(t *testing.T) {
+	at := time.Unix(1796532455, 0).UTC()
+	read := func(second int, deficit uint64) capturegap.Snapshot {
+		when := at.Add(time.Duration(second) * time.Second)
+		seq := uint64(second+1) * 1000
+		return capturegap.Snapshot{Started: when, At: when, CaptureLeader: "n1", CaptureSeq: seq,
+			MQTTBefore: seq + deficit, MQTTAfter: seq + deficit}
+	}
+	// What a v1.13 sampler leaves after reads above the bound, the refinement
+	// deadline already passed.
+	v113 := func() []byte {
+		var store captureGapTestKV
+		state, err := claimCaptureGapState(&store, "capture", at, 1)
+		require.NoError(t, err)
+		state.record.Tracker.Refining = &capturegap.Refinement{
+			Pre: read(0, 0), Tolerance: 10, Leader: "n1", Settled: at, Until: at.Add(2 * time.Second),
+			Result: capturegap.Result{At: at}, MaxHigh: 100, MinLow: 100, MinMid: 100,
+		}
+		require.NoError(t, state.save())
+		var old captureGapRecordV113
+		require.NoError(t, json.Unmarshal(store.value, &old))
+		old.Tracker.Refining.Above = at.Add(time.Second)
+		old.Tracker.Refining.Seen = 510
+		payload, err := json.Marshal(old)
+		require.NoError(t, err)
+		require.NotContains(t, string(payload), `"RiseReads"`)
+		return payload
+	}
+
+	t.Run("sustained rise", func(t *testing.T) {
+		var record captureGapRecord
+		require.NoError(t, json.Unmarshal(v113(), &record))
+		tracker := &record.Tracker
+		require.NotNil(t, tracker.Refining)
+		require.Equal(t, at.Add(time.Second), tracker.Refining.Above)
+		require.Empty(t, tracker.Refining.RiseReads)
+		for second := 4; second < 14; second++ {
+			tracker.Observe(read(second, 500))
+			require.Zero(t, tracker.UnestimatedCount, "read at %ds is inside the v1.14 sampler's first window", second)
+			require.NotNil(t, tracker.Refining, "a pending rise holds the refinement open past its deadline")
+		}
+		tracker.Observe(read(14, 500))
+		require.Nil(t, tracker.Refining)
+		require.EqualValues(t, 1, tracker.UnestimatedCount)
+		require.Equal(t, capturegap.DeficitGrew, tracker.LastUnestimated.Reason)
+	})
+
+	t.Run("drained", func(t *testing.T) {
+		var record captureGapRecord
+		require.NoError(t, json.Unmarshal(v113(), &record))
+		tracker := &record.Tracker
+		tracker.Observe(read(4, 100))
+		require.Nil(t, tracker.Refining)
+		require.Zero(t, tracker.UnestimatedCount)
+		require.Empty(t, tracker.Last.Reason)
+	})
+}
+
 // A record carrying every field this shape added decodes in the first shape,
 // with every field the two share intact.
 func TestMqttCaptureGapCheckpointReadableByFirstShape(t *testing.T) {
