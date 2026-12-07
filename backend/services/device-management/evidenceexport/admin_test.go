@@ -50,6 +50,22 @@ func TestTheOperatorInitializesExplicitlyAndPublishesExistingTrust(t *testing.T)
 	}
 }
 
+type trustWithoutIssuer struct {
+	Keys
+}
+
+func (trustWithoutIssuer) TrustBundle(context.Context) ([]byte, error) {
+	return []byte(`{}`), nil
+}
+
+func TestOperatorRefusesTrustWithoutIssuerID(t *testing.T) {
+	op := NewOperator(trustWithoutIssuer{})
+	issuer, doc, err := op.Trust(operatorContext(string(auth.SettingsRead)))
+	if !errors.Is(err, errInvalidRegistry) || issuer != "" || doc != nil {
+		t.Fatalf("Trust without an issuer ID = (%q, %q, %v), want empty issuer, nil document, and %v", issuer, doc, err, errInvalidRegistry)
+	}
+}
+
 // Each call checks its own system-tier authority. A tenant access token holding "*" cannot
 // satisfy it, and neither can an identity token holding the other one.
 func TestTheOperatorChecksASystemAuthority(t *testing.T) {
