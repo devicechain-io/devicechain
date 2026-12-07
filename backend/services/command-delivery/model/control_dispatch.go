@@ -153,12 +153,21 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 	}
 	deferDecision.Generation, deferDecision.GenerationFrom = &floor.Generation, control.GenerationDispatchFloor
 	freshness := max(dispatchFloorFreshness, f.scanFreshness[key.tenant.placement.Group])
-	if capture.revision != f.revision.Load() || now.Sub(*floor.SyncedAt) >= freshness {
+	revisionMoved := capture.revision != f.revision.Load()
+	if now.Sub(*floor.SyncedAt) >= freshness || (revisionMoved && !capture.resyncHold) {
 		deferDecision.Reason = control.ReasonFloorStale
 		return deferDecision, floor
 	}
 	v := f.entries[key]
 	deferDecision.Reason = control.ReasonVerdictExpired
+	if revisionMoved {
+		// The lock keeps the current revision and its evidence together. A pull can
+		// use that evidence only if it still proves a hold at the original claim time.
+		deferDecision.Reason = control.ReasonFloorStale
+		if v.Decision.Result != control.OutcomeWouldRefuse || v.Decision.Reason != control.ReasonControlHold {
+			return deferDecision, floor
+		}
+	}
 	if !v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.After(capture.at) ||
 		(status != "" && (status != v.Status || nonce != v.DispatchNonce)) ||
 		(status == "" && !dispatchClaimableStatus(v.Status)) {
@@ -212,6 +221,9 @@ type dispatchCapture struct {
 	incarnation *rdb.TenantIncarnation
 	revision    uint64
 	at          time.Time
+	// resyncHold lets a pull whose floor revision moved during the claim still record a cached
+	// CONTROL_HOLD verdict that proves the hold at `at`; every other answer stays FLOOR_STALE.
+	resyncHold bool
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {
