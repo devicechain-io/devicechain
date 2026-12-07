@@ -200,7 +200,7 @@ func (r *reconcileRun) run(ctx context.Context, getenv func(string) string, out 
 	if err != nil {
 		return fmt.Errorf("reconciling the MQTT 5 Preview topology (generation %s): %w", r.mqtt5.generation, err)
 	}
-	fmt.Fprintf(out, "reconciled MQTT 5 Preview generation %s (%d created, %d updated)\n",
-		r.mqtt5.generation, preview.Count("created"), preview.Count("updated"))
+	fmt.Fprintf(out, "reconciled MQTT 5 Preview generation %s (%d created, %d updated, %d sealed)\n",
+		r.mqtt5.generation, preview.Count("created"), preview.Count("updated"), preview.Count("sealed"))
 	return nil
 }

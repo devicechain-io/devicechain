@@ -53,7 +53,11 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 	bucket := messaging.MQTT5WorkerBucket(instance, generation)
 	heartbeat := messaging.KvStreamName(bucket)
 	listener.api("STREAM.INFO."+heartbeat, "DIRECT.GET."+heartbeat+".>")
-	worker.publish("$KV." + bucket + ".>")
+	// 🔴 Only its own heartbeat keys, never the bucket's whole subject space: one-token keys under
+	// "workers.". What removes values in a key-value bucket is a rollup header on an ordinary publish,
+	// which no subject grant can see, so the bucket itself refuses rollups and purges
+	// (messaging.MQTT5WorkerBucketConfig); the worker holds no purge or delete API grant either.
+	worker.publish(messaging.MQTT5WorkerHeartbeatGrant(instance, generation))
 	ops.api("STREAM.CREATE."+heartbeat, "STREAM.UPDATE."+heartbeat, "STREAM.INFO."+heartbeat)
 
 	listener.subscribe(messaging.InboxPrefix(mqtt5Listener) + ".>")

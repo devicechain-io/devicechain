@@ -111,20 +111,31 @@ func TestTheHookCreatesThePreviewTopologyAndNeverRecreatesALostQueue(t *testing.
 	for _, lane := range messaging.MQTT5Lanes() {
 		stream := messaging.MQTT5QueueStream(hookInstance, gen, lane)
 		require.Contains(t, first.String(), "created   stream   "+stream)
+		require.Contains(t, first.String(), "sealed    stream   "+stream)
 		_, err := js.ConsumerInfo(stream, messaging.MQTT5QueueDurable(hookInstance, gen, lane))
 		require.NoError(t, err)
 	}
 	require.Contains(t, first.String(), "created   bucket   "+messaging.MQTT5WorkerBucket(hookInstance, gen))
-	require.Contains(t, first.String(), "reconciled MQTT 5 Preview generation 3 (9 created, 0 updated)")
+	require.Contains(t, first.String(), "reconciled MQTT 5 Preview generation 3 (9 created, 0 updated, 4 sealed)")
 
 	var second bytes.Buffer
 	require.NoError(t, run(context.Background(), args, e, &second), second.String())
-	require.Contains(t, second.String(), "reconciled MQTT 5 Preview generation 3 (0 created, 0 updated)")
+	require.Contains(t, second.String(), "reconciled MQTT 5 Preview generation 3 (0 created, 0 updated, 0 sealed)")
+
+	// The seal (the heartbeat bucket) lost on its own is an incident too: the queues record that the
+	// generation completed, so the hook does not put the bucket back.
+	bucket := messaging.MQTT5WorkerBucket(hookInstance, gen)
+	require.NoError(t, js.DeleteStream(messaging.KvStreamName(bucket)))
+	var sealLost bytes.Buffer
+	require.ErrorIs(t, run(context.Background(), args, e, &sealLost), messaging.ErrMQTT5TopologyIncident)
+	require.Contains(t, sealLost.String(), "incident  bucket   "+bucket)
+	_, err := js.StreamInfo(messaging.KvStreamName(bucket))
+	require.ErrorIs(t, err, nats.ErrStreamNotFound, "the hook re-created a completed generation's lost seal")
 
 	lost := messaging.MQTT5QueueStream(hookInstance, gen, messaging.MQTT5LaneReports)
 	require.NoError(t, js.DeleteStream(lost))
 	var third bytes.Buffer
-	err := run(context.Background(), args, e, &third)
+	err = run(context.Background(), args, e, &third)
 	require.ErrorIs(t, err, messaging.ErrMQTT5TopologyIncident)
 	require.Contains(t, third.String(), "incident  queue    "+lost)
 	_, err = js.StreamInfo(lost)

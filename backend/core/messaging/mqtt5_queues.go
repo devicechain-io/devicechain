@@ -67,6 +67,13 @@ const (
 	// owner key does: a stream of the same name made by something else is not this contract.
 	mqtt5QueueOwnerKey      = "io.devicechain.mqtt5-queue.owner"
 	mqtt5QueueGenerationKey = "io.devicechain.mqtt5-queue.generation"
+	// mqtt5QueueSealKey is the completion record each queue carries, beside the heartbeat bucket
+	// that is the generation's seal (ReconcileMQTT5Topology): "sealing" once every queue and reader
+	// exists and the bucket is about to be created, "sealed" once it has been. It is what lets a run
+	// that finds no bucket tell a generation that never completed from one that lost its seal.
+	mqtt5QueueSealKey = "io.devicechain.mqtt5-queue.seal"
+	mqtt5SealSealing  = "sealing"
+	mqtt5SealSealed   = "sealed"
 
 	// MQTT5OpsPrincipal is the broker-admin hook's login in the MQTT5_OPS account, and
 	// MQTT5OpsAPIPrefix the prefix its JetStream requests travel under: the account imports each
@@ -101,6 +108,18 @@ func MQTT5QueueDurable(instance, generation string, lane MQTT5Lane) string {
 // MQTT5WorkerBucket is the handoff workers' heartbeat bucket for one activation generation.
 func MQTT5WorkerBucket(instance, generation string) string {
 	return instance + "_mqtt5-workers-g" + generation
+}
+
+// MQTT5WorkerHeartbeatSubject is where one handoff worker writes its heartbeat: its own key under
+// the bucket's "workers." prefix. worker must be a single subject token.
+func MQTT5WorkerHeartbeatSubject(instance, generation, worker string) string {
+	return "$KV." + MQTT5WorkerBucket(instance, generation) + ".workers." + worker
+}
+
+// MQTT5WorkerHeartbeatGrant is the worker login's whole write grant into the heartbeat bucket:
+// exactly one-token keys under "workers.", nothing else of the bucket's subject space.
+func MQTT5WorkerHeartbeatGrant(instance, generation string) string {
+	return MQTT5WorkerHeartbeatSubject(instance, generation, "*")
 }
 
 // MQTT5QueueRoot is every queue subject of one lane: "$DC.{instance}.mqtt5q.{lane}.>".
@@ -274,14 +293,20 @@ func checkMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats
 	case !slices.Equal(cfg.Subjects, []string{MQTT5QueueRoot(instance, lane)}):
 		return bad("captures the wrong subjects")
 	}
-	return nil
+	switch cfg.Metadata[mqtt5QueueSealKey] {
+	case "", mqtt5SealSealing, mqtt5SealSealed:
+		return nil
+	}
+	return bad("carries an unknown seal mark")
 }
 
 func mqtt5ReaderConforms(name string, got nats.ConsumerConfig) bool {
 	return got.Durable == name && got.DeliverSubject == "" &&
 		got.FilterSubject == "" && len(got.FilterSubjects) == 0 &&
 		got.DeliverPolicy == nats.DeliverAllPolicy && got.AckPolicy == nats.AckExplicitPolicy &&
-		got.MaxDeliver == -1 && !got.HeadersOnly
+		got.MaxDeliver == -1 && !got.HeadersOnly &&
+		// An inactivity threshold lets the broker delete the durable after an idle period.
+		got.InactiveThreshold == 0
 }
 
 // growMQTT5QueueCaps raises existing queue caps and replicas to the configured minimums.

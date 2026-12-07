@@ -12,6 +12,7 @@ import (
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/fatih/color"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
@@ -220,6 +221,16 @@ func hydrateUpgradeState(
 	st.EnvelopesOffMarks = inst.Annotations[AnnotationEnvelopesOffMarks]
 	st.EnvelopesResolvedOn = envelopesOn(deployed.Infrastructure.Messaging.Envelopes)
 	st.EnvelopeSwitches = envelopeSwitchNames(deployed.Infrastructure.Messaging.Envelopes)
+	// The MQTT 5 Preview's activation lives in its own login Secrets, not in the document (v1.13 pods
+	// parse that strictly), so it is read back from them before its logins are settled below.
+	reminted, err := readMQTT5PreviewLogins(ctx, typed, st)
+	if err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
+	for _, name := range reminted {
+		fmt.Println(color.YellowString("MQTT 5 Preview: Secret %s is missing; this run mints a new login for it "+
+			"(the others are kept, and only the consumer that mounted it held the old one).", name))
+	}
 	if err := applyDeployedInfrastructure(st, deployed); err != nil {
 		return nil, fmt.Errorf("reading instance %q's broker credentials: %w", opts.Instance, err)
 	}

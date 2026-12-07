@@ -113,11 +113,38 @@ func TestMQTT5RuntimeLoginsCannotShapeTheTopology(t *testing.T) {
 	require.NoError(t, msgs[0].AckSync())
 	bucket := messaging.MQTT5WorkerBucket(mqtt5TestInstance, gen)
 	heartbeat := messaging.KvStreamName(bucket)
-	_, err = workerJS.Publish("$KV."+bucket+".worker-1", []byte("serve"))
-	require.NoError(t, err, "the worker writes its heartbeat")
-	beat, err := listenerJS.GetLastMsg(heartbeat, "$KV."+bucket+".worker-1", nats.DirectGet())
+	ownKey := messaging.MQTT5WorkerHeartbeatSubject(mqtt5TestInstance, gen, "worker-1")
+	otherKey := messaging.MQTT5WorkerHeartbeatSubject(mqtt5TestInstance, gen, "worker-2")
+	for _, key := range []string{otherKey, ownKey} {
+		_, err = workerJS.Publish(key, []byte("serve"))
+		require.NoError(t, err, "the worker writes its heartbeat")
+	}
+	beat, err := listenerJS.GetLastMsg(heartbeat, ownKey, nats.DirectGet())
 	require.NoError(t, err, "the listener reads heartbeats")
 	require.Equal(t, "serve", string(beat.Data))
+
+	// 🔴 THE WORKER CANNOT REMOVE HEARTBEATS. Its write grant is one-token keys under "workers."
+	// and nothing else of the bucket: a key outside it is refused on permission.
+	for _, outside := range []string{"$KV." + bucket + ".worker-1", "$KV." + bucket + ".workers.a.b", "$KV." + bucket + ".listener"} {
+		worker.refused(t, "worker", outside, []byte("serve"))
+	}
+	// A key-value purge is a PUBLISH to an allowed key with a rollup header, which no subject
+	// grant can see; "Nats-Rollup: all" would remove every worker's value. The bucket refuses
+	// rollups, so the broker answers with an error and stores nothing.
+	for _, rollup := range []string{"all", "sub"} {
+		purge := nats.NewMsg(ownKey)
+		purge.Header.Set("KV-Operation", "PURGE")
+		purge.Header.Set("Nats-Rollup", rollup)
+		_, err := workerJS.PublishMsg(purge)
+		require.ErrorContains(t, err, "rollup not permitted", "a rollup %s purge through the worker's heartbeat grant", rollup)
+	}
+	held, err := listenerJS.StreamInfo(heartbeat)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, held.State.Msgs, "both workers' heartbeats survive the purge attempts")
+	survivor, err := listenerJS.GetLastMsg(heartbeat, otherKey, nats.DirectGet())
+	require.NoError(t, err)
+	require.Equal(t, "serve", string(survivor.Data))
+	require.Empty(t, survivor.Header.Get("KV-Operation"), "another worker's heartbeat was turned into a purge marker")
 
 	queueInfo, err := opsJS.StreamInfo(target.Stream)
 	require.NoError(t, err)
@@ -149,6 +176,8 @@ func TestMQTT5RuntimeLoginsCannotShapeTheTopology(t *testing.T) {
 		{api + "STREAM.UPDATE." + heartbeat, mustJSON(t, bucketInfo.Config)},
 		{api + "STREAM.DELETE." + heartbeat, nil},
 		{api + "STREAM.PURGE." + heartbeat, nil},
+		{api + "STREAM.PURGE." + heartbeat, mustJSON(t, map[string]any{"filter": otherKey})},
+		{api + "STREAM.MSG.DELETE." + heartbeat, mustJSON(t, map[string]any{"seq": 1})},
 	}
 	for _, login := range []struct {
 		name  string

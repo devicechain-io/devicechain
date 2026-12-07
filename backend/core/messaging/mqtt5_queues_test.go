@@ -298,6 +298,9 @@ func TestMQTT5TopologyRefusesADriftedReaderWithoutReplacingIt(t *testing.T) {
 	for name, drift := range map[string]func(*nats.ConsumerConfig){
 		"headers only":    func(c *nats.ConsumerConfig) { c.HeadersOnly = true },
 		"pinned replicas": func(c *nats.ConsumerConfig) { c.Replicas = 1 },
+		// The broker deletes an idle durable after its inactivity threshold: a quiet night would
+		// remove the lane's only reader.
+		"inactivity threshold": func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour },
 		"filtered": func(c *nats.ConsumerConfig) {
 			c.FilterSubject = MQTT5QueueTenantFilter(queueInstance, MQTT5LaneReports, "other")
 		},

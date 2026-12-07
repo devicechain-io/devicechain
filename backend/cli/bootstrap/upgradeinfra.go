@@ -636,6 +636,13 @@ func settleUpgradeInfraInputs(ctx context.Context, st *State) error {
 		creds.SysPassword, creds.SysPasswordBcrypt = "", ""
 	}
 	setBrokerCredentialValues(st, creds)
+	// The MQTT 5 Preview's logins, when active, with the hashes the broker already holds for them.
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		deployed := lookupDeployedBrokerHashes(ctx, st.KubeContext, InstanceNamespace(st.Instance), natsStatefulSetName)
+		if err := introduceMQTT5PreviewLoginsWith(st, deployed.Logins); err != nil {
+			return fmt.Errorf("reusing instance %q's MQTT 5 Preview broker logins: %w. Nothing has been changed", st.Instance, err)
+		}
+	}
 	// 🔴 A BROKER THAT DOES NOT ENCRYPT ITS CALLOUT YET IS NOT TOLD TO IN THIS APPLY: the services
 	// have not rolled onto a responder that can read it. See withholdXKeyFromBroker; the second apply
 	// (enableCalloutEncryption) follows the service rollout.
