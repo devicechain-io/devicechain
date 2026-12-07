@@ -5,7 +5,13 @@ package bootstrap
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/rolloutfence"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // Both writer areas are required whatever the profile enables, so a profile without one is
@@ -24,6 +30,63 @@ func TestReplayRequiredAreas(t *testing.T) {
 		if got := replayRequiredAreas(tc.enabled); !slices.Equal(got, tc.want) {
 			t.Errorf("replayRequiredAreas(%v) = %v, want %v", tc.enabled, got, tc.want)
 		}
+	}
+}
+
+func TestReplayPreflightRejectsOldReplicaSetWithApprovedImage(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		setValue string
+		wantOld  bool
+	}{
+		{name: "current template", setValue: "new"},
+		{name: "old template with the same image", setValue: "old", wantOld: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, rs, _ := fenceTestRollout()
+			digest := "sha256:" + strings.Repeat("a", 64)
+			container := &d.Spec.Template.Spec.Containers[0]
+			container.Image = "example/event@" + digest
+			container.Env = []corev1.EnvVar{{Name: "WRITER_CONFIG", Value: "new"}}
+			rs.Spec.Template = *d.Spec.Template.DeepCopy()
+			rs.Spec.Template.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = rs.Name
+			rs.Spec.Template.Spec.Containers[0].Env[0].Value = test.setValue
+			pod := fenceTestPod(rs, "event-writer")
+			pod.Spec = *rs.Spec.Template.Spec.DeepCopy()
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			pod.Status.ContainerStatuses[1].Ready = true
+			kube := fake.NewSimpleClientset(d, rs, pod)
+
+			const asOf = 10_000
+			report, err := replayPreflight(t.Context(), kube, replayPreflightInput{
+				Instance: fenceTestInstance,
+				Approved: rolloutfence.Manifest{fenceTestArea: {digest: 1}},
+				Levels:   map[string]int64{fenceTestArea: 1},
+				Evidence: []rolloutfence.Evidence{{
+					Area: fenceTestArea, PodUID: string(pod.UID), PodName: pod.Name,
+					Incarnation: pod.Status.ContainerStatuses[1].ContainerID,
+					ImageDigest: digest, Level: 1, LastSeenMillis: asOf - 1,
+				}},
+				AsOfMillis: asOf,
+				Lifetime:   rolloutfence.DefaultHeartbeatLifetime,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []ReplayPreflightReason
+			for _, blocker := range report.Blockers {
+				if blocker.Area == fenceTestArea {
+					got = append(got, blocker.Reason)
+				}
+			}
+			var want []ReplayPreflightReason
+			if test.wantOld {
+				want = []ReplayPreflightReason{ReplayNoCurrentRevision, ReplayPodNotCurrent}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("event writer blockers = %v, want %v (report: %+v)", got, want, report)
+			}
+		})
 	}
 }
 
