@@ -281,6 +281,8 @@ class LayoutTest(Base):
 
     def test_open_minor_stubs_the_fourth_line_keeping_its_anchors(self):
         self.freeze(["1.7", "1.6"])
+        self.edit("#### Before you upgrade to v1.6.0",
+                  '<a id="v160-legacy"></a>\n\n#### Before you upgrade to v1.6.0', locales=["en"])
         arn.open_line(self.root, "v1.8.0")
         before = {l: self.text(l) for l in arn.LOCALES}
         arn.open_line(self.root, "v1.9.0")
@@ -291,13 +293,27 @@ class LayoutTest(Base):
             older = text[text.index("{#older-releases}"):]
             self.assertNotIn("v160", recent)
             self.assertNotIn("v1.6", text[:text.index("{#recent-releases}")])
-            self.assertIn('<a id="v160-before-upgrade"></a>', older)
+            self.assertNotIn('<a id=', older, locale)
+            self.assertIn('<ReleaseNoteAnchor id="v160-before-upgrade" />', older, locale)
+            if locale == "en":
+                self.assertIn('<ReleaseNoteAnchor id="v160-legacy" />', older)
             self.assertIn("(/1.6/deployment/releases-and-upgrades#v160-upgrade)", older)
             self.assertIn("[v1.6.0](https://github.com/devicechain-io/devicechain/releases/tag/"
                           "v1.6.0)", older)
             self.assertLess(older.index("{#v160-upgrade}"), older.index("{#v150-upgrade}"))
         self.assertIn("### v1.6.0 — publicada {#v160-upgrade}", self.text("es"))
         arn.check(self.root)
+
+    def test_links_to_retired_anchors_keep_their_current_page_target(self):
+        self.edit("## Recent releases", "[Upgrade notes](#v160-before-upgrade)\n\n## Recent releases",
+                  locales=["en"])
+        guide_link = "[Upgrade notes](releases-and-upgrades.md#v160-before-upgrade)\n"
+        guide = os.path.join(os.path.dirname(arn.page_path(self.root, "en")), "guide.md")
+        arn.write_utf8(guide, False, guide_link)
+        arn.open_line(self.root, "v1.8.0")
+        arn.open_line(self.root, "v1.9.0")
+        self.assertIn("[Upgrade notes](#v160-before-upgrade)", self.text())
+        self.assertEqual(arn.read_utf8(guide)[1], guide_link)
 
     def test_the_newest_snapshot_is_linked_at_the_site_root(self):
         self.freeze(["1.6"])
@@ -350,8 +366,7 @@ class LayoutTest(Base):
         self.assertIn("links v1.7.0 to #v999-upgrade", str(ctx.exception))
 
     def test_a_fragment_reusing_a_stub_anchor_is_refused(self):
-        # A retired line keeps its sub-anchors as <a id>s; a fragment may not take one.
-        self.edit("### v1.5.0", "<a id=\"v150-kept\"></a>\n\n### v1.5.0", locales=arn.LOCALES)
+        self.edit("### v1.5.0", '<ReleaseNoteAnchor id="v150-kept" />\n\n### v1.5.0')
         body = (GOOD.replace("- Good.", "#### T {#v150-kept}\n\n- Good.")
                     .replace("- Bueno.", "#### T {#v150-kept}\n\n- Bueno.")
                     .replace("- 好。", "#### T {#v150-kept}\n\n- 好。"))
