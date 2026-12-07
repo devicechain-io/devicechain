@@ -169,3 +169,25 @@ func TestADeviceCoverageBumpDoesNotLapseAStandingHold(t *testing.T) {
 	require.Equal(t, control.OutcomeWouldRefuse, decision.Result, decision.Reason)
 	require.Equal(t, coverage, decision.DeviceCoverage.Generation)
 }
+
+// slowHeldReader is a heldClockReader whose every read takes more than half a tick.
+type slowHeldReader struct{ heldClockReader }
+
+func (r slowHeldReader) ReadControlEvidence(ctx context.Context, devices []string, point string, effect ControlEffect) (ControlEvidenceAnswer, error) {
+	*r.clock = r.clock.Add(dispatchFloorInterval/2 + time.Millisecond)
+	return r.heldClockReader.ReadControlEvidence(ctx, devices, point, effect)
+}
+
+// TestAScanThatOverrunsHalfATickResumesOnTheNext: paging on within a tick is bounded, so a slow
+// device-management leaves the rest of the shard to the next tick instead of overrunning it.
+func TestAScanThatOverrunsHalfATickResumesOnTheNext(t *testing.T) {
+	api, commands, _, _, _, reads := heldDispatchFixture(t, 2*dispatchFloorPage+3)
+	api.ControlEvidence = slowHeldReader{api.ControlEvidence.(heldClockReader)}
+	var floorCursor string
+	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
+	require.True(t, ok)
+	var cursor uint
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	require.Equal(t, 1, *reads, "one page is read before the tick's paging budget is spent")
+	require.Equal(t, commands[dispatchFloorPage-1].ID, cursor, "the next tick resumes after the first page")
+}

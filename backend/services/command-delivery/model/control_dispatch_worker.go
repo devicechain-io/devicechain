@@ -165,7 +165,7 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uint) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
-	started := time.Now()
+	started := api.dispatchClock()
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
 	for {
 		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
@@ -188,7 +188,7 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 			api.expireDispatchVerdicts(ctx, group, api.dispatchClock())
 			return
 		}
-		if ctx.Err() != nil || time.Since(started) >= dispatchFloorInterval/2 {
+		if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
 			return
 		}
 	}
