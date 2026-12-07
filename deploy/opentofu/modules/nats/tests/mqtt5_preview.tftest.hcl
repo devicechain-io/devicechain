@@ -24,6 +24,13 @@ variables {
 run "fresh_off_has_no_preview_accounts" {
   command = plan
 
+  # Hash the raw values handed to the broker chart. The reference bytes were rendered
+  # by the v1.13.0-rc.4 module with the same inputs.
+  assert {
+    condition     = sha256(helm_release.nats.values[0]) == "d59ef8e80462a7e83c4d671380a827e50d282d94f5625c7b59e72cfb933fbcbf"
+    error_message = "The broker chart values with Preview off differ from v1.13.0-rc.4."
+  }
+
   assert {
     condition     = jsonencode(keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts)) == jsonencode(["APP", "SYS"])
     error_message = "A fresh broker with Preview off must render only its existing accounts."
@@ -35,6 +42,11 @@ run "upgrade_off_keeps_shared_app_grant" {
 
   variables {
     service_password_bcrypt = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+  }
+
+  assert {
+    condition     = sha256(helm_release.nats.values[0]) == "bf7b6eb7da1bf724443e9be22fd00864f91a8748d996a9aeb6d84974b6d0092a"
+    error_message = "The broker chart values for a shared-login upgrade with Preview off differ from v1.13.0-rc.4."
   }
 
   assert {

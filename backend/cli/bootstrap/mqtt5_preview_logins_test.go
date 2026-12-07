@@ -4,19 +4,51 @@
 package bootstrap
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/strvals"
 	"sigs.k8s.io/yaml"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 )
+
+func TestMQTT5PreviewOffMatchesPriorChartRender(t *testing.T) {
+	ch := shippedChart(t)
+	vals := map[string]interface{}{}
+	require.NoError(t, strvals.ParseInto("instance.config.infrastructure.secrets.rootKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", vals))
+	inst := action.NewInstall(&action.Configuration{})
+	inst.ReleaseName, inst.Namespace = "dc-mqtt5", "default"
+	inst.DryRun, inst.ClientOnly = true, true
+	rel, err := inst.RunWithContext(t.Context(), ch, vals)
+	require.NoError(t, err)
+	var manifest strings.Builder
+	fmt.Fprintln(&manifest, strings.TrimSpace(rel.Manifest))
+	var brokerHooks []string
+	for _, hook := range rel.Hooks {
+		fmt.Fprintf(&manifest, "---\n# Source: %s\n%s\n", hook.Path, hook.Manifest)
+		if hook.Path == "devicechain/templates/broker-admin-job.yaml" {
+			brokerHooks = append(brokerHooks, fmt.Sprintf("%x", sha256.Sum256([]byte(hook.Manifest))))
+		}
+	}
+	// SHA-256 of the complete Helm template output, including hooks, at 034414553
+	// (the chart before MQTT 5). Keep raw bytes so whitespace drift also fails.
+	require.Equal(t, "26f99047d310eef525de829e4eba475e091f88eb26394f004c893181fb5dd500",
+		fmt.Sprintf("%x", sha256.Sum256([]byte(manifest.String()))))
+	// The broker-admin hook bodies also match the previous release, v1.13.0-rc.4.
+	require.ElementsMatch(t, []string{
+		"1b9190d843685981b1e1a8c9be4583780748a4c8514eadbd9556d672c948fc8d",
+		"f5f0aa053f1eb0939eacb466bb705d426747e4f12be00e7990427508f8639c35",
+	}, brokerHooks)
+}
 
 func previewPasswords(st *State) map[string]string {
 	out := map[string]string{}

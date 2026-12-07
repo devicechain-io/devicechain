@@ -236,6 +236,9 @@ func hydrateUpgradeState(
 	if err := checkMQTT5PreviewAgainstBroker(st, reminted, brokerPreview); err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
+	if err := checkInstalledMQTT5Preview(typed, st); err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
 	for _, name := range reminted {
 		fmt.Println(color.YellowString("MQTT 5 Preview: Secret %s is missing; this run mints a new login for it "+
 			"(the others are kept, and only the consumer that mounted it held the old one).", name))
