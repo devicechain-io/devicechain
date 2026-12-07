@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/backupset"
@@ -246,7 +247,19 @@ func streamBundle(ctx context.Context, nc *nats.Conn, name string, w io.Writer) 
 // asking again cannot duplicate archive bytes.
 const snapshotAssignmentPending = "stream assignment not present in clustered mode"
 
-// snapshotAssignmentWait bounds how long a pending assignment is asked about
+// snapshotConsumerStateUnreachable begins the reason a clustered nats-server
+// gives, as a 500 status on the snapshot's delivery subject, when the stream
+// leader asked a consumer's leader for its state and had no answer within the
+// server's own two-second bound. It asks once, so a consumer with no leader —
+// one mid-election while a broker pod rolls — or a leader elected a moment ago,
+// whose interest has not reached the stream leader yet, fails the whole
+// snapshot. The consumers are archived before any message, so the only bytes
+// sent ahead of this refusal are the archive's buffered start, as the server's
+// final unacknowledged chunk, which snapshotOnce holds rather than writes;
+// asking again starts the archive from nothing.
+const snapshotConsumerStateUnreachable = "failed to get consumer state for '"
+
+// snapshotAssignmentWait bounds how long a transient refusal is asked about
 // again; a variable only so a test can shorten it.
 var snapshotAssignmentWait = 10 * time.Second
 
@@ -264,20 +277,26 @@ func (e *snapshotStatusError) Error() string {
 	return "snapshot status: " + e.status + " " + e.description
 }
 
-// assignmentPending reports the one status that is transient by
-// construction: the restored stream's assignment is not attached yet, and no
-// archive byte was received before it.
-func (e *snapshotStatusError) assignmentPending() bool {
-	return e.status == "500" && e.description == snapshotAssignmentPending && e.received == 0
+// transient reports the two statuses that are transient by construction, and
+// only when no archive byte was received before them: the restored stream's
+// assignment is not attached yet, or a consumer's leader did not answer the
+// stream leader in time.
+func (e *snapshotStatusError) transient() bool {
+	if e.status != "500" || e.received != 0 {
+		return false
+	}
+	return e.description == snapshotAssignmentPending ||
+		strings.HasPrefix(e.description, snapshotConsumerStateUnreachable)
 }
 
 // nats.go v1.55.0 has no snapshot helper. Use the server's public
 // $JS.API.STREAM.SNAPSHOT API: jsck checks stored messages, consumers are
 // included, each chunk is acknowledged only after writing, and empty data is EOF.
 //
-// A snapshot refused because the stream's assignment is not attached yet is
-// requested again within snapshotAssignmentWait; every other failure, and
-// that one once anything has been written, stands.
+// A snapshot refused because the stream's assignment is not attached yet, or
+// because a consumer's leader did not answer, is requested again within
+// snapshotAssignmentWait; every other failure, and those once anything has been
+// written, stands.
 func snapshot(ctx context.Context, nc *nats.Conn, name string, w io.Writer, metadata *[]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
@@ -285,7 +304,7 @@ func snapshot(ctx context.Context, nc *nats.Conn, name string, w io.Writer, meta
 	for {
 		err := snapshotOnce(ctx, nc, name, w, metadata)
 		var status *snapshotStatusError
-		if !errors.As(err, &status) || !status.assignmentPending() || !time.Now().Before(deadline) {
+		if !errors.As(err, &status) || !status.transient() || !time.Now().Before(deadline) {
 			return err
 		}
 		select {
@@ -334,7 +353,21 @@ func snapshotOnce(ctx context.Context, nc *nats.Conn, name string, w io.Writer, 
 		return fmt.Errorf("snapshot response has no configuration")
 	}
 	*metadata = append([]byte(nil), msg.Data...)
+	// received counts the bytes written to w. A chunk without an
+	// acknowledgement subject is the server's last, partial one, and it is held
+	// until the end marker confirms it: a snapshot that fails sends whatever its
+	// archive had buffered as that chunk and its 500 straight after, so writing
+	// it at once would leave w holding the start of an archive that never
+	// finished, and make a transient refusal look as if bytes had been streamed.
 	var received int64
+	var held []byte
+	write := func(data []byte) error {
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+		received += int64(len(data))
+		return nil
+	}
 	for {
 		chunkCtx, chunkCancel := context.WithTimeout(ctx, 30*time.Second)
 		msg, err := sub.NextMsgWithContext(chunkCtx)
@@ -345,21 +378,27 @@ func snapshotOnce(ctx context.Context, nc *nats.Conn, name string, w io.Writer, 
 		if status := msg.Header.Get("Status"); status != "" && status != "204" {
 			return &snapshotStatusError{status: status, description: msg.Header.Get("Description"), received: received}
 		}
+		if held != nil {
+			if err := write(held); err != nil {
+				return err
+			}
+			held = nil
+		}
 		if len(msg.Data) == 0 {
 			if received == 0 {
 				return fmt.Errorf("empty snapshot archive")
 			}
 			return nil
 		}
-		if _, err := w.Write(msg.Data); err != nil {
+		if msg.Reply == "" {
+			held = append([]byte(nil), msg.Data...)
+			continue
+		}
+		if err := write(msg.Data); err != nil {
 			return err
 		}
-		received += int64(len(msg.Data))
-		// The last partial chunk has no acknowledgement subject.
-		if msg.Reply != "" {
-			if err := msg.Respond(nil); err != nil {
-				return err
-			}
+		if err := msg.Respond(nil); err != nil {
+			return err
 		}
 	}
 }
