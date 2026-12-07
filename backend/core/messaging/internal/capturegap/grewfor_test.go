@@ -1,0 +1,81 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package capturegap
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// settledAt is a settled incident whose recovery brackets allowed a deficit of
+// maxHigh, with the given wander tolerance, ready to take refinement reads.
+func settledAt(maxHigh, tolerance float64) *Tracker {
+	pre := checkpoint(0, "new", 1000, 1000, 1000)
+	return &Tracker{Refining: &Refinement{
+		Pre: pre, Tolerance: tolerance, Leader: "new",
+		Settled: pre.At, Until: pre.At.Add(time.Hour),
+		Result: Result{At: pre.At}, MaxHigh: maxHigh,
+	}}
+}
+
+// deficitRead is an exact read (zero-width bracket) showing the capture
+// deficit at the given value, offset after the checkpoint.
+func deficitRead(offset time.Duration, deficit uint64) Snapshot {
+	s := checkpoint(0, "new", 1000+deficit, 1000+deficit, 1000)
+	s.Started, s.At = s.Started.Add(offset), s.At.Add(offset)
+	return s
+}
+
+// The window is pinned: a rise held for just under GrewFor stays quiet, and one
+// held for GrewFor ends the incident loudly. The rise is read at the start and
+// again at the end of the window, as the sampler's own reads would.
+func TestMqttCaptureGapGrewForIsTenSeconds(t *testing.T) {
+	require.Equal(t, 10*time.Second, GrewFor)
+	for _, tc := range []struct {
+		held time.Duration
+		grew bool
+	}{
+		{9900 * time.Millisecond, false},
+		{10 * time.Second, true},
+		{10100 * time.Millisecond, true},
+	} {
+		t.Run(fmt.Sprint(tc.held), func(t *testing.T) {
+			tracker := settledAt(100, 10)
+			tracker.refine(deficitRead(time.Second, 5000))
+			require.False(t, tracker.Refining.Above.IsZero())
+			tracker.refine(deficitRead(time.Second+tc.held, 5000))
+			if tc.grew {
+				require.Nil(t, tracker.Refining, "the incident ended")
+				require.Equal(t, DeficitGrew, tracker.LastUnestimated.Reason)
+				require.EqualValues(t, 1, tracker.UnestimatedCount)
+			} else {
+				require.NotNil(t, tracker.Refining, "still narrowing")
+				require.False(t, tracker.Refining.Grew)
+				require.Zero(t, tracker.UnestimatedCount)
+			}
+		})
+	}
+}
+
+// The threshold is pinned: a deficit up to MaxHigh + 2*Tolerance is the
+// incident's own bounds plus the wander its upper bound and its lower-bound
+// allowance each already include, so it stays quiet; one sequence more starts
+// the clock.
+func TestMqttCaptureGapGrewThresholdMargin(t *testing.T) {
+	for _, tc := range []struct{ maxHigh, tolerance float64 }{{100, 50}, {0, 30}, {400, 7}} {
+		edge := uint64(tc.maxHigh + 2*tc.tolerance)
+		t.Run(fmt.Sprintf("maxHigh %v tolerance %v", tc.maxHigh, tc.tolerance), func(t *testing.T) {
+			at := settledAt(tc.maxHigh, tc.tolerance)
+			at.refine(deficitRead(time.Second, edge))
+			require.True(t, at.Refining.Above.IsZero(), "at the margin the deficit is within the bounds")
+
+			over := settledAt(tc.maxHigh, tc.tolerance)
+			over.refine(deficitRead(time.Second, edge+1))
+			require.False(t, over.Refining.Above.IsZero(), "one sequence past the margin starts the clock")
+		})
+	}
+}
