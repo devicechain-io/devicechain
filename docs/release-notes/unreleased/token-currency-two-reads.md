@@ -8,8 +8,8 @@ section: whats-new
   that the sending device still holds its token. Each pod ran at most one such database read per
   tenant at a time, so under load a busy tenant's events queued behind that read. A pod now runs
   up to two per tenant, and never more reads across all tenants than it has resolvers (at most
-  ten). In a single-tenant, latency-bound benchmark this raised throughput by about 28%. The cost is
-  more database statements per event: about 59% more in that benchmark, because fewer checks share
+  ten). In a single-tenant, latency-bound benchmark this raised throughput by 28–31%. The cost is
+  more database statements per event: 56–59% more in that benchmark, because fewer checks share
   each read. The guarantee is unchanged: every check is answered by a read that started after the
   check was made, so an event from a deleted or retokened device is still refused, and a read that
   fails or times out never confirms a token. There is no setting to change.
@@ -22,7 +22,7 @@ section: whats-new
   eventos de un inquilino activo esperaban en cola detrás de esa lectura. Ahora un pod ejecuta hasta
   dos por inquilino, y nunca más lecturas en total que resolvedores tiene (diez como máximo). En una
   prueba de rendimiento de un solo inquilino, limitada por la latencia, el rendimiento aumentó
-  alrededor de un 28 %. El coste es más sentencias de base de datos por evento: alrededor de un 59 %
+  entre un 28 % y un 31 %. El coste es más sentencias de base de datos por evento: entre un 56 % y un 59 %
   más en esa prueba, porque menos comprobaciones comparten cada lectura. La garantía no cambia: cada
   comprobación se responde con una lectura que empezó después de hacerse la comprobación, por lo que
   un evento de un dispositivo eliminado o con un token nuevo se sigue rechazando, y una lectura que
@@ -33,6 +33,6 @@ section: whats-new
 - **每个租户最多同时进行两次令牌检查。** 在解析事件之前，device-management 会确认发送设备仍持有其令牌。
   过去每个 pod 对每个租户同一时间最多只执行一次这样的数据库读取，因此在负载下，繁忙租户的事件会排队等待该读取。
   现在每个 pod 对每个租户最多同时执行两次，且所有租户的读取总数不超过其解析器数量（最多十个）。
-  在单租户、受延迟限制的基准测试中，吞吐量提高了约 28%。代价是每个事件的数据库语句更多：在该基准测试中约多 59%，
+  在单租户、受延迟限制的基准测试中，吞吐量提高了 28%–31%。代价是每个事件的数据库语句更多：在该基准测试中多出 56%–59%，
   因为共享同一次读取的检查变少了。保证不变：每次检查都由在该检查发起之后才开始的读取来回答，
   因此来自已删除或已更换令牌的设备的事件仍会被拒绝，而失败或超时的读取永远不会确认令牌。无需修改任何设置。
