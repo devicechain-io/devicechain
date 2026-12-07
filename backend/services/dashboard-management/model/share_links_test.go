@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -614,6 +615,106 @@ func TestPublicShareHoldsALinkToItsBudget(t *testing.T) {
 	require.NotEmpty(t, a.header.Get("Retry-After"))
 	e.now = e.now.Add(time.Minute)
 	require.Equal(t, http.StatusOK, e.call(t, cred, dashboardBody()).status, "a new window starts the spend over")
+}
+
+func (e *shareEnv) spendPublicLinkBudget(t *testing.T, cred string) {
+	t.Helper()
+	board := e.board(t, cred)
+	body := historyBody("DAY", board.Series[0].ID)
+	cost := publicCost(sharedHistoryOp, 1)
+	spent := 1
+	for ; spent+cost <= shareLinkBudget; spent += cost {
+		require.Equal(t, http.StatusOK, e.call(t, cred, body).status)
+	}
+	for ; spent < shareLinkBudget; spent++ {
+		require.Equal(t, http.StatusOK, e.call(t, cred, dashboardBody()).status)
+	}
+}
+
+func TestPublicShareLinkRefusalLeavesTenantBudgetForOtherLinks(t *testing.T) {
+	e := newShareEnv(t)
+	_, spent := e.issue(t, "tenant-a")
+	_, other := e.issue(t, "tenant-a")
+	// Leave room for the first link's whole allowance and one request to the other link.
+	require.NoError(t, e.api.chargeShareBudget(t.Context(), "tenant:tenant-a", shareTenantBudget-shareLinkBudget-1, shareTenantBudget, e.now))
+	e.spendPublicLinkBudget(t, spent)
+	// A second replica has a fresh in-memory limiter and shares the same store.
+	e.handler = e.api.PublicShareHandler(nil)
+	require.Equal(t, http.StatusTooManyRequests, e.call(t, spent, dashboardBody()).status)
+	require.Equal(t, http.StatusOK, e.call(t, other, dashboardBody()).status)
+}
+
+func TestPublicShareSpentLocalBudgetSkipsGrantLookup(t *testing.T) {
+	e := newShareEnv(t)
+	link, cred := e.issue(t, "tenant-a")
+	_, other := e.issue(t, "tenant-a")
+	e.spendPublicLinkBudget(t, cred)
+	lookups := 0
+	require.NoError(t, e.db.Callback().Query().Before("gorm:query").Register("test:count_share_lookups", func(tx *gorm.DB) {
+		if tx.Statement.Table == "dashboard_share_links" && core.IsSystemContext(tx.Statement.Context) {
+			lookups++
+		}
+	}))
+	issuerCalls := e.issuers.calls
+	require.Equal(t, http.StatusTooManyRequests, e.call(t, cred, dashboardBody()).status)
+	require.Zero(t, lookups, "a throttled request ran the grant lookup")
+	require.Equal(t, issuerCalls, e.issuers.calls, "a throttled request reached the issuer peer")
+	require.Equal(t, http.StatusOK, e.call(t, other, dashboardBody()).status)
+
+	_, err := e.api.RevokeDashboardShareLink(e.admin("tenant-a"), link.ID)
+	require.NoError(t, err)
+	lookups = 0
+	e.now = e.now.Add(time.Minute)
+	e.unavailable(t, cred, "revoked behind the limiter")
+	require.Equal(t, 1, lookups, "the new window must check the live row")
+}
+
+func TestShareOpenBudgetEvictsLeastRecentlyUsedDigest(t *testing.T) {
+	budget := newShareOpenBudget(3)
+	now := time.Unix(1_800_000_000, 0)
+	budget.spend("active", shareLinkBudget, now)
+	budget.spend("idle", shareLinkBudget, now)
+	budget.spend("third", 1, now)
+	require.False(t, budget.allow("active", 1, now), "a spent link was admitted")
+	require.True(t, budget.allow("active", 1, now.Add(time.Minute)), "a new window starts the spend over")
+
+	budget.spend("active", 1, now) // touches "active", leaving "idle" the least recently used
+	budget.spend("new", 1, now)
+	require.Len(t, budget.byDigest, 3)
+	require.NotContains(t, budget.byDigest, "idle", "the least recently used digest was retained")
+	require.True(t, budget.allow("idle", 1, now), "an evicted digest starts over")
+	require.False(t, budget.allow("active", 1, now), "the active digest lost its existing counter")
+}
+
+func TestShareOpenBudgetAllowChangesNothing(t *testing.T) {
+	budget := newShareOpenBudget(1)
+	now := time.Unix(1_800_000_000, 0)
+	budget.spend("live", shareLinkBudget, now)
+	for i := range 3 {
+		require.True(t, budget.allow("unknown-"+strconv.Itoa(i), 1, now))
+	}
+	require.Len(t, budget.byDigest, 1)
+	require.False(t, budget.allow("live", 1, now), "asking about unknown digests evicted a tracked link")
+}
+
+// A stranger presenting fresh well-formed credentials that name no link must not grow the
+// in-memory budget or push a spent link out of it, which would hand that link a new window here.
+func TestPublicShareUnknownCredentialsDoNotEvictASpentLink(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	budget := newShareOpenBudget(1)
+	e.handler = e.api.publicShareHandler(nil, budget)
+	e.spendPublicLinkBudget(t, cred)
+	require.Len(t, budget.byDigest, 1)
+	for range 3 {
+		unknown, _, err := e.api.ShareLinks.Key.NewShareLinkCredential()
+		require.NoError(t, err)
+		e.unavailable(t, unknown, "an unknown credential")
+	}
+	require.Len(t, budget.byDigest, 1, "an unknown credential was tracked")
+	issuerCalls := e.issuers.calls
+	require.Equal(t, http.StatusTooManyRequests, e.call(t, cred, dashboardBody()).status)
+	require.Equal(t, issuerCalls, e.issuers.calls, "the spent link reached the grant check")
 }
 
 func TestShareLinkListAndRevokeStayInTheirTenant(t *testing.T) {

@@ -49,10 +49,8 @@ const (
 // of viewers behind one address. There is no global bucket: one a stranger can drain from
 // enough addresses would stop every tenant's viewers.
 //
-// 🔴 THE SOURCE IS THE CLIENT ONLY WHEN infrastructure.http.trustedProxies NAMES THE INGRESS
-// CONTROLLER. With that list empty every viewer behind the ingress is one source and shares one
-// allowance per replica, so a single client can use it up for everyone; the service logs a
-// warning at start when share links are enabled that way.
+// Share links require infrastructure.http.trustedProxies at startup. It must name the ingress
+// controller so viewers are rationed by their own addresses.
 var publicSourceLimits = sourcelimit.Limits{Burst: 60, Every: 200 * time.Millisecond, MaxKeys: 16384}
 
 type publicRequest struct {
@@ -95,14 +93,21 @@ type publicHistory struct {
 // The order of the steps is the defence, and each one is cheaper than the next:
 //  1. Per-source rate limit, in memory, before anything is read (no store write per request).
 //  2. The body, at most 4 KiB within one second, parsed against the three documents.
-//  3. A bearer credential of at most 128 bytes is present. (Its shape is checked first thing in
-//     the grant check, before any lookup: a malformed one never reaches the database.)
-//  4. A work slot: only now, so a slow or malformed request never holds one.
-//  5. The grant (OpenShareLink): unknown, expired, revoked and no-longer-backed links all get
-//     the same 404.
-//  6. The tenant's and the link's budgets, shared by every replica.
-//  7. The read, through device-management and event-management, of exactly the manifest's series.
+//  3. The credential's shape: anything that is not a well-formed credential stops here.
+//  4. This replica's per-link budget, in memory, for a link that has opened here before: a
+//     spent link is refused before it takes a work slot or reaches the grant check.
+//  5. A work slot: only now, so a slow or malformed request never holds one.
+//  6. The grant (OpenShareLink), checked live on every admitted request: unknown, expired,
+//     revoked and no-longer-backed links all get the same 404. Nothing caches a verdict, so a
+//     revocation takes effect on the next request.
+//  7. The link's budget, then the tenant's, shared by every replica. The link goes first so a
+//     link refused for its own spend never charges the allowance its tenant's other links share.
+//  8. The read, through device-management and event-management, of exactly the manifest's series.
 func (api *Api) PublicShareHandler(trusted []netip.Prefix) http.Handler {
+	return api.publicShareHandler(trusted, newShareOpenBudget(shareOpenMaxKeys))
+}
+
+func (api *Api) publicShareHandler(trusted []netip.Prefix, openBudget *shareOpenBudget) http.Handler {
 	limiter := sourcelimit.Must(publicSourceLimits)
 	slots := make(chan struct{}, publicConcurrency)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,8 +136,19 @@ func (api *Api) PublicShareHandler(trusted []netip.Prefix) http.Handler {
 			return
 		}
 		presented, ok := auth.BearerToken(r.Header)
-		if !ok || len(presented) > 128 {
+		policy := api.ShareLinks
+		if !ok || policy == nil {
 			writePublicError(w, http.StatusNotFound, ErrShareLinkUnavailable.Error())
+			return
+		}
+		digest, ok := policy.Key.ShareLinkDigest(presented)
+		if !ok {
+			writePublicError(w, http.StatusNotFound, ErrShareLinkUnavailable.Error())
+			return
+		}
+		cost := publicCost(op, len(vars.SeriesIDs))
+		if !openBudget.allow(string(digest), cost, policy.now()) {
+			writePublicError(w, http.StatusTooManyRequests, "request limit exceeded")
 			return
 		}
 		select {
@@ -152,12 +168,12 @@ func (api *Api) PublicShareHandler(trusted []netip.Prefix) http.Handler {
 			writePublicError(w, http.StatusNotFound, ErrShareLinkUnavailable.Error())
 			return
 		}
-		now := api.ShareLinks.now()
-		cost := publicCost(op, len(vars.SeriesIDs))
+		now := policy.now()
+		openBudget.spend(string(digest), cost, now)
 		for _, budget := range []struct {
 			bucket string
 			limit  int
-		}{{"tenant:" + link.TenantId, shareTenantBudget}, {"link:" + link.ID, shareLinkBudget}} {
+		}{{"link:" + link.ID, shareLinkBudget}, {"tenant:" + link.TenantId, shareTenantBudget}} {
 			if err := api.chargeShareBudget(ctx, budget.bucket, cost, budget.limit, now); err != nil {
 				if errors.Is(err, errShareThrottled) {
 					writePublicError(w, http.StatusTooManyRequests, "request limit exceeded")
