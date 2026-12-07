@@ -139,8 +139,9 @@ type InboundEventsProcessor struct {
 	AuthMode                 string
 	secretTransit            *credential.SecretTransit
 	// gatewayNoticer tells a gateway its publish for a child was refused; nil sends no notice.
-	gatewayNoticer   GatewayNoticer
-	deviceGeneration deviceGenerationCheck
+	gatewayNoticer     GatewayNoticer
+	deviceGeneration   deviceGenerationCheck
+	deviceCurrentReads *deviceCurrentReads
 	// MaxFutureSkew bounds how far a device-reported instant may lead the server's
 	// own clock before resolution replaces it with the ceiling. It is the platform's
 	// ONE event-time knob and it lives here because resolution is the one place the
@@ -421,13 +422,13 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 // WithDeviceGenerationCheck refuses an event admitted before its device's incarnation opened.
 // The resolver pool shares a bounded memo of settled incarnations and the local
 // mutation paths evict it after commit. Whether the device still holds its token is never
-// kept: every event asks, and the pool's concurrent asks of one tenant share one statement
-// (deviceCurrentReads), each answered by a read that started after it asked.
+// kept: every event asks and is answered by a statement that started after it asked.
 func WithDeviceGenerationCheck(api *dmodel.Api, entries int, ttl time.Duration) InboundOption {
 	return func(iproc *InboundEventsProcessor) {
 		current := newDeviceCurrentReads(api.CurrentDeviceTokens)
 		memo := newDeviceGenerationMemo(api.DeviceTokenGeneration, current.check, entries, ttl)
 		api.SetDeviceGenerationInvalidator(memo.evict)
+		iproc.deviceCurrentReads = current
 		iproc.deviceGeneration = memo.check
 	}
 }
@@ -586,6 +587,11 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 	}
 	for _, opt := range opts {
 		opt(iproc)
+	}
+	if iproc.deviceCurrentReads != nil && iproc.resolverCount > 0 {
+		// Startup requires fewer resolvers than database connections. Carry that headroom
+		// through to installations with smaller pools, even if reads outlive their callers.
+		iproc.deviceCurrentReads.maxReads = min(maxDeviceCurrentReads, iproc.resolverCount)
 	}
 
 	// Create lifecycle manager.
