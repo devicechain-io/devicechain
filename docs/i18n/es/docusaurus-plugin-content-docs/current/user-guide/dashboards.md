@@ -559,6 +559,27 @@ mutation {
 - Eliminar el panel elimina sus comparticiones. Eliminar un cliente o un grupo elimina las
   comparticiones que lo nombran.
 
+## Enlaces públicos de paneles {#public-dashboard-share-links}
+
+Los enlaces públicos de paneles están en Preview en la v1.14. Están disponibles por API y
+desactivados de forma predeterminada. Un operador los activa para tenants concretos definiendo
+`DC_DASHBOARD_SHARE_LINK_TENANTS` (una lista de tokens de tenant separados por comas) en el
+servicio dashboard-management, por ejemplo con `functionalAreas.dashboard-management.extraEnv`. Un administrador del tenant puede crear un enlace de solo
+lectura para un cliente con el que ya se comparte el panel. Cualquiera que tenga el enlace puede
+ver el panel compartido y las lecturas de los dispositivos a las que da acceso, sin iniciar sesión.
+
+Al publicar una nueva versión del panel, los enlaces existentes siguen activos. Cada enlace
+sigue mostrando la versión para la que se creó. Para quitar un widget de la vista que abre el
+enlace, revoca el enlace anterior con `revokeDashboardShareLink`, publica una versión sin el
+widget y crea un enlace nuevo con `createDashboardShareLink`.
+
+Cuando un dispositivo cambia de propietario, DeviceChain suma el valor actual de
+`maxEventFutureSkewSeconds` al momento del cambio para determinar desde cuándo puede ver
+lecturas el nuevo propietario. Si reduces este valor, el límite pasa a una hora anterior.
+El nuevo propietario puede llegar a ver una lectura del anterior si el reloj del dispositivo
+estaba adelantado y la hora de la lectura queda entre el límite nuevo y el anterior. Esto
+también puede ocurrir cuando el nuevo propietario inicia sesión como cliente.
+
 ## Relacionado
 
 - [Paneles](../concepts/dashboards.md): widgets, fuentes de datos, versiones e incrustación
