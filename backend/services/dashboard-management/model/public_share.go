@@ -95,7 +95,8 @@ type publicHistory struct {
 // The order of the steps is the defence, and each one is cheaper than the next:
 //  1. Per-source rate limit, in memory, before anything is read (no store write per request).
 //  2. The body, at most 4 KiB within one second, parsed against the three documents.
-//  3. The credential's shape: anything that is not a well-formed credential stops here.
+//  3. A bearer credential of at most 128 bytes is present. (Its shape is checked first thing in
+//     the grant check, before any lookup: a malformed one never reaches the database.)
 //  4. A work slot: only now, so a slow or malformed request never holds one.
 //  5. The grant (OpenShareLink): unknown, expired, revoked and no-longer-backed links all get
 //     the same 404.

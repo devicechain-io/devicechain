@@ -21,10 +21,10 @@ services:
     authenticates: bearer JWT verified against the instance JWKS; an area-bound service token is held to its area's authority ceiling
     automation: allowed
   - listener: device-management/internal-share
-    authenticates: service JWT verified against the instance JWKS, minted for dashboard-management with share-link:read; serves only the share-link ownership read; no route targets it
+    authenticates: service JWT verified against the instance JWKS, minted for dashboard-management with share-link:read; serves only the share-link ownership read; no route targets it; reachable from this namespace only when the network policy is on
     automation: denied
   - listener: event-management/internal-share
-    authenticates: service JWT verified against the instance JWKS, minted for dashboard-management with share-link:read; serves only the share-link readings read; no route targets it
+    authenticates: service JWT verified against the instance JWKS, minted for dashboard-management with share-link:read; serves only the share-link readings read; no route targets it; reachable from this namespace only when the network policy is on
     automation: denied
   - listener: "*/graphql"
     authenticates: bearer JWT verified against the instance JWKS; tenant from the token
