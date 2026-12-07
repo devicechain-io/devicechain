@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/glebarez/sqlite"
@@ -525,16 +527,69 @@ func TestPublicShareKeepsTheVersionItWasIssuedFor(t *testing.T) {
 	_, cred := e.issue(t, "tenant-a")
 	before := e.board(t, cred)
 	ctx := e.admin("tenant-a")
-	_, err := e.api.UpdateDashboard(ctx, "plant", &DashboardUpdateRequest{}, nil)
+	next := strings.Replace(shareDefinition, "Plant floor", "New floor plan", 1)
+	_, err := e.api.UpdateDashboard(ctx, "plant", &DashboardUpdateRequest{
+		Definition: dcgraphql.OptionalString{Set: true, Value: &next},
+	}, nil)
 	require.NoError(t, err)
 	_, _, err = e.api.PublishDashboard(ctx, "plant", nil, nil, "author", nil)
 	require.NoError(t, err)
 	after := e.board(t, cred)
 	require.JSONEq(t, string(before.Payload), string(after.Payload), "publishing moved the link off its version")
+	require.Equal(t, before.Series, after.Series)
 	// Re-saving the same audience keeps the share row, and with it the link.
 	_, err = e.api.ShareDashboard(ctx, "plant", []string{"customer:acme", "customer:globex"})
 	require.NoError(t, err)
 	e.board(t, cred)
+}
+
+func TestShareLinkTTLIsOneDayByDefaultAndAtMostOneWeek(t *testing.T) {
+	e := newShareEnv(t)
+	link, _ := e.issue(t, "tenant-a")
+	require.Equal(t, e.now.Add(24*time.Hour), link.ExpiresAt)
+
+	week := 7 * 24 * time.Hour
+	link, _, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), "plant", "acme", 1, &week)
+	require.NoError(t, err)
+	require.Equal(t, e.now.Add(week), link.ExpiresAt)
+	tooLong := week + time.Second
+	_, _, err = e.api.CreateDashboardShareLink(e.admin("tenant-a"), "plant", "acme", 1, &tooLong)
+	require.ErrorContains(t, err, "at most 7 days")
+}
+
+func TestShareRemovalRollsBackWithLinkRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove func(*shareEnv, context.Context) error
+	}{
+		{"unshare customer", func(e *shareEnv, ctx context.Context) error {
+			_, err := e.api.ShareDashboard(ctx, "plant", nil)
+			return err
+		}},
+		{"delete dashboard", func(e *shareEnv, ctx context.Context) error {
+			_, err := e.api.DeleteDashboard(ctx, "plant")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newShareEnv(t)
+			link, cred := e.issue(t, "tenant-a")
+			e.board(t, cred)
+			auditErr := errors.New("test revocation audit failed")
+			require.NoError(t, e.db.Callback().Create().Before("gorm:create").Register("test:refuse_share_audit", func(tx *gorm.DB) {
+				if tx.Statement.Table == "dashboard_share_link_audits" {
+					_ = tx.AddError(auditErr)
+				}
+			}))
+
+			require.ErrorIs(t, tc.remove(e, e.admin("tenant-a")), auditErr)
+			e.board(t, cred)
+			opened, err := e.api.OpenShareLink(context.Background(), cred)
+			require.NoError(t, err)
+			require.Equal(t, link.ShareSince, opened.ShareSince)
+			require.Nil(t, opened.RevokedAt)
+		})
+	}
 }
 
 func TestPublicShareAnswersUnknownAndMalformedCredentialsAlike(t *testing.T) {
@@ -585,6 +640,32 @@ func TestPublicShareRequestsAreOnlyTheThreeDocuments(t *testing.T) {
 	require.Contains(t, a.header.Get("Content-Security-Policy"), "frame-ancestors 'none'")
 }
 
+func TestPublicShareCredentialCannotRequestDashboardMutation(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	const body = `{"query":"mutation { revokeDashboardShareLinks(token: \"plant\") }"}`
+	require.Equal(t, http.StatusBadRequest, e.call(t, cred, body).status)
+	e.board(t, cred)
+}
+
+func TestPublicShareRejectsBodiesOverFourKiB(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	body := dashboardBody()
+	atLimit := body + strings.Repeat(" ", 4096-len(body))
+	require.Equal(t, http.StatusOK, e.call(t, cred, atLimit).status)
+	require.Equal(t, http.StatusBadRequest, e.call(t, cred, atLimit+" ").status)
+}
+
+type publicBodyReadProbe struct {
+	read bool
+}
+
+func (p *publicBodyReadProbe) Read([]byte) (int, error) {
+	p.read = true
+	return 0, io.EOF
+}
+
 func TestPublicShareRationsBySourceBeforeReadingAnything(t *testing.T) {
 	e := newShareEnv(t)
 	issuerCalls := e.issuers.calls
@@ -596,6 +677,15 @@ func TestPublicShareRationsBySourceBeforeReadingAnything(t *testing.T) {
 	}
 	require.Equal(t, 5, refused, "the source limit did not hold one address to its burst")
 	require.Equal(t, issuerCalls, e.issuers.calls)
+
+	probe := &publicBodyReadProbe{}
+	limited := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, probe)
+	limited.RemoteAddr = "198.51.100.7:4000"
+	blocked := httptest.NewRecorder()
+	e.handler.ServeHTTP(blocked, limited)
+	require.Equal(t, http.StatusTooManyRequests, blocked.Code)
+	require.False(t, probe.read, "a throttled request body was read")
+
 	// Another address is not affected: there is no global bucket to drain.
 	r := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, strings.NewReader("not json"))
 	r.RemoteAddr = "203.0.113.9:4000"
@@ -715,6 +805,72 @@ func TestPublicShareUnknownCredentialsDoNotEvictASpentLink(t *testing.T) {
 	issuerCalls := e.issuers.calls
 	require.Equal(t, http.StatusTooManyRequests, e.call(t, cred, dashboardBody()).status)
 	require.Equal(t, issuerCalls, e.issuers.calls, "the spent link reached the grant check")
+}
+
+func TestPublicShareSharesTenantBudgetAcrossLinksAndReplicas(t *testing.T) {
+	e := newShareEnv(t)
+	_, first := e.issue(t, "tenant-a")
+	_, second := e.issue(t, "tenant-a")
+	_, otherTenant := e.issue(t, "tenant-b")
+	board := e.board(t, first)
+	ctx := core.WithTenant(context.Background(), "tenant-a")
+	// The board cost one unit. Leave exactly two units for a latest read of one series.
+	require.NoError(t, e.api.chargeShareBudget(ctx, "tenant:tenant-a", shareTenantBudget-3, shareTenantBudget, e.now))
+	require.Equal(t, http.StatusOK, e.call(t, first, latestBody(board.Series[0].ID)).status)
+	require.Len(t, e.readings.asked, 1)
+
+	replica := NewApi(e.api.RDB)
+	replica.ShareLinks = e.api.ShareLinks
+	e.handler = replica.PublicShareHandler(nil)
+	ownerCalls := len(e.owners.asked)
+	require.Equal(t, http.StatusTooManyRequests, e.call(t, second, dashboardBody()).status)
+	require.Len(t, e.owners.asked, ownerCalls, "a throttled request reached the ownership reader")
+	e.board(t, otherTenant)
+}
+
+func TestShareBudgetOlderClockCannotResetTheCurrentWindow(t *testing.T) {
+	e := newShareEnv(t)
+	ctx := context.Background()
+	bucket := "link:clock-skew"
+	older := e.now.Add(-time.Minute)
+	require.NoError(t, e.api.chargeShareBudget(ctx, bucket, 1, 2, e.now))
+	require.NoError(t, e.api.chargeShareBudget(ctx, bucket, 1, 2, older))
+	require.ErrorIs(t, e.api.chargeShareBudget(ctx, bucket, 1, 2, e.now), errShareThrottled)
+
+	var stored DashboardShareBudget
+	require.NoError(t, e.db.Where("bucket = ?", bucket).Take(&stored).Error)
+	require.Equal(t, e.now.Unix()/60, stored.WindowMinute)
+	require.EqualValues(t, 2, stored.Spent)
+	require.EqualValues(t, 2, stored.Admitted)
+	require.EqualValues(t, 1, stored.Throttled)
+}
+
+func TestPublicShareReadsOnlyTheSelectedManifestBindings(t *testing.T) {
+	e := newShareEnv(t)
+	link, cred := e.issue(t, "tenant-a")
+	_, other := e.issue(t, "tenant-a")
+	otherBoard := e.board(t, other)
+	require.Equal(t, http.StatusNotFound, e.call(t, cred, latestBody(otherBoard.Series[0].ID)).status)
+	require.Empty(t, e.readings.asked)
+
+	var manifest []shareSeries
+	require.NoError(t, json.Unmarshal(link.Manifest, &manifest))
+	require.Len(t, manifest, 3)
+	flow, temp := manifest[2], manifest[0]
+	e.owners.devices["tenant-a/acme"]["valve-1"] = ownedDevice{id: 102, since: e.now.Add(-time.Hour)}
+	a := e.call(t, cred, historyBody("DAY", flow.ID, temp.ID))
+	require.Equal(t, http.StatusOK, a.status, "%s", a.body)
+	require.Equal(t, []sharelink.ReadingsInput{{Preset: sharelink.Day, Series: []sharelink.SeriesRead{
+		{DeviceToken: "valve-1", Measurement: "flow", ReadableFrom: e.now.Add(-time.Hour)},
+		{DeviceToken: "pump-1", Measurement: "temp", ReadableFrom: e.now.Add(-48 * time.Hour)},
+	}}}, e.readings.asked)
+	var data struct {
+		SharedHistory []publicHistory `json:"sharedHistory"`
+	}
+	require.NoError(t, json.Unmarshal(a.body["data"], &data))
+	require.Len(t, data.SharedHistory, 2)
+	require.Equal(t, flow.ID, data.SharedHistory[0].SeriesID)
+	require.Equal(t, temp.ID, data.SharedHistory[1].SeriesID)
 }
 
 func TestShareLinkListAndRevokeStayInTheirTenant(t *testing.T) {

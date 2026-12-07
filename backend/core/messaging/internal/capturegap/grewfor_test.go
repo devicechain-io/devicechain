@@ -170,3 +170,20 @@ func TestMqttCaptureGapRiseVotesExpire(t *testing.T) {
 	}
 	require.Equal(t, DeficitGrew, tracker.LastUnestimated.Reason)
 }
+
+func TestMqttCaptureGapDiscardsRiseVotesWhenTheRecoveryBoundMoves(t *testing.T) {
+	tracker := settledAt(100, 10)
+	tracker.refine(growingDeficitRead(time.Second, 500))
+	tracker.refine(growingDeficitRead(6*time.Second, 500))
+	absorbed := &Incident{Absorbed: tracker.Refining}
+	// The intervening incident already accounts for a deficit of 600.
+	tracker.resume(absorbed, growingDeficitRead(9*time.Second, 600))
+	require.Equal(t, float64(600), tracker.Refining.MaxHigh)
+
+	tracker.refine(growingDeficitRead(11*time.Second, 700))
+	require.Zero(t, tracker.UnestimatedCount, "votes against the old bound counted toward a new rise")
+	require.NotNil(t, tracker.Refining)
+	tracker.refine(growingDeficitRead(21*time.Second, 700))
+	require.Nil(t, tracker.Refining)
+	require.Equal(t, DeficitGrew, tracker.LastUnestimated.Reason)
+}

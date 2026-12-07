@@ -122,3 +122,22 @@ func TestShareReadingsStayInsideThePresetWindow(t *testing.T) {
 		t.Fatal("more buckets than the bound")
 	}
 }
+
+func TestShareReadingsIncludeOwnershipInstantAndExcludeFutureSamples(t *testing.T) {
+	api, db := newShareReadingsApi(t)
+	now := time.Now().UTC()
+	owned := now.Truncate(5 * time.Minute).Add(-9 * time.Minute)
+	seedShareReading(t, db, "tenant-a", "pump-1", "temp", owned.Add(-time.Second), shareNum(100))
+	seedShareReading(t, db, "tenant-a", "pump-1", "temp", owned, shareNum(5))
+	seedShareReading(t, db, "tenant-a", "pump-1", "temp", now.Add(10*time.Minute), shareNum(200))
+
+	series := []sharelink.SeriesRead{{DeviceToken: "pump-1", Measurement: "temp", ReadableFrom: owned}}
+	latest := readShare(t, api, "tenant-a", sharelink.ReadingsInput{Series: series})
+	if len(latest) != 1 || len(latest[0]) != 1 || latest[0][0].Value != 5 || !latest[0][0].Time.Equal(owned) {
+		t.Fatalf("latest = %+v, want just the value at the ownership instant", latest)
+	}
+	history := readShare(t, api, "tenant-a", sharelink.ReadingsInput{Series: series, Preset: sharelink.Hour})
+	if len(history) != 1 || len(history[0]) != 1 || history[0][0].Value != 5 {
+		t.Fatalf("history = %+v, want just the bucket containing the ownership reading", history)
+	}
+}
