@@ -246,6 +246,42 @@ func TestReplayIntentAllowsAnExplicitMultiReplicaRecreate(t *testing.T) {
 	}
 }
 
+func TestReplayWriterRolloutMarkerMatchesDeploymentStrategy(t *testing.T) {
+	t.Parallel()
+	const area = "event-management"
+	for _, strategy := range []appsv1.DeploymentStrategyType{appsv1.RollingUpdateDeploymentStrategyType, appsv1.RecreateDeploymentStrategyType} {
+		t.Run(string(strategy), func(t *testing.T) {
+			ch := replayChart(t, true)
+			vals := replayValues(false, true, map[string]string{area: string(strategy)})
+			docs, err := renderInContext(ch, vals, replayRenderContexts()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var deployment appsv1.Deployment
+			if err := yaml.Unmarshal([]byte(docs["Deployment/"+area]), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			if got := deployment.Spec.Strategy.Type; got != strategy {
+				t.Fatalf("Deployment strategy = %q, want %q", got, strategy)
+			}
+			var markers []string
+			for _, container := range deployment.Spec.Template.Spec.Containers {
+				if container.Name != area {
+					continue
+				}
+				for _, env := range container.Env {
+					if env.Name == "DC_REPLAY_WRITER_ROLLOUT" {
+						markers = append(markers, env.Value)
+					}
+				}
+			}
+			if len(markers) != 1 || markers[0] != string(deployment.Spec.Strategy.Type) {
+				t.Fatalf("DC_REPLAY_WRITER_ROLLOUT = %q, want one value matching Deployment strategy %q", markers, deployment.Spec.Strategy.Type)
+			}
+		})
+	}
+}
+
 // While the lock is in place, any request for replay refuses the render, on both paths.
 func TestReplayIntentIsRefusedWhileLocked(t *testing.T) {
 	t.Parallel()
