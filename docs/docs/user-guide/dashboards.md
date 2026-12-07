@@ -697,6 +697,26 @@ mutation {
 - Deleting the dashboard removes its shares. Deleting a customer or a group removes the shares that
   name it.
 
+## Public dashboard share links {#public-dashboard-share-links}
+
+Public dashboard share links are a v1.14 Preview, available through the API and off by default. An operator turns them on for named tenants by
+setting `DC_DASHBOARD_SHARE_LINK_TENANTS` (a comma-separated list of tenant tokens) on the
+dashboard-management service, for example through `functionalAreas.dashboard-management.extraEnv`.
+A tenant administrator can issue a read-only link for a customer the dashboard is already shared
+with. Anyone with the link can view the shared dashboard and its eligible device readings
+without signing in.
+
+Publishing a new dashboard version leaves existing links active. Each link continues to show
+the version it was issued for. To remove a widget from what viewers can see, revoke the old link
+with `revokeDashboardShareLink`, publish a version without the widget, and issue a new link with
+`createDashboardShareLink`.
+
+When a device changes owners, DeviceChain decides how far back the new owner can see by adding
+the current `maxEventFutureSkewSeconds` setting to the time ownership began. Lowering this
+setting moves that cutoff earlier. A reading from the previous owner can then show up for the
+new owner if the device's clock was ahead and the reading falls between the new and old cutoffs.
+Clock-ahead readings can also show up for the new owner in signed-in customer views.
+
 ## Related
 
 - [Dashboards](/concepts/dashboards): widgets, data sources, versioning and embedding
