@@ -559,7 +559,7 @@ devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds{reason="
 	require.NoError(t, err)
 	var back captureGapRecord
 	require.NoError(t, json.Unmarshal(payload, &back))
-	require.Equal(t, mid.Refining.Above, back.Tracker.Refining.Above)
+	require.True(t, mid.Refining.Above.Equal(back.Tracker.Refining.Above), "%v vs %v", mid.Refining.Above, back.Tracker.Refining.Above)
 	require.Equal(t, mid.Refining.Seen, back.Tracker.Refining.Seen)
 }
 
