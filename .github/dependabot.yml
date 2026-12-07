@@ -76,6 +76,14 @@ updates:
       # https://github.com/spf13/pflag/issues/454 (revert it, or make it opt-in) is resolved.
       - dependency-name: "github.com/spf13/pflag"
         versions: [">= 1.1.0"]
+      # graphql-go v1.11.2 rejects list variables and omitted nullable directive arguments;
+      # tracked for an upstream report. Held at 1.11.1; later versions stay eligible.
+      - dependency-name: "github.com/graph-gophers/graphql-go"
+        versions: ["1.11.2"]
+      # bubbletea v2.1.3 and v2.2.0 hang dcctl on exit on Unix (terminal-query drain); pinned
+      # by TestDependencyPins in backend/cli/internal/installtui. Revisit with that pin.
+      - dependency-name: "charm.land/bubbletea/v2"
+        versions: [">= 2.1.3"]
     commit-message:
       prefix: "chore(deps)"
 
