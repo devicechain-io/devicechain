@@ -39,6 +39,43 @@ func download(s *Service, c *auth.Claims, path string) *httptest.ResponseRecorde
 
 const fixturePath = DownloadPath + "?token=" + fixtureChange
 
+type writeDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline             time.Time
+	deadlineAtFirstWrite time.Time
+}
+
+func (w *writeDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func (w *writeDeadlineRecorder) Write(p []byte) (int, error) {
+	if w.Body.Len() == 0 {
+		w.deadlineAtFirstWrite = w.deadline
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestDownloadSetsWriteDeadlineBeforeSendingEvidence(t *testing.T) {
+	h := newHarness(t)
+	w := &writeDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	deadline := time.Now().Add(requestLimit / 2)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, fixturePath, nil)
+	r.Header.Set("Authorization", "Bearer fixture")
+	h.svc.Handler(auth.BearerAuth{Verify: func(string, func(string) string) (*auth.Claims, string, error) {
+		return accessClaims(fixtureTenant, "alice"), fixtureTenant, nil
+	}}).ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("download = %d %q, want an evidence body", w.Code, w.Body)
+	}
+	if !w.deadlineAtFirstWrite.Equal(deadline) {
+		t.Fatalf("write deadline at first body write = %v, want request deadline %v", w.deadlineAtFirstWrite, deadline)
+	}
+}
+
 // The positive control every refusal below is measured against: alice in tenant-a gets a
 // complete file, signed by the instance key, that the offline verifier accepts for
 // tenant-a and change-1, and refuses for tenant-b.

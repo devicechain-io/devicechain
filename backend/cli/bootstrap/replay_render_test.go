@@ -216,6 +216,36 @@ func renderedStrategy(ch *chart.Chart, vals map[string]interface{}, area string)
 	return deploymentStrategy(doc)
 }
 
+func TestReplayIntentAllowsAnExplicitMultiReplicaRecreate(t *testing.T) {
+	t.Parallel()
+	const area = "event-management"
+	values := func(intent bool) map[string]interface{} {
+		vals := replayValues(false, intent, nil)
+		vals["functionalAreas"] = map[string]interface{}{
+			area: map[string]interface{}{"replicas": 2, "strategy": "Recreate"},
+		}
+		return vals
+	}
+	rc := replayRenderContexts()[0]
+	docs, err := renderInContext(replayChart(t, true), values(true), rc)
+	if err != nil {
+		t.Fatalf("render with replay intent and two Recreate replicas: %v", err)
+	}
+	var deployment appsv1.Deployment
+	if err := yaml.Unmarshal([]byte(docs["Deployment/"+area]), &deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 || deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Fatalf("want the requested two Recreate replicas, rendered:\n%s", docs["Deployment/"+area])
+	}
+
+	_, err = renderInContext(replayChart(t, true), values(false), rc)
+	if err == nil || !strings.Contains(err.Error(), "functionalAreas."+area+": strategy Recreate stops every pod") ||
+		!strings.Contains(err.Error(), "got replicas:2") {
+		t.Fatalf("render without replay intent = %v, want the Recreate replica guard", err)
+	}
+}
+
 func TestReplayWriterRolloutMarkerMatchesDeploymentStrategy(t *testing.T) {
 	t.Parallel()
 	const area = "event-management"
