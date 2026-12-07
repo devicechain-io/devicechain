@@ -565,6 +565,7 @@ dcctl bootstrap local devicechain
   - 事件稳定后，在新选出的主节点应用其尚未完成的写入期间还会继续收窄 30 秒；`devicechain_eventsources_mqtt_capture_gap_estimated_total` 和 `MqttCaptureGapSuspected` 现在采用最终下界，大约在变更后 30 秒更新。
   - 代理断开连接或采样器交接若漏掉了捕获流主节点的选举，本身也被当作一次事件：有检查点包住时给出估算，MQTT 存储在此期间没有存储任何消息时记为零，其余情况报告为 `advisory_interrupted`。空闲代理上选举前没有检查点的情况（例如升级后的最初几分钟）会记为零，而不再告警。
   - 已稳定的事件如果缺口超出其自身上界且 10 秒后仍未回落（捕获在使其稳定的读取之后停止了存储，或落后超过 10 秒且尚未追上），将以未估算结束，原因为 `deficit_grew`，而不是按其下界计入。报告的上界绝不会低于采样器读到过的缺口。
+  - 恢复证据不可用的事件会报告为未估算，而不是记为零。代理过载时，读取主节点变更前的检查点时捕获可能已严重落后，变更之后的读取便会使缺口低于该检查点，就好像捕获存储的消息比 MQTT 存储接受的还多。如果某次读取使缺口低于检查点，且低出的幅度超过了捕获延迟此前的波动范围，该读取即不可用：事件以未估算结束，原因为 `recovery_unusable`，不报告观测到的缺口，并触发 `MqttCaptureGapUnestimated`。
   - 采样器交接时仍在收窄的已稳定估算会继续收窄并被计入。交接期间的时间段在无法界定时仍报告为 `advisory_interrupted`。
   - 从 v1.12 滚动升级到 v1.13 期间，旧版 Pod 计数器增加或已提交事件的下界为正均可触发 `MqttCaptureGapSuspected`。请将查询限制在单个实例的命名空间内。升级期间可用 `max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total[15m]))` 作为保守的缺口信号。多个 Pod 可能上报同一事件，因此混合版本时段无法得到去重后的累计总数。对于完全位于升级之后的时间窗口，使用 `sum(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total[15m]))` 汇总历任租约持有者的计数增量。
 - **MQTT 突发负载测试。** 模拟器报告完整和未完成的突发批次数，并将 `--min-offered-ratio` 同时用于完整批次占比和总体负载。在预配设备之前，模拟器会拒绝无效的突发设置。如果任何 device-state 抓取目标在测量窗口内的任一计数器不足两个样本，则不提供可选的投影比率。
