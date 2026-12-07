@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -153,6 +154,94 @@ func readMQTT5PreviewLogins(ctx context.Context, typed kubernetes.Interface, st 
 		st.Values[k] = pw
 	}
 	return missing, nil
+}
+
+// mqtt5DeployedPreview is what the running broker's configuration holds of the Preview.
+type mqtt5DeployedPreview struct {
+	// Accounts is whether either Preview account is in the broker's configuration: the broker RUNS
+	// the Preview, whatever dcctl's other records say.
+	Accounts bool
+	// Hashes are the Preview logins' bcrypt hashes the broker holds, keyed by username.
+	Hashes map[string]string
+}
+
+// readDeployedMQTT5Preview reads the Preview out of the broker's rendered configuration. Unlike the
+// hash scrape the infrastructure settle uses, it FAILS CLOSED: an unreadable configuration is an
+// error, because reading it as "no Preview" is exactly what would render a live Preview's accounts
+// away. A broker with no configuration at all holds nothing to lose.
+func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, instance string) (mqtt5DeployedPreview, error) {
+	ns := InstanceNamespace(instance)
+	name := natsStatefulSetName + "-config"
+	cm, err := typed.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return mqtt5DeployedPreview{}, nil
+	case err != nil:
+		return mqtt5DeployedPreview{}, fmt.Errorf("reading the broker configuration %s/%s to see whether it runs the "+
+			"MQTT 5 Preview: %w", ns, name, err)
+	}
+	out := mqtt5DeployedPreview{Hashes: map[string]string{}}
+	for _, conf := range cm.Data {
+		if strings.Contains(conf, natsauth.MQTT5PreviewAccount) || strings.Contains(conf, natsauth.MQTT5OpsAccount) {
+			out.Accounts = true
+		}
+		for _, m := range brokerHashPair.FindAllStringSubmatch(conf, -1) {
+			if isMQTT5PreviewLoginUser(m[2]) {
+				out.Hashes[m[2]] = m[1]
+				out.Accounts = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// checkMQTT5PreviewAgainstBroker holds what an upgrade read back from the Preview's Secrets
+// (readMQTT5PreviewLogins; reminted names the Secrets it found missing) against what the running
+// broker holds, before anything is rendered or applied:
+//
+//   - a broker that runs the Preview while the run found no activation is REFUSED: every Preview
+//     Secret is gone, and rendering "off" would remove both Preview accounts from a live broker in the
+//     infrastructure apply, ahead of every later check.
+//   - a Secret whose password the broker's own hash for that login does not verify is REFUSED: one
+//     side is stale, and hashing the Secret's password would roll the broker onto it under pods still
+//     holding the other.
+//   - under --skip-infrastructure the broker keeps its hashes, so EVERY Preview login must be one the
+//     broker already trusts: a lost Secret cannot be re-minted (the new password would be refused),
+//     and a login the broker has no hash for cannot be introduced.
+func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5DeployedPreview) error {
+	generation := st.Values[mqtt5PreviewGenerationValue]
+	if generation == "" {
+		if broker.Accounts {
+			return fmt.Errorf("the broker runs the MQTT 5 Preview, but none of its login Secrets (%s and the "+
+				"listener's and worker's beside it) remain, so its activation generation is lost. Refusing to render "+
+				"the broker without the Preview's accounts over queues that may hold accepted uplinks",
+				natsLoginSecretName(st.Instance, messaging.MQTT5OpsPrincipal))
+		}
+		return nil
+	}
+	for _, l := range mqtt5PreviewLoginTable() {
+		pw, hash := st.Values[l.passwordValue], broker.Hashes[l.user]
+		if pw != "" && hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
+			return fmt.Errorf("the password in Secret %s does not verify against the broker's hash for %s: one of "+
+				"them is stale. Refusing to roll the broker onto it",
+				natsLoginSecretName(st.Instance, l.principal), l.user)
+		}
+	}
+	if !st.SkipInfrastructure {
+		return nil
+	}
+	if len(reminted) > 0 {
+		return fmt.Errorf("MQTT 5 Preview login Secret(s) %s are missing, and --skip-infrastructure leaves the "+
+			"broker's hashes as they are, so a re-minted login would be refused by the broker. Run the upgrade "+
+			"without --skip-infrastructure to re-mint it", strings.Join(reminted, ", "))
+	}
+	for _, l := range mqtt5PreviewLoginTable() {
+		if broker.Hashes[l.user] == "" {
+			return fmt.Errorf("the broker holds no login %s for the MQTT 5 Preview, and --skip-infrastructure does "+
+				"not apply the broker. Run the upgrade without --skip-infrastructure", l.user)
+		}
+	}
+	return nil
 }
 
 // refuseLostMQTT5PreviewActivation refuses a run that would render an instance whose installed

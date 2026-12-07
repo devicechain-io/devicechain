@@ -228,6 +228,9 @@ func TestMQTT5TopologyFinishesTheSealedMarksAfterTheBucket(t *testing.T) {
 // it is.
 func TestMQTT5TopologyRefusesHeartbeatBucketDrift(t *testing.T) {
 	drifts := map[string]func(*nats.StreamConfig){
+		"message size cap":       func(c *nats.StreamConfig) { c.MaxMsgSize = 16 },
+		"per-message TTL":        func(c *nats.StreamConfig) { c.AllowMsgTTL = true },
+		"delete-marker TTL":      func(c *nats.StreamConfig) { c.AllowMsgTTL, c.SubjectDeleteMarkerTTL = true, time.Second },
 		"interest retention":     func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy },
 		"work queue retention":   func(c *nats.StreamConfig) { c.Retention = nats.WorkQueuePolicy },
 		"unbounded bytes":        func(c *nats.StreamConfig) { c.MaxBytes = -1 },

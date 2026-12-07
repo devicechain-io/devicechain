@@ -227,6 +227,15 @@ func hydrateUpgradeState(
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
+	// ...and held against what the running broker holds, so a lost activation, a stale Secret or a
+	// login --skip-infrastructure could not install is refused here, before anything is rendered.
+	brokerPreview, err := readDeployedMQTT5Preview(ctx, typed, opts.Instance)
+	if err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
+	if err := checkMQTT5PreviewAgainstBroker(st, reminted, brokerPreview); err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
 	for _, name := range reminted {
 		fmt.Println(color.YellowString("MQTT 5 Preview: Secret %s is missing; this run mints a new login for it "+
 			"(the others are kept, and only the consumer that mounted it held the old one).", name))
