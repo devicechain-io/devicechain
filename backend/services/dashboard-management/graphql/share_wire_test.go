@@ -56,7 +56,7 @@ func newShareFixture(t *testing.T) *shareFixture {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}))
+	require.NoError(t, db.AutoMigrate(&model.Dashboard{}, &model.DashboardVersion{}, &model.DashboardShare{}, &model.DashboardShareLink{}, &model.DashboardShareLinkAudit{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	// "south" is a group of the tenant that is NOT an access scope: device-management reports
 	// it missing exactly as it reports a group that does not exist.
@@ -336,16 +336,20 @@ func TestDeletingADashboardRemovesItsShares(t *testing.T) {
 var scopedOptIns = []string{"dashboards", "publishedDashboard"}
 
 var scopedRefusals = map[string]string{
-	"dashboard":                `{ dashboard(token: "d1") { token } }`,
-	"dashboardVersions":        `{ dashboardVersions(token: "d1") { version } }`,
-	"dashboardVersion":         `{ dashboardVersion(token: "d1", version: 1) { version } }`,
-	"createDashboard":          `mutation { createDashboard(request: {token: "x", definition: "{}"}) { token } }`,
-	"updateDashboard":          `mutation { updateDashboard(token: "d1", request: {name: "n"}) { token } }`,
-	"publishDashboard":         `mutation { publishDashboard(token: "d1") { version { version } } }`,
-	"rollbackDashboard":        `mutation { rollbackDashboard(token: "d1", version: 1) { token } }`,
-	"activateDashboardVersion": `mutation { activateDashboardVersion(token: "d1", version: 1) { token } }`,
-	"shareDashboard":           `mutation { shareDashboard(token: "d1", anchors: []) { token } }`,
-	"deleteDashboard":          `mutation { deleteDashboard(token: "d1") }`,
+	"dashboard":                 `{ dashboard(token: "d1") { token } }`,
+	"dashboardVersions":         `{ dashboardVersions(token: "d1") { version } }`,
+	"dashboardVersion":          `{ dashboardVersion(token: "d1", version: 1) { version } }`,
+	"createDashboard":           `mutation { createDashboard(request: {token: "x", definition: "{}"}) { token } }`,
+	"updateDashboard":           `mutation { updateDashboard(token: "d1", request: {name: "n"}) { token } }`,
+	"publishDashboard":          `mutation { publishDashboard(token: "d1") { version { version } } }`,
+	"rollbackDashboard":         `mutation { rollbackDashboard(token: "d1", version: 1) { token } }`,
+	"activateDashboardVersion":  `mutation { activateDashboardVersion(token: "d1", version: 1) { token } }`,
+	"shareDashboard":            `mutation { shareDashboard(token: "d1", anchors: []) { token } }`,
+	"deleteDashboard":           `mutation { deleteDashboard(token: "d1") }`,
+	"dashboardShareLinks":       `{ dashboardShareLinks(token: "d1") { id } }`,
+	"createDashboardShareLink":  `mutation { createDashboardShareLink(input: {dashboardToken: "d1", customerToken: "acme", version: 1}) { credential } }`,
+	"revokeDashboardShareLink":  `mutation { revokeDashboardShareLink(id: "00000000-0000-0000-0000-000000000000") { id } }`,
+	"revokeDashboardShareLinks": `mutation { revokeDashboardShareLinks(token: "d1") }`,
 }
 
 func TestEveryOperationIsClassifiedForScopedMembers(t *testing.T) {

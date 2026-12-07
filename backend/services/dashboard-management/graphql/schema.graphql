@@ -246,7 +246,83 @@ type DashboardPublication {
     dashboard: DashboardSummary!
 }
 
+"""
+(Preview: may change in a minor release.) A public share link: anyone holding its credential
+can view one published version of a dashboard, showing one customer's device readings, without
+signing in, until the link expires or is revoked. The credential is returned once, when the link
+is created, and is not stored.
+"""
+type DashboardShareLink {
+    """(Preview: may change in a minor release.) Identifier of the link."""
+    id: ID!
+    """(Preview: may change in a minor release.) Token of the dashboard the link shows."""
+    dashboardToken: String!
+    """(Preview: may change in a minor release.) The published version the link shows, fixed when it was created."""
+    version: Int!
+    """(Preview: may change in a minor release.) Token of the customer whose device readings the link shows."""
+    customerToken: String!
+    """(Preview: may change in a minor release.) Sign-in name of the person who created the link."""
+    issuer: String!
+    """(Preview: may change in a minor release.) When the link was created (RFC 3339)."""
+    createdAt: String!
+    """(Preview: may change in a minor release.) When the link stops working (RFC 3339)."""
+    expiresAt: String!
+    """(Preview: may change in a minor release.) When the link was revoked (RFC 3339), or null while it is not."""
+    revokedAt: String
+    """
+    (Preview: may change in a minor release.) Why the link was revoked: revoked (by an
+    administrator), customer-unshared (the dashboard stopped being shared with the customer) or
+    dashboard-deleted. Null while it is not revoked.
+    """
+    revokedReason: String
+}
+
+"""(Preview: may change in a minor release.) A newly created public share link and its credential."""
+type DashboardShareLinkIssue {
+    """(Preview: may change in a minor release.) The link."""
+    link: DashboardShareLink!
+    """
+    (Preview: may change in a minor release.) The credential that opens the link. It is
+    returned only here and cannot be read again: send it to the people who should see the
+    board, and create a new link if it is lost.
+    """
+    credential: String!
+}
+
+"""(Preview: may change in a minor release.) What a public share link shows, and for how long."""
+input DashboardShareLinkInput {
+    """(Preview: may change in a minor release.) Token of the dashboard."""
+    dashboardToken: String!
+    """
+    (Preview: may change in a minor release.) Token of a customer the dashboard is already
+    shared with. The link shows only that customer's devices.
+    """
+    customerToken: String!
+    """
+    (Preview: may change in a minor release.) The version the link shows. It must be the
+    version viewers are served now; publishing later does not move the link.
+    """
+    version: Int!
+    """
+    (Preview: may change in a minor release.) Seconds until the link stops working: at least
+    300 and at most 604800 (seven days). Omitted means 86400 (one day).
+    """
+    expiresInSeconds: Int
+}
+
 type Query {
+    """
+    (Preview: may change in a minor release.) Lists a dashboard's public share links, newest
+    first, 100 at a time, revoked and expired ones included. Fails with SHARE_LINKS_DISABLED
+    unless the operator has enabled share links for this tenant. Requires dashboard:write and
+    member:write held by an unscoped member, not an agent.
+    """
+    dashboardShareLinks(
+        """(Preview: may change in a minor release.) Token of the dashboard."""
+        token: String!
+        """(Preview: may change in a minor release.) Number of the newest links to skip. Omitted means 0."""
+        offset: Int
+    ): [DashboardShareLink!]!
     """Returns the dashboard with the given token, or null if there is none. Requires dashboard:read."""
     dashboard(
         """Token of the dashboard."""
@@ -396,4 +472,37 @@ type Mutation {
         """Token of the dashboard to delete."""
         token: String!
     ): Boolean!
+    """
+    (Preview: may change in a minor release.) Creates a public share link to a published
+    version of a dashboard, showing the device readings of one customer it is already shared
+    with, and returns the link with its credential. Only numeric readings of explicitly chosen
+    devices can be shown: a version with any other kind of widget or data is refused, and so is
+    a version naming a device that is not the customer's. The link stops working when it
+    expires or is revoked, when the dashboard is deleted or stops being shared with the
+    customer, and when its creator no longer holds the authorities below. Fails with
+    SHARE_LINKS_DISABLED unless the operator has enabled share links for this tenant. Requires
+    dashboard:write and member:write held by an unscoped member, not an agent.
+    """
+    createDashboardShareLink(
+        """(Preview: may change in a minor release.) What the link shows, and for how long."""
+        input: DashboardShareLinkInput!
+    ): DashboardShareLinkIssue!
+    """
+    (Preview: may change in a minor release.) Revokes a public share link; it stops working at
+    once. Revoking a revoked link changes nothing. Requires what createDashboardShareLink
+    requires.
+    """
+    revokeDashboardShareLink(
+        """(Preview: may change in a minor release.) Identifier of the link."""
+        id: ID!
+    ): DashboardShareLink!
+    """
+    (Preview: may change in a minor release.) Revokes every public share link of a dashboard
+    that is not already revoked, and returns how many. Requires what createDashboardShareLink
+    requires.
+    """
+    revokeDashboardShareLinks(
+        """(Preview: may change in a minor release.) Token of the dashboard."""
+        token: String!
+    ): Int!
 }

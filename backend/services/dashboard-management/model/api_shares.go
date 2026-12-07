@@ -84,16 +84,46 @@ func (api *Api) ShareDashboard(ctx context.Context, token string, anchors []stri
 		if err != nil {
 			return err
 		}
-		if err := tx.Where("dashboard_id = ?", locked.ID).Delete(&DashboardShare{}).Error; err != nil {
+		// 🔴 THE SET IS CHANGED BY DIFFERENCE, NOT REPLACED. A share kept across the call keeps
+		// its row and so its created_at, which is what a public share link pins (ShareSince):
+		// re-saving the same audience must not end the customer's links, while removing a
+		// customer must, and in this transaction. A share removed and added back is a new row
+		// with a new instant, so it cannot revive a link either.
+		var current []DashboardShare
+		if err := tx.Where("dashboard_id = ?", locked.ID).Find(&current).Error; err != nil {
 			return err
 		}
-		if len(shares) > 0 {
-			now := time.Now()
-			rows := make([]DashboardShare, 0, len(shares))
-			for _, s := range shares {
+		wanted := make(map[shareAnchor]bool, len(shares))
+		for _, s := range shares {
+			wanted[s] = true
+		}
+		kept := make(map[shareAnchor]bool, len(current))
+		for _, row := range current {
+			a := shareAnchor{kind: row.AnchorKind, token: row.AnchorToken}
+			if wanted[a] {
+				kept[a] = true
+				continue
+			}
+			if err := tx.Where("dashboard_id = ? AND anchor_kind = ? AND anchor_token = ?",
+				locked.ID, row.AnchorKind, row.AnchorToken).Delete(&DashboardShare{}).Error; err != nil {
+				return err
+			}
+			if row.AnchorKind == auth.AnchorKindCustomer {
+				if err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedUnshared, time.Now().UTC(),
+					"dashboard_id = ? AND customer_token = ?", locked.ID, row.AnchorToken); err != nil {
+					return err
+				}
+			}
+		}
+		now := time.Now()
+		rows := make([]DashboardShare, 0, len(shares))
+		for _, s := range shares {
+			if !kept[s] {
 				rows = append(rows, DashboardShare{DashboardID: locked.ID, AnchorKind: s.kind,
 					AnchorToken: s.token, CreatedAt: now})
 			}
+		}
+		if len(rows) > 0 {
 			if err := tx.Create(&rows).Error; err != nil {
 				return err
 			}

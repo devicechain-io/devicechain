@@ -30,6 +30,14 @@ spec:
       port: {{ include "devicechain.authInternalPort" $root }}
       targetPort: internal-auth
     {{- end }}
+    {{- if or (eq $area "device-management") (eq $area "event-management") }}
+    {{- /* The share-link reader (Preview). ClusterIP only, never routed; it answers only
+    dashboard-management's service token with share-link:read. */}}
+    - name: internal-share
+      protocol: TCP
+      port: 8082 # sharelink.InternalPort
+      targetPort: internal-share
+    {{- end }}
     {{- range $port := get $areaCfg "extraPorts" | default list }}
     - name: {{ $port.name }}
       protocol: {{ $port.protocol | default "TCP" }}

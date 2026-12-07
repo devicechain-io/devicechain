@@ -1,0 +1,672 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/sharelink"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// ---- fakes for the three peers ---------------------------------------------------------
+
+type fakeIssuers struct {
+	grants map[string]string // tenant/principal -> grant; absent = does not qualify
+	err    error
+	calls  int
+}
+
+func (f *fakeIssuers) IssuerStanding(_ context.Context, tenant, principal string) (sharelink.IssuerStanding, error) {
+	f.calls++
+	if f.err != nil {
+		return sharelink.IssuerStanding{}, f.err
+	}
+	grant, ok := f.grants[tenant+"/"+principal]
+	return sharelink.IssuerStanding{Qualifies: ok, Grant: grant}, nil
+}
+
+type ownedDevice struct {
+	id    int64
+	since time.Time
+}
+
+type fakeOwners struct {
+	customers map[string]int64                  // tenant/customer -> id
+	devices   map[string]map[string]ownedDevice // tenant/customer -> device token -> device
+	asked     []sharelink.EligibilityInput
+	tenants   []string
+	// ignorePin answers for the customer token whatever incarnation was pinned, as a peer that
+	// did not honour the pin would.
+	ignorePin bool
+}
+
+func (f *fakeOwners) Eligibility(_ context.Context, tenant string, in sharelink.EligibilityInput) (sharelink.EligibilityResult, error) {
+	f.asked = append(f.asked, in)
+	f.tenants = append(f.tenants, tenant)
+	out := sharelink.EligibilityResult{Devices: []sharelink.DeviceEligibility{}}
+	id := f.customers[tenant+"/"+in.Customer.Token]
+	if id == 0 || (!f.ignorePin && in.Customer.ID != 0 && in.Customer.ID != id) {
+		return out, nil
+	}
+	out.CustomerID = id
+	for _, d := range in.Devices {
+		owned, ok := f.devices[tenant+"/"+in.Customer.Token][d.Token]
+		if !ok || (d.ID != 0 && d.ID != owned.id) {
+			continue
+		}
+		out.Devices = append(out.Devices, sharelink.DeviceEligibility{ID: owned.id, Token: d.Token, ReadableFrom: owned.since})
+	}
+	return out, nil
+}
+
+type fakeReadings struct {
+	asked   []sharelink.ReadingsInput
+	tenants []string
+	value   float64
+}
+
+func (f *fakeReadings) Readings(_ context.Context, tenant string, in sharelink.ReadingsInput) ([][]sharelink.Point, error) {
+	f.asked = append(f.asked, in)
+	f.tenants = append(f.tenants, tenant)
+	out := make([][]sharelink.Point, len(in.Series))
+	for i := range in.Series {
+		out[i] = []sharelink.Point{{Time: time.Unix(1_800_000_000, 0).UTC(), Value: f.value}}
+	}
+	return out, nil
+}
+
+// ---- environment -------------------------------------------------------------------------
+
+type shareEnv struct {
+	api      *Api
+	db       *gorm.DB
+	issuers  *fakeIssuers
+	owners   *fakeOwners
+	readings *fakeReadings
+	handler  http.Handler
+	now      time.Time
+}
+
+const shareDefinition = `{
+  "schemaVersion": 3, "title": "Plant",
+  "canvas": {"grid": {"columns": 12, "gutter": 8}, "breakpoints": {"base": 0}, "background": {"imageUrl": "https://x.invalid/a.png"}},
+  "slots": {"main": {"type": "device", "label": "Main", "defaultBinding": {"kind": "device", "deviceToken": "pump-1"}}},
+  "widgets": [
+    {"id": "w-label", "type": "label", "layout": {"base": {"mode": "grid", "col": 0, "row": 0, "cols": 12, "rows": 1}},
+     "options": {"text": "Plant floor"}},
+    {"id": "w-temp", "type": "latest-card", "layout": {"base": {"mode": "grid", "col": 0, "row": 1, "cols": 3, "rows": 2}},
+     "datasource": {"kind": "slot", "slot": "main", "measurements": ["temp"]},
+     "options": {"measurement": "temp", "unit": "C", "precision": 1, "secretQuery": "{ devices { token } }"}},
+    {"id": "w-chart", "type": "timeseries-chart", "layout": {"base": {"mode": "grid", "col": 3, "row": 1, "cols": 9, "rows": 4}},
+     "datasource": {"kind": "device", "deviceToken": "valve-1", "measurements": ["pressure", "flow"]},
+     "options": {"title": "Valve", "markAlarms": true}}
+  ]
+}`
+
+func newShareEnv(t *testing.T) *shareEnv {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, rdb.RegisterTokenGrammar(db))
+	require.NoError(t, db.AutoMigrate(&Dashboard{}, &DashboardVersion{}, &DashboardShare{},
+		&DashboardShareLink{}, &DashboardShareLinkAudit{}, &DashboardShareBudget{}))
+	key, err := credential.DeriveShareLinkKey(bytes.Repeat([]byte{3}, 32), "1")
+	require.NoError(t, err)
+	e := &shareEnv{
+		db:       db,
+		issuers:  &fakeIssuers{grants: map[string]string{"tenant-a/pat@a.invalid": "grant-a", "tenant-b/sam@b.invalid": "grant-b"}},
+		owners:   &fakeOwners{customers: map[string]int64{}, devices: map[string]map[string]ownedDevice{}},
+		readings: &fakeReadings{value: 21.5},
+		now:      time.Now().UTC(),
+	}
+	e.api = NewApi(&rdb.RdbManager{Database: db})
+	e.api.ShareTargets = allSharesExist{}
+	e.api.ShareLinks = &ShareLinkPolicy{
+		Tenants: map[string]bool{"tenant-a": true, "tenant-b": true}, Key: key,
+		Issuers: e.issuers, Owners: e.owners, Readings: e.readings,
+		Now: func() time.Time { return e.now },
+	}
+	e.handler = e.api.PublicShareHandler(nil)
+	// Identical tokens in both tenants: a customer "acme" owning "pump-1" and "valve-1".
+	for i, tenant := range []string{"tenant-a", "tenant-b"} {
+		base := int64(100 * (i + 1))
+		e.owners.customers[tenant+"/acme"] = base
+		e.owners.devices[tenant+"/acme"] = map[string]ownedDevice{
+			"pump-1": {id: base + 1, since: e.now.Add(-48 * time.Hour)}, "valve-1": {id: base + 2, since: e.now.Add(-48 * time.Hour)},
+		}
+		e.owners.customers[tenant+"/globex"] = base + 50
+		e.publish(t, tenant, "plant", shareDefinition, "acme")
+	}
+	return e
+}
+
+func serviceClaims() *auth.Claims {
+	c := &auth.Claims{TokenType: auth.TokenTypeService, Authorities: []string{"*"}}
+	c.Subject = "dashboard-management"
+	return c
+}
+
+type allSharesExist struct{}
+
+func (allSharesExist) Missing(context.Context, string, string, []string) ([]string, error) {
+	return nil, nil
+}
+
+func adminCtx(tenant, email string, authorities ...string) context.Context {
+	if len(authorities) == 0 {
+		authorities = []string{string(auth.DashboardWrite), string(auth.MemberWrite), string(auth.DashboardRead)}
+	}
+	ctx := core.WithTenant(context.Background(), tenant)
+	return auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Email: email, Authorities: authorities})
+}
+
+func (e *shareEnv) admin(tenant string) context.Context {
+	if tenant == "tenant-a" {
+		return adminCtx(tenant, "pat@a.invalid")
+	}
+	return adminCtx(tenant, "sam@b.invalid")
+}
+
+func (e *shareEnv) publish(t *testing.T, tenant, token, definition string, customers ...string) {
+	t.Helper()
+	ctx := e.admin(tenant)
+	_, err := e.api.CreateDashboard(ctx, &DashboardCreateRequest{Token: token, Definition: definition})
+	require.NoError(t, err)
+	_, _, err = e.api.PublishDashboard(ctx, token, nil, nil, "author", nil)
+	require.NoError(t, err)
+	anchors := []string{}
+	for _, c := range customers {
+		anchors = append(anchors, "customer:"+c)
+	}
+	_, err = e.api.ShareDashboard(ctx, token, anchors)
+	require.NoError(t, err)
+}
+
+func (e *shareEnv) issue(t *testing.T, tenant string) (*DashboardShareLink, string) {
+	t.Helper()
+	link, cred, err := e.api.CreateDashboardShareLink(e.admin(tenant), "plant", "acme", 1, nil)
+	require.NoError(t, err)
+	return link, cred
+}
+
+type publicAnswer struct {
+	status int
+	body   map[string]json.RawMessage
+	header http.Header
+}
+
+func (e *shareEnv) call(t *testing.T, credential, body string) publicAnswer {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, strings.NewReader(body))
+	r.RemoteAddr = "198.51.100.7:4000"
+	if credential != "" {
+		r.Header.Set("Authorization", "Bearer "+credential)
+	}
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(w, r)
+	var out map[string]json.RawMessage
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return publicAnswer{status: w.Code, body: out, header: w.Header()}
+}
+
+func dashboardBody() string {
+	b, _ := json.Marshal(map[string]any{"query": SharedDashboardDocument})
+	return string(b)
+}
+
+func latestBody(ids ...string) string {
+	b, _ := json.Marshal(map[string]any{"query": SharedLatestDocument, "variables": map[string]any{"seriesIds": ids}})
+	return string(b)
+}
+
+func historyBody(preset string, ids ...string) string {
+	b, _ := json.Marshal(map[string]any{"query": SharedHistoryDocument, "variables": map[string]any{"seriesIds": ids, "preset": preset}})
+	return string(b)
+}
+
+func (e *shareEnv) board(t *testing.T, credential string) publicBoard {
+	t.Helper()
+	a := e.call(t, credential, dashboardBody())
+	require.Equal(t, http.StatusOK, a.status, "%s", a.body)
+	var data struct {
+		SharedDashboard publicBoard `json:"sharedDashboard"`
+	}
+	require.NoError(t, json.Unmarshal(a.body["data"], &data))
+	return data.SharedDashboard
+}
+
+func (e *shareEnv) unavailable(t *testing.T, credential, why string) {
+	t.Helper()
+	a := e.call(t, credential, dashboardBody())
+	require.Equal(t, http.StatusNotFound, a.status, "%s: the link still opened", why)
+	require.JSONEq(t, `[{"message":"this link is not available"}]`, string(a.body["errors"]), why)
+}
+
+// ---- issuing -----------------------------------------------------------------------------
+
+func TestShareLinkIssuingIsForAnUnscopedPersonHoldingBothAuthorities(t *testing.T) {
+	e := newShareEnv(t)
+	refused := map[string]context.Context{
+		"no member:write":    adminCtx("tenant-a", "pat@a.invalid", string(auth.DashboardWrite)),
+		"no dashboard:write": adminCtx("tenant-a", "pat@a.invalid", string(auth.MemberWrite)),
+		"scoped member": auth.WithClaims(core.WithTenant(context.Background(), "tenant-a"), &auth.Claims{
+			TokenType: auth.TokenTypeAccess, Tenant: "tenant-a", Email: "pat@a.invalid", ScopeAnchors: []string{"customer:acme"},
+			Authorities: []string{string(auth.DashboardWrite), string(auth.MemberWrite)}}),
+		"agent token": auth.WithClaims(core.WithTenant(context.Background(), "tenant-a"), &auth.Claims{
+			TokenType: auth.TokenTypeAccess, Tenant: "tenant-a", Email: "pat@a.invalid", ClientId: "mcp-client",
+			Authorities: []string{string(auth.DashboardWrite), string(auth.MemberWrite)}}),
+		"service token": auth.WithClaims(core.WithTenant(context.Background(), "tenant-a"), serviceClaims()),
+		"another tenant's token": auth.WithClaims(core.WithTenant(context.Background(), "tenant-a"), &auth.Claims{
+			TokenType: auth.TokenTypeAccess, Tenant: "tenant-b", Email: "pat@a.invalid",
+			Authorities: []string{string(auth.DashboardWrite), string(auth.MemberWrite)}}),
+		// The operator acting in the tenant is not one of its members, even under the sign-in name of
+		// one whom user-management would answer for.
+		"superuser acting in the tenant": auth.WithClaims(core.WithTenant(context.Background(), "tenant-a"), &auth.Claims{
+			TokenType: auth.TokenTypeAccess, Tenant: "tenant-a", Email: "pat@a.invalid", ActingAsSuperuser: true,
+			Authorities: []string{"*"}}),
+		"user-management does not answer for them": adminCtx("tenant-a", "lee@a.invalid"),
+	}
+	for name, ctx := range refused {
+		_, _, err := e.api.CreateDashboardShareLink(ctx, "plant", "acme", 1, nil)
+		require.Error(t, err, name)
+	}
+	e.api.ShareLinks.Tenants = map[string]bool{"tenant-b": true}
+	_, _, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), "plant", "acme", 1, nil)
+	require.ErrorIs(t, err, ErrShareLinksDisabled)
+	var count int64
+	require.NoError(t, e.db.WithContext(core.WithSystemContext(context.Background())).Model(&DashboardShareLink{}).Count(&count).Error)
+	require.Zero(t, count, "a refused caller wrote a link")
+}
+
+func TestShareLinkIssuingPinsTheVersionTheShareAndTheCustomersDevices(t *testing.T) {
+	e := newShareEnv(t)
+	ctx := e.admin("tenant-a")
+	_, _, err := e.api.CreateDashboardShareLink(ctx, "plant", "globex", 1, nil)
+	require.ErrorContains(t, err, "share the dashboard with the customer", "a customer the dashboard is not shared with")
+	_, _, err = e.api.CreateDashboardShareLink(ctx, "plant", "acme", 2, nil)
+	require.Error(t, err, "a version that is not the one served")
+	week := 8 * 24 * time.Hour
+	_, _, err = e.api.CreateDashboardShareLink(ctx, "plant", "acme", 1, &week)
+	require.ErrorContains(t, err, "at most 7 days")
+
+	delete(e.owners.devices["tenant-a/acme"], "valve-1")
+	_, _, err = e.api.CreateDashboardShareLink(ctx, "plant", "acme", 1, nil)
+	require.ErrorContains(t, err, `"valve-1" is not one of the customer's devices`)
+	e.owners.devices["tenant-a/acme"]["valve-1"] = ownedDevice{id: 102, since: e.now.Add(-time.Hour)}
+
+	link, cred, err := e.api.CreateDashboardShareLink(ctx, "plant", "acme", 1, nil)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(cred, "dcsl1_"))
+	require.Equal(t, e.now.Add(ShareLinkDefaultTTL), link.ExpiresAt)
+	var stored DashboardShareLink
+	require.NoError(t, e.db.WithContext(core.WithTenant(context.Background(), "tenant-a")).Where("id = ?", link.ID).Take(&stored).Error)
+	require.NotContains(t, string(stored.Digest), cred[6:], "the credential is stored")
+	require.Equal(t, int64(100), stored.CustomerID)
+	require.Equal(t, "grant-a", stored.IssuerGrant)
+	var manifest []shareSeries
+	require.NoError(t, json.Unmarshal(stored.Manifest, &manifest))
+	require.Len(t, manifest, 3)
+	pinned := map[string]int64{}
+	for _, s := range manifest {
+		pinned[s.DeviceToken+"/"+s.Measurement] = s.DeviceID
+	}
+	require.Equal(t, map[string]int64{"pump-1/temp": 101, "valve-1/pressure": 102, "valve-1/flow": 102}, pinned)
+	// The payload carries the allowed presentation only: no device token, no dropped option, no image URL.
+	payload := string(stored.Payload)
+	for _, leaked := range []string{"pump-1", "valve-1", "secretQuery", "markAlarms", "imageUrl", "x.invalid"} {
+		require.NotContains(t, payload, leaked)
+	}
+	var audits []DashboardShareLinkAudit
+	require.NoError(t, e.db.WithContext(core.WithTenant(context.Background(), "tenant-a")).Find(&audits).Error)
+	require.Len(t, audits, 1)
+	require.Equal(t, "pat@a.invalid", audits[0].Actor)
+}
+
+func TestShareLinkIssuingRefusesWhatThePublicFormCannotCarry(t *testing.T) {
+	e := newShareEnv(t)
+	for name, def := range map[string]string{
+		"alarm widget":         `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"alarm-table","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":[]}}]}`,
+		"anchor selector":      `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"anchor","anchorType":"customer","anchorToken":"acme","measurements":["temp"]}}]}`,
+		"slot with no default": `{"title":"x","canvas":{"grid":{"columns":12}},"slots":{"s":{"type":"device"}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"slot","slot":"s","measurements":["temp"]}}]}`,
+		"location series":      `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"],"location":{"series":"latest"}}}]}`,
+		"free placement":       `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"relative","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"]}}]}`,
+		"no readings":          `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"label","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"options":{"text":"hi"}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.publish(t, "tenant-a", "b-"+strings.ReplaceAll(name, " ", "-"), def, "acme")
+			_, _, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), "b-"+strings.ReplaceAll(name, " ", "-"), "acme", 1, nil)
+			require.ErrorContains(t, err, "cannot be published as a public link")
+		})
+	}
+}
+
+// ---- reading -------------------------------------------------------------------------------
+
+func TestPublicShareServesEachTenantOnlyItsOwnLink(t *testing.T) {
+	e := newShareEnv(t)
+	_, credA := e.issue(t, "tenant-a")
+	_, credB := e.issue(t, "tenant-b")
+	boardA := e.board(t, credA)
+	boardB := e.board(t, credB)
+	require.Len(t, boardA.Series, 3)
+	for _, s := range boardA.Series {
+		require.True(t, s.Available)
+	}
+	require.Equal(t, []string{"tenant-a", "tenant-b"}, e.owners.tenants[len(e.owners.tenants)-2:],
+		"each board's ownership was asked under its own link's tenant")
+
+	idsA := []string{boardA.Series[0].ID, boardA.Series[1].ID}
+	a := e.call(t, credA, latestBody(idsA...))
+	require.Equal(t, http.StatusOK, a.status, "%s", a.body)
+	last := e.readings.asked[len(e.readings.asked)-1]
+	require.Equal(t, "tenant-a", e.readings.tenants[len(e.readings.tenants)-1])
+	require.Equal(t, sharelink.Latest, last.Preset)
+	for _, s := range last.Series {
+		require.Contains(t, []string{"pump-1", "valve-1"}, s.DeviceToken)
+		require.Equal(t, e.now.Add(-48*time.Hour), s.ReadableFrom, "the lower bound is device-management's, not the request's")
+	}
+	// tenant-b's series ids mean nothing to tenant-a's link, and the reverse.
+	require.Equal(t, http.StatusNotFound, e.call(t, credA, latestBody(boardB.Series[0].ID)).status)
+	require.Equal(t, http.StatusNotFound, e.call(t, credB, latestBody(boardA.Series[0].ID)).status)
+
+	h := e.call(t, credB, historyBody("DAY", boardB.Series[2].ID))
+	require.Equal(t, http.StatusOK, h.status, "%s", h.body)
+	require.Equal(t, "tenant-b", e.readings.tenants[len(e.readings.tenants)-1])
+	require.Equal(t, sharelink.Day, e.readings.asked[len(e.readings.asked)-1].Preset)
+}
+
+func TestPublicShareShowsNothingOfADeviceTheCustomerNoLongerOwns(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	board := e.board(t, cred)
+	delete(e.owners.devices["tenant-a/acme"], "valve-1")
+	board = e.board(t, cred)
+	available := 0
+	for _, s := range board.Series {
+		if s.Available {
+			available++
+		}
+	}
+	require.Equal(t, 1, available, "the moved device's series are still offered")
+	asked := len(e.readings.asked)
+	var ids []string
+	for _, s := range board.Series {
+		ids = append(ids, s.ID)
+	}
+	a := e.call(t, cred, latestBody(ids...))
+	require.Equal(t, http.StatusOK, a.status)
+	require.Len(t, e.readings.asked, asked+1)
+	for _, s := range e.readings.asked[asked].Series {
+		require.Equal(t, "pump-1", s.DeviceToken, "a device the customer no longer owns was read")
+	}
+	// A device re-created under the same token is another row: the pinned id no longer answers.
+	e.owners.devices["tenant-a/acme"]["valve-1"] = ownedDevice{id: 999, since: e.now}
+	for _, s := range e.board(t, cred).Series[1:] {
+		require.False(t, s.Available, "a re-created device answered for the pinned one")
+	}
+}
+
+func TestPublicShareStopsOnEveryRevocationAndNothingRevivesIt(t *testing.T) {
+	type step func(t *testing.T, e *shareEnv, link *DashboardShareLink)
+	for name, c := range map[string]struct{ stop, restore step }{
+		"revoked": {stop: func(t *testing.T, e *shareEnv, link *DashboardShareLink) {
+			_, err := e.api.RevokeDashboardShareLink(e.admin("tenant-a"), link.ID)
+			require.NoError(t, err)
+		}},
+		"all of the dashboard's links revoked": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			n, err := e.api.RevokeDashboardShareLinks(e.admin("tenant-a"), "plant")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), n)
+		}},
+		"customer unshared, then shared again": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			_, err := e.api.ShareDashboard(e.admin("tenant-a"), "plant", []string{"customer:globex"})
+			require.NoError(t, err)
+		}, restore: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			_, err := e.api.ShareDashboard(e.admin("tenant-a"), "plant", []string{"customer:acme"})
+			require.NoError(t, err)
+		}},
+		"share row removed by the customer-deletion reconciler": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			_, err := e.api.DeleteSharesOfEntity(core.WithTenant(context.Background(), "tenant-a"), "CUSTOMER", "acme", e.now.Add(time.Hour))
+			require.NoError(t, err)
+		}},
+		"dashboard deleted and created again": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			_, err := e.api.DeleteDashboard(e.admin("tenant-a"), "plant")
+			require.NoError(t, err)
+		}, restore: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.publish(t, "tenant-a", "plant", shareDefinition, "acme")
+		}},
+		"dashboard deleted by a pod that does not revoke links": {stop: func(t *testing.T, e *shareEnv, link *DashboardShareLink) {
+			// A previous-release pod deletes the rows and writes nothing to the link table.
+			db := e.db.WithContext(core.WithTenant(context.Background(), "tenant-a")).Unscoped()
+			require.NoError(t, db.Where("dashboard_id = ?", link.DashboardID).Delete(&DashboardVersion{}).Error)
+			require.NoError(t, e.db.WithContext(core.WithTenant(context.Background(), "tenant-a")).
+				Where("dashboard_id = ?", link.DashboardID).Delete(&DashboardShare{}).Error)
+			require.NoError(t, db.Where("id = ?", link.DashboardID).Delete(&Dashboard{}).Error)
+		}, restore: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.publish(t, "tenant-a", "plant", shareDefinition, "acme")
+		}},
+		"version row gone while the dashboard stays": {stop: func(t *testing.T, e *shareEnv, link *DashboardShareLink) {
+			require.NoError(t, e.db.WithContext(core.WithTenant(context.Background(), "tenant-a")).Unscoped().
+				Where("id = ?", link.VersionID).Delete(&DashboardVersion{}).Error)
+		}},
+		"device-management answers for another customer incarnation": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.owners.customers["tenant-a/acme"] = 778
+			e.owners.ignorePin = true
+		}},
+		"share replaced by a pod that does not revoke links": {stop: func(t *testing.T, e *shareEnv, link *DashboardShareLink) {
+			// A previous-release pod re-saves the audience by deleting and re-inserting every row.
+			db := e.db.WithContext(core.WithTenant(context.Background(), "tenant-a"))
+			require.NoError(t, db.Where("dashboard_id = ?", link.DashboardID).Delete(&DashboardShare{}).Error)
+			require.NoError(t, db.Create(&DashboardShare{DashboardID: link.DashboardID, AnchorKind: "customer",
+				AnchorToken: "acme", CreatedAt: link.ShareSince.Add(time.Minute)}).Error)
+		}},
+		"customer re-created under the same token": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.owners.customers["tenant-a/acme"] = 777
+		}},
+		"issuer lost the standing, then got it back": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			delete(e.issuers.grants, "tenant-a/pat@a.invalid")
+		}, restore: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.issuers.grants["tenant-a/pat@a.invalid"] = "grant-a-restored"
+		}},
+		"expired": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.now = e.now.Add(ShareLinkDefaultTTL + time.Second)
+		}},
+		"tenant no longer enabled": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.api.ShareLinks.Tenants = map[string]bool{"tenant-b": true}
+		}},
+		"tenant deleted": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			e.api.TenantDeleted = func(tenant string) bool { return tenant == "tenant-a" }
+		}},
+		"key epoch moved": {stop: func(t *testing.T, e *shareEnv, _ *DashboardShareLink) {
+			key, err := credential.DeriveShareLinkKey(bytes.Repeat([]byte{3}, 32), "2")
+			require.NoError(t, err)
+			e.api.ShareLinks.Key = key
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newShareEnv(t)
+			link, cred := e.issue(t, "tenant-a")
+			_, credB := e.issue(t, "tenant-b")
+			e.board(t, cred)
+			c.stop(t, e, link)
+			e.unavailable(t, cred, name)
+			if c.restore != nil {
+				c.restore(t, e, link)
+				e.unavailable(t, cred, name+" (restored)")
+			}
+			if name != "expired" && name != "key epoch moved" {
+				e.board(t, credB) // the other tenant's link is untouched
+			}
+		})
+	}
+}
+
+func TestPublicShareKeepsTheVersionItWasIssuedFor(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	before := e.board(t, cred)
+	ctx := e.admin("tenant-a")
+	_, err := e.api.UpdateDashboard(ctx, "plant", &DashboardUpdateRequest{}, nil)
+	require.NoError(t, err)
+	_, _, err = e.api.PublishDashboard(ctx, "plant", nil, nil, "author", nil)
+	require.NoError(t, err)
+	after := e.board(t, cred)
+	require.JSONEq(t, string(before.Payload), string(after.Payload), "publishing moved the link off its version")
+	// Re-saving the same audience keeps the share row, and with it the link.
+	_, err = e.api.ShareDashboard(ctx, "plant", []string{"customer:acme", "customer:globex"})
+	require.NoError(t, err)
+	e.board(t, cred)
+}
+
+func TestPublicShareAnswersUnknownAndMalformedCredentialsAlike(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	other, _, err := e.api.ShareLinks.Key.NewShareLinkCredential()
+	require.NoError(t, err)
+	for name, presented := range map[string]string{
+		"none": "", "garbage": "abc", "well-formed but unknown": other, "truncated": cred[:len(cred)-2],
+		"another key's": "dcsl1_" + strings.Repeat("A", 43),
+	} {
+		e.unavailable(t, presented, name)
+	}
+	require.Zero(t, e.readings.asked, "an unopened link reached a reader")
+}
+
+func TestPublicShareRequestsAreOnlyTheThreeDocuments(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	ids := []string{}
+	for _, s := range e.board(t, cred).Series {
+		ids = append(ids, s.ID)
+	}
+	introspect, _ := json.Marshal(map[string]any{"query": "{ __schema { types { name } } }"})
+	alias, _ := json.Marshal(map[string]any{"query": strings.Replace(SharedDashboardDocument, "sharedDashboard {", "a: sharedDashboard {", 1)})
+	extra, _ := json.Marshal(map[string]any{"query": SharedLatestDocument, "variables": map[string]any{"seriesIds": ids[:1], "tenant": "tenant-b"}})
+	both, _ := json.Marshal(map[string]any{"id": "sharedDashboard", "query": SharedDashboardDocument})
+	dup, _ := json.Marshal(map[string]any{"query": SharedLatestDocument, "variables": map[string]any{"seriesIds": []string{ids[0], ids[0]}}})
+	for name, body := range map[string]string{
+		"introspection": string(introspect), "alias": string(alias), "unknown variable": string(extra),
+		"id and query": string(both), "repeated series": string(dup), "latest preset as history": historyBody("", ids[0]),
+		"unknown preset": historyBody("WEEK", ids[0]), "two bodies": dashboardBody() + dashboardBody(),
+		"not a uuid": latestBody("pump-1"),
+	} {
+		require.Equal(t, http.StatusBadRequest, e.call(t, cred, body).status, name)
+	}
+	r := httptest.NewRequest(http.MethodGet, sharelink.PublicPath, nil)
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(w, r)
+	require.Equal(t, http.StatusMethodNotAllowed, w.Code)
+	persisted, _ := json.Marshal(map[string]any{"id": "sharedLatest", "variables": map[string]any{"seriesIds": ids[:1]}})
+	require.Equal(t, http.StatusOK, e.call(t, cred, string(persisted)).status, "a persisted id")
+	a := e.call(t, cred, dashboardBody())
+	for header, want := range map[string]string{"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+		"X-Content-Type-Options": "nosniff"} {
+		require.Equal(t, want, a.header.Get(header), header)
+	}
+	require.Contains(t, a.header.Get("Content-Security-Policy"), "frame-ancestors 'none'")
+}
+
+func TestPublicShareRationsBySourceBeforeReadingAnything(t *testing.T) {
+	e := newShareEnv(t)
+	issuerCalls := e.issuers.calls
+	refused := 0
+	for i := 0; i < publicSourceLimits.Burst+5; i++ {
+		if e.call(t, "", "not json").status == http.StatusTooManyRequests {
+			refused++
+		}
+	}
+	require.Equal(t, 5, refused, "the source limit did not hold one address to its burst")
+	require.Equal(t, issuerCalls, e.issuers.calls)
+	// Another address is not affected: there is no global bucket to drain.
+	r := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, strings.NewReader("not json"))
+	r.RemoteAddr = "203.0.113.9:4000"
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(w, r)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestPublicShareHoldsALinkToItsBudget(t *testing.T) {
+	e := newShareEnv(t)
+	link, cred := e.issue(t, "tenant-a")
+	ctx := core.WithTenant(context.Background(), "tenant-a")
+	require.NoError(t, e.api.chargeShareBudget(ctx, "link:"+link.ID, shareLinkBudget-1, shareLinkBudget, e.now))
+	require.Equal(t, http.StatusOK, e.call(t, cred, dashboardBody()).status)
+	a := e.call(t, cred, dashboardBody())
+	require.Equal(t, http.StatusTooManyRequests, a.status)
+	require.NotEmpty(t, a.header.Get("Retry-After"))
+	e.now = e.now.Add(time.Minute)
+	require.Equal(t, http.StatusOK, e.call(t, cred, dashboardBody()).status, "a new window starts the spend over")
+}
+
+func TestShareLinkListAndRevokeStayInTheirTenant(t *testing.T) {
+	e := newShareEnv(t)
+	linkA, _ := e.issue(t, "tenant-a")
+	_, credB := e.issue(t, "tenant-b")
+	_, err := e.api.RevokeDashboardShareLink(e.admin("tenant-b"), linkA.ID)
+	require.True(t, errors.Is(err, gorm.ErrRecordNotFound), "tenant-b revoked tenant-a's link: %v", err)
+	e.board(t, credB)
+	listed, err := e.api.DashboardShareLinks(e.admin("tenant-b"), "plant", 0)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.NotEqual(t, linkA.ID, listed[0].ID)
+	require.Empty(t, listed[0].Digest)
+	require.Empty(t, listed[0].IssuerGrant)
+	require.Empty(t, listed[0].Payload)
+}
+
+func TestPublicShareBelievesForwardingOnlyFromTrustedProxies(t *testing.T) {
+	e := newShareEnv(t)
+	e.handler = e.api.PublicShareHandler([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})
+	status := func(peer, forwarded string) int {
+		r := httptest.NewRequest(http.MethodPost, sharelink.PublicPath, strings.NewReader("not json"))
+		r.RemoteAddr = peer + ":4000"
+		if forwarded != "" {
+			r.Header.Set("X-Forwarded-For", forwarded)
+		}
+		w := httptest.NewRecorder()
+		e.handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	// Through the trusted proxy, one client spends its own allowance...
+	for i := 0; i < publicSourceLimits.Burst; i++ {
+		require.Equal(t, http.StatusBadRequest, status("10.1.2.3", "198.51.100.7"))
+	}
+	require.Equal(t, http.StatusTooManyRequests, status("10.1.2.3", "198.51.100.7"))
+	// ...and the next client through the same proxy still has its own.
+	require.Equal(t, http.StatusBadRequest, status("10.1.2.3", "198.51.100.8"))
+	// An untrusted peer's forwarding header is ignored: it cannot claim a fresh address.
+	for i := 0; i < publicSourceLimits.Burst; i++ {
+		require.Equal(t, http.StatusBadRequest, status("203.0.113.5", "198.51.100.200"))
+	}
+	require.Equal(t, http.StatusTooManyRequests, status("203.0.113.5", "198.51.100.201"))
+}
+
+func TestShareBudgetsArePrunedWhenIdle(t *testing.T) {
+	e := newShareEnv(t)
+	ctx := context.Background()
+	require.NoError(t, e.api.chargeShareBudget(ctx, "link:old", 1, 10, time.Now().Add(-8*24*time.Hour)))
+	require.NoError(t, e.api.chargeShareBudget(ctx, "link:new", 1, 10, time.Now()))
+	require.NoError(t, e.api.PruneShareBudgets(ctx))
+	var left []DashboardShareBudget
+	require.NoError(t, e.db.Find(&left).Error)
+	require.Len(t, left, 1)
+	require.Equal(t, "link:new", left[0].Bucket)
+}

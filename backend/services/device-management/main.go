@@ -1489,6 +1489,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
+	if err := startShareReader(); err != nil {
+		return err
+	}
 
 	// Post-migration, insert-only backstop. Run in the background so a large
 	// tenant or a peer holding the startup lock never delays readiness. Partial
@@ -1692,6 +1695,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	// Stop the auth-callout responder first (before the NATS connection closes) so
 	// no in-flight device connect is left unanswered.
 	if CalloutResponder != nil {

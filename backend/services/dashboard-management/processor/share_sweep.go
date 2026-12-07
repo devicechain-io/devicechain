@@ -46,6 +46,12 @@ func (s *ShareSweep) Run(ctx context.Context) error {
 }
 
 func (s *ShareSweep) sweep(ctx context.Context) error {
+	// The public share endpoint's counters hold no tenant data; a bucket idle for seven days
+	// (an expired or revoked link's, a quiet tenant's) is removed here. A failure is logged and
+	// left for the next pass: a stale counter only costs a row.
+	if err := s.API.PruneShareBudgets(ctx); err != nil {
+		log.Warn().Err(err).Msg("Dashboard share budget prune failed")
+	}
 	// This is the sole cross-tenant read: enumerate only tenant IDs, then restore tenant scoping.
 	var tenants []string
 	if err := s.API.RDB.DB(core.WithSystemContext(ctx)).Model(&model.DashboardShare{}).Distinct("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
