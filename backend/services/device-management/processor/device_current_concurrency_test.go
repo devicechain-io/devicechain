@@ -20,6 +20,7 @@ type heldTokenRead struct {
 // Each read snapshots the row on entry, then waits for the test to release it.
 type heldTokenReads struct {
 	token   string
+	err     error // returned, beside the tokens, by every read that starts while it is set
 	started chan heldTokenRead
 	stop    chan struct{}
 }
@@ -33,13 +34,14 @@ func (s *heldTokenReads) read(_ context.Context, tenant string, ids []uint) (map
 	for _, id := range ids {
 		tokens[id] = s.token
 	}
+	err := s.err
 	call := heldTokenRead{tenant: tenant, ids: ids, finish: make(chan struct{})}
 	s.started <- call
 	select {
 	case <-call.finish:
 	case <-s.stop:
 	}
-	return tokens, nil
+	return tokens, err
 }
 
 func (s *heldTokenReads) next(t *testing.T, tenant string, id uint) heldTokenRead {

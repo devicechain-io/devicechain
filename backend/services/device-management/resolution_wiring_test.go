@@ -55,6 +55,40 @@ func TestConfiguredResolutionWorkersReachTheProcessor(t *testing.T) {
 	}
 }
 
+// The pod's cap on token-current reads follows the resolver pool and the relational pool the
+// configuration document sizes. A processor test builds the processor itself, so a service that
+// stopped passing either would run the defaults' cap of 10 while every other test stayed green.
+func TestConfiguredPoolsReachTheTokenReadCap(t *testing.T) {
+	savedMs, savedCfg, savedMetrics, savedDead, savedTransit := Microservice, Configuration, ResolveMetrics, DeadLetters, SecretTransit
+	t.Cleanup(func() {
+		Microservice, Configuration, ResolveMetrics, DeadLetters, SecretTransit = savedMs, savedCfg, savedMetrics, savedDead, savedTransit
+	})
+
+	for _, tc := range []struct {
+		doc  string
+		want int
+	}{
+		{`{}`, 10},
+		// Above the old fixed cap of ten: one read per resolver.
+		{`{"resolution":{"workers":16},"rdbConfiguration":{"maxOpenConnections":40}}`, 16},
+		// The pool binds: 11 connections less the 4 kept for everything else.
+		{`{"rdbConfiguration":{"maxOpenConnections":11}}`, 7},
+		{`{"resolution":{"workers":3}}`, 3},
+	} {
+		t.Run(tc.doc, func(t *testing.T) {
+			Microservice = &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
+			Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+			Microservice.MicroserviceConfigurationRaw = []byte(tc.doc)
+			require.NoError(t, parseConfiguration())
+			ResolveMetrics = processor.NewResolveMetrics(Microservice)
+			DeadLetters = deadletter.NewProducer(Microservice)
+			SecretTransit = testTransit(t)
+
+			require.Equal(t, tc.want, builtInboundProcessor(t).DeviceCurrentReadCap())
+		})
+	}
+}
+
 // resolution.publishWindow in the service's configuration document reaches BOTH writers the
 // service builds, and a document that omits it gets the default. A processor test builds its
 // own writers, so a service that stopped passing the setting would run the default while every

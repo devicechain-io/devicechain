@@ -20,10 +20,12 @@ import (
 	dmodel "github.com/devicechain-io/dc-device-management/model"
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	esproto "github.com/devicechain-io/dc-event-sources/proto"
+	dcconfig "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
@@ -183,6 +185,10 @@ type InboundEventsProcessor struct {
 	// service's resolution.workers. 0 (a processor built without the option, or by literal
 	// in a test) means the configuration's default, which initializeEventResolvers applies.
 	resolverCount int
+
+	// pool is the relational pool configuration the service opened its database with, set by
+	// WithConnectionPool. Its zero value is the default pool, as it is to the rdb package.
+	pool dcconfig.MicroserviceDatastoreConfiguration
 
 	// metrics is every Prometheus instrument this processor exports. It is built ONCE,
 	// in the initialize phase, and handed in — NOT built here — because the processor
@@ -396,6 +402,22 @@ func WithResolvers(n int) InboundOption {
 	return func(p *InboundEventsProcessor) { p.resolverCount = n }
 }
 
+// WithConnectionPool hands the processor the relational pool configuration the service opened
+// its database with (rdbConfiguration), which bounds how many token-current reads the pod runs
+// at once (see deviceCurrentReadCap). Without it the processor assumes the default pool.
+func WithConnectionPool(pool dcconfig.MicroserviceDatastoreConfiguration) InboundOption {
+	return func(p *InboundEventsProcessor) { p.pool = pool }
+}
+
+// DeviceCurrentReadCap is the most token-current reads the pod runs at once across every
+// tenant, or 0 when the processor does not check whether a device still holds its token.
+func (iproc *InboundEventsProcessor) DeviceCurrentReadCap() int {
+	if iproc.deviceCurrentReads == nil {
+		return 0
+	}
+	return iproc.deviceCurrentReads.maxReads
+}
+
 // Resolvers is the resolver pool width: the one WithResolvers set, or, once the processor
 // is initialized, the default it applied when none was set.
 func (iproc *InboundEventsProcessor) Resolvers() int {
@@ -588,10 +610,11 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 	for _, opt := range opts {
 		opt(iproc)
 	}
-	if iproc.deviceCurrentReads != nil && iproc.resolverCount > 0 {
-		// Startup requires fewer resolvers than database connections. Carry that headroom
-		// through to installations with smaller pools, even if reads outlive their callers.
-		iproc.deviceCurrentReads.maxReads = min(maxDeviceCurrentReads, iproc.resolverCount)
+	if iproc.deviceCurrentReads != nil {
+		// The resolver count in effect, which initializeEventResolvers decides the same way.
+		width := config.ResolutionConfiguration{Workers: iproc.resolverCount}
+		width.ApplyDefaults()
+		iproc.deviceCurrentReads.maxReads = deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool))
 	}
 
 	// Create lifecycle manager.
