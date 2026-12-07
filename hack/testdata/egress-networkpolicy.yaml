@@ -122,6 +122,33 @@ spec:
             devicechain.io/instance: devicechain
     policyTypes:
         - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+    labels:
+        devicechain.io/functional-area: device-management
+        devicechain.io/instance: devicechain
+    name: devicechain-device-management-internal-share
+    namespace: dci-devicechain
+spec:
+    ingress:
+        - ports:
+            - port: 8080
+              protocol: TCP
+            - port: 8083
+              protocol: TCP
+        - from:
+            - podSelector: {}
+          ports:
+            - port: 8082
+              protocol: TCP
+    podSelector:
+        matchLabels:
+            devicechain.io/functional-area: device-management
+            devicechain.io/instance: devicechain
+    policyTypes:
+        - Ingress
 # ------------------------------------------- with additionalAllowedCidrs set
 ---
 apiVersion: networking.k8s.io/v1
@@ -236,6 +263,33 @@ spec:
     podSelector:
         matchLabels:
             devicechain.io/functional-area: user-management
+            devicechain.io/instance: devicechain
+    policyTypes:
+        - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+    labels:
+        devicechain.io/functional-area: device-management
+        devicechain.io/instance: devicechain
+    name: devicechain-device-management-internal-share
+    namespace: dci-devicechain
+spec:
+    ingress:
+        - ports:
+            - port: 8080
+              protocol: TCP
+            - port: 8083
+              protocol: TCP
+        - from:
+            - podSelector: {}
+          ports:
+            - port: 8082
+              protocol: TCP
+    podSelector:
+        matchLabels:
+            devicechain.io/functional-area: device-management
             devicechain.io/instance: devicechain
     policyTypes:
         - Ingress

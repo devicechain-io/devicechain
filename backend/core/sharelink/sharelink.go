@@ -97,8 +97,8 @@ func (e EligibilityInput) Valid() bool {
 
 // DeviceEligibility is one owned device and the earliest reading time the link may show for
 // it. ReadableFrom is the instant the customer's current, unbroken ownership began plus the
-// largest future skew the platform lets a device's clock claim: a reading dated at or after it
-// was both taken and received while the customer owned this device (see ReadableFrom).
+// largest future skew the platform lets a device's clock claim (see ReadableFrom for what that
+// bound does and does not exclude).
 type DeviceEligibility struct {
 	ID           int64     `json:"id"`
 	Token        string    `json:"token"`
@@ -114,14 +114,22 @@ type EligibilityResult struct {
 }
 
 // ReadableFrom is the lower bound on a reading's time for a device whose current ownership
-// began at since, when devices may date a reading up to maxFutureSkew past its receipt.
+// began at since, when devices may date a reading up to maxFutureSkew past the instant the
+// platform processed it.
 //
-// A reading's stored time is at most its receipt time plus the skew (device-management clamps
-// it there). So a reading dated at or after since+skew was received at or after since: neither
-// a reading the previous owner's device buffered and uploaded late (dated before since), nor
-// one a clock running ahead dated past since before the move, nor one of a deleted device that
-// held the same token earlier, can fall inside the bound. The cost is the first few minutes of
-// the customer's own history, which is the safe side to err on.
+// A reading's stored time is at most its processing time plus the skew (device-management
+// clamps it there when it resolves the event). So a reading dated at or after since+skew was
+// processed at or after since. That excludes what was processed before the ownership began: the
+// previous owner's readings, a deleted device's that held the same token earlier, and a
+// clock-ahead reading dated past since but processed before it. Store-and-forward readings the
+// previous owner's device buffered with a correct clock are dated before since and excluded too.
+//
+// 🔴 IT IS A BOUND ON PROCESSING TIME, NOT ON WHEN A READING WAS TAKEN. A backlog the previous
+// owner's device uploads after the move, from a clock running far enough ahead, is processed
+// after since and can be dated at or after since+skew, so it is shown. That is the same
+// attribution the customer's signed-in members get: their reads follow the anchors recorded when
+// each event was processed. The cost on the other side is the first few minutes of the
+// customer's own history.
 func ReadableFrom(since time.Time, maxFutureSkew time.Duration) time.Time {
 	if maxFutureSkew < 0 {
 		maxFutureSkew = 0
