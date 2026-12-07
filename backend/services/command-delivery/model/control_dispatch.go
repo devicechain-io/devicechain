@@ -23,7 +23,11 @@ const (
 	dispatchFloorInterval    = time.Second
 	dispatchFloorFreshness   = 2 * dispatchFloorInterval
 	dispatchVerdictFreshness = 2 * time.Second
-	dispatchFloorPage        = 64
+	// dispatchVerdictRefreshLead is how long a stored verdict must still have to run for the
+	// re-verdict worker to keep it rather than read it again: one interval to the next visit, and
+	// half of one for that visit's read to land before the kept verdict lapses.
+	dispatchVerdictRefreshLead = dispatchFloorInterval + dispatchFloorInterval/2
+	dispatchFloorPage          = 64
 )
 
 type dispatchTenantEpoch struct {

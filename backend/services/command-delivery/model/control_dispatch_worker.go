@@ -153,27 +153,44 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 	return populated, complete, ok
 }
 
+// syncDispatchEvidence revisits every active command of the shard once per tick, so a verdict
+// is refreshed before it lapses rather than one tick after.
+//
+// 🔴 THE REVISIT MUST BE SHORTER THAN THE VERDICT'S LIFE. A dispatch reads only this replica's
+// cached verdict and never asks device-management, so a verdict that lapses before the worker
+// comes back answers VERDICT_EXPIRED for a hold that is plainly still in force. The scan therefore
+// starts over on the tick after a short page (not one idle tick later), and pages on within the
+// tick while half of it is left; only a shard too large for that falls behind, and its dispatches
+// defer, which is the fail-closed answer.
 func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uint) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
+	started := time.Now()
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
-	candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
-	if err != nil {
-		return
-	}
-	if len(candidates) == 0 {
-		*cursor = 0
-		api.expireDispatchVerdicts(ctx, group, time.Now())
-		return
-	}
-	*cursor = candidates[len(candidates)-1].ID
-	at := time.Now()
-	byTenant := make(map[string][]uint)
-	for _, candidate := range candidates {
-		byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
-	}
-	for tenant, ids := range byTenant {
-		api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at)
+	for {
+		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, *cursor, dispatchFloorPage, active)
+		if err != nil {
+			return
+		}
+		if len(candidates) != 0 {
+			*cursor = candidates[len(candidates)-1].ID
+			at := api.dispatchClock()
+			byTenant := make(map[string][]uint)
+			for _, candidate := range candidates {
+				byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
+			}
+			for tenant, ids := range byTenant {
+				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at)
+			}
+		}
+		if len(candidates) < dispatchFloorPage {
+			*cursor = 0
+			api.expireDispatchVerdicts(ctx, group, api.dispatchClock())
+			return
+		}
+		if ctx.Err() != nil || time.Since(started) >= dispatchFloorInterval/2 {
+			return
+		}
 	}
 }
 
@@ -279,7 +296,10 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	api.dispatchFloor.publishHead(key, floor)
 	// Fill this replica from a peer's idempotent CAS before spending a DM call.
 	var stored []commandControlVerdict
-	if err := floorAt(db, key).Where("command_id IN ? AND refresh_after > ?", ids, captured).Find(&stored).Error; err != nil {
+	// A stored verdict is kept only if it outlives the next visit and that visit's own refresh;
+	// one that would lapse first is read again now, while it still answers dispatches.
+	keep := captured.Add(dispatchVerdictRefreshLead)
+	if err := floorAt(db, key).Where("command_id IN ? AND refresh_after > ?", ids, keep).Find(&stored).Error; err != nil {
 		return
 	}
 	byID := make(map[uint]commandControlVerdict, len(stored))
@@ -307,7 +327,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	}
 	for _, cmd := range due {
 		decision := answer.Decisions[cmd.DeviceToken]
-		readAt := time.Now()
+		readAt := api.dispatchClock()
 		switch {
 		case errors.Is(readErr, errEvidenceReaderPanic):
 			decision = control.UnknownDecision(control.ReasonReaderPanic)
@@ -377,6 +397,13 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 		return res.Error
 	})
 	return err == nil && saved && api.RDB.EvidencePlacementOf(ctx) == key.placement
+}
+
+func (api *Api) dispatchClock() time.Time {
+	if api.dispatchNow != nil {
+		return api.dispatchNow()
+	}
+	return time.Now()
 }
 
 func timeFromDispatchEpoch(epoch int64) time.Time {
