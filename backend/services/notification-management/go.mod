@@ -3,11 +3,11 @@ module github.com/devicechain-io/dc-notification-management
 go 1.26.0
 
 require (
-	github.com/devicechain-io/dc-device-management v0.0.1
+	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-gormigrate/gormigrate/v2 v2.1.7
-	github.com/graph-gophers/graphql-go v1.11.2
+	github.com/graph-gophers/graphql-go v1.11.1
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

@@ -3,8 +3,8 @@ module github.com/devicechain-io/dc-event-processing
 go 1.26.0
 
 require (
-	github.com/devicechain-io/dc-device-management v0.0.1
-	github.com/devicechain-io/dc-device-state v0.0.1
+	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
+	github.com/devicechain-io/dc-device-state v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-event-sources v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/eclipse/paho.mqtt.golang v1.5.2
@@ -13,7 +13,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/golang/geo v0.0.0-20260713102120-857a528af641
 	github.com/google/cel-go v0.30.0
-	github.com/graph-gophers/graphql-go v1.11.2
+	github.com/graph-gophers/graphql-go v1.11.1
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
 	github.com/prometheus/client_golang v1.25.0

@@ -14,10 +14,10 @@ require (
 	github.com/charmbracelet/x/exp/teatest/v2 v2.0.0-20260311145557-c83711a11ffa
 	github.com/devicechain-io/dc-deploy v0.0.1
 	github.com/devicechain-io/dc-k8s v0.0.1
-	github.com/devicechain-io/dc-mcp v0.0.1
-	github.com/devicechain-io/dc-microservice v0.0.1
+	github.com/devicechain-io/dc-mcp v0.0.0-00010101000000-000000000000
+	github.com/devicechain-io/dc-microservice v0.0.0-00010101000000-000000000000
 	github.com/fatih/color v1.19.0
-	github.com/graph-gophers/graphql-go v1.11.2
+	github.com/graph-gophers/graphql-go v1.11.1
 	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/terraform-exec v0.26.0
 	github.com/hashicorp/terraform-json v0.29.0

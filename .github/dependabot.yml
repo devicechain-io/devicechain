@@ -76,6 +76,10 @@ updates:
       # https://github.com/spf13/pflag/issues/454 (revert it, or make it opt-in) is resolved.
       - dependency-name: "github.com/spf13/pflag"
         versions: [">= 1.1.0"]
+      # graphql-go v1.11.2 rejects list variables and omitted nullable directive arguments;
+      # tracked for an upstream report. Held at 1.11.1; later versions stay eligible.
+      - dependency-name: "github.com/graph-gophers/graphql-go"
+        versions: ["1.11.2"]
     commit-message:
       prefix: "chore(deps)"
 
