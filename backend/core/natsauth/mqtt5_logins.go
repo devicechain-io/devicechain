@@ -12,19 +12,24 @@ func MQTT5PreviewLoginUsers() []string {
 }
 
 // MQTT5PreviewLogins completes the Preview's three logins. A login with a password in existing is
-// REUSED (its hash is the deployed one when that still verifies, else a fresh hash of the same
-// password); a login with none is MINTED.
+// REUSED, with the first hash that still verifies it, taken from each of hashes in turn (a caller
+// passes the running broker's before the ones it recorded), else a fresh hash of the same password;
+// a login with none is MINTED.
 //
 // 🔑 INTRODUCED, NOT EVOLVED, as WithLogins: a Preview login is absent from every instance until
 // the Preview is first activated, and nothing authenticates with it until the broker is told, so
 // minting it replaces nothing. A password that is present is NEVER replaced, one login at a time.
 //
-// existing and deployedHashes are keyed by username, as is the result.
-func MQTT5PreviewLogins(existing, deployedHashes map[string]string) (map[string]Login, error) {
+// existing and every map in hashes are keyed by username, as is the result.
+func MQTT5PreviewLogins(existing map[string]string, hashes ...map[string]string) (map[string]Login, error) {
 	out := make(map[string]Login, 3)
 	for _, user := range MQTT5PreviewLoginUsers() {
 		if pw := existing[user]; pw != "" {
-			hash, err := reuseOrRehash(pw, deployedHashes[user])
+			candidates := make([]string, 0, len(hashes))
+			for _, h := range hashes {
+				candidates = append(candidates, h[user])
+			}
+			hash, err := reuseOrRehash(pw, candidates...)
 			if err != nil {
 				return nil, fmt.Errorf("hashing the MQTT 5 Preview broker login %s: %w", user, err)
 			}

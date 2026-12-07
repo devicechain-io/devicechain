@@ -354,17 +354,20 @@ type DeployedHashes struct {
 	Logins map[string]string
 }
 
-// reuseOrRehash returns existing when it is a bcrypt hash of plaintext, and a fresh
-// hash otherwise.
+// reuseOrRehash returns the FIRST of candidates that is a bcrypt hash of plaintext, and a
+// fresh hash when none is. Callers pass the hashes they would rather keep in order of
+// preference (the running broker's before a recorded one); an empty candidate is skipped.
 //
 // 🔑 THE VERIFY IS THE WHOLE SAFETY ARGUMENT, not a sanity check. It is what lets the
 // caller hand over a value scraped out of a live cluster without that scrape becoming
 // a way to break an instance: a hash that does not verify is indistinguishable, here,
 // from one that was never supplied, and both take the mint path. So the function can
 // only ever ship a hash that provably matches the plaintext going to the services.
-func reuseOrRehash(plaintext, existing string) (string, error) {
-	if existing != "" && bcrypt.CompareHashAndPassword([]byte(existing), []byte(plaintext)) == nil {
-		return existing, nil
+func reuseOrRehash(plaintext string, candidates ...string) (string, error) {
+	for _, existing := range candidates {
+		if existing != "" && bcrypt.CompareHashAndPassword([]byte(existing), []byte(plaintext)) == nil {
+			return existing, nil
+		}
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(plaintext), servicePasswordBcryptCost)
 	if err != nil {

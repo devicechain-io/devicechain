@@ -32,13 +32,13 @@ func (s *specFlag) Set(v string) error { *s = append(*s, v); return nil }
 
 func main() {
 	var specs specFlag
-	flag.Var(&specs, "exempt", "dir.func@member=reason: allow one watched member inside one function, for a stated reason")
+	flag.Var(&specs, "exempt", "dir.func@member[#N]=reason: allow one watched member inside one function (exactly N sites of it, when given), for a stated reason")
 	flag.CommandLine.Init("credguard", flag.ContinueOnError)
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
 	if flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: credguard [-exempt dir.func@member=reason]... <root>[=minfiles]...")
+		fmt.Fprintln(os.Stderr, "usage: credguard [-exempt dir.func@member[#N]=reason]... <root>[=minfiles]...")
 		os.Exit(2)
 	}
 	exemptions, err := credguard.ParseExemptions(specs)
@@ -89,6 +89,10 @@ func main() {
 	// scan never reports: it is what the guard was told not to look at. Listing each
 	// one with its site count and reason puts that claim in every CI log.
 	for _, e := range exemptions {
+		if e.Sites > 0 {
+			fmt.Printf("exempt %s (%d site(s), exactly %d allowed): %s\n", e, res.Used[e.String()], e.Sites, e.Reason)
+			continue
+		}
 		fmt.Printf("exempt %s (%d site(s)): %s\n", e, res.Used[e.String()], e.Reason)
 	}
 
@@ -113,16 +117,29 @@ func main() {
 		failed = true
 	}
 
+	// 🔴 A COUNTED EXEMPTION MATCHES EXACTLY ITS COUNT. More is a new reference the entry
+	// would otherwise admit without anyone having argued for it; fewer is a site that went
+	// away. A zero match is already reported as stale above.
+	miscounted := 0
+	for _, e := range exemptions {
+		if n := res.Used[e.String()]; e.Sites > 0 && n > 0 && n != e.Sites {
+			fmt.Printf("exemption %s matched %d call site(s), but it allows exactly %d; argue for a new "+
+				"site in an entry of its own, or correct the count\n", e, n, e.Sites)
+			miscounted++
+			failed = true
+		}
+	}
+
 	labels := make([]string, 0, len(credguard.Watched))
 	for _, m := range credguard.Watched {
 		labels = append(labels, m.Label)
 	}
 	if failed {
-		fmt.Fprintf(os.Stderr, "\ncredguard: %d finding(s), %d stale exemption(s), across %d files.\n"+
+		fmt.Fprintf(os.Stderr, "\ncredguard: %d finding(s), %d stale exemption(s), %d miscounted exemption(s), across %d files.\n"+
 			"A secret compare (%s) outside backend/core/credential is a check the\n"+
 			"per-principal backoff does not count. Authenticate through credential.Checker.Check,\n"+
 			"or exempt the function for that member with the reason it is not a guessable check.\n",
-			len(res.Findings), len(stale), res.Files(), strings.Join(labels, ", "))
+			len(res.Findings), len(stale), miscounted, res.Files(), strings.Join(labels, ", "))
 		os.Exit(1)
 	}
 	fmt.Printf("credguard: %d files parsed, no watched compare outside %s (%d exemption(s), listed above).\n",
