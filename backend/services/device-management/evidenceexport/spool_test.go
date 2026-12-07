@@ -131,6 +131,10 @@ func TestASpoolFileIsPrivateBoundedAndReleased(t *testing.T) {
 		t.Fatalf("written=%d live=%d", f.written, s.live.Load())
 	}
 	f.discard()
+	if _, err := f.file.Stat(); !errors.Is(err, os.ErrClosed) {
+		_ = f.file.Close()
+		t.Fatalf("stat after first discard = %v, want a closed staged file", err)
+	}
 	f.discard()
 	if s.live.Load() != 0 {
 		t.Fatalf("live=%d after discard", s.live.Load())

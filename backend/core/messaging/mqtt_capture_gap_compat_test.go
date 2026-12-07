@@ -213,3 +213,53 @@ func TestMqttCaptureGapSuccessorFinishesPersistedRefinement(t *testing.T) {
 	require.Equal(t, tracker.LastCovered, tracker.LastPositive)
 	require.Equal(t, capturegap.AdvisoryInterrupted, tracker.Last.Reason, "the gap stays the newest outcome")
 }
+
+func TestMqttCaptureGapSuccessorCountsPersistedAbsorbedLossOnce(t *testing.T) {
+	var store captureGapTestKV
+	generation := time.Unix(1796532400, 0).UTC()
+	state, err := claimCaptureGapState(&store, "capture", generation, 1)
+	require.NoError(t, err)
+	base := generation.Add(time.Minute)
+	read := func(second int, leader string, mqtt, capture uint64) capturegap.Snapshot {
+		at := base.Add(time.Duration(second) * time.Second)
+		return capturegap.Snapshot{Started: at.Add(-time.Millisecond), At: at,
+			CaptureGeneration: generation, MQTTGeneration: generation,
+			CaptureLeader: leader, MQTTLeader: "mqtt", CaptureSeq: capture, MQTTBefore: mqtt, MQTTAfter: mqtt}
+	}
+	tracker := &state.record.Tracker
+	tracker.Observe(read(1, "old", 1000, 600))
+	election := base.Add(3 * time.Second)
+	require.True(t, tracker.Election("first", "new", election, election))
+	for second := 4; second <= 7; second++ {
+		n := uint64(second-4) * 1000
+		tracker.Observe(read(second, "new", 3100+n, 2164+n))
+	}
+	require.NotNil(t, tracker.Refining)
+	const olderLoss = 536
+	require.EqualValues(t, olderLoss, tracker.Refining.Result.Lower)
+	secondElection := base.Add(8 * time.Second)
+	require.True(t, tracker.Election("second", "newer", secondElection, secondElection))
+	require.NotNil(t, tracker.Incident)
+	require.NotNil(t, tracker.Incident.Absorbed)
+	require.Nil(t, tracker.Refining)
+	require.Zero(t, tracker.Total)
+	require.NoError(t, state.save())
+
+	successor, err := claimCaptureGapState(&store, "capture", generation, 2)
+	require.NoError(t, err)
+	tracker = &successor.record.Tracker
+	require.Zero(t, tracker.Total)
+	tracker.Invalidate(secondElection.Add(time.Second), capturegap.GenerationChanged)
+	require.EqualValues(t, olderLoss, tracker.Total, "the successor counted the persisted older loss")
+	require.EqualValues(t, 1, tracker.UnestimatedCount)
+	require.Equal(t, capturegap.Result{At: secondElection, Reason: capturegap.GenerationChanged}, tracker.LastUnestimated)
+	require.Nil(t, tracker.Incident)
+	require.Nil(t, tracker.Refining)
+	require.NoError(t, successor.save())
+
+	next, err := claimCaptureGapState(&store, "capture", generation, 3)
+	require.NoError(t, err)
+	next.record.Tracker.Invalidate(secondElection.Add(2*time.Second), capturegap.GenerationChanged)
+	require.EqualValues(t, olderLoss, next.record.Tracker.Total, "another term cannot count the older loss again")
+	require.EqualValues(t, 1, next.record.Tracker.UnestimatedCount)
+}

@@ -26,6 +26,15 @@ var replayDocumentReaders = map[string]func(raw []byte) error{
 	"deployed config": func(raw []byte) error { _, err := parseDeployedConfig(raw, "dctest", "dci-dctest-config"); return err },
 }
 
+func TestInstanceRuntimeDocumentRefusesTrailingData(t *testing.T) {
+	const doc = `{"infrastructure":{"messaging":{"failedEventReplay":false}}}`
+	_, err := instanceRuntimeDocument([]byte(doc + " \n\t"))
+	require.NoError(t, err, "one object followed by whitespace is valid")
+	runtime, err := instanceRuntimeDocument([]byte(doc + "\n{}"))
+	require.ErrorContains(t, err, "trailing data after its JSON object")
+	require.Nil(t, runtime)
+}
+
 // A JSON object decoded into a Go map keeps only the LAST of two identical keys, so a
 // check that decodes first cannot see the first one. A document that sets the switch
 // true and then false read as false to dcctl, and as true to any reader that keeps the

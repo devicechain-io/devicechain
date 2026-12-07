@@ -4,8 +4,14 @@
 package bootstrap
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/rolloutfence"
+	"k8s.io/client-go/kubernetes/fake"
+	kubetesting "k8s.io/client-go/testing"
 )
 
 // Both writer areas are required whatever the profile enables, so a profile without one is
@@ -35,5 +41,39 @@ func TestReplayRolloutPlan(t *testing.T) {
 	}
 	if got := replayRolloutPlan(true).Recreate; len(got) != 0 {
 		t.Fatalf("a sealed watermark requests Recreate for %v, want none", got)
+	}
+}
+
+func TestReplayPreflightChecksLeaseAfterPodInventoryAndDepartures(t *testing.T) {
+	const instance = "replay-lease"
+	const departed = "event-management-departed"
+	kube := fake.NewSimpleClientset()
+	lost := errors.New("instance operation lease lost")
+	in := replayPreflightInput{
+		Instance: instance,
+		Evidence: []rolloutfence.Evidence{{
+			Area: "event-management", PodName: departed, PodUID: "old-pod-uid", Incarnation: "containerd://old",
+		}},
+		CheckHeld: func(context.Context) error {
+			var listed, checkedDeparture bool
+			for _, action := range kube.Actions() {
+				if action.GetResource().Resource != "pods" || action.GetNamespace() != InstanceNamespace(instance) {
+					continue
+				}
+				if action.Matches("list", "pods") {
+					listed = true
+				}
+				if get, ok := action.(kubetesting.GetAction); ok && get.GetName() == departed {
+					checkedDeparture = listed
+				}
+			}
+			if !checkedDeparture {
+				t.Errorf("lease checked before the pod list and departure lookup finished: %v", kube.Actions())
+			}
+			return lost
+		},
+	}
+	if _, err := replayPreflight(t.Context(), kube, in); !errors.Is(err, lost) {
+		t.Fatalf("preflight returned %v, want the lost lease error", err)
 	}
 }
