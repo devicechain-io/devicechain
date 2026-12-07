@@ -5,10 +5,13 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -244,6 +247,23 @@ func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5De
 	return nil
 }
 
+// checkInstalledMQTT5Preview checks the installed release before infrastructure planning. The
+// broker's ConfigMap may have disappeared while its pods still hold the Preview's accounts.
+func checkInstalledMQTT5Preview(typed kubernetes.Interface, st *State) error {
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		return nil
+	}
+	releases := storage.Init(driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace)))
+	previous, err := releases.Last(helmReleaseNameFor(st.Instance))
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the installed release to check the MQTT 5 Preview activation: %w", err)
+	}
+	return refuseLostMQTT5PreviewActivation(st, previous.Config)
+}
+
 // refuseLostMQTT5PreviewActivation refuses a run that would render an instance whose installed
 // release runs the Preview (previous, its values) with the Preview off because this run found no
 // activation: with every Preview Secret lost, the generation is gone with them, and rendering off would
@@ -258,7 +278,7 @@ func refuseLostMQTT5PreviewActivation(st *State, previous map[string]interface{}
 	}
 	return fmt.Errorf("the installed release runs the MQTT 5 Preview, but none of its login Secrets "+
 		"(%s and the listener's and worker's beside it) remain, so its activation generation is lost. Refusing to "+
-		"render the Preview off over queues that may hold accepted uplinks. Nothing has been changed",
+		"render the Preview off over queues that may hold accepted uplinks",
 		natsLoginSecretName(st.Instance, messaging.MQTT5OpsPrincipal))
 }
 
