@@ -24,7 +24,7 @@
 # directory keeps the two equal), and each architecture's archive is verified against a SHA-256
 # taken from the release's own SHA256SUMS.
 
-FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 
 ARG TOFU_VERSION=1.10.10
 ARG TOFU_SHA256_AMD64=6c839b92be842e190083a1616226191f6d61bc4b7be5f5a30f09851b5318234c
