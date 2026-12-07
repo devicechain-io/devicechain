@@ -23,6 +23,7 @@ func shareInfra() mscfg.InfrastructureConfiguration {
 	infra.DeviceManagement.Hostname, infra.DeviceManagement.Port = "device-management", 8080
 	infra.ServiceAuth.Secret = "test-secret"
 	infra.Secrets.RootKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	infra.Http.TrustedProxies = []string{"10.42.0.0/16"}
 	return infra
 }
 
@@ -32,7 +33,9 @@ func TestShareLinksAreOffUnlessTenantsAreNamed(t *testing.T) {
 	Microservice = &core.Microservice{FunctionalArea: "dashboard-management", Readiness: core.NewReadinessGate()}
 	Api = model.NewApi(nil)
 	t.Setenv(envShareLinkTenants, "")
-	require.NoError(t, wireShareLinks(shareInfra()))
+	infra := shareInfra()
+	infra.Http.TrustedProxies = nil
+	require.NoError(t, wireShareLinks(infra))
 	require.Nil(t, Api.ShareLinks)
 	_, pattern := Microservice.Mux().Handler(httptest.NewRequest(http.MethodPost, sharelink.PublicPath, nil))
 	require.Empty(t, pattern, "the public endpoint is served with share links off")
@@ -43,6 +46,19 @@ func TestShareLinksAreOffUnlessTenantsAreNamed(t *testing.T) {
 	rec := httptest.NewRecorder()
 	Microservice.Mux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, sharelink.PublicPath, nil))
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+func TestEnabledShareLinksRequireTrustedProxies(t *testing.T) {
+	prevMS, prevAPI := Microservice, Api
+	t.Cleanup(func() { Microservice, Api = prevMS, prevAPI })
+	Microservice = &core.Microservice{FunctionalArea: "dashboard-management", Readiness: core.NewReadinessGate()}
+	Api = model.NewApi(nil)
+	t.Setenv(envShareLinkTenants, "acme")
+	t.Setenv(envShareLinkEpoch, "")
+	infra := shareInfra()
+	infra.Http.TrustedProxies = nil
+	require.ErrorContains(t, wireShareLinks(infra), "infrastructure.http.trustedProxies")
+	require.Nil(t, Api.ShareLinks)
 }
 
 func TestShareLinkSettingsFailClosed(t *testing.T) {

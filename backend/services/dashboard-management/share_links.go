@@ -82,6 +82,11 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	if err != nil {
 		return fmt.Errorf("dashboard share links: %w", err)
 	}
+	if len(trusted) == 0 {
+		return fmt.Errorf("dashboard share links are enabled (%s) but infrastructure.http.trustedProxies is empty: "+
+			"set it to the ingress controller's CIDR ranges (dcctl --trusted-proxies, or "+
+			"instance.config.infrastructure.http.trustedProxies in the Helm values)", envShareLinkTenants)
+	}
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	if err := peers.Ready(); err != nil {
 		return fmt.Errorf("dashboard share links are enabled but cannot reach their peers: %w", err)
@@ -101,10 +106,6 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	}
 	Api.ShareLinks = &model.ShareLinkPolicy{
 		Tenants: tenants, Key: key, Issuers: sharePeers, Owners: sharePeers, Readings: sharePeers,
-	}
-	if len(trusted) == 0 {
-		log.Warn().Msg("Dashboard share links are enabled but infrastructure.http.trustedProxies is empty: every " +
-			"viewer behind the ingress is rationed as ONE source address. Name the ingress controller's addresses there.")
 	}
 	Microservice.Mux().Handle(sharelink.PublicPath, Api.PublicShareHandler(trusted))
 	names := make([]string, 0, len(tenants))
