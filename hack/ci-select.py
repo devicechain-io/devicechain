@@ -159,7 +159,7 @@ READERS = [
     # internal/installtui/audit_test.go: the dependency license audit reads the repository NOTICE
     # (the texts it must carry), go.work and go.work.sum, and every workspace module's go.sum;
     # dependency_policy_test.go checks the release archives ship the root LICENSE and NOTICE.
-    ("backend/cli", "internal/installtui", ["NOTICE", "LICENSE", "go.work", "go.work.sum", "**/go.sum"], [], "internal/installtui/audit_test.go, dependency_policy_test.go"),
+    ("backend/cli", "internal/installtui", ["NOTICE", "LICENSE", "go.work", "go.work.sum", "**/go.sum", "hack/tui-audit-prefetch.sh"], [], "internal/installtui/audit_test.go, dependency_policy_test.go, audit_prefetch_test.go"),
     # internal/installtui/brand/brand_test.go: the freshness check regenerates the committed logo
     # cells from the mark's source SVG and fails when they are stale.
     ("backend/cli", "internal/installtui/brand", ["branding/logos/symbol.svg"], [], "internal/installtui/brand/brand_test.go"),
