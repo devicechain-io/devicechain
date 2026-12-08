@@ -87,7 +87,7 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the eight VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the nine VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
                               `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
                               before the disaster, the area's four Secrets, login, readiness, draft and
@@ -141,7 +141,18 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               with no cluster. DC_INTENT_RIG_REQUIRE_ALL defaults to 1: a skipped stage
                               fails the verdict. Run it whenever area lifecycle, the area-bound mint, the
                               area's role or Secrets, the intent lifecycle or the reconciler change, and on
-                              every release candidate).
+                              every release candidate)
+                              and `sharelink-rig.sh` (dashboard share links on their own kind cluster:
+                              S-ROLL installs v1.13.0 with its own dcctl and upgrades under an old-pod
+                              overlap, then enables links and reads a board, readings and history
+                              through one; S-LOG walks the viewer and every public status and proves no
+                              credential reaches the ingress, frontend or service logs; S-HDR judges the
+                              security headers on the viewer and on every API status, 429 and 503
+                              included; six planted defects N1-N6, the dashboard-management and frontend
+                              ones built from a patched copy in the work dir, each judged by the clean
+                              run's function, and `selftest` with no cluster. Run it on every release
+                              candidate and whenever share links, the viewer, nginx.conf or the ingress
+                              change).
                               All are manual, all need a real cluster, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
