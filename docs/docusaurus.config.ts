@@ -14,6 +14,8 @@ const releasedVersions: string[] = existsSync(versionsFile)
   ? JSON.parse(readFileSync(versionsFile, 'utf8'))
   : [];
 const { published, archived } = versionWindow(releasedVersions);
+// Must match i18n.locales below, which is kept literal because scripts/generate-graphql-reference.mjs
+// reads the configured locales from this file's text.
 const translatedLocales = ['es', 'zh-CN'];
 
 // Hash the Markdown trees that contribute to the published search index. Moving the
@@ -100,7 +102,7 @@ const config: Config = {
   i18n: {
     defaultLocale: 'en',
     // English is the reference; translated locales retain their own routes.
-    locales: ['en', ...translatedLocales],
+    locales: ['en', 'es', 'zh-CN'],
     localeConfigs: {
       en: { label: 'English' },
       es: { label: 'Español' },
