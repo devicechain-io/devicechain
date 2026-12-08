@@ -28,6 +28,9 @@ const (
 	maxDeviceCurrentBatch = 64
 	// A batch shares a deadline independent of its callers. A stalled driver can outlive it.
 	deviceCurrentReadTimeout = 15 * time.Second
+	// The most times a freed pod slot goes to another tenant while a tenant waits for one it
+	// could take. The next freed slot is that tenant's.
+	deviceCurrentMaxBypass = 4
 )
 
 var (
@@ -55,8 +58,15 @@ var (
 // 🔴 ONE HOT TENANT CANNOT STARVE THE REST. A tenant may take every pod slot but one, so while
 // a single tenant saturates its limit another tenant's check starts its read at once. When the
 // pod is full (several busy tenants), a slot freed by a returning read goes first to a waiting
-// tenant with the fewest reads running: a tenant with none is served by the next read to return
-// (unless another tenant with none was also waiting), never behind a busier tenant's queue.
+// tenant with the fewest reads running, so a tenant with none is not queued behind a busier
+// tenant.
+//
+// 🔴 NO WAITING TENANT IS PASSED OVER FOREVER. Fewest-reads-first alone would let tenants that
+// keep finishing their reads (and so keep dropping to none) take every freed slot ahead of a
+// tenant whose read is stuck, and that tenant's queued check would not even start its deadline.
+// A tenant that could take a freed slot but sees it go to another tenant deviceCurrentMaxBypass
+// times takes the next one; among such tenants, and between tenants running equally many reads,
+// the one whose oldest check asked first goes first.
 type deviceCurrentReads struct {
 	read         currentTokensRead
 	timeout      time.Duration
@@ -72,16 +82,21 @@ type deviceCurrentReads struct {
 	tenants   map[string]*deviceCurrentQueue
 	running   int
 	abandoned int
+	asked     uint64 // numbers the checks in the order they were asked
 }
 
 type deviceCurrentQueue struct {
 	waiting   []*deviceCurrentCheck
 	running   int
 	abandoned int
+	// bypassed counts the freed slots given to other tenants while this one could have taken
+	// one. It resets when the tenant starts a read or has nothing waiting.
+	bypassed int
 }
 
 type deviceCurrentCheck struct {
 	ctx   context.Context
+	seq   uint64
 	id    uint
 	token string
 	// done is closed once current and err are set.
@@ -141,6 +156,8 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 		q = &deviceCurrentQueue{}
 		r.tenants[tenant] = q
 	}
+	r.asked++
+	c.seq = r.asked
 	q.waiting = append(q.waiting, c)
 	r.dispatch(tenant, q)
 	r.mu.Unlock()
@@ -154,6 +171,9 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 		r.mu.Lock()
 		if i := slices.Index(q.waiting, c); i >= 0 {
 			q.waiting = slices.Delete(q.waiting, i, i+1)
+			if len(q.waiting) == 0 {
+				q.bypassed = 0
+			}
 			r.dropIdle(tenant, q)
 		}
 		r.mu.Unlock()
@@ -170,6 +190,7 @@ func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 			close(c.done)
 		}
 		q.waiting = nil
+		q.bypassed = 0
 		r.dropIdle(tenant, q)
 		return
 	}
@@ -187,33 +208,51 @@ func (r *deviceCurrentReads) startBatch(tenant string, q *deviceCurrentQueue) {
 	if len(q.waiting) == 0 {
 		q.waiting = nil
 	}
+	q.bypassed = 0
 	q.running++
 	r.running++
 	go r.answer(tenant, q, batch)
 }
 
-// dispatchFreed requires mu. It hands free pod slots out one batch at a time, each to the
-// waiting tenant with the fewest reads running, so a tenant with none goes before every tenant
-// that already holds a read. A returning read frees one slot, so once the pod is full a tenant
-// with no read running starts one when the next read returns. A tenant whose slots are all
+// dispatchFreed requires mu. It hands free pod slots out one batch at a time. Each goes to a
+// waiting tenant below its own limit: first one passed over deviceCurrentMaxBypass times, then
+// the one with the fewest reads running, and between equals the one whose oldest check asked
+// first. Every other such tenant counts the slot as passing it over. A tenant whose slots are all
 // abandoned holds no waiting checks (dispatch fails them as it stalls), so none is skipped here.
 func (r *deviceCurrentReads) dispatchFreed() {
 	for r.running < r.maxReads {
 		var tenant string
 		var next *deviceCurrentQueue
 		for name, q := range r.tenants {
-			if len(q.waiting) == 0 || q.running >= r.maxPerTenant {
-				continue
-			}
-			if next == nil || q.running < next.running {
+			if r.canStart(q) && (next == nil || r.goesBefore(q, next)) {
 				tenant, next = name, q
 			}
 		}
 		if next == nil {
 			return
 		}
+		for _, q := range r.tenants {
+			if q != next && r.canStart(q) {
+				q.bypassed++
+			}
+		}
 		r.startBatch(tenant, next)
 	}
+}
+
+// canStart requires mu. It reports whether the tenant has a check waiting and a slot of its own.
+func (r *deviceCurrentReads) canStart(q *deviceCurrentQueue) bool {
+	return len(q.waiting) > 0 && q.running < r.maxPerTenant
+}
+
+// goesBefore requires mu and two tenants that can start a read. It orders them for a freed slot.
+func (r *deviceCurrentReads) goesBefore(a, b *deviceCurrentQueue) bool {
+	if aDue, bDue := a.bypassed >= deviceCurrentMaxBypass, b.bypassed >= deviceCurrentMaxBypass; aDue != bDue {
+		return aDue
+	} else if !aDue && a.running != b.running {
+		return a.running < b.running
+	}
+	return a.waiting[0].seq < b.waiting[0].seq
 }
 
 func (r *deviceCurrentReads) dropIdle(tenant string, q *deviceCurrentQueue) {

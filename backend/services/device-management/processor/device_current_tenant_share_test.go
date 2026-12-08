@@ -4,8 +4,10 @@
 package processor
 
 import (
+	"fmt"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -143,6 +145,192 @@ func TestAFreedSlotGoesToTheTenantWithTheFewestReads(t *testing.T) {
 			close(r.finish)
 		}
 		require.Equal(t, checkResult{current: true}, settledCheck(t, quiet))
+		for _, ch := range checks {
+			require.Equal(t, checkResult{current: true}, settledCheck(t, ch))
+		}
+	})
+}
+
+// 🔴 NO WAITING TENANT IS PASSED OVER FOREVER. The pod's cap is 3, so a tenant runs at most 2.
+// Tenant A's read is abandoned at its deadline and still holds its slot, and A asks again. B and
+// C each run one read and keep a check queued behind it. Every read B or C finishes leaves that
+// tenant with none running, fewer than A, so "fewest reads first" alone would hand the freed slot
+// straight back to B or C for as long as A's abandoned read lasts, and A's check, never started,
+// would not even start its own deadline. A tenant passed over deviceCurrentMaxBypass times wins
+// the next freed slot.
+func TestAWaitingTenantIsNotPassedOverForever(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(3)
+		require.Equal(t, 2, reads.maxPerTenant)
+
+		stuck := reads.asyncCheck(t.Context(), tenantDevice("a", 1, "tok"))
+		source.next(t, "a", 1) // never finished: the driver ignores the deadline
+		time.Sleep(deviceCurrentReadTimeout / 2)
+		live := map[string]heldTokenRead{}
+		next := map[string]uint{"b": 10, "c": 20}
+		var checks []<-chan checkResult
+		for _, tenant := range []string{"b", "c"} {
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, next[tenant], "tok")))
+			live[tenant] = source.next(t, tenant, next[tenant])
+		}
+		time.Sleep(deviceCurrentReadTimeout/2 + time.Second)
+		require.ErrorIs(t, settledCheck(t, stuck).err, errDeviceCurrentReadTimedOut)
+		reads.mu.Lock()
+		require.Equal(t, 1, reads.abandoned, "A's read is abandoned but still holds its slot")
+		reads.mu.Unlock()
+
+		waiting := reads.asyncCheck(t.Context(), tenantDevice("a", 2, "tok"))
+		synctest.Wait()
+		for _, tenant := range []string{"b", "c"} {
+			next[tenant]++
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, next[tenant], "tok")))
+			synctest.Wait()
+		}
+		require.Empty(t, source.started, "the pod is full")
+
+		// B and C finish in turn; each time, the tenant whose read started queues another check.
+		started := false
+		for round := 0; round <= deviceCurrentMaxBypass+1 && !started; round++ {
+			finishing := []string{"b", "c"}[round%2]
+			close(live[finishing].finish)
+			delete(live, finishing)
+			synctest.Wait()
+			require.Len(t, source.started, 1, "round %d: the freed slot is handed on", round)
+			got := <-source.started
+			if got.tenant == "a" {
+				require.Equal(t, []uint{2}, got.ids)
+				require.LessOrEqual(t, round, deviceCurrentMaxBypass, "A was passed over more than the bound")
+				close(got.finish)
+				started = true
+				continue
+			}
+			live[got.tenant] = got
+			next[got.tenant]++
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(got.tenant, next[got.tenant], "tok")))
+			synctest.Wait()
+		}
+		require.True(t, started, "A's queued check never started its read")
+		require.Equal(t, checkResult{current: true}, settledCheck(t, waiting))
+
+		// Drain: every read still running finishes, and so does each read it hands its slot to.
+		for _, r := range live {
+			close(r.finish)
+		}
+		for started := source.startedReads(t); len(started) > 0; started = source.startedReads(t) {
+			for _, r := range started {
+				close(r.finish)
+			}
+		}
+		for _, ch := range checks {
+			require.Equal(t, checkResult{current: true}, settledCheck(t, ch))
+		}
+	})
+}
+
+// Between two waiting tenants that both run reads, a freed slot goes to the one running fewer,
+// even though the busier one asked first; between tenants running equally many, it goes to the
+// one whose oldest check asked first. The pod's cap is 7 (6 a tenant): x runs 3, y 2, z and w 1.
+func TestAFreedSlotGoesToTheBusyTenantWithFewerReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(7)
+
+		var checks []<-chan checkResult
+		ask := func(tenant string, id uint) {
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, id, "tok")))
+			synctest.Wait()
+		}
+		running := map[string]heldTokenRead{}
+		for _, d := range []struct {
+			tenant string
+			id     uint
+		}{{"x", 1}, {"x", 2}, {"x", 3}, {"y", 11}, {"y", 12}, {"z", 21}, {"w", 31}} {
+			ask(d.tenant, d.id)
+			running[fmt.Sprint(d.tenant, d.id)] = source.next(t, d.tenant, d.id)
+		}
+
+		ask("x", 4)
+		ask("y", 13)
+		require.Empty(t, source.started, "the pod is full")
+
+		// z's read returns. x (3 running) asked first, but y runs 2: y goes.
+		close(running["z21"].finish)
+		y := source.next(t, "y", 13)
+
+		// Now x and y both run 3. y asks again; w's read returns and x, which asked first, goes.
+		ask("y", 14)
+		close(running["w31"].finish)
+		x := source.next(t, "x", 4)
+
+		close(y.finish)
+		y = source.next(t, "y", 14)
+		for _, r := range []heldTokenRead{x, y, running["x1"], running["x2"], running["x3"], running["y11"], running["y12"]} {
+			close(r.finish)
+		}
+		require.Empty(t, source.startedReads(t))
+		for _, ch := range checks {
+			require.Equal(t, checkResult{current: true}, settledCheck(t, ch))
+		}
+	})
+}
+
+// Being passed over is forgotten once a tenant starts a read. Three tenants each run one read
+// and keep a check queued, and their reads return in turn for many rounds: each round's freed
+// slot goes to the tenant whose read returned, the only one with none running, and passes over
+// the other two. Were the count kept across the reads a tenant starts, every tenant would soon
+// count as passed over too often and the freed slot would go by age instead, to a tenant still
+// running a read rather than to the one with none.
+func TestBeingPassedOverIsForgottenOnceATenantReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(3)
+
+		var checks []<-chan checkResult
+		ask := func(tenant string, id uint) {
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, id, "tok")))
+			synctest.Wait()
+		}
+		tenants := []string{"b", "c", "d"}
+		live := map[string]heldTokenRead{}
+		next := map[string]uint{"b": 100, "c": 200, "d": 300}
+		for _, tenant := range tenants {
+			ask(tenant, next[tenant])
+			live[tenant] = source.next(t, tenant, next[tenant])
+		}
+		for _, tenant := range tenants {
+			next[tenant]++
+			ask(tenant, next[tenant])
+		}
+		require.Empty(t, source.started, "the pod is full")
+
+		rounds := 4 * deviceCurrentMaxBypass
+		for round := range rounds + 1 {
+			// The last round returns the read that started last, so its tenant asked last.
+			tenant := tenants[round%len(tenants)]
+			if round == rounds {
+				tenant = tenants[(round-1)%len(tenants)]
+			}
+			close(live[tenant].finish)
+			live[tenant] = source.next(t, tenant, next[tenant])
+			next[tenant]++
+			ask(tenant, next[tenant])
+		}
+
+		for _, r := range live {
+			close(r.finish)
+		}
+		for started := source.startedReads(t); len(started) > 0; started = source.startedReads(t) {
+			for _, r := range started {
+				close(r.finish)
+			}
+		}
 		for _, ch := range checks {
 			require.Equal(t, checkResult{current: true}, settledCheck(t, ch))
 		}
