@@ -84,6 +84,18 @@
 #                                 redacted by the repair pass; the repair, baseline and trigger controls each
 #                                 fail their check. Skips BY NAME on a build that serves no bulk change and is
 #                                 not expected to; FAILS when DC_EXPECT_BULK_CHANGES=1 or the tree serves them
+#   hack/upgrade-rig.sh evidence-qualification
+#                                 after 'up' and 'upgrade' with DC_BASELINE_TAG=v1.13.0, export and verify all
+#                                 10,000 targets while posting and settlement advance, with a baseline pod
+#                                 serving alongside the candidate. Run on the drill VM's throwaway kind
+#                                 instance. Keep the private evidence-qualification/run.* directory from
+#                                 DC_UPGRADE_WORK, including pod image IDs, timings, pod memory, spool and
+#                                 Postgres samples, interruption and retention results. The held transfer
+#                                 duration includes the sampling hold. Review the samples before signing
+#                                 off resource limits. Each judge is shown to refuse a planted control on
+#                                 the real bundle (truncated, re-signed, wrong tenant/issuer, too few
+#                                 targets, success after interruption, an OPEN download as a purge); a
+#                                 missing sample fails the phase. STANDALONE: 'all' does not run it.
 #   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
 #                                 still serve: its migration finishes before its first pod exists, the
 #                                 baseline pods carry on, a baseline user-management with no credential for
@@ -4870,6 +4882,318 @@ deleted and restarted; every line settled on evidence, every prior matched the r
 redacted ($([[ "$erasure" == redacts ]] && echo "by the $baseline_tag delete itself, an orphan by the repair pass" || echo 'by the repair pass')), and each check was shown to fail"
 }
 
+# Signed evidence qualification on the throwaway v1.13.0 upgrade rig.
+# Keep the run directory on failure for diagnosis.
+
+evidence_wait_file() {
+  local file="$1" deadline=$((SECONDS + 40))
+  until [[ -s "$file" ]]; do
+    ((SECONDS < deadline)) || fail "no evidence transfer observation at $file"
+    sleep 0.2
+  done
+}
+
+evidence_sample() {
+  local node="$1" uid="$2" phase="$3" memory spool db
+  memory="$(kubectl --context "$kube_context" get --raw "/api/v1/nodes/$node/proxy/stats/summary" |
+    jq -ce --arg uid "$uid" '.pods[] | select(.podRef.uid == $uid) | .memory |
+      select(.usageBytes > 0) | {usageBytes, workingSetBytes, rssBytes, time}')" || return 1
+  spool="$(docker exec "$node" find "/var/lib/kubelet/pods/$uid/volumes/kubernetes.io~empty-dir/evidence-spool" \
+    -maxdepth 1 -type f -printf '%s\n' | awk '{sum += $1} END {print sum+0}')" || return 1
+  db="$(bc_sql "SELECT json_build_object(
+    'xact_commit', xact_commit, 'xact_rollback', xact_rollback, 'blks_read', blks_read, 'blks_hit', blks_hit,
+    'tup_returned', tup_returned, 'tup_fetched', tup_fetched, 'tup_inserted', tup_inserted, 'tup_updated', tup_updated,
+    'temp_bytes', temp_bytes, 'wal_lsn', pg_current_wal_lsn(), 'stats_reset', stats_reset,
+    'active', (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='active' AND pid<>pg_backend_pid()),
+    'lock_waiters', (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'))
+    FROM pg_stat_database WHERE datname=current_database()")" || return 1
+  jq -cn --arg phase "$phase" --argjson at "$(date -u +%s%3N)" --argjson memory "$memory" \
+    --argjson spool "$spool" --argjson db "$db" \
+    '{phase:$phase, sampledAtMillis:$at, memory:$memory, spoolBytes:$spool, postgres:$db}'
+}
+
+evidence_progress() {
+  bc_sql "SELECT count(*) FILTER (WHERE o.token='$evidence_load' AND l.posting='POSTED'),
+      count(*) FILTER (WHERE o.token='$evidence_main' AND l.settlement='CONFIRMED')
+    FROM \"device-management\".fleet_operations o
+    JOIN \"device-management\".fleet_operation_lines l ON l.tenant_id=o.tenant_id AND l.operation_id=o.id
+    WHERE o.tenant_id='$bc_tenant' AND o.token IN ('$evidence_main','$evidence_load')"
+}
+
+evidence_cli() {
+  SSL_CERT_FILE="$bc_dir/relay.crt" "$target_dcctl" "$@" --server "$evidence_server" --tls
+}
+
+evidence_export() {
+  evidence_cli bulk-change evidence export "$1" --out "$2" -t "$bc_tenant" --email "$evidence_email" --password "$evidence_password"
+}
+
+evidence_bundle() {
+  "$apiprobe" bulkchange evidence-bundle --file "$1" --trust "$bc_dir/trust.json" \
+    --issuer "$evidence_issuer" --tenant "$bc_tenant" --change "$2" --targets "$3"
+}
+
+evidence_report() {
+  DC_BC_NATS_PASSWORD="$bc_nats_pass" "$apiprobe" bulkchange report --nats "nats://127.0.0.1:$bc_port_nats" \
+    --user "$bc_nats_user" ${bc_nats_tls[@]+"${bc_nats_tls[@]}"} --instance-id "$bc_instance_id" \
+    --tenant "$bc_tenant" --rows "$1"
+}
+
+evidence_purged() {
+  "$apiprobe" bulkchange evidence-purged "${bc_api[@]}" --url "$bc_new_url" --token "$1"
+}
+
+cmd_evidence_qualification() {
+  local count=10000 load_count=1000 node uid pod selector ns admin_pw
+  local p_export p_report p_sampler main_prefix rc posted settled posted_after settled_after deadline observation elapsed
+  local evidence_main evidence_load evidence_load_prefix evidence_server evidence_email evidence_password evidence_issuer relay
+  need kubectl
+  need docker
+  need jq
+  need openssl
+  resolve_baseline_tag
+  [[ "$baseline_tag" == v1.13.0 ]] || fail "this qualification requires DC_BASELINE_TAG=v1.13.0"
+  [[ -s "$receipt" ]] || fail "run 'up' and 'upgrade' first on the throwaway upgrade-rig instance"
+  [[ "$api_scheme" == http ]] || fail "this phase expects the upgrade rig's loopback HTTP ingress"
+  build_apiprobe
+  [[ -x "$target_dcctl" ]] || build_target_dcctl
+
+  umask 077
+  mkdir -p "$work/evidence-qualification"
+  bc_dir="$(mktemp -d "$work/evidence-qualification/run.XXXXXXXX")"
+  say "EVIDENCE QUALIFICATION — artifacts in $bc_dir"
+  trap 'rm -f "$bc_dir/relay.key"; bc_cleanup' EXIT
+  bc_tenant="$(jq -er '.tenant | select(test("^[A-Za-z0-9_-]+$"))' "$receipt")"
+  evidence_email="$(jq -er '.identity.email' "$receipt")"
+  evidence_password="$(jq -er '.identity.password' "$receipt")"
+  admin_pw="$(superuser_password)"
+  bc_prefix="eq$(date -u +%y%m%d%H%M%S)-$$"
+  evidence_main="$bc_prefix-main"
+  evidence_load="$bc_prefix-load"
+  evidence_load_prefix="load-$bc_prefix"
+  bc_pg="$(pg_pod)"
+  rdb_db="$(rdb_database "$bc_pg" fleet_operation_lines)"
+  bc_api=(--server "$api_server" --scheme "$api_scheme" --receipt "$receipt")
+  ns="$(instance_namespace)"
+  bc_old_copy
+  selector="$(kubectl --context "$kube_context" -n "$ns" get "deployment/$bc_dm_deploy" -o json |
+    jq -er '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")')"
+  kubectl --context "$kube_context" -n "$ns" get pods -l "$selector,!$oldpod_label" -o json |
+    jq -e '[.items[] | select(.metadata.deletionTimestamp == null and
+      any(.status.conditions[]?; .type == "Ready" and .status == "True"))][0] | select(. != null) |
+      {pod:.metadata.name, uid:.metadata.uid, node:.spec.nodeName, images:[.status.containerStatuses[].imageID]}' >"$bc_dir/candidate.json"
+  read -r pod uid node < <(jq -r '[.pod,.uid,.node] | @tsv' "$bc_dir/candidate.json") || fail "could not identify the candidate pod"
+  kubectl --context "$kube_context" -n "$ns" get pods -l "$oldpod_label=$bc_copy" -o json |
+    jq -e --arg tag "$baseline_tag" '{tag:$tag, pods:[.items[] |
+      {pod:.metadata.name, images:[.status.containerStatuses[].imageID]}]}' >"$bc_dir/baseline.json"
+  git -C "$repo_root" rev-parse HEAD >"$bc_dir/candidate-ref.txt"
+  bc_new_url="http://127.0.0.1:$bc_port_new/graphql"
+  bc_old_url="http://127.0.0.1:$bc_port_old/graphql"
+  bc_forward "pod/$pod" "$bc_port_new" 8080 "$bc_dir/forward-new.log"
+  bc_forward "deployment/$bc_copy" "$bc_port_old" 8080 "$bc_dir/forward-old.log"
+  bc_nats_setup
+
+  # A loopback-only TLS relay pins requests to each pod and injects a real short
+  # transfer. Certificates and controls are unique to this run.
+  relay="$bc_dir/relay"
+  mkdir "$relay"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+    -addext subjectAltName=IP:127.0.0.1 -keyout "$bc_dir/relay.key" -out "$bc_dir/relay.crt" >"$bc_dir/tls.log" 2>&1
+  "$apiprobe" bulkchange evidence-relay --auth "$api_scheme://$api_server" \
+    --candidate "${bc_new_url%/graphql}" --baseline "${bc_old_url%/graphql}" \
+    --cert "$bc_dir/relay.crt" --key "$bc_dir/relay.key" --control "$relay" \
+    >"$relay/address" 2>"$bc_dir/relay.log" &
+  bc_pids+=("$!")
+  evidence_wait_file "$relay/address"
+  read -r evidence_server <"$relay/address"
+  evidence_cli bulk-change evidence initialize --email superuser@devicechain.local --password "$admin_pw" >"$bc_dir/initialize.txt"
+  evidence_cli bulk-change evidence trust --email superuser@devicechain.local --password "$admin_pw" \
+    --out "$bc_dir/trust.json" >"$bc_dir/trust.txt"
+  evidence_issuer="$(awk '/^Issuer / {print $2}' "$bc_dir/initialize.txt")"
+  [[ -n "$evidence_issuer" && "$evidence_issuer" == "$(jq -er .issuerId "$bc_dir/trust.json")" ]] || fail "operator issuer and trust disagree"
+
+  "$apiprobe" bulkchange seed "${bc_api[@]}" --url "$bc_new_url" --out "$bc_dir/fleet.json" --count "$count" --prefix "$bc_prefix"
+  "$apiprobe" bulkchange seed "${bc_api[@]}" --url "$bc_new_url" --out "$bc_dir/load.json" --count "$load_count" --prefix "$evidence_load_prefix"
+  bc_answer before
+  "$apiprobe" bulkchange start "${bc_api[@]}" --url "$bc_new_url" --bulk "$bc_dir/fleet.json" \
+    --token "$evidence_main" --value "bulk-$evidence_main" --rate 50 >"$bc_dir/main-start.json"
+  bc_wait "$evidence_main" dispatched 20m
+  "$apiprobe" bulkchange status "${bc_api[@]}" --url "$bc_old_url" --token "$evidence_main" >"$bc_dir/baseline-status.json"
+  jq -e --argjson count "$count" '.targetCount == $count and .dispatch == "DISPATCHED" and .evidence == "OPEN"' \
+    "$bc_dir/baseline-status.json" >/dev/null || fail "the baseline pod did not see the dispatched operation"
+  : >"$relay/baseline"
+  rc=0
+  evidence_export "$evidence_main" "$bc_dir/baseline.dcevidence" >"$bc_dir/baseline-export.log" 2>&1 || rc=$?
+  [[ "$rc" -ne 0 && ! -e "$bc_dir/baseline.dcevidence" ]] &&
+    grep -Eqi 'does not serve|unsupported' "$bc_dir/baseline-export.log" || fail "the baseline did not return the unsupported evidence result"
+  rm -f "$relay/baseline"
+
+  # Only a dispatched operation is exportable. Drive posting with the separate
+  # fleet and supply reports for part of the exported fleet during capture.
+  bc_sql "SELECT d.token || E'\t' || r.revision || E'\t' || r.digest
+    FROM \"device-management\".fleet_operations o
+    JOIN \"device-management\".fleet_operation_lines l ON l.operation_id=o.id AND l.tenant_id=o.tenant_id
+    JOIN \"device-management\".devices d ON d.id=l.target_id AND d.tenant_id=o.tenant_id
+    JOIN \"device-management\".device_configuration_revisions r ON r.device_id=d.id AND r.tenant_id=o.tenant_id AND r.revision=l.posted_revision
+    WHERE o.tenant_id='$bc_tenant' AND o.token='$evidence_main' AND l.posting='POSTED'
+    ORDER BY l.ordinal LIMIT 1000" >"$bc_dir/overlap-reports.tsv"
+  [[ "$(wc -l <"$bc_dir/overlap-reports.tsv")" -eq 1000 ]] || fail "could not stage overlap reports"
+  "$apiprobe" bulkchange start "${bc_api[@]}" --url "$bc_new_url" --bulk "$bc_dir/load.json" \
+    --token "$evidence_load" --value "bulk-$evidence_load" --rate 10 >"$bc_dir/load-start.json"
+  deadline=$((SECONDS + 60))
+  while :; do
+    observation="$(evidence_progress)" || fail "could not read posting and settlement progress"
+    IFS='|' read -r posted settled <<<"$observation"
+    ((posted > 0 && posted < load_count && settled == 0)) && break
+    ((SECONDS < deadline)) || fail "load did not reach the overlap starting point"
+    sleep 1
+  done
+  evidence_sample "$node" "$uid" before >"$bc_dir/samples.jsonl"
+  (
+    while [[ ! -e "$relay/stop-sampling" ]]; do
+      phase=transfer
+      [[ ! -s "$relay/headers" ]] || phase=held
+      evidence_sample "$node" "$uid" "$phase" || exit 1
+      sleep 0.5
+    done
+  ) >>"$bc_dir/samples.jsonl" &
+  p_sampler=$!
+  bc_pids+=("$p_sampler")
+  : >"$relay/hold"
+  elapsed="$(date -u +%s%3N)"
+  evidence_export "$evidence_main" "$bc_dir/overlap.dcevidence" >"$bc_dir/overlap.log" 2>&1 &
+  p_export=$!
+  bc_pids+=("$p_export")
+  evidence_wait_file "$relay/request"
+  observation="$(evidence_progress)" || fail "could not read progress after the download request began"
+  IFS='|' read -r posted settled <<<"$observation"
+  printf '%s\t%s\t%s\n' "$(date -u +%s%3N)" "$posted" "$settled" >"$bc_dir/overlap-progress.tsv"
+  evidence_report "$bc_dir/overlap-reports.tsv" >"$bc_dir/overlap-reports.log" 2>&1 &
+  p_report=$!
+  bc_pids+=("$p_report")
+  evidence_wait_file "$relay/headers"
+  deadline=$((SECONDS + 35))
+  while :; do
+    kill -0 "$p_export" 2>/dev/null || fail "export exited before overlap was observed"
+    observation="$(evidence_progress)" || fail "could not read progress during export"
+    IFS='|' read -r posted_after settled_after <<<"$observation"
+    printf '%s\t%s\t%s\n' "$(date -u +%s%3N)" "$posted_after" "$settled_after" >>"$bc_dir/overlap-progress.tsv"
+    if ((posted_after > posted && settled_after > settled)) &&
+      jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0)' "$bc_dir/samples.jsonl" >/dev/null; then
+      break
+    fi
+    ((SECONDS < deadline)) || fail "the transfer did not show posting, settlement and a staged spool"
+    sleep 1
+  done
+  rm -f "$relay/hold"
+  wait "$p_export" || fail "overlap download failed (see overlap.log)"
+  printf '%s\n' "$(( $(date -u +%s%3N) - elapsed ))" >"$bc_dir/overlap-elapsed-ms.txt"
+  : >"$relay/stop-sampling"
+  wait "$p_sampler" || fail "resource sampling failed"
+  cp "$relay/request" "$bc_dir/overlap-request-ms.txt"
+  cp "$relay/headers" "$bc_dir/overlap-headers-ms-and-bytes.txt"
+  wait "$p_report" || fail "overlap reports failed (see overlap-reports.log)"
+  evidence_bundle "$bc_dir/overlap.dcevidence" "$evidence_main" "$count" >"$bc_dir/overlap-verified.json"
+  jq -e '.EvidenceState == "OPEN"' "$bc_dir/overlap-verified.json" >/dev/null || fail "overlap snapshot was not OPEN"
+  # Negative controls on the real 10,000-target bundle: truncated framing, a flipped signature, the wrong
+  # tenant, the wrong issuer and one target too many must each be refused for their own reason.
+  "$apiprobe" bulkchange evidence-controls --file "$bc_dir/overlap.dcevidence" --trust "$bc_dir/trust.json" \
+    --issuer "$evidence_issuer" --tenant "$bc_tenant" --change "$evidence_main" --targets "$count" \
+    >"$bc_dir/bundle-controls.txt" || fail "a bundle judge control was not refused (see bundle-controls.txt)"
+  [[ "$(grep -c '^control refused: ' "$bc_dir/bundle-controls.txt")" -eq 5 ]] ||
+    fail "the bundle judge did not refuse all five controls"
+  # The interruption and purge judges must refuse a clean outcome: an export that succeeded and replaced
+  # its destination, and an OPEN operation's download. Exit 3 is the probe's mismatch verdict.
+  rc=0
+  "$apiprobe" bulkchange evidence-interrupted --exit 0 --before "$bc_dir/baseline-status.json" \
+    --after "$bc_dir/overlap.dcevidence" >"$bc_dir/interrupted-control.log" 2>&1 || rc=$?
+  [[ "$rc" -eq 3 ]] || fail "the interruption judge did not refuse a successful export (exit $rc, want 3)"
+  rc=0
+  evidence_purged "$evidence_main" >"$bc_dir/purged-control.log" 2>&1 || rc=$?
+  [[ "$rc" -eq 3 ]] || fail "the purge judge did not refuse an OPEN operation's download (exit $rc, want 3)"
+  evidence_sample "$node" "$uid" after >>"$bc_dir/samples.jsonl"
+  jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0) and .[-1].spoolBytes == 0' "$bc_dir/samples.jsonl" >/dev/null ||
+    fail "spool samples did not observe both staging and cleanup"
+
+  # Deliver a prefix of a real HTTP 200, keeping the advertised length. A login
+  # or metadata error must never count as an interrupted download.
+  printf 'existing destination for %s\n' "$evidence_main" >"$bc_dir/destination-before"
+  cp "$bc_dir/destination-before" "$bc_dir/destination"
+  : >"$relay/cut"
+  rc=0
+  evidence_export "$evidence_main" "$bc_dir/destination" >"$bc_dir/interrupted.log" 2>&1 || rc=$?
+  rm -f "$relay/cut"
+  [[ -s "$relay/cut-bytes" ]] || fail "the interruption did not forward a prefix of the real download"
+  "$apiprobe" bulkchange evidence-interrupted --exit "$rc" --before "$bc_dir/destination-before" --after "$bc_dir/destination"
+  grep -q 'incomplete evidence transfer' "$bc_dir/interrupted.log" || fail "dcctl failed for a reason other than the short transfer"
+  [[ -z "$(find "$bc_dir" -maxdepth 1 -name '.dc-evidence-*' -print -quit)" ]] || fail "dcctl left a staged file after interruption"
+  deadline=$((SECONDS + 15))
+  while :; do
+    observation="$(evidence_sample "$node" "$uid" after-cut)" || fail "could not sample the canceled export"
+    printf '%s\n' "$observation" >>"$bc_dir/samples.jsonl"
+    jq -e '.spoolBytes == 0' <<<"$observation" >/dev/null && break
+    ((SECONDS < deadline)) || fail "the server retained spool bytes after interruption"
+    sleep 1
+  done
+
+  bc_restart_copy
+  bc_wait "$evidence_load" dispatched 10m
+  bc_answer main
+  bc_wait "$evidence_main" closed 15m
+  "$apiprobe" bulkchange status "${bc_api[@]}" --url "$bc_new_url" --token "$evidence_main" >"$bc_dir/main-closed.json"
+  jq -e --argjson count "$count" '.progress.posted == $count and .progress.confirmed == $count' \
+    "$bc_dir/main-closed.json" >/dev/null || fail "the exported operation did not post and confirm all $count targets"
+  # Reuse the report and settlement path for the second operation.
+  main_prefix="$bc_prefix"
+  bc_prefix="$evidence_load_prefix"
+  bc_answer load
+  bc_prefix="$main_prefix"
+  bc_wait "$evidence_load" closed 10m
+  evidence_export "$evidence_load" "$bc_dir/load-before-purge.dcevidence"
+  evidence_bundle "$bc_dir/load-before-purge.dcevidence" "$evidence_load" "$load_count" >"$bc_dir/load-verified.json"
+
+  # Plant a committed missing slot before any count or tombstone marker. The
+  # authenticated download reaches the capture check which metadata cannot see.
+  bc_hold_maintenance
+  [[ "$(bc_sql "DELETE FROM \"device-management\".fleet_operation_lines l USING \"device-management\".fleet_operations o
+    WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id AND o.tenant_id='$bc_tenant' AND o.token='$evidence_load'
+      AND o.lines_purged_at IS NULL AND o.purged_line_count=0 AND l.ordinal=$load_count RETURNING 1")" == 1 ]] ||
+    fail "could not plant exactly one missing slot before the purge marker"
+  evidence_purged "$evidence_load" >"$bc_dir/pre-marker-refusal.txt"
+  bc_release_hold "$bc_pg"
+
+  # The admitted capture must survive the expiry boundary. New reads must
+  # refuse before maintenance, and again once real maintenance leaves a tombstone.
+  bc_hold_maintenance
+  rm -f "$relay/headers"
+  : >"$relay/hold"
+  evidence_export "$evidence_main" "$bc_dir/pre-expiry.dcevidence" >"$bc_dir/pre-expiry.log" 2>&1 &
+  p_export=$!
+  bc_pids+=("$p_export")
+  evidence_wait_file "$relay/headers"
+  [[ "$(bc_sql "UPDATE \"device-management\".fleet_operations SET closed_at=now()-interval '91 days'
+    WHERE tenant_id='$bc_tenant' AND token='$evidence_main' AND evidence='CLOSED' AND lines_purged_at IS NULL RETURNING 1")" == 1 ]] ||
+    fail "could not move the closed operation across its retention boundary"
+  rm -f "$relay/hold"
+  wait "$p_export" || fail "the in-flight pre-expiry download failed"
+  evidence_bundle "$bc_dir/pre-expiry.dcevidence" "$evidence_main" "$count" >"$bc_dir/pre-expiry-verified.json"
+  evidence_purged "$evidence_main" >"$bc_dir/expired-refusal.txt"
+  bc_release_hold "$bc_pg"
+  deadline=$((SECONDS + 600))
+  until [[ "$(bc_sql "SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id='$bc_tenant'
+    AND token='$evidence_main' AND lines_purged_at IS NOT NULL AND purged_line_count=$count")" == 1 ]]; do
+    ((SECONDS < deadline)) || fail "retention did not leave a tombstone for all $count lines"
+    sleep 5
+  done
+  evidence_purged "$evidence_main" >"$bc_dir/tombstone-refusal.txt"
+
+  oldpod_cleanup "$bc_copy"
+  kubectl --context "$kube_context" -n "$ns" wait --for=delete pod -l "$oldpod_label=$bc_copy" --timeout=120s
+  "$target_dcctl" bulk-change evidence verify "$bc_dir/overlap.dcevidence" --trust "$bc_dir/trust.json" \
+    --issuer "$evidence_issuer" --tenant "$bc_tenant" --change "$evidence_main" >"$bc_dir/dcctl-verified.txt"
+  note "10,000-target evidence phase passed. Retain and review $bc_dir for release qualification."
+}
+
 # bc_trigger_control <count> <mode key>: the baseline pod, restarted with the marker forced onto its sessions,
 # toggles the mode key on a hot set of devices while a second change posts to exactly those devices. At least
 # one prior must then be wrong, or the before-image check above proves nothing about an unprotected writer.
@@ -8265,6 +8589,7 @@ attrlock) cmd_attrlock ;;
 attrguard) cmd_attrguard ;;
 stringmetric) cmd_stringmetric ;;
 bulkchange) cmd_bulkchange ;;
+evidence-qualification) cmd_evidence_qualification ;;
 automation) cmd_automation ;;
 selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
@@ -8351,5 +8676,5 @@ and event history belongs to the DR drill, not this one."
   cmd_automation_ranwhat
   say "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | automation | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | evidence-qualification | automation | all | selftest | down" ;;
 esac
