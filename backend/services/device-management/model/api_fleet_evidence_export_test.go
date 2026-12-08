@@ -53,6 +53,23 @@ func TestFleetEvidenceScopesLookupAndRequestsReadOnlySnapshot(t *testing.T) {
 
 	// Observe database/sql's options and the lookup SQL. The tagged test
 	// exercises PostgreSQL's isolation across a concurrent settlement.
+	api, ctx, observed := fleetEvidenceTestApi(t, s)
+	var raw bytes.Buffer
+	_, err := api.WriteFleetEvidenceBody(ctx, foreign.Token, fleetEvidenceTestIssuer, &raw)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Empty(t, raw.Bytes())
+	_, err = api.WriteFleetEvidenceBody(ctx, s.operation.Token, fleetEvidenceTestIssuer, &raw)
+	require.NoError(t, err)
+	require.Equal(t, s.tenant, decodeFleetEvidenceTestBody(t, raw.Bytes()).header.TenantID)
+	opt := sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	require.Equal(t, []sql.TxOptions{opt, opt}, observed.options)
+}
+
+// fleetEvidenceTestApi runs the real WriteFleetEvidenceBody over the SQLite fixture: the
+// dialector answers "postgres", the transaction options are recorded rather than applied,
+// and SQLite gets a stand-in for the transaction clock.
+func fleetEvidenceTestApi(t *testing.T, s fleetEvidenceSnapshot) (*Api, context.Context, *fleetEvidenceTestPool) {
+	t.Helper()
 	ctx := s.tx.Statement.Context
 	db := s.tx.WithContext(ctx)
 	pool, err := db.DB()
@@ -69,16 +86,7 @@ func TestFleetEvidenceScopesLookupAndRequestsReadOnlySnapshot(t *testing.T) {
 				"created_at FROM fleet_operations LIMIT 1"))
 		}
 	}))
-	api := NewApi(&rdb.RdbManager{Database: db})
-	var raw bytes.Buffer
-	_, err = api.WriteFleetEvidenceBody(ctx, foreign.Token, fleetEvidenceTestIssuer, &raw)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	require.Empty(t, raw.Bytes())
-	_, err = api.WriteFleetEvidenceBody(ctx, s.operation.Token, fleetEvidenceTestIssuer, &raw)
-	require.NoError(t, err)
-	require.Equal(t, s.tenant, decodeFleetEvidenceTestBody(t, raw.Bytes()).header.TenantID)
-	opt := sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	require.Equal(t, []sql.TxOptions{opt, opt}, observed.options)
+	return NewApi(&rdb.RdbManager{Database: db}), ctx, observed
 }
 
 const fleetEvidenceTestIssuer = "test-issuer"
