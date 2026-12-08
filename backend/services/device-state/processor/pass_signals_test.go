@@ -121,6 +121,14 @@ func TestTheInactivitySweepFilesWhatItActuallyDid(t *testing.T) {
 		done := make(chan struct{})
 		go func() { sp.runInactivityMonitor(ctx); close(done) }()
 		<-entered
+		// Outlast the interval while the sweep is blocked, so a tick is queued when the
+		// cancel lands. That is the shape a slow sweep has in production (and every sweep
+		// has under -race on a loaded runner): when the sweep returns, ctx.Done() and
+		// ticker.C are BOTH ready, and a select that treats them as equals starts a second
+		// sweep on a context that is already cancelled half the time — filing a pass for
+		// work that was never asked for. This made the count 2 on CI before the monitor
+		// checked for shutdown ahead of each sweep.
+		time.Sleep(4 * sp.inactivityInterval)
 		cancel()
 		<-done
 

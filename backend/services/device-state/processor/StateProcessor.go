@@ -1005,6 +1005,15 @@ func (sp *StateProcessor) runInactivityMonitor(ctx context.Context) {
 		case <-sp.quit:
 			return
 		case <-ticker.C:
+			// 🔴 A select does not prefer the stop cases. A ticker queues a tick while a sweep
+			// runs, so when a sweep outlasts the interval and shutdown lands during it, the
+			// stop signal and that queued tick are BOTH ready when the sweep returns, and Go
+			// picks between them at random: half the time it started another sweep against a
+			// stopped monitor, which issued a query from a stopping service and filed a second
+			// pass nobody asked for. Shutdown wins: check it before sweeping.
+			if sp.stopping(ctx) {
+				return
+			}
 			started := time.Now()
 			count, err := sp.Api.SweepInactive(core.WithSystemContext(ctx), started)
 			if err == nil && count > 0 {
@@ -1014,6 +1023,20 @@ func (sp *StateProcessor) runInactivityMonitor(ctx context.Context) {
 			// cancelled rather than failed — which the bare log.Error here could not do.
 			sp.sweepMetrics.RecordPass(ctx, err, started, "inactivity-sweep")
 		}
+	}
+}
+
+// stopping reports, without blocking, whether the monitor has been told to stop by either
+// of its two signals.
+func (sp *StateProcessor) stopping(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	select {
+	case <-sp.quit:
+		return true
+	default:
+		return false
 	}
 }
 
