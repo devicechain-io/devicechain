@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/callbacks"
 )
 
 func TestFleetEvidenceRequiresTenant(t *testing.T) {
@@ -168,8 +169,13 @@ func newFleetEvidenceTestSnapshot(t *testing.T) fleetEvidenceSnapshot {
 	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, bob)
 	require.NoError(t, err)
 	db := api.RDB.DB(ctx)
-	// SQLite's older engine spells PostgreSQL's byte-length expression differently.
-	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:evidence_sqlite_octets", func(tx *gorm.DB) {
+	// Scan builds SQL inside gorm:row. Build it after scoping so older SQLite
+	// engines receive their own byte-length expression with the same predicates.
+	require.NoError(t, db.Callback().Row().After("dc:scope_row").Before("gorm:row").Register("test:evidence_sqlite_octets", func(tx *gorm.DB) {
+		if tx.Error != nil || tx.Statement.Table != "fleet_operation_contracts" {
+			return
+		}
+		callbacks.BuildQuerySQL(tx)
 		query := tx.Statement.SQL.String()
 		if strings.Contains(query, "octet_length(body)") {
 			tx.Statement.SQL.Reset()
@@ -179,6 +185,17 @@ func newFleetEvidenceTestSnapshot(t *testing.T) fleetEvidenceSnapshot {
 	require.NoError(t, db.Model(op).Update("dispatch", FleetDispatchDispatched).Error)
 	require.NoError(t, db.First(op, op.ID).Error)
 	return fleetEvidenceSnapshot{tx: db, tenant: "acme", operation: *op}
+}
+
+func TestFleetEvidenceSQLiteRewritesContractOctetLength(t *testing.T) {
+	s := newFleetEvidenceTestSnapshot(t)
+	var query string
+	require.NoError(t, s.tx.Callback().Row().After("gorm:row").Register("test:observe_evidence_octets", func(tx *gorm.DB) {
+		query = tx.Statement.SQL.String()
+	}))
+	err := s.contracts(func(any) error { return nil })
+	require.Equal(t, 2, strings.Count(query, "length(CAST(body AS BLOB))"), "contract scan must rewrite both byte-length expressions in SQL: %s", query)
+	require.NoError(t, err)
 }
 
 func testFleetEvidenceEvent(t *testing.T, body fleetEvidenceTestBody, kind string) bulkevidence.Event {
