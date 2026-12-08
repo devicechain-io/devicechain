@@ -184,7 +184,11 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 	if decision.Result == control.OutcomeUnknown && now.Before(v.RefreshAfter) {
 		return decision, floor
 	}
-	if decision.ValidUntil == nil || !now.Before(*decision.ValidUntil) || !now.Before(v.RefreshAfter) {
+	expiryAt := now
+	if capture.resyncHold && decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold {
+		expiryAt = capture.at
+	}
+	if decision.ValidUntil == nil || !expiryAt.Before(*decision.ValidUntil) || !expiryAt.Before(v.RefreshAfter) {
 		return deferDecision, floor
 	}
 	return decision, floor
@@ -221,8 +225,8 @@ type dispatchCapture struct {
 	incarnation *rdb.TenantIncarnation
 	revision    uint64
 	at          time.Time
-	// resyncHold lets a pull whose floor revision moved during the claim still record a cached
-	// CONTROL_HOLD verdict that proves the hold at `at`; every other answer stays FLOOR_STALE.
+	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
+	// even if the floor revision moved during the claim.
 	resyncHold bool
 }
 
