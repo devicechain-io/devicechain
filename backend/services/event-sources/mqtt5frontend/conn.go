@@ -385,6 +385,9 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 	// Live delivery, like the gateway's QoS 0 command publications: a core subscription, no JetStream
 	// consumer per device, so there is no per-stream consumer ceiling to hit.
 	var sub *nats.Subscription
+	//subconfirm:ok onSubscribe flushes the connection after every granted filter and before
+	// it writes SUBACK, so the device is told it is subscribed only once the broker can route
+	// to the subscription; a failed flush disconnects instead of acknowledging
 	sub, err = c.s.nc.Subscribe(subject, func(m *nats.Msg) {
 		c.smu.Lock()
 		active := c.subs[o.Topic] == sub

@@ -113,6 +113,8 @@ func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequ
 	if err != nil {
 		return nil, "", fmt.Errorf("seal authorization request: %w", err)
 	}
+	//subconfirm:ok the sealed request below goes out on this same connection, so the server
+	// reads SUB before PUB and the responder's reply cannot arrive before the subscription exists
 	sub, err := a.NC.SubscribeSync(req.Reply)
 	if err != nil {
 		return nil, "", err
