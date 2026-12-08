@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/devicechain-io/dc-microservice v0.0.1
+	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/graph-gophers/graphql-go v1.11.1
 	github.com/nats-io/nats-server/v2 v2.15.3

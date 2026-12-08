@@ -1,0 +1,33 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package natsauth
+
+import (
+	"github.com/devicechain-io/dc-microservice/messaging"
+)
+
+// MQTT5FrontendUser is the broker username of the MQTT 5 Preview listener's own login.
+var MQTT5FrontendUser = LoginUser(messaging.MQTT5FrontendPrincipal)
+
+// MQTT5FrontendPermissions is the undeployed listener's APP grant. Queue subjects and
+// management APIs belong to the slice 2 logins in the separate Preview and Ops accounts.
+func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, error) {
+	if err := checkInstanceToken(instanceId); err != nil {
+		return Permissions{}, err
+	}
+	g := newGrant()
+	i := instanceId
+	g.publish(messaging.MQTT5PublishSubjects(i, rawUplinks)...)
+	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5HealthSubject(i), messaging.MQTT5MemberSubject(i, "*"),
+		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"), messaging.MQTT5PresenceSubject(i))
+	locks := messaging.KvStreamName(messaging.LockBucketName(i))
+	g.api("STREAM.INFO."+locks, "DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(i))
+	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
+	g.subscribe(messaging.MQTT5SubscribeSubjects(i)...)
+	g.subscribe(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>")
+	return Permissions{
+		Publish:   &Rules{Allow: sortedKeys(g.pub)},
+		Subscribe: &Rules{Allow: sortedKeys(g.sub)},
+	}, nil
+}
