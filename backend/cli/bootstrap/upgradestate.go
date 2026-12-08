@@ -223,25 +223,23 @@ func hydrateUpgradeState(
 	st.EnvelopeSwitches = envelopeSwitchNames(deployed.Infrastructure.Messaging.Envelopes)
 	// The MQTT 5 Preview's activation lives in its own login Secrets, not in the document (v1.13 pods
 	// parse that strictly), so it is read back from them before its logins are settled below.
-	reminted, err := readMQTT5PreviewLogins(ctx, typed, st)
+	missingPreviewSecrets, err := readMQTT5PreviewLogins(ctx, typed, st)
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
-	// ...and held against what the running broker holds, so a lost activation, a stale Secret or a
-	// login --skip-infrastructure could not install is refused here, before anything is rendered.
+	// Use broker, Helm and workload evidence to settle the Preview's credentials before anything
+	// is minted, rendered or applied.
 	brokerPreview, err := readDeployedMQTT5Preview(ctx, typed, opts.Instance)
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
-	if err := checkMQTT5PreviewAgainstBroker(st, reminted, brokerPreview); err != nil {
+	if err := checkMQTT5PreviewRecovery(ctx, typed, st, missingPreviewSecrets, brokerPreview); err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
-	if err := checkInstalledMQTT5Preview(typed, st); err != nil {
-		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
-	}
-	for _, name := range reminted {
-		fmt.Println(color.YellowString("MQTT 5 Preview: Secret %s is missing; this run mints a new login for it "+
-			"(the others are kept, and only the consumer that mounted it held the old one).", name))
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		for _, name := range missingPreviewSecrets {
+			fmt.Println(color.YellowString("MQTT 5 Preview is preparing a login for missing Secret %s.", name))
+		}
 	}
 	if err := applyDeployedInfrastructure(st, deployed); err != nil {
 		return nil, fmt.Errorf("reading instance %q's broker credentials: %w", opts.Instance, err)

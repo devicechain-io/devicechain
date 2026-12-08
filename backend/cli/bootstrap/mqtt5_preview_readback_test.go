@@ -13,10 +13,13 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -66,18 +69,17 @@ func TestMQTT5PreviewLoginsAreReadBackByAFreshRun(t *testing.T) {
 		require.Equal(t, first.Values[l.passwordValue], previewSecretPassword(t, c, l.principal), "%s's Secret was replaced", l.principal)
 	}
 
-	// Off stays off: no Preview Secret, nothing read, nothing recorded.
+	// The absence of all Preview Secrets records no generation. The caller still
+	// needs their names if another source shows the Preview was active.
 	off := aWritableState()
 	minted, err = readMQTT5PreviewLogins(t.Context(), fake.NewSimpleClientset(), off)
 	require.NoError(t, err)
-	require.Empty(t, minted)
+	require.Len(t, minted, len(mqtt5PreviewLoginTable()))
 	require.Empty(t, off.Values)
 }
 
-// A login whose Secret is gone, beside the others of the generation, is re-minted ALONE and
-// EXPLICITLY (the caller is told which): only the consumer that mounted that Secret held it, and it
-// has already lost it. The others are never replaced.
-func TestMQTT5PreviewReadBackReMintsOnlyALostSecretAndSaysSo(t *testing.T) {
+// Readback reports missing names to the upgrade preflight and keeps the surviving passwords.
+func TestMQTT5PreviewReadBackReportsMissingSecrets(t *testing.T) {
 	c, first := activatedPreviewCluster(t, "2")
 	lost := mqtt5PreviewLoginTable()[1]
 	require.NoError(t, c.CoreV1().Secrets(InstanceNamespace(testInstance)).Delete(t.Context(),
@@ -87,10 +89,9 @@ func TestMQTT5PreviewReadBackReMintsOnlyALostSecretAndSaysSo(t *testing.T) {
 	minted, err := readMQTT5PreviewLogins(t.Context(), c, fresh)
 	require.NoError(t, err)
 	require.Equal(t, []string{natsLoginSecretName(testInstance, lost.principal)}, minted)
-	require.NoError(t, introduceMQTT5PreviewLogins(fresh))
 	for _, l := range mqtt5PreviewLoginTable() {
 		if l.user == lost.user {
-			require.NotEqual(t, first.Values[l.passwordValue], fresh.Values[l.passwordValue])
+			require.Empty(t, fresh.Values[l.passwordValue])
 			continue
 		}
 		require.Equal(t, first.Values[l.passwordValue], fresh.Values[l.passwordValue], "%s was replaced", l.user)
@@ -239,6 +240,126 @@ func deletePreviewSecrets(c *fake.Clientset, principals ...string) {
 	}
 }
 
+func deletePreviewBrokerConfig(t *testing.T, c *fake.Clientset, instance string) {
+	t.Helper()
+	require.NoError(t, c.CoreV1().ConfigMaps(InstanceNamespace(instance)).Delete(t.Context(),
+		natsStatefulSetName+"-config", metav1.DeleteOptions{}))
+}
+
+func storePreviewRevision(t *testing.T, c *fake.Clientset, instance string, version int, status release.Status, on bool) {
+	t.Helper()
+	store := storage.Init(driver.NewSecrets(c.CoreV1().Secrets(helmReleaseNamespace)))
+	require.NoError(t, store.Create(&release.Release{
+		Name: helmReleaseNameFor(instance), Version: version,
+		Info:   &release.Info{Status: status},
+		Config: map[string]interface{}{"brokerAdmin": map[string]interface{}{"mqtt5Preview": on}},
+	}))
+}
+
+func TestAnUpgradeNeverRemintsALivePreviewLoginAfterBrokerConfigLoss(t *testing.T) {
+	lost := mqtt5PreviewLoginTable()[1]
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+		deletePreviewSecrets(c, lost.principal)
+		deletePreviewBrokerConfig(t, c, written.Instance)
+		storePreviewRevision(t, c, written.Instance, 1, release.StatusSuperseded, true)
+		storePreviewRevision(t, c, written.Instance, 2, release.StatusDeployed, false)
+	}, natsLoginSecretName("prod", lost.principal), "from backup")
+}
+
+func TestAnUpgradeTreatsEveryHelmRevisionStatusAsPreviewEvidence(t *testing.T) {
+	for _, status := range []release.Status{
+		release.StatusDeployed, release.StatusSuperseded, release.StatusFailed, release.StatusPendingInstall,
+		release.StatusPendingUpgrade, release.StatusPendingRollback, release.StatusUninstalling,
+		release.StatusUninstalled, release.StatusUnknown,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			lost := mqtt5PreviewLoginTable()[0]
+			requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+				deletePreviewSecrets(c, lost.principal)
+				deletePreviewBrokerConfig(t, c, written.Instance)
+				storePreviewRevision(t, c, written.Instance, 1, status, true)
+			}, natsLoginSecretName("prod", lost.principal), "from backup")
+		})
+	}
+}
+
+func TestAnUpgradeRefusesToRehashLivePreviewLoginsAfterBrokerConfigLoss(t *testing.T) {
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+		deletePreviewBrokerConfig(t, c, written.Instance)
+		storePreviewRevision(t, c, written.Instance, 1, release.StatusDeployed, true)
+	}, "original MQTT 5 Preview login hashes", "from backup")
+}
+
+// 🔴 Helm's history read skips a release record it cannot decode. An unreadable kept revision is
+// not "Preview off": the upgrade refuses rather than mint over a login that revision may have used.
+func TestAnUpgradeRefusesWhenAKeptHelmRevisionCannotBeRead(t *testing.T) {
+	lost := mqtt5PreviewLoginTable()[1]
+	damage := func(c *fake.Clientset, written *State) {
+		deletePreviewSecrets(c, lost.principal)
+		deletePreviewBrokerConfig(t, c, written.Instance)
+		storePreviewRevision(t, c, written.Instance, 2, release.StatusDeployed, false)
+	}
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+		damage(c, written)
+		require.NoError(t, c.Tracker().Add(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: helmReleaseNamespace, Name: "sh.helm.release.v1." + helmReleaseNameFor(written.Instance) + ".v1",
+				Labels: map[string]string{"name": helmReleaseNameFor(written.Instance), "owner": "helm", "version": "1"},
+			},
+			Data: map[string][]byte{"release": []byte("not a release")},
+		}))
+	}, "could be read", helmReleaseNameFor("prod"))
+
+	// Control: the same damage with every kept revision readable (and none Preview) is the
+	// never-live recovery, which mints.
+	_, _, st, err := previewUpgradeFixture(t, UpgradeOptions{}, damage)
+	require.NoError(t, err)
+	require.NotEmpty(t, st.Values[lost.passwordValue])
+}
+
+func previewHookPodSpec(instance string) corev1.PodSpec {
+	ops := mqtt5PreviewLoginTable()[2]
+	generation := corev1.EnvVar{
+		Name: "DC_MQTT5_PREVIEW_GENERATION",
+		ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: natsLoginSecretName(instance, ops.principal)},
+			Key:                  mqtt5PreviewSecretGenerationKey,
+		}},
+	}
+	return corev1.PodSpec{Containers: []corev1.Container{{Env: []corev1.EnvVar{generation}}}}
+}
+
+func TestAnUpgradeRefusesToRemintWhenPreviewWorkloadsOutliveHelmHistory(t *testing.T) {
+	for _, workload := range []string{"hook", "hook pod", "listener", "worker"} {
+		t.Run(workload, func(t *testing.T) {
+			lost := mqtt5PreviewLoginTable()[1]
+			requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+				deletePreviewSecrets(c, lost.principal)
+				deletePreviewBrokerConfig(t, c, written.Instance)
+				ns := InstanceNamespace(written.Instance)
+				switch workload {
+				case "hook":
+					require.NoError(t, c.Tracker().Add(&batchv1.Job{
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: brokerAdminJobName(written.Instance)},
+						Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
+							Spec: previewHookPodSpec(written.Instance),
+						}},
+					}))
+				case "hook pod":
+					require.NoError(t, c.Tracker().Add(&corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: brokerAdminJobName(written.Instance) + "-pod"},
+						Spec:       previewHookPodSpec(written.Instance),
+					}))
+				default:
+					require.NoError(t, c.Tracker().Add(&appsv1.Deployment{
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "mqtt5-preview-" + workload},
+					}))
+				}
+			}, natsLoginSecretName("prod", lost.principal), "from backup")
+		})
+	}
+}
+
 // 🔴 THE FUNCTION IS NOT ITS CALLER. The real hydration of an upgrade, over a cluster holding an
 // activated Preview's Secrets, comes back with the generation and the same passwords; the real
 // settle then hands the broker its OWN hashes (a fresh salt would restart every server for nothing),
@@ -249,6 +370,7 @@ func TestAnUpgradeCarriesTheMQTT5PreviewLoginsAndTheBrokersHashes(t *testing.T) 
 	require.Equal(t, "5", st.Values[mqtt5PreviewGenerationValue], "the upgrade lost the Preview's activation")
 	for _, l := range mqtt5PreviewLoginTable() {
 		require.Equal(t, written.Values[l.passwordValue], st.Values[l.passwordValue], "the upgrade re-minted %s", l.user)
+		require.Equal(t, written.Values[l.bcryptValue], st.Values[l.bcryptValue], "the upgrade re-hashed %s", l.user)
 	}
 	creds, err := existingCredentials()
 	require.NoError(t, err)
@@ -314,39 +436,27 @@ func applyPreviewUpgradeRelease(t *testing.T, c *fake.Clientset, st *State) {
 	require.True(t, submitted)
 }
 
-// Snapshot the actual cluster objects at the start of the upgrade. A refusal during hydration
-// must leave them untouched and stop the path before the infrastructure plan and applyRelease.
+// Count attempted writes after fixture setup, including no-op writes and writes to Helm storage.
 func requirePreviewUpgradeRefusal(t *testing.T, opts UpgradeOptions, damage func(*fake.Clientset, *State), messages ...string) {
 	t.Helper()
-	ctx := t.Context()
-	var beforeSecrets *corev1.SecretList
-	var beforeBroker *corev1.ConfigMap
-	var readStart int
-	c, written, st, err := previewUpgradeFixture(t, opts, func(c *fake.Clientset, written *State) {
+	c, _, st, err := previewUpgradeFixture(t, opts, func(c *fake.Clientset, written *State) {
 		damage(c, written)
-		ns := InstanceNamespace(written.Instance)
-		var err error
-		beforeSecrets, err = c.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
-		require.NoError(t, err)
-		beforeBroker, err = c.CoreV1().ConfigMaps(ns).Get(ctx, natsStatefulSetName+"-config", metav1.GetOptions{})
-		require.NoError(t, err)
-		readStart = len(c.Actions())
+		c.ClearActions()
 	})
+	var writes []clienttesting.Action
+	for _, action := range c.Actions() {
+		switch action.GetVerb() {
+		case "get", "list":
+		default:
+			writes = append(writes, action)
+		}
+	}
+	require.Empty(t, writes, "the refusal attempted a Kubernetes write")
 	for _, message := range messages {
 		require.ErrorContains(t, err, message)
 	}
 	require.ErrorContains(t, err, "Nothing has been changed")
 	require.Nil(t, st)
-	for _, action := range c.Actions()[readStart:] {
-		require.Contains(t, []string{"get", "list"}, action.GetVerb())
-	}
-	ns := InstanceNamespace(written.Instance)
-	afterSecrets, err := c.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
-	require.NoError(t, err)
-	require.Equal(t, beforeSecrets, afterSecrets)
-	afterBroker, err := c.CoreV1().ConfigMaps(ns).Get(ctx, natsStatefulSetName+"-config", metav1.GetOptions{})
-	require.NoError(t, err)
-	require.Equal(t, beforeBroker, afterBroker)
 }
 
 // 🔴 A BROKER THAT RUNS THE PREVIEW IS NEVER READ AS "OFF" BECAUSE ITS SECRETS ARE GONE. Every
@@ -359,7 +469,7 @@ func TestAnUpgradeRefusesALivePreviewWhoseSecretsAreAllGone(t *testing.T) {
 			all = append(all, l.principal)
 		}
 		deletePreviewSecrets(c, all...)
-	}, "activation generation is lost")
+	}, "from backup")
 
 	// Control: the same loss on a broker that never ran the Preview is simply off.
 	_, _, st, err := previewUpgradeFixture(t, UpgradeOptions{}, func(c *fake.Clientset, _ *State) {
@@ -377,54 +487,56 @@ func TestAnUpgradeRefusesALivePreviewWhoseSecretsAreAllGone(t *testing.T) {
 
 func TestAnUpgradeRefusesLostPreviewActivationRecordedByTheRelease(t *testing.T) {
 	for _, reset := range []bool{false, true} {
-		_, _, _, err := previewUpgradeFixture(t, UpgradeOptions{Options: Options{ResetValues: reset}}, func(c *fake.Clientset, written *State) {
-			for _, l := range mqtt5PreviewLoginTable() {
-				deletePreviewSecrets(c, l.principal)
-			}
-			// A deleted ConfigMap can disappear before the running broker pods stop serving.
-			require.NoError(t, c.CoreV1().ConfigMaps(InstanceNamespace(written.Instance)).Delete(t.Context(),
-				natsStatefulSetName+"-config", metav1.DeleteOptions{}))
-			store := storage.Init(driver.NewSecrets(c.CoreV1().Secrets(helmReleaseNamespace)))
-			require.NoError(t, store.Create(&release.Release{
-				Name: helmReleaseNameFor(written.Instance), Version: 1,
-				Info:   &release.Info{Status: release.StatusDeployed},
-				Config: map[string]interface{}{"brokerAdmin": map[string]interface{}{"mqtt5Preview": true}},
-			}))
-		})
-		require.ErrorContains(t, err, "the installed release runs the MQTT 5 Preview")
-		require.ErrorContains(t, err, "Nothing has been changed")
+		logins := mqtt5PreviewLoginTable()
+		requirePreviewUpgradeRefusal(t, UpgradeOptions{Options: Options{ResetValues: reset}}, func(c *fake.Clientset, written *State) {
+			deletePreviewSecrets(c, logins[0].principal, logins[1].principal, logins[2].principal)
+			deletePreviewBrokerConfig(t, c, written.Instance)
+			storePreviewRevision(t, c, written.Instance, 1, release.StatusDeployed, true)
+		}, natsLoginSecretName("prod", logins[0].principal), natsLoginSecretName("prod", logins[1].principal),
+			natsLoginSecretName("prod", logins[2].principal), "from backup")
 	}
 }
 
-// 🔴 --skip-infrastructure LEAVES THE BROKER'S HASHES AS THEY ARE, so it can carry no Preview login
-// the broker does not already trust. A lost Secret would be re-minted into a password the broker
-// rejects; that is refused, and the same upgrade without the flag re-mints it.
-func TestAnUpgradeWithoutInfrastructureNeverMintsAPreviewLogin(t *testing.T) {
-	lose := func(c *fake.Clientset, _ *State) { deletePreviewSecrets(c, mqtt5PreviewLoginTable()[2].principal) }
+// Recover an interrupted preparation when there is no evidence the missing login was used.
+func TestAnUpgradeMintsOnlyTheMissingNeverLivePreviewLogin(t *testing.T) {
+	ops := mqtt5PreviewLoginTable()[2]
+	lose := func(c *fake.Clientset, written *State) {
+		deletePreviewSecrets(c, ops.principal)
+		deletePreviewBrokerConfig(t, c, written.Instance)
+		storePreviewRevision(t, c, written.Instance, 1, release.StatusDeployed, false)
+		storePreviewRevision(t, c, "other", 1, release.StatusDeployed, true)
+		require.NoError(t, c.Tracker().Add(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Namespace: InstanceNamespace(written.Instance), Name: brokerAdminJobName(written.Instance),
+		}}))
+	}
 	requirePreviewUpgradeRefusal(t, UpgradeOptions{SkipInfrastructure: true}, lose, "without --skip-infrastructure")
 	c, written, st, err := previewUpgradeFixture(t, UpgradeOptions{}, lose)
 	require.NoError(t, err)
-	ops := mqtt5PreviewLoginTable()[2]
+	require.Equal(t, written.Values[mqtt5PreviewGenerationValue], st.Values[mqtt5PreviewGenerationValue])
 	require.NotEmpty(t, st.Values[ops.passwordValue])
 	require.NotEqual(t, written.Values[ops.passwordValue], st.Values[ops.passwordValue])
-	// Model the successful infrastructure apply by installing the rendered broker config
-	// before the release writer supplies the new ops Secret to the hook.
-	ns := InstanceNamespace(st.Instance)
-	configMaps := c.CoreV1().ConfigMaps(ns)
-	applied, err := configMaps.Update(t.Context(), previewBrokerConfigMap(t, st.Instance, st), metav1.UpdateOptions{})
+	for _, login := range mqtt5PreviewLoginTable()[:2] {
+		require.Equal(t, written.Values[login.passwordValue], st.Values[login.passwordValue])
+	}
+	// Model the infrastructure apply before submitting Helm. The broker must accept the
+	// replacement login and the release writer must persist it in the missing Secret.
+	cm := previewBrokerConfigMap(t, st.Instance, st)
+	_, err = c.CoreV1().ConfigMaps(cm.Namespace).Create(t.Context(), cm, metav1.CreateOptions{})
 	require.NoError(t, err)
 	applyPreviewUpgradeRelease(t, c, st)
-	for _, l := range mqtt5PreviewLoginTable() {
-		secret, err := c.CoreV1().Secrets(ns).Get(t.Context(), natsLoginSecretName(st.Instance, l.principal), metav1.GetOptions{})
-		require.NoError(t, err)
-		require.Equal(t, st.Values[l.passwordValue], string(secret.Data[natsLoginPasswordKey]))
-	}
-	broker, err := configMaps.Get(t.Context(), applied.Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	require.Equal(t, applied, broker)
+}
 
-	// Nothing lost: --skip-infrastructure carries the logins the broker already trusts.
-	_, _, st, err = previewUpgradeFixture(t, UpgradeOptions{SkipInfrastructure: true}, nil)
+func TestAnUpgradeRefusesToRemintASecretTheBrokerHasAHashFor(t *testing.T) {
+	ops := mqtt5PreviewLoginTable()[2]
+	for _, skip := range []bool{false, true} {
+		requirePreviewUpgradeRefusal(t, UpgradeOptions{SkipInfrastructure: skip}, func(c *fake.Clientset, _ *State) {
+			deletePreviewSecrets(c, ops.principal)
+		}, natsLoginSecretName("prod", ops.principal), "from backup")
+	}
+}
+
+func TestAnUpgradeWithoutInfrastructureKeepsTrustedPreviewLogins(t *testing.T) {
+	_, _, st, err := previewUpgradeFixture(t, UpgradeOptions{SkipInfrastructure: true}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "5", st.Values[mqtt5PreviewGenerationValue])
 }

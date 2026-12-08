@@ -102,11 +102,10 @@ func introduceMQTT5PreviewLoginsWith(st *State, deployed map[string]string) erro
 // without it, the run would either see the Preview as off, or, given a generation, mint three new
 // passwords and write them over the Secrets the running listener, worker and hook authenticate with.
 //
-// No Preview Secret at all is "off", and nothing is recorded. Otherwise every Secret present must
+// With no Preview Secrets, no generation is recorded. Every Secret present must
 // name its own login, hold a password and carry the same canonical generation, which must be the run's
-// own when the run already names one; anything else is refused, never guessed. A login whose Secret
-// is gone while the others remain is left to be minted, and its Secret's name is RETURNED so the caller
-// says so: only the one consumer that mounted that Secret held it, and that consumer has lost it.
+// own when the run already names one. Return every missing Secret's name so the caller can check for
+// evidence that the credential was used before it settles any logins.
 //
 // 🔴 LIKE readNatsLoginPasswords, IT READS BY NAME, NOT BY OWNER, and an unreadable Secret is an
 // error, never "absent": taking it for absent would mint over a login the broker trusts.
@@ -145,7 +144,7 @@ func readMQTT5PreviewLogins(ctx context.Context, typed kubernetes.Interface, st 
 		passwords[l.passwordValue] = pw
 	}
 	if generation == "" {
-		return nil, nil
+		return missing, nil
 	}
 	if have := st.Values[mqtt5PreviewGenerationValue]; have != "" && have != generation {
 		return nil, fmt.Errorf("this run activates MQTT 5 Preview generation %s, but the cluster's Preview login Secrets "+
@@ -197,13 +196,11 @@ func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, i
 	return out, nil
 }
 
-// checkMQTT5PreviewAgainstBroker holds what an upgrade read back from the Preview's Secrets
-// (readMQTT5PreviewLogins; reminted names the Secrets it found missing) against what the running
-// broker holds, before anything is rendered or applied:
+// checkMQTT5PreviewAgainstBroker verifies the read-back Secrets against the broker's configuration
+// and records its verified hashes so both hydration and infrastructure planning can reuse them.
 //
-//   - a broker that runs the Preview while the run found no activation is REFUSED: every Preview
-//     Secret is gone, and rendering "off" would remove both Preview accounts from a live broker in the
-//     infrastructure apply, ahead of every later check.
+//   - a missing Secret with a deployed hash means the login was already provisioned. Its password
+//     must come from backup.
 //   - a broker that runs the Preview must supply every Preview login hash. An incomplete scrape
 //     would let a present Secret bypass the password check and be re-hashed for the broker.
 //   - a Secret whose password the broker's own hash for that login does not verify is REFUSED: one
@@ -212,16 +209,11 @@ func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, i
 //   - under --skip-infrastructure the broker keeps its hashes, so EVERY Preview login must be one the
 //     broker already trusts: a lost Secret cannot be re-minted (the new password would be refused),
 //     and a login the broker has no hash for cannot be introduced.
-func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5DeployedPreview) error {
-	generation := st.Values[mqtt5PreviewGenerationValue]
-	if generation == "" {
-		if broker.Accounts {
-			return fmt.Errorf("the broker runs the MQTT 5 Preview, but none of its login Secrets (%s and the "+
-				"listener's and worker's beside it) remain, so its activation generation is lost. Refusing to render "+
-				"the broker without the Preview's accounts over queues that may hold accepted uplinks",
-				natsLoginSecretName(st.Instance, messaging.MQTT5OpsPrincipal))
+func checkMQTT5PreviewAgainstBroker(st *State, missing []string, broker mqtt5DeployedPreview) error {
+	for _, l := range mqtt5PreviewLoginTable() {
+		if broker.Hashes[l.user] != "" && st.Values[l.passwordValue] == "" {
+			return lostMQTT5PreviewSecrets(missing, fmt.Sprintf("The broker already holds a hash for %s", l.user))
 		}
-		return nil
 	}
 	if broker.Accounts {
 		var missingHashes []string
@@ -231,6 +223,11 @@ func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5De
 			}
 		}
 		if len(missingHashes) > 0 {
+			if len(missing) > 0 {
+				return lostMQTT5PreviewSecrets(missing, fmt.Sprintf("The upgrade could not read the deployed bcrypt hash for MQTT 5 Preview login(s) %s. "+
+					"Restore the broker configuration with the original Preview login hashes before retrying",
+					strings.Join(missingHashes, ", ")))
+			}
 			return fmt.Errorf("could not read the deployed bcrypt hash for MQTT 5 Preview login(s) %s. "+
 				"Restore the broker configuration with the original Preview login hashes before retrying",
 				strings.Join(missingHashes, ", "))
@@ -238,19 +235,23 @@ func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5De
 	}
 	for _, l := range mqtt5PreviewLoginTable() {
 		pw, hash := st.Values[l.passwordValue], broker.Hashes[l.user]
-		if pw != "" && hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
+		if hash == "" {
+			continue
+		}
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
 			return fmt.Errorf("the password in Secret %s does not verify against the broker's hash for %s: one of "+
 				"them is stale. Refusing to roll the broker onto it",
 				natsLoginSecretName(st.Instance, l.principal), l.user)
 		}
+		st.Values[l.bcryptValue] = hash
 	}
-	if !st.SkipInfrastructure {
+	if !st.SkipInfrastructure || st.Values[mqtt5PreviewGenerationValue] == "" {
 		return nil
 	}
-	if len(reminted) > 0 {
+	if len(missing) > 0 {
 		return fmt.Errorf("MQTT 5 Preview login Secret(s) %s are missing, and --skip-infrastructure leaves the "+
 			"broker's hashes as they are, so a re-minted login would be refused by the broker. Run the upgrade "+
-			"without --skip-infrastructure to re-mint it", strings.Join(reminted, ", "))
+			"without --skip-infrastructure to re-mint it", strings.Join(missing, ", "))
 	}
 	for _, l := range mqtt5PreviewLoginTable() {
 		if broker.Hashes[l.user] == "" {
@@ -261,21 +262,155 @@ func checkMQTT5PreviewAgainstBroker(st *State, reminted []string, broker mqtt5De
 	return nil
 }
 
-// checkInstalledMQTT5Preview checks the installed release before infrastructure planning. The
-// broker's ConfigMap may have disappeared while its pods still hold the Preview's accounts.
-func checkInstalledMQTT5Preview(typed kubernetes.Interface, st *State) error {
-	if st.Values[mqtt5PreviewGenerationValue] != "" {
-		return nil
+// checkMQTT5PreviewRecovery runs before the upgrade can mint or change anything. Helm writes a
+// pending revision before running hooks. The history and workload checks cover a broker whose
+// ConfigMap has disappeared while pods can still hold the Preview accounts.
+func checkMQTT5PreviewRecovery(ctx context.Context, typed kubernetes.Interface, st *State, missing []string, broker mqtt5DeployedPreview) error {
+	evidence, err := checkInstalledMQTT5Preview(ctx, typed, st.Instance)
+	if err != nil {
+		return err
 	}
+	if evidence == "" && !broker.Accounts {
+		evidence, err = findMQTT5PreviewWorkload(ctx, typed, st.Instance)
+		if err != nil {
+			return err
+		}
+	}
+	if evidence != "" && len(missing) > 0 {
+		return lostMQTT5PreviewSecrets(missing, evidence)
+	}
+	if evidence != "" && !broker.Accounts {
+		return fmt.Errorf("%s. Restore the broker configuration from backup with the original MQTT 5 Preview login hashes before retrying", evidence)
+	}
+	return checkMQTT5PreviewAgainstBroker(st, missing, broker)
+}
+
+func lostMQTT5PreviewSecrets(missing []string, evidence string) error {
+	return fmt.Errorf("MQTT 5 Preview login Secret(s) %s are missing. Restore the missing Secrets from backup before retrying. %s",
+		strings.Join(missing, ", "), evidence)
+}
+
+// checkInstalledMQTT5Preview reports a kept Helm revision of any status (pending and failed included)
+// that enabled the Preview. History is bounded by helmMaxHistory; a read failure is an error, never
+// "no evidence".
+func checkInstalledMQTT5Preview(ctx context.Context, typed kubernetes.Interface, instance string) (string, error) {
 	releases := storage.Init(driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace)))
-	previous, err := releases.Last(helmReleaseNameFor(st.Instance))
+	releaseName := helmReleaseNameFor(instance)
+	revisions, err := releases.History(releaseName)
 	if errors.Is(err, driver.ErrReleaseNotFound) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading the installed release to check the MQTT 5 Preview activation: %w", err)
+		return "", fmt.Errorf("reading Helm history for %s to check the MQTT 5 Preview activation: %w", releaseName, err)
 	}
-	return refuseLostMQTT5PreviewActivation(st, previous.Config)
+	// 🔴 Helm's Query LOGS AND SKIPS a revision it cannot decode, so an unreadable revision would read
+	// as "not Preview" and a live login could be re-minted. Count the release records independently
+	// and refuse unless every one of them was decoded.
+	records, err := typed.CoreV1().Secrets(helmReleaseNamespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "name=" + releaseName + ",owner=helm",
+	})
+	if err != nil {
+		return "", fmt.Errorf("listing Helm release records for %s to check the MQTT 5 Preview activation: %w", releaseName, err)
+	}
+	if len(records.Items) != len(revisions) {
+		return "", fmt.Errorf("helm holds %d release records for %s but only %d could be read, so whether a kept "+
+			"revision enabled the MQTT 5 Preview is unknown. Restore or remove the unreadable release records before retrying",
+			len(records.Items), releaseName, len(revisions))
+	}
+	for _, revision := range revisions {
+		if mqtt5PreviewEnabled(revision.Config) {
+			return fmt.Sprintf("Helm release %s revision %d enabled the Preview", releaseName, revision.Version), nil
+		}
+	}
+	return "", nil
+}
+
+func mqtt5PreviewEnabled(values map[string]interface{}) bool {
+	admin, _ := values["brokerAdmin"].(map[string]interface{})
+	on, _ := admin["mqtt5Preview"].(bool)
+	return on
+}
+
+// The broker-admin hook is also present on Preview-off installs. Its PodSpec references the
+// Preview ops Secret only when the Preview is enabled. Check Pods as well as their controllers:
+// a Pod can outlive a deleted Job or Deployment.
+func findMQTT5PreviewWorkload(ctx context.Context, typed kubernetes.Interface, instance string) (string, error) {
+	ns := InstanceNamespace(instance)
+	loginSecrets := map[string]bool{}
+	for _, login := range mqtt5PreviewLoginTable() {
+		loginSecrets[natsLoginSecretName(instance, login.principal)] = true
+	}
+	evidence := func(kind, name string) string {
+		return fmt.Sprintf("MQTT 5 Preview %s %s/%s still exists", kind, ns, name)
+	}
+	jobs, err := typed.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("checking Jobs in %s for MQTT 5 Preview workloads: %w", ns, err)
+	}
+	for _, job := range jobs.Items {
+		if usesMQTT5PreviewSecret(job.Spec.Template.Spec, loginSecrets) {
+			return evidence("Job", job.Name), nil
+		}
+	}
+	deployments, err := typed.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("checking Deployments in %s for MQTT 5 Preview workloads: %w", ns, err)
+	}
+	for _, dep := range deployments.Items {
+		if isMQTT5PreviewWorkload(dep.ObjectMeta, instance) || usesMQTT5PreviewSecret(dep.Spec.Template.Spec, loginSecrets) {
+			return evidence("Deployment", dep.Name), nil
+		}
+	}
+	pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("checking Pods in %s for MQTT 5 Preview workloads: %w", ns, err)
+	}
+	for _, pod := range pods.Items {
+		if isMQTT5PreviewWorkload(pod.ObjectMeta, instance) || usesMQTT5PreviewSecret(pod.Spec, loginSecrets) {
+			return evidence("Pod", pod.Name), nil
+		}
+	}
+	return "", nil
+}
+
+func isMQTT5PreviewWorkload(meta metav1.ObjectMeta, instance string) bool {
+	for _, component := range []string{messaging.MQTT5ListenerPrincipal, messaging.MQTT5WorkerPrincipal, "mqtt5-listener", "mqtt5-worker"} {
+		if meta.Name == component || meta.Name == instance+"-"+component ||
+			meta.Labels["devicechain.io/component"] == component || meta.Labels["app.kubernetes.io/component"] == component {
+			return true
+		}
+	}
+	return false
+}
+
+func usesMQTT5PreviewSecret(pod corev1.PodSpec, secrets map[string]bool) bool {
+	for _, volume := range pod.Volumes {
+		if volume.Secret != nil && secrets[volume.Secret.SecretName] {
+			return true
+		}
+		if volume.Projected != nil {
+			for _, source := range volume.Projected.Sources {
+				if source.Secret != nil && secrets[source.Secret.Name] {
+					return true
+				}
+			}
+		}
+	}
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for _, container := range containers {
+			for _, env := range container.Env {
+				if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && secrets[env.ValueFrom.SecretKeyRef.Name] {
+					return true
+				}
+			}
+			for _, from := range container.EnvFrom {
+				if from.SecretRef != nil && secrets[from.SecretRef.Name] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // refuseLostMQTT5PreviewActivation refuses a run that would render an instance whose installed
@@ -286,14 +421,14 @@ func refuseLostMQTT5PreviewActivation(st *State, previous map[string]interface{}
 	if st.Values[mqtt5PreviewGenerationValue] != "" {
 		return nil
 	}
-	admin, _ := previous["brokerAdmin"].(map[string]interface{})
-	if on, _ := admin["mqtt5Preview"].(bool); !on {
+	if !mqtt5PreviewEnabled(previous) {
 		return nil
 	}
-	return fmt.Errorf("the installed release runs the MQTT 5 Preview, but none of its login Secrets "+
-		"(%s and the listener's and worker's beside it) remain, so its activation generation is lost. Refusing to "+
-		"render the Preview off over queues that may hold accepted uplinks",
-		natsLoginSecretName(st.Instance, messaging.MQTT5OpsPrincipal))
+	var missing []string
+	for _, login := range mqtt5PreviewLoginTable() {
+		missing = append(missing, natsLoginSecretName(st.Instance, login.principal))
+	}
+	return lostMQTT5PreviewSecrets(missing, "The installed release runs the MQTT 5 Preview")
 }
 
 // isMQTT5PreviewLoginUser reports whether user is one of the Preview's three broker logins.
