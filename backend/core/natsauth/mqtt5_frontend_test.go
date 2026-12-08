@@ -49,6 +49,14 @@ func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
 	for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE"} {
 		require.False(t, staged.publishes(jsAPI+"STREAM."+verb+"."+replay))
 	}
+	// The Preview session kicks and evictions: ask each listener replica, read its answer.
+	require.False(t, regular.publishes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.publishes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.subscribes(messaging.MQTT5ControlReply(instance, "reply")))
+	require.False(t, staged.publishes(messaging.MQTT5ControlReply(instance, "reply")))
+	require.False(t, staged.subscribes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.publishes(jsAPI+"STREAM.INFO."+messaging.KvStreamName(messaging.LockBucketName(instance))))
+	require.False(t, staged.publishes(messaging.MQTT5ControlSubject("other", "member")))
 	require.False(t, staged.publishes(messaging.MQTT5NonceSubject("other", "nonce")))
 	require.True(t, staged.AllowResponses)
 }

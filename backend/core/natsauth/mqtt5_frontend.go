@@ -42,10 +42,17 @@ func MQTT5ResponderPermissions(instance string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
+	// The session kicks and evictions reach the listener replicas (messaging.VisitMQTT5Replicas):
+	// list the members in the lock bucket, ask each on its control subject, read the replies.
+	locks := messaging.KvStreamName(messaging.LockBucketName(instance))
 	p.Publish.Allow = append(p.Publish.Allow, messaging.MQTT5NonceSubject(instance, "*"),
-		jsAPI+"STREAM.INFO."+messaging.MQTT5ReplayStream(instance))
-	p.Subscribe.Allow = append(p.Subscribe.Allow, messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance))
+		jsAPI+"STREAM.INFO."+messaging.MQTT5ReplayStream(instance),
+		messaging.MQTT5ControlSubject(instance, "*"), jsAPI+"STREAM.INFO."+locks)
+	p.Subscribe.Allow = append(p.Subscribe.Allow, messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
+		messaging.MQTT5ControlReply(instance, "*"))
 	slices.Sort(p.Publish.Allow)
 	slices.Sort(p.Subscribe.Allow)
+	p.Publish.Allow = slices.Compact(p.Publish.Allow)
+	p.Subscribe.Allow = slices.Compact(p.Subscribe.Allow)
 	return p, nil
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/processor"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -34,7 +33,7 @@ const sessionStoreOpenTimeout = 10 * time.Second
 // It also starts sampling how full the bucket is (metrics may be nil), since a full bucket refuses
 // every device's new client id instance-wide. Stop the sampler it returns on the stop path, before
 // the broker connection closes; it is nil when an error is returned, and a nil one is a no-op.
-func wireCalloutSessionBounds(resp *processor.CalloutResponder, nmgr sessionStoreOpener, evictor *messaging.MqttSessionEvictor,
+func wireCalloutSessionBounds(resp *processor.CalloutResponder, nmgr sessionStoreOpener, evictor processor.SessionEvictor,
 	key *processor.SessionIndexKey, cfg *config.DeviceManagementConfiguration, metrics *processor.CalloutMetrics,
 	interval time.Duration) (*processor.SessionIndexFillSampler, error) {
 	if key == nil {

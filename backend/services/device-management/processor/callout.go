@@ -80,6 +80,13 @@ type CalloutResponder struct {
 	// every broker callout dispatch, and the Preview start makes broker round trips.
 	frontendMu   sync.Mutex
 	frontendSubs []*nats.Subscription
+	// frontendDrops counts the Preview door requests answered without a credential decision, by
+	// reason (WithFrontendDropCounter); nil counts nothing. frontendDropLog throttles their log.
+	frontendDrops   *prometheus.CounterVec
+	frontendDropLog frontendDropLog
+	// frontendNow is the Preview door's clock, for its deadline checks; nil is time.Now. It is not
+	// now, which tests move to put a credential past its expiry.
+	frontendNow func() time.Time
 	// tenantDeleted reports whether a tenant has been through the ADR-077 delete door.
 	// A closure rather than the resolver type so this package does not take a
 	// dependency on core/governance for one boolean, and so a test can drive the gate
