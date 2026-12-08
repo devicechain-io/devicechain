@@ -483,3 +483,16 @@ func TestReadErrorAfterTrailer(t *testing.T) {
 type failureReader struct{}
 
 func (failureReader) Read([]byte) (int, error) { return 0, errors.New("test read failure") }
+
+// The writer never signs before it captured, so a manifest that claims it did is refused
+// even under an eligible key: otherwise a retained retired key could claim a capture after
+// its retirement while dating its signature inside its interval.
+func TestASignatureDatedBeforeItsCaptureIsRefused(t *testing.T) {
+	trust := readTrust(t, goldenTrust+"\n")
+	file := sign(t, goldenRecords(), func(m *Manifest) { m.SignedAt = "2026-12-05T12:34:56.123455999Z" })
+	assertFailure(t, file, trust, pinnedExpected, ErrSchema)
+	file = sign(t, goldenRecords(), func(m *Manifest) { m.SignedAt = m.CapturedAt })
+	if _, err := Verify(strings.NewReader(file), trust, pinnedExpected); err != nil {
+		t.Fatalf("a signature at the capture instant was refused: %v", err)
+	}
+}

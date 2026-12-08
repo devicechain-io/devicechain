@@ -207,12 +207,34 @@ type fakeStanding struct {
 	members map[string]bool
 	err     error
 	asked   [][]string
+	// revokeAfter, when positive, empties members once that many calls have been answered:
+	// a grant removed while the caller's export is staging.
+	revokeAfter int
+	// block, when set, holds every call until it is closed; inflight and peak count the
+	// calls held at once.
+	block    chan struct{}
+	inflight int
+	peak     int
 }
 
 func (f *fakeStanding) PrincipalStanding(ctx context.Context, principals, authorities []string) (map[string]bool, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.block != nil {
+		f.inflight++
+		f.peak = max(f.peak, f.inflight)
+		f.mu.Unlock()
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+		}
+		f.mu.Lock()
+		f.inflight--
+	}
+	if f.revokeAfter > 0 && len(f.asked) == f.revokeAfter {
+		f.members = map[string]bool{}
+	}
 	f.asked = append(f.asked, authorities)
 	if f.err != nil {
 		return nil, f.err
@@ -222,6 +244,12 @@ func (f *fakeStanding) PrincipalStanding(ctx context.Context, principals, author
 		out[p] = f.members[tenant+"/"+p]
 	}
 	return out, nil
+}
+
+func (f *fakeStanding) calls() (asked, peak int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.asked), f.peak
 }
 
 func accessClaims(tenant, user string) *auth.Claims {

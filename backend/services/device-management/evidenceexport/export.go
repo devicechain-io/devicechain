@@ -50,6 +50,12 @@ var (
 	ErrBusy     = errors.New("EVIDENCE_BUSY")
 )
 
+// errRequestBody refuses a download request that declares a body. The download reads none,
+// and on HTTP/1 the server would read an unconsumed small body before sending the response,
+// so a client that declares one and never sends it would hold the handler, its staged file
+// and its export slot past the request's deadline.
+var errRequestBody = errors.New("a download request carries no body")
+
 // Source reads one tenant's operation. Every read is tenant-scoped by the caller's context.
 type Source interface {
 	FleetEvidenceStatus(ctx context.Context, token string) (string, error)
@@ -85,14 +91,30 @@ type Service struct {
 
 	mu      sync.Mutex
 	exports map[string]struct{}
+	// vouching is each tenant's gate on the remote half of the authorization.
+	vouching map[string]*vouchGate
 }
+
+// vouchGate bounds one tenant's remote authorizations in flight; refs counts the callers
+// holding or waiting on it, so the gate is dropped with its last caller.
+type vouchGate struct {
+	slots chan struct{}
+	refs  int
+}
+
+// authPerTenant is how many remote authorizations (the tenant-lifecycle fence and the
+// user-management standing call) one tenant may have in flight on a replica, across both
+// surfaces. The rest wait for a turn: the export limits protect the capture and the spool,
+// and this protects the shared database and user-management from one tenant's callers.
+const authPerTenant = 2
 
 // New builds the service. It never fails: a missing dependency is a refusal at use.
 func New(opts Options) *Service {
-	return &Service{opts: opts, wait: lifecycleWait, exports: make(map[string]struct{})}
+	return &Service{opts: opts, wait: lifecycleWait, exports: make(map[string]struct{}),
+		vouching: make(map[string]*vouchGate)}
 }
 
-// authorize is the one check both tenant surfaces pass before anything reads evidence:
+// The authorization is the one check both tenant surfaces pass before anything reads evidence:
 //   - a verified human ACCESS token for the tenant in context (no service, agent-origin,
 //     service-account, identity or system caller);
 //   - a whole-tenant membership (a scoped one is refused);
@@ -100,44 +122,94 @@ func New(opts Options) *Service {
 //   - an active tenant whose data is not being erased (fail-closed);
 //   - the same two authorities held NOW, by a current enabled whole-tenant membership,
 //     as user-management answers it, so a token minted before a revocation is refused.
-func (s *Service) authorize(ctx context.Context) (string, error) {
+//
+// It is the local half (claims) and then the remote half (vouch), always both, in that
+// order. A surface may refuse on what it already holds between the two, so a request that
+// cannot be served costs no database or user-management call.
+
+// claims is the local half of the authorization: the token alone. It returns the tenant and the
+// token's username.
+func (s *Service) claims(ctx context.Context) (string, string, error) {
 	c, ok := auth.ClaimsFromContext(ctx)
 	if !ok || c == nil {
-		return "", auth.ErrUnauthenticated
+		return "", "", auth.ErrUnauthenticated
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	if c.TokenType != auth.TokenTypeAccess || tenant == "" || c.Tenant != tenant || core.IsSystemContext(ctx) ||
 		auth.IsAgentOrigin(c) || strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) || c.Username == "" {
-		return "", auth.ErrForbidden
+		return "", "", auth.ErrForbidden
 	}
 	if _, scoped := auth.ScopeFromContext(ctx); scoped {
-		return "", auth.ErrScopeUnsupported
+		return "", "", auth.ErrScopeUnsupported
 	}
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := auth.Authorize(ctx, auth.FleetExportEvidence); err != nil {
-		return "", err
+		return "", "", err
 	}
+	return tenant, c.Username, nil
+}
+
+// vouch is the remote half of the authorization: the tenant's lifecycle and the caller's standing,
+// taken under the tenant's authorization gate.
+func (s *Service) vouch(ctx context.Context, tenant, username string) error {
+	done, err := s.enterVouch(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := s.checkTenant(ctx, tenant); err != nil {
-		return "", err
+		return err
 	}
+	return s.checkStanding(ctx, username)
+}
+
+// checkStanding asks user-management whether username holds both authorities now.
+func (s *Service) checkStanding(ctx context.Context, username string) error {
 	var standing model.PrincipalStandingChecker
 	if s.opts.Standing != nil {
 		standing = s.opts.Standing()
 	}
 	if standing == nil {
-		return "", model.ErrFleetEvidenceUnavailable
+		return model.ErrFleetEvidenceUnavailable
 	}
-	answer, err := standing.PrincipalStanding(ctx, []string{c.Username},
+	answer, err := standing.PrincipalStanding(ctx, []string{username},
 		[]string{string(auth.DeviceRead), string(auth.FleetExportEvidence)})
 	if err != nil {
-		return "", model.ErrFleetEvidenceUnavailable
+		return model.ErrFleetEvidenceUnavailable
 	}
-	if !answer[c.Username] {
-		return "", auth.ErrForbidden
+	if !answer[username] {
+		return auth.ErrForbidden
 	}
-	return tenant, nil
+	return nil
+}
+
+// enterVouch waits for one of the tenant's authPerTenant turns. The returned func gives
+// the turn back; a caller whose context ends while waiting is refused as unavailable.
+func (s *Service) enterVouch(ctx context.Context, tenant string) (func(), error) {
+	s.mu.Lock()
+	g := s.vouching[tenant]
+	if g == nil {
+		g = &vouchGate{slots: make(chan struct{}, authPerTenant)}
+		s.vouching[tenant] = g
+	}
+	g.refs++
+	s.mu.Unlock()
+	leave := func() {
+		s.mu.Lock()
+		if g.refs--; g.refs == 0 {
+			delete(s.vouching, tenant)
+		}
+		s.mu.Unlock()
+	}
+	select {
+	case g.slots <- struct{}{}:
+		return func() { <-g.slots; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, model.ErrFleetEvidenceUnavailable
+	}
 }
 
 // checkTenant waits up to lifecycleWait for a fresh answer that the tenant is active.
@@ -187,9 +259,17 @@ func (s *Service) lookup(ctx context.Context, token string) (string, error) {
 	return state, err
 }
 
-// Metadata answers the GraphQL field.
+// Metadata answers the GraphQL field. A malformed token is absent for every caller the
+// token alone authorizes, so it is answered before the remote half of the check.
 func (s *Service) Metadata(ctx context.Context, token string) (*Metadata, error) {
-	if _, err := s.authorize(ctx); err != nil {
+	tenant, username, err := s.claims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if core.ValidateToken(token) != nil {
+		return nil, nil
+	}
+	if err := s.vouch(ctx, tenant, username); err != nil {
 		return nil, err
 	}
 	state, err := s.lookup(ctx, token)
@@ -222,6 +302,15 @@ func (s *Service) admit(tenant string) bool {
 	return true
 }
 
+// busy reports, without taking anything, whether admit would refuse tenant now. It lets a
+// download that would be refused skip the remote checks; admit still decides.
+func (s *Service) busy(tenant string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, taken := s.exports[tenant]
+	return taken || len(s.exports) >= MaxActive
+}
+
 func (s *Service) release(tenant string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -246,6 +335,8 @@ func refusal(err error) (string, int) {
 		return model.ErrFleetEvidenceTooLarge.Error(), http.StatusRequestEntityTooLarge
 	case errors.Is(err, ErrBusy):
 		return ErrBusy.Error(), http.StatusTooManyRequests
+	case errors.Is(err, errRequestBody):
+		return errRequestBody.Error(), http.StatusBadRequest
 	default:
 		return model.ErrFleetEvidenceUnavailable.Error(), http.StatusServiceUnavailable
 	}
@@ -273,6 +364,13 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if r.ContentLength != 0 {
+			// Closing the connection is what keeps the refusal itself from waiting on the
+			// body: the server reads an unconsumed body only on a connection it reuses.
+			w.Header().Set("Connection", "close")
+			refuse(w, errRequestBody)
+			return
+		}
 		result, err := bearer.Authenticate(r)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -282,8 +380,23 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 		ctx := core.WithTenant(auth.WithClaims(r.Context(), result.Claims), result.Tenant)
 		ctx, cancel := context.WithTimeout(ctx, requestLimit)
 		defer cancel()
-		tenant, err := s.authorize(ctx)
+		// Everything the replica can refuse on its own is refused before the remote half of
+		// the check: the token's claims, a malformed change token, and a busy slot.
+		tenant, username, err := s.claims(ctx)
 		if err != nil {
+			refuse(w, err)
+			return
+		}
+		token := r.URL.Query().Get("token")
+		if core.ValidateToken(token) != nil {
+			refuse(w, ErrNotFound)
+			return
+		}
+		if s.busy(tenant) {
+			refuse(w, ErrBusy)
+			return
+		}
+		if err := s.vouch(ctx, tenant, username); err != nil {
 			refuse(w, err)
 			return
 		}
@@ -293,11 +406,11 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 			refuse(w, err)
 			return
 		}
-		s.download(ctx, w, tenant, r.URL.Query().Get("token"))
+		s.download(ctx, w, tenant, username, token)
 	})
 }
 
-func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, token string) {
+func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, username, token string) {
 	if !s.admit(tenant) {
 		refuse(w, ErrBusy)
 		return
@@ -329,9 +442,13 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, t
 		refuse(w, err)
 		return
 	}
-	// The last check before the first byte: a tenant deleted or fenced while this file was
-	// staged gets nothing.
+	// The last checks before the first byte: a tenant deleted or fenced, or a grant
+	// revoked, while this file was staged gets nothing.
 	if err := s.checkTenant(ctx, tenant); err != nil {
+		refuse(w, err)
+		return
+	}
+	if err := s.recheckStanding(ctx, tenant, username); err != nil {
 		refuse(w, err)
 		return
 	}
@@ -340,6 +457,16 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, t
 	w.Header().Set("Content-Length", strconv.FormatInt(file.written, 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = io.Copy(w, io.LimitReader(file.file, file.written))
+}
+
+// recheckStanding is the standing half of vouch again, under the tenant's gate.
+func (s *Service) recheckStanding(ctx context.Context, tenant, username string) error {
+	done, err := s.enterVouch(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return s.checkStanding(ctx, username)
 }
 
 // stage captures, commits, signs and stages the complete file. The capture's transaction

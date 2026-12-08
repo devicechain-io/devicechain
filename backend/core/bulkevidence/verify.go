@@ -118,6 +118,12 @@ func (s *bodyState) finish(t Trailer, expected Expected, trust *Trust, bodyBytes
 	if m.Version != Version || m.Algorithm != Algorithm {
 		return Result{}, fmt.Errorf("%w: unsupported manifest version or signature algorithm", ErrSchema)
 	}
+	// The writer's own invariant (SignedTrailer): nothing is signed before it was captured.
+	// Without it here, a retained retired key could date its signature inside its interval
+	// while the header claims a capture after its retirement.
+	if m.SignedAt < m.CapturedAt {
+		return Result{}, fmt.Errorf("%w: signed before captured", ErrSchema)
+	}
 	if trust != nil && (m.IssuerID != expected.IssuerID || m.IssuerID != trust.issuer) {
 		return Result{}, ErrIssuer
 	}
