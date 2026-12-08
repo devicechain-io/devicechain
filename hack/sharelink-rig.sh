@@ -1384,7 +1384,7 @@ flood() {
   t0="$(date -u +%s)"
   curl -s -K "$(winpath "$cfg")" >"$ev/$1.codes" || true
   t1="$(date -u +%s)"
-  hit="$(grep -n '^429$' "$ev/$1.codes" | head -1 | cut -d: -f1)"
+  hit="$(grep -n -m1 '^429$' "$ev/$1.codes" | cut -d: -f1)"
   if [[ -z "$hit" ]]; then tail -1 "$ev/$1.codes"; return 0; fi
   i="$(printf "%0${#n}d" "$hit")"
   cp "$ev/$1.fh-$i" "$ev/$1.h"
@@ -1630,7 +1630,7 @@ s_roll() {
     samples=$((samples + 1))
     [[ "$s" == "ready=true restarts=0"* ]] || notready=$((notready + 1))
     if ((overlap == 0)) && [[ -n "$(k -n "$namespace" get pods -l "$sel" -o json 2>/dev/null | jq -r --arg t ":$target_tag" \
-      '.items[] | select(.spec.containers[0].image | endswith($t)) | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name' | head -1)" ]]; then
+      '.items[] | select(.spec.containers[0].image | endswith($t)) | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name')" ]]; then
       overlap=1
       refresh_token
       during="$(old_pod_share)"
