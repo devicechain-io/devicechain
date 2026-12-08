@@ -156,6 +156,136 @@ func TestAnUpgradeWithoutValuesCarriesTheRecordedOverlay(t *testing.T) {
 	}
 }
 
+func TestEvidenceAndShareLinkTuningSurvivesUpgrade(t *testing.T) {
+	t.Parallel()
+	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
+functionalAreas:
+  device-management:
+    evidenceSpoolMiB: 1024
+  dashboard-management:
+    shareLinks:
+      tenants: [acme, west]
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := chartForTest(t)
+	st := persistenceState(false, false, "default")
+	st.Evolving = true
+	st.TrustedProxies = []string{"10.244.0.0/16"}
+	_, before, err := releaseValues(t.Context(), ch, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyUpgradeValuesOverlay(st, declarationWithOverlay(t, overlay), UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	vals, after, err := releaseValues(t.Context(), ch, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Error("pod-local tuning changed the instance config read by older pods")
+	}
+	manifest, err := renderChartClientSide(t.Context(), ch, vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range spoolFindings(t, manifest, 1024) {
+		t.Error(finding)
+	}
+	checkShareLinkTenantEnv(t, manifest, "acme,west")
+}
+
+func TestChartShareLinkTenantsIsOptInAndPreservesExtraEnv(t *testing.T) {
+	t.Parallel()
+	off, err := renderChart(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShareLinkTenantEnv(t, off, "")
+	dash := map[string]interface{}{"shareLinks": map[string]interface{}{"tenants": []interface{}{}}}
+	values := map[string]interface{}{"functionalAreas": map[string]interface{}{"dashboard-management": dash}}
+	empty, err := renderChart(t, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty != off {
+		t.Error("an empty share-links list changed the default manifest")
+	}
+
+	dash["extraEnv"] = []interface{}{map[string]interface{}{"name": "DC_DASHBOARD_SHARE_LINK_TENANTS", "value": "legacy"}}
+	legacy, err := renderChart(t, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShareLinkTenantEnv(t, legacy, "legacy")
+	dash["shareLinks"] = map[string]interface{}{"tenants": []interface{}{"acme", "west"}}
+	both, err := renderChart(t, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if both != legacy {
+		t.Error("a typed tenant list changed the manifest with an existing raw Helm env entry")
+	}
+}
+
+func checkShareLinkTenantEnv(t *testing.T, manifest, want string) {
+	t.Helper()
+	var got []string
+	for _, doc := range splitManifests(manifest) {
+		if !strings.Contains(doc, "kind: Deployment") {
+			continue
+		}
+		var deployment appsv1.Deployment
+		if err := yaml.Unmarshal([]byte(doc), &deployment); err != nil {
+			t.Fatal(err)
+		}
+		for _, container := range deployment.Spec.Template.Spec.Containers {
+			for _, env := range container.Env {
+				if env.Name != "DC_DASHBOARD_SHARE_LINK_TENANTS" {
+					continue
+				}
+				if !strings.HasSuffix(deployment.Name, "dashboard-management") {
+					t.Errorf("share-link tenants reached %s", deployment.Name)
+				}
+				got = append(got, env.Value)
+			}
+		}
+	}
+	if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0] != want) {
+		t.Errorf("share-link tenant env values = %q, want %q", got, want)
+	}
+}
+
+func TestEvidenceAndShareLinkTuningTypes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, area, setting, key string
+	}{
+		{"spool below minimum", "device-management", "evidenceSpoolMiB: 287", "evidenceSpoolMiB"},
+		{"spool above maximum", "device-management", "evidenceSpoolMiB: 65537", "evidenceSpoolMiB"},
+		{"fractional spool", "device-management", "evidenceSpoolMiB: 288.5", "evidenceSpoolMiB"},
+		{"tenant scalar", "dashboard-management", "shareLinks: {tenants: acme}", "tenants"},
+		{"numeric tenant", "dashboard-management", "shareLinks: {tenants: [42]}", "tenants"},
+		{"comma in tenant", "dashboard-management", "shareLinks: {tenants: ['acme,west']}", "tenants"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "functionalAreas:\n  " + tc.area + ":\n    " + tc.setting + "\n"
+			_, err := LoadValuesOverlay([]string{writeOverlayFile(t, "invalid.yaml", body)})
+			if err == nil || !strings.Contains(err.Error(), "chart's values schema") || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("expected chart schema to refuse %s, got %v", tc.setting, err)
+			}
+		})
+	}
+	for _, size := range []string{"288", "65536"} {
+		body := "functionalAreas:\n  device-management:\n    evidenceSpoolMiB: " + size + "\n"
+		if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "bound.yaml", body)}); err != nil {
+			t.Errorf("spool bound %s was refused: %v", size, err)
+		}
+	}
+}
+
 // --values replaces the recorded overlay as a whole; it is not merged into it.
 func TestValuesReplacesTheRecordedOverlay(t *testing.T) {
 	recorded := loadTuning(t)
@@ -211,6 +341,8 @@ func TestARefusedKeyIsNamedAndRefusedBeforeAnyChange(t *testing.T) {
 		"ingress.host":        "ingress:\n  host: evil.example\n",
 		"ingress.tls.enabled": "ingress:\n  tls:\n    enabled: false\n",
 		"functionalAreas.device-management.extraEnv":              "functionalAreas:\n  device-management:\n    extraEnv:\n      - name: X\n        value: y\n",
+		"functionalAreas.dashboard-management.extraEnv":           "functionalAreas:\n  dashboard-management:\n    extraEnv:\n      - name: DC_DASHBOARD_SHARE_LINK_TENANTS\n        value: acme\n",
+		"functionalAreas.dashboard-management.shareLinks.epoch":   "functionalAreas:\n  dashboard-management:\n    shareLinks:\n      epoch: 2\n",
 		"functionalAreas.event-management.replicas":               "functionalAreas:\n  event-management:\n    replicas: 1\n",
 		"functionalAreas.lwm2m-ingest.config.security.identities": "functionalAreas:\n  lwm2m-ingest:\n    config:\n      security:\n        identities: []\n",
 		"securityContext.runAsUser":                               "securityContext:\n  runAsUser: 0\n",

@@ -99,6 +99,8 @@ An overlay may set only the values below. Anything else is refused.
 | `functionalAreas.<area>.replicas`, `.strategy`, `.resources`, `.measuredRequests`, `.goMemLimitPercent`, `.memoryLimitFloor`, `.memoryLimitFloorWithEnvelopes`, `.gogc`, `.goMemLimit`, `.avoidEventStorePrimary`, `.eventPathSpread` | The same, for one area |
 | `functionalAreas.<area>.config` | That area's own configuration. An unknown key stops the service at startup |
 | `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce` (the default) or `observe`: whether user-management only records a shared-secret service-token request that asks for more than its caller may hold, or refuses it (the area-bound mint always refuses) (see [Production hardening](./production-hardening.md#service-token-ceiling)). user-management only |
+| `functionalAreas.device-management.evidenceSpoolMiB` | Size, in MiB, of the scratch volume a signed bulk-change evidence download is staged in (288 to 65536, default 320). device-management only |
+| `functionalAreas.dashboard-management.shareLinks.tenants` | The tenant tokens allowed to use public dashboard share links, as a list. Empty (the default) leaves them off. Enable them only after an upgrade to the release that brings them has finished on every pod. dashboard-management only |
 | `functionalAreas.<area>.profiler.enabled`, `.blockRate`, `.mutexFraction` | The diagnostic profiling listener, off by default (see [Observability](./observability.md)). Its `address` is not tunable |
 | `frontend.replicas`, `frontend.resources` | The console's pods |
 | `metrics.alerts`, `metrics.grafanaDashboards` | Alerting rules and dashboards |

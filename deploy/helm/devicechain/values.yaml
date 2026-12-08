@@ -2215,6 +2215,8 @@ functionalAreas:
     #                         # adds no latency.
   dashboard-management:
     config: {}
+    shareLinks:
+      tenants: []
   command-delivery:
     config: {}
   notification-management:
