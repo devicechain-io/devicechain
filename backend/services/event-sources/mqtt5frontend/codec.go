@@ -22,11 +22,14 @@ import (
 // body handed to paho's per-packet Unpack.
 
 var (
-	errMalformed   = errors.New("malformed packet")
-	errProtocol    = errors.New("protocol error")
-	errQuota       = errors.New("packet exceeds the filter count limit")
-	errTooLarge    = errors.New("packet exceeds the maximum packet size")
-	errNotVersion5 = errors.New("protocol version is not 5")
+	errMalformed        = errors.New("malformed packet")
+	errProtocol         = errors.New("protocol error")
+	errQuota            = errors.New("packet exceeds a decoding quota")
+	errTooLarge         = errors.New("packet exceeds the maximum packet size")
+	errNotVersion5      = errors.New("protocol version is not 5")
+	errEnhancedAuth     = errors.New("enhanced authentication is unsupported")
+	errTopicNameLimit   = errors.New("topic name exceeds the size limit")
+	errTopicFilterLimit = errors.New("topic filter exceeds the size limit")
 )
 
 const maxRemainingLength = (1 << 28) - 1
@@ -88,6 +91,10 @@ func readPacket(r *bufio.Reader, maxSize uint32) (incomingPacket, error) {
 	}
 	cp := packets.NewControlPacket(typ)
 	cp.Flags = flags
+	// MQTT 5 allows a zero-length DISCONNECT to imply Normal Disconnection.
+	if typ == packets.DISCONNECT && len(body) == 0 {
+		return incomingPacket{ControlPacket: cp}, nil
+	}
 	if typ == packets.PUBLISH {
 		p := cp.Content.(*packets.Publish)
 		p.QoS = (flags >> 1) & 0x3

@@ -92,6 +92,7 @@ type Server struct {
 	tenantBudgets   map[string]*tenantBudget
 	subscriptions   int
 	sources         map[netip.Addr]sourceBudget
+	sourceSeq       uint64
 	lastPrune       time.Time
 	ln              net.Listener
 	closed          bool
@@ -101,50 +102,97 @@ type Server struct {
 type sourceBudget struct {
 	tokens int
 	last   time.Time
+	used   uint64 // admission order, for least-recently-used eviction
 }
 
-// allowSource requires mu. Bound both the per-IP burst and the population of the table.
-func (s *Server) allowSource(addr net.Addr, now time.Time) bool {
+// sourceIPv6Prefix is how much of an IPv6 peer address names one source. A single subscriber is
+// commonly delegated a /64 or more, so keying by the full address would hand one peer a burst per
+// address and let it fill the table.
+const sourceIPv6Prefix = 64
+
+// sourceKey is the admission key: the IPv4 address, or the IPv6 /64 the address is in.
+//
+// It is the TCP peer address. The listener has no trusted-proxy notion (no PROXY protocol and no
+// forwarded source), so behind a shared L4 proxy or NAT every client shares one key and one
+// burst, and one unauthenticated peer can spend it for all of them. Do not put this listener
+// behind a shared proxy without per-client limits enforced at that proxy.
+func sourceKey(addr net.Addr) (netip.Addr, bool) {
 	peer, err := netip.ParseAddrPort(addr.String())
 	if err != nil {
+		return netip.Addr{}, false
+	}
+	ip := peer.Addr().Unmap().WithZone("")
+	if ip.Is6() {
+		ip = netip.PrefixFrom(ip, sourceIPv6Prefix).Masked().Addr()
+	}
+	return ip, true
+}
+
+// allowSource requires mu. Bound both the per-source burst and the population of the table.
+func (s *Server) allowSource(addr net.Addr, now time.Time) bool {
+	ip, ok := sourceKey(addr)
+	if !ok {
 		return false
 	}
 	if now.Sub(s.lastPrune) >= sourceIdleTTL {
-		for ip, budget := range s.sources {
+		for key, budget := range s.sources {
 			if now.Sub(budget.last) >= sourceIdleTTL {
-				delete(s.sources, ip)
+				delete(s.sources, key)
 			}
 		}
 		s.lastPrune = now
 	}
-	ip := peer.Addr().Unmap()
 	budget, seen := s.sources[ip]
 	if !seen {
-		if len(s.sources) >= maxAdmissionSources {
+		if len(s.sources) >= maxAdmissionSources && !s.evictReplenishedSource(now) {
 			return false
 		}
 		budget = sourceBudget{tokens: sourceConnectBurst, last: now}
 	}
-	refill := min(now.Sub(budget.last)/sourceRefillInterval, sourceConnectBurst)
-	if refill > 0 {
-		budget.tokens = min(sourceConnectBurst, budget.tokens+int(refill))
-		budget.last = now
-	}
+	budget.refill(now)
 	if budget.tokens == 0 {
 		return false
 	}
 	budget.tokens--
+	s.sourceSeq++
+	budget.used = s.sourceSeq
 	s.sources[ip] = budget
 	return true
 }
 
+func (b *sourceBudget) refill(now time.Time) {
+	refill := min(now.Sub(b.last)/sourceRefillInterval, sourceConnectBurst)
+	if refill > 0 {
+		b.tokens = min(sourceConnectBurst, b.tokens+int(refill))
+		b.last = now
+	}
+}
+
+// evictReplenishedSource requires mu. It drops the least recently admitted source whose bucket has
+// refilled, so a full table makes room for a new source without forgetting any source that is still
+// spending its burst (forgetting it would hand that source a fresh one).
+func (s *Server) evictReplenishedSource(now time.Time) bool {
+	var victim netip.Addr
+	var oldest uint64
+	found := false
+	for key, budget := range s.sources {
+		budget.refill(now)
+		if budget.tokens == sourceConnectBurst && (!found || budget.used < oldest) {
+			victim, oldest, found = key, budget.used, true
+		}
+	}
+	if found {
+		delete(s.sources, victim)
+	}
+	return found
+}
+
 // refundSource needs s.mu. Only authenticated connections release their burst token.
 func (s *Server) refundSource(addr net.Addr) {
-	peer, err := netip.ParseAddrPort(addr.String())
-	if err != nil {
+	ip, ok := sourceKey(addr)
+	if !ok {
 		return
 	}
-	ip := peer.Addr().Unmap()
 	if budget, ok := s.sources[ip]; ok {
 		budget.tokens = min(budget.tokens+1, sourceConnectBurst)
 		s.sources[ip] = budget

@@ -34,6 +34,7 @@ type conn struct {
 	candidateID       string
 	budget            *tenantBudget
 	subscriptionCount int
+	subscriptionOps   opBucket
 	connectedAt       time.Time
 	finished          chan struct{}
 	clientID          string
@@ -68,6 +69,11 @@ func (c *conn) connect() (time.Duration, bool) {
 	s := c.s
 	deadline := time.Now().Add(s.cfg.ConnectTimeout)
 	_ = c.nc.SetDeadline(deadline)
+	// The first packet must be CONNECT. Judge it on the fixed header's first byte, before its
+	// Remaining Length is read or any body is buffered and decoded on an unauthenticated socket.
+	if first, err := c.br.Peek(1); err != nil || first[0]>>4 != packets.CONNECT {
+		return 0, false
+	}
 	cp, err := readPacket(c.br, s.cfg.MaxPacketSize)
 	if errors.Is(err, errNotVersion5) {
 		// A 3.1.1/3.1 client: answer in ITS protocol (CONNACK return code 1, unacceptable protocol
@@ -93,6 +99,12 @@ func (c *conn) connect() (time.Duration, bool) {
 	switch {
 	case errors.Is(err, errProtocol):
 		return refuse(packets.ConnackProtocolError, "")
+	case errors.Is(err, errEnhancedAuth):
+		// Refused by property PRESENCE: an empty Authentication Method, or Authentication Data
+		// without one, is still a request for enhanced authentication.
+		return refuse(packets.ConnackBadAuthenticationMethod, "")
+	case errors.Is(err, errQuota):
+		return refuse(packets.ConnackQuotaExceeded, "")
 	case err != nil || cp.Type != packets.CONNECT:
 		return 0, false
 	}
@@ -234,6 +246,15 @@ func (c *conn) readLoop(deadline time.Duration) {
 		case errors.Is(err, errQuota):
 			c.disconnect(0x97) // Quota exceeded
 			return
+		case errors.Is(err, errTopicNameLimit):
+			c.disconnect(packets.DisconnectTopicNameInvalid)
+			return
+		case errors.Is(err, errTopicFilterLimit):
+			c.disconnect(packets.DisconnectTopicFilterInvalid)
+			return
+		case errors.Is(err, errEnhancedAuth):
+			c.disconnect(packets.DisconnectProtocolError) // a second CONNECT
+			return
 		case err != nil:
 			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 				c.disconnect(0x8D) // Keep Alive timeout
@@ -329,6 +350,10 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 }
 
 func (c *conn) onSubscribe(in *packets.Subscribe) {
+	if !c.chargeSubscriptionOps(len(in.Subscriptions)) {
+		c.disconnect(0x97) // Quota exceeded
+		return
+	}
 	ack := packets.NewControlPacket(packets.SUBACK)
 	sa := ack.Content.(*packets.Suback)
 	sa.PacketID = in.PacketID
@@ -413,6 +438,10 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 }
 
 func (c *conn) onUnsubscribe(in *packets.Unsubscribe) {
+	if !c.chargeSubscriptionOps(len(in.Topics)) {
+		c.disconnect(0x97) // Quota exceeded
+		return
+	}
 	ack := packets.NewControlPacket(packets.UNSUBACK)
 	ua := ack.Content.(*packets.Unsuback)
 	ua.PacketID = in.PacketID

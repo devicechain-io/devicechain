@@ -53,7 +53,7 @@ func decodeForwardedProperties(header string) ([]byte, error) {
 	if err != nil {
 		return nil, errMalformed
 	}
-	props, err := checkPropertyFields(data, packets.PUBLISH, false)
+	props, err := new(propertyBudget).checkFields(data, packets.PUBLISH, false)
 	if err != nil {
 		return nil, err
 	}

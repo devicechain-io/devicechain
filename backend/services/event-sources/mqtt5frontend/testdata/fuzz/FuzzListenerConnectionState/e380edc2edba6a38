@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("1B2Brc$yc2x,82!")
