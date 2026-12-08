@@ -1,0 +1,110 @@
+/* Copyright The DeviceChain Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+
+:root {
+  font-family: system-ui, sans-serif;
+  color: #17283b;
+  background: #eef3f7;
+}
+
+body {
+  margin: 0;
+}
+
+.share-page {
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+
+.share-header, .share-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.share-header {
+  justify-content: space-between;
+  margin-bottom: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.share-header h1 {
+  margin: 0;
+}
+
+.share-actions label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.share-actions button, .share-actions select {
+  border: 1px solid #74899e;
+  border-radius: 0.35rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  padding: 0.4rem 0.65rem;
+}
+
+.share-grid {
+  display: grid;
+  grid-auto-rows: minmax(2px, auto);
+  row-gap: 0.35rem;
+}
+
+.share-widget {
+  background: #fff;
+  border: 1px solid #d2dee9;
+  border-radius: 0.55rem;
+  margin-inline: 0.25rem;
+  min-width: 0;
+  padding: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.share-widget h2, .share-widget p, .share-widget figure {
+  margin: 0 0 0.35rem;
+}
+
+.share-widget h2 {
+  font-size: 1.05rem;
+}
+
+.share-label {
+  white-space: pre-wrap;
+}
+
+.share-value strong {
+  font-size: 1.65rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-widget svg, .share-widget meter {
+  display: block;
+  width: 100%;
+}
+
+.share-widget svg {
+  max-height: 12rem;
+  background: #f3f7fa;
+}
+
+.share-widget figcaption {
+  color: #415469;
+  margin-top: 0.45rem;
+  font-size: 0.85rem;
+}
+
+.share-legend {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  gap: 0.75rem;
+}
+
+.share-legend li {
+  border-left: 0.25rem solid;
+  padding-left: 0.35rem;
+}

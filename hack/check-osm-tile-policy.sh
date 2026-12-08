@@ -31,8 +31,8 @@
 # as deployment config; and the same tag (or a `referrerPolicy`) set at runtime
 # from the frontend source.
 #
-# ONE deliberate exemption, and it is narrow on purpose. The single sign-on
-# return pages (/login/sso/complete for the console, /dash/sso/complete for the
+# TWO deliberate exemptions, and they are narrow on purpose. The first: the
+# single sign-on return pages (/login/sso/complete for the console, /dash/sso/complete for the
 # standalone viewer) arrive with a one-time code in their address, so they
 # forbid the Referer — nginx sends the header from an EXACT-MATCH location for
 # each path, and each app's SSO module adds the meta tag at runtime. That is
@@ -48,6 +48,14 @@
 #     while each still leaves its page with window.location.replace. The same
 #     code in any other file — including a file of the same name elsewhere —
 #     still fails.
+#
+# The second: the anonymous share-link viewer, /dash/share.html. Its credential
+# is in the URL fragment, so nginx forbids the Referer on that one document
+# (the response header only — no meta tag, no runtime code, so nothing in
+# META_EXEMPT_FILES). It is safe for the same reason: a share link cannot carry
+# a map widget (the server's share payload refuses them) and the page's own
+# code has no map renderer, so it never fetches a tile. Same pin: an
+# exact-match location for exactly that path, in the one nginx file.
 #
 # The policy's other standing obligation — never pre-seed, bulk-fetch or
 # archive tiles — is not mechanically checkable and is deliberately not
@@ -95,12 +103,12 @@ META_PATTERN='<meta[^>]+name=["'"'"']?referrer'
 RUNTIME_PATTERN="[\"'\`]referrer[\"'\`]|$HEADER_PATTERN"
 
 # The nginx file the exempt locations may live in, and the locations: exact
-# matches (`=`) for the two SSO return paths, nothing else. Compared after
+# matches (`=`) for the two SSO return paths and the share viewer, nothing else. Compared after
 # whitespace is collapsed, so `location  =  /x` is the same block and
 # `location =/x` (a different spelling nginx also accepts) is NOT exempt — the
 # guard fails closed on it rather than parsing nginx's grammar in full.
 NGINX_CONF='frontend/deploy/nginx.conf'
-EXEMPT_LOCATIONS=('location = /login/sso/complete' 'location = /dash/sso/complete')
+EXEMPT_LOCATIONS=('location = /login/sso/complete' 'location = /dash/sso/complete' 'location = /dash/share.html')
 
 # The modules that add the meta tag to an SSO return page, and the call each
 # must still contain for its exemption to hold: the full navigation that throws
@@ -179,12 +187,12 @@ scan() {
     grep -niE "$META_PATTERN" "$f" 2>/dev/null | sed "s|^|$f:|" || true
   done
 
-  # The runtime route. Tests are skipped — they query for the tag to prove it is
+  # The runtime route. Tests (unit and Playwright *.e2e.*) are skipped — they query for the tag to prove it is
   # there, and they do not ship — as are build output and dependencies.
   local hits line file rel exempt_ok
   hits="$(grep -rniE --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
     --include='*.mjs' --include='*.cjs' --include='*.html' \
-    --exclude='*.test.*' --exclude='*.spec.*' \
+    --exclude='*.test.*' --exclude='*.spec.*' --exclude='*.e2e.*' \
     --exclude-dir=node_modules --exclude-dir=dist \
     "$RUNTIME_PATTERN" "${srcs[@]}" 2>/dev/null || true)"
   while IFS= read -r line; do
@@ -277,6 +285,10 @@ $HDR
   location  =  /dash/sso/complete {
 $HDR
     try_files /dash/index.html =404;
+  }
+  location = /dash/share.html {
+$HDR
+    try_files \$uri =404;
   }"
   printf '%s\n' "$SSO_MODULE" >"$tmp/frontend/apps/console/src/lib/sso.ts"
   printf '%s\n' "$SSO_MODULE" >"$tmp/frontend/apps/dashboard/src/sso.ts"
@@ -286,6 +298,7 @@ $HDR
   #    real config and must fail on its own. A map route — the app's own pages,
   #    where tiles load — given the header:
   for loc in 'location = /alarms {' 'location = /dash/ {' 'location /dash/ {' \
+    'location /dash/share.html {' 'location = /dash/share {' 'location ~ ^/dash/share {' \
     'location /login/ {' 'location /login/sso/complete {' 'location ~ ^/login/sso/complete {' \
     'location = /login/sso/complete/ {' 'location =/login/sso/complete {'; do
     nginx_conf "  $loc
@@ -343,7 +356,7 @@ $HDR
     mv "$tmp/$d.gone" "$tmp/$d"
   done
 
-  echo "self-test passed: fires on a header, a meta tag and a runtime referrer; exempts exactly the SSO return locations and modules, and no widening of them; quiet on a clean tree; errors on a missing target"
+  echo "self-test passed: fires on a header, a meta tag and a runtime referrer; exempts exactly the SSO return locations and modules and the share viewer location, and no widening of them; quiet on a clean tree; errors on a missing target"
   exit 0
 fi
 

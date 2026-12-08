@@ -42,7 +42,8 @@ describe('the console cannot be framed by another site', () => {
   // headers unless it is named here as exempt — the dashboard viewer, and the immutable
   // asset tree, which never serves HTML (a miss there is a 404, never the index).
   it('every location outside the exempt set carries them', () => {
-    const exempt = new Set([...DASH, '= /dash', '/_app/']);
+    // The public share document has its own stricter policy, tested in dashboard.
+    const exempt = new Set([...DASH, '= /dash', '/_app/', '= /dash/share.html']);
     for (const m of exempt) body(m); // an exemption for a location that is gone is stale
     for (const [m, b] of locations()) {
       if (exempt.has(m)) continue;

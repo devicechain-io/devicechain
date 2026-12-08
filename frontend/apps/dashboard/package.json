@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "pretest": "node ../../scripts/build-packages.mjs",
     "test": "vitest run",
+    "pretest:share": "node ../../scripts/build-packages.mjs",
+    "test:share": "vite build && playwright test",
     "lint": "eslint \"src/**/*.{ts,tsx}\""
   },
   "dependencies": {
@@ -34,6 +36,7 @@
     "@babel/eslint-parser": "^8.1.5",
     "@babel/preset-react": "^8.1.5",
     "@babel/preset-typescript": "^8.1.5",
+    "@playwright/test": "1.65.2",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

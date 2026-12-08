@@ -1,0 +1,2 @@
+# The share viewer gate's output (playwright.config.ts outputDir): traces of failed runs.
+test-results/
