@@ -29,7 +29,9 @@ const board = {
         title: markup('Card title'), subtitle: markup('Subtitle'), label: markup('Label'), unit: markup('Unit'),
       } },
       { id: 'gauge', type: 'gauge', layout: layout(2), series: [seriesId], options: { min: 0, max: 10 } },
-      { id: 'chart', type: 'timeseries-chart', layout: layout(3), series: [seriesId], options: { showLegend: true } },
+      { id: 'chart', type: 'timeseries-chart', layout: layout(3), series: [seriesId], options: {
+        showLegend: true, unit: markup('Chart unit'),
+      } },
     ],
   },
 };
@@ -135,6 +137,8 @@ test('renders author-supplied markup as literal text', async ({ page }) => {
   for (const value of ['Dashboard title', 'Label text', 'Card title', 'Subtitle', 'Label', 'Unit']) {
     await expect(page.getByText(markup(value), { exact: true })).toBeVisible();
   }
+  // The chart's unit is rendered by its own path, in the figure caption beside the value range.
+  await expect(page.locator('figcaption p').first()).toHaveText(`6 – 7 ${markup('Chart unit')}`);
   await expect(page.locator('[data-author-markup]')).toHaveCount(0);
   await expect(page.getByRole('meter')).toHaveAttribute('value', '7');
   await expect(page.locator('svg polyline')).toBeVisible();
