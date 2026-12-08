@@ -624,7 +624,9 @@ func TestTheRunStartsWithThePlanTheScreensSettled(t *testing.T) {
 	}), full)
 	waitFor(t, "the welcome screen", h.out, screenShows(h.out, welcomeNoChanges))
 	h.press("\r")
-	waitFor(t, "the failure", h.out, screenShows(h.out, "Continue (unavailable)"))
+	// Continue is also "(unavailable)" while the checks run, so wait for the settled tally:
+	// keys sent into the running screen are ignored, and Recheck must have finished.
+	waitFor(t, "the failure", h.out, screenShows(h.out, "Preflight: 1 failure"))
 	if started.Load() || original.Load() {
 		t.Fatal("the run started before Continue")
 	}
