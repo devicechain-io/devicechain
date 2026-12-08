@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,8 +41,17 @@ func judgeEvidenceInterrupted(exitCode int, before, after []byte) error {
 	return nil
 }
 
+// evidencePurgedBody is the whole body of device-management's purge refusal, as
+// http.Error writes it: the code and one LF, nothing before or after.
+const evidencePurgedBody = "EVIDENCE_PURGED\n"
+
+// evidencePurgedReadLimit bounds the probe's read of the refusal. It is well
+// past the expected body, so a body that exceeds it is a different answer, not a
+// truncated right one.
+const evidencePurgedReadLimit = 4 << 10
+
 func judgeEvidencePurged(status int, body string) error {
-	if status != http.StatusGone || strings.TrimSpace(body) != "EVIDENCE_PURGED" {
+	if status != http.StatusGone || body != evidencePurgedBody {
 		return fmt.Errorf("wanted HTTP 410 EVIDENCE_PURGED, got HTTP %d with %q", status, body)
 	}
 	return nil
@@ -134,9 +145,14 @@ func bcEvidencePurged(ctx context.Context, argv []string, stdout io.Writer) erro
 		return err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 256))
+	// Read the whole body, bounded: a prefix that looks right says nothing about
+	// what follows it.
+	body, err := io.ReadAll(io.LimitReader(response.Body, evidencePurgedReadLimit+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > evidencePurgedReadLimit {
+		return failWith(exitMismatch, "wanted HTTP 410 EVIDENCE_PURGED, got HTTP %d with a body over %d bytes", response.StatusCode, evidencePurgedReadLimit)
 	}
 	if err := judgeEvidencePurged(response.StatusCode, string(body)); err != nil {
 		return failWith(exitMismatch, "%w", err)
@@ -146,17 +162,33 @@ func bcEvidencePurged(ctx context.Context, argv []string, stdout io.Writer) erro
 }
 
 // evidenceSignatureFlip returns a copy of bundle with one bit of its last
-// signature changed. Framing is untouched, so only the signature check can
-// refuse it.
+// signature changed. The bit is flipped in the decoded signature, which is then
+// encoded again: flipping a bit of the base64url text can leave the alphabet
+// ("A" becomes "@"), and a signature that does not decode is refused as
+// malformed before it is ever verified. Framing is untouched, so only the
+// signature check can refuse the result.
 func evidenceSignatureFlip(bundle []byte) ([]byte, error) {
 	const field = `"signature":"`
 	at := bytes.LastIndex(bundle, []byte(field))
-	if at < 0 || at+len(field) >= len(bundle) {
+	if at < 0 {
 		return nil, fmt.Errorf("evidence has no signature to tamper with")
 	}
-	tampered := bytes.Clone(bundle)
-	tampered[at+len(field)] ^= 1
-	return tampered, nil
+	start := at + len(field)
+	end := bytes.IndexByte(bundle[start:], '"')
+	if end < 0 {
+		return nil, fmt.Errorf("evidence has no signature to tamper with")
+	}
+	end += start
+	encoded := string(bundle[start:end])
+	signature, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(signature) != ed25519.SignatureSize || base64.RawURLEncoding.EncodeToString(signature) != encoded {
+		return nil, fmt.Errorf("evidence signature is not an unpadded base64url Ed25519 signature")
+	}
+	signature[0] ^= 1
+	tampered := make([]byte, 0, len(bundle))
+	tampered = append(tampered, bundle[:start]...)
+	tampered = append(tampered, base64.RawURLEncoding.EncodeToString(signature)...)
+	return append(tampered, bundle[end:]...), nil
 }
 
 // judgeEvidenceControls runs the bundle judge against the real bundle and

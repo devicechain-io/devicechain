@@ -4893,13 +4893,59 @@ evidence_wait_file() {
   done
 }
 
+# The spool unlinks each file the moment it creates it and writes through the open descriptor, so
+# its directory lists nothing while a download is staged: counting directory entries reads 0 during
+# every live transfer. What the spool holds is what the pod's processes have open in it. Both halves
+# are summed: the named files in the volume (a file the spool failed to unlink, or one left behind)
+# and the unlinked ones still open, each inode once however many descriptors share it.
+evidence_spool_bytes() {
+  local node="$1" uid="$2" named held
+  named="$(docker exec "$node" find "/var/lib/kubelet/pods/$uid/volumes/kubernetes.io~empty-dir/evidence-spool" \
+    -maxdepth 1 -type f -printf '%s\n' | awk '{sum += $1} END {print sum+0}')" || return 1
+  held="$(docker exec "$node" bash -c "$evidence_spool_fds_script" evidence-spool-fds "$uid" | evidence_spool_sum)" || return 1
+  echo $((named + held))
+}
+
+# Run on the kind node as root: every descriptor the pod's processes hold into a dc-evidence-spool
+# directory, as "<dev>:<inode> TAB <size> TAB <link target>", then "pids <n>". The pod's processes are
+# the ones whose cgroup names the pod UID (cgroupfs spells it with dashes, systemd with underscores).
+# The link target is matched by directory name, not by the configured path: the kernel reports the
+# mount's real path, which differs from DC_EVIDENCE_SPOOL_DIR wherever /var/run is a symlink to /run.
+# shellcheck disable=SC2016 # expanded by the node's bash, not this one
+evidence_spool_fds_script='uid="$1"; alt="${uid//-/_}"; n=0
+for cg in /proc/[0-9]*/cgroup; do
+  grep -qe "pod$uid" -e "pod$alt" "$cg" 2>/dev/null || continue
+  pid="${cg#/proc/}"; pid="${pid%/cgroup}"
+  n=$((n + 1))
+  for fd in /proc/"$pid"/fd/*; do
+    target="$(readlink "$fd" 2>/dev/null)" || continue
+    case "$target" in */dc-evidence-spool/*) ;; *) continue ;; esac
+    st="$(stat -L -c "%d:%i %s" "$fd" 2>/dev/null)" || continue
+    printf "%s\t%s\t%s\n" "${st%% *}" "${st#* }" "$target"
+  done
+done
+printf "pids %s\n" "$n"'
+
+# evidence_spool_sum reads evidence_spool_fds_script's output and prints the bytes held by unlinked
+# spool files. Pure, so the selftest can feed it. It fails, rather than reading 0, when no process of
+# the pod was found or a line is not the script's shape: "nothing found" must never read as "empty".
+evidence_spool_sum() {
+  awk -F'\t' '
+    /^pids [0-9]+$/ { pids = substr($0, 6) + 0; npids++; next }
+    NF == 3 && $1 ~ /^[0-9]+:[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      if ($3 ~ /\/dc-evidence-spool\/dc-bulk-evidence-[^\/]* \(deleted\)$/ && !($1 in held)) { held[$1] = 1; sum += $2 }
+      next
+    }
+    { bad = 1 }
+    END { if (bad || npids != 1 || pids < 1) exit 1; print sum + 0 }'
+}
+
 evidence_sample() {
   local node="$1" uid="$2" phase="$3" memory spool db
   memory="$(kubectl --context "$kube_context" get --raw "/api/v1/nodes/$node/proxy/stats/summary" |
     jq -ce --arg uid "$uid" '.pods[] | select(.podRef.uid == $uid) | .memory |
       select(.usageBytes > 0) | {usageBytes, workingSetBytes, rssBytes, time}')" || return 1
-  spool="$(docker exec "$node" find "/var/lib/kubelet/pods/$uid/volumes/kubernetes.io~empty-dir/evidence-spool" \
-    -maxdepth 1 -type f -printf '%s\n' | awk '{sum += $1} END {print sum+0}')" || return 1
+  spool="$(evidence_spool_bytes "$node" "$uid")" || return 1
   db="$(bc_sql "SELECT json_build_object(
     'xact_commit', xact_commit, 'xact_rollback', xact_rollback, 'blks_read', blks_read, 'blks_hit', blks_hit,
     'tup_returned', tup_returned, 'tup_fetched', tup_fetched, 'tup_inserted', tup_inserted, 'tup_updated', tup_updated,
@@ -7274,6 +7320,27 @@ selftest_bulkchange() {
   grep -qF "SingletonPass(ctx, \"$bc_maint_lock\"" "$repo_root/backend/services/device-management/model/api_fleet_retention.go" ||
     fail "SELF-TEST FAILED: the bulk-change maintenance pass no longer takes '$bc_maint_lock', so the repair control would hold a lock nothing asks for"
   note "the priors and report exports read what the verdicts need, and the repair control holds the pass's own lock ✓"
+
+  # The spool measurement. The spool unlinks its files, so a staged download is visible only as an
+  # open descriptor: one held by two descriptors counts once, a named file is the directory scan's
+  # and not this one's, and nothing outside a dc-evidence-spool directory counts. No process found,
+  # or output not the node script's shape, must fail rather than read as an empty spool.
+  local fds held
+  fds="$(printf '%s\t%s\t%s\n' \
+    '64:101' 4096 '/run/dc-evidence-spool/dc-bulk-evidence-1 (deleted)' \
+    '64:101' 4096 '/run/dc-evidence-spool/dc-bulk-evidence-1 (deleted)' \
+    '64:102' 100 '/var/run/dc-evidence-spool/dc-bulk-evidence-2 (deleted)' \
+    '64:103' 7 '/run/dc-evidence-spool/dc-bulk-evidence-3' \
+    '64:104' 9 '/tmp/dc-bulk-evidence-4 (deleted)' \
+    '64:105' 11 '/run/dc-evidence-spool2/dc-bulk-evidence-5 (deleted)'; echo 'pids 2')"
+  held="$(evidence_spool_sum <<<"$fds")" || fail "SELF-TEST FAILED: the spool measurement refused the node script's own output"
+  [[ "$held" == 4196 ]] || fail "SELF-TEST FAILED: the spool measurement read $held bytes, want 4196 (each unlinked spool file once, nothing else)"
+  [[ "$(evidence_spool_sum <<<'pids 1')" == 0 ]] || fail "SELF-TEST FAILED: a pod holding no spool descriptor did not read as an empty spool"
+  for bad in '' 'pids 0' "$(printf '64:101\t4096\t/run/dc-evidence-spool/dc-bulk-evidence-1 (deleted)')" \
+    "$(printf 'pids 1\nunexpected\n')" "$(printf 'pids 1\npids 1\n')"; do
+    evidence_spool_sum <<<"$bad" >/dev/null && fail "SELF-TEST FAILED: the spool measurement read '$bad' as a measurement"
+  done
+  note "the spool is measured by its open unlinked files, each once, and an unfound pod is no measurement ✓"
   rm -rf "$d"
 }
 

@@ -228,6 +228,52 @@ func TestChartShareLinkTenantsIsOptInAndPreservesExtraEnv(t *testing.T) {
 	if both != legacy {
 		t.Error("a typed tenant list changed the manifest with an existing raw Helm env entry")
 	}
+
+	wrongArea := map[string]interface{}{"functionalAreas": map[string]interface{}{
+		"device-management": map[string]interface{}{"shareLinks": map[string]interface{}{"tenants": []interface{}{"acme"}}},
+	}}
+	other, err := renderChart(t, wrongArea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkShareLinkTenantEnv(t, other, "")
+}
+
+// Render the current chart with the share-link template addition removed, as
+// it was before typed tenants shipped. Other template changes can evolve
+// without requiring a new golden manifest.
+func TestDisabledShareLinksPreservePreFeatureRenderBytes(t *testing.T) {
+	t.Parallel()
+	before := chartForTest(t)
+	var found bool
+	for _, tmpl := range before.Templates {
+		if tmpl.Name != "templates/deployment.yaml" {
+			continue
+		}
+		const addition = "            {{- if eq $area \"dashboard-management\" }}"
+		const next = "            {{- with get $areaCfg \"extraEnv\" }}"
+		left, rest, starts := strings.Cut(string(tmpl.Data), addition)
+		block, right, ends := strings.Cut(rest, next)
+		if !starts || !ends || !strings.Contains(block, "$areaCfg.shareLinks") {
+			t.Fatal("could not isolate the typed share-link env block")
+		}
+		tmpl.Data = []byte(left + next + right)
+		found = true
+	}
+	if !found {
+		t.Fatal("deployment template is missing")
+	}
+	legacy, err := renderChartClientSide(t.Context(), before, inlineValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := renderChartClientSide(t.Context(), chartForTest(t), inlineValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current != legacy {
+		t.Error("the typed share-link template changed the manifest with share links off")
+	}
 }
 
 func checkShareLinkTenantEnv(t *testing.T, manifest, want string) {
@@ -269,6 +315,8 @@ func TestEvidenceAndShareLinkTuningTypes(t *testing.T) {
 		{"tenant scalar", "dashboard-management", "shareLinks: {tenants: acme}", "tenants"},
 		{"numeric tenant", "dashboard-management", "shareLinks: {tenants: [42]}", "tenants"},
 		{"comma in tenant", "dashboard-management", "shareLinks: {tenants: ['acme,west']}", "tenants"},
+		{"leading underscore", "dashboard-management", "shareLinks: {tenants: [_west]}", "tenants"},
+		{"tenant too long", "dashboard-management", "shareLinks: {tenants: [" + strings.Repeat("a", 129) + "]}", "tenants"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := "functionalAreas:\n  " + tc.area + ":\n    " + tc.setting + "\n"
@@ -283,6 +331,11 @@ func TestEvidenceAndShareLinkTuningTypes(t *testing.T) {
 		if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "bound.yaml", body)}); err != nil {
 			t.Errorf("spool bound %s was refused: %v", size, err)
 		}
+	}
+	tenant := "A0-_" + strings.Repeat("a", 124)
+	body := "functionalAreas:\n  dashboard-management:\n    shareLinks:\n      tenants: [" + tenant + "]\n"
+	if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tenant-bound.yaml", body)}); err != nil {
+		t.Errorf("valid 128-character tenant token was refused: %v", err)
 	}
 }
 
@@ -343,6 +396,8 @@ func TestARefusedKeyIsNamedAndRefusedBeforeAnyChange(t *testing.T) {
 		"functionalAreas.device-management.extraEnv":              "functionalAreas:\n  device-management:\n    extraEnv:\n      - name: X\n        value: y\n",
 		"functionalAreas.dashboard-management.extraEnv":           "functionalAreas:\n  dashboard-management:\n    extraEnv:\n      - name: DC_DASHBOARD_SHARE_LINK_TENANTS\n        value: acme\n",
 		"functionalAreas.dashboard-management.shareLinks.epoch":   "functionalAreas:\n  dashboard-management:\n    shareLinks:\n      epoch: 2\n",
+		"functionalAreas.device-management.shareLinks.tenants":    "functionalAreas:\n  device-management:\n    shareLinks:\n      tenants: [acme]\n",
+		"functionalAreas.dashboard-management.evidenceSpoolMiB":   "functionalAreas:\n  dashboard-management:\n    evidenceSpoolMiB: 1024\n",
 		"functionalAreas.event-management.replicas":               "functionalAreas:\n  event-management:\n    replicas: 1\n",
 		"functionalAreas.lwm2m-ingest.config.security.identities": "functionalAreas:\n  lwm2m-ingest:\n    config:\n      security:\n        identities: []\n",
 		"securityContext.runAsUser":                               "securityContext:\n  runAsUser: 0\n",
