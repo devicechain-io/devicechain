@@ -706,6 +706,8 @@ A tenant administrator can issue a read-only link for a customer the dashboard i
 with. Anyone with the link can view the shared dashboard and its eligible device readings
 without signing in.
 
+Turn share links on only after the upgrade to v1.14 has finished on every pod, and not in the same upgrade: a v1.13 dashboard-management pod that re-saves a dashboard's audience can silently end its links.
+
 Publishing a new dashboard version leaves existing links active. Each link continues to show
 the version it was issued for. To remove a widget from what viewers can see, revoke the old link
 with `revokeDashboardShareLink`, publish a version without the widget, and issue a new link with

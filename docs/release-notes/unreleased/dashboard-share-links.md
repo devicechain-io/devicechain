@@ -17,7 +17,7 @@ section: whats-new
   `revokeDashboardShareLinks`; they require `dashboard:write` and `member:write` held by an
   unscoped member. The credential is returned once and stored only as a keyed digest; viewers
   call `POST /api/dashboard-management/public/graphql` with it as a bearer token. Share links are
-  **off by default**: after the upgrade has finished, enable them for named tenants by adding
+  **off by default**: turn them on only after the upgrade to v1.14 has finished on every pod, not in the same upgrade, because a v1.13 dashboard-management pod that re-saves a dashboard's audience can silently end its links. Then enable them for named tenants by adding
   `DC_DASHBOARD_SHARE_LINK_TENANTS` (a comma-separated list of tenant tokens) to
   `functionalAreas.dashboard-management.extraEnv`, and set `infrastructure.http.trustedProxies`
   to your ingress controller's addresses so viewers are rate-limited per client rather than as
@@ -40,8 +40,8 @@ section: whats-new
   `revokeDashboardShareLinks`; requieren `dashboard:write` y `member:write` en un miembro sin
   alcance limitado. La credencial se devuelve una sola vez y solo se guarda como un resumen con
   clave; los visitantes llaman a `POST /api/dashboard-management/public/graphql` con ella como
-  token bearer. Los enlaces están **desactivados por defecto**: cuando la actualización haya
-  terminado, actívelos para tenants concretos añadiendo `DC_DASHBOARD_SHARE_LINK_TENANTS` (una
+  token bearer. Los enlaces están **desactivados por defecto**: actívelos solo cuando la actualización a v1.14 haya
+  terminado en todos los pods, no en la misma actualización, porque un pod v1.13 de dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces sin avisar. Después actívelos para tenants concretos añadiendo `DC_DASHBOARD_SHARE_LINK_TENANTS` (una
   lista de tokens de tenant separados por comas) a `functionalAreas.dashboard-management.extraEnv`,
   y configure `infrastructure.http.trustedProxies` con las direcciones de su controlador de
   ingress para limitar la tasa por cliente y no a todos como uno. Tras restaurar una copia de
@@ -58,7 +58,7 @@ section: whats-new
   操作为 `createDashboardShareLink`、`dashboardShareLinks`、`revokeDashboardShareLink` 和
   `revokeDashboardShareLinks`；需要不受范围限制的成员同时持有 `dashboard:write` 和 `member:write`。
   凭据只返回一次，并且只以带密钥的摘要形式存储；查看者以 bearer 令牌的方式携带它调用
-  `POST /api/dashboard-management/public/graphql`。分享链接**默认关闭**：升级完成后，在
+  `POST /api/dashboard-management/public/graphql`。分享链接**默认关闭**：仅在升级到 v1.14 已在所有 Pod 上完成之后再开启，不要在同一次升级中开启，因为 v1.13 的 dashboard-management Pod 重新保存仪表板受众时可能悄悄使其链接失效。然后在
   `functionalAreas.dashboard-management.extraEnv` 中加入 `DC_DASHBOARD_SHARE_LINK_TENANTS`
   （以逗号分隔的租户令牌列表）为指定租户启用，并将 `infrastructure.http.trustedProxies` 设为入口控制器
   的地址，使查看者按各自客户端而不是作为一个整体被限流。恢复备份后，将 `DC_DASHBOARD_SHARE_LINK_EPOCH`

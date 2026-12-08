@@ -319,6 +319,8 @@ mutation {
 
 公开仪表板分享链接是 v1.14 的预览功能，仅通过 API 提供，默认关闭。运维人员通过在 dashboard-management 服务上设置 `DC_DASHBOARD_SHARE_LINK_TENANTS`（以逗号分隔的租户令牌列表）为指定租户启用，例如通过 `functionalAreas.dashboard-management.extraEnv`。租户管理员可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以查看共享的仪表板和链接允许查看的设备读数，无需登录。
 
+仅在升级到 v1.14 已在所有 Pod 上完成之后再开启分享链接，不要在同一次升级中开启：v1.13 的 dashboard-management Pod 重新保存仪表板受众时可能悄悄使其链接失效。
+
 发布新版本后，现有链接仍然有效。每个链接继续显示创建时对应的版本。要让访问者看不到某个组件，请用 `revokeDashboardShareLink` 撤销旧链接，发布移除了该组件的版本，再用 `createDashboardShareLink` 创建新链接。
 
 设备更换所有者时，DeviceChain 会将当前的 `maxEventFutureSkewSeconds` 设置值加到所有权开始时间上，以确定新所有者最早能看到哪个时间点的读数。调低此值会使这个时间点提前。如果设备时钟走快，且前任所有者的一条读数的时间戳落在新旧两个时间点之间，新所有者就可能看到这条读数。客户登录后看到的视图也可能出现这种情况。

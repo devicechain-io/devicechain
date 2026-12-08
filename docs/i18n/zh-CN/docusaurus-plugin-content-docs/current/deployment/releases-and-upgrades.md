@@ -540,6 +540,7 @@ dcctl bootstrap local devicechain
 - **现在可以按租户层级设置 GraphQL 订阅上限。** 所有 Pod 升级后，可通过管理 GraphQL API 在层级设置中将 `subscriptionsPerTenant` 设为正整数。实例设置 `infrastructure.graphql.maxSubscriptionsPerTenant` 已弃用，仍为未设置上限或查询失败的情况提供回退值。内置回退值为 20,000。查询失败会写入日志并计入 `devicechain_graphql_subscription_allowance_failures_total`。启用 Helm Chart 告警后，如果共享占用存储不可用，副本改用本地计数接受订阅时，`GraphQLSubscriptionAdmissionUnshared` 会发出告警。
 - **滚动升级期间的命令批次。** 滚动升级期间，如果 v1.12 命令下发副本首次在命令批次请求中重用迁移前准备的数据库语句，可能会返回 `cached plan must not change result type`。请使用相同的令牌重试该批次，或将请求发送到已升级的副本。令牌可确保操作的幂等性。
 - **已知问题：每个 device-management 部署持续摄入超过每秒约 14,000 个事件的能力尚未验证。** 在 1.12.0 版本中，每个摄入的事件都通过一次单独的数据库查询对照设备的当前令牌进行检查，在我们的测量中，这将单个 device-management 部署限制在每秒约 14,000 个事件。在 1.13.0 版本中，同一时刻等待的检查共享一次读取（参见[新增内容](#v1130-whats-new)），消除了大部分数据库开销，但尚未在实际部署中验证能否持续承载每秒 20,000 个事件。在验证之前，如果预期持续速率超过每秒 14,000 个事件，请按照 1.12.0 版本的方式规划容量。
+- **已知问题：在集群化代理上，消费者切换主节点时 `dcctl backup` 可能失败。** 在集群化代理上，如果恰好有消费者正在切换主节点（例如代理 Pod 重启期间），`dcctl backup` 可能失败并报错 `snapshot status: 500 failed to get consumer state`。不会丢失任何数据；再次运行备份即可。下一个版本会自动重试。
 
 #### v1.13.0 新增内容 {#v1130-whats-new}
 
@@ -548,6 +549,7 @@ dcctl bootstrap local devicechain
   - 平台管理员可以在管理 GraphQL API 中查看和更新实例的默认控制准入模式。默认模式为 `SHADOW`。平台记录控制声明的判定结果以供审核，设备配置写入和命令下发照常进行。如果实例策略包含不受支持的模式，管理 GraphQL API 会返回错误。
   - 日志最多保留七天，达到存储上限后不再记录新的证据。在共享数据库分片上，每个租户最多可保留 100,000 条影子模式凭据。租户达到上限时，日志会先检查该租户历史记录中是否有已过期的凭据，再决定是否丢弃新凭据。
   - 带截止时间的请求会预留其中一部分时间用于命令入队。如果在读取到新的证据之前时间耗尽，日志会记录 `BUDGET_EXHAUSTED`。活动恢复时会保留创建批次时记录的判定和写入者。
+  - 命令投递会在每条排队命令的派发裁决过期之前刷新它，因此仍然有效的保持会记录为拒绝，而不是 `WOULD_DEFER` / `VERDICT_EXPIRED`。如果裁决无法及时刷新（例如排队命令积压很多或设备管理响应缓慢），派发仍会记录为推迟，这是安全的结果。对于曾经设置过保持的租户，命令投递的每个副本会针对每条排队命令大约每秒从设备管理读取一次声明证据。
 - **意图事件源（预览）。** 通过 GraphQL 或 MCP 工具 `list_intent_events` 拉取生命周期、评估状态和所有者资格的变化。使用 `dcctl intent status TOKEN --watch` 跟踪意图。事件源支持最多七天的历史重放，并可在 24 小时内恢复读取。
   - `dcctl` 会预配游标密钥，并在还原关系数据库后更换密钥。还原后请重新开始读取事件源。若通过 Helm 直接安装，请在实例命名空间中创建名为 `dci-<实例>-automation-intent-events` 的 Secret，将随机生成的 32 字节密钥以十六进制格式存入 `intent-event-keys`，并在升级时保留此 Secret。
 - **意图配置计数（预览）。** 使用 GraphQL、`dcctl intent counts` 或 MCP，比较已发布意图中设备组或当前配置文件分组的期望记录与最近接受的配置报告。计数在十分钟后过期。观测不可用时，可显示单独标注的最后一次成功快照。
@@ -565,11 +567,14 @@ dcctl bootstrap local devicechain
 - **大型租户的批量变更就绪检查速度提升数倍。** 在租户的意图可以批量变更设备之前，device-management 会检查是否残留已删除设备的设备属性。该检查现在一次性将租户的属性与租户的设备进行比对，而不再为每一行属性单独查找设备，因此拥有 500,000 台设备的租户在我们的测试中可在一秒内得到结果，而不是耗时数秒并触及就绪检查的时间上限。此次升级会在设备表上新增一个索引，构建过程不会阻塞写入。
 - **大型静态分组在导入后即可立即作为目标。** 舰队目标快照和分组命令的目标分页现在分两个简单步骤读取静态分组的成员（先读取分组的成员 ID，再读取这些设备），而不再使用一条组合查询。此前，批量导入的数万台设备的分组如果在数据库刷新表统计信息之前就被作为目标，可能得到一个将每台设备与每条成员关系逐一比较的查询计划，导致快照或命令永远无法完成。分页内容、顺序和游标均保持不变。
 - **设备配置文件的能力角色（预览）。** 可以在配置文件草稿中将照明能力绑定到已声明的配置键和指标。发布时会将绑定固定在该版本中，回滚时会恢复所选版本的绑定。可通过 GraphQL 查询设备当前生效的配置文件版本及其绑定。所有设备管理服务副本升级完成后，在设备管理服务配置中启用 `profileCapabilitiesEnabled`，并在租户的语义上下文中启用 DeviceChain 照明词汇包。
-- **MQTT 捕获计量跟踪已观察到的主节点变更，并且不再静默。** 在故障开放模式下，采样器观察到的捕获流主节点变更前后的捕获缺口现在作为一个事件从开始跟踪到结束，并会报告中断；当检查点支持时还会给出估算值。
+- **MQTT 捕获计量跟踪已观察到的主节点变更，无法界定的事件会明确报告。** 在故障开放模式下，采样器观察到的捕获流主节点变更前后的捕获缺口现在作为一个事件从开始跟踪到结束，并会报告中断；当检查点支持时还会给出估算值。估算无法界定其丢失的事件会以未估算结束，并触发 `MqttCaptureGapUnestimated`。该计量只测量捕获主节点变更前后的丢失：没有主节点变更时捕获停止存储，或在变更 30 秒之后才停止，都不会被估算。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入可避免这种捕获缺口。
   - 每个代理账户由一个采样器在读取失败时保留选举前的检查点，并在租约移交后恢复尚未结束的事件。现有计数器 `devicechain_eventsources_mqtt_capture_gap_estimated_total` 继续累计保守下界。Ingest 使用独立的 `devicechain_eventsources_mqtt_capture_gap_incident_sequences` 时间序列展示最近一次已提交事件的下界、中点和上界。Event-sources 正通过集群化代理提供服务且故障开放计量连续五分钟失去覆盖时，`MqttCaptureAccountingUncovered` 会发出告警。
   - 捕获流主节点变更后若恢复始终无法稳定（最常见于代理过载时），过去会在没有估算、也没有告警的情况下结束。现在会触发新的 `MqttCaptureGapUnestimated` 告警，在 Ingest 仪表板上显示为没有估算的事件，并导出 `devicechain_eventsources_mqtt_capture_gap_unestimated_timestamp_seconds`；如果变更后有可用的读取，还会在 `devicechain_eventsources_mqtt_capture_gap_unestimated_observed_sequences` 中导出观测到的缺口。每个这样的事件在记录时还会使 `devicechain_eventsources_mqtt_capture_gap_unestimated_total` 加一，告警读取该计数器，因此开始很久之后才结束的事件也会告警。恢复判断现在也能容忍捕获延迟像变更前那样波动，因此以这种方式结束的事件会更少。
   - 事件稳定后，在新选出的主节点应用其尚未完成的写入期间还会继续收窄 30 秒；`devicechain_eventsources_mqtt_capture_gap_estimated_total` 和 `MqttCaptureGapSuspected` 现在采用最终下界，大约在变更后 30 秒更新。
   - 代理断开连接或采样器交接若漏掉了捕获流主节点的选举，本身也被当作一次事件：有检查点包住时给出估算，MQTT 存储在此期间没有存储任何消息时记为零，其余情况报告为 `advisory_interrupted`。空闲代理上选举前没有检查点的情况（例如升级后的最初几分钟）会记为零，而不再告警。
+  - 已稳定的事件如果缺口超出其自身上界且 10 秒后仍未回落（捕获在使其稳定的读取之后停止了存储，或落后超过 10 秒且尚未追上），将以未估算结束，原因为 `deficit_grew`，而不是按其下界计入。报告的上界绝不会低于采样器读到过的缺口。
+  - 恢复证据不可用的事件会报告为未估算，而不是记为零。代理过载时，读取主节点变更前的检查点时捕获可能已严重落后，变更之后的读取便会使缺口低于该检查点，就好像捕获存储的消息比 MQTT 存储接受的还多。如果某次读取使缺口低于检查点，且低出的幅度超过了捕获延迟此前的波动范围，该读取即不可用。当恢复期间的每次读取都不可用，或在估算收窄期间有一次读取不可用时，事件以未估算结束，原因为 `recovery_unusable`，不报告观测到的缺口，并触发 `MqttCaptureGapUnestimated`。
+  - 采样器交接时仍在收窄的已稳定估算会继续收窄并被计入。交接期间的时间段在无法界定时仍报告为 `advisory_interrupted`。
   - 从 v1.12 滚动升级到 v1.13 期间，旧版 Pod 计数器增加或已提交事件的下界为正均可触发 `MqttCaptureGapSuspected`。请将查询限制在单个实例的命名空间内。升级期间可用 `max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total[15m]))` 作为保守的缺口信号。多个 Pod 可能上报同一事件，因此混合版本时段无法得到去重后的累计总数。对于完全位于升级之后的时间窗口，使用 `sum(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total[15m]))` 汇总历任租约持有者的计数增量。
 - **MQTT 突发负载测试。** 模拟器报告完整和未完成的突发批次数，并将 `--min-offered-ratio` 同时用于完整批次占比和总体负载。在预配设备之前，模拟器会拒绝无效的突发设置。如果任何 device-state 抓取目标在测量窗口内的任一计数器不足两个样本，则不提供可选的投影比率。
 - **边缘代理启动时最多等待其内嵌代理 30 秒。** 代理在内嵌代理上首次创建流时会同步写盘，在较慢或繁忙的磁盘（例如较慢的 SD 卡）上，耗时可能超过此前 5 秒的限制，导致代理在启动时以 `bootstrap capture stream: context deadline exceeded` 退出并反复重启。内嵌代理的 JetStream 调用现在允许 30 秒。无需更改任何配置。磁盘比这更慢的设备仍会以相同的错误无法启动。
