@@ -25,6 +25,65 @@ func (r *pullDispatchReadSpy) ReadControlFloor(context.Context) (control.ClaimFl
 	return control.ClaimFloor{}, nil
 }
 
+func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
+	capturedAt := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	readAt := capturedAt.Add(-time.Second)
+	observedAt := capturedAt.Add(2 * time.Millisecond)
+	const between = time.Millisecond
+	const later = time.Second
+	const earlier = -time.Millisecond
+
+	for _, tt := range []struct {
+		name         string
+		pull         bool
+		admitted     bool
+		validUntil   time.Duration
+		refreshAfter time.Duration
+		wantHold     bool
+	}{
+		{name: "pull hold expires after capture", pull: true, validUntil: between, refreshAfter: between, wantHold: true},
+		{name: "pull hold refresh due after capture", pull: true, validUntil: later, refreshAfter: between, wantHold: true},
+		{name: "pull hold validity ends at capture", pull: true, validUntil: 0, refreshAfter: later},
+		{name: "pull hold validity ends before capture", pull: true, validUntil: earlier, refreshAfter: later},
+		{name: "pull hold refresh due at capture", pull: true, validUntil: later, refreshAfter: 0},
+		{name: "pull hold refresh due before capture", pull: true, validUntil: later, refreshAfter: earlier},
+		{name: "admitted pull uses observation time", pull: true, admitted: true, validUntil: between, refreshAfter: between},
+		{name: "non-pull hold uses observation time", validUntil: between, refreshAfter: between},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := Command{DeviceToken: "pump", Name: "reboot", Status: CommandQueued.String()}
+			cmd.ID, cmd.CreatedAt, cmd.Token = 12, readAt, "queued"
+			effect := dispatchControlEffect(cmd)
+			key := dispatchFloorKey{tenant: dispatchTenantEpoch{tenant: "A"}, id: cmd.ID}
+			floor := commandControlFloor{Presence: control.FloorPresent, Generation: 3, ObservedAt: readAt, SyncedAt: &readAt}
+			validUntil := capturedAt.Add(tt.validUntil)
+			decision := control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold,
+				ClaimToken: "active-hold", ValidUntil: &validUntil, ObservedAt: &readAt}
+			if tt.admitted {
+				decision.Result, decision.Reason, decision.ClaimToken = control.OutcomeAdmitted, control.ReasonNone, ""
+			}
+			var state dispatchFloor
+			state.publishHead(key.tenant, floor)
+			state.publishVerdict(key, commandControlVerdict{
+				Token: cmd.Token, CreatedAt: cmd.CreatedAt, Status: cmd.Status, DispatchNonce: cmd.DispatchNonce,
+				Device: cmd.DeviceToken, Point: cmd.Name, Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
+				Generation: floor.Generation, ReadAt: readAt, RefreshAfter: capturedAt.Add(tt.refreshAfter), Decision: decision,
+			})
+			capture := dispatchCapture{at: capturedAt, revision: state.version(), resyncHold: tt.pull}
+			got, _ := state.observe(key, &cmd, cmd.Status, cmd.DispatchNonce, capture, observedAt)
+			if tt.wantHold {
+				require.Equal(t, control.OutcomeWouldRefuse, got.Result)
+				require.Equal(t, control.ReasonControlHold, got.Reason)
+				require.Equal(t, "active-hold", got.ClaimToken)
+			} else {
+				require.Equal(t, control.OutcomeWouldDefer, got.Result)
+				require.Equal(t, control.ReasonVerdictExpired, got.Reason)
+				require.Empty(t, got.ClaimToken)
+			}
+		})
+	}
+}
+
 func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
