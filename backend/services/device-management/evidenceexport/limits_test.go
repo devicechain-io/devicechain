@@ -277,8 +277,12 @@ func TestTwoCeilingExportsRunWhileAThirdAndASameTenantExportAre429(t *testing.T)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		// discard releases the count before it closes (and, on Windows, removes) the file.
-		if names, _ := h.spool.entries(); h.spool.live.Load() == 0 && len(names) == 0 {
+		// A served export discards its file, then releases its slot, after the client has
+		// read the last byte; on Windows the file is removed after the count drops.
+		h.svc.mu.Lock()
+		slots := len(h.svc.exports)
+		h.svc.mu.Unlock()
+		if names, _ := h.spool.entries(); h.spool.live.Load() == 0 && len(names) == 0 && slots == 0 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
