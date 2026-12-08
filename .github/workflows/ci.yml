@@ -2462,6 +2462,13 @@ jobs:
       - name: Console layout gate
         run: npm run test:layout -w @devicechain/console
 
+      # Share viewer gate (apps/dashboard/e2e): the built anonymous viewer, served with the headers
+      # its location in frontend/deploy/nginx.conf sends, in Chromium. Fails when the credential
+      # reaches a URL or a Referer or stays in the address bar, author text renders as markup, the
+      # page can be framed, or it needs something its CSP forbids. Same job and browser as above.
+      - name: Share viewer gate
+        run: npm run test:share -w @devicechain/dashboard
+
       # ADVISORY: a screenshot of every case the layout gate measured.
       - name: Upload the console layout screenshots (advisory)
         if: always()

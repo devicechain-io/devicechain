@@ -1,0 +1,112 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
+
+import { readSharedBoard, ShareUnavailable, type SharedBoard, type SharePreset } from './share-api';
+import { SharedWidget } from './SharedWidget';
+
+type ShareState = { board: SharedBoard } | { error: 'shareUnavailable' | 'shareReadFailed' } | null;
+
+const PRESETS = { HOUR: 'shareHour', SIX_HOURS: 'shareSixHours', DAY: 'shareDay' } as const;
+
+export function SharedDashboard({ credential }: { credential: string | null }) {
+  const { t } = useTranslation('view');
+  const [state, setState] = useState<ShareState>(null);
+  const [preset, setPreset] = useState<SharePreset>('HOUR');
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!credential) return;
+    const controller = new AbortController();
+    void readSharedBoard(credential, preset, controller.signal).then(
+      (board) => {
+        if (!controller.signal.aborted) setState({ board });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setState({ error: error instanceof ShareUnavailable ? 'shareUnavailable' : 'shareReadFailed' });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [credential, preset, revision]);
+
+  useEffect(() => { document.title = t('shareTitle'); }, [t]);
+
+  if (!credential || (state && 'error' in state && state.error === 'shareUnavailable')) {
+    return <main className="share-page"><p role="alert">{t('shareUnavailable')}</p></main>;
+  }
+
+  const board = state && 'board' in state ? state.board : null;
+  return (
+    <main className="share-page" aria-busy={!state}>
+      <header className="share-header">
+        <h1>{board?.payload.title || t('shareTitle')}</h1>
+        <div className="share-actions">
+          {board?.payload.widgets.some((widget) => widget.type === 'timeseries-chart') && (
+            <label>
+              {t('timeRange')}
+              <select value={preset} onChange={(event) => {
+                setState(null);
+                setPreset(event.target.value as SharePreset);
+              }}>
+                {Object.entries(PRESETS).map(([value, label]) => (
+                  <option key={value} value={value}>{t(label)}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button type="button" disabled={!state} onClick={() => {
+            setState(null);
+            setRevision((current) => current + 1);
+          }}>{t('shareRefresh')}</button>
+        </div>
+      </header>
+      {!state && <p role="status">{t('shareLoading')}</p>}
+      {state && 'error' in state && <p role="alert">{t(state.error)}</p>}
+      {board && <BoardGrid board={board} />}
+    </main>
+  );
+}
+
+function subscribeToWidth(onChange: () => void) {
+  window.addEventListener('resize', onChange);
+  return () => window.removeEventListener('resize', onChange);
+}
+
+function currentWidth() {
+  return window.innerWidth;
+}
+
+function BoardGrid({ board }: { board: SharedBoard }) {
+  const width = useSyncExternalStore(subscribeToWidth, currentWidth);
+  const { payload } = board;
+  let breakpoint = 'base';
+  let minWidth = -1;
+  for (const [name, spec] of Object.entries(payload.breakpoints)) {
+    if (spec.minWidth <= width && spec.minWidth > minWidth) {
+      breakpoint = name;
+      minWidth = spec.minWidth;
+    }
+  }
+  const columns = breakpoint === 'base' ? payload.columns : payload.breakpoints[breakpoint].columns;
+  return (
+    <div className="share-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+      {payload.widgets.map((widget) => {
+        const box = Object.prototype.hasOwnProperty.call(widget.layout, breakpoint)
+          ? widget.layout[breakpoint]
+          : widget.layout.base;
+        return (
+          <section className="share-widget" key={widget.id} style={{
+            gridColumn: `${box.col + 1} / span ${box.cols}`,
+            gridRow: `${box.row + 1} / span ${box.rows}`,
+          }}>
+            <SharedWidget widget={widget} latest={board.latest} history={board.history} />
+          </section>
+        );
+      })}
+    </div>
+  );
+}

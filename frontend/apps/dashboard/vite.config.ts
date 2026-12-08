@@ -10,6 +10,14 @@ export default defineConfig(({ mode }) => {
   return {
     base: '/dash/',
     plugins: [react()],
+    build: {
+      rolldownOptions: {
+        input: {
+          dashboard: path.resolve(__dirname, 'index.html'),
+          share: path.resolve(__dirname, 'share.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
