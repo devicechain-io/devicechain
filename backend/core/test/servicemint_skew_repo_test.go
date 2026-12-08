@@ -15,16 +15,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/test/releasebaseline"
 )
 
 const serviceCeilingSourcePath = "backend/core/auth/service_ceiling.go"
-
-var mintReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
 
 type mintRelease struct {
 	sites   []mintSiteRecord
@@ -158,116 +156,10 @@ func mintGit(root string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// mintVersion is a release tag's X.Y.Z; a prerelease suffix is reported separately.
-type mintVersion [3]int
-
-func parseMintTag(tag string) (v mintVersion, stable, ok bool) {
-	m := mintReleaseTag.FindStringSubmatch(tag)
-	if m == nil {
-		return v, false, false
-	}
-	for i := range v {
-		n, err := strconv.Atoi(m[i+1])
-		if err != nil {
-			return v, false, false
-		}
-		v[i] = n
-	}
-	return v, m[4] == "", true
-}
-
-// mintBaselineTag picks the release HEAD is upgraded FROM: the old pods a rolling upgrade overlaps.
-//
-// HEAD CARRIES A RELEASE TAG. The baseline is hack/changelog-base.sh's rule: the highest stable
-// tag semver-LOWER than HEAD's own X.Y.Z, whether or not it is reachable. A tag at HEAD (and,
-// for a candidate, the stable release it is a candidate for) is never its own baseline.
-//
-// HEAD CARRIES NO RELEASE TAG. HEAD's version is above every release on its own line, so the
-// baseline is the newest stable tag - upgrade-gate's build-path rule - except a release that
-// belongs to a NEWER line than HEAD's: a patch branched from release/v1.12 after v1.13.0 shipped
-// upgrades from v1.12.0, not from v1.13.0. A tag T is on a newer line exactly when HEAD holds a
-// release tag of an OLDER minor than T that T does not hold (headOnly(T) is
-// `git tag --merged HEAD --no-merged T`): HEAD's side of the fork carries an older release line.
-// main's side of a fork never does: main holds a minor's tags only up to that minor's freeze,
-// which every later release branch also holds. A tag whose commit CONTAINS HEAD (ahead, from
-// `git tag --contains HEAD`) is HEAD's own future - the final of the line HEAD is a commit of - and
-// is never a baseline either.
-//
-// WHY NOT "THE NEWEST STABLE TAG REACHABLE FROM HEAD". That was this judge's rule, and it skips
-// every minor: vX.Y.0 is tagged on release/vX.Y, which main never contains, so main measured
-// itself against the minor BEFORE the last one (v1.11.0 while v1.12.0 and v1.13.0 had shipped),
-// a hop no operator takes - and the skew it missed is the one a real upgrade meets.
-//
-// No candidate is an error, never an empty answer: the caller fails loudly.
-func mintBaselineTag(tags, headTags, ahead []string, headOnly func(tag string) ([]string, error)) (string, error) {
-	var own *mintVersion
-	for _, tag := range headTags {
-		if v, _, ok := parseMintTag(tag); ok && (own == nil || slices.Compare(v[:], own[:]) > 0) {
-			own = &v
-		}
-	}
-	type candidate struct {
-		tag string
-		v   mintVersion
-	}
-	var candidates []candidate
-	for _, tag := range tags {
-		v, stable, ok := parseMintTag(tag)
-		if !ok || !stable || slices.Contains(headTags, tag) {
-			continue
-		}
-		if own != nil && slices.Compare(v[:], own[:]) >= 0 {
-			continue
-		}
-		candidates = append(candidates, candidate{tag, v})
-	}
-	slices.SortFunc(candidates, func(a, b candidate) int { return slices.Compare(b.v[:], a.v[:]) })
-	for _, c := range candidates {
-		if own != nil {
-			return c.tag, nil
-		}
-		if slices.Contains(ahead, c.tag) {
-			continue
-		}
-		held, err := headOnly(c.tag)
-		if err != nil {
-			return "", err
-		}
-		if !slices.ContainsFunc(held, func(tag string) bool {
-			v, _, ok := parseMintTag(tag)
-			return ok && slices.Compare(v[:2], c.v[:2]) < 0
-		}) {
-			return c.tag, nil
-		}
-	}
-	if own != nil {
-		return "", fmt.Errorf("no stable release tag is lower than HEAD's own v%d.%d.%d; fetch release history or set DC_BASELINE_TAG", own[0], own[1], own[2])
-	}
-	return "", fmt.Errorf("no stable release tag on HEAD's release line or an older one; fetch release history or set DC_BASELINE_TAG")
-}
-
 func mintBaseline(root string) (string, string, error) {
-	tag := os.Getenv("DC_BASELINE_TAG")
-	if tag == "" {
-		tags, err := mintGit(root, "tag", "--list")
-		if err != nil {
-			return "", "", err
-		}
-		headTags, err := mintGit(root, "tag", "--points-at", "HEAD")
-		if err != nil {
-			return "", "", err
-		}
-		ahead, err := mintGit(root, "tag", "--list", "--contains", "HEAD")
-		if err != nil {
-			return "", "", err
-		}
-		tag, err = mintBaselineTag(strings.Fields(string(tags)), strings.Fields(string(headTags)), strings.Fields(string(ahead)), func(candidate string) ([]string, error) {
-			held, err := mintGit(root, "tag", "--list", "--merged", "HEAD", "--no-merged", "refs/tags/"+candidate)
-			return strings.Fields(string(held)), err
-		})
-		if err != nil {
-			return "", "", err
-		}
+	tag, err := releasebaseline.Tag(root)
+	if err != nil {
+		return "", "", err
 	}
 	ref := "refs/tags/" + tag
 	if _, err := mintGit(root, "check-ref-format", ref); err != nil {
@@ -331,13 +223,6 @@ func TestServiceMintSkewRelease(t *testing.T) {
 	root, err := filepath.Abs("../../..") // CI compiles this file list from backend/core/test.
 	if err != nil {
 		t.Fatal(err)
-	}
-	shallow, err := mintGit(root, "rev-parse", "--is-shallow-repository")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(shallow)) == "true" && os.Getenv("DC_BASELINE_TAG") == "" {
-		t.Fatal("mint skew requires full release history or an explicit DC_BASELINE_TAG")
 	}
 	tag, commit, err := mintBaseline(root)
 	if err != nil {
@@ -505,8 +390,8 @@ func reachableMintRule(t *testing.T, root string) string {
 	return newestStableMintTag(t, root, strings.Fields(string(tags)))
 }
 
-// newestStableMintRule is the build-path rule of upgrade-gate and hack/fleet-baseline-tag.sh: the
-// newest stable tag in the repository that does not point at HEAD, with no regard to HEAD's line.
+// newestStableMintRule is the former fleet script's rule. It considers the newest stable tag
+// in the repository that does not point at HEAD, without checking HEAD's release line.
 func newestStableMintRule(t *testing.T, root string) string {
 	t.Helper()
 	tags, err := mintGit(root, "tag", "--list", "--sort=-version:refname")
@@ -523,7 +408,8 @@ func newestStableMintTag(t *testing.T, root string, sorted []string) string {
 		t.Fatal(err)
 	}
 	for _, tag := range sorted {
-		if _, stable, ok := parseMintTag(tag); ok && stable && !slices.Contains(strings.Fields(string(atHead)), tag) {
+		// The planted history contains only stable and release candidate tags.
+		if !strings.Contains(tag, "-") && !slices.Contains(strings.Fields(string(atHead)), tag) {
 			return tag
 		}
 	}

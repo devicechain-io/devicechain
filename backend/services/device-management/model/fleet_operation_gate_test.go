@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/test/releasebaseline"
 )
 
 var fleetReleaseVersion = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?$`)
@@ -63,20 +64,11 @@ func TestNoExecutableKindWithoutARolledFoundation(t *testing.T) {
 	}
 	baselineCommit := ""
 	err = checkFleetOperationFoundation(kinds, trigger, strings.TrimSpace(version), func() (string, error) {
-		if tag := strings.TrimSpace(os.Getenv("DC_BASELINE_TAG")); tag != "" {
-			return tag, nil
-		}
-		// The baseline is the newest stable release BEHIND this build: a tag that points at HEAD is
-		// the release under test, and it must never witness its own foundation.
-		tags, err := fleetGit("tag", "--merged", "HEAD", "-l", "v[0-9]*.[0-9]*.[0-9]*")
+		root, err := filepath.Abs("../../../..")
 		if err != nil {
 			return "", err
 		}
-		self, err := fleetGit("tag", "--points-at", "HEAD")
-		if err != nil {
-			return "", err
-		}
-		return newestFleetStableTag(withoutFleetTags(tags, self)), nil
+		return releasebaseline.Tag(root)
 	}, func(tag string) error {
 		var err error
 		baselineCommit, err = fleetResolveBaseline("", tag, strings.TrimSpace(version))
@@ -859,28 +851,6 @@ func TestFleetActivationRefusesAdversarialEvidence(t *testing.T) {
 	_, trigger, err := fleetActivationEvidence(nil, map[string]string{"e.go": string(data), "migrations.go": strings.ReplaceAll(registered, "NewEnforce", "NewAttributeWriterProtocolSchema")})
 	if err != nil || !trigger {
 		t.Fatalf("shipped installer refused: trigger=%v err=%v", trigger, err)
-	}
-}
-
-// withoutFleetTags drops the tags in exclude from the whitespace-separated list in tags.
-func withoutFleetTags(tags, exclude string) string {
-	drop := map[string]bool{}
-	for _, t := range strings.Fields(exclude) {
-		drop[t] = true
-	}
-	kept := []string{}
-	for _, t := range strings.Fields(tags) {
-		if !drop[t] {
-			kept = append(kept, t)
-		}
-	}
-	return strings.Join(kept, " ")
-}
-
-// A release under test is never its own baseline.
-func TestFleetBaselineExcludesTheReleaseUnderTest(t *testing.T) {
-	if got := newestFleetStableTag(withoutFleetTags("v1.8.0 v1.9.0 v1.10.0", "v1.10.0")); got != "v1.9.0" {
-		t.Fatalf("baseline = %q, want v1.9.0: the tag at HEAD must not be its own baseline", got)
 	}
 }
 
