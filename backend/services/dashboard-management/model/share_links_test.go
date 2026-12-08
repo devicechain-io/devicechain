@@ -927,3 +927,42 @@ func TestShareBudgetsArePrunedWhenIdle(t *testing.T) {
 	require.Len(t, left, 1)
 	require.Equal(t, "link:new", left[0].Bucket)
 }
+
+// The link is charged before its tenant, and a link charge is a debit that stands: when the
+// tenant's allowance refuses the request, the link's own spend is not handed back. Otherwise a
+// holder could hammer a link whose tenant is spent without the link ever running out, and the
+// moment the tenant's window turned over the link would start with a full allowance it had
+// already used.
+func TestPublicShareKeepsTheLinkDebitWhenTheTenantRefuses(t *testing.T) {
+	e := newShareEnv(t)
+	link, cred := e.issue(t, "tenant-a")
+	ownerCalls, readingCalls := len(e.owners.asked), len(e.readings.asked)
+	ctx := core.WithTenant(context.Background(), "tenant-a")
+	require.NoError(t, e.api.chargeShareBudget(ctx, "tenant:tenant-a", shareTenantBudget, shareTenantBudget, e.now))
+
+	a := e.call(t, cred, dashboardBody())
+	require.Equal(t, http.StatusTooManyRequests, a.status, "%s", a.body)
+	require.NotEmpty(t, a.header.Get("Retry-After"))
+	require.Len(t, e.owners.asked, ownerCalls, "a request the tenant refused reached the ownership reader")
+	require.Len(t, e.readings.asked, readingCalls, "a request the tenant refused reached the readings reader")
+
+	budgets := map[string]DashboardShareBudget{}
+	var rows []DashboardShareBudget
+	require.NoError(t, e.db.Find(&rows).Error)
+	for _, r := range rows {
+		budgets[r.Bucket] = r
+	}
+	linkBudget, ok := budgets["link:"+link.ID]
+	require.True(t, ok, "the link's charge was not kept")
+	require.Equal(t, publicCost(sharedDashboardOp, 0), linkBudget.Spent, "the link's debit was refunded")
+	require.EqualValues(t, 1, linkBudget.Admitted)
+	require.EqualValues(t, 0, linkBudget.Throttled)
+	require.Equal(t, shareTenantBudget, budgets["tenant:tenant-a"].Spent)
+	require.EqualValues(t, 1, budgets["tenant:tenant-a"].Throttled)
+
+	// A second refused request debits the link again: its spend climbs while the tenant is spent.
+	require.Equal(t, http.StatusTooManyRequests, e.call(t, cred, dashboardBody()).status)
+	var again DashboardShareBudget
+	require.NoError(t, e.db.Where("bucket = ?", "link:"+link.ID).Take(&again).Error)
+	require.Equal(t, 2*publicCost(sharedDashboardOp, 0), again.Spent)
+}
