@@ -13,10 +13,16 @@ unreleased release; this is the only place to edit. Frozen snapshots sit beside 
 |---|---|---|
 | Latest release (`lastVersion` in `docusaurus.config.ts`) | `versioned_docs/version-X.Y`, `versioned_sidebars/`, `i18n/<locale>/.../version-X.Y` | `/…` (the site root) |
 | Next, unreleased (labelled with a banner) | `docs/` and `.../current` | `/next/…` |
-| An older release | `versioned_docs/version-X.Y` | `/X.Y/…` |
+| An older release in the published window | `versioned_docs/version-X.Y` | `/X.Y/…` |
 
 `versions.json` lists the snapshots, newest first. Do not edit a snapshot except to fix a
 mistake in what that release shipped.
+
+The published window starts at 1.10 and keeps up to four released versions plus
+Next. `KEEP_VERSIONS` in `scripts/version-window.mjs` controls the window. Older
+snapshots stay in the repository. The build appends 301s to the site's `_redirects`
+file in each supported language. Archived URLs go to the matching page in the
+latest release, or the locale's docs root if the page is gone.
 
 To snapshot a release (for example 1.1), after the tag and before editing for the next
 release, from this directory: run `npm run prebuild` (the generated GraphQL reference must

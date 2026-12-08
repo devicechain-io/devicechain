@@ -15,6 +15,7 @@
     "test:translations": "node --test scripts/translation-freshness.test.mjs",
     "translations:structure": "node scripts/check-structure-parity.mjs",
     "test:structure": "node --test scripts/structure-parity.test.mjs",
+    "test:version-window": "node --test scripts/version-window.test.mjs",
     "guide-assets": "node scripts/fetch-guide-assets.mjs",
     "test:guide-assets": "node --test scripts/fetch-guide-assets.test.mjs",
     "prestart": "npm run guide-assets && npm run schema && npm run graphql-reference",
