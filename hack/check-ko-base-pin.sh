@@ -137,7 +137,16 @@ check_liveness() {
   # with nothing, and with a run 55 days old while a 6-day-old success existed,
   # which failed every pull request on a bumper that was working.
   last="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --status success \
-            --limit 50 --json updatedAt -q 'map(.updatedAt) | max' 2>/dev/null || true)"
+            --limit 50 --json updatedAt -q 'map(.updatedAt) | max' 2>/dev/null)" || {
+    # A failed query is not "never succeeded": with nothing to read, the branch
+    # below would skip the age check and exit 0 during a GitHub outage.
+    if [ "$REQUIRE_LIVENESS" = "1" ]; then
+      echo "::error::the GitHub query 'gh run list --workflow ${WORKFLOW} --status success' failed and REQUIRE_LIVENESS=1."
+      echo "  Cannot tell whether the bumper is alive; refusing to report a weaker result than this guard promises."
+      return 1
+    fi
+    last=""
+  }
 
   if [ -z "$last" ] || [ "$last" = "null" ]; then
     # A workflow that has never run is the state right after it is added. Say so
@@ -309,8 +318,17 @@ check_waiting_bump() {
   # usually does not contain the commit that moved it. newest_epoch says which
   # of them dates the wait, and what that choice costs.
   for file in "${PINNED_FILES[@]}"; do
+    # main's history always exists, so unlike the bump branch a failing call
+    # here is an outage, not an absence: under REQUIRE_LIVENESS it is red.
     last="$(gh api "repos/${REPO}/commits?path=${file}&sha=main&per_page=1" \
-              --jq '.[0].commit.committer.date' 2>/dev/null || true)"
+              --jq '.[0].commit.committer.date' 2>/dev/null)" || {
+      if [ "$REQUIRE_LIVENESS" = "1" ]; then
+        echo "::error::the GitHub query 'gh api repos/${REPO}/commits?path=${file}&sha=main' failed and REQUIRE_LIVENESS=1."
+        echo "  Cannot tell whether a base-image bump is waiting; refusing to report a weaker result than this guard promises."
+        return 1
+      fi
+      last=""
+    }
     # Same trap as above: a 404 body would satisfy a bare non-empty test, so the
     # value has to actually parse as a date before it is arithmetic.
     if [ -z "$last" ] || [ "$last" = "null" ] || ! epoch="$(date -u -d "$last" +%s 2>/dev/null)"; then

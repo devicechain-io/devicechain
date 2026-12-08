@@ -348,7 +348,13 @@ READERS = [
     ("backend/sims/dc-simulator", "updater", ["backend/core/ota/testdata/**"], [], "updater/*_test.go"),
     # signer_baseline_test.go:24 loads ../../services as a baseline tree: each area's served graphql SDL.
     ("backend/tools/apiprobe", ".", [SDL, "backend/services/ai-inference/**", "backend/services/device-management/model/api_fleet_retention.go"], [], "baseline_test.go, readsweep_test.go, seed_device_lifecycle_test.go (the served SDL baseline), documents_test.go, signer_baseline_test.go:24, stringmetric_test.go, tablesweep_test.go (ai-inference secret-scope guard), bulkchange_test.go (the unserved bulk-change fragment under graphql/, and the maintenance pass's lock name)"),
-    ("backend/tools/docsgql", ".", ["docs/**", SDL], [], "docsgql_test.go:241"),
+    ("backend/tools/docsgql", ".", ["docs/**", SDL], [], "docsgql_test.go:241, release_note_anchor_test.go (docs/src/theme/MDXComponents/index.tsx, docs/package.json)"),
+    # workflow_test.go reads the CI workflow; main_test.go runs hack/fleet-baseline-tag.sh.
+    ("backend/core", "cmd/release-baseline-tag", [".github/workflows/ci.yml", "hack/fleet-baseline-tag.sh"], [], "workflow_test.go, main_test.go:20"),
+    # fleet_gate_test.go parses device-management's fleet gate test for the shared baseline selector.
+    ("backend/core", "test/releasebaseline", ["backend/services/device-management/model/fleet_operation_gate_test.go"], [], "fleet_gate_test.go"),
+    # ko_base_pin_test.go stages .ko.yaml and the ko base guard scripts into a scratch repo and runs the guard.
+    ("backend/core", "test/kobase", [".ko.yaml", "hack/check-ko-base-pin.sh", "hack/lib/ko-base-image.sh"], [], "ko_base_pin_test.go"),
     ("backend/tools/docsgql", "decoderfuncs", ["docs/**/decoder-functions.md"], [], "decoderfuncs/decoderfuncs_test.go:19"),
     ("backend/tools/docsgql", "sdlcompat", [SDL], [], "sdlcompat/sdlcompat_test.go:17"),
     ("backend/tools/docsgql", "sdldesc", [SDL, "backend/services/**/*.go"], [], "sdldesc/sdldesc_test.go:18,241"),

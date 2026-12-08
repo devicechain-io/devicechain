@@ -261,3 +261,8 @@ examples/ota-device/internal/testutil/testutil.go
 examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
 deploy/charttest/root_key_lookup_test.go
+backend/core/cmd/release-baseline-tag/main_test.go
+backend/core/cmd/release-baseline-tag/workflow_test.go
+backend/core/test/kobase/ko_base_pin_test.go
+backend/core/test/releasebaseline/fleet_gate_test.go
+backend/tools/docsgql/release_note_anchor_test.go
