@@ -254,10 +254,28 @@ func TestPTYAnInputReaderThatCannotStartLeavesTheTerminalRestored(t *testing.T) 
 func TestPTYTheProgramSeesTheTerminalAndItsResizes(t *testing.T) {
 	r := startPTYChild(t, "resize")
 	waitFor(t, "the first size", r.out, func() bool { return strings.Contains(r.markers(), "size 120x40") })
-	if err := unix.IoctlSetWinsize(int(r.pty.slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 30, Col: 100}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the resize", r.out, func() bool { return strings.Contains(r.markers(), "size 100x30") })
+	// The child reports its first size before it has necessarily subscribed to SIGWINCH
+	// (Bubble Tea subscribes in a goroutine of its own), and the kernel signals only when
+	// the size CHANGES, so a resize made in that gap is lost for good. The only observable
+	// that the subscription is live is a resize being reported, so the resize is made again
+	// until it is, alternating between two sizes so that every attempt is a real change.
+	sizes := []unix.Winsize{{Row: 30, Col: 100}, {Row: 31, Col: 101}}
+	var attempts int
+	var last time.Time
+	waitFor(t, "the resize", r.out, func() bool {
+		if strings.Contains(r.markers(), "size 100x30") {
+			return true
+		}
+		if time.Since(last) >= 100*time.Millisecond {
+			ws := sizes[attempts%len(sizes)]
+			if err := unix.IoctlSetWinsize(int(r.pty.slave.Fd()), unix.TIOCSWINSZ, &ws); err != nil {
+				t.Fatal(err)
+			}
+			attempts++
+			last = time.Now()
+		}
+		return false
+	})
 	r.press("\x03")
 	waitFor(t, "the cancel", r.out, func() bool { return strings.Contains(r.markers(), "cancelled") })
 	r.press("\x03")
