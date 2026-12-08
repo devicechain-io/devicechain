@@ -120,10 +120,8 @@ const helmTimeout = 10 * time.Minute
 // to the bound on the next write rather than only capping growth from now on, so one
 // upgrade collapses a long history.
 //
-// Ten matches the `helm` command, so `helm history` shows an operator what they
-// would expect from a chart installed any other way. Nothing in dcctl reads the
-// history for anything but an existence check (hist.Max = 1, below), so the number
-// is chosen for that familiarity rather than for a rollback depth we rely on.
+// Ten matches the `helm` command. The MQTT 5 Preview preflight checks all kept revisions
+// and uses existing workloads as evidence when their release records have been pruned.
 const helmMaxHistory = 10
 
 // helmInstall installs (or upgrades) the embedded per-instance chart via the
