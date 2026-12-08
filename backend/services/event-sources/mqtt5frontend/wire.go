@@ -11,11 +11,22 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 )
 
+const (
+	maxPacketPropertyBytes  = 16 << 10
+	maxPacketUserProperties = 32
+)
+
+type propertyBudget struct {
+	bytes int
+	users int
+}
+
 // wireFields walks slices of an already bounded packet. Paho allocates some fields from their
 // length prefixes and accepts truncated property blocks, so check the framing before Unpack.
 type wireFields struct {
-	data []byte
-	err  error
+	data   []byte
+	err    error
+	budget propertyBudget
 }
 
 func (r *wireFields) take(n int) []byte {
@@ -56,7 +67,19 @@ func (r *wireFields) binary() []byte {
 }
 
 func (r *wireFields) text() []byte {
-	value := r.binary()
+	return r.checkText(r.binary())
+}
+
+func (r *wireFields) topic(limitError error) []byte {
+	n := r.uint16()
+	if int(n) > maxTopicBytes {
+		r.err = limitError
+		return nil
+	}
+	return r.checkText(r.take(int(n)))
+}
+
+func (r *wireFields) checkText(value []byte) []byte {
 	if !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0 {
 		r.err = errMalformed
 	}
@@ -73,12 +96,16 @@ func (r *wireFields) properties(typ byte, will bool) []byte {
 	if r.err != nil {
 		return nil
 	}
-	props, err := checkPropertyFields(data, typ, will)
+	props, err := r.budget.checkFields(data, typ, will)
 	r.err = err
 	return props
 }
 
-func checkPropertyFields(data []byte, typ byte, will bool) ([]byte, error) {
+func (b *propertyBudget) checkFields(data []byte, typ byte, will bool) ([]byte, error) {
+	b.bytes += len(data)
+	if b.bytes > maxPacketPropertyBytes {
+		return nil, errQuota
+	}
 	r := wireFields{data: data}
 	var seen [256]bool
 	var forwarded []byte
@@ -115,7 +142,7 @@ func checkPropertyFields(data []byte, typ byte, will bool) ([]byte, error) {
 				return nil, errProtocol
 			}
 		case packets.PropResponseTopic:
-			topic := r.text()
+			topic := r.topic(errTopicNameLimit)
 			if r.err == nil && (len(topic) == 0 || bytes.ContainsAny(topic, "+#")) {
 				return nil, errProtocol
 			}
@@ -124,6 +151,11 @@ func checkPropertyFields(data []byte, typ byte, will bool) ([]byte, error) {
 		case packets.PropCorrelationData, packets.PropAuthData:
 			r.binary()
 		case packets.PropUser:
+			// User Property is the only repeatable property allowed on inbound packets.
+			b.users++
+			if b.users > maxPacketUserProperties {
+				return nil, errQuota
+			}
 			r.text()
 			r.text()
 		default:
@@ -137,8 +169,9 @@ func checkPropertyFields(data []byte, typ byte, will bool) ([]byte, error) {
 			}
 		}
 	}
-	if typ == packets.CONNECT && !will && seen[packets.PropAuthData] && !seen[packets.PropAuthMethod] {
-		return nil, errProtocol
+	if r.err == nil && typ == packets.CONNECT && !will &&
+		(seen[packets.PropAuthMethod] || seen[packets.PropAuthData]) {
+		return nil, errEnhancedAuth
 	}
 	return forwarded, r.err
 }
@@ -177,7 +210,7 @@ func checkPacketBody(typ, flags byte, body []byte) ([]byte, error) {
 		r.text() // client ID
 		if connectFlags&4 != 0 {
 			r.properties(typ, true)
-			r.text() // Will topic
+			r.topic(errTopicNameLimit)
 			r.binary()
 		}
 		if connectFlags&0x80 != 0 {
@@ -191,7 +224,7 @@ func checkPacketBody(typ, flags byte, body []byte) ([]byte, error) {
 		if qos == 3 || (qos == 0 && flags&8 != 0) {
 			return nil, errMalformed
 		}
-		r.text()
+		r.topic(errTopicNameLimit)
 		if qos > 0 {
 			r.packetID()
 		}
@@ -207,7 +240,7 @@ func checkPacketBody(typ, flags byte, body []byte) ([]byte, error) {
 			if count >= 4*maxSubscriptions {
 				return nil, errQuota
 			}
-			filter := r.text()
+			filter := r.topic(errTopicFilterLimit)
 			if typ == packets.SUBSCRIBE {
 				options := r.octet()
 				if options&0xc0 != 0 || options&3 == 3 || options&0x30 == 0x30 {
