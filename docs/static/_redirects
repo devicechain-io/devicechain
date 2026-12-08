@@ -12,3 +12,5 @@
 /ingest/static/*  https://us-assets.i.posthog.com/static/:splat  200!
 /ingest/array/*   https://us-assets.i.posthog.com/array/:splat   200!
 /ingest/*         https://us.i.posthog.com/:splat                200!
+
+# The docs version plugin appends archived-version 301s to the published copy.
