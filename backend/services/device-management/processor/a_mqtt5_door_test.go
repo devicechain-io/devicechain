@@ -50,9 +50,14 @@ type previewDoorRig struct {
 	resolver   *resolveRig
 	authorizer *frontend.CalloutAuthorizer
 	admin      *nats.Conn
+	// service is device-management's connection, under the staged responder grant.
+	service   *nats.Conn
+	responder *CalloutResponder
 }
 
-func newPreviewDoorRig(t *testing.T) *previewDoorRig {
+// newPreviewDoorRig starts a responder on the Preview door. Each configure runs on the responder
+// before ServeFrontend.
+func newPreviewDoorRig(t *testing.T, configure ...func(*CalloutResponder, *nats.Conn)) *previewDoorRig {
 	t.Helper()
 	data := newCountingResolveRig(t, false, nil)
 	require.NoError(t, data.db.AutoMigrate(&model.DeviceTokenTombstone{}))
@@ -103,19 +108,8 @@ func newPreviewDoorRig(t *testing.T) *previewDoorRig {
 	require.NoError(t, err)
 	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName(previewInstance), TTL: 30 * time.Second})
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{
-		Name:                 messaging.MQTT5ReplayStream(previewInstance),
-		Subjects:             []string{messaging.MQTT5NonceSubject(previewInstance, "*")},
-		Storage:              nats.FileStorage,
-		Retention:            nats.LimitsPolicy,
-		Discard:              nats.DiscardNew,
-		MaxAge:               3 * messaging.MQTT5DoorWindow,
-		MaxBytes:             2 << 20,
-		MaxMsgsPerSubject:    1,
-		DenyDelete:           true,
-		DenyPurge:            true,
-		DiscardNewPerSubject: true,
-	})
+	replay := FrontendReplayStoreConfig(previewInstance)
+	_, err = js.AddStream(&replay)
 	require.NoError(t, err)
 
 	listener, err := nats.Connect(broker.ClientURL(), nats.UserInfo(natsauth.MQTT5FrontendUser, "listener"),
@@ -137,10 +131,13 @@ func newPreviewDoorRig(t *testing.T) *previewDoorRig {
 	responder := mustResponder(t, service, data.capi, testChecker(t, credentialtest.NewStore()), issuer.IssuerSeed, nil)
 	responder.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	t.Cleanup(func() { require.NoError(t, responder.Stop()) })
+	for _, c := range configure {
+		c(responder, service)
+	}
 	require.NoError(t, responder.ServeFrontend(responderSeed, listenerPublic))
 
 	return &previewDoorRig{
-		resolver: data, admin: admin,
+		resolver: data, admin: admin, service: service, responder: responder,
 		authorizer: &frontend.CalloutAuthorizer{
 			NC: listener, Instance: previewInstance, IssuerPublic: issuer.IssuerPublic, Account: "APP",
 			Seal: seal, ResponderPublic: responderPublic,
