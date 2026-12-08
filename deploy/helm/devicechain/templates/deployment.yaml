@@ -504,6 +504,20 @@ spec:
             {{- fail "Set functionalAreas.user-management.serviceTokenCeilingMode to configure DC_SERVICE_TOKEN_CEILING_MODE, and remove the duplicate entry from extraEnv." }}
             {{- end }}
             {{- end }}
+            {{- if eq $area "dashboard-management" }}
+            {{- with (($areaCfg.shareLinks | default dict).tenants) }}
+            {{- $hasLegacyTenants := false }}
+            {{- range get $areaCfg "extraEnv" | default list }}
+            {{- if eq (get . "name") "DC_DASHBOARD_SHARE_LINK_TENANTS" }}
+            {{- $hasLegacyTenants = true }}
+            {{- end }}
+            {{- end }}
+            {{- if not $hasLegacyTenants }}
+            - name: DC_DASHBOARD_SHARE_LINK_TENANTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with get $areaCfg "extraEnv" }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

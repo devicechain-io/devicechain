@@ -164,6 +164,9 @@ var tunableValues = []string{
 	"functionalAreas.*.avoidEventStorePrimary",
 	"functionalAreas.*.eventPathSpread",
 	"functionalAreas.*.config",
+	// Pod-local settings whose types and bounds are validated by the chart's schema.
+	"functionalAreas.device-management.evidenceSpoolMiB",
+	"functionalAreas.dashboard-management.shareLinks.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

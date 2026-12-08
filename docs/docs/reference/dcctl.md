@@ -521,7 +521,7 @@ dcctl broker permissions [flags]
 ```
       --device-state-affinity             include the broker grants for device-state affinity
       --enable-area stringArray           also include this area's login on top of --profile; repeat for more
-      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.13)
+      --failed-event-replay               include the dedicated broker grants for failed-event replay (grants do not unlock replay in this release)
   -h, --help                              help for permissions
       --instance-id string                the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string                    limit the output to the areas of this deployment profile (default: every area)
@@ -2149,15 +2149,15 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.13
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in this release
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Failed-event replay is not available in v1.13
+Failed-event replay is not available in this release
 
 ### Synopsis
 
-Failed-event replay is not available in v1.13, including dry runs. It is planned for a later release.
+Failed-event replay is not available in this release, including dry runs. It is planned for a later release.
 
 ```
 dcctl events failed replay [flags]
@@ -2167,7 +2167,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string        filter by the claimed device token
-      --dry-run              preview a replay (unavailable in v1.13)
+      --dry-run              preview a replay (unavailable in this release)
   -h, --help                 help for replay
       --id stringArray       opaque failure ID (repeatable)
       --limit int            maximum candidates (1–100) (default 100)
