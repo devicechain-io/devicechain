@@ -614,7 +614,7 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 		// The resolver count in effect, which initializeEventResolvers decides the same way.
 		width := config.ResolutionConfiguration{Workers: iproc.resolverCount}
 		width.ApplyDefaults()
-		iproc.deviceCurrentReads.maxReads = deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool))
+		iproc.deviceCurrentReads.setReadCap(deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool)))
 	}
 
 	// Create lifecycle manager.
