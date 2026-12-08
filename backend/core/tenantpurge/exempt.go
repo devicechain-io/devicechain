@@ -64,8 +64,8 @@ var exemptions = []Exemption{
 	// ---- dashboard-management ------------------------------------------------
 	{
 		Schema: "dashboard-management", Name: "dashboard_share_budgets", Class: ClassExempt,
-		Reason: "the public share endpoint's fixed-window request counters, keyed by a bucket name (a client-address digest, \"ingress\", \"tenant:<token>\" or \"link:<id>\") with no tenant column. " +
-			"A row holds only a spend/admitted/throttled counter, never tenant data; the share-budget sweep prunes any bucket idle for seven days, so a purged tenant's counters age out on their own.",
+		Reason: "the public share endpoint's fixed-window request counters, keyed only by \"tenant:<token>\" or \"link:<id>\". " +
+			"Each row stores the bucket key, window minute, spend, admitted count and throttled count. The share-budget sweep removes buckets whose window is more than seven days old.",
 	},
 	// ---- user-management: the instance's own control plane -------------------
 	//

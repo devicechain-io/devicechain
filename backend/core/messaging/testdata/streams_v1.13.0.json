@@ -39,6 +39,14 @@
     "duplicateWindowSeconds": 1800,
     "allowDirect": false
   },
+  "control-claim-heads": {
+    "subjects": [
+      "inst.*.control-claim-heads"
+    ],
+    "retention": "Limits",
+    "duplicateWindowSeconds": 120,
+    "allowDirect": false
+  },
   "dead-letters": {
     "subjects": [
       "inst.*.dead-letters"
@@ -194,6 +202,7 @@
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_geofence-set-manifest.*",
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_entity-deleted.*",
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_device-ownership.*",
+      "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_control-claim-heads.*",
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_agent-actuation-kills.*",
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_alarm-events.*",
       "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.inst_raise-alarm.*",

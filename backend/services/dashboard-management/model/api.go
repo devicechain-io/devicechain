@@ -115,6 +115,9 @@ type Api struct {
 	// ShareTargets confirms the customers and groups a dashboard is shared with. Nil refuses
 	// every share that names one (ErrSharesUnverifiable); it changes nothing else.
 	ShareTargets ShareChecker
+	// ShareLinks enables public dashboard share links (Preview) for the tenants it names. Nil
+	// leaves them off for every tenant, which is the default.
+	ShareLinks *ShareLinkPolicy
 }
 
 // refuseDeletedTenant is the lifecycle gate every dashboard write passes through.
@@ -789,6 +792,12 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 		// keeps the statement that removes a dashboard the one that says what it removes,
 		// and holds on a database that enforces no foreign keys.
 		if err := tx.Where("dashboard_id = ?", dashboardID).Delete(&DashboardShare{}).Error; err != nil {
+			return err
+		}
+		// Its public links are revoked with it, in this transaction, so the list says why they
+		// stopped. (A link whose version row is gone opens nothing anyway.)
+		if err := revokeShareLinks(tx, shareLinkActor(ctx), ShareRevokedDashboardGo, time.Now().UTC(),
+			"dashboard_id = ?", dashboardID); err != nil {
 			return err
 		}
 		return tx.Unscoped().Where("token = ?", token).Delete(&Dashboard{}).Error

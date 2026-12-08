@@ -60,8 +60,8 @@ releases:
 OPENING A RELEASE. `--open-line vX.Y.Z` writes an in-development section for the version, with
 both target headings, in all three locales. A minor (`vX.Y.0`) opens a new line at the top and
 then turns every line beyond the newest three into a stub under {#older-releases}: the line's
-`.0` heading kept verbatim as the stub's heading, every other anchor in the line kept as an
-`<a id>`, a link to that version's frozen docs (docs/versions.json) and to each of its GitHub
+`.0` heading kept verbatim as the stub's heading, every other anchor in the line registered with
+Docusaurus by `<ReleaseNoteAnchor>`, a link to that version's frozen docs (docs/versions.json) and to each of its GitHub
 releases. A patch (`vX.Y.Z`, Z > 0) goes at the top of its own line, which must still be in full.
 It refuses, writing nothing, if any anchor on a page would be lost or the result breaks the layout.
 
@@ -302,7 +302,7 @@ GITHUB_RELEASES = "https://github.com/devicechain-io/devicechain/releases"
 VERSION_HEAD_RE = re.compile(r"^###\s+v(\d+)\.(\d+)\.(\d+)\b.*\{#(v\d+-upgrade)\}\s*$")
 INDEX_ITEM_RE = re.compile(r"^- \*\*\[v(\d+)\.(\d+)\]\(#(v\d+-upgrade)\)\*\*: (.+)$")
 INDEX_LINK_RE = re.compile(r"\[v(\d+)\.(\d+)\.(\d+)\]\(#(v\d+-upgrade)\)")
-ANCHOR_ANY_RE = re.compile(r"\{#([^}\s]+)\}|<a id=\"([^\"]+)\"></a>")
+ANCHOR_ANY_RE = re.compile(r'\{#([^}\s]+)\}|<a id="([^"]+)"></a>|<ReleaseNoteAnchor id="([^"]+)" />')
 
 # The text --open-line writes. A heading's words may be reworded on the page later; only the
 # anchors are load-bearing.
@@ -357,14 +357,14 @@ def stub_links(locale, line, releases, docs_url):
 
 
 def all_anchors(text):
-    """Every id a link can land on outside a code fence: explicit heading ids and <a id>s."""
+    """Collect explicit heading IDs, registered stub IDs and legacy <a id>s outside code fences."""
     out, fenced = [], False
     for line in text.split("\n"):
         if FENCE_RE.match(line):
             fenced = not fenced
             continue
         if not fenced:
-            out += [m.group(1) or m.group(2) for m in ANCHOR_ANY_RE.finditer(line)]
+            out += [m.group(m.lastindex) for m in ANCHOR_ANY_RE.finditer(line)]
     return out
 
 
@@ -389,7 +389,7 @@ class Page:
         self.text = text
         self.lines = text.split("\n")
         self.heads = list(headings(self.lines))
-        # Every id on the page, including the <a id>s a stub keeps for a retired line.
+        # Include the aliases kept by older release stubs when checking for collisions.
         self.anchors = set(all_anchors(text))
         self.parse_layout()
 
@@ -578,7 +578,7 @@ class Page:
             keep = [a for a in all_anchors(block) if a != anchor_of(l + (0,))]
             stub = [head, ""]
             if keep:
-                stub += ["".join(f'<a id="{a}"></a>' for a in keep), ""]
+                stub += ["".join(f'<ReleaseNoteAnchor id="{a}" />' for a in keep), ""]
             stub += [stub_links(self.locale, l, releases, docs_url_for(self.locale, l)), ""]
             stubs += stub
         # Edit bottom-up so earlier indices hold: stubs, then the retired sections, then the new
@@ -631,77 +631,6 @@ def docs_url_finder(root):
     return find
 
 
-HEAD_ANCHOR_RE = re.compile(r"\{#([^}\s]+)\}")
-SITE_DIRS = ("docs/docs", "docs/src", "docs/blog", "docs/i18n")
-
-
-def frozen_url(root, locale, anchor):
-    """The URL of `anchor` in the newest frozen snapshot that heads it, or None.
-
-    Docusaurus's broken-anchor check collects ids from headings only, so a stub's <a id> keeps a
-    reader's bookmark working but NOT an in-site link: such a link fails the build, and has to
-    point at the frozen page that still carries the anchor as a heading."""
-    path = os.path.join(root, "docs", "versions.json")
-    if not os.path.isfile(path):
-        return None
-    with open(path, encoding="utf-8") as f:
-        versions = json.load(f)
-    for name in versions:
-        if locale == "en":
-            frozen = os.path.join(root, "docs", "versioned_docs", f"version-{name}", PAGE_REL)
-        else:
-            frozen = os.path.join(root, "docs", "i18n", locale, "docusaurus-plugin-content-docs",
-                                  f"version-{name}", PAGE_REL)
-        if os.path.isfile(frozen) and f"{{#{anchor}}}" in read_utf8(frozen)[1]:
-            base = "" if versions[0] == name else f"/{name}"
-            return f"{base}/deployment/releases-and-upgrades#{anchor}"
-    return None
-
-
-def retarget_links(root, locale, text, moved, in_page):
-    """`text` with each in-site link to a `moved` anchor pointed at its frozen page.
-
-    in_page: the text is the release-notes page itself, so a bare (#anchor) link counts too."""
-    for a in sorted(moved):
-        url = frozen_url(root, locale, a)
-        pat = (r"\]\(((?:[^)\s#]*releases-and-upgrades(?:\.md)?)" +
-               (r"|" if in_page else r"") + r")#" + re.escape(a) + r"\)")
-        if url is None:
-            if re.search(pat, text):
-                raise Refusal(f"a link to {{#{a}}} would break: no frozen page carries it as a "
-                              f"heading")
-            continue
-        text = re.sub(pat, lambda m: f"]({url})", text)
-    return text
-
-
-def retarget_site_links(root, rendered):
-    """Apply retarget_links to every other page of the site; return [(path, bom, text)]."""
-    moved = set()
-    for page, text in rendered:
-        moved |= set(HEAD_ANCHOR_RE.findall(page.text)) - set(HEAD_ANCHOR_RE.findall(text))
-    own = {os.path.normcase(os.path.abspath(p.path)) for p, _ in rendered}
-    out = []
-    for d in SITE_DIRS:
-        for dirpath, dirs, files in os.walk(os.path.join(root, d)):
-            dirs[:] = [x for x in dirs if not x.startswith("version-") and x != "node_modules"
-                       and x != "versioned_docs"]
-            for fn in files:
-                if not fn.endswith((".md", ".mdx")):
-                    continue
-                full = os.path.join(dirpath, fn)
-                if os.path.normcase(os.path.abspath(full)) in own:
-                    continue
-                rel = os.path.relpath(full, root).replace(os.sep, "/")
-                m = re.match(r"docs/i18n/([^/]+)/", rel)
-                loc = m.group(1) if m else "en"
-                bom, txt = read_utf8(full)
-                new = retarget_links(root, loc, txt, moved, False)
-                if new != txt:
-                    out.append((full, bom, new))
-    return moved, out
-
-
 def open_line(root, version):
     m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version or "")
     if not m:
@@ -716,13 +645,8 @@ def open_line(root, version):
         text = page.opened(v, find)
         after = Page(root, page.locale, text)   # the result must hold the layout it was built for
         rendered.append((page, text))
-    moved, others = retarget_site_links(root, rendered)
-    rendered = [(page, retarget_links(root, page.locale, text, moved, True))
-                for page, text in rendered]
     for page, text in rendered:
         write_utf8(page.path, page.had_bom, text)
-    for full, bom, txt in others:
-        write_utf8(full, bom, txt)
     print(f"Opened {vstr(v)} in {len(pages)} page(s).")
     kept = {l for l, _ in after.lines_in_full}
     for l, _ in pages[0].lines_in_full:
@@ -947,8 +871,13 @@ def self_test():
                 failures.append(f"--open-line lost anchors {anchors_lost(before, after)}")
             if "### v9.0.0 — the oldest line in full {#v900-upgrade}" not in older:
                 failures.append("--open-line did not move v9.0 into Older releases as a stub")
-            if '<a id="v900-linked-from-outside"></a>' not in older:
-                failures.append("the v9.0 stub does not keep the line's <a id> anchors")
+            for locale in LOCALES:
+                localized_older = page_text(tmp, locale).split("{#older-releases}", 1)[1]
+                if '<a id=' in localized_older:
+                    failures.append(f"the {locale} v9.0 stub emits a bare <a id> anchor")
+                for anchor in ("v900-before-upgrade", "v900-linked-from-outside"):
+                    if f'<ReleaseNoteAnchor id="{anchor}" />' not in localized_older:
+                        failures.append(f"the {locale} v9.0 stub did not register {anchor}")
             if "(/9.0/deployment/releases-and-upgrades#v900-upgrade)" not in older:
                 failures.append("the v9.0 stub does not link the 9.0 frozen docs")
             if "v900" in recent or "{#v930-whats-new}" not in recent:

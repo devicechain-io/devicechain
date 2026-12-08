@@ -410,4 +410,48 @@ spec:
       ports:
         - protocol: TCP
           port: {{ include "devicechain.authInternalPort" $root }}
+{{- /*
+  The share-link readers (Preview): who may reach them.
+
+  device-management and event-management serve the readers a public dashboard share link reads
+  through on a port no route targets (internal-share, 8082). That keeps them off every ingress.
+  This is the second layer, as for user-management's internal listener above: only pods in THIS
+  namespace may connect to that port. The public and ops ports, and any extraPorts entry, stay
+  open to every source, as they are without a policy, because selecting the pods for Ingress
+  makes every port not listed here default-deny.
+*/}}
+{{- range $area := list "device-management" "event-management" }}
+{{- if has $area $areas }}
+{{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $root.Values.instance.id }}-{{ $area }}-internal-share
+  namespace: {{ include "devicechain.instanceNamespace" $root }}
+  labels:
+    {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ $root.Values.service.port }}
+        - protocol: TCP
+          port: {{ include "devicechain.opsPort" $root }}
+        {{- range $port := get $areaCfg "extraPorts" | default list }}
+        - protocol: {{ $port.protocol | default "TCP" }}
+          port: {{ $port.port }}
+        {{- end }}
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8082 # sharelink.InternalPort
+{{- end }}
+{{- end }}
 {{- end }}

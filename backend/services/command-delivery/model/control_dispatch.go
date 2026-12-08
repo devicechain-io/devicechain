@@ -153,12 +153,21 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 	}
 	deferDecision.Generation, deferDecision.GenerationFrom = &floor.Generation, control.GenerationDispatchFloor
 	freshness := max(dispatchFloorFreshness, f.scanFreshness[key.tenant.placement.Group])
-	if capture.revision != f.revision.Load() || now.Sub(*floor.SyncedAt) >= freshness {
+	revisionMoved := capture.revision != f.revision.Load()
+	if now.Sub(*floor.SyncedAt) >= freshness || (revisionMoved && !capture.resyncHold) {
 		deferDecision.Reason = control.ReasonFloorStale
 		return deferDecision, floor
 	}
 	v := f.entries[key]
 	deferDecision.Reason = control.ReasonVerdictExpired
+	if revisionMoved {
+		// The lock keeps the current revision and its evidence together. A pull can
+		// use that evidence only if it still proves a hold at the original claim time.
+		deferDecision.Reason = control.ReasonFloorStale
+		if v.Decision.Result != control.OutcomeWouldRefuse || v.Decision.Reason != control.ReasonControlHold {
+			return deferDecision, floor
+		}
+	}
 	if !v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.After(capture.at) ||
 		(status != "" && (status != v.Status || nonce != v.DispatchNonce)) ||
 		(status == "" && !dispatchClaimableStatus(v.Status)) {
@@ -175,7 +184,11 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 	if decision.Result == control.OutcomeUnknown && now.Before(v.RefreshAfter) {
 		return decision, floor
 	}
-	if decision.ValidUntil == nil || !now.Before(*decision.ValidUntil) || !now.Before(v.RefreshAfter) {
+	expiryAt := now
+	if capture.resyncHold && decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold {
+		expiryAt = capture.at
+	}
+	if decision.ValidUntil == nil || !expiryAt.Before(*decision.ValidUntil) || !expiryAt.Before(v.RefreshAfter) {
 		return deferDecision, floor
 	}
 	return decision, floor
@@ -212,6 +225,9 @@ type dispatchCapture struct {
 	incarnation *rdb.TenantIncarnation
 	revision    uint64
 	at          time.Time
+	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
+	// even if the floor revision moved during the claim.
+	resyncHold bool
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
@@ -22,7 +23,7 @@ import (
 )
 
 // SNAPSHOT v1.10 latestMeasurementUpsert, including text_value and no digest.
-// Frozen from the design's origin/main 45f547bac; never call the live builder here.
+// Retained historical rollout control from the v1.13.0:backend/tools/migrationdiff/prev_release_state_writers_test.go fixture.
 const latestMeasurementUpsertV110SQL = `INSERT INTO "device-state"."latest_measurements" AS t ("tenant_id","created_at","updated_at","device_token","name","value","text_value","classifier","unit","data_type","occurred_time") ` +
 	`SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::text[]), unnest($6::text[]::numeric[]), unnest($7::text[]), unnest($8::int8[]), unnest($9::text[]), unnest($10::text[]), unnest($11::timestamptz[]) ` +
 	`ON CONFLICT ("tenant_id","device_token","name") DO UPDATE SET "value" = excluded.value, "text_value" = excluded.text_value, "classifier" = excluded.classifier, "unit" = excluded.unit, "data_type" = excluded.data_type, "occurred_time" = excluded.occurred_time, "updated_at" = excluded.updated_at ` +
@@ -73,9 +74,10 @@ func TestV110LatestTextWriterDuringDigestRollout(t *testing.T) {
 	require.Equal(t, text, prevStateJSON(t, tx, "latest_measurements", tenant)["text_value"])
 }
 
-// Source commit: 5d456888e78693484358c72728a348f1f8299495 (all v1.12.0 citations below).
-// SNAPSHOT v1.12.0:backend/services/notification-management/model/model_state.go NotificationState. The embedded
-// gorm.Model (gorm v1.31.2) and rdb.TenantScoped are expanded by hand. Never
+// Source commit: 82c968a5d0b9c4acc33f0410836efc8c5edac9f7 (all v1.13.0 citations below).
+// SNAPSHOT v1.13.0:backend/services/notification-management/model/model_state.go NotificationState. The embedded
+// gorm.Model (gorm v1.31.2) and TenantScoped from v1.13.0:backend/core/rdb/model.go
+// are expanded by hand. Never
 // replace this with a live service model or a live embedded base.
 type notificationStatePrev struct {
 	ID                 uint `gorm:"primarykey"`
@@ -148,7 +150,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		}
 		require.Equal(t, *want, got)
 	}
-	// v1.12.0:backend/services/notification-management/model/api_state.go RecordPagedFrom (also RecordPaged/RecordNotification), new-state Create.
+	// v1.13.0:backend/services/notification-management/model/api_state.go RecordPagedFrom (also RecordPaged/RecordNotification), new-state Create.
 	row := notificationStatePrev{TenantId: tenant, AlarmToken: "raised", AlarmKey: "temperature", Severity: "MAJOR",
 		FirstNotifiedAt: stamp(at), LastNotifiedAt: stamp(at), NotifyCount: 1, CycleRaisedAt: stamp(at), EscalationBaseAt: stamp(at)}
 	// Source facts and the paged document are populated before the first Create.
@@ -162,7 +164,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.SourceAt = stamp(at)
 	require.NoError(t, tx.Create(&row).Error)
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go RecordPagedFrom: existing-row full Save, including source/paged fields.
+	// v1.13.0:backend/services/notification-management/model/api_state.go RecordPagedFrom: existing-row full Save, including source/paged fields.
 	row.NotifyCount++
 	row.LastNotifiedAt = stamp(at.Add(time.Minute))
 	row.EscalationBaseAt = stamp(at.Add(time.Minute))
@@ -173,10 +175,10 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.PositionDerived = &positionFalse
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go
+	// v1.13.0:backend/services/notification-management/model/api_state.go
 	// RecordPagedFrom/markTerminal: stale-cycle and already-terminal branches write
 	// only position_derived through Model(found).Update, including a nullable pointer.
-	// v1.12.0:backend/services/notification-management/model/position_withholding.go
+	// v1.13.0:backend/services/notification-management/model/position_withholding.go
 	// applyPosition: false may become unknown; true remains sticky across cycles.
 	for _, verdict := range []*bool{nil, &positionFalse} {
 		res := tx.Model(&row).Where("tenant_id = ?", tenant).Update("position_derived", verdict)
@@ -185,7 +187,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		row.PositionDerived = verdict
 		read(&row)
 	}
-	// v1.12.0:backend/services/notification-management/model/position_withholding.go
+	// v1.13.0:backend/services/notification-management/model/position_withholding.go
 	// verifiedHistory: the internal cache repair binds SQL NULL, and only cached false
 	// matches. A repeat repair must leave an unknown classification untouched.
 	for _, wantRows := range []int64{1, 0} {
@@ -198,7 +200,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		require.NoError(t, tx.Raw(`SELECT updated_at FROM "notification-management".notification_states WHERE id = ?`, row.ID).Row().Scan(&row.UpdatedAt))
 		read(&row)
 	}
-	// v1.12.0:backend/services/notification-management/model/position_withholding.go
+	// v1.13.0:backend/services/notification-management/model/position_withholding.go
 	// RecordAlarmPosition: every value kind (false, explicit NULL, true), with the
 	// atomic IS NOT TRUE predicate that prevents a later producer clearing true.
 	positionTrue := true
@@ -221,14 +223,14 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		require.NoError(t, tx.Raw(`SELECT updated_at FROM "notification-management".notification_states WHERE id = ?`, row.ID).Row().Scan(&row.UpdatedAt))
 		read(&row)
 	}
-	// v1.12.0:backend/services/notification-management/model/api_state.go TouchSeverity uses Update, not UpdateColumn: gorm also stamps updated_at.
+	// v1.13.0:backend/services/notification-management/model/api_state.go TouchSeverity uses Update, not UpdateColumn: gorm also stamps updated_at.
 	res := tx.Model(&notificationStatePrev{}).Where("tenant_id = ? AND alarm_token = ?", tenant, row.AlarmToken).Update("severity", "MINOR")
 	require.NoError(t, res.Error)
 	require.EqualValues(t, 1, res.RowsAffected)
 	row.Severity = "MINOR"
 	require.NoError(t, tx.Raw(`SELECT updated_at FROM "notification-management".notification_states WHERE id = ?`, row.ID).Row().Scan(&row.UpdatedAt))
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go ClaimEscalation: exact map, value kinds and both cycle predicates.
+	// v1.13.0:backend/services/notification-management/model/api_state.go ClaimEscalation: exact map, value kinds and both cycle predicates.
 	for _, knownCycle := range []bool{true, false} {
 		if !knownCycle {
 			row.CycleRaisedAt = sql.NullTime{}
@@ -260,7 +262,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		require.NoError(t, tx.Raw(`SELECT updated_at FROM "notification-management".notification_states WHERE id = ?`, row.ID).Row().Scan(&row.UpdatedAt))
 		read(&row)
 	}
-	// v1.12.0:backend/services/notification-management/model/api_state.go markTerminal (MarkAcknowledged and MarkCleared) uses full-row Save in both
+	// v1.13.0:backend/services/notification-management/model/api_state.go markTerminal (MarkAcknowledged and MarkCleared) uses full-row Save in both
 	// the stamp branch and the cycle-adoption-only branch; there are no UpdateColumns maps.
 	row.AcknowledgedAt = stamp(at)
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
@@ -271,7 +273,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.ClearedAt = stamp(at)
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go AddPagedTargets:
+	// v1.13.0:backend/services/notification-management/model/api_state.go AddPagedTargets:
 	// Exact Updates map; it does not increment NotifyCount. The stored document
 	// names the earlier cycle, so mergePaged replaces it with this cycle's target.
 	row.CycleRaisedAt = stamp(at)
@@ -286,7 +288,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.PagedTargets, row.PagedCycle = &merged, row.CycleRaisedAt
 	read(&row)
 
-	// v1.12.0:backend/services/notification-management/model/api_state.go ClaimClearAnnouncement:
+	// v1.13.0:backend/services/notification-management/model/api_state.go ClaimClearAnnouncement:
 	// both distinct maps and their cycle predicates, including a losing repeat claim.
 	for _, knownCycle := range []bool{true, false} {
 		if !knownCycle {
@@ -323,7 +325,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		require.Zero(t, res.RowsAffected)
 		read(&row)
 
-		// v1.12.0:backend/services/notification-management/model/api_state.go UnclaimClearAnnouncement:
+		// v1.13.0:backend/services/notification-management/model/api_state.go UnclaimClearAnnouncement:
 		// both columns explicitly bind NULL, and only the caller's stamp matches.
 		res = tx.Model(&notificationStatePrev{}).Where("tenant_id = ?", tenant).
 			Where("alarm_token = ? AND clear_notified_at = ?", row.AlarmToken, claimAt).
@@ -339,7 +341,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.ClearNotifiedAt, row.ClearNotifiedCycle = stamp(at), stamp(at)
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go startCycle (via RecordPagedFrom/markTerminal): reset per-cycle fields.
+	// v1.13.0:backend/services/notification-management/model/api_state.go startCycle (via RecordPagedFrom/markTerminal): reset per-cycle fields.
 	// ClearNotifiedCycle and source facts are deliberately retained by the tagged code.
 	// This replays markTerminal after startCycle: the new cycle has not paged yet.
 	row.CycleRaisedAt = stamp(at.Add(time.Hour))
@@ -355,7 +357,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 	row.PagedCycle = sql.NullTime{}
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
 	read(&row)
-	// v1.12.0:backend/services/notification-management/model/api_state.go markTerminal: tombstone Create, once for each terminal column.
+	// v1.13.0:backend/services/notification-management/model/api_state.go markTerminal: tombstone Create, once for each terminal column.
 	for _, column := range []string{"acknowledged_at", "cleared_at"} {
 		tombstone := notificationStatePrev{TenantId: tenant, AlarmToken: column, AlarmKey: "temperature", Severity: "MAJOR", CycleRaisedAt: stamp(at)}
 		if column == "cleared_at" {
@@ -368,7 +370,7 @@ func TestPrevReleaseNotificationStateWriters(t *testing.T) {
 		require.NoError(t, tx.Create(&tombstone).Error)
 		read(&tombstone)
 	}
-	// v1.12.0:backend/services/notification-management/model/api_state.go PruneResolvedStates: exact hard-delete predicate, with explicit tenant scope.
+	// v1.13.0:backend/services/notification-management/model/api_state.go PruneResolvedStates: exact hard-delete predicate, with explicit tenant scope.
 	res = tx.Unscoped().Where("tenant_id = ?", tenant).
 		Where("(cleared_at IS NOT NULL OR acknowledged_at IS NOT NULL)").
 		Where("(cleared_at IS NULL OR cleared_at < ?)", at.Add(time.Second)).
@@ -391,35 +393,39 @@ func prevStateJSON(t *testing.T, db *gorm.DB, table, tenant string) map[string]a
 	return row
 }
 
-// Frozen builder output: v1.12.0:backend/core/rdb/insert_columns.go build and
-// v1.12.0:backend/core/rdb/insert_columns_upsert.go upsertAssignments, with columns/arms from
-// v1.12.0:backend/services/device-state/model/columnar_writes.go. These writers have no literal SQL at
+// Frozen builder output: v1.13.0:backend/core/rdb/insert_columns.go build and
+// v1.13.0:backend/core/rdb/insert_columns_upsert.go upsertAssignments, with columns/arms from
+// v1.13.0:backend/services/device-state/model/columnar_writes.go. These writers have no literal SQL at
 // the call site: this is the exact generated Postgres text for one-row arrays.
 // The production RdbManager table prefix qualifies the schema (not search_path alone).
-// v1.12.0 changed the heartbeat conflict arm to reject unstamped inputs on
+// The heartbeat conflict arm continues to reject unstamped inputs on
 // stamped rows and advance updated_at only when a parent field changes.
 // The other builders and the tenant-scoped eviction statement match v1.11.0.
-// v1.12.0:backend/services/device-state/model/projection_merge.go lockOrCreate (via deviceStateLock).
+// v1.13.0:backend/services/device-state/model/projection_merge.go lockOrCreate (via deviceStateLock).
 const deviceStateLockPrevSQL = `INSERT INTO "device-state"."device_states" AS t ("tenant_id","created_at","updated_at","device_token","incarnation","external_id","source","active","last_connect_time","last_disconnect_time","last_activity_time","inactivity_alarm_time","presence_source","session_id","presence_time","scope_anchors","scope_anchors_at") SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::int8[]), unnest($6::text[]), unnest($7::text[]), unnest($8::bool[]), unnest($9::timestamptz[]), unnest($10::timestamptz[]), unnest($11::timestamptz[]), unnest($12::timestamptz[]), unnest($13::text[]), unnest($14::int8[]), unnest($15::timestamptz[]), unnest($16::text[])::text[], unnest($17::timestamptz[]) ON CONFLICT ("tenant_id","device_token") DO UPDATE SET "updated_at" = t.updated_at WHERE (1 = 0) AND t."tenant_id" = $1::text`
 
-// v1.12.0:backend/services/device-state/model/projection_merge.go writeFoldedStates (via deviceStateFolded).
+// v1.13.0:backend/services/device-state/model/projection_merge.go writeFoldedStates (via deviceStateFolded).
 const deviceStateFoldedPrevSQL = `INSERT INTO "device-state"."device_states" AS t ("tenant_id","created_at","updated_at","device_token","incarnation","external_id","source","active","last_connect_time","last_disconnect_time","last_activity_time","inactivity_alarm_time","presence_source","session_id","presence_time","scope_anchors","scope_anchors_at") SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::int8[]), unnest($6::text[]), unnest($7::text[]), unnest($8::bool[]), unnest($9::timestamptz[]), unnest($10::timestamptz[]), unnest($11::timestamptz[]), unnest($12::timestamptz[]), unnest($13::text[]), unnest($14::int8[]), unnest($15::timestamptz[]), unnest($16::text[])::text[], unnest($17::timestamptz[]) ON CONFLICT ("tenant_id","device_token") DO UPDATE SET "external_id" = excluded.external_id, "source" = excluded.source, "active" = excluded.active, "last_connect_time" = excluded.last_connect_time, "last_disconnect_time" = excluded.last_disconnect_time, "last_activity_time" = excluded.last_activity_time, "inactivity_alarm_time" = excluded.inactivity_alarm_time, "presence_source" = excluded.presence_source, "session_id" = excluded.session_id, "presence_time" = excluded.presence_time, "scope_anchors" = excluded.scope_anchors, "scope_anchors_at" = excluded.scope_anchors_at, "updated_at" = excluded.updated_at WHERE t."tenant_id" = $1::text`
 
-// v1.12.0:backend/services/device-state/model/projection_merge.go mergeHeartbeats (via deviceStateHeartbeat).
+// v1.13.0:backend/services/device-state/model/projection_merge.go mergeHeartbeats (via deviceStateHeartbeat).
 const deviceStateHeartbeatPrevSQL = `INSERT INTO "device-state"."device_states" AS t ("tenant_id","created_at","updated_at","device_token","incarnation","external_id","source","active","last_connect_time","last_disconnect_time","last_activity_time","inactivity_alarm_time","presence_source","session_id","presence_time","scope_anchors","scope_anchors_at") SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::int8[]), unnest($6::text[]), unnest($7::text[]), unnest($8::bool[]), unnest($9::timestamptz[]), unnest($10::timestamptz[]), unnest($11::timestamptz[]), unnest($12::timestamptz[]), unnest($13::text[]), unnest($14::int8[]), unnest($15::timestamptz[]), unnest($16::text[])::text[], unnest($17::timestamptz[]) ON CONFLICT ("tenant_id","device_token") DO UPDATE SET "external_id" = CASE WHEN excluded.external_id <> '' THEN excluded.external_id ELSE t.external_id END, "source" = CASE WHEN excluded.source <> '' THEN excluded.source ELSE t.source END, "last_activity_time" = CASE WHEN excluded.last_activity_time IS NOT NULL AND (t.last_activity_time IS NULL OR excluded.last_activity_time > t.last_activity_time) THEN excluded.last_activity_time ELSE t.last_activity_time END, "scope_anchors" = CASE WHEN excluded.scope_anchors_at IS NOT NULL AND (t.scope_anchors_at IS NULL OR excluded.scope_anchors_at > t.scope_anchors_at) THEN excluded.scope_anchors ELSE t.scope_anchors END, "scope_anchors_at" = CASE WHEN excluded.scope_anchors_at IS NOT NULL AND (t.scope_anchors_at IS NULL OR excluded.scope_anchors_at > t.scope_anchors_at) THEN excluded.scope_anchors_at ELSE t.scope_anchors_at END, "updated_at" = CASE WHEN excluded.last_activity_time IS NOT NULL AND (t.last_activity_time IS NULL OR excluded.last_activity_time > t.last_activity_time) OR excluded.scope_anchors_at IS NOT NULL AND (t.scope_anchors_at IS NULL OR excluded.scope_anchors_at > t.scope_anchors_at) OR (excluded.external_id <> '' AND excluded.external_id IS DISTINCT FROM t.external_id) OR (excluded.source <> '' AND excluded.source IS DISTINCT FROM t.source) THEN excluded.updated_at ELSE t.updated_at END WHERE (NOT (t.presence_source <> 'ASSERTED' AND NOT t.active AND (t.last_activity_time IS NULL OR excluded.last_activity_time >= t.last_activity_time)) AND (t.incarnation IS NULL OR excluded.incarnation = t.incarnation)) AND t."tenant_id" = $1::text`
 
-// v1.12.0:backend/services/device-state/model/projection_merge.go upsertLatestMeasurements / MergeLatestMeasurements (via latestMeasurementUpsert).
+// v1.13.0:backend/services/device-state/model/projection_merge.go upsertLatestMeasurements / MergeLatestMeasurements (via latestMeasurementUpsert).
 const latestMeasurementUpsertPrevSQL = `INSERT INTO "device-state"."latest_measurements" AS t ("tenant_id","created_at","updated_at","device_token","name","value","text_value","text_digest","classifier","unit","data_type","occurred_time") SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::text[]), unnest($6::text[]::numeric[]), unnest($7::text[]), unnest($8::bytea[]), unnest($9::int8[]), unnest($10::text[]), unnest($11::text[]), unnest($12::timestamptz[]) ON CONFLICT ("tenant_id","device_token","name") DO UPDATE SET "value" = excluded.value, "text_value" = CASE WHEN t.text_value IS NOT DISTINCT FROM excluded.text_value THEN t.text_value ELSE excluded.text_value END, "text_digest" = excluded.text_digest, "classifier" = excluded.classifier, "unit" = excluded.unit, "data_type" = excluded.data_type, "occurred_time" = excluded.occurred_time, "updated_at" = excluded.updated_at WHERE (t.occurred_time < excluded.occurred_time) AND t."tenant_id" = $1::text`
 
-// v1.12.0:backend/services/device-state/model/projection_merge.go upsertLatestLocations / MergeLatestLocations (via latestLocationUpsert).
+// v1.13.0:backend/services/device-state/model/projection_merge.go upsertLatestLocations / MergeLatestLocations (via latestLocationUpsert).
 const latestLocationUpsertPrevSQL = `INSERT INTO "device-state"."latest_locations" AS t ("tenant_id","created_at","updated_at","device_token","latitude","longitude","elevation","accuracy","speed","heading","occurred_time") SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::text[]::numeric[]), unnest($6::text[]::numeric[]), unnest($7::text[]::numeric[]), unnest($8::text[]::numeric[]), unnest($9::text[]::numeric[]), unnest($10::text[]::numeric[]), unnest($11::timestamptz[]) ON CONFLICT ("tenant_id","device_token") DO UPDATE SET "latitude" = excluded.latitude, "longitude" = excluded.longitude, "elevation" = excluded.elevation, "accuracy" = excluded.accuracy, "speed" = excluded.speed, "heading" = excluded.heading, "occurred_time" = excluded.occurred_time, "updated_at" = excluded.updated_at WHERE (t.occurred_time < excluded.occurred_time) AND t."tenant_id" = $1::text`
 
-// v1.12.0:backend/services/device-state/model/dropped_measurements.go upsertDropped/droppedSet. Frozen gorm
+// v1.13.0:backend/services/device-state/model/latest_text_storage.go latestTextUpsert.
+// SourceMatch admits the sibling under the main row that still names its digest.
+const latestTextUpsertPrevSQL = `WITH u ("tenant_id","device_token","name","text_digest","text_value","created_at","updated_at") AS (SELECT $1::text, unnest($2::text[]), unnest($3::text[]), unnest($4::bytea[]), unnest($5::text[]), unnest($6::timestamptz[]), unnest($7::timestamptz[])) INSERT INTO "device-state"."latest_measurement_texts" AS t ("tenant_id","device_token","name","text_digest","text_value","created_at","updated_at") SELECT u.* FROM u WHERE EXISTS (SELECT 1 FROM "device-state"."latest_measurements" AS p WHERE p."tenant_id" = u."tenant_id" AND p."device_token" = u."device_token" AND p."name" = u."name" AND p."text_digest" = u."text_digest") ORDER BY u."tenant_id" COLLATE "C" ASC, u."device_token" COLLATE "C" ASC, u."name" COLLATE "C" ASC ON CONFLICT ("tenant_id","device_token","name") DO UPDATE SET "text_digest" = excluded.text_digest, "text_value" = excluded.text_value, "updated_at" = excluded.updated_at WHERE (t.text_digest IS DISTINCT FROM excluded.text_digest) AND t."tenant_id" = $1::text`
+
+// v1.13.0:backend/services/device-state/model/dropped_measurements.go upsertDropped/droppedSet. Frozen gorm
 // CreateInBatches output for one row (ID omitted, RETURNING id); the only dynamic
 // part is the repeated VALUES group. The tenant callback also guards DO UPDATE.
 const droppedUpsertPrevSQL = `INSERT INTO "device-state"."dropped_measurements" ("created_at","updated_at","tenant_id","device_token","name","reason","last_value","count","first_time","last_time") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT ("tenant_id","device_token","name","reason") DO UPDATE SET "count"=dropped_measurements.count + excluded.count,"first_time"=CASE WHEN excluded.first_time < dropped_measurements.first_time THEN excluded.first_time ELSE dropped_measurements.first_time END,"last_value"=CASE WHEN excluded.last_time > dropped_measurements.last_time THEN excluded.last_value ELSE dropped_measurements.last_value END,"last_time"=CASE WHEN excluded.last_time > dropped_measurements.last_time THEN excluded.last_time ELSE dropped_measurements.last_time END,"updated_at"="excluded"."updated_at" WHERE "dropped_measurements"."tenant_id" = "excluded"."tenant_id"  RETURNING "id"`
 
-// v1.12.0:backend/services/device-state/model/dropped_measurements.go enforceDroppedBound. Representative gorm
+// v1.13.0:backend/services/device-state/model/dropped_measurements.go enforceDroppedBound. Representative gorm
 // subquery output, including the explicit inner tenant and both callback predicates.
 // MaxDroppedMeasurementsPerDevice=32; evictScan=100000. No soft-delete field on this table.
 const droppedEvictPrevSQL = `DELETE FROM "device-state"."dropped_measurements" WHERE id IN (SELECT "id" FROM "device-state"."dropped_measurements" WHERE (tenant_id = $1 AND device_token = $2) AND "dropped_measurements"."tenant_id" = $3 ORDER BY last_time DESC, id DESC LIMIT $4 OFFSET $5) AND "dropped_measurements"."tenant_id" = $6`
@@ -551,10 +557,10 @@ func TestPrevReleaseDeviceStateWriters(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, wantTime.Equal(parsed))
 	}
-	// v1.12.0:backend/services/device-state/model/columnar_writes.go nullable
+	// v1.13.0:backend/services/device-state/model/columnar_writes.go nullable
 	// NumericColumn, NullUintColumn and NullTextColumn values on newer readings/fixes.
 	// Invalid sql.NullFloat64 and nil metadata must overwrite earlier non-NULL values.
-	// A STRING reading (v1.12.0 coalesceMeasurements: TextValue set, Value invalid) first
+	// A STRING reading (coalesceMeasurements: TextValue set, Value invalid) first
 	// replaces the number with text, and the all-NULL reading after it clears the text too.
 	textAt := later.Add(30 * time.Second)
 	text, stringType := "heating", "STRING"
@@ -621,8 +627,9 @@ func TestPrevReleaseDeviceStateWriters(t *testing.T) {
 	require.Zero(t, n)
 }
 
-// Additional per-event shapes from v1.12.0:backend/services/device-state/model/api.go and ownership.go.
-// SNAPSHOT v1.12.0:backend/services/device-state/model/model.go DeviceState; gorm.Model expanded by hand.
+// Per-event shapes from v1.13.0:backend/services/device-state/model/api.go and
+// v1.13.0:backend/services/device-state/model/ownership.go.
+// SNAPSHOT v1.13.0:backend/services/device-state/model/model.go DeviceState; gorm.Model expanded by hand.
 type deviceStatePrev struct {
 	ID                  uint `gorm:"primarykey"`
 	CreatedAt           time.Time
@@ -647,8 +654,8 @@ type deviceStatePrev struct {
 
 func (deviceStatePrev) TableName() string { return "device-state.device_states" }
 
-// SNAPSHOT v1.12.0:backend/services/device-state/model/model.go LatestMeasurement and
-// LatestLocation, and v1.12.0:backend/services/device-state/model/dropped_measurements.go
+// SNAPSHOT v1.13.0:backend/services/device-state/model/model.go LatestMeasurement and
+// LatestLocation, and v1.13.0:backend/services/device-state/model/dropped_measurements.go
 // DroppedMeasurement. gorm.Model v1.31.2 is expanded; every field/tag is retained.
 type latestMeasurementPrev struct {
 	ID           uint `gorm:"primarykey"`
@@ -669,12 +676,12 @@ type latestMeasurementPrev struct {
 
 func (latestMeasurementPrev) TableName() string { return "device-state.latest_measurements" }
 
-// SNAPSHOT v1.12.0:backend/services/device-state/model/latest_text_storage.go LatestMeasurementText, the
-// long-text sibling v1.12.0 deletes with a device's other children.
+// SNAPSHOT v1.13.0:backend/services/device-state/model/latest_text_storage.go LatestMeasurementText, the
+// long-text sibling v1.13.0 writes off-row and deletes with a device's other children.
 type latestMeasurementTextPrev struct {
-	TenantId    string `gorm:"not null;size:128"`
-	DeviceToken string
-	Name        string
+	TenantId    string `gorm:"not null;size:128;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:1"`
+	DeviceToken string `gorm:"type:text;not null;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:2"`
+	Name        string `gorm:"type:text;not null;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:3"`
 	TextDigest  []byte `gorm:"type:bytea;not null"`
 	TextValue   string `gorm:"type:text;not null"`
 	CreatedAt   time.Time
@@ -717,7 +724,7 @@ type droppedMeasurementPrev struct {
 
 func (droppedMeasurementPrev) TableName() string { return "device-state.dropped_measurements" }
 
-// Frozen v1.12.0:backend/core/rdb/anchors.go Value serialization; no live base/model dependency.
+// Frozen v1.13.0:backend/core/rdb/anchors.go Value serialization; no live base/model dependency.
 type anchorsPrev []string
 
 func (a anchorsPrev) Value() (driver.Value, error) {
@@ -820,7 +827,7 @@ func TestPrevReleaseDeviceStatePerEventWriters(t *testing.T) {
 	require.NoError(t, tx.Unscoped().Where("tenant_id = ?", tenant).Delete(&deviceStatePrev{}).Error)
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	stamp := func(at time.Time) sql.NullTime { return sql.NullTime{Time: at, Valid: true} }
-	// v1.12.0:backend/services/device-state/model/api.go MergeDeviceState's first-sight Create and existing-row full Save.
+	// v1.13.0:backend/services/device-state/model/api.go MergeDeviceState's first-sight Create and existing-row full Save.
 	row := deviceStatePrev{TenantId: tenant, DeviceToken: "device", ExternalId: "external", Source: "source", Active: true,
 		Incarnation:     sql.NullInt64{Int64: 17, Valid: true},
 		LastConnectTime: stamp(at), LastActivityTime: stamp(at), PresenceSource: "INFERRED"}
@@ -841,7 +848,7 @@ func TestPrevReleaseDeviceStatePerEventWriters(t *testing.T) {
 	row.LastActivityTime = stamp(later)
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Save(&row).Error)
 	read("changed", true, later)
-	// v1.12.0:backend/services/device-state/model/ownership.go ApplyDeviceOwnership's exact update map and 30-second settle.
+	// v1.13.0:backend/services/device-state/model/ownership.go ApplyDeviceOwnership's exact update map and 30-second settle.
 	ownershipAt := later.Add(30 * time.Second)
 	res := tx.Model(&deviceStatePrev{}).Where("tenant_id = ?", tenant).
 		Where("device_token = ?", "device").Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", ownershipAt).
@@ -869,13 +876,14 @@ func TestPrevReleaseDeviceStatePerEventWriters(t *testing.T) {
 	require.EqualValues(t, 1, res.RowsAffected)
 	got = prevStateJSON(t, tx, "device_states", tenant)
 	require.Equal(t, []any{}, got["scope_anchors"])
-	// v1.12.0:backend/services/device-state/model/api.go SweepInactive, including the exact Postgres inactivitySQL fragment and
+	// v1.13.0:backend/services/device-state/model/api.go SweepInactive, sweepCandidates and inactivitySQL, including the
 	// locked ARRAY subquery. The production system-context sweep has no tenant filter;
 	// this replay confines its candidates explicitly to this test's tenant.
 	now := later.Add(601 * time.Second)
 	candidates := tx.Model(&deviceStatePrev{}).Select("id").Where("tenant_id = ?", tenant).
 		Where("active = ? AND presence_source <> ?", true, "ASSERTED").
 		Where("last_activity_time IS NOT NULL AND last_activity_time < ?::timestamptz - ?::integer * INTERVAL '1 second'", now, 600).
+		Order(`tenant_id COLLATE "C" ASC, device_token COLLATE "C" ASC, id ASC`).
 		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 	res = tx.Model(&deviceStatePrev{}).Where("id = ANY(ARRAY(?))", candidates).Updates(map[string]any{
 		"active": false, "last_disconnect_time": sql.NullTime{Time: now, Valid: true}, "inactivity_alarm_time": sql.NullTime{Time: now, Valid: true},
@@ -889,9 +897,28 @@ func TestPrevReleaseDeviceStatePerEventWriters(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, now.Equal(parsed), column)
 	}
+
+	// v1.13.0:backend/services/device-state/model/affinity_mutation.go sweepAffinityInactive:
+	// the bucket transaction rechecks the inactivity predicate by id and device token.
+	require.NoError(t, tx.Model(&row).UpdateColumn("active", true).Error) // setup
+	affinityNow := now.Add(time.Second)
+	res = tx.Model(&deviceStatePrev{}).Where("tenant_id = ?", tenant).
+		Where("active = ? AND presence_source <> ?", true, "ASSERTED").
+		Where("last_activity_time IS NOT NULL AND last_activity_time < ?::timestamptz - ?::integer * INTERVAL '1 second'", affinityNow, 600).
+		Where("id = ? AND device_token = ?", row.ID, row.DeviceToken).
+		Updates(map[string]any{"active": false, "last_disconnect_time": stamp(affinityNow), "inactivity_alarm_time": stamp(affinityNow)})
+	require.NoError(t, res.Error)
+	require.EqualValues(t, 1, res.RowsAffected)
+	read("changed", false, later)
+	got = prevStateJSON(t, tx, "device_states", tenant)
+	for _, column := range []string{"last_disconnect_time", "inactivity_alarm_time"} {
+		parsed, err := time.Parse(time.RFC3339Nano, got[column].(string))
+		require.NoError(t, err)
+		require.True(t, affinityNow.Equal(parsed), column)
+	}
 }
 
-// v1.12.0:backend/services/device-state/model/columnar_writes.go deviceStateColumns,
+// v1.13.0:backend/services/device-state/model/columnar_writes.go deviceStateColumns,
 // deviceStateHeartbeat/heartbeatGuard and deviceStateFolded: inserts stamp an
 // incarnation (or NULL), but conflicts never assign it; mismatches require the locked reset.
 func TestPrevReleaseDeviceStateIncarnationArrays(t *testing.T) {
@@ -938,17 +965,17 @@ func TestPrevReleaseDeviceStateIncarnationArrays(t *testing.T) {
 	}
 }
 
-// v1.12.0:backend/services/device-state/model/projection_merge.go foldIncarnations
-// and v1.12.0:backend/services/device-state/model/deletion.go ReconcileDeviceState,
+// v1.13.0:backend/services/device-state/model/projection_merge.go foldIncarnations
+// and v1.13.0:backend/services/device-state/model/deletion.go ReconcileDeviceState,
 // deleteLiveProjection/deleteProjectionChildren (also ApplyDeviceDeleted and
-// ownership.go ApplyDeviceOwnership): every distinct UpdateColumn and hard delete.
+// v1.13.0:backend/services/device-state/model/ownership.go ApplyDeviceOwnership).
 func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 	tx := prevReleaseConn(t).Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
 	const tenant = "prev-release-incarnation-delete-writer"
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	children := []any{&latestMeasurementPrev{}, &latestLocationPrev{}, &droppedMeasurementPrev{}, &latestMeasurementTextPrev{}}
+	children := []any{&latestMeasurementPrev{}, &latestMeasurementTextPrev{}, &latestLocationPrev{}, &droppedMeasurementPrev{}}
 	for _, child := range append([]any{&deviceStatePrev{}}, children...) {
 		require.NoError(t, tx.Unscoped().Where("tenant_id = ?", tenant).Delete(child).Error)
 	}
@@ -963,7 +990,7 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 		}
 		args = append(args, []time.Time{when})
 		require.NoError(t, tx.Exec(latestLocationUpsertPrevSQL, args...).Error)
-		// A long-text sibling of the reading (v1.12.0 deletes it with the device's other children).
+		// An unreferenced sibling supplies a candidate for both hard-delete branches.
 		require.NoError(t, tx.Create(&latestMeasurementTextPrev{TenantId: tenant, DeviceToken: "device", Name: "temperature",
 			TextDigest: []byte("digest"), TextValue: "long text", CreatedAt: when, UpdatedAt: when}).Error)
 		require.NoError(t, tx.Exec(droppedUpsertPrevSQL, when, when, tenant, "device", "text", "UNDECLARED", "drop", int64(1), when, when).Error)
@@ -989,7 +1016,7 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 	require.Equal(t, row.ID, locked.ID)
 	before := prevStateJSON(t, tx, "device_states", tenant)
 	require.Nil(t, before["incarnation"])
-	// v1.12.0:backend/services/device-state/model/deletion.go ReconcileDeviceState.
+	// v1.13.0:backend/services/device-state/model/deletion.go ReconcileDeviceState.
 	res := tx.Unscoped().Model(&deviceStatePrev{}).Where("tenant_id = ?", tenant).
 		Where("id = ? AND incarnation IS NULL", row.ID).UpdateColumn("incarnation", int64(17))
 	require.NoError(t, res.Error)
@@ -1003,7 +1030,7 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 	require.Zero(t, res.RowsAffected)
 	require.Equal(t, got, prevStateJSON(t, tx, "device_states", tenant))
 	seedChildren(at)
-	// v1.12.0:backend/services/device-state/model/projection_merge.go foldIncarnations:
+	// v1.13.0:backend/services/device-state/model/projection_merge.go foldIncarnations:
 	// delete all children under the held parent lock, then explicitly reset its stamp.
 	for _, child := range children {
 		res = tx.Unscoped().Where("tenant_id = ?", tenant).Where("device_token = ?", "device").Delete(child)
@@ -1037,7 +1064,7 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, at.Add(-time.Hour).Equal(parsed))
 	seedChildren(at)
-	// v1.12.0:backend/services/device-state/model/deletion.go deleteLiveProjection:
+	// v1.13.0:backend/services/device-state/model/deletion.go deleteLiveProjection:
 	// parent-present branch deletes parent first, then all four children unconditionally.
 	for _, model := range append([]any{&deviceStatePrev{}}, children...) {
 		res = tx.Unscoped().Where("tenant_id = ?", tenant).Where("device_token = ?", "device").Delete(model)
@@ -1048,8 +1075,9 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 	// No parent: both timestamps must be <= cutoff. A freshly updated child and a
 	// freshly created child survive; Unscoped also deletes soft-deleted old children.
 	seedChildren(at)
-	for i, child := range children {
-		if i < 2 {
+	for _, child := range children {
+		switch child.(type) {
+		case *latestMeasurementPrev, *latestLocationPrev:
 			// Setup: both gorm.Model children can carry a soft-delete marker.
 			require.NoError(t, tx.Unscoped().Model(child).Where("tenant_id = ? AND device_token = ?", tenant, "device").
 				UpdateColumn("deleted_at", at).Error)
@@ -1061,14 +1089,12 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 			q := tx.Unscoped().Where("tenant_id = ?", tenant).Where("device_token = ?", "device").
 				Where("created_at <= ? AND updated_at <= ?", at, at)
 			if _, text := child.(*latestMeasurementTextPrev); text {
-				// v1.12.0 deleteProjectionChildren: lock the candidates, then skip every reading a
-				// sibling may still serve (a STRING reading whose main row carries a digest).
+				// deleteProjectionChildren locks the candidates before evaluating servingReading.
 				var locked []latestMeasurementTextPrev
 				require.NoError(t, q.Session(&gorm.Session{}).Select("name").
 					Order(`tenant_id COLLATE "C" ASC, name COLLATE "C" ASC`).
 					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error)
-				q = q.Where("name NOT IN (?)", tx.Unscoped().Model(&latestMeasurementPrev{}).Select("name").
-					Where("tenant_id = ? AND device_token = ? AND value IS NULL AND length(text_digest) > 0", tenant, "device"))
+				q = q.Where("NOT EXISTS (?)", servingReadingPrev(tx, tenant))
 			}
 			res = q.Delete(child)
 			require.NoError(t, res.Error)
@@ -1081,4 +1107,128 @@ func TestPrevReleaseDeviceStateIncarnationResetAndDeletes(t *testing.T) {
 			}
 		}
 	}
+}
+
+// v1.13.0:backend/services/device-state/model/deletion.go servingReading, with the tenant
+// predicate the v1.13 rdb callback adds to the correlated main-row query.
+func servingReadingPrev(tx *gorm.DB, tenant string) *gorm.DB {
+	return tx.Unscoped().Model(&latestMeasurementPrev{}).Select("1").
+		Where("latest_measurements.tenant_id = latest_measurement_texts.tenant_id"+
+			" AND latest_measurements.device_token = latest_measurement_texts.device_token"+
+			" AND latest_measurements.name = latest_measurement_texts.name"+
+			" AND latest_measurements.value IS NULL AND latest_measurements.text_value IS NULL"+
+			" AND latest_measurements.text_digest = latest_measurement_texts.text_digest").
+		Where("latest_measurements.tenant_id = ?", tenant)
+}
+
+// v1.13.0:backend/services/device-state/model/projection_merge.go upsertLatestMeasurements and
+// v1.13.0:backend/services/device-state/model/latest_text_storage.go latestTextDigest/latestTextUpsert.
+func TestPrevReleaseDeviceStateOffRowText(t *testing.T) {
+	tx := prevReleaseConn(t).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	const tenant = "prev-release-off-row-text"
+	const device, name = "device", "mode"
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	long := strings.Repeat("x", 1025)
+	changed := strings.Repeat("y", 1025)
+	write := func(at time.Time, text string, mainRows, siblingRows int64) {
+		t.Helper()
+		inline := &text
+		var digest []byte
+		if len(text) > 1024 {
+			mac := hmac.New(sha256.New, []byte(tenant))
+			mac.Write([]byte(text))
+			digest, inline = mac.Sum(nil), nil
+		}
+		res := tx.Exec(latestMeasurementUpsertPrevSQL, tenant, []time.Time{at}, []time.Time{at},
+			[]string{device}, []string{name}, []*string{nil}, []*string{inline}, [][]byte{digest},
+			[]*int64{nil}, []*string{nil}, []*string{nil}, []time.Time{at})
+		require.NoError(t, res.Error)
+		require.Equal(t, mainRows, res.RowsAffected)
+		if digest != nil {
+			res = tx.Exec(latestTextUpsertPrevSQL, tenant, []string{device}, []string{name},
+				[][]byte{digest}, []string{text}, []time.Time{at}, []time.Time{at})
+			require.NoError(t, res.Error)
+			require.Equal(t, siblingRows, res.RowsAffected)
+		}
+	}
+	read := func(want string) {
+		t.Helper()
+		hot := prevStateJSON(t, tx, "latest_measurements", tenant)
+		sibling := prevStateJSON(t, tx, "latest_measurement_texts", tenant)
+		require.Nil(t, hot["value"])
+		require.Nil(t, hot["text_value"])
+		require.NotNil(t, hot["text_digest"])
+		require.Equal(t, hot["text_digest"], sibling["text_digest"])
+		require.Equal(t, want, sibling["text_value"])
+	}
+	write(at, long, 1, 1)
+	read(long)
+	first := prevStateJSON(t, tx, "latest_measurement_texts", tenant)
+	write(at.Add(time.Minute), long, 1, 0)
+	require.Equal(t, first, prevStateJSON(t, tx, "latest_measurement_texts", tenant))
+	write(at, changed, 0, 0)
+	read(long)
+	cutoff := at.Add(2 * time.Minute)
+	write(cutoff, changed, 1, 1)
+	read(changed)
+	write(cutoff.Add(time.Second), changed, 1, 0)
+	// A parentless delete leaves the newer hot reading and the older sibling it serves.
+	textCandidates := tx.Unscoped().Where("tenant_id = ?", tenant).Where("device_token = ?", device).
+		Where("created_at <= ? AND updated_at <= ?", cutoff, cutoff)
+	var locked []latestMeasurementTextPrev
+	require.NoError(t, textCandidates.Session(&gorm.Session{}).Select("name").
+		Order(`tenant_id COLLATE "C" ASC, name COLLATE "C" ASC`).
+		Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error)
+	require.Len(t, locked, 1)
+	res := textCandidates.Where("NOT EXISTS (?)", servingReadingPrev(tx, tenant)).Delete(&latestMeasurementTextPrev{})
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected)
+	read(changed)
+
+	// v1.13.0:backend/services/device-state/model/deletion.go ReconcileUnreferencedTexts and
+	// v1.13.0:backend/services/device-state/model/affinity_mutation.go reconcileAffinityTexts
+	// share the same per-device, name-bounded delete. The unsharded path locks candidates first.
+	prune := func(want int64) {
+		t.Helper()
+		var candidates []latestMeasurementTextPrev
+		require.NoError(t, tx.Unscoped().Model(&latestMeasurementTextPrev{}).Select("device_token", "name").
+			Where("tenant_id = ?", tenant).Where("NOT EXISTS (?)", servingReadingPrev(tx, tenant)).
+			Order("device_token ASC, name ASC").Limit(500).
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&candidates).Error)
+		require.Len(t, candidates, int(want))
+		// Recheck a known candidate even if the locking read filtered it out, as a
+		// writer could have made it current between candidate discovery and deletion.
+		res := tx.Unscoped().Where("tenant_id = ?", tenant).Where("device_token = ? AND name IN ?", device, []string{name}).
+			Where("NOT EXISTS (?)", servingReadingPrev(tx, tenant)).Delete(&latestMeasurementTextPrev{})
+		require.NoError(t, res.Error)
+		require.Equal(t, want, res.RowsAffected)
+	}
+	prune(0)
+	read(changed)
+	// A digest-blind writer can leave the previous digest under its inline text.
+	// The matching digest no longer protects that sibling from the reconciler.
+	inline := strings.Repeat("s", 1024)
+	when := at.Add(3 * time.Minute)
+	require.NoError(t, tx.Exec(latestMeasurementUpsertV110SQL, tenant, []time.Time{when}, []time.Time{when},
+		[]string{device}, []string{name}, []*string{nil}, []*string{&inline}, []*int64{nil},
+		[]*string{nil}, []*string{nil}, []time.Time{when}).Error)
+	hot := prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, inline, hot["text_value"])
+	require.Equal(t, hot["text_digest"], prevStateJSON(t, tx, "latest_measurement_texts", tenant)["text_digest"])
+	prune(1)
+	prune(0)
+
+	write(at.Add(4*time.Minute), long, 1, 1)
+	read(long)
+	// Setup for a sibling that has outlived its digest. The hot row still has no inline value.
+	require.NoError(t, tx.Model(&latestMeasurementTextPrev{}).Where("tenant_id = ? AND device_token = ? AND name = ?", tenant, device, name).
+		UpdateColumn("text_digest", []byte("obsolete")).Error)
+	prune(1)
+	write(at.Add(5*time.Minute), inline, 1, 0)
+	hot = prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, inline, hot["text_value"])
+	require.Nil(t, hot["text_digest"])
+	prune(0)
 }

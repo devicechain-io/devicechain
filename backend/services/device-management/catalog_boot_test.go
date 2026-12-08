@@ -293,6 +293,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	}
 	require.NoError(t, err, "initialize under the catalog: entity-cache KV buckets")
 	dctest.UseEphemeralTCPPort(t, &service.ProbesPort)
+	dctest.UseEphemeralTCPPort(t, &shareReaderPort)
 	if failStage == "callout" {
 		t.Setenv(envCalloutIssuerSeed, "invalid-seed")
 	}

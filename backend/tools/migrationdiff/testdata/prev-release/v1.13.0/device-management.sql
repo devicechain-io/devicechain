@@ -2,6 +2,7 @@ $$;
 $$;
 $$;
 $$;
+$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -68,8 +69,10 @@ ALTER SEQUENCE "device-management".pending_entity_deletions_id_seq OWNED BY "dev
 ALTER SEQUENCE "device-management".profile_decoder_healths_id_seq OWNED BY "device-management".profile_decoder_healths.id;
 ALTER SEQUENCE "device-management".profile_decoder_samples_id_seq OWNED BY "device-management".profile_decoder_samples.id;
 ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device-management".provisioning_profiles.id;
+ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
+ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
 ALTER TABLE ONLY "device-management".agent_actuation_fences
@@ -138,6 +141,10 @@ ALTER TABLE ONLY "device-management".automation_reviews ALTER COLUMN id SET DEFA
 ALTER TABLE ONLY "device-management".command_definitions
  ADD CONSTRAINT command_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".command_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".command_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_admission_journal
+ ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
+ALTER TABLE ONLY "device-management".control_admission_policies
+ ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_claim_events
  ADD CONSTRAINT control_claim_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".control_claim_events ALTER COLUMN id SET DEFAULT nextval('"device-management".control_claim_events_id_seq'::regclass);
@@ -168,7 +175,7 @@ ALTER TABLE ONLY "device-management".device_aliases ALTER COLUMN id SET DEFAULT 
 ALTER TABLE ONLY "device-management".device_certificate_renewals
  ADD CONSTRAINT device_certificate_renewals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_certificate_renewals
- ADD CONSTRAINT fk_device_certificate_renewals_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
+ ADD CONSTRAINT fk_device_certificate_renewals_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".device_certificate_resets
  ADD CONSTRAINT device_certificate_resets_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".device_claims
@@ -376,6 +383,9 @@ ALTER TABLE ONLY "device-management".provisioning_profiles
 ALTER TABLE ONLY "device-management".provisioning_profiles ALTER COLUMN id SET DEFAULT nextval('"device-management".provisioning_profiles_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "device-management".secrets
+ ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval('"device-management".secrets_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".semantic_contexts
  ADD CONSTRAINT semantic_contexts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAULT nextval('"device-management".semantic_contexts_id_seq'::regclass);
@@ -389,6 +399,10 @@ BEGIN
  IF TG_OP IN ('INSERT', 'UPDATE') THEN
  IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
  shared := true;
+BEGIN
+ IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
+ old_tenant := OLD.tenant_id;
 BEGIN
  IF TG_TABLE_NAME = 'device_profile_versions' THEN
  IF TG_OP = 'INSERT' THEN
@@ -439,6 +453,11 @@ CREATE FUNCTION "device-management".dc_require_attr_protocol_origin() RETURNS tr
  AS $$
 DECLARE
  shared boolean := false;
+CREATE FUNCTION "device-management".dc_require_control_write() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ old_tenant text;
 CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -584,8 +603,13 @@ CREATE INDEX "idx_device-management_provisioning_profiles_deleted_at" ON "device
 CREATE INDEX "idx_device-management_provisioning_profiles_device_type_id" ON "device-management".provisioning_profiles USING btree (device_type_id);
 CREATE INDEX "idx_device-management_provisioning_profiles_tenant_id" ON "device-management".provisioning_profiles USING btree (tenant_id);
 CREATE INDEX "idx_device-management_provisioning_profiles_token" ON "device-management".provisioning_profiles USING btree (token);
+CREATE INDEX "idx_device-management_secrets_deleted_at" ON "device-management".secrets USING btree (deleted_at);
+CREATE INDEX "idx_device-management_secrets_name" ON "device-management".secrets USING btree (name);
+CREATE INDEX "idx_device-management_secrets_scope" ON "device-management".secrets USING btree (scope);
+CREATE INDEX "idx_device-management_secrets_tenant_id" ON "device-management".secrets USING btree (tenant_id);
 CREATE INDEX "idx_device-management_semantic_contexts_deleted_at" ON "device-management".semantic_contexts USING btree (deleted_at);
 CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-management".semantic_contexts USING btree (tenant_id);
+CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
 CREATE INDEX idx_alarm_cycle_suppressions_alarm ON "device-management".alarm_cycle_suppressions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_alarm ON "device-management".alarm_dispositions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_tenant_alarm_token ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_token);
@@ -598,10 +622,12 @@ CREATE INDEX idx_automation_review_break_glass_device_profile_id ON "device-mana
 CREATE INDEX idx_automation_review_break_glass_tenant_id ON "device-management".automation_review_break_glass USING btree (tenant_id);
 CREATE INDEX idx_automation_review_break_glass_txid ON "device-management".automation_review_break_glass USING btree (txid);
 CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".device_configuration_reports USING btree (tenant_id, created_at);
+CREATE INDEX idx_control_claim_heads_pending ON "device-management".control_claim_heads USING btree (tenant_id) WHERE ((published_generation < generation) OR (published_coverage_epoch < coverage_epoch));
 CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
 CREATE INDEX idx_device_certificate_renewals_device ON "device-management".device_certificate_renewals USING btree (device_id, tenant_id, id DESC);
 CREATE INDEX idx_device_certificate_renewals_fingerprint ON "device-management".device_certificate_renewals USING btree (tenant_id, trust_anchor_id, predecessor_fingerprint);
 CREATE INDEX idx_device_certificate_renewals_predecessor ON "device-management".device_certificate_renewals USING btree (predecessor_credential_id);
+CREATE INDEX idx_device_certificate_renewals_retired_fingerprint ON "device-management".device_certificate_renewals USING btree (tenant_id, predecessor_fingerprint) WHERE (retired_at IS NOT NULL);
 CREATE INDEX idx_device_certificate_renewals_serial ON "device-management".device_certificate_renewals USING btree (tenant_id, trust_anchor_id, predecessor_issuer_key, predecessor_issuer_name, predecessor_serial);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
@@ -647,6 +673,7 @@ CREATE INDEX ix_device_revoked_certificates_fingerprint ON "device-management".d
 CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_revoked_certificates USING btree (revocation_list_id) WHERE (revocation_list_id IS NOT NULL);
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_devices_tenant_owner_probe ON "device-management".devices USING btree (tenant_id, id);
 CREATE INDEX ix_entity_attributes_deleted_entity ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id) WHERE (deleted_at IS NOT NULL);
 CREATE INDEX ix_entity_attributes_device_orphan_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NULL));
 CREATE INDEX ix_entity_attributes_device_orphan_tombstone_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NOT NULL));
@@ -1073,6 +1100,12 @@ CREATE SEQUENCE "device-management".provisioning_profiles_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE SEQUENCE "device-management".secrets_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
 CREATE SEQUENCE "device-management".semantic_contexts_id_seq
  START WITH 1
  INCREMENT BY 1
@@ -1423,6 +1456,47 @@ CREATE TABLE "device-management".command_definitions (
  impact character varying(16),
  encoder jsonb
 );
+CREATE TABLE "device-management".control_admission_journal (
+ tenant_id character varying(128) NOT NULL,
+ stage character varying(32) NOT NULL,
+ effect_id character varying(256) NOT NULL,
+ attempt bigint NOT NULL,
+ point character varying(256) NOT NULL,
+ device character varying(128) NOT NULL,
+ class character varying(32) NOT NULL,
+ kind character varying(16) NOT NULL,
+ writer text NOT NULL,
+ result character varying(32) NOT NULL,
+ reason character varying(32) NOT NULL,
+ claim_token character varying(128) NOT NULL,
+ observed_at timestamp with time zone,
+ valid_until timestamp with time zone,
+ generation bigint,
+ generation_from character varying(32) NOT NULL,
+ mode character varying(16) NOT NULL,
+ policy_revision bigint NOT NULL,
+ action character varying(16) NOT NULL,
+ baseline character varying(32) NOT NULL,
+ baseline_reason text NOT NULL,
+ inserted_at timestamp with time zone DEFAULT now(),
+ policy_revision_source text,
+ related_effect_id text,
+ floor_coverage_epoch bigint,
+ floor_observed_at timestamp with time zone,
+ floor_synced_at timestamp with time zone
+);
+CREATE TABLE "device-management".control_admission_policies (
+ tenant_id character varying(128) NOT NULL,
+ requested character varying(16) NOT NULL,
+ effective character varying(16) NOT NULL,
+ revision bigint NOT NULL,
+ synced_at timestamp with time zone,
+ activation_epoch bigint,
+ CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
+ CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
+ CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
+ CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
+);
 CREATE TABLE "device-management".control_claim_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -1438,7 +1512,10 @@ CREATE TABLE "device-management".control_claim_heads (
  tenant_id character varying(128) NOT NULL,
  generation bigint NOT NULL,
  required_protocol integer NOT NULL,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ coverage_epoch bigint DEFAULT 0 NOT NULL,
+ published_generation bigint DEFAULT 0 NOT NULL,
+ published_coverage_epoch bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "device-management".control_claims (
  id bigint NOT NULL,
@@ -1532,7 +1609,7 @@ CREATE TABLE "device-management".device_aliases (
 CREATE TABLE "device-management".device_certificate_renewals (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
- device_id bigint NOT NULL,
+ device_id bigint,
  predecessor_credential_id bigint NOT NULL,
  predecessor_token character varying(128) NOT NULL,
  replacement_token character varying(128) NOT NULL,
@@ -1690,7 +1767,8 @@ CREATE TABLE "device-management".device_profiles (
  location_declaration jsonb,
  active_since timestamp with time zone,
  configuration_declaration jsonb,
- decoder_declaration jsonb
+ decoder_declaration jsonb,
+ capability_binding_draft jsonb
 );
 CREATE TABLE "device-management".device_replacements (
  id bigint NOT NULL,
@@ -2381,6 +2459,20 @@ CREATE TABLE "device-management".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "device-management".secrets (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(16) NOT NULL,
+ name character varying(256) NOT NULL,
+ ciphertext bytea NOT NULL,
+ nonce bytea NOT NULL,
+ wrapped_dek bytea NOT NULL,
+ kek_version bigint NOT NULL,
+ alg character varying(32) NOT NULL
+);
 CREATE TABLE "device-management".semantic_contexts (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -2408,6 +2500,7 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
+CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
@@ -2481,6 +2574,7 @@ CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pen
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
 DELETE FROM "device-management".device_token_tombstones
@@ -2535,7 +2629,15 @@ END IF;
 END IF;
 END IF;
 END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
 END LOOP;
+END;
 END;
 END;
 END;
@@ -2614,6 +2716,11 @@ IF TG_OP = 'DELETE' THEN
  RETURN OLD;
 IF TG_OP = 'DELETE' THEN
  RETURN OLD;
+IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+IF TG_OP IN ('INSERT', 'UPDATE') THEN
+ IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
+ new_tenant := NEW.tenant_id;
 IF TG_OP IN ('UPDATE', 'DELETE') THEN
  IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED'
  AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
@@ -2638,6 +2745,15 @@ IF acquiring THEN
  SELECT recovery_xid INTO saved_xid
  FROM "device-management".device_token_tombstones
  WHERE tenant_id = NEW.tenant_id AND token = NEW.token FOR UPDATE;
+IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
+ IF EXISTS (
+ SELECT 1 FROM "device-management".control_admission_policies p
+ WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
+ AND current_setting('devicechain.control_write', true)
+ IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
+ AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
+ ) THEN
+ RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
 IF p IS NOT NULL THEN
  PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
 IF shared THEN
@@ -2672,6 +2788,7 @@ RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
+RETURN NEW;
 RETURN NULL;
 RETURN NULL;
 RETURN OLD;
@@ -2684,5 +2801,6 @@ acquiring := NEW.deleted_at IS NULL AND (OLD.deleted_at IS NOT NULL
  OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
 acquiring boolean := false;
 deleted_generation bigint;
+new_tenant text;
 saved_xid text;
 started_with text;
