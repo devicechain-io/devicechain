@@ -1688,6 +1688,17 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if err = serveMQTT5Preview(os.Getenv, seeds.XKeySeed, func(seed, frontendPublic string) error {
+		if CalloutResponder == nil {
+			return errors.New("MQTT 5 Preview requires the device auth callout")
+		}
+		return CalloutResponder.ServeFrontend(seed, frontendPublic)
+	}); err != nil {
+		if CalloutResponder != nil {
+			err = errors.Join(err, CalloutResponder.Stop())
+		}
+		return err
+	}
 
 	// Both kick transports must be installed before the first pass can run.
 	return SessionKickDrain.Start(ctx)

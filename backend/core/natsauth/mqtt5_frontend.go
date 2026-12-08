@@ -4,6 +4,8 @@
 package natsauth
 
 import (
+	"slices"
+
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
@@ -30,4 +32,20 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 		Publish:   &Rules{Allow: sortedKeys(g.pub)},
 		Subscribe: &Rules{Allow: sortedKeys(g.sub)},
 	}, nil
+}
+
+// MQTT5ResponderPermissions is the staged APP grant for device-management when
+// running the MQTT 5 responder. The regular area grant works with the Preview off.
+// The broker administrator retains ownership of the replay stream.
+func MQTT5ResponderPermissions(instance string) (Permissions, error) {
+	p, err := AreaPermissions(instance, calloutArea)
+	if err != nil {
+		return Permissions{}, err
+	}
+	p.Publish.Allow = append(p.Publish.Allow, messaging.MQTT5NonceSubject(instance, "*"),
+		jsAPI+"STREAM.INFO."+messaging.MQTT5ReplayStream(instance))
+	p.Subscribe.Allow = append(p.Subscribe.Allow, messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance))
+	slices.Sort(p.Publish.Allow)
+	slices.Sort(p.Subscribe.Allow)
+	return p, nil
 }
