@@ -187,12 +187,12 @@ scan() {
     grep -niE "$META_PATTERN" "$f" 2>/dev/null | sed "s|^|$f:|" || true
   done
 
-  # The runtime route. Tests are skipped — they query for the tag to prove it is
+  # The runtime route. Tests (unit and Playwright *.e2e.*) are skipped — they query for the tag to prove it is
   # there, and they do not ship — as are build output and dependencies.
   local hits line file rel exempt_ok
   hits="$(grep -rniE --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
     --include='*.mjs' --include='*.cjs' --include='*.html' \
-    --exclude='*.test.*' --exclude='*.spec.*' \
+    --exclude='*.test.*' --exclude='*.spec.*' --exclude='*.e2e.*' \
     --exclude-dir=node_modules --exclude-dir=dist \
     "$RUNTIME_PATTERN" "${srcs[@]}" 2>/dev/null || true)"
   while IFS= read -r line; do
