@@ -170,6 +170,8 @@ func requestMQTT5Replica(ctx context.Context, nc *nats.Conn, instance, member st
 }
 
 func previewRequest(ctx context.Context, nc *nats.Conn, subject, replySubject string, body []byte) (*nats.Msg, error) {
+	//subconfirm:ok the request below goes out on this same connection, so the server reads
+	// SUB before PUB and the reply cannot arrive before the subscription exists
 	sub, err := nc.SubscribeSync(replySubject)
 	if err != nil {
 		return nil, err
