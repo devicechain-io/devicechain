@@ -4981,7 +4981,9 @@ evidence_spool_sum() {
 }
 
 # evidence_spool_seen <spool-watch file> <samples.jsonl> succeeds once a positive spool reading is on
-# record: a watch frame, or a sample the sampler took while the relay held the body.
+# record: a watch frame, or a sample the sampler took while the relay held the body. It proves STAGING
+# happened. It does not prove the spool was held while the body was withheld: for that, ask
+# evidence_spool_in_window.
 evidence_spool_seen() {
   local frames script
   frames="$(evidence_spool_frames 1 <"$1" 2>/dev/null)" || frames=""
@@ -4989,18 +4991,41 @@ evidence_spool_seen() {
   jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0)' "$2" >/dev/null 2>&1
 }
 
+# evidence_spool_in_window <spool-watch file> <samples.jsonl> <from ms> <to ms> prints the largest spool
+# reading (bytes) taken inside [from, to] by the watch's complete frames or by a sample, 0 when none was
+# positive, and fails when no reading at all fell inside the window: "no reading" must not read as an
+# empty spool. Pure, so the selftest can feed it the recorded evidence. The rig REPORTS this for the hold
+# and does not require it: on the recorded run the server had handed the whole body to socket buffers
+# before the hold began (see evidence_overlap_verdict).
+evidence_spool_in_window() {
+  local frames readings
+  [[ "$3" =~ ^[0-9]+$ && "$4" =~ ^[0-9]+$ ]] || return 2
+  frames="$(evidence_spool_frames 1 <"$1" 2>/dev/null)" || frames=""
+  readings="$(awk -F'\t' 'NF == 2 {print $1 "\t" $2}' <<<"$frames"
+    jq -r 'select(.sampledAtMillis != null and .spoolBytes != null) | "\(.sampledAtMillis)\t\(.spoolBytes)"' "$2" 2>/dev/null)"
+  awk -F'\t' -v from="$3" -v to="$4" \
+    '$1 >= from && $1 <= to {n++; if ($2 + 0 > max) max = $2 + 0} END {if (!n) exit 1; print max + 0}' <<<"$readings"
+}
+
 # evidence_overlap_verdict <posted at request> <settled at request> <posted now> <settled now>
-#   <spool seen 0|1> <export running 0|1> <seconds since the hold began> <window seconds>
-# prints "ok" once posting and settlement have advanced and the spool was seen holding data, "wait"
-# while the export is still held inside the window, and otherwise fails NAMING each condition that
-# was not met, and whether the export had ended or the window passed. Pure, so the selftest feeds it.
+#   <staging seen 0|1> <export running 0|1> <seconds since the hold began> <window seconds>
+# What "ok" claims, and no more: the download STAGED a spool (a positive reading at some time) and, with
+# its body withheld by the relay, posting and settlement advanced past the counts taken when the hold
+# began. It does NOT claim the spool still held bytes during the hold. The r2 qualification showed it
+# cannot be claimed from here: the server copies the staged file into the socket and closes it, and the
+# kernel and port-forward buffers between the server and the relay took all 4.6 MB before the response
+# headers reached the relay (spool 0 from +659 ms, hold from +1352 ms), whatever the relay's own receive
+# buffer. The spool inside the hold is reported by evidence_spool_in_window, never required.
+# Prints "ok" once those hold, "wait" while the export is still held inside the window, and otherwise
+# fails NAMING each condition that was not met, and whether the export had ended or the window passed.
+# Pure, so the selftest feeds it.
 evidence_overlap_verdict() {
   local a missing=() why
   for a in "$@"; do [[ "$a" =~ ^[0-9]+$ ]] || return 2; done
   (($# == 8)) || return 2
   (($3 > $1)) || missing+=("posting did not advance ($1 -> $3 lines posted)")
   (($4 > $2)) || missing+=("settlement did not advance ($2 -> $4 lines confirmed)")
-  (($5 == 1)) || missing+=("spool sample never positive")
+  (($5 == 1)) || missing+=("no staged spool was ever seen")
   if ((${#missing[@]} == 0)); then
     echo ok
     return 0
@@ -5071,7 +5096,7 @@ evidence_purged() {
 cmd_evidence_qualification() {
   local count=10000 load_count=1000 node uid pod selector ns admin_pw
   local p_export p_report p_sampler p_watch main_prefix rc posted settled posted_after settled_after deadline observation elapsed
-  local watch_stop held_at running spool_seen verdict window=20
+  local watch_stop held_at running spool_seen verdict window=20 held_ms released_ms in_hold
   local evidence_main evidence_load evidence_load_prefix evidence_server evidence_email evidence_password evidence_issuer relay
   need kubectl
   need docker
@@ -5187,9 +5212,10 @@ cmd_evidence_qualification() {
   p_sampler=$!
   bc_pids+=("$p_sampler")
   # The download stages its whole file before the first response byte, and on a 4.8 MB bundle the
-  # forward's buffers can take the rest within a second of the headers, after which device-management
+  # forward's buffers take the rest before the relay's hold begins, after which device-management
   # closes the spool file. The watch reads the spool every 50 ms from before the request, so the
-  # staging itself is on record whatever the forward buffers.
+  # staging itself is on record. What this phase proves is staging, then a withheld body while posting
+  # and settlement continue; the spool inside the hold is reported (overlap-spool-in-hold.txt), not judged.
   watch_stop="/tmp/dc-evidence-watch-stop-$bc_prefix"
   docker exec "$node" rm -f "$watch_stop"
   docker exec "$node" bash -c "$evidence_spool_watch_script" evidence-spool-watch "$uid" "$watch_stop" 180     >"$bc_dir/spool-watch.txt" 2>"$bc_dir/spool-watch.err" &
@@ -5218,6 +5244,12 @@ cmd_evidence_qualification() {
   bc_pids+=("$p_report")
   evidence_wait_file "$relay/held"
   held_at=$SECONDS
+  # The counts the verdict compares with are the ones at the moment the body was withheld, not the
+  # ones at the request: advancement before the hold is not advancement during it.
+  observation="$(evidence_progress)" || fail "could not read progress when the hold began"
+  IFS='|' read -r posted settled <<<"$observation"
+  printf '%s	%s	%s
+' "$(date -u +%s%3N)" "$posted" "$settled" >>"$bc_dir/overlap-progress.tsv"
   while :; do
     running=0
     kill -0 "$p_export" 2>/dev/null && running=1
@@ -5228,7 +5260,7 @@ cmd_evidence_qualification() {
     spool_seen=0
     evidence_spool_seen "$bc_dir/spool-watch.txt" "$bc_dir/samples.jsonl" && spool_seen=1
     verdict="$(evidence_overlap_verdict "$posted" "$settled" "$posted_after" "$settled_after"       "$spool_seen" "$running" "$((SECONDS - held_at))" "$window")" ||
-      fail "the held export did not overlap posting, settlement and a staged spool — $verdict
+      fail "the held export did not show a staged spool, then posting and settlement advancing with its body withheld — $verdict
 (see overlap.log, overlap-progress.tsv, spool-watch.txt, samples.jsonl and relay/released)"
     [[ "$verdict" == ok ]] && break
     sleep 1
@@ -5250,6 +5282,15 @@ cmd_evidence_qualification() {
   cp "$relay/headers" "$bc_dir/overlap-headers-ms-and-bytes.txt"
   cp "$relay/held" "$bc_dir/overlap-held-ms-and-bytes.txt"
   cp "$relay/released" "$bc_dir/overlap-released-ms-and-reason.txt"
+  read -r held_ms _ <"$relay/held"
+  read -r released_ms _ <"$relay/released"
+  rc=0
+  in_hold="$(evidence_spool_in_window "$bc_dir/spool-watch.txt" "$bc_dir/samples.jsonl" "$held_ms" "$released_ms")" || rc=$?
+  case "$rc" in
+    0) echo "spool bytes inside the held window ($held_ms..$released_ms): up to $in_hold" ;;
+    *) echo "no spool reading fell inside the held window ($held_ms..$released_ms)" ;;
+  esac >"$bc_dir/overlap-spool-in-hold.txt"
+  note "$(cat "$bc_dir/overlap-spool-in-hold.txt") (reported, not judged)"
   wait "$p_report" || fail "overlap reports failed (see overlap-reports.log)"
   evidence_bundle "$bc_dir/overlap.dcevidence" "$evidence_main" "$count" >"$bc_dir/overlap-verified.json"
   jq -e '.EvidenceState == "OPEN"' "$bc_dir/overlap-verified.json" >/dev/null || fail "overlap snapshot was not OPEN"
@@ -7489,10 +7530,10 @@ selftest_bulkchange() {
   [[ "$(evidence_overlap_verdict 20 0 30 1000 1 1 2 20)" == ok ]] || fail "SELF-TEST FAILED: a complete overlap was not ok"
   [[ "$(evidence_overlap_verdict 20 0 30 1000 0 1 2 20)" == wait ]] || fail "SELF-TEST FAILED: a held export inside the window did not wait"
   rc=0; out="$(evidence_overlap_verdict 20 0 290 1000 0 0 30 20)" || rc=$?
-  [[ "$rc" == 1 && "$out" == "the export ended 30 s into the 20 s window: spool sample never positive" ]] ||
+  [[ "$rc" == 1 && "$out" == "the export ended 30 s into the 20 s window: no staged spool was ever seen" ]] ||
     fail "SELF-TEST FAILED: an export that ended with only the spool unseen read '$out' (rc=$rc)"
   rc=0; out="$(evidence_overlap_verdict 20 0 20 0 0 1 20 20)" || rc=$?
-  [[ "$rc" == 1 && "$out" == "within 20 s of the held transfer: posting did not advance (20 -> 20 lines posted); settlement did not advance (0 -> 0 lines confirmed); spool sample never positive" ]] ||
+  [[ "$rc" == 1 && "$out" == "within 20 s of the held transfer: posting did not advance (20 -> 20 lines posted); settlement did not advance (0 -> 0 lines confirmed); no staged spool was ever seen" ]] ||
     fail "SELF-TEST FAILED: a window that passed with nothing seen read '$out' (rc=$rc)"
   rc=0; out="$(evidence_overlap_verdict 20 0 30 0 1 0 3 20)" || rc=$?
   [[ "$rc" == 1 && "$out" == "the export ended 3 s into the 20 s window: settlement did not advance (0 -> 0 lines confirmed)" ]] ||
@@ -7504,6 +7545,66 @@ selftest_bulkchange() {
     [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: the overlap verdict accepted '$bad' (rc=$rc)"
   done
   note "the overlap verdict waits inside the window and otherwise names each missing condition ✓"
+
+  # The recorded evidence of the 10,000-target qualification r2, reduced to what the verdict reads: the
+  # spool staged from +9 ms to +659 ms (twelve frames, 52,846 .. 4,634,061 bytes), closed after that, and
+  # the relay held the body from +1352 ms to +1753 ms, seven watch frames inside it, all 0. It passed the
+  # first version of this phase, which called that "a staged spool held during the hold". It must pass the
+  # claim made now (staging seen; body withheld while posting and settlement advance) and must FAIL the
+  # strict one: a positive spool reading inside the held window.
+  local r2=1796760556979 t b
+  : >"$d/r2-watch"; : >"$d/r2-samples"
+  while read -r t b; do
+    printf 'at %s
+2049:16269588	%s	/var/run/dc-evidence-spool/dc-bulk-evidence-2316683958 (deleted)
+pids 2
+' "$((r2 + t))" "$b" >>"$d/r2-watch"
+  done <<<"9 52846
+70 490757
+128 939599
+187 1347333
+246 1714437
+304 2173317
+362 2635543
+421 3078649
+480 3551869
+539 3909413
+600 4209597
+659 4634061"
+  for t in 717 774 831 888 945 1002 1059 1116 1172 1230 1286 1343 1400 1457 1514 1571 1627 1684 1741; do
+    printf 'at %s
+pids 2
+' "$((r2 + t))" >>"$d/r2-watch"
+  done
+  printf '{"phase":"transfer","sampledAtMillis":%s,"spoolBytes":0}
+{"phase":"held","sampledAtMillis":%s,"spoolBytes":0}
+'     "$((r2 + 1000))" "$((r2 + 1500))" >"$d/r2-samples"
+  evidence_spool_seen "$d/r2-watch" "$d/r2-samples" || fail "SELF-TEST FAILED: the r2 staging was not seen"
+  [[ "$(evidence_spool_in_window "$d/r2-watch" "$d/r2-samples" "$((r2 + 1352))" "$((r2 + 1753))")" == 0 ]] ||
+    fail "SELF-TEST FAILED: the r2 held window did not read an empty spool"
+  [[ "$(evidence_spool_in_window "$d/r2-watch" "$d/r2-samples" "$r2" "$((r2 + 700))")" == 4634061 ]] ||
+    fail "SELF-TEST FAILED: the r2 staging window did not read its 4,634,061-byte peak"
+  # The strict claim, made from the r2 evidence, is false: the old phase would have been wrong to pass.
+  [[ "$(evidence_spool_in_window "$d/r2-watch" "$d/r2-samples" "$((r2 + 1352))" "$((r2 + 1753))")" -gt 0 ]] &&
+    fail "SELF-TEST FAILED: the strict claim (spool held inside the hold) passed on the r2 evidence"
+  [[ "$(evidence_overlap_verdict 60 0 70 731 1 1 2 20)" == ok ]] ||
+    fail "SELF-TEST FAILED: the r2 counts, staging seen and body held, were not ok"
+  # Negative controls: a download that never staged, a window with no reading at all, and a hold across
+  # which posting and settlement stood still must each be refused, and the last two NAMED.
+  printf 'at %s
+pids 2
+at %s
+pids 2
+' "$r2" "$((r2 + 50))" >"$d/never-staged"
+  evidence_spool_seen "$d/never-staged" "$d/samples-zero" && fail "SELF-TEST FAILED: a download that never staged read as staged"
+  rc=0; evidence_spool_in_window "$d/r2-watch" "$d/r2-samples" "$((r2 + 5000))" "$((r2 + 6000))" >/dev/null || rc=$?
+  [[ "$rc" == 1 ]] || fail "SELF-TEST FAILED: a window with no reading at all read as an empty spool (rc=$rc)"
+  rc=0; evidence_spool_in_window "$d/r2-watch" "$d/r2-samples" x 1 >/dev/null || rc=$?
+  [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: the window judge accepted a bad bound (rc=$rc)"
+  rc=0; out="$(evidence_overlap_verdict 60 0 60 0 1 0 20 20)" || rc=$?
+  [[ "$rc" == 1 && "$out" == "the export ended 20 s into the 20 s window: posting did not advance (60 -> 60 lines posted); settlement did not advance (0 -> 0 lines confirmed)" ]] ||
+    fail "SELF-TEST FAILED: a hold across which nothing advanced read '$out' (rc=$rc)"
+  note "the recorded r2 evidence passes the claim now made (staged, then withheld while posting and settlement advance) and fails the strict one; a never-staged download, an unread window and a stalled hold are refused ✓"
   rm -rf "$d"
 }
 
