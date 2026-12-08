@@ -29,3 +29,26 @@ func TestMQTT5FrontendPermissionsAreScopedToTransport(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, append(expectedPublish, messaging.DeviceUplinkWildcard(instance)), withRaw.Publish.Allow)
 }
+
+func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
+	const instance = "inst-1"
+	regular, err := AreaPermissions(instance, "device-management")
+	require.NoError(t, err)
+	staged, err := MQTT5ResponderPermissions(instance)
+	require.NoError(t, err)
+	for _, subject := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance)} {
+		require.False(t, regular.subscribes(subject))
+		require.True(t, staged.subscribes(subject))
+		require.False(t, staged.publishes(subject))
+	}
+	replay := messaging.MQTT5ReplayStream(instance)
+	for _, subject := range []string{messaging.MQTT5NonceSubject(instance, "nonce"), jsAPI + "STREAM.INFO." + replay} {
+		require.False(t, regular.publishes(subject))
+		require.True(t, staged.publishes(subject))
+	}
+	for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE"} {
+		require.False(t, staged.publishes(jsAPI+"STREAM."+verb+"."+replay))
+	}
+	require.False(t, staged.publishes(messaging.MQTT5NonceSubject("other", "nonce")))
+	require.True(t, staged.AllowResponses)
+}
