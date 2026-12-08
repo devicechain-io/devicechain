@@ -265,6 +265,8 @@ func TestMQTT5MalformedAndReplayedDoorRequests(t *testing.T) {
 			}
 			sealed, err := rig.authorizer.Seal.Seal(body, rig.authorizer.ResponderPublic)
 			require.NoError(t, err)
+			//subconfirm:ok the request below goes out on this same connection, so the server reads
+			// SUB before PUB and the responder's reply cannot arrive before the subscription exists
 			sub, err := rig.authorizer.NC.SubscribeSync(reply)
 			require.NoError(t, err)
 			defer sub.Unsubscribe()
