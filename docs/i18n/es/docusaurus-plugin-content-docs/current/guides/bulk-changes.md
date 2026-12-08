@@ -140,6 +140,32 @@ dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer 
 
 `verify` solo lee archivos locales. Termina con un estado distinto de cero ante cualquier fallo y, solo después de superar todas las comprobaciones, imprime el emisor, el tenant, el cambio, la hora de captura, el estado de la evidencia y el ID del documento de confianza usado. La firma atestigua lo que la instancia registró en el momento de la captura, según el reloj del emisor; no es una declaración de los dispositivos.
 
+### Límites {#evidence-limits}
+
+Cada exportación tiene límites. Un cambio cuya evidencia supera un límite se rechaza; nunca se genera un archivo parcial ni dividido.
+
+| Límite | Valor |
+| --- | --- |
+| Tamaño del archivo, firma incluida | 128 MiB (134.217.728 bytes) |
+| Un registro del archivo | 1 MiB |
+| Destinos en una exportación | 10.000 |
+| Eventos del diario en una exportación | 50.000 |
+| Captura, preparación y firma, antes de enviar el primer byte | 30 segundos |
+| Una descarga en el servidor, transferencia incluida | 120 segundos |
+| Una descarga en `dcctl` | 180 segundos |
+| Exportaciones en curso en una réplica de device-management | 2, como máximo 1 por tenant |
+| Volumen de preparación por réplica (`evidenceSpoolMiB`) | 288 MiB como mínimo, 320 MiB por defecto |
+
+Una exportación rechazada responde con uno de estos códigos y no envía ningún archivo:
+
+| Estado | Código | Significado |
+| --- | --- | --- |
+| 413 | `EVIDENCE_TOO_LARGE` | La evidencia del cambio está completa, pero supera un límite de la tabla. Reintentar da la misma respuesta: el cambio no se puede exportar como un único archivo firmado. |
+| 410 | `EVIDENCE_PURGED` | La evidencia ya no está completa: terminó su retención, se purgó una parte o el cambio se abortó antes de publicar ningún destino. Reintentar da la misma respuesta. |
+| 429 | `EVIDENCE_BUSY` | La réplica ya está preparando dos exportaciones, o una para su tenant. Vuelva a intentarlo después del intervalo de `Retry-After`. |
+
+Una captura que no termina en sus 30 segundos se rechaza con `EVIDENCE_UNAVAILABLE` (503), y no se conserva nada de lo que preparó.
+
 ## Dimensionamiento {#sizing}
 
 Ejecutar cambios masivos añade carga de escritura a la base de datos relacional (Postgres). Medido con un tenant al límite de 50 envíos por segundo, el primario de Postgres vació su registro de escritura anticipada (WAL) aproximadamente un 40 % más a menudo y usó alrededor de 0,3 núcleos de CPU más. La carga de NATS JetStream no cambió.

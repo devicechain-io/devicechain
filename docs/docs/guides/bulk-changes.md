@@ -140,6 +140,32 @@ dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer 
 
 `verify` reads local files only. It exits non-zero on any failure, and only after every check passed prints the issuer, tenant, change, capture time, evidence state and the ID of the trust document used. The signature attests to what the instance recorded at capture time, in the issuer's clock; it is not a statement by the devices.
 
+### Limits {#evidence-limits}
+
+Each export is bounded. A change whose evidence is over a limit is refused; no partial or split file is ever produced.
+
+| Limit | Value |
+| --- | --- |
+| File size, signature included | 128 MiB (134,217,728 bytes) |
+| One record in the file | 1 MiB |
+| Targets in one export | 10,000 |
+| Journal events in one export | 50,000 |
+| Capture, staging and signing, before the first byte is sent | 30 seconds |
+| One download on the server, transfer included | 120 seconds |
+| One download in `dcctl` | 180 seconds |
+| Exports in progress on one device-management replica | 2, at most 1 per tenant |
+| Staging volume per replica (`evidenceSpoolMiB`) | 288 MiB minimum, 320 MiB default |
+
+A refused export answers with one of these codes and sends no file:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 413 | `EVIDENCE_TOO_LARGE` | The change's evidence is complete but over a limit in the table. Retrying gives the same answer: the change cannot be exported as one signed file. |
+| 410 | `EVIDENCE_PURGED` | The evidence is no longer complete: its retention ended, part of it has been purged, or the change was aborted before any target was posted. Retrying gives the same answer. |
+| 429 | `EVIDENCE_BUSY` | The replica is already preparing two exports, or one for your tenant. Retry after the `Retry-After` interval. |
+
+A capture that does not finish within its 30 seconds is refused with `EVIDENCE_UNAVAILABLE` (503), and nothing it staged is kept.
+
 ## Sizing {#sizing}
 
 Running bulk changes adds write load on the relational database (Postgres). Measured with one tenant posting at the cap of 50 posts per second, the Postgres primary flushed its write-ahead log roughly 40% more often and used about 0.3 of a CPU core more. NATS JetStream load did not change.
