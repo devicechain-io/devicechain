@@ -568,6 +568,8 @@ servicio dashboard-management, por ejemplo con `functionalAreas.dashboard-manage
 lectura para un cliente con el que ya se comparte el panel. Cualquiera que tenga el enlace puede
 ver el panel compartido y las lecturas de los dispositivos a las que da acceso, sin iniciar sesión.
 
+Active los enlaces públicos solo cuando la actualización a v1.14 haya terminado en todos los pods, y no en la misma actualización: un pod v1.13 de dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces sin avisar.
+
 Al publicar una nueva versión del panel, los enlaces existentes siguen activos. Cada enlace
 sigue mostrando la versión para la que se creó. Para quitar un widget de la vista que abre el
 enlace, revoca el enlace anterior con `revokeDashboardShareLink`, publica una versión sin el
