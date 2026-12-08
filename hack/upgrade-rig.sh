@@ -4906,38 +4906,117 @@ evidence_spool_bytes() {
   echo $((named + held))
 }
 
-# Run on the kind node as root: every descriptor the pod's processes hold into a dc-evidence-spool
-# directory, as "<dev>:<inode> TAB <size> TAB <link target>", then "pids <n>". The pod's processes are
-# the ones whose cgroup names the pod UID (cgroupfs spells it with dashes, systemd with underscores).
+# Run on the kind node as root (sourced by the two scripts below, with the pod UID as $1): finds the
+# pod's processes, whose cgroup names the pod UID (cgroupfs spells it with dashes, systemd with
+# underscores), and defines spool_frame, which prints every descriptor they hold into a
+# dc-evidence-spool directory, as "<dev>:<inode> TAB <size> TAB <link target>", then "pids <n>".
 # The link target is matched by directory name, not by the configured path: the kernel reports the
 # mount's real path, which differs from DC_EVIDENCE_SPOOL_DIR wherever /var/run is a symlink to /run.
+# One find per process selects the spool's descriptors, so a frame costs a few forks, not one per
+# descriptor: the watch below takes one every 50 ms.
 # shellcheck disable=SC2016 # expanded by the node's bash, not this one
-evidence_spool_fds_script='uid="$1"; alt="${uid//-/_}"; n=0
+evidence_spool_node_lib='alt="${1//-/_}"; pids=""
 for cg in /proc/[0-9]*/cgroup; do
-  grep -qe "pod$uid" -e "pod$alt" "$cg" 2>/dev/null || continue
-  pid="${cg#/proc/}"; pid="${pid%/cgroup}"
-  n=$((n + 1))
-  for fd in /proc/"$pid"/fd/*; do
-    target="$(readlink "$fd" 2>/dev/null)" || continue
-    case "$target" in */dc-evidence-spool/*) ;; *) continue ;; esac
-    st="$(stat -L -c "%d:%i %s" "$fd" 2>/dev/null)" || continue
-    printf "%s\t%s\t%s\n" "${st%% *}" "${st#* }" "$target"
-  done
+  grep -qe "pod$1" -e "pod$alt" "$cg" 2>/dev/null || continue
+  pid="${cg#/proc/}"; pids="$pids ${pid%/cgroup}"
 done
-printf "pids %s\n" "$n"'
+spool_frame() {
+  n=0
+  for pid in $pids; do
+    [ -d "/proc/$pid/fd" ] || continue
+    n=$((n + 1))
+    for fd in $(find "/proc/$pid/fd" -mindepth 1 -maxdepth 1 -lname "*/dc-evidence-spool/*" 2>/dev/null); do
+      target="$(readlink "$fd" 2>/dev/null)" || continue
+      st="$(stat -L -c "%d:%i %s" "$fd" 2>/dev/null)" || continue
+      printf "%s\t%s\t%s\n" "${st%% *}" "${st#* }" "$target"
+    done
+  done
+  printf "pids %s\n" "$n"
+}
+'
 
-# evidence_spool_sum reads evidence_spool_fds_script's output and prints the bytes held by unlinked
-# spool files. Pure, so the selftest can feed it. It fails, rather than reading 0, when no process of
-# the pod was found or a line is not the script's shape: "nothing found" must never read as "empty".
-evidence_spool_sum() {
-  awk -F'\t' '
-    /^pids [0-9]+$/ { pids = substr($0, 6) + 0; npids++; next }
-    NF == 3 && $1 ~ /^[0-9]+:[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+# One frame, now.
+evidence_spool_fds_script="${evidence_spool_node_lib}spool_frame"
+
+# A frame every 50 ms, each stamped "at <epoch ms>", until the stop file ($2) exists on the node or
+# $3 seconds pass. The 0.5 s sampler (memory, Postgres, spool) cannot see a download that stages,
+# streams and closes its spool file between two of its samples; this can, from staging onwards.
+# shellcheck disable=SC2016 # expanded by the node's bash, not this one
+evidence_spool_watch_script="${evidence_spool_node_lib}"'end=$((SECONDS + $3))
+while [ ! -e "$2" ] && [ "$SECONDS" -lt "$end" ]; do
+  printf "at %s\n" "$(date +%s%3N)"
+  spool_frame
+  sleep 0.05
+done'
+
+# evidence_spool_frames [partial] reads frames ("at <ms>", descriptor lines, "pids <n>") and prints
+# "<ms> TAB <bytes held by unlinked spool files>" for each, each inode once. Pure, so the selftest can
+# feed it. It fails, rather than reading 0, on no complete frame, a frame whose pod had no process, or
+# a line not the script's shape. With partial=1 a file still being written is read: an unfinished
+# last frame, or a half-written last line, is left for the next read instead of failing.
+evidence_spool_frames() {
+  awk -F'\t' -v partial="${1:-0}" '
+    { if (pend) bad = 1; pend = 0 }
+    /^at [0-9]+$/ { if (open) bad = 1; open = 1; at = substr($0, 4); sum = 0; split("", held); next }
+    /^pids [0-9]+$/ {
+      if (!open || substr($0, 6) + 0 < 1) bad = 1; else { print at "\t" sum + 0; frames++ }
+      open = 0; next
+    }
+    open && NF == 3 && $1 ~ /^[0-9]+:[0-9]+$/ && $2 ~ /^[0-9]+$/ {
       if ($3 ~ /\/dc-evidence-spool\/dc-bulk-evidence-[^\/]* \(deleted\)$/ && !($1 in held)) { held[$1] = 1; sum += $2 }
       next
     }
-    { bad = 1 }
-    END { if (bad || npids != 1 || pids < 1) exit 1; print sum + 0 }'
+    { pend = 1 }
+    END { if (bad || frames < 1 || (!partial && (pend || open))) exit 1 }'
+}
+
+# evidence_spool_sum reads ONE frame of evidence_spool_fds_script's output (no "at" line) and prints
+# the bytes held by unlinked spool files. It fails, rather than reading 0, when no process of the pod
+# was found or a line is not the script's shape: "nothing found" must never read as "empty".
+evidence_spool_sum() {
+  local out
+  out="$({ echo 'at 0'; cat; } | evidence_spool_frames)" || return 1
+  [[ "$out" == $'0\t'* && "$out" != *$'\n'* ]] || return 1
+  echo "${out#*$'\t'}"
+}
+
+# evidence_spool_seen <spool-watch file> <samples.jsonl> succeeds once a positive spool reading is on
+# record: a watch frame, or a sample the sampler took while the relay held the body.
+evidence_spool_seen() {
+  local frames script
+  frames="$(evidence_spool_frames 1 <"$1" 2>/dev/null)" || frames=""
+  awk -F'\t' '$2 > 0 {f = 1} END {exit !f}' <<<"$frames" && return 0
+  jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0)' "$2" >/dev/null 2>&1
+}
+
+# evidence_overlap_verdict <posted at request> <settled at request> <posted now> <settled now>
+#   <spool seen 0|1> <export running 0|1> <seconds since the hold began> <window seconds>
+# prints "ok" once posting and settlement have advanced and the spool was seen holding data, "wait"
+# while the export is still held inside the window, and otherwise fails NAMING each condition that
+# was not met, and whether the export had ended or the window passed. Pure, so the selftest feeds it.
+evidence_overlap_verdict() {
+  local a missing=() why
+  for a in "$@"; do [[ "$a" =~ ^[0-9]+$ ]] || return 2; done
+  (($# == 8)) || return 2
+  (($3 > $1)) || missing+=("posting did not advance ($1 -> $3 lines posted)")
+  (($4 > $2)) || missing+=("settlement did not advance ($2 -> $4 lines confirmed)")
+  (($5 == 1)) || missing+=("spool sample never positive")
+  if ((${#missing[@]} == 0)); then
+    echo ok
+    return 0
+  fi
+  if (($6 == 1 && $7 < $8)); then
+    echo wait
+    return 0
+  fi
+  why="$(IFS=';'; printf '%s' "${missing[*]}")"
+  why="${why//;/; }"
+  if (($6 == 1)); then
+    echo "within $8 s of the held transfer: $why"
+  else
+    echo "the export ended $7 s into the $8 s window: $why"
+  fi
+  return 1
 }
 
 evidence_sample() {
@@ -4991,7 +5070,8 @@ evidence_purged() {
 
 cmd_evidence_qualification() {
   local count=10000 load_count=1000 node uid pod selector ns admin_pw
-  local p_export p_report p_sampler main_prefix rc posted settled posted_after settled_after deadline observation elapsed
+  local p_export p_report p_sampler p_watch main_prefix rc posted settled posted_after settled_after deadline observation elapsed
+  local watch_stop held_at running spool_seen verdict window=20
   local evidence_main evidence_load evidence_load_prefix evidence_server evidence_email evidence_password evidence_issuer relay
   need kubectl
   need docker
@@ -5098,13 +5178,31 @@ cmd_evidence_qualification() {
   (
     while [[ ! -e "$relay/stop-sampling" ]]; do
       phase=transfer
-      [[ ! -s "$relay/headers" ]] || phase=held
+      [[ ! -s "$relay/held" ]] || phase=held
+      [[ ! -s "$relay/released" ]] || phase=released
       evidence_sample "$node" "$uid" "$phase" || exit 1
       sleep 0.5
     done
   ) >>"$bc_dir/samples.jsonl" &
   p_sampler=$!
   bc_pids+=("$p_sampler")
+  # The download stages its whole file before the first response byte, and on a 4.8 MB bundle the
+  # forward's buffers can take the rest within a second of the headers, after which device-management
+  # closes the spool file. The watch reads the spool every 50 ms from before the request, so the
+  # staging itself is on record whatever the forward buffers.
+  watch_stop="/tmp/dc-evidence-watch-stop-$bc_prefix"
+  docker exec "$node" rm -f "$watch_stop"
+  docker exec "$node" bash -c "$evidence_spool_watch_script" evidence-spool-watch "$uid" "$watch_stop" 180     >"$bc_dir/spool-watch.txt" 2>"$bc_dir/spool-watch.err" &
+  p_watch=$!
+  bc_pids+=("$p_watch")
+  deadline=$((SECONDS + 40))
+  until grep -q '^pids ' "$bc_dir/spool-watch.txt"; do
+    kill -0 "$p_watch" 2>/dev/null || fail "the spool watch exited before its first frame (see spool-watch.err)"
+    ((SECONDS < deadline)) || fail "the spool watch took no frame in 40 s"
+    sleep 0.2
+  done
+  # The relay forwards the headers and a 64 KiB prefix, then holds the BODY until the hold file goes:
+  # dcctl is reading the body, inside its download budget, never waiting on headers.
   : >"$relay/hold"
   elapsed="$(date -u +%s%3N)"
   evidence_export "$evidence_main" "$bc_dir/overlap.dcevidence" >"$bc_dir/overlap.log" 2>&1 &
@@ -5113,31 +5211,45 @@ cmd_evidence_qualification() {
   evidence_wait_file "$relay/request"
   observation="$(evidence_progress)" || fail "could not read progress after the download request began"
   IFS='|' read -r posted settled <<<"$observation"
-  printf '%s\t%s\t%s\n' "$(date -u +%s%3N)" "$posted" "$settled" >"$bc_dir/overlap-progress.tsv"
+  printf '%s	%s	%s
+' "$(date -u +%s%3N)" "$posted" "$settled" >"$bc_dir/overlap-progress.tsv"
   evidence_report "$bc_dir/overlap-reports.tsv" >"$bc_dir/overlap-reports.log" 2>&1 &
   p_report=$!
   bc_pids+=("$p_report")
-  evidence_wait_file "$relay/headers"
-  deadline=$((SECONDS + 35))
+  evidence_wait_file "$relay/held"
+  held_at=$SECONDS
   while :; do
-    kill -0 "$p_export" 2>/dev/null || fail "export exited before overlap was observed"
+    running=0
+    kill -0 "$p_export" 2>/dev/null && running=1
     observation="$(evidence_progress)" || fail "could not read progress during export"
     IFS='|' read -r posted_after settled_after <<<"$observation"
-    printf '%s\t%s\t%s\n' "$(date -u +%s%3N)" "$posted_after" "$settled_after" >>"$bc_dir/overlap-progress.tsv"
-    if ((posted_after > posted && settled_after > settled)) &&
-      jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0)' "$bc_dir/samples.jsonl" >/dev/null; then
-      break
-    fi
-    ((SECONDS < deadline)) || fail "the transfer did not show posting, settlement and a staged spool"
+    printf '%s	%s	%s
+' "$(date -u +%s%3N)" "$posted_after" "$settled_after" >>"$bc_dir/overlap-progress.tsv"
+    spool_seen=0
+    evidence_spool_seen "$bc_dir/spool-watch.txt" "$bc_dir/samples.jsonl" && spool_seen=1
+    verdict="$(evidence_overlap_verdict "$posted" "$settled" "$posted_after" "$settled_after"       "$spool_seen" "$running" "$((SECONDS - held_at))" "$window")" ||
+      fail "the held export did not overlap posting, settlement and a staged spool — $verdict
+(see overlap.log, overlap-progress.tsv, spool-watch.txt, samples.jsonl and relay/released)"
+    [[ "$verdict" == ok ]] && break
     sleep 1
   done
   rm -f "$relay/hold"
   wait "$p_export" || fail "overlap download failed (see overlap.log)"
-  printf '%s\n' "$(( $(date -u +%s%3N) - elapsed ))" >"$bc_dir/overlap-elapsed-ms.txt"
+  printf '%s
+' "$(( $(date -u +%s%3N) - elapsed ))" >"$bc_dir/overlap-elapsed-ms.txt"
+  [[ "$(awk '{print $2}' "$relay/released")" == released ]] ||
+    fail "the relay's hold ended as '$(cat "$relay/released")', not by the rig's release"
+  docker exec "$node" touch "$watch_stop"
+  wait "$p_watch" || fail "the spool watch failed (see spool-watch.err)"
   : >"$relay/stop-sampling"
   wait "$p_sampler" || fail "resource sampling failed"
+  observation="$(evidence_spool_frames <"$bc_dir/spool-watch.txt")" ||
+    fail "the spool watch's record is not a sequence of complete frames (see spool-watch.txt)"
+  jq -Rc 'split("	") | {phase: "watch", sampledAtMillis: (.[0] | tonumber), spoolBytes: (.[1] | tonumber)}'     <<<"$observation" >>"$bc_dir/samples.jsonl"
   cp "$relay/request" "$bc_dir/overlap-request-ms.txt"
   cp "$relay/headers" "$bc_dir/overlap-headers-ms-and-bytes.txt"
+  cp "$relay/held" "$bc_dir/overlap-held-ms-and-bytes.txt"
+  cp "$relay/released" "$bc_dir/overlap-released-ms-and-reason.txt"
   wait "$p_report" || fail "overlap reports failed (see overlap-reports.log)"
   evidence_bundle "$bc_dir/overlap.dcevidence" "$evidence_main" "$count" >"$bc_dir/overlap-verified.json"
   jq -e '.EvidenceState == "OPEN"' "$bc_dir/overlap-verified.json" >/dev/null || fail "overlap snapshot was not OPEN"
@@ -5158,8 +5270,7 @@ cmd_evidence_qualification() {
   evidence_purged "$evidence_main" >"$bc_dir/purged-control.log" 2>&1 || rc=$?
   [[ "$rc" -eq 3 ]] || fail "the purge judge did not refuse an OPEN operation's download (exit $rc, want 3)"
   evidence_sample "$node" "$uid" after >>"$bc_dir/samples.jsonl"
-  jq -se 'any(.[]; .phase == "held" and .spoolBytes > 0) and .[-1].spoolBytes == 0' "$bc_dir/samples.jsonl" >/dev/null ||
-    fail "spool samples did not observe both staging and cleanup"
+  jq -se 'any(.[]; (.phase == "held" or .phase == "watch") and .spoolBytes > 0) and .[-1].spoolBytes == 0'     "$bc_dir/samples.jsonl" >/dev/null || fail "spool samples did not observe both staging and cleanup"
 
   # Deliver a prefix of a real HTTP 200, keeping the advertised length. A login
   # or metadata error must never count as an interrupted download.
@@ -5211,17 +5322,19 @@ cmd_evidence_qualification() {
   # The admitted capture must survive the expiry boundary. New reads must
   # refuse before maintenance, and again once real maintenance leaves a tombstone.
   bc_hold_maintenance
-  rm -f "$relay/headers"
+  rm -f "$relay/headers" "$relay/held" "$relay/released"
   : >"$relay/hold"
   evidence_export "$evidence_main" "$bc_dir/pre-expiry.dcevidence" >"$bc_dir/pre-expiry.log" 2>&1 &
   p_export=$!
   bc_pids+=("$p_export")
-  evidence_wait_file "$relay/headers"
+  evidence_wait_file "$relay/held"
   [[ "$(bc_sql "UPDATE \"device-management\".fleet_operations SET closed_at=now()-interval '91 days'
     WHERE tenant_id='$bc_tenant' AND token='$evidence_main' AND evidence='CLOSED' AND lines_purged_at IS NULL RETURNING 1")" == 1 ]] ||
     fail "could not move the closed operation across its retention boundary"
   rm -f "$relay/hold"
   wait "$p_export" || fail "the in-flight pre-expiry download failed"
+  [[ "$(awk '{print $2}' "$relay/released")" == released ]] ||
+    fail "the pre-expiry hold ended as '$(cat "$relay/released")', not by the rig's release"
   evidence_bundle "$bc_dir/pre-expiry.dcevidence" "$evidence_main" "$count" >"$bc_dir/pre-expiry-verified.json"
   evidence_purged "$evidence_main" >"$bc_dir/expired-refusal.txt"
   bc_release_hold "$bc_pg"
@@ -7341,6 +7454,56 @@ selftest_bulkchange() {
     evidence_spool_sum <<<"$bad" >/dev/null && fail "SELF-TEST FAILED: the spool measurement read '$bad' as a measurement"
   done
   note "the spool is measured by its open unlinked files, each once, and an unfound pod is no measurement ✓"
+
+  # The watch: frames stamped "at <ms>", each read as the single measurement is. A record still being
+  # written is read up to its last complete frame; a finished record must be whole.
+  local frames script
+  for script in "$evidence_spool_fds_script" "$evidence_spool_watch_script"; do
+    bash -n -c "$script" || fail "SELF-TEST FAILED: a node-side spool script does not parse"
+  done
+  frames="$(printf 'at 100\npids 1\nat 150\n%s\n%s\npids 1\nat 200\npids 1\n' \
+    "$(printf '64:101\t4096\t/run/dc-evidence-spool/dc-bulk-evidence-1 (deleted)')" \
+    "$(printf '64:101\t4096\t/run/dc-evidence-spool/dc-bulk-evidence-1 (deleted)')")"
+  [[ "$(evidence_spool_frames <<<"$frames" | tr '\t\n' ': ')" == "100:0 150:4096 200:0 " ]] ||
+    fail "SELF-TEST FAILED: the spool watch read $(evidence_spool_frames <<<"$frames" | tr '\t\n' ': '), want 100:0 150:4096 200:0"
+  for bad in "$frames"$'\nat 250' "$frames"$'\n64:1' $'at 1\npids 0' $'pids 1' $'at 1\nat 2\npids 1' 'at 1'; do
+    evidence_spool_frames <<<"$bad" >/dev/null && fail "SELF-TEST FAILED: the spool watch read '$bad' as a finished record"
+  done
+  [[ "$(evidence_spool_frames 1 <<<"$frames"$'\nat 250\n64:1' | tr '\t\n' ': ')" == "100:0 150:4096 200:0 " ]] ||
+    fail "SELF-TEST FAILED: a record still being written was not read up to its last complete frame"
+  evidence_spool_frames 1 <<<$'at 1\nnonsense\npids 1' >/dev/null &&
+    fail "SELF-TEST FAILED: a malformed line inside a record being written was accepted"
+  printf '%s\n' "$frames" >"$d/watch-pos"
+  printf 'at 1\npids 1\n' >"$d/watch-zero"
+  printf '{"phase":"transfer","spoolBytes":5}\n{"phase":"held","spoolBytes":0}\n' >"$d/samples-zero"
+  printf '{"phase":"held","spoolBytes":7}\n' >"$d/samples-held"
+  evidence_spool_seen "$d/watch-pos" "$d/samples-zero" || fail "SELF-TEST FAILED: a positive watch frame was not seen"
+  evidence_spool_seen "$d/watch-zero" "$d/samples-held" || fail "SELF-TEST FAILED: a positive held sample was not seen"
+  evidence_spool_seen "$d/watch-zero" "$d/samples-zero" &&
+    fail "SELF-TEST FAILED: a spool seen only outside the hold, or never, read as seen"
+  note "the spool watch reads its frames whole, a live record up to its last frame, and nothing else ✓"
+
+  # The overlap verdict names what was missing. The first cluster run failed with "export exited before
+  # overlap was observed" when the export had in fact run and posting and settlement had advanced: the
+  # only missing condition was the spool, and the message must say so.
+  [[ "$(evidence_overlap_verdict 20 0 30 1000 1 1 2 20)" == ok ]] || fail "SELF-TEST FAILED: a complete overlap was not ok"
+  [[ "$(evidence_overlap_verdict 20 0 30 1000 0 1 2 20)" == wait ]] || fail "SELF-TEST FAILED: a held export inside the window did not wait"
+  rc=0; out="$(evidence_overlap_verdict 20 0 290 1000 0 0 30 20)" || rc=$?
+  [[ "$rc" == 1 && "$out" == "the export ended 30 s into the 20 s window: spool sample never positive" ]] ||
+    fail "SELF-TEST FAILED: an export that ended with only the spool unseen read '$out' (rc=$rc)"
+  rc=0; out="$(evidence_overlap_verdict 20 0 20 0 0 1 20 20)" || rc=$?
+  [[ "$rc" == 1 && "$out" == "within 20 s of the held transfer: posting did not advance (20 -> 20 lines posted); settlement did not advance (0 -> 0 lines confirmed); spool sample never positive" ]] ||
+    fail "SELF-TEST FAILED: a window that passed with nothing seen read '$out' (rc=$rc)"
+  rc=0; out="$(evidence_overlap_verdict 20 0 30 0 1 0 3 20)" || rc=$?
+  [[ "$rc" == 1 && "$out" == "the export ended 3 s into the 20 s window: settlement did not advance (0 -> 0 lines confirmed)" ]] ||
+    fail "SELF-TEST FAILED: an export that ended before settlement read '$out' (rc=$rc)"
+  for bad in "20 0 30 1000 1 1 2" "20 0 30 x 1 1 2 20" "20 0 30 1000 1 1 -2 20"; do
+    rc=0
+    # shellcheck disable=SC2086 # the cases are word lists
+    evidence_overlap_verdict $bad >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: the overlap verdict accepted '$bad' (rc=$rc)"
+  done
+  note "the overlap verdict waits inside the window and otherwise names each missing condition ✓"
   rm -rf "$d"
 }
 

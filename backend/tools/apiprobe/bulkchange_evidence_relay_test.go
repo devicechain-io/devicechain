@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,68 +116,150 @@ func TestEvidenceRelayRoutesAndCutsOnlyCandidateDownloads(t *testing.T) {
 	}
 }
 
-func TestEvidenceRelayHoldWaitsForReleaseOrCancellation(t *testing.T) {
-	body := []byte("staged response")
-	for _, cancelRequest := range []bool{false, true} {
-		name := "release"
-		if cancelRequest {
-			name = "cancel"
-		}
-		t.Run(name, func(t *testing.T) {
+// The hold forwards the headers and a prefix at once and then holds the BODY, reading
+// nothing more from the candidate: a held header would trip dcctl's response-header timeout,
+// and a body the relay kept reading would let device-management finish and close its spool.
+func TestEvidenceRelayHoldsTheBodyNotTheHeaders(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 2<<20) // 32 MiB, more than any loopback buffer
+	for _, end := range []string{"released", "canceled", "expired"} {
+		t.Run(end, func(t *testing.T) {
+			if end == "expired" {
+				saved := evidenceHoldLimit
+				evidenceHoldLimit = 700 * time.Millisecond
+				t.Cleanup(func() { evidenceHoldLimit = saved })
+			}
+			upstreamDone := make(chan struct{})
+			candidate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(upstreamDone)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				_, _ = w.Write(payload)
+			}))
+			t.Cleanup(candidate.Close)
+			other := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(other.Close)
 			dir := t.TempDir()
+			baseURL, client := startEvidenceTestRelay(t, dir, other.URL, candidate.URL, other.URL)
+			client.Timeout = 0
 			writeRelayTestFile(t, dir, "hold", nil)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			resp := &http.Response{
-				Request:       httptest.NewRequestWithContext(ctx, http.MethodGet, "/bulk-change-evidence", nil),
-				Body:          io.NopCloser(bytes.NewReader(body)),
-				ContentLength: int64(len(body)),
-			}
-			done := make(chan error, 1)
-			go func() { done <- observeEvidenceTransfer(resp, dir) }()
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				if _, err := os.Stat(filepath.Join(dir, "headers")); err == nil {
-					break
-				} else if !errors.Is(err, os.ErrNotExist) {
-					t.Fatal(err)
-				}
-				select {
-				case err := <-done:
-					t.Fatalf("hold ended before headers were observed: %v", err)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				case <-ticker.C:
-				}
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("hold ended before release or cancellation: %v", err)
-			case <-time.After(150 * time.Millisecond):
-			}
-			if cancelRequest {
-				cancel()
-			} else if err := os.Remove(filepath.Join(dir, "hold")); err != nil {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/device-management/bulk-change-evidence?token=t", nil)
+			if err != nil {
 				t.Fatal(err)
 			}
+			type result struct {
+				resp *http.Response
+				err  error
+			}
+			got := make(chan result, 1)
+			go func() {
+				resp, err := client.Do(req)
+				got <- result{resp, err}
+			}()
+			var resp *http.Response
 			select {
-			case err := <-done:
-				if cancelRequest {
-					if !errors.Is(err, context.Canceled) {
-						t.Fatalf("held transfer returned %v, want context canceled", err)
-					}
-				} else if err != nil {
+			case r := <-got:
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+				resp = r.resp
+			case <-time.After(3 * time.Second):
+				t.Fatal("the relay withheld the response headers while the hold was in place")
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || resp.ContentLength != int64(len(payload)) {
+				t.Fatalf("held response: HTTP %d, Content-Length %d", resp.StatusCode, resp.ContentLength)
+			}
+			prefix := make([]byte, evidenceHoldPrefix)
+			if _, err := io.ReadFull(resp.Body, prefix); err != nil || !bytes.Equal(prefix, payload[:evidenceHoldPrefix]) {
+				t.Fatalf("the prefix did not reach the client before the hold: %v", err)
+			}
+			var at, forwarded int64
+			waitRelayObservation(t, dir, "held", &at, &forwarded)
+			if forwarded != evidenceHoldPrefix {
+				t.Fatalf("held after %d bytes, want %d", forwarded, evidenceHoldPrefix)
+			}
+			// Held: nothing more reaches the client, and the candidate is still writing. The
+			// second half is Linux's: the rig's relay runs there, and Windows loopback completes
+			// a send the receiver has not taken, so there the candidate finishes regardless.
+			upstreamWatch := upstreamDone
+			if runtime.GOOS != "linux" {
+				t.Logf("%s: not asserting that the candidate is back-pressured", runtime.GOOS)
+				upstreamWatch = nil
+			}
+			more := make(chan error, 1)
+			go func() {
+				_, err := io.ReadFull(resp.Body, make([]byte, 1))
+				more <- err
+			}()
+			select {
+			case err := <-more:
+				if end != "expired" {
+					t.Fatalf("a byte past the prefix arrived during the hold (%v)", err)
+				}
+			case <-upstreamWatch:
+				t.Fatal("the candidate finished writing while the body was held")
+			case <-time.After(300 * time.Millisecond):
+			}
+
+			switch end {
+			case "released":
+				if err := os.Remove(filepath.Join(dir, "hold")); err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("held transfer did not end")
+			case "canceled":
+				cancel()
 			}
-			got, err := io.ReadAll(resp.Body)
-			if err != nil || !bytes.Equal(got, body) {
-				t.Fatalf("hold changed response body: %q, %v", got, err)
+			select {
+			case <-more:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the held body was not released")
+			}
+			if end != "canceled" {
+				rest, err := io.ReadAll(resp.Body)
+				all := append(append(prefix, payload[evidenceHoldPrefix]), rest...)
+				if err != nil || !bytes.Equal(all, payload) {
+					t.Fatalf("released body: %d of %d bytes, %v", len(all), len(payload), err)
+				}
+			}
+			select {
+			case <-upstreamDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the candidate's handler never finished")
+			}
+			data := waitRelayFile(t, dir, "released")
+			if fields := strings.Fields(data); len(fields) != 2 || fields[1] != end {
+				t.Fatalf("released = %q, want %s", data, end)
 			}
 		})
+	}
+}
+
+func waitRelayFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil && len(data) > 0 {
+			return string(data)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s observation", name)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func waitRelayObservation(t *testing.T, dir, name string, values ...any) {
+	t.Helper()
+	data := waitRelayFile(t, dir, name)
+	if _, err := fmt.Sscan(data, values...); err != nil {
+		t.Fatalf("invalid %s observation %q: %v", name, data, err)
 	}
 }
 
