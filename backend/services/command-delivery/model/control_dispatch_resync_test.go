@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -34,12 +35,14 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 	const earlier = -time.Millisecond
 
 	for _, tt := range []struct {
-		name         string
-		pull         bool
-		admitted     bool
-		validUntil   time.Duration
-		refreshAfter time.Duration
-		wantHold     bool
+		name             string
+		pull             bool
+		admitted         bool
+		readAfterCapture bool
+		mismatch         string
+		validUntil       time.Duration
+		refreshAfter     time.Duration
+		wantHold         bool
 	}{
 		{name: "pull hold expires after capture", pull: true, validUntil: between, refreshAfter: between, wantHold: true},
 		{name: "pull hold refresh due after capture", pull: true, validUntil: later, refreshAfter: between, wantHold: true},
@@ -47,10 +50,18 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 		{name: "pull hold validity ends before capture", pull: true, validUntil: earlier, refreshAfter: later},
 		{name: "pull hold refresh due at capture", pull: true, validUntil: later, refreshAfter: 0},
 		{name: "pull hold refresh due before capture", pull: true, validUntil: later, refreshAfter: earlier},
+		{name: "pull hold read after capture with unchanged revision", pull: true, readAfterCapture: true, validUntil: later, refreshAfter: later},
+		{name: "pull hold for another status", pull: true, mismatch: "status", validUntil: between, refreshAfter: between},
+		{name: "pull hold for another nonce", pull: true, mismatch: "nonce", validUntil: between, refreshAfter: between},
+		{name: "pull hold on superseded device coverage", pull: true, mismatch: "coverage", validUntil: between, refreshAfter: between},
 		{name: "admitted pull uses observation time", pull: true, admitted: true, validUntil: between, refreshAfter: between},
 		{name: "non-pull hold uses observation time", validUntil: between, refreshAfter: between},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			readAt := readAt
+			if tt.readAfterCapture {
+				readAt = capturedAt.Add(between)
+			}
 			cmd := Command{DeviceToken: "pump", Name: "reboot", Status: CommandQueued.String()}
 			cmd.ID, cmd.CreatedAt, cmd.Token = 12, readAt, "queued"
 			effect := dispatchControlEffect(cmd)
@@ -64,11 +75,25 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 			}
 			var state dispatchFloor
 			state.publishHead(key.tenant, floor)
-			state.publishVerdict(key, commandControlVerdict{
+			verdict := commandControlVerdict{
 				Token: cmd.Token, CreatedAt: cmd.CreatedAt, Status: cmd.Status, DispatchNonce: cmd.DispatchNonce,
 				Device: cmd.DeviceToken, Point: cmd.Name, Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
 				Generation: floor.Generation, ReadAt: readAt, RefreshAfter: capturedAt.Add(tt.refreshAfter), Decision: decision,
-			})
+			}
+			switch tt.mismatch {
+			case "status":
+				verdict.Status = CommandSent.String()
+			case "nonce":
+				verdict.DispatchNonce = sql.NullString{String: "superseded", Valid: true}
+			case "coverage":
+				verdict.Decision.DeviceCoverage = &control.DeviceCoverageVersion{Device: 1, Generation: 1}
+			}
+			state.publishVerdict(key, verdict)
+			if tt.mismatch == "coverage" {
+				// Evidence for a second command supersedes coverage for the same device.
+				verdict.Decision.DeviceCoverage = &control.DeviceCoverageVersion{Device: 1, Generation: 2}
+				state.publishVerdict(dispatchFloorKey{tenant: key.tenant, id: key.id + 1}, verdict)
+			}
 			capture := dispatchCapture{at: capturedAt, revision: state.version(), resyncHold: tt.pull}
 			got, _ := state.observe(key, &cmd, cmd.Status, cmd.DispatchNonce, capture, observedAt)
 			if tt.wantHold {
