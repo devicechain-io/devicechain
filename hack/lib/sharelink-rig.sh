@@ -210,7 +210,9 @@ sl_needles() {
   [[ "$std" == "$body" ]] || printf 'std-base64\t%s\n' "$std"
   pad="$std"
   while ((${#pad} % 4)); do pad+="="; done
-  hex="$(base64 -d <<<"$pad" 2>/dev/null | od -An -tx1 | tr -d ' \n')" || hex=""
+  # GNU base64 refuses a body whose last character carries stray bits (an issued credential has none),
+  # so its status does not decide whether there is a hex form: the bytes it printed do.
+  hex="$({ base64 -d <<<"$pad" 2>/dev/null || true; } | od -An -tx1 | tr -d ' \n')" || hex=""
   [[ -z "$hex" ]] || printf 'hex\t%s\n' "$hex"
   ((${#body} < 20)) || printf 'body-prefix\t%s\n' "${body:0:20}"
 }
@@ -529,8 +531,8 @@ sl_st_fail() {
 }
 
 # Recorded evidence. The credentials are throwaway values in the credential's shape, never issued.
-SL_FX_CRED="dcsl1_q7Vb-x3K_Lm9PZt2Wc8RfJ1nYs4Ga6Ue0Hd5ToQvBiX"
-SL_FX_CRED2="dcsl1_A1b2C3d4E5f6G7h8I9j0KkLlMmNnOoPpQqRrSsTtUuVvW"
+SL_FX_CRED="dcsl1_q7Vb-x3K_Lm9PZt2Wc8RfJ1nYs4Ga6Ue0Hd5ToQvBiU"
+SL_FX_CRED2="dcsl1_A1b2C3d4E5f6G7h8I9j0KkLlMmNnOoPpQqRrSsTtUuVvU"
 sl_fx_traefik_line() { # <client> <start RFC3339> <method> <path> <status> <service> <upstream addr> [<extra json>]
   printf '{"ClientHost":"%s","StartUTC":"%s","RequestMethod":"%s","RequestPath":"%s","DownstreamStatus":%s,"ServiceName":"%s","ServiceURL":"http://%s","ServiceAddr":"%s"%s}\n' \
     "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$7" "${8:-}"
