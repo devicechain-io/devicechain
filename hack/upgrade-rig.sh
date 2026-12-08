@@ -112,6 +112,16 @@
 #                                 already ships automation enabled, so `DC_BASELINE_TAG=v1.11.0` runs WITHOUT
 #                                 DC_EXPECT_AUTOMATION. Its publish check (D5) skips by name only on a tree
 #                                 without the publish seam
+#   hack/upgrade-rig.sh sharelinks-seed
+#                                 after 'up' with DC_BASELINE_TAG=v1.13.0 and before 'upgrade': a dashboard
+#                                 shared with customer acme, and a copy of the v1.13 dashboard-management
+#                                 that keeps serving through the upgrade
+#   hack/upgrade-rig.sh sharelinks
+#                                 after 'upgrade': S-ROLL of hack/sharelink-rig.sh (the v1.13 pod lives
+#                                 through the roll, restarts and saves an audience with sharing off; sharing
+#                                 is enabled by a second upgrade and a link reads real values; the v1.13
+#                                 re-save hazard ends the link), with its planted defects N5 and N6.
+#                                 STANDALONE: 'all' does not run it; `hack/sharelink-rig.sh roll` does
 #   hack/upgrade-rig.sh all      up, then whichever drill `mode` names
 #   hack/upgrade-rig.sh down      dcctl destroy the instance (with the working tree's
 #                                 dcctl), then delete the cluster, dcctl's local state
@@ -8445,6 +8455,8 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_v19
   selftest_bulkchange
   selftest_automation
+  selftest_sharelinks
+  sl_selftest
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -8884,6 +8896,444 @@ cmd_down() {
   note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
 }
 
+# ---------------------------------------------------------------------------
+# sharelinks — S-ROLL of the public share-link rig (hack/sharelink-rig.sh)
+# ---------------------------------------------------------------------------
+#
+# THE CLAIM: an instance installed by v1.13.0 (before public share links) rolls onto this release with
+# sharing OFF while a v1.13 dashboard-management pod keeps serving, and that pod keeps working: it lives
+# through the upgrade and the migration that adds the share-link tables, it starts again on the upgraded
+# configuration, and it still saves a dashboard's existing audience. Then sharing is turned on by a
+# second `dcctl upgrade --values` (the chart value, never a key of the shared instance document), and a
+# link issued through GraphQL reads the board, the latest values and the history through the ingress,
+# with real device-management and event-management answers from readings a device posted.
+#
+# THE DOCUMENTED HAZARD, seen: with sharing on and a v1.13 pod still serving, that pod's re-save of the
+# audience deletes and re-inserts the share rows (v1.13 replaces the set; this release changes it by
+# difference), which moves the share's created_at, and a link pins it (ShareSince): the link answers 404.
+# The release notes warn about exactly this; the rig shows it can see it.
+#
+#   hack/upgrade-rig.sh up                with DC_BASELINE_TAG=v1.13.0
+#   hack/upgrade-rig.sh sharelinks-seed   on v1.13: customer acme owning one device, a dashboard shared
+#                                         with acme, and a COPY of the v1.13 dashboard-management
+#                                         Deployment (not Helm's, so the upgrade leaves it serving)
+#   hack/upgrade-rig.sh upgrade           sharing OFF
+#   hack/upgrade-rig.sh sharelinks        the judges, the enable, the reads, the hazard, and the planted
+#                                         defects:
+#     N5  the opt-in put in the shared instance document (a key v1.13 does not know): a v1.13 pod started
+#         on it must not become Ready. First a copy without the plant, from the same spec, must.
+#     N6  dashboard-management built without OpenShareLink's ShareSince comparison: the link must then
+#         SURVIVE the old pod's re-save, so the hazard judge (404) goes red.
+#
+# The judges and the marks are hack/lib/sharelink-rig.sh's; `hack/sharelink-rig.sh verdict` reads them.
+# The v1.13 copy is a Deployment beside Helm's rather than a paused rollout, as the attrlock and bulkchange
+# phases do: both pod versions serve through the same Service and read the same documents, which is what
+# a paused rollout is, and the copy cannot be rolled away by the upgrade it is meant to outlive.
+# shellcheck disable=SC2034 # read by the lib as it is sourced
+sl_repo_root="$repo_root"
+# shellcheck source=lib/sharelink-rig.sh
+. "$repo_root/hack/lib/sharelink-rig.sh"
+slr_dir="$work/sharelinks"
+slr_copy="slroll-old-dm"
+slr_n5_clean="slroll-n5-clean"
+slr_n5_planted="slroll-n5-planted"
+slr_n5_secret="slroll-n5-instance-config"
+slr_board="slroll-board"
+slr_dev="slroll-dev-1"
+slr_customer="acme"
+slr_port_old=18471
+slr_port_es=18472
+slr_pf_pids=()
+slr_dm_live=""
+
+slr_k() { MSYS_NO_PATHCONV=1 kubectl --context "$kube_context" -n "$(instance_namespace)" "$@"; }
+slr_deploy() { slr_k get deploy -l "devicechain.io/functional-area=$1,!$oldpod_label" -o jsonpath='{.items[0].metadata.name}'; }
+
+slr_cleanup() {
+  set +e
+  slr_unforward
+  if [[ -n "$slr_dm_live" && "$(slr_k get deploy "$(slr_deploy dashboard-management)" -o jsonpath='{.spec.template.spec.containers[0].image}')" != "$slr_dm_live" ]]; then
+    slr_set_dm_image "$slr_dm_live" >/dev/null 2>&1
+  fi
+  oldpod_cleanup "$slr_n5_clean" "$slr_n5_planted"
+  slr_k delete secret "$slr_n5_secret" --ignore-not-found >/dev/null 2>&1
+  set -e
+}
+
+# slr_hazard_baseline <api_shares.go>: the baseline REPLACES a dashboard's share set (deletes every row,
+# inserts the new list), which is what moves a pinned share instant. A baseline that changes the set by
+# difference has no hazard to show, and the stage is not for it.
+slr_hazard_baseline() {
+  [[ -s "$1" ]] || return 1
+  grep -qF 'tx.Where("dashboard_id = ?", locked.ID).Delete(&DashboardShare{})' "$1"
+}
+
+# slr_plant_n5 <instance Secret JSON> <tenant>: the Secret, renamed, with the share-link opt-in added to the
+# shared document (both entries, whichever one the pod mounts) under infrastructure, where the opt-in would
+# sit if it were a key of the shared document. Prints the new Secret.
+slr_plant_n5() {
+  jq --arg name "$slr_n5_secret" --arg t "$2" '
+    def plant: @base64d | fromjson | .infrastructure.shareLinks = {tenants: [$t]} | tojson | @base64;
+    del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.annotations,
+        .metadata.ownerReferences, .metadata.managedFields, .metadata.labels)
+    | .metadata.name = $name
+    | .data |= with_entries(if .key == "instance" or .key == "instance-runtime" then .value |= plant else . end)' <<<"$1"
+}
+
+# slr_login: the seed's tenant administrator, as a curl header file (0600). Never an argument or a line of output.
+slr_login() {
+  local url resp ident tenant
+  url="$api_scheme://$api_server/api/user-management/graphql"
+  tenant="$(jq -r '.tenant' "$receipt" | tr -d '\r')"
+  resp="$(jq -c '{query: "mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}",
+      variables: {e: .identity.email, p: .identity.password}}' "$receipt" |
+    curl -s -k --max-time 30 -X POST "$url" -H 'Content-Type: application/json' --data-binary @- 2>/dev/null)" || resp=""
+  ident="$(jq -r '.data.login.identityToken // empty' <<<"$resp" 2>/dev/null | tr -d '\r')" || ident=""
+  [[ -n "$ident" ]] || fail "could not sign in as the seed's tenant administrator"
+  resp="$(jq -Rc --arg t "$tenant" '{query: "mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}",
+      variables: {i: ., t: $t}}' <<<"$ident" |
+    curl -s -k --max-time 30 -X POST "$url" -H 'Content-Type: application/json' --data-binary @- 2>/dev/null)" || resp=""
+  (
+    umask 077
+    jq -r '.data.selectTenant.accessToken // empty | "Authorization: Bearer " + .' <<<"$resp" 2>/dev/null | tr -d '\r' >"$slr_dir/auth.hdr"
+  )
+  [[ -s "$slr_dir/auth.hdr" ]] || fail "could not enter the seed's tenant"
+}
+
+# slr_post <url> <body>: one GraphQL request as the administrator; prints "<status> <body>" on one line.
+slr_post() {
+  local code
+  code="$(curl -s -k --max-time 60 -X POST "$1" -H @"$slr_dir/auth.hdr" -H 'Content-Type: application/json' \
+    --data-binary "$2" -o "$slr_dir/last.json" -w '%{http_code}' 2>/dev/null)" || code="000"
+  printf '%s %s' "$code" "$(tr -d '\r\n' <"$slr_dir/last.json" 2>/dev/null)"
+}
+# slr_q <area> <query> <variables JSON> [tolerate]: through the ingress; prints .data, or fails (a CONFLICT is
+# tolerated when asked, so a second seed meets the first one's rows).
+slr_q() {
+  local out status body
+  out="$(slr_post "$api_scheme://$api_server/api/$1/graphql" "$(jq -cn --arg q "$2" --argjson v "$3" '{query: $q, variables: $v}')")"
+  status="${out%% *}" body="${out#* }"
+  if [[ "$status" == 200 ]] && ! jq -e '.errors' >/dev/null 2>&1 <<<"$body"; then jq -c '.data' <<<"$body"; return 0; fi
+  if [[ "${4:-}" == tolerate ]] && grep -qi 'conflict\|already' <<<"$body"; then return 0; fi
+  fail "$1 refused: HTTP $status $(sl_scrub_str "$(jq -c '[.errors[]?.message]' <<<"$body" 2>/dev/null)")"
+}
+
+# slr_definition <device>: the share rig's dashboard (hack/sharelink-rig.sh board_definition).
+slr_definition() {
+  jq -cn --arg d "$1" '{schemaVersion: 3, title: "Share-link roll",
+    canvas: {grid: {columns: 12}, breakpoints: {base: 0}},
+    widgets: [
+      {id: "w-label", type: "label", layout: {base: {mode: "grid", col: 0, row: 0, cols: 12, rows: 1}}, options: {text: "Share-link roll"}},
+      {id: "w-temp", type: "latest-card", layout: {base: {mode: "grid", col: 0, row: 1, cols: 4, rows: 2}},
+       datasource: {kind: "device", deviceToken: $d, measurements: ["temperature"]}, options: {measurement: "temperature"}},
+      {id: "w-hum", type: "gauge", layout: {base: {mode: "grid", col: 4, row: 1, cols: 4, rows: 2}},
+       datasource: {kind: "device", deviceToken: $d, measurements: ["humidity"]}, options: {measurement: "humidity", min: 0, max: 100}},
+      {id: "w-chart", type: "timeseries-chart", layout: {base: {mode: "grid", col: 0, row: 3, cols: 12, rows: 4}},
+       datasource: {kind: "device", deviceToken: $d, measurements: ["temperature", "humidity"]}, options: {}}
+    ]}'
+}
+
+slr_seed_model() {
+  local cred out version m
+  slr_q device-management 'mutation($r:CustomerTypeCreateRequest){createCustomerType(request:$r){token}}' '{"r":{"token":"slroll-customers","name":"slroll"}}' tolerate >/dev/null
+  slr_q device-management 'mutation($r:CustomerCreateRequest){createCustomer(request:$r){token}}' \
+    "$(jq -cn --arg c "$slr_customer" '{r:{token:$c,name:"Acme",customerTypeToken:"slroll-customers"}}')" tolerate >/dev/null
+  slr_q device-management 'mutation($r:EntityRelationshipTypeCreateRequest!){createEntityRelationshipType(request:$r){token}}' \
+    '{"r":{"token":"slroll-owns","name":"slroll owns","tracked":true}}' tolerate >/dev/null
+  slr_q device-management 'mutation($r:DeviceProfileCreateRequest!){createDeviceProfile(request:$r){token}}' '{"r":{"token":"slroll-profile","name":"slroll"}}' tolerate >/dev/null
+  for m in temperature humidity; do
+    slr_q device-management 'mutation($r:MetricDefinitionCreateRequest!){createMetricDefinition(request:$r){token}}' \
+      "$(jq -cn --arg m "$m" '{r:{token:("slroll-" + $m),deviceProfileToken:"slroll-profile",metricKey:$m,name:$m,dataType:"DOUBLE"}}')" tolerate >/dev/null
+  done
+  slr_q device-management 'mutation($t:String!){publishDeviceProfile(token:$t){version}}' '{"t":"slroll-profile"}' >/dev/null
+  slr_q device-management 'mutation($r:DeviceTypeCreateRequest!){createDeviceType(request:$r){token}}' '{"r":{"token":"slroll-type","name":"slroll","profileToken":"slroll-profile"}}' tolerate >/dev/null
+  slr_q device-management 'mutation($r:DeviceCreateRequest!){createDevice(request:$r){token}}' \
+    "$(jq -cn --arg d "$slr_dev" '{r:{token:$d,name:$d,deviceTypeToken:"slroll-type"}}')" tolerate >/dev/null
+  cred="slroll-cred-$(openssl rand -hex 8)"
+  slr_q device-management 'mutation($r:DeviceCredentialCreateRequest!){createDeviceCredential(request:$r){token}}' \
+    "$(jq -cn --arg c "$cred" --arg d "$slr_dev" '{r:{token:$c,deviceToken:$d,credentialType:"ACCESS_TOKEN",credentialId:$c,enabled:true}}')" >/dev/null
+  (umask 077 && printf '%s' "$cred" >"$slr_dir/device-credential")
+  slr_q device-management 'mutation($r:EntityRelationshipCreateRequest!){createEntityRelationship(request:$r){token}}' \
+    "$(jq -cn --arg d "$slr_dev" --arg c "$slr_customer" '{r:{token:"slroll-owns-1",sourceType:"device",source:$d,targetType:"customer",target:$c,relationshipType:"slroll-owns"}}')" tolerate >/dev/null
+  date +%s >"$slr_dir/edge-s"
+  slr_q dashboard-management 'mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}' \
+    "$(jq -cn --arg t "$slr_board" --arg d "$(slr_definition "$slr_dev")" '{r:{token:$t,name:"Share-link roll",definition:$d}}')" tolerate >/dev/null
+  out="$(slr_q dashboard-management 'mutation($t:String!){publishDashboard(token:$t){version{version}}}' "$(jq -cn --arg t "$slr_board" '{t:$t}')")"
+  version="$(jq -r '.publishDashboard.version.version' <<<"$out")"
+  [[ "$version" =~ ^[0-9]+$ ]] || fail "the publish of $slr_board returned no version"
+  printf '%s\n' "$version" >"$slr_dir/version"
+  slr_q dashboard-management 'mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}' \
+    "$(jq -cn --arg t "$slr_board" --arg c "$slr_customer" '{t:$t,a:[{kind:"CUSTOMER",token:$c}]}')" >/dev/null
+}
+
+# slr_forward <pod or deploy ref> <local port> <remote port>
+slr_forward() {
+  local i
+  kubectl --context "$kube_context" -n "$(instance_namespace)" port-forward "$1" "$2:$3" >"$slr_dir/forward-$2.log" 2>&1 &
+  slr_pf_pids+=("$!")
+  for i in $(seq 1 30); do (exec 3<>"/dev/tcp/127.0.0.1/$2") 2>/dev/null && return 0; sleep 1; done
+  fail "the port-forward to $1 never opened on $2: $(cat "$slr_dir/forward-$2.log")"
+}
+slr_unforward() {
+  local pid
+  for pid in ${slr_pf_pids[@]+"${slr_pf_pids[@]}"}; do kill "$pid" >/dev/null 2>&1 || true; wait "$pid" 2>/dev/null || true; done
+  slr_pf_pids=()
+}
+
+# slr_post_readings: three readings of both measurements, the last 21.5 and 40, dated after the ownership
+# edge's readability bound (device-management's MaxEventFutureSkewSeconds, default 300 s).
+slr_post_readings() {
+  local edge wait_s cred i t code vt vh
+  edge="$(cat "$slr_dir/edge-s")"
+  wait_s=$((edge + 305 - $(date +%s)))
+  if ((wait_s > 0)); then note "waiting ${wait_s}s for the ownership edge's readability bound"; sleep "$wait_s"; fi
+  cred="$(cat "$slr_dir/device-credential")"
+  slr_forward "deployment/$(slr_deploy event-sources)" "$slr_port_es" 8081
+  for i in 1 2 3; do
+    t="$(date -u -d "-$((4 - i)) seconds" +%Y-%m-%dT%H:%M:%SZ)"
+    vt=$((19 + i)) vh=$((36 + i))
+    if ((i == 3)); then vt=21.5 vh=40; fi
+    code="$(jq -cn --arg d "$slr_dev" --arg c "$cred" --arg t "$t" --argjson vt "$vt" --argjson vh "$vh" \
+      '{device: $d, eventType: "Measurement", occurredTime: $t, credentialType: "ACCESS_TOKEN", credentialId: $c,
+        payload: {entries: [{measurements: {temperature: $vt, humidity: $vh}, occurredTime: $t}]}}' |
+      curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' --data-binary @- \
+        "http://127.0.0.1:$slr_port_es/$instance/$(jq -r '.tenant' "$receipt" | tr -d '\r')/events")" || code=""
+    [[ "$code" == 2?? ]] || fail "event-sources refused reading $i with '$code'"
+  done
+  slr_unforward
+  sleep 5
+}
+
+# slr_issue <name>: a fresh link through the ingress; its credential as a header file (0600), never printed.
+slr_issue() {
+  local out
+  out="$(slr_q dashboard-management 'mutation($i:DashboardShareLinkInput!){createDashboardShareLink(input:$i){link{id} credential}}' \
+    "$(jq -cn --arg b "$slr_board" --arg c "$slr_customer" --argjson v "$(cat "$slr_dir/version")" '{i:{dashboardToken:$b,customerToken:$c,version:$v,expiresInSeconds:3600}}')")"
+  (
+    umask 077
+    jq -r '"Authorization: Bearer " + .createDashboardShareLink.credential' <<<"$out" >"$slr_dir/$1.auth"
+  )
+  grep -q '^Authorization: Bearer dcsl1_' "$slr_dir/$1.auth" || fail "the $1 link came back without a credential"
+}
+
+# slr_public <link> <body> <out>: through the ingress, as an anonymous viewer; prints the status.
+slr_public() {
+  curl -s -k --max-time 30 -X POST "$api_scheme://$api_server/api/dashboard-management/public/graphql" -H @"$slr_dir/$1.auth" \
+    -H 'Content-Type: application/json' --data-binary "$2" -o "$slr_dir/$3.json" -w '%{http_code}' 2>/dev/null || printf '000'
+}
+
+# slr_resave_through_old: the audience saved again, unchanged, through the v1.13 copy itself (port-forwarded
+# to its pod, so no upgraded pod can answer); prints "<status> <body>".
+slr_resave_through_old() {
+  local pod body out
+  pod="$(slr_k get pods -l "$oldpod_label=$slr_copy" -o jsonpath='{.items[0].metadata.name}')"
+  [[ -n "$pod" ]] || fail "no $baseline_tag dashboard-management pod to re-save through"
+  slr_forward "pod/$pod" "$slr_port_old" "$(slr_k get pod "$pod" -o jsonpath='{.spec.containers[0].ports[?(@.name=="graphql")].containerPort}')"
+  body="$(jq -cn --arg t "$slr_board" --arg c "$slr_customer" '{query: "mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}",
+    variables: {t: $t, a: [{kind: "CUSTOMER", token: $c}]}}')"
+  out="$(slr_post "http://127.0.0.1:$slr_port_old/graphql" "$body")"
+  slr_unforward
+  printf '%s' "$out"
+}
+
+# slr_copy_state <copy>: "<uid> <restarts> <ready>" of the copy's one live pod, or nothing.
+slr_copy_state() {
+  slr_k get pods -l "$oldpod_label=$1" -o json |
+    jq -r '[.items[] | select(.metadata.deletionTimestamp == null)][0] // empty
+      | "\(.metadata.uid) \([.status.containerStatuses[]?.restartCount] | add // 0) \([.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any)"'
+}
+slr_scale_copy() {
+  local i
+  slr_k scale "deployment/$slr_copy" --replicas="$1" >/dev/null || fail "could not scale $slr_copy to $1"
+  if [[ "$1" == 0 ]]; then
+    for i in $(seq 1 90); do [[ -z "$(slr_k get pods -l "$oldpod_label=$slr_copy" -o name)" ]] && return 0; sleep 2; done
+    fail "the $baseline_tag copy's pod did not go away"
+  fi
+  oldpod_wait "$slr_copy" 300 || fail "the $baseline_tag copy did not become Ready again"
+}
+
+slr_set_dm_image() {
+  local deploy
+  deploy="$(slr_deploy dashboard-management)"
+  slr_k set image "deployment/$deploy" "$(slr_k get deploy "$deploy" -o jsonpath='{.spec.template.spec.containers[0].name}')=$1" >/dev/null
+  slr_k rollout status "deployment/$deploy" --timeout=300s >/dev/null || fail "dashboard-management did not roll to $1"
+  sleep 10
+}
+
+# slr_hazard <tag>: the documented hazard, end to end. Issue a link; it reads (premise); a v1.13 pod is
+# brought back and re-saves the audience; it is removed again so no v1.13 pod can answer the read; the
+# link's status is left in $slr_dir/hazard-<tag>.status.
+slr_hazard() {
+  local tag="$1" out n
+  slr_issue "hazard-$tag"
+  sl_need_http "the $tag link before the re-save" "$(slr_public "hazard-$tag" '{"id":"sharedDashboard"}' "hazard-$tag-before")"
+  n="$(jq -r '.data.sharedDashboard.series | length' "$slr_dir/hazard-$tag-before.json" 2>/dev/null)" || n=""
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || fail "the $tag link does not read before the re-save, so a 404 after it would prove nothing"
+  slr_scale_copy 1
+  out="$(slr_resave_through_old)"
+  sl_green S-ROLL "the $baseline_tag pod re-saves the audience with sharing on ($tag)" sl_j_gql "re-save" "${out%% *}" "${out#* }" ".data.shareDashboard.token == \"$slr_board\""
+  slr_scale_copy 0
+  slr_public "hazard-$tag" '{"id":"sharedDashboard"}' "hazard-$tag-after" >"$slr_dir/hazard-$tag.status"
+}
+
+cmd_sharelinks_seed() {
+  need kubectl; need jq; need curl; need openssl
+  resolve_baseline_tag
+  say "SHARE LINKS (seed) — a dashboard shared with $slr_customer, and a $baseline_tag dashboard-management that will outlive the upgrade"
+  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' first"
+  [[ ! -s "$ran_file" ]] || fail "the instance has already been upgraded ($(cat "$ran_file")); the seed must be written by $baseline_tag, so run it after 'up' and before 'upgrade'"
+  slr_hazard_baseline "$baseline_src/backend/services/dashboard-management/model/api_shares.go" ||
+    fail "$baseline_tag does not REPLACE a dashboard's share set, so it cannot move a pinned share instant and the hazard this stage
+shows does not exist on it. S-ROLL is written for the release before share links: DC_BASELINE_TAG=v1.13.0."
+  ! grep -q 'createDashboardShareLink' "$baseline_src/backend/services/dashboard-management/graphql/schema.graphql" ||
+    fail "$baseline_tag already serves share links; S-ROLL is the roll from the release before them (DC_BASELINE_TAG=v1.13.0)"
+  load_cluster_target
+  rm -rf "${slr_dir:?}"
+  mkdir -p "$slr_dir"
+  chmod 700 "$slr_dir"
+  slr_login
+  slr_seed_model
+  local deploy json image st
+  deploy="$(slr_deploy dashboard-management)"
+  json="$(slr_k get deployment "$deploy" -o json)" || fail "could not read $deploy"
+  image="$(jq -r '.spec.template.spec.containers[0].image' <<<"$json")"
+  oldpod_cleanup "$slr_copy"
+  oldpod_manifest "$json" "$slr_copy" "$image" | slr_k apply -f - >/dev/null || fail "could not create the $baseline_tag copy"
+  oldpod_wait "$slr_copy" 300 || fail "the $baseline_tag copy of dashboard-management did not become Ready"
+  st="$(slr_copy_state "$slr_copy")"
+  printf '%s\n' "${st%% *}" >"$slr_dir/old-uid"
+  printf '%s\n' "$baseline_tag" >"$slr_dir/seeded"
+  say "SEEDED on $baseline_tag: $slr_board shared with $slr_customer; $slr_copy ($image) serving. Now 'upgrade', then 'sharelinks'."
+}
+
+cmd_sharelinks() {
+  need kubectl; need jq; need curl; need go; need ko; need perl
+  resolve_baseline_tag
+  say "SHARE LINKS (S-ROLL) — a live $baseline_tag roll onto this tree, sharing off, then on"
+  [[ "$(cat "$slr_dir/seeded" 2>/dev/null)" == "$baseline_tag" ]] || fail "run 'sharelinks-seed' on $baseline_tag before 'upgrade'"
+  [[ -s "$ran_file" && "$(cat "$ran_file")" == "data $baseline_tag" ]] || fail "the data drill has not upgraded this instance from $baseline_tag; run 'upgrade' first"
+  load_cluster_target
+  [[ -s "$target_file" ]] || fail "no upgrade target recorded; run 'upgrade' first"
+  [[ -x "$target_dcctl" ]] || build_target_dcctl
+  local st uid restarts ready pod count out values tenant dm_deploy lines s json image secret
+  { read -r target_registry; read -r target_tag; } <"$target_file"
+  tenant="$(jq -r '.tenant' "$receipt" | tr -d '\r')"
+  sl_clear_stage S-ROLL
+  trap slr_cleanup EXIT
+  slr_login
+  dm_deploy="$(slr_deploy dashboard-management)"
+  slr_dm_live="$(slr_k get deploy "$dm_deploy" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+
+  # 1. The v1.13 pod lived through the upgrade, and the migration it lived through ran.
+  st="$(slr_copy_state "$slr_copy")"
+  read -r uid restarts ready <<<"$st"
+  sl_green S-ROLL "the $baseline_tag pod served through the upgrade" sl_j_pod_through "old pod" "$(cat "$slr_dir/old-uid")" "${uid:-}" "${restarts:-}" "${ready:-}"
+  pod="$(pg_pod)"
+  rdb_db="$(rdb_database "$pod" devices)"
+  count="$(psql_rdb "$pod" "" "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'dashboard-management' AND table_name IN ('dashboard_share_links', 'dashboard_share_budgets')")"
+  sl_green S-ROLL "the share-link migration ran under it" sl_j_count_ge "share-link tables" "$count" 2
+
+  # 2. It saves the existing audience (sharing off).
+  out="$(slr_resave_through_old)"
+  sl_green S-ROLL "the $baseline_tag pod saves the existing audience (sharing off)" sl_j_gql "re-save" "${out%% *}" "${out#* }" ".data.shareDashboard.token == \"$slr_board\""
+
+  # 3. It starts again on the upgraded configuration (a v1.13 pod restarting mid-roll).
+  slr_k delete pod "$(slr_k get pods -l "$oldpod_label=$slr_copy" -o jsonpath='{.items[0].metadata.name}')" --wait=true >/dev/null
+  oldpod_wait "$slr_copy" 300 || true
+  read -r uid restarts ready <<<"$(slr_copy_state "$slr_copy")"
+  sl_green S-ROLL "the $baseline_tag pod restarts on the upgraded configuration" sl_j_pod_ready "old pod restart" "${ready:-}" "${restarts:-}"
+
+  # 4. The roll finishes; sharing is turned on as an operator does it.
+  slr_scale_copy 0
+  values="$slr_dir/sharelinks-values.yaml"
+  printf 'functionalAreas:\n  dashboard-management:\n    shareLinks:\n      tenants: [%s]\n' "$tenant" >"$values"
+  say "dcctl upgrade --values: share links enabled for $tenant"
+  "$target_dcctl" upgrade local "$instance" ${instance_target[@]+"${instance_target[@]}"} \
+    --registry "$target_registry" --version "$target_tag" --values "$values" ||
+    fail "the upgrade that enables share links FAILED (above)"
+  wait_for_every_api
+  slr_dm_live="$(slr_k get deploy "$dm_deploy" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+  sl_green S-ROLL "dashboard-management has share links enabled" sl_j_text_has "DM log" \
+    "$(slr_k logs -l "devicechain.io/functional-area=dashboard-management,!$oldpod_label" --tail=-1 --max-log-requests 20 2>/dev/null)" "Dashboard share links enabled"
+
+  # 5. A link reads real answers through the ingress.
+  slr_post_readings
+  slr_issue read
+  sl_green S-ROLL "the board reads" sl_j_http "sharedDashboard" "$(slr_public read '{"id":"sharedDashboard"}' board)" 200
+  s="$(jq -c '[.data.sharedDashboard.series[].id]' "$slr_dir/board.json")"
+  sl_green S-ROLL "the latest values read" sl_j_http "sharedLatest" "$(slr_public read "$(jq -cn --argjson s "$s" '{id: "sharedLatest", variables: {seriesIds: $s}}')" latest)" 200
+  sl_green S-ROLL "the history reads" sl_j_http "sharedHistory" "$(slr_public read "$(jq -cn --argjson s "$s" '{id: "sharedHistory", variables: {seriesIds: $s, preset: "HOUR"}}')" history)" 200
+  sl_green S-ROLL "with device-management's and event-management's real answers" sl_j_values "reads" \
+    "$(cat "$slr_dir/board.json")" "$(cat "$slr_dir/latest.json")" "$(cat "$slr_dir/history.json")" "w-temp=21.5,w-hum=40"
+
+  # 6. The documented hazard: the old pod's re-save ends the link.
+  slr_hazard clean
+  sl_green S-ROLL "the link ends when a $baseline_tag pod re-saves the audience (the documented hazard is visible)" sl_j_http "hazard" "$(cat "$slr_dir/hazard-clean.status")" 404
+  sl_mark stage-S-ROLL
+  say "S-ROLL PASSED"
+
+  # N6: no ShareSince comparison; the link survives the re-save.
+  say "N6: OpenShareLink without its ShareSince comparison"
+  sl_plant_go_image dashboard-management backend/services/dashboard-management/model/share_links.go "$SL_PLANT_N6" \
+    "$registry/dashboard-management" "$target_tag-n6"
+  slr_set_dm_image "$registry/dashboard-management:$target_tag-n6"
+  slr_hazard N6
+  sl_need_http "N6 status after the re-save" "$(cat "$slr_dir/hazard-N6.status")"
+  sl_expect_red N6 hazard "the link survives the $baseline_tag re-save" sl_j_http "hazard" "$(cat "$slr_dir/hazard-N6.status")" 404
+  slr_set_dm_image "$slr_dm_live"
+
+  # N5: the opt-in in the shared document. First the same copy without the plant must be Ready.
+  say "N5: the opt-in put in the shared instance document"
+  json="$(slr_k get deployment "$dm_deploy" -o json)"
+  image="$(oldpod_image "$(jq -r '.spec.template.spec.containers[0].image' <<<"$json")" "$baseline_tag")" ||
+    fail "cannot derive $baseline_tag's dashboard-management image"
+  secret="$(jq -r '.spec.template.spec.volumes[] | select(.name == "instance-config") | .secret.secretName // empty' <<<"$json")"
+  [[ -n "$secret" ]] || fail "dashboard-management mounts no instance-config Secret"
+  oldpod_manifest "$json" "$slr_n5_clean" "$image" | slr_k apply -f - >/dev/null || fail "could not create $slr_n5_clean"
+  oldpod_wait "$slr_n5_clean" 300 || true
+  read -r uid restarts ready <<<"$(slr_copy_state "$slr_n5_clean")"
+  sl_green "N5 premise" "a $baseline_tag pod on the upgraded documents, nothing planted" sl_j_pod_ready "unplanted copy" "${ready:-}" "${restarts:-}"
+  oldpod_cleanup "$slr_n5_clean"
+  slr_plant_n5 "$(slr_k get secret "$secret" -o json)" "$tenant" | slr_k apply -f - >/dev/null || fail "could not plant the N5 Secret"
+  oldpod_manifest "$json" "$slr_n5_planted" "$image" |
+    jq --arg s "$slr_n5_secret" '.spec.template.spec.volumes |= map(if .name == "instance-config" then .secret.secretName = $s else . end)' |
+    slr_k apply -f - >/dev/null || fail "could not create $slr_n5_planted"
+  oldpod_wait "$slr_n5_planted" 120 || true
+  read -r uid restarts ready <<<"$(slr_copy_state "$slr_n5_planted")"
+  lines="$(slr_k logs -l "$oldpod_label=$slr_n5_planted" --tail=20 2>/dev/null || true)"
+  [[ -z "$lines" ]] || note "the planted pod said: $(sl_scrub_str "$(tail -n 1 <<<"$lines")")"
+  sl_expect_red N5 ready "a $baseline_tag pod does not start on the planted document" sl_j_pod_ready "planted copy" "${ready:-}" "${restarts:-}"
+  slr_cleanup
+  trap - EXIT
+  say "S-ROLL CONTROLS RED — N5 and N6; 'hack/sharelink-rig.sh verdict' reads the marks"
+}
+
+# selftest_sharelinks covers the stage's pure halves: the baseline gate and the N5 plant. The judges and
+# the planted sources are hack/sharelink-rig.sh's selftest.
+selftest_sharelinks() {
+  say "SELF-TEST: the share-link roll (S-ROLL)"
+  local d planted k
+  d="$(mktemp -d)"
+  printf '\t\tif err := tx.Where("dashboard_id = ?", locked.ID).Delete(&DashboardShare{}).Error; err != nil {\n' >"$d/v113.go"
+  slr_hazard_baseline "$d/v113.go" || fail "SELF-TEST FAILED: a baseline that replaces the share set was not recognised"
+  if slr_hazard_baseline "$repo_root/backend/services/dashboard-management/model/api_shares.go"; then
+    fail "SELF-TEST FAILED: this tree (which changes the set by difference) was taken for a baseline with the hazard"
+  fi
+  if slr_hazard_baseline "$d/missing.go"; then fail "SELF-TEST FAILED: a missing source was taken for a baseline with the hazard"; fi
+  planted="$(slr_plant_n5 "$(jq -cn --arg i "$(printf '{"infrastructure":{"http":{"trustedProxies":["10.0.0.0/8"]}}}' | base64 | tr -d '\n')" \
+    '{metadata: {name: "dci-x-config", uid: "u", resourceVersion: "1"}, data: {instance: $i, "instance-runtime": $i, other: "eA=="}}')" t1)"
+  [[ "$(jq -r '.metadata.name' <<<"$planted")" == "$slr_n5_secret" ]] || fail "SELF-TEST FAILED: the N5 Secret is not renamed"
+  [[ "$(jq -r '.metadata.uid // "none"' <<<"$planted")" == none ]] || fail "SELF-TEST FAILED: the N5 Secret kept the source's uid"
+  for k in instance instance-runtime; do
+    [[ "$(jq -r --arg k "$k" '.data[$k] | @base64d | fromjson | .infrastructure.shareLinks.tenants[0]' <<<"$planted")" == t1 ]] ||
+      fail "SELF-TEST FAILED: the N5 plant is missing from $k"
+    [[ "$(jq -r --arg k "$k" '.data[$k] | @base64d | fromjson | .infrastructure.http.trustedProxies[0]' <<<"$planted")" == 10.0.0.0/8 ]] ||
+      fail "SELF-TEST FAILED: the N5 plant lost the rest of $k"
+  done
+  [[ "$(jq -r '.data.other' <<<"$planted")" == "eA==" ]] || fail "SELF-TEST FAILED: the N5 plant touched another entry"
+  rm -rf "$d"
+}
+
 case "${1:-all}" in
 mode)
   # Printed bare, with no banner, because the workflow reads it. Everything this
@@ -8922,6 +9372,8 @@ stringmetric) cmd_stringmetric ;;
 bulkchange) cmd_bulkchange ;;
 evidence-qualification) cmd_evidence_qualification ;;
 automation) cmd_automation ;;
+sharelinks-seed) cmd_sharelinks_seed ;;
+sharelinks) cmd_sharelinks ;;
 selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in

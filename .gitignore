@@ -116,5 +116,7 @@ frontend/.api-selftest/
 
 # hack/intent-rig.sh: the rig's kubeconfig, saved throwaway credentials and logs (never committed)
 /.run/intent-rig/
+# hack/sharelink-rig.sh and upgrade-rig's sharelinks phase: kubeconfig, throwaway credentials, captures, marks
+/.run/sharelink-rig/
 # hack/tokceil-rig.sh: the lane's kubeconfig and counter evidence
 /.run/tokceil-rig/

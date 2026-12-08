@@ -87,7 +87,7 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the eight VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the nine VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
                               `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
                               before the disaster, the area's four Secrets, login, readiness, draft and
@@ -141,7 +141,14 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               with no cluster. DC_INTENT_RIG_REQUIRE_ALL defaults to 1: a skipped stage
                               fails the verdict. Run it whenever area lifecycle, the area-bound mint, the
                               area's role or Secrets, the intent lifecycle or the reconciler change, and on
-                              every release candidate).
+                              every release candidate)
+                              and `sharelink-rig.sh` (dashboard share links on their own kind cluster:
+                              S-LOG no credential in any pod or Traefik access log, S-HDR the viewer
+                              and API headers on every status, and S-ROLL, run through
+                              `upgrade-rig.sh sharelinks-seed`/`sharelinks`, a live v1.13 to current
+                              rollout with sharing off then on and the old-pod re-save hazard as its
+                              control; six planted defects N1-N6, `selftest` with no cluster; run it on
+                              every release candidate while share links are Preview).
                               All are manual, all need a real cluster, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
