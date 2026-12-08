@@ -107,6 +107,7 @@ jobs:
       integration_device_pg17: ${{ steps.select.outputs.integration_device_pg17 }}
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
+      baseline_tag: ${{ steps.baseline.outputs.tag }}
       # Whether the two `migrations` jobs run: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
@@ -139,13 +140,8 @@ jobs:
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "Services: $services"
 
-      # The toolchain is needed for `go list -m` below and for nothing else in this
-      # job, so the build cache is off: this job compiles nothing, so there is no build
-      # output worth persisting, and restoring/saving an entry here would only spend
-      # time and cache quota on something no other job can use — the `go` matrix keys
-      # its caches per module. (It is NOT off because the cache step would fail; it
-      # would not. See the cache-dependency-path note in the `go` job for what setup-go
-      # actually does when a cache path resolves to nothing.)
+      # Discover reads the workspace with Go and builds the baseline selector once.
+      # The validation jobs keep their own build caches per module.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
@@ -422,6 +418,17 @@ jobs:
             echo "draft=$draft"
           } >> "$GITHUB_OUTPUT"
 
+      # Resolve once with full Git history. The fleet foundation and roll tests
+      # receive the tag selected by the same rule as the service-token skew judge.
+      - name: Resolve the upgrade baseline tag
+        id: baseline
+        if: >-
+          vars.DC_BASELINE_TAG == '' &&
+          (steps.select.outputs.go_legs != '[]' || steps.select.outputs.integration != '[]')
+        run: |
+          tag="$(hack/fleet-baseline-tag.sh)"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
   # ---------------------------------------------------------------------------
   # The tooling self-tests: each script a later job (or a release, or a rig run by hand)
   # relies on is shown to be able to FAIL before its green is believed.
@@ -656,6 +663,8 @@ jobs:
     needs: discover
     if: needs.discover.outputs.go_legs != '[]'
     runs-on: ubuntu-latest
+    env:
+      DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -668,12 +677,6 @@ jobs:
           # `git tag --list` needs; DC_REQUIRE_TAGS on the go test step turns a tagless
           # checkout into a failure rather than a skip.
           fetch-tags: true
-
-      # The fleet-operation foundation gate (device-management/model/fleet_operation_gate_test.go) needs
-      # the release this build upgrades from, and a shallow clone has the tags but not their history, so
-      # `git tag --merged HEAD` finds none. The newest stable tag that is not HEAD is the baseline.
-      - name: Resolve the fleet-operation baseline tag
-        run: echo "DC_BASELINE_TAG=$(hack/fleet-baseline-tag.sh)" >> "$GITHUB_ENV"
 
       # 🔴 THE GO BUILD CACHE IS RESTORED HERE AND SAVED BY ONE LEG PER GROUP, ON main ONLY.
       #
@@ -1690,6 +1693,8 @@ jobs:
     # ci-complete accepts only alongside a successful discover that planned zero.
     if: needs.discover.outputs.integration != '[]'
     runs-on: ubuntu-latest
+    env:
+      DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -1698,12 +1703,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-tags: true
-
-      # The fleet-operation foundation gate (device-management/model/fleet_operation_gate_test.go) needs
-      # the release this build upgrades from, and a shallow clone has the tags but not their history, so
-      # `git tag --merged HEAD` finds none. The newest stable tag that is not HEAD is the baseline.
-      - name: Resolve the fleet-operation baseline tag
-        run: echo "DC_BASELINE_TAG=$(hack/fleet-baseline-tag.sh)" >> "$GITHUB_ENV"
 
       # Restore-only: the go job's entry for the cache group of this leg's first module (see the
       # restore step there). Nothing here saves, so no integration leg competes for that key or
@@ -1744,6 +1743,8 @@ jobs:
     needs: discover
     if: needs.discover.outputs.integration_device_pg17 != '[]'
     runs-on: ubuntu-latest
+    env:
+      DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
     # Informational during rollout. Add this to ci-complete after 10 consecutive green runs.
     continue-on-error: true
     strategy:
@@ -1753,9 +1754,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-tags: true
-
-      - name: Resolve the fleet-operation baseline tag
-        run: echo "DC_BASELINE_TAG=$(hack/fleet-baseline-tag.sh)" >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         id: setup-go
