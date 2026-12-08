@@ -25,8 +25,7 @@ type currentTokensRead func(ctx context.Context, tenant string, ids []uint) (map
 
 const (
 	// Limit the size and number of distinct shapes of the SQL IN list.
-	maxDeviceCurrentBatch       = 64
-	deviceCurrentReadsPerTenant = 2
+	maxDeviceCurrentBatch = 64
 	// A batch shares a deadline independent of its callers. A stalled driver can outlive it.
 	deviceCurrentReadTimeout = 15 * time.Second
 )
@@ -49,8 +48,15 @@ var (
 // fails the whole batch (never "current"), and an answer arriving after the deadline is dropped.
 //
 // A tenant runs at most maxPerTenant reads at once, and the pod at most maxReads across every
-// tenant (see deviceCurrentReadCap). Both limits count physical reads, including reads whose
-// batches have already timed out: only a return from the underlying read frees its slots.
+// tenant (see deviceCurrentReadCap and deviceCurrentTenantReadCap). Both limits count physical
+// reads, including reads whose batches have already timed out: only a return from the
+// underlying read frees its slots.
+//
+// 🔴 ONE HOT TENANT CANNOT STARVE THE REST. A tenant may take every pod slot but one, so while
+// a single tenant saturates its limit another tenant's check starts its read at once. When the
+// pod is full (several busy tenants), a slot freed by a returning read goes first to a waiting
+// tenant with the fewest reads running: a tenant with none is served by the next read to return
+// (unless another tenant with none was also waiting), never behind a busier tenant's queue.
 type deviceCurrentReads struct {
 	read         currentTokensRead
 	timeout      time.Duration
@@ -99,15 +105,31 @@ func deviceCurrentReadCap(resolvers, poolConnections int) int {
 	return max(1, min(resolvers, poolConnections-config.PoolHeadroom))
 }
 
+// deviceCurrentTenantReadCap is the most token-current reads one tenant runs at once: the pod's
+// cap less one slot kept for every other tenant, and at least 1. Load concentrates in a few
+// tenants, so a fixed small number per tenant leaves most of the pod's cap unused while that
+// tenant's checks queue; the reserved slot is what keeps a quiet tenant from queuing behind a
+// hot one. It is derived, not configured, and it never raises the pod's total, so the reads
+// stay within the database pool the pod cap was derived from.
+func deviceCurrentTenantReadCap(podCap int) int {
+	return max(1, podCap-1)
+}
+
+// setReadCap sets the pod's cap and the per-tenant limit derived from it.
+func (r *deviceCurrentReads) setReadCap(podCap int) {
+	r.maxReads = podCap
+	r.maxPerTenant = deviceCurrentTenantReadCap(podCap)
+}
+
 // newDeviceCurrentReads starts with the cap of the default resolver pool and database pool.
 // NewInboundEventsProcessor replaces it with the cap of the pools it was configured with.
 func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
-	return &deviceCurrentReads{
+	r := &deviceCurrentReads{
 		read: read, timeout: deviceCurrentReadTimeout, now: time.Now,
-		maxPerTenant: deviceCurrentReadsPerTenant,
-		maxReads:     deviceCurrentReadCap(config.DefaultResolutionWorkers, rdb.EffectiveMaxOpenConnections(dcconfig.MicroserviceDatastoreConfiguration{})),
-		tenants:      make(map[string]*deviceCurrentQueue),
+		tenants: make(map[string]*deviceCurrentQueue),
 	}
+	r.setReadCap(deviceCurrentReadCap(config.DefaultResolutionWorkers, rdb.EffectiveMaxOpenConnections(dcconfig.MicroserviceDatastoreConfiguration{})))
+	return r
 }
 
 func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (bool, error) {
@@ -152,15 +174,45 @@ func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 		return
 	}
 	for len(q.waiting) > 0 && q.running < r.maxPerTenant && r.running < r.maxReads {
-		n := min(len(q.waiting), maxDeviceCurrentBatch)
-		batch := q.waiting[:n:n]
-		q.waiting = q.waiting[n:]
-		if len(q.waiting) == 0 {
-			q.waiting = nil
+		r.startBatch(tenant, q)
+	}
+}
+
+// startBatch requires mu and a free slot at both limits. It seals the oldest queued checks of
+// the tenant into one batch and starts its read.
+func (r *deviceCurrentReads) startBatch(tenant string, q *deviceCurrentQueue) {
+	n := min(len(q.waiting), maxDeviceCurrentBatch)
+	batch := q.waiting[:n:n]
+	q.waiting = q.waiting[n:]
+	if len(q.waiting) == 0 {
+		q.waiting = nil
+	}
+	q.running++
+	r.running++
+	go r.answer(tenant, q, batch)
+}
+
+// dispatchFreed requires mu. It hands free pod slots out one batch at a time, each to the
+// waiting tenant with the fewest reads running, so a tenant with none goes before every tenant
+// that already holds a read. A returning read frees one slot, so once the pod is full a tenant
+// with no read running starts one when the next read returns. A tenant whose slots are all
+// abandoned holds no waiting checks (dispatch fails them as it stalls), so none is skipped here.
+func (r *deviceCurrentReads) dispatchFreed() {
+	for r.running < r.maxReads {
+		var tenant string
+		var next *deviceCurrentQueue
+		for name, q := range r.tenants {
+			if len(q.waiting) == 0 || q.running >= r.maxPerTenant {
+				continue
+			}
+			if next == nil || q.running < next.running {
+				tenant, next = name, q
+			}
 		}
-		q.running++
-		r.running++
-		go r.answer(tenant, q, batch)
+		if next == nil {
+			return
+		}
+		r.startBatch(tenant, next)
 	}
 }
 
@@ -203,12 +255,7 @@ func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *
 			r.abandoned--
 		}
 		r.dropIdle(tenant, q)
-		for name, waiting := range r.tenants {
-			if r.running >= r.maxReads {
-				break
-			}
-			r.dispatch(name, waiting)
-		}
+		r.dispatchFreed()
 		r.mu.Unlock()
 
 		if wasAbandoned {
