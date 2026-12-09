@@ -80,23 +80,49 @@ type mqtt5Activation struct {
 }
 
 // The MQTT 5 Preview hook environment, set only when the chart enables the Preview
-// (templates/broker-admin-job.yaml, brokerAdmin.mqtt5Preview).
+// (templates/broker-admin-job.yaml, brokerAdmin.mqtt5Preview). envMQTT5Preview is a literal in the
+// chart, not a Secret value, so it says the Preview is on even when the Secret behind the other
+// three is empty.
 const (
+	envMQTT5Preview     = "DC_MQTT5_PREVIEW"
 	envMQTT5Generation  = "DC_MQTT5_PREVIEW_GENERATION"
 	envMQTT5OpsUser     = "DC_MQTT5_OPS_USER"
 	envMQTT5OpsPassword = "DC_MQTT5_OPS_PASSWORD"
+
+	mqtt5PreviewEnabled = "enabled"
 )
 
-// parseMQTT5Activation reads the Preview's activation from the environment. All three or none: a
-// login with no generation, or a generation with no login, is a broken render, never "off".
+// parseMQTT5Activation reads the Preview's activation from the environment.
+//
+// 🔴 "OFF" IS THE ABSENCE OF THE SWITCH, NEVER THE ABSENCE OF VALUES. A secretKeyRef to a key that
+// holds an empty string sets the variable to "", which getenv cannot tell from unset: deciding on
+// the three Secret values alone read an enabled Preview whose Secret was emptied as off, and the
+// hook then skipped the Preview's reconcile and succeeded. With the switch set, all three must hold
+// a value. Without it, none may: a login with no switch is a broken render too.
 func parseMQTT5Activation(getenv func(string) string) (*mqtt5Activation, error) {
+	switchValue := getenv(envMQTT5Preview)
 	a := &mqtt5Activation{getenv(envMQTT5Generation), getenv(envMQTT5OpsUser), getenv(envMQTT5OpsPassword)}
+	var set, empty []string
+	for _, v := range []struct{ name, value string }{
+		{envMQTT5Generation, a.generation}, {envMQTT5OpsUser, a.user}, {envMQTT5OpsPassword, a.password},
+	} {
+		if v.value == "" {
+			empty = append(empty, v.name)
+		} else {
+			set = append(set, v.name)
+		}
+	}
 	switch {
-	case a.generation == "" && a.user == "" && a.password == "":
+	case switchValue == "" && len(set) == 0:
 		return nil, nil
-	case a.generation == "" || a.user == "" || a.password == "":
-		return nil, fmt.Errorf("the MQTT 5 Preview needs %s, %s and %s together; only some are set",
-			envMQTT5Generation, envMQTT5OpsUser, envMQTT5OpsPassword)
+	case switchValue == "":
+		return nil, fmt.Errorf("%s set but %s is not: the MQTT 5 Preview's activation is all or nothing, so this "+
+			"is a broken render, not a Preview that is off", strings.Join(set, ", "), envMQTT5Preview)
+	case switchValue != mqtt5PreviewEnabled:
+		return nil, fmt.Errorf("%s=%q: the only value is %q", envMQTT5Preview, switchValue, mqtt5PreviewEnabled)
+	case len(empty) > 0:
+		return nil, fmt.Errorf("the MQTT 5 Preview is enabled but its activation Secret left these empty: %s. "+
+			"Nothing was reconciled", strings.Join(empty, ", "))
 	}
 	if err := messaging.CheckMQTT5Generation(a.generation); err != nil {
 		return nil, err

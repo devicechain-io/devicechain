@@ -100,6 +100,7 @@ func TestTheHookCreatesThePreviewTopologyAndNeverRecreatesALostQueue(t *testing.
 	args := []string{"reconcile", "--config", path, "--areas", "device-state"}
 	e := env(map[string]string{
 		"DC_INSTANCE_ID":    hookInstance,
+		envMQTT5Preview:     mqtt5PreviewEnabled,
 		envMQTT5Generation:  gen,
 		envMQTT5OpsUser:     natsauth.MQTT5OpsUser,
 		envMQTT5OpsPassword: natsauth.MQTT5OpsUser,
@@ -156,10 +157,16 @@ func TestThePreviewNeedsItsGenerationAndLoginTogether(t *testing.T) {
 		extra map[string]string
 		want  string
 	}{
-		"login without generation": {map[string]string{envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "together"},
-		"generation without login": {map[string]string{envMQTT5Generation: "1"}, "together"},
-		"no password":              {map[string]string{envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser}, "together"},
-		"non-canonical generation": {map[string]string{envMQTT5Generation: "01", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "canonical"},
+		"login without generation": {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, envMQTT5Generation},
+		"generation without login": {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5Generation: "1"}, envMQTT5OpsUser},
+		"no password":              {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser}, envMQTT5OpsPassword},
+		"non-canonical generation": {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5Generation: "01", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "canonical"},
+		// The Secret's three keys present but empty: getenv reads them as unset, and only the
+		// chart's literal switch says the Preview is on. Read as off, the hook would succeed having
+		// reconciled nothing of it.
+		"enabled with an empty Secret": {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5Generation: "", envMQTT5OpsUser: "", envMQTT5OpsPassword: ""}, "left these empty"},
+		"values without the switch":    {map[string]string{envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "all or nothing"},
+		"an unknown switch value":      {map[string]string{envMQTT5Preview: "true", envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "the only value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := map[string]string{"DC_INSTANCE_ID": hookInstance}

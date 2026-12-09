@@ -228,6 +228,9 @@ func TestMQTT5PreviewActivationRendersLoginsSecretsAndTheHookSwitch(t *testing.T
 			for _, env := range []string{"DC_MQTT5_PREVIEW_GENERATION", "DC_MQTT5_OPS_USER", "DC_MQTT5_OPS_PASSWORD"} {
 				require.Contains(t, string(b), `"`+env+`"`)
 			}
+			// The literal switch: the hook reads an enabled Preview with an empty Secret as broken,
+			// not as off, only because this is not a Secret value.
+			require.Contains(t, string(b), `{"name":"DC_MQTT5_PREVIEW","value":"enabled"}`)
 			hookMounts++
 		}
 	}

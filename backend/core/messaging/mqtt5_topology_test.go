@@ -173,6 +173,31 @@ func TestMQTT5TopologyTreatsALostBucketBesideAUsedQueueAsAnIncident(t *testing.T
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 }
 
+// The sequence check on its own. A completed reconcile seals every queue, so the lost-bucket test
+// above is decided by the seal before the queue's history is read. Here the queues were never
+// sealed: only a record one of them has held says the generation was in use, and that alone must
+// stop the bucket being recreated.
+func TestMQTT5TopologyTreatsAnUnsealedQueueThatHeldARecordAsAnIncident(t *testing.T) {
+	_, js := queueBroker(t)
+	for _, lane := range MQTT5Lanes() {
+		_, err := js.AddStream(MQTT5QueueConfig(queueInstance, queueGeneration, lane, testQueueLimits))
+		require.NoError(t, err)
+	}
+	target := queueTarget(t, DeviceScopedSubject(queueInstance, "acme", SubjectDeviceReports, "s"))
+	appendQueue(t, js, target, "accepted")
+	for _, lane := range MQTT5Lanes() {
+		info, err := js.StreamInfo(MQTT5QueueStream(queueInstance, queueGeneration, lane))
+		require.NoError(t, err)
+		require.Empty(t, info.Config.Metadata[mqtt5QueueSealKey], "the premise: no queue is sealed")
+	}
+
+	_, err := reconcileTopology(t, js)
+	require.ErrorIs(t, err, ErrMQTT5TopologyIncident)
+	require.ErrorContains(t, err, target.Stream+" (has held 1 records)")
+	_, err = js.StreamInfo(KvStreamName(MQTT5WorkerBucket(queueInstance, queueGeneration)))
+	require.ErrorIs(t, err, nats.ErrStreamNotFound, "the bucket was recreated over a generation that was in use")
+}
+
 // A first activation interrupted partway (two queues made, nothing else) completes on the next run:
 // the generation is not complete and no queue has held a record, so nothing accepted can be lost.
 func TestMQTT5TopologyCompletesAnInterruptedFirstActivation(t *testing.T) {
