@@ -39,9 +39,11 @@ TENANT = os.environ.get("DC_TENANT", "tokceil")
 SINK = os.environ.get("DC_SINK", "http://echo.tokceil-sink.svc.cluster.local:8080")
 SU_PASSWORD = os.environ["SU_PASSWORD"]
 NATS_CA = os.environ.get("NATS_CA", "/nats/ca.crt")
-# "0" only on a skew leg whose dashboard-management runs a baseline without share links; any
-# other value, or none, drives them.
-SHARE_LINKS = os.environ.get("DC_TOKCEIL_SHARE_LINKS", "1") != "0"
+# "0" only on a skew leg whose dashboard-management runs a baseline without share links.
+# "refused" only on skew's K2, where dashboard-management runs HEAD and user-management a
+# baseline without the share issuer: issuing must then be refused. Any other value, or none,
+# drives the share-link path and expects it to work.
+SHARE_LINKS = os.environ.get("DC_TOKCEIL_SHARE_LINKS", "1")
 
 PROFILE = "tokceil-profile"
 SENSOR_TYPE = "tokceil-sensor"     # profile with the detection rule and the cool-down command
@@ -551,7 +553,7 @@ def drive(suffix, threshold):
     # it through the public endpoint asks device-management again. A credential that names no
     # link is refused before any peer call, so it shows the endpoint tells the two apart; it
     # mints nothing. The credential is never printed.
-    def share_link():
+    def shared_board():
         board = f"tc-link-{suffix}"
         gql("dashboard-management", tenant(),
             "mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}",
@@ -562,10 +564,16 @@ def drive(suffix, threshold):
         gql("dashboard-management", tenant(),
             "mutation($t:String!,$c:String!){shareDashboard(token:$t,anchors:[{kind:CUSTOMER,token:$c}]){token}}",
             {"t": board, "c": CUSTOMER})
-        issued = gql("dashboard-management", tenant(),
-                     "mutation($i:DashboardShareLinkInput!){createDashboardShareLink(input:$i){link{id} credential}}",
-                     {"i": {"dashboardToken": board, "customerToken": CUSTOMER, "version": version,
-                            "expiresInSeconds": 3600}})["createDashboardShareLink"]
+        return board, version
+
+    def issue_link(board, version):
+        return gql("dashboard-management", tenant(),
+                   "mutation($i:DashboardShareLinkInput!){createDashboardShareLink(input:$i){link{id} credential}}",
+                   {"i": {"dashboardToken": board, "customerToken": CUSTOMER, "version": version,
+                          "expiresInSeconds": 3600}})["createDashboardShareLink"]
+
+    def share_link():
+        issued = issue_link(*shared_board())
         cred = issued["credential"]
         workflow("dash-share-link-issue", cred.startswith("dcsl1_") and bool(issued["link"]["id"]))
         status, raw = post(url("dashboard-management", "/public/graphql"), b'{"id":"sharedDashboard"}',
@@ -578,10 +586,24 @@ def drive(suffix, threshold):
         status, _ = post(url("dashboard-management", "/public/graphql"), b'{"id":"sharedDashboard"}',
                          {"Authorization": f"Bearer {unknown}"})
         workflow("dash-share-link-refused", status == 404, f"HTTP {status} for a credential that names no link")
-    if SHARE_LINKS:
-        step("dash-share-link", share_link)
-    else:
+    # Skew K2: the baseline identity has no share issuer, so issuing must be refused. That the
+    # refusal wrote no row is checked by share_rows once the identity runs HEAD again (listing
+    # asks the same issuer). The credential, if one is wrongly returned, is never printed.
+    def share_link_refused():
+        board, version = shared_board()
+        try:
+            issued = issue_link(board, version)
+            detail = f"issued link {issued['link']['id']}"
+        except GqlError as exc:
+            issued, detail = None, f"refused: {exc}"
+        workflow("dash-share-link-identity-refused", issued is None, detail)
+
+    if SHARE_LINKS == "0":
         say("SKIP dash-share-link: this leg's dashboard-management runs a baseline without share links")
+    elif SHARE_LINKS == "refused":
+        step("dash-share-link-identity-refused", share_link_refused)
+    else:
+        step("dash-share-link", share_link)
 
     # update-management {tenant:read} (write gate) and {device:read} (profile checker).
     def artifact():
@@ -654,6 +676,14 @@ def drive(suffix, threshold):
     step("em-delete-device", delete)
 
 
+def share_rows(suffix):
+    """No share-link row exists for the board a refused leg tried to issue a link to."""
+    board = f"tc-link-{suffix}"
+    links = gql("dashboard-management", tenant(),
+                "query($t:String!){dashboardShareLinks(token:$t){id}}", {"t": board})["dashboardShareLinks"]
+    workflow("dash-share-link-no-row", links == [], f"{len(links)} share-link row(s) on {board}")
+
+
 def main():
     phase = sys.argv[1]
     if phase == "seed":
@@ -663,8 +693,10 @@ def main():
         drive(sys.argv[2], 60 + int(time.time() // 60) % 30)
     elif phase == "overlap":
         step("es-command-pull", lambda: command_pull(sys.argv[2]))
+    elif phase == "share-rows":
+        step("dash-share-link-no-row", lambda: share_rows(sys.argv[2]))
     else:
-        raise SystemExit("usage: drivers.py seed | drive SUFFIX | overlap POD_IP")
+        raise SystemExit("usage: drivers.py seed | drive SUFFIX | overlap POD_IP | share-rows SUFFIX")
     say(f"DRIVERS {phase} {'FAIL ' + ','.join(failures) if failures else 'OK'}")
     return 1 if failures else 0
 

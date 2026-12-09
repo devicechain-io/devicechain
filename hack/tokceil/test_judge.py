@@ -258,6 +258,57 @@ class ExerciseRecords(unittest.TestCase):
         self.record["required_legs"] = ["K2"]
         self.expect("GAP", "K2: dashboard-management {member:verify} has no successful mint")
 
+    def refused_k2(self):
+        """K2 on a baseline identity without the share issuer, issuing refused as it must be."""
+        self.record["skew"].update(baseline_has_grants=True, baseline_has_mode=True, k2_share_links="refused")
+        self.record["required_legs"] = ["K2"]
+        self.sites = self.sites + [{"caller": "dashboard-management", "grant": "share-link:read", "kind": "direct"}]
+        self.leg.update(name="K2", mode="observe", identity_config={"head": "d", "baseline": "d"})
+        self.leg["caller_images"]["dashboard-management"] = "dash:new"
+        self.leg["workflows"].update({"dash-share-link-identity-refused": True, "dash-share-link-no-row": True})
+        self.leg["samples"][0]["mints"] = [["event-sources", "tenant:read", "ok", 1]]
+        self.leg["samples"][1]["mode"] = "observe"
+        self.leg["samples"][1]["checks"].append(["dashboard-management", "within_ceiling", 1])
+        self.leg["samples"].append({"at": 12, "started": 11, "uid": "dash", "area": "dashboard-management",
+                                    "image": "dash:new", "restarts": 0, "mint_totals": {"ok": 1, "error": 0},
+                                    "mints": [["dashboard-management", "share-link:read", "ok", 0],
+                                              ["dashboard-management", "tenant:read", "ok", 1]]})
+
+    def test_k2_share_link_refused_by_a_baseline_identity(self):
+        self.refused_k2()
+        result = self.expect("PASS")
+        self.assertNotIn("share-link:read", json.dumps(result["reasons"]))
+        # The flag is K2's alone: a HEAD-identity leg in the same record still needs the pair.
+        k4 = deepcopy(self.record)
+        k4["legs"][0]["name"], k4["required_legs"] = "K4-fresh", ["K4-fresh"]
+        result = judge_fixture(k4, self.sites, [])
+        self.assertIn("K4-fresh: dashboard-management {share-link:read} has no successful mint",
+                      json.dumps(result["reasons"]), result)
+        # Without the ruling's flag the same K2 is a GAP for the pair, as before.
+        flagged = self.record["skew"].pop("k2_share_links")
+        self.expect("GAP", "K2: dashboard-management {share-link:read} has no successful mint")
+        self.record["skew"]["k2_share_links"] = flagged
+        base = deepcopy(self.record)
+        for label, plant, reason in (
+                ("issued", lambda leg: leg["workflows"].update({"dash-share-link-identity-refused": False}),
+                 "workflow failed: dash-share-link-identity-refused"),
+                ("row written", lambda leg: leg["workflows"].update({"dash-share-link-no-row": False}),
+                 "workflow failed: dash-share-link-no-row"),
+                ("not attempted", lambda leg: leg["workflows"].pop("dash-share-link-identity-refused"),
+                 "no dash-share-link-identity-refused outcome"),
+                ("rows not checked", lambda leg: leg["workflows"].pop("dash-share-link-no-row"),
+                 "no dash-share-link-no-row outcome"),
+                ("pair minted", lambda leg: (leg["samples"][2]["mints"].__setitem__(
+                    0, ["dashboard-management", "share-link:read", "ok", 1]),
+                    leg["samples"][2]["mint_totals"].__setitem__("ok", 2),
+                    leg["samples"][1]["checks"][-1].__setitem__(2, 2)),
+                 "{share-link:read} minted 1 while the identity has no share issuer")):
+            with self.subTest(label):
+                self.record = deepcopy(base)
+                self.leg = self.record["legs"][0]
+                plant(self.leg)
+                self.expect("FAIL", reason)
+
     def test_k1_conservation_is_by_caller(self):
         self.leg["samples"][1]["checks"][0][0] = "other"
         self.expect("GAP", "conservation")

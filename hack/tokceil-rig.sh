@@ -385,7 +385,9 @@ cmd_down() {
 out="" sites="" area_json="" batch_root="" leg_start="" sampler_pid="" probe_job="" scaled_from=""
 watch_pid="" watch_marker="" overlap_restore=""
 # share_links=0 only while skew's dashboard-management runs a baseline without share links: the
-# seed then skips share_links_ready and the drivers skip the share-link path.
+# seed then skips share_links_ready and the drivers skip the share-link path. share_links=refused
+# only on skew's K2 (HEAD dashboard-management, baseline identity without the share issuer): the
+# drivers then expect issuing to be refused.
 share_links=1
 declare -a stopped_callers=() caller_replicas=()
 judged_status=""
@@ -972,9 +974,13 @@ lwm2m_psk_secret() {
   rm -f "$f"
 }
 
+leg_suffix() { # <leg>: the drivers' per-leg name suffix
+  printf '%s-%s\n' "$(basename "$out" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | tail -c 7)" "$1"
+}
+
 run_drivers() { # <leg>
   local leg="$1" suffix
-  suffix="$(basename "$out" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | tail -c 7)-$leg"
+  suffix="$(leg_suffix "$leg")"
   stage_begin "drivers for $leg"
   driver_job "drive-$leg" drive "$suffix"
   tahu_node "$suffix"
@@ -990,8 +996,8 @@ run_drivers() { # <leg>
 # fails here by name instead of turning into a GAP for those two grant sets.
 share_links_ready() {
   local tenants proxies
-  if [[ "$share_links" == 0 ]]; then
-    say 'share links not checked: dashboard-management runs a baseline without them'
+  if [[ "$share_links" != 1 ]]; then
+    say "share links not checked: share_links=$share_links (a skew leg on a baseline without them)"
     return 0
   fi
   tenants="$(ns get deploy dashboard-management -o json | jq -r '
