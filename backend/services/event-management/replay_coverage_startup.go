@@ -5,7 +5,6 @@ package main
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"os"
 
@@ -22,7 +21,8 @@ import (
 // (core/replaycoverage). Its address and its authority mount (server identity plus the owner
 // authority) are workload settings of their own, never keys in a shared configuration document,
 // and like the reading-quota listener it is neither built nor started while failed-event replay
-// is locked off.
+// is locked off. Nor is it while the instance has failed-event replay turned off: coverage is
+// replay's, and an instance that does not replay serves no part of it, whatever is mounted.
 const (
 	envReplayCoverageListen       = "DC_REPLAY_COVERAGE_LISTEN"
 	envReplayCoverageAuthorityDir = "DC_REPLAY_COVERAGE_AUTHORITY_DIR"
@@ -30,13 +30,22 @@ const (
 
 var replayCoverageServer *http.Server
 
-func configureReplayCoverage(peers *svcclient.Peers) error {
+// requireReplayActivation is the replay lock; a test lifts it to reach the gates behind it.
+var requireReplayActivation = readingquota.RequireReplayActivation
+
+// configureReplayCoverage builds the listener when its settings are present, replay can be
+// activated, and enabled (the instance's failed-event replay setting) is on.
+func configureReplayCoverage(peers *svcclient.Peers, enabled bool) error {
 	replayCoverageServer = nil
 	addr, dir := os.Getenv(envReplayCoverageListen), os.Getenv(envReplayCoverageAuthorityDir)
 	if addr == "" && dir == "" {
 		return nil
 	}
-	if err := readingquota.RequireReplayActivation(); err != nil {
+	if !enabled {
+		log.Info().Msg("Ignoring replay coverage listener settings: failed-event replay is turned off on this instance")
+		return nil
+	}
+	if err := requireReplayActivation(); err != nil {
 		log.Info().Msg("Ignoring replay coverage listener settings until failed-event replay is activated")
 		return nil
 	}
@@ -51,8 +60,9 @@ func configureReplayCoverage(peers *svcclient.Peers) error {
 	if err != nil {
 		return err
 	}
+	// The directory itself, not one of its readings: the listener needs both (rc.Tenants).
 	directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-	replayCoverageServer, err = processor.NewReplayCoverageServer(addr, Microservice.InstanceId, tlsConfig, Api, directory.Deleted)
+	replayCoverageServer, err = processor.NewReplayCoverageServer(addr, Microservice.InstanceId, tlsConfig, Api, directory)
 	return err
 }
 
@@ -61,7 +71,7 @@ func startReplayCoverage() error {
 	if server == nil {
 		return nil
 	}
-	listener, err := net.Listen("tcp", server.Addr)
+	listener, err := rc.Listen(server)
 	if err != nil {
 		return err
 	}

@@ -16,11 +16,11 @@ import (
 
 // NewReplayCoverageServer serves the coverage ledger to the route owners over the dedicated
 // listener in core/replaycoverage. deleted reports a tenant that has been deleted.
-func NewReplayCoverageServer(addr, instance string, tlsConfig *tls.Config, api *model.Api, deleted func(string) bool) (*http.Server, error) {
+func NewReplayCoverageServer(addr, instance string, tlsConfig *tls.Config, api *model.Api, tenants rc.Tenants) (*http.Server, error) {
 	if api == nil {
 		return nil, errors.New("replay coverage requires the ledger")
 	}
-	return rc.NewServer(addr, instance, tlsConfig, coverageLedger{api: api}, deleted)
+	return rc.NewServer(addr, instance, tlsConfig, coverageLedger{api: api}, tenants)
 }
 
 // coverageLedger adapts the model's ledger to the transport. The owner it is given is always the

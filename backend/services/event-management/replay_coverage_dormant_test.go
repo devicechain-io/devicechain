@@ -19,8 +19,28 @@ func TestReplayCoverageListenerIsIgnoredWithoutReplayActivation(t *testing.T) {
 	for _, env := range [][2]string{{"127.0.0.1:0", t.TempDir()}, {"127.0.0.1:0", ""}, {"", t.TempDir()}} {
 		t.Setenv(envReplayCoverageListen, env[0])
 		t.Setenv(envReplayCoverageAuthorityDir, env[1])
-		require.NoError(t, configureReplayCoverage(nil))
+		require.NoError(t, configureReplayCoverage(nil, true))
 		require.NoError(t, startReplayCoverage())
 		require.Nil(t, replayCoverageServer)
 	}
+}
+
+// An instance with failed-event replay turned off builds no coverage listener, even once replay
+// can be activated and whatever is mounted: coverage is replay's. A half-provisioned listener,
+// which is an error on an instance that replays, is ignored on one that does not.
+func TestReplayCoverageListenerIsIgnoredWhileReplayIsTurnedOff(t *testing.T) {
+	previous, previousLock := Microservice, requireReplayActivation
+	t.Cleanup(func() { Microservice, requireReplayActivation = previous, previousLock })
+	Microservice = &core.Microservice{InstanceId: "test"}
+	requireReplayActivation = func() error { return nil }
+	t.Setenv(envReplayCoverageListen, "127.0.0.1:0")
+	t.Setenv(envReplayCoverageAuthorityDir, "")
+
+	require.NoError(t, configureReplayCoverage(nil, false))
+	require.NoError(t, startReplayCoverage())
+	require.Nil(t, replayCoverageServer)
+
+	// Control: the same settings on an instance that replays reach the settings check.
+	require.Error(t, configureReplayCoverage(nil, true))
+	require.Nil(t, replayCoverageServer)
 }

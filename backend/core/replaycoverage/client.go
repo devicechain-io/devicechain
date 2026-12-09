@@ -179,9 +179,16 @@ func (c *Client) load(now time.Time) (tls.Certificate, *x509.CertPool, Owner, er
 	if err != nil {
 		return tls.Certificate{}, nil, "", fmt.Errorf("%w: identity: %w", ErrUnavailable, err)
 	}
-	owner, ok := ownerFromCertificate(leaf, c.instance, now)
+	owner, ok := ownerFromIdentity(leaf, c.instance)
 	if !ok || (c.owner != "" && owner != c.owner) {
 		return tls.Certificate{}, nil, "", ErrPermission
+	}
+	// The right identity outside its validity is a rotation not yet landed (an expired leaf
+	// awaiting its replacement, or a replacement mounted a moment early): an outage the call
+	// retries until its deadline, never a refusal.
+	if !withinValidity(leaf, now) {
+		return tls.Certificate{}, nil, "", fmt.Errorf("%w: identity is outside its validity (%s to %s)",
+			ErrUnavailable, leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
 	roots, err := loadPool(filepath.Join(c.dir, LedgerCAFile))
 	if err != nil {
@@ -347,6 +354,9 @@ func (c *Client) call(ctx context.Context, path, tenant string, body any) (int64
 	data, err := json.Marshal(body)
 	if err != nil {
 		return 0, err
+	}
+	if limit := requestLimit(path); int64(len(data)) > limit {
+		return 0, fmt.Errorf("%w: the request encodes to %d bytes, more than the ledger accepts (%d)", ErrInvalidRoute, len(data), limit)
 	}
 	wait := retryFloor
 	for {
