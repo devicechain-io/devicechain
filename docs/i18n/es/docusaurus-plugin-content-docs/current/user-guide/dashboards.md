@@ -562,11 +562,18 @@ mutation {
 ## Enlaces públicos de paneles {#public-dashboard-share-links}
 
 Los enlaces públicos de paneles están en Preview en la v1.14. Están disponibles por API y
-desactivados de forma predeterminada. Un operador los activa para tenants concretos definiendo
-`DC_DASHBOARD_SHARE_LINK_TENANTS` (una lista de tokens de tenant separados por comas) en el
-servicio dashboard-management, por ejemplo con `functionalAreas.dashboard-management.extraEnv`. Un administrador del tenant puede crear un enlace de solo
-lectura para un cliente con el que ya se comparte el panel. Cualquiera que tenga el enlace puede
-ver el panel compartido y las lecturas de los dispositivos a las que da acceso, sin iniciar sesión.
+desactivados de forma predeterminada. Con `dcctl`, define
+`functionalAreas.dashboard-management.shareLinks.tenants` como una lista YAML de tokens de tenant
+en el archivo de `--values` y aplícalo con `dcctl upgrade --values`. Incluye también los ajustes
+personalizados que ya tengas. Con Helm directamente, también puedes definir
+`DC_DASHBOARD_SHARE_LINK_TENANTS` como una lista separada por comas mediante
+`functionalAreas.dashboard-management.extraEnv`. Antes de activar la función, sigue los
+[requisitos de proxies de confianza y del puerto TCP 8082](../deployment/releases-and-upgrades.md#v1140-before-upgrade).
+
+Un administrador del tenant puede crear un enlace de solo lectura para un cliente con el que ya se
+comparte el panel. Cualquiera que tenga el enlace puede abrir `/dash/share.html#<credential>` y ver
+el panel y las lecturas de dispositivos a las que da acceso, sin iniciar sesión. Consulta
+[Abrir un enlace público](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
 
 Active los enlaces públicos solo cuando la actualización a v1.14 haya terminado en todos los pods, y no en la misma actualización: un pod v1.13 de dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces sin avisar.
 

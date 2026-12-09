@@ -156,15 +156,16 @@ Cada exportación tiene límites. Un cambio cuya evidencia supera un límite se 
 | Exportaciones en curso en una réplica de device-management | 2, como máximo 1 por tenant |
 | Volumen de preparación por réplica (`evidenceSpoolMiB`) | 288 MiB como mínimo, 320 MiB por defecto |
 
-Una exportación rechazada responde con uno de estos códigos y no envía ningún archivo:
+La tabla recoge los rechazos de exportación más comunes. Estas respuestas no incluyen ningún archivo de evidencia.
 
 | Estado | Código | Significado |
 | --- | --- | --- |
+| 404 | `EVIDENCE_NOT_FOUND` | Falta el token, el token no es válido o no hay ningún cambio correspondiente en tu tenant. |
+| 409 | `EVIDENCE_NOT_READY` | El cambio sigue en curso o se abortó antes de que quedara registrado un plan. |
+| 410 | `EVIDENCE_PURGED` | Terminó el período de retención o se purgó parte de la evidencia. Reintentar da la misma respuesta. |
 | 413 | `EVIDENCE_TOO_LARGE` | La evidencia del cambio está completa, pero supera un límite de la tabla. Reintentar da la misma respuesta: el cambio no se puede exportar como un único archivo firmado. |
-| 410 | `EVIDENCE_PURGED` | La evidencia ya no está completa: terminó su retención, se purgó una parte o el cambio se abortó antes de publicar ningún destino. Reintentar da la misma respuesta. |
 | 429 | `EVIDENCE_BUSY` | La réplica ya está preparando dos exportaciones, o una para su tenant. Vuelva a intentarlo después del intervalo de `Retry-After`. |
-
-Una captura que no termina en sus 30 segundos se rechaza con `EVIDENCE_UNAVAILABLE` (503), y no se conserva nada de lo que preparó.
+| 503 | `EVIDENCE_UNAVAILABLE` | No se pudo preparar la exportación. Comprueba que el emisor esté inicializado y el disco de preparación esté disponible. Una captura que supera los 30 segundos también devuelve este código y descarta el contenido preparado. |
 
 ## Dimensionamiento {#sizing}
 

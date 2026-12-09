@@ -143,7 +143,7 @@ En **v1.10** los propios cambios masivos entran en vista previa: las consultas `
 `previewBulkChangeReversal`, las mutaciones `createBulkChange`, `startBulkChange`,
 `pauseBulkChange`, `resumeBulkChange`, `abortBulkChange`, `reverseBulkChange` y
 `resolveAmbiguousBulkChangeLines`, con sus tipos, entradas, valores de enumeración y códigos de
-error dedicados, y los comandos `dcctl bulk-change` distintos de `readiness`. Promoción: **dos
+error dedicados, y los comandos `dcctl bulk-change` distintos de `readiness` y `evidence`. Promoción: **dos
 versiones menores después de entrar (predeterminada)**. Planificar, crear, iniciar, reanudar,
 revertir y resolver requieren `device:write` y `fleet:operate`; pausar y abortar requieren
 `device:write`; las lecturas requieren `device:read`. Se rechazan las identidades de agente y de
@@ -199,6 +199,21 @@ cubiertos y no cambian.
 Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
 
 En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.14** la evidencia firmada de cambios masivos entra en vista previa: la consulta
+`bulkChangeEvidenceExport` de device-management con su tipo y códigos dedicados, la ruta de descarga
+y el formato del archivo de evidencia, `initializeBulkChangeEvidenceIssuer` y
+`bulkChangeEvidenceTrust` de la API de administración, y `dcctl bulk-change evidence` con sus
+subcomandos, opciones y salida. Promoción: **dos versiones menores después de entrar
+(predeterminada)**. Consulta [evidencia firmada](../guides/bulk-changes.md#signed-evidence).
+
+En **v1.14** los enlaces públicos de paneles entran en vista previa: la consulta
+`dashboardShareLinks` de dashboard-management y sus mutaciones `createDashboardShareLink`,
+`revokeDashboardShareLink` y `revokeDashboardShareLinks` con sus tipos dedicados, la página del
+visor público `/dash/share.html` y las operaciones `sharedDashboard`, `sharedLatest` y
+`sharedHistory` del endpoint público. Promoción: **dos versiones menores después de entrar
+(predeterminada)**. Consulta
+[enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

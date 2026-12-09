@@ -97,7 +97,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `bulkChangeLines`、`planBulkChange`、`previewBulkChangeResume` 和 `previewBulkChangeReversal`，
 变更操作 `createBulkChange`、`startBulkChange`、`pauseBulkChange`、`resumeBulkChange`、
 `abortBulkChange`、`reverseBulkChange` 和 `resolveAmbiguousBulkChangeLines`，以及它们专用的类型、
-输入、枚举值和错误码，还有除 `readiness` 之外的 `dcctl bulk-change` 命令。提升条件：**进入预览后经过两个次版本（默认）**。
+输入、枚举值和错误码，还有除 `readiness` 和 `evidence` 之外的 `dcctl bulk-change` 命令。提升条件：**进入预览后经过两个次版本（默认）**。
 规划、创建、启动、恢复、撤销和裁定需要 `device:write` 和 `fleet:operate`；暂停和中止需要
 `device:write`；读取需要 `device:read`。代理和服务身份以及具有受限范围的成员会被拒绝。
 
@@ -124,6 +124,17 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
 
 在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.14** 中，签名批量变更证据加入预览层级：device-management 的 `bulkChangeEvidenceExport`
+查询及其专用类型和代码、证据下载路径和证据文件格式、管理 API 的 `initializeBulkChangeEvidenceIssuer`
+和 `bulkChangeEvidenceTrust`，以及 `dcctl bulk-change evidence` 及其子命令、标志和输出。
+提升条件：**进入预览后经过两个次版本（默认）**。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
+
+在 **v1.14** 中，仪表板公开分享链接加入预览层级：dashboard-management 的 `dashboardShareLinks`
+查询及其 `createDashboardShareLink`、`revokeDashboardShareLink` 和 `revokeDashboardShareLinks`
+变更和专用类型、公开查看器页面 `/dash/share.html`，以及公开端点的 `sharedDashboard`、`sharedLatest`
+和 `sharedHistory` 操作。提升条件：**进入预览后经过两个次版本（默认）**。参见
+[公开仪表板分享链接](../user-guide/dashboards.md#public-dashboard-share-links)。
 
 ## 支持的升级路径 {#upgrade-paths}
 

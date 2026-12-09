@@ -156,15 +156,16 @@ Each export is bounded. A change whose evidence is over a limit is refused; no p
 | Exports in progress on one device-management replica | 2, at most 1 per tenant |
 | Staging volume per replica (`evidenceSpoolMiB`) | 288 MiB minimum, 320 MiB default |
 
-A refused export answers with one of these codes and sends no file:
+The table lists common export refusals. These responses carry no evidence file.
 
 | Status | Code | Meaning |
 | --- | --- | --- |
+| 404 | `EVIDENCE_NOT_FOUND` | The token is missing or invalid, or there is no matching change in your tenant. |
+| 409 | `EVIDENCE_NOT_READY` | The change is still in progress or was aborted before a plan was recorded. |
+| 410 | `EVIDENCE_PURGED` | The evidence retention period ended or some evidence has been purged. Retrying gives the same answer. |
 | 413 | `EVIDENCE_TOO_LARGE` | The change's evidence is complete but over a limit in the table. Retrying gives the same answer: the change cannot be exported as one signed file. |
-| 410 | `EVIDENCE_PURGED` | The evidence is no longer complete: its retention ended, part of it has been purged, or the change was aborted before any target was posted. Retrying gives the same answer. |
 | 429 | `EVIDENCE_BUSY` | The replica is already preparing two exports, or one for your tenant. Retry after the `Retry-After` interval. |
-
-A capture that does not finish within its 30 seconds is refused with `EVIDENCE_UNAVAILABLE` (503), and nothing it staged is kept.
+| 503 | `EVIDENCE_UNAVAILABLE` | The export could not be prepared. Check that the issuer is initialized and the staging disk is available. A capture that exceeds 30 seconds also returns this code and discards the staged content. |
 
 ## Sizing {#sizing}
 
