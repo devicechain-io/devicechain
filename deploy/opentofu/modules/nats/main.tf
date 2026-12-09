@@ -795,7 +795,12 @@ locals {
   missing_permissions = concat(
     [for u in local.static_app_users : u if !contains(keys(local.service_app_permissions), u)],
     [for u in local.static_sys_users : u if !contains(keys(local.service_sys_permissions), u)],
-    [for u in local.mqtt5_static_users : u if local.mqtt5_permissions[u] == null],
+    # A Preview login's block must ALLOW something on both sides: nats-server reads a present but
+    # empty block ({}), or one with no publish or no subscribe list, as unrestricted on that side.
+    [for u in local.mqtt5_static_users : u if try(
+      length(local.mqtt5_permissions[u].publish.allow) == 0 || length(local.mqtt5_permissions[u].subscribe.allow) == 0,
+      true,
+    )],
   )
   # The connection types each static login may use (var.mqtt_capable_users), as the attribute to merge
   # into the user object. EMPTY when the variable is unset, so the key is genuinely absent and the login
@@ -1662,12 +1667,12 @@ resource "helm_release" "nats" {
     precondition {
       condition = !local.mqtt5_preview_enabled || try(
         toset(keys(var.mqtt5_preview.passwords)) == toset(local.mqtt5_static_users) &&
-        alltrue([for hash in values(var.mqtt5_preview.passwords) : startswith(hash, "$2")]) &&
+        alltrue([for hash in values(var.mqtt5_preview.passwords) : can(regex("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$", hash))]) &&
         length(local.mqtt5_admin_subjects) > 0 &&
         alltrue([for s in local.mqtt5_admin_subjects : startswith(s, "$JS.API.") && !strcontains(s, "*") && !strcontains(s, ">")]),
         false,
       )
-      error_message = "MQTT 5 broker activation requires its three credential hashes and exact JetStream service subjects."
+      error_message = "MQTT 5 broker activation requires its three complete bcrypt credential hashes ($2a$NN$ plus 53 characters; nats-server compares any other value as plaintext) and exact JetStream service subjects."
     }
 
     precondition {

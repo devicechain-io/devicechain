@@ -880,6 +880,10 @@
           "maximum": 6,
           "description": "How many times a failed attempt is retried before the Job, and so the release, fails."
         },
+        "mqtt5Preview": {
+          "type": "boolean",
+          "description": "Set by dcctl when the MQTT 5 Preview is activated: the Job also creates and verifies the Preview's work queues, their readers and the worker heartbeat bucket, over its own login from the Secret dci-<id>-nats-mqtt5-ops. Do not set it by hand."
+        },
         "allowCeilingShrink": {
           "type": "boolean",
           "description": "Let the administrator lower the byte or message ceiling of inbound-events, resolved-events or the device capture stream below what the stream holds. That discards its oldest messages at once, read or not, including replay history and events devices were told were accepted, so it is refused unless this is set. Set it for the one upgrade that deliberately shortens the runway, then unset it."

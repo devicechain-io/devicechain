@@ -105,20 +105,29 @@ const OwnerDir = "backend/core/credential"
 // without its pointer or type parameters). The receiver is part of the key so that an
 // exemption for a function Open does not also admit a method (*T).Open in the same
 // package, nor one T's method admit another type's method of the same name.
+//
+// Sites, when not zero, is the EXACT number of references the exemption must match: a
+// function-scoped exemption otherwise admits every later reference to the same member in
+// that function, closures included, and the count is what makes a second one a failure
+// rather than a silent addition. Zero means "at least one", the form every entry had
+// before counts existed.
 type Exemption struct {
 	Dir    string
 	Func   string
 	Member string // a Watched Label
+	Sites  int
 	Reason string
 }
 
-// String is the exemption's key, dir.func@member. Two exemptions with the same key
-// are refused (ParseExemptions), so the key identifies one entry.
+// String is the exemption's key, dir.func@member, without its site count. Two
+// exemptions with the same key are refused (ParseExemptions), so the key identifies one
+// entry, and an entry cannot be repeated under two different counts.
 func (e Exemption) String() string { return e.Dir + "." + e.Func + "@" + e.Member }
 
-// ParseExemption parses "dir.func@member=reason", where member is a Watched label and
-// func is "Name" or "Recv.Method". Dir runs to the first "." after its last "/", so
-// its final path component cannot itself contain a dot.
+// ParseExemption parses "dir.func@member=reason" or "dir.func@member#N=reason", where
+// member is a Watched label, func is "Name" or "Recv.Method", and N (a positive integer)
+// is the exact number of sites the entry must match. Dir runs to the first "." after its
+// last "/", so its final path component cannot itself contain a dot.
 func ParseExemption(s string) (Exemption, error) {
 	key, reason, ok := strings.Cut(s, "=")
 	if !ok || strings.TrimSpace(reason) == "" {
@@ -128,6 +137,15 @@ func ParseExemption(s string) (Exemption, error) {
 	if !ok {
 		return Exemption{}, fmt.Errorf("exemption %q names no member; write it as dir.func@member=reason "+
 			"so it cannot admit a different kind of compare in the same function", key)
+	}
+	sites := 0
+	if m, count, counted := strings.Cut(member, "#"); counted {
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 1 || strconv.Itoa(n) != count {
+			return Exemption{}, fmt.Errorf("exemption %q has a bad site count %q; write it as "+
+				"dir.func@member#N=reason with N a positive integer", key, count)
+		}
+		member, sites = m, n
 	}
 	if _, known := memberByLabel(member); !known {
 		labels := make([]string, 0, len(Watched))
@@ -148,7 +166,7 @@ func ParseExemption(s string) (Exemption, error) {
 	if len(parts) > 2 || slices.Contains(parts, "") {
 		return Exemption{}, fmt.Errorf("exemption %q is not dir.func@member or dir.Recv.Method@member", key)
 	}
-	return Exemption{Dir: dir, Func: fn, Member: member, Reason: reason}, nil
+	return Exemption{Dir: dir, Func: fn, Member: member, Sites: sites, Reason: reason}, nil
 }
 
 // funcKey is the name an exemption uses for a declaration: Name for a function,

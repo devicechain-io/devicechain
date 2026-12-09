@@ -120,10 +120,8 @@ const helmTimeout = 10 * time.Minute
 // to the bound on the next write rather than only capping growth from now on, so one
 // upgrade collapses a long history.
 //
-// Ten matches the `helm` command, so `helm history` shows an operator what they
-// would expect from a chart installed any other way. Nothing in dcctl reads the
-// history for anything but an existence check (hist.Max = 1, below), so the number
-// is chosen for that familiarity rather than for a rollback depth we rely on.
+// Ten matches the `helm` command. The MQTT 5 Preview preflight checks all kept revisions
+// and uses existing workloads as evidence when their release records have been pruned.
 const helmMaxHistory = 10
 
 // helmInstall installs (or upgrades) the embedded per-instance chart via the
@@ -168,6 +166,9 @@ func helmInstall(ctx context.Context, st *State) error {
 			}
 		}
 		carryForwardFromRelease(st, previous)
+		if err := refuseLostMQTT5PreviewActivation(st, previous); err != nil {
+			return err
+		}
 	}
 	// The keys an instance on the old layout holds in its release, read BEFORE any write so a
 	// malformed entry refuses with nothing changed.
@@ -646,6 +647,11 @@ func helmValues(st *State) map[string]interface{} {
 	// it did before the feature existed.
 	if v := mqttExposureValues(st); v != nil {
 		vals["mqttExposure"] = v
+	}
+	// The MQTT 5 Preview's topology pass in the broker-admin hook: absent unless the state carries an
+	// activation generation, so an instance without one renders exactly as before the Preview.
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		vals["brokerAdmin"] = map[string]interface{}{"mqtt5Preview": true}
 	}
 	// update-management without the instance store: the chart takes the area out of the pods
 	// that mount the volume, and the service builds no store whatever the instance configures.
@@ -1266,6 +1272,9 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	// ...and every area's own broker login, each in a Secret only that area mounts.
 	if err := writeNatsLoginSecrets(ctx, typed, st); err != nil {
+		return err
+	}
+	if err := writeMQTT5PreviewSecrets(ctx, typed, st); err != nil {
 		return err
 	}
 	// ...and every area-bound area's mint credential, minted when absent and never replaced,

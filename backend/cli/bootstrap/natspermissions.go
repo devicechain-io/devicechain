@@ -92,7 +92,7 @@ const brokerPermissionsVarFile = "dcctl-broker-permissions.auto.tfvars.json"
 func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	path := filepath.Join(rootdir, brokerPermissionsVarFile)
 	auth := st.Values["natsCalloutIssuerPublic"] != ""
-	if !auth && st.Values["natsMQTT5PreviewGeneration"] != "" {
+	if !auth && st.Values[mqtt5PreviewGenerationValue] != "" {
 		return fmt.Errorf("MQTT 5 broker activation requires broker authentication")
 	}
 	affinity := false

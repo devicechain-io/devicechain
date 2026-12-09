@@ -12,6 +12,7 @@ import (
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/fatih/color"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
@@ -220,6 +221,26 @@ func hydrateUpgradeState(
 	st.EnvelopesOffMarks = inst.Annotations[AnnotationEnvelopesOffMarks]
 	st.EnvelopesResolvedOn = envelopesOn(deployed.Infrastructure.Messaging.Envelopes)
 	st.EnvelopeSwitches = envelopeSwitchNames(deployed.Infrastructure.Messaging.Envelopes)
+	// The MQTT 5 Preview's activation lives in its own login Secrets, not in the document (v1.13 pods
+	// parse that strictly), so it is read back from them before its logins are settled below.
+	missingPreviewSecrets, err := readMQTT5PreviewLogins(ctx, typed, st)
+	if err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
+	// Use broker, Helm and workload evidence to settle the Preview's credentials before anything
+	// is minted, rendered or applied.
+	brokerPreview, err := readDeployedMQTT5Preview(ctx, typed, opts.Instance)
+	if err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
+	if err := checkMQTT5PreviewRecovery(ctx, typed, st, missingPreviewSecrets, brokerPreview); err != nil {
+		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
+	}
+	if st.Values[mqtt5PreviewGenerationValue] != "" {
+		for _, name := range missingPreviewSecrets {
+			fmt.Println(color.YellowString("MQTT 5 Preview is preparing a login for missing Secret %s.", name))
+		}
+	}
 	if err := applyDeployedInfrastructure(st, deployed); err != nil {
 		return nil, fmt.Errorf("reading instance %q's broker credentials: %w", opts.Instance, err)
 	}
@@ -553,7 +574,11 @@ func applyDeployedInfrastructure(st *State, deployed *config.InstanceConfigurati
 	// Before anything is minted: a login this run introduces is not one the services run on, and the
 	// retirement of the shared login is keyed off exactly that (decideSharedLogin).
 	noteLoginsPresentAtStart(st)
-	return introduceLogins(st)
+	if err := introduceLogins(st); err != nil {
+		return err
+	}
+	// The MQTT 5 Preview's logins, only when this run's state carries its activation generation.
+	return introduceMQTT5PreviewLogins(st)
 }
 
 // refuseNoSystemLogin refuses an upgrade of an instance whose broker runs the device auth
