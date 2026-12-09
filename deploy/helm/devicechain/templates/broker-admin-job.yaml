@@ -28,7 +28,7 @@ ends) and the Job mounts that.
 A helm-only first install also needs the namespace and the broker-administration Secret in place
 before the hook runs, because neither is created by a release whose hooks have not finished.
 */}}
-{{- $configSecret := include "devicechain.instanceConfigSecret" $root -}}
+{{- $configSecret := include "devicechain.instanceConfigMountSecret" $root -}}
 {{- if not $root.Values.instance.existingSecret }}
 {{- $configSecret = printf "%s-broker-admin" $configSecret -}}
 ---

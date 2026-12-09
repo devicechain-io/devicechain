@@ -56,7 +56,7 @@ func replayRunWorkload(area, digest string) []runtime.Object {
 	labels := map[string]string{"app": area, "devicechain.io/area": area}
 	one, yes := int32(1), true
 	template := corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{instanceSecretChecksumAnnotation: replayRunConfigSum()}},
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: area, Image: "registry.invalid/devicechain/" + area + "@" + digest}}},
 	}
 	d := &appsv1.Deployment{
@@ -148,6 +148,8 @@ func newReplayRunCase() *replayRunCase {
 	for _, area := range replayRunAreas {
 		objects = append(objects, replayRunWorkload(area, replayRunDigest)...)
 	}
+	config, rootKey := replayRunConfigSecrets()
+	objects = append(objects, config, rootKey)
 	c := &replayRunCase{
 		kube: fake.NewSimpleClientset(objects...),
 		inst: replayRunInstanceCR(replayRunRelease),

@@ -96,6 +96,11 @@
           "pattern": "^([0-9a-f]{64})?$",
           "description": "Required with existingSecret: the sha256 of the `instance-runtime` document in that Secret, as 64 lowercase hex characters. A change to the digest rolls pods onto the new configuration."
         },
+        "configMountSecret": {
+          "type": "string",
+          "pattern": "^(dci-[a-z0-9-]+-config-mount-[0-9a-f]{16})?$",
+          "description": "Optional, only with existingSecret: the versioned copy of that Secret for the pods to mount instead, dci-<id>-config-mount- followed by 16 lowercase hex characters. dcctl stages it when the supplied documents carry a key a restarting pod of an older release would refuse, and prints the name. The canonical Secret keeps its name, both entries and the original root key, and dcctl still reads it. Empty mounts existingSecret itself."
+        },
         "existingRootKeySecret": {
           "type": "string",
           "description": "Name of a pre-created Secret holding the base64-encoded 256-bit instance root key under `rootKey`. Required with existingSecret. Use dci-<id>-root-key in the instance namespace. With inline config and an empty value, the chart creates this Secret from the legacy rootKey value."
