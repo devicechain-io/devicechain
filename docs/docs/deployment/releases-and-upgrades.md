@@ -764,13 +764,97 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v1.14.0 — in development {#v1140-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v1.14.0 — bulk-change evidence is signed for auditors, and dashboards can be shared by link {#v1140-upgrade}
 
 #### Before you upgrade to v1.14.0 {#v1140-before-upgrade}
 
+- **Signed bulk-change evidence needs a staging disk and an initialized issuer.** The evidence routes and a disk-backed staging volume are installed by default, but downloads are refused until the instance operator has initialized the evidence issuer, and that call is an identity-token API that `dcctl` reaches only over HTTPS. Before first use, check that the cluster can give device-management's pods the disk: the chart mounts a `320Mi` emptyDir in device-management only (the root filesystem stays read-only), and `functionalAreas.device-management.evidenceSpoolMiB` sets its size between 288 and 65,536 MiB. The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Both `dcctl bootstrap --values` and `dcctl upgrade --values` accept this key. Then initialize the issuer, grant `device:read` and `fleet:export-evidence` to the members who need them, and give auditors the trust document and issuer ID.
+- **device-management and event-management now always listen on TCP 8082.** The port serves dashboard share links and is opened whenever those services are deployed, whether share links are on or off. Their Services gain a matching `internal-share` port. With `networkPolicy.enabled`, the chart admits it only from pods in the instance namespace, but an `extraPorts` entry for TCP 8082 would open it to every source, so check for one. If you run your own network policies, a service mesh or a port inventory, allow dashboard-management to reach 8082 on both services before you enable share links; a policy that blocks it makes share links fail.
+- **Share-link readers are limited to the instance namespace.** With `networkPolicy.enabled`, the
+  chart now also renders a NetworkPolicy for device-management and event-management that admits
+  their share-link reader port (8082) only from pods in the instance namespace, as it already does
+  for user-management's internal port. Their public, operations and `extraPorts` ports stay open
+  as before; a custom `extraPorts` entry for TCP 8082 admits every source on that port.
+- **Turn dashboard share links on after the upgrade, for named tenants.** Share links are off by
+  default. Turn them on only after the upgrade to v1.14 has finished on every pod, not in the same
+  upgrade, because a v1.13 dashboard-management pod that re-saves a dashboard's audience can
+  silently end its links. Then enable them for named tenants: with `dcctl`, set
+  `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list of tenant tokens in a
+  file passed to `dcctl upgrade --values`; with Helm directly, set the same value, or keep
+  setting `DC_DASHBOARD_SHARE_LINK_TENANTS` (a comma-separated list of tenant tokens) in
+  `functionalAreas.dashboard-management.extraEnv`, which takes precedence when both are set. On
+  `dcctl upgrade`, `--values` replaces the overlay recorded on the instance, so include every
+  existing tuning value you want to keep in the file you pass. Enabling sharing also requires
+  trusted proxies and reaches device-management and event-management on TCP 8082; see the
+  separate notes on both. After restoring a backup, set `DC_DASHBOARD_SHARE_LINK_EPOCH` to a new
+  value (for example `2`) before reopening links, to end every link that existed in the backup.
+  Set it with Helm through `functionalAreas.dashboard-management.extraEnv`; the `dcctl --values`
+  overlay does not accept `extraEnv`.
+- **Public dashboard share links require trusted proxies.** When
+  `DC_DASHBOARD_SHARE_LINK_TENANTS` names any tenant, dashboard-management refuses to start
+  unless `infrastructure.http.trustedProxies` is set, because without it every viewer behind the
+  ingress shares one request allowance. The list must cover the ingress controller and any proxy
+  in front of it that forwards the client address. `dcctl` uses an explicit `--trusted-proxies`
+  first, and keeps that list on later upgrades; otherwise it sets the list from the cluster's pod
+  range, and when it cannot read one it falls back to the list already recorded for the instance,
+  or else needs `--trusted-proxies`. With Helm directly, set
+  `instance.config.infrastructure.http.trustedProxies` to your ingress controller's CIDR ranges
+  before enabling share links. Instances that do not enable share links are not affected.
+- **dcctl refuses an ambiguous instance configuration document.** `dcctl bootstrap` and `dcctl upgrade` now read the instance configuration Secret's `instance` entry, and its `instance-runtime` entry when present, key by key before they change the instance's configuration, and stop when either entry repeats a key within one object, spells `infrastructure.messaging.failedEventReplay` more than one way (the services match keys without regard to case), or gives that setting a value that is not a JSON boolean. A setting of `true` is refused too: failed-event replay remains locked off in this release, dry runs included. `dcctl bootstrap` makes the check after it has taken its cluster claim and may have built local images, so a refusal there does not come at once. Other commands that read the Secret, such as the HA helper, decode the `instance` entry directly and do not run this check. A document dcctl wrote never has any of these; only a hand-edited or externally supplied Secret can. Remove the repeated key or the extra spelling, remove a non-boolean replay setting or set it to JSON `false`, and run the command again.
+- **Known issue: sustained ingest of 20,000 events per second per device-management deployment is not yet verified on the default configuration.** In our measurements on the reference performance shape, with 20,000 events per second offered, the default configuration kept up with about 17,600 per second. Raising `resolution.workers` to 16 kept up with 20,000 per second, but left little headroom in the relational database. Until sustained 20,000 events per second is verified on the default configuration, plan capacity above about 17,000 events per second with that in mind, and watch the resolver metrics described in the observability guide.
+
 #### What is new in v1.14.0 {#v1140-whats-new}
+
+- **`dcctl backup` rides out a consumer leader election on a clustered broker.** On a clustered broker, the broker answers a stream export by asking each of the stream's consumers for its state, and gives up after two seconds if a consumer has no reachable leader, for example while its leader is re-elected during a broker pod roll. `dcctl backup` used to fail outright with `snapshot status: 500 failed to get consumer state`. It now asks again for up to ten seconds, and only while nothing of that stream's archive has been written. The same retry covers the clustered broker's `stream assignment not present in clustered mode` refusal, which a restored stream can give for a moment before its assignment attaches. Any other refusal, or one that comes after archive bytes, still fails the backup, and a snapshot attempt already under way can run longer than ten seconds.
+- **`dcctl bulk-change evidence` exports and verifies signed evidence (Preview).** `export TOKEN --out FILE` downloads one bulk change's signed evidence over HTTPS (it refuses plain HTTP; pass `--tls`, or use `--instance` to take the setting from the instance's declaration) and writes `--out` only once the file has arrived complete and names your tenant and that change. `verify FILE --trust TRUST.json --issuer ID --tenant ID [--change TOKEN]` checks a file offline, reading local files only, and prints what it verified only after every check passed. For the instance operator, `initialize` creates the evidence issuer and `trust --out FILE` writes the public trust document to hand to auditors; both sign in with an identity token, select no tenant and also require HTTPS. See [signed evidence](../guides/bulk-changes.md#signed-evidence).
+- **Evidence downloads refuse a request body and check the grant again before sending.** A `GET` to `/api/device-management/bulk-change-evidence` that declares a body is refused with HTTP 400 and the connection is closed. `dcctl` and ordinary HTTP clients send no body and are unaffected. A member whose `fleet:export-evidence` grant is removed while their file is being prepared now receives `forbidden` instead of the file. A malformed change token, or a tenant that already has a download in progress, is refused before any membership check is made, and each tenant's membership checks are limited to two at a time per device-management replica. `dcctl bulk-change evidence verify` also rejects a file whose signing time is earlier than its capture time.
+- **Signed bulk-change evidence can be downloaded (Preview).** A person with a whole-tenant membership who holds `device:read` and `fleet:export-evidence` can download one bulk change's evidence as a single signed file, for an auditor to verify offline. The `bulkChangeEvidenceExport(token)` query on device-management checks the caller's standing and the change's evidence state and returns its download route, `/api/device-management/bulk-change-evidence?token=…`; its `ready` flag is advisory, because the download separately checks that the issuer is initialized and that the staging disk is available and not busy. The file is captured from one consistent database view, signed and staged in full before its first byte is sent, so an interrupted download never looks complete. Agents, services and scoped members are refused, and so is a member whose grant was removed after their token was issued. `fleet:export-evidence` was reserved in the previous release and is now checked. A role holding every authority (`*`), such as the built-in tenant administrator, already has it; grant it to anyone else who needs it.
+- **The instance operator owns the evidence issuer.** device-management now serves an admin API at `/api/device-management/admin/graphql`, which accepts identity tokens only. `initializeBulkChangeEvidenceIssuer` (needs `settings:write`) creates the instance's evidence issuer and signing key, and downloads are refused until it has run. `bulkChangeEvidenceTrust` (needs `settings:read`) returns the issuer ID and the public trust document a verifier checks files against. Give both to auditors through a channel of your own, and fetch the trust document again after any key change or restore. `@devicechain/client` adds `device-management/admin` to `AREAS`, and calls it with the identity token.
+- **Public dashboard share links (Preview).** A tenant administrator can give anyone a
+  read-only link to one published version of a dashboard, showing the device readings of one
+  customer the dashboard is already shared with, without signing in. Links are created, listed and
+  revoked through the GraphQL API (the console does not show them yet) and opened in a browser
+  at `/dash/share.html`; see the public dashboard viewer note. A link shows only latest
+  values and bounded history (the last hour, six hours or day) of the devices and measurements
+  the version names explicitly, and only from about the moment the customer came to own each
+  device: the cutoff is the start of the device's current ownership plus the instance's
+  `maxEventFutureSkewSeconds` allowance, so a backlog uploaded after a transfer by a device whose
+  clock ran ahead can still appear, and lowering that setting moves the cutoff earlier. A link
+  expires after at most seven days (one day by default). It is rejected on the next request after
+  it is revoked, after the dashboard is deleted or stops being shared with the customer, and after
+  the person who created it loses the required authorities. Versions that use alarms, commands,
+  maps, tables, groups, relationships or slots without a fixed device are refused. The GraphQL
+  operations are `createDashboardShareLink`, `dashboardShareLinks`, `revokeDashboardShareLink` and
+  `revokeDashboardShareLinks`; they require `dashboard:write` and `member:write` held by an
+  unscoped member. The credential is returned once and stored only as a keyed digest; viewers
+  call `POST /api/dashboard-management/public/graphql` with it as a bearer token. Share links are
+  **off by default**; the Before you upgrade section explains how to turn them on.
+- **A share link that has used up its allowance answers HTTP 429.** The public viewer endpoint
+  limits each link's request allowance and the number of requests it serves at once across all
+  links. A request over either limit is refused with status `429` and `request limit exceeded`,
+  so a client that receives it should wait before retrying.
+- **Public dashboard viewer (Preview).** Anyone holding a share link can now open a published
+  dashboard in a browser without signing in. Create the link through the dashboard API, then send
+  the recipient your instance's address followed by `/dash/share.html#` and the link's credential.
+  The page is read-only, cannot be embedded in another site, and removes the credential from the
+  address bar once it has read it, so reloading the page needs the original link. **Refresh**
+  reads the latest values and checks the link again: a revoked or expired link shows as
+  unavailable. A link keeps showing the version it was created for, so to stop sharing a widget
+  after republishing, revoke the link.
+- **device-state stops cleanly at shutdown.** When shutdown began while an inactivity sweep was still running, a sweep that was already queued could start after the shutdown signal. The inactivity monitor now checks for shutdown first and does not begin another sweep.
+- **Documentation version history.** The version menu shows recent releases and Next. Links to archived versions, which are no longer in the menu, open the matching page in the latest release, or that language’s documentation home if the page has been removed.
+- **MQTT capture loss alerts tolerate isolated in-bounds reads.** A settled incident that meets this test is now recorded with reason `deficit_grew` and counts toward `MqttCaptureGapUnestimated` (the reason is on the incident metric; the alert reads the aggregate counter) when the latest read and at least two-thirds of reads in a window spanning at least 10 seconds put the deficit above the recovery upper bound plus tolerance. A read back within bounds stops the incident from being confirmed at that sample, and the same incident can still qualify on a later read; a rise that drains remains covered by the estimate.
+- **The pinned base image and the default in-cluster MinIO image moved to newer builds.** The base image of every published DeviceChain image and the default image of the in-cluster object store used for backups are both pinned by digest, and both pins now point at newer upstream builds that carry current security fixes. An instance that uses the default object store image pulls the new one the next time its object store is applied; the cluster root offers no override for it.
+- **A hold that expires while a command is being claimed is still recorded as a refusal.** When a matching control hold verdict expires between a device claiming a command and the claim being journaled, the `SHADOW` journal now records `WOULD_REFUSE` / `CONTROL_HOLD`.
+- **A pulled command under a standing hold is recorded as a refusal even while other control evidence changes.** When a device pulled a command while a hold was in force and command delivery received newer control evidence during that claim, the dispatch was sometimes journalled `WOULD_DEFER` / `FLOOR_STALE`. It is now journalled `WOULD_REFUSE` / `CONTROL_HOLD` when the evidence command delivery already holds still proves the hold at the moment of the claim. This fallback applies only when the control evidence's revision changed during the claim; a claim without a hold, or with evidence that is out of date, is still journalled `WOULD_DEFER` / `FLOOR_STALE`, and other cases can be journalled `FLOOR_UNINITIALIZED` or `VERDICT_EXPIRED` or take the current decision. No extra evidence is read.
+- **Up to two token checks per tenant at once.** Before resolving an event, device-management confirms
+  that the sending device still holds its token. Each pod ran at most one such database read per
+  tenant at a time, so under load a busy tenant's events queued behind that read. A pod now runs
+  up to two per tenant, and its reads across all tenants are capped by its resolver count and by the
+  headroom in its database connection pool. The guarantee is
+  unchanged: every check is answered by a read that started after the check was made, so an event
+  from a deleted or retokened device is still refused, and a read that fails or times out never
+  confirms a token. There is no setting to change.
 
 ### v1.13.0 — control decisions are recorded in shadow, and intents can be followed as they change {#v1130-upgrade}
 

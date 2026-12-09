@@ -58,21 +58,17 @@
     "site is a separate repository and nothing here reads its prose. Answering \"no site",
     "impact\" is a fine answer; not asking is not."
   ],
-  "version": "v1.13.0",
-  "theme": "Control decisions recorded in shadow, and intents you can follow",
+  "version": "v1.14.0",
+  "theme": "Signed bulk-change evidence, and dashboards shared by link",
   "breaking": false,
   "highlights": [
-    "Upgrade in place from v1.12.x. With the v1.13.0 dcctl, run dcctl install with your cluster settings, then run dcctl upgrade for each instance. Allow three more PostgreSQL connections per instance. Internal service-token mints are now enforced by default: a stock instance needs nothing, and setting serviceTokenCeilingMode to observe keeps the v1.12 behaviour.",
-    "Command enqueue, dispatch, campaign firing and attribute writes record their control admission decision in shadow. Recording is on by default and nothing is refused. Platform administrators can read and set the instance default (SHADOW) in the admin GraphQL API.",
-    "Intents (Preview): follow lifecycle, status and owner-standing changes through the intent event feed in GraphQL, MCP or dcctl intent status --watch, and compare desired records with the devices' last accepted configuration reports with dcctl intent counts.",
-    "MCP assistants (Preview) gain list_intent_plans and two skills: intent-shadow-review explains what a published intent would change and what blocked it, and draft-intent-spec writes an intent file for a person to preview and publish.",
-    "The per-event device token check now shares one database read among the checks waiting at the same moment, removing most of its database work. Sustained ingest above about 14,000 events per second per device-management deployment is not yet verified, so plan capacity as for v1.12.0.",
-    "Device state stores long STRING readings in a separate table, and its inactivity sweep no longer deadlocks with state writers. Cross-batch coalescing stays off by default.",
-    "Fail-open MQTT capture accounting tracks each capture leader change as an incident and raises MqttCaptureGapUnestimated when it cannot estimate the gap, instead of going quiet.",
-    "On large tenants the bulk-change readiness check is several times faster, and a static group of tens of thousands of devices can be targeted right after a bulk import.",
-    "dcctl device token-quarantine reads a deleted token's quarantine, and a retired device certificate stays blocked after its device is deleted.",
-    "GraphQL subscription allowances can be set per tenant tier. The instance setting maxSubscriptionsPerTenant is deprecated and remains the fallback.",
-    "Device profile capability roles (Preview) bind lighting capabilities to a profile's configuration keys and metrics, discoverable over GraphQL.",
-    "Shipped dormant or off: the rollout fence (dcctl rollout-fence status, Preview) and device-state single-writer affinity. Failed-event replay stays locked off, and messaging stream restore is experimental and not supported."
+    "Upgrade in place from v1.13.x. With the v1.14.0 dcctl, run dcctl install with your cluster settings, then run dcctl upgrade for each instance. device-management and event-management now always listen on TCP 8082 for share-link reads, and device-management mounts a 320Mi staging volume for evidence downloads.",
+    "Signed bulk-change evidence (Preview): a member holding device:read and fleet:export-evidence downloads one bulk change's evidence as a single signed file, and an auditor checks it offline with dcctl bulk-change evidence verify against the instance's trust document. The instance operator initializes the evidence issuer first.",
+    "Public dashboard share links (Preview, off by default): a tenant administrator creates a read-only link to one published dashboard version for one customer, opened in the browser at /dash/share.html without signing in. Enable them for named tenants with dcctl upgrade --values, only after the upgrade has finished on every pod.",
+    "Each device-management pod now runs up to two device token checks per tenant at once. Sustained ingest of 20,000 events per second on the default configuration is not yet verified.",
+    "dcctl backup retries a consumer leader election on a clustered broker instead of failing, which fixes the v1.13 known issue.",
+    "MQTT capture loss accounting flags a deficit that keeps rising after an incident settled, and held pulled commands are recorded as CONTROL_HOLD refusals while control evidence changes.",
+    "dcctl refuses an instance configuration Secret with repeated or ambiguous keys. Failed-event replay stays locked off.",
+    "The documentation keeps the last four releases in its version menu; links to older versions open the matching page in the latest release."
   ]
 }
