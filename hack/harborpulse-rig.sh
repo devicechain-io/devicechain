@@ -472,6 +472,16 @@ shell_selftest() {
     if out="$(observer_grant "$(jwt "${c%|*}")")"; then fail "observer: ${c##*|} was accepted"; fi
     red "${c##*|} -> $out"
   done
+  local hs
+  for hs in "held|" "SUCCESSFUL|was pulled" "SENT|was pulled" "FAILED|was pulled"; do
+    out="$(hold_floor_state "${hs%%|*}")" || fail "hold floor: state '${hs%%|*}' did not end the wait"
+    [[ "$out" == *"${hs#*|}"* ]] || fail "hold floor: state '${hs%%|*}' ended the wait without saying why: '$out'"
+  done
+  pass "hold floor: a CONTROL_HOLD verdict ends the wait, and so does a command the lamp already pulled"
+  for hs in "" QUEUED HELD PARKED "QUEUED,SENT"; do
+    if out="$(hold_floor_state "$hs")"; then fail "hold floor: state '$hs' (still waiting) ended the wait"; fi
+    red "hold floor: '$hs' keeps waiting"
+  done
   if out="$(observer_grant "not-a-token")"; then fail "observer: a string that is no JWT was accepted"; fi
   red "a string that is no JWT -> $out"
 
@@ -1001,18 +1011,47 @@ hold_run() {
   case "$1" in ""|east-quay-hold|intent-no-effect) printf '1' ;; *) printf '0' ;; esac
 }
 
+# hold_floor_state <state>: the pure judge of one wait_hold_floor sample. <state> is `held` when the
+# pre-queued command is in a claimable status (QUEUED, HELD or PARKED) with a WOULD_REFUSE /
+# CONTROL_HOLD verdict for that status, else the status(es) of the hp-claim-prequeued commands (""
+# while none exists yet). Exit 0: the wait is over (a note on stdout says why, if it is not `held`);
+# 1: keep waiting.
+#
+# 🔴 THE COMMAND IS NOT ALWAYS QUEUED, AND A PULLED ONE CANNOT ACQUIRE THE VERDICT AT ALL. The old
+# wait demanded `status = 'QUEUED'`, and both halves of that were wrong on v1.14.0-rc.2. The command
+# may sit HELD (claimable, with its own HELD / CONTROL_HOLD verdict: intent-plan-posted, 18:02:22),
+# and the sim starts its tick loop as soon as it bootstraps, so hp-light-pull-1 claims the command
+# within about ten seconds (queued 18:02:21, verdict 18:02:22, SUCCESSFUL by 18:02:32) while sims are
+# waited on one at a time. Either way the wait asked for something that would never come, and its
+# failure aborted the whole batch unjudged (claim-stage-missing: eleven controls never ran). What the pull recorded is the
+# verifier's to judge: east-quay-hold requires the pre-hold batch's PULL_CLAIM row to be
+# WOULD_REFUSE / CONTROL_HOLD, so a pull that beat the verdict still turns the day red there.
+hold_floor_state() {
+  case "$1" in
+    held) return 0 ;;
+    "" | *QUEUED* | *HELD* | *PARKED*) return 1 ;;
+    *) printf 'the pre-queued command was pulled (%s) before this wait saw its CONTROL_HOLD verdict; east-quay-hold judges its PULL_CLAIM decision\n' "$1" ;;
+  esac
+}
+
 wait_hold_floor() {
-  local tenant attempt
+  local tenant attempt state why
   tenant="$(jq -er '.tenant | select(test("^[a-zA-Z0-9_-]+$"))' "$1")" || return 1
   for attempt in $(seq 1 45); do
-    if [[ "$(shadow_psql "$shadow_cd_db" "
-      SELECT EXISTS (
+    state="$(shadow_psql "$shadow_cd_db" "
+      SELECT CASE WHEN EXISTS (
         SELECT 1 FROM \"command-delivery\".command_control_verdicts v
         JOIN \"command-delivery\".commands c ON c.tenant_id = v.tenant_id AND c.id = v.command_id
         JOIN \"command-delivery\".command_batches b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id
-        WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.status = 'QUEUED'
+        WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.status IN ('QUEUED', 'HELD', 'PARKED')
           AND v.status = c.status AND v.decision::jsonb->>'Result' = 'WOULD_REFUSE'
-          AND v.decision::jsonb->>'Reason' = 'CONTROL_HOLD')")" == t ]]; then
+          AND v.decision::jsonb->>'Reason' = 'CONTROL_HOLD')
+      THEN 'held' ELSE coalesce((SELECT string_agg(DISTINCT c.status, ',' ORDER BY c.status)
+        FROM \"command-delivery\".commands c
+        JOIN \"command-delivery\".command_batches b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id
+        WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.deleted_at IS NULL), '') END")" || return 1
+    if why="$(hold_floor_state "$state")"; then
+      [[ -z "$why" ]] || note "$why"
       return 0
     fi
     ((attempt == 45)) || sleep 1
