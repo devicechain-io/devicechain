@@ -1,0 +1,260 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package replaycoverage
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	randv2 "math/rand/v2"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/readingquota"
+	"github.com/rs/zerolog/log"
+)
+
+// Environment of a route owner's workload. Both are unset until replay activation provisions them;
+// the identity directory is a dedicated mount, never a key in a shared configuration document.
+const (
+	EnvEndpoint    = "DC_REPLAY_COVERAGE_ENDPOINT"
+	EnvIdentityDir = "DC_REPLAY_COVERAGE_IDENTITY_DIR"
+)
+
+const (
+	attemptTimeout = serverDeadline + time.Second
+	retryFloor     = 100 * time.Millisecond
+	retryCeiling   = 2 * time.Second
+)
+
+// Client is a route owner's handle on the coverage ledger.
+//
+// HOW AN OWNER USES IT. Every method is a "before" call: the owner calls it, and makes the route
+// change only when it returns nil. Any error means the ledger has not confirmed the invalidation,
+// and the owner must NOT make the change; it reports the failure to whatever asked for the change
+// (an API caller gets an error, a reconciler requeues), so the route stays as it was and its proof
+// stays valid. There is no path on which an error lets the change through.
+//
+// Blocking and retrying. A call retries an unavailable ledger (unreachable, busy, failed, or an
+// older event-management that does not serve the path) with capped, jittered backoff until it
+// succeeds or ctx ends; ctx must carry a deadline (ErrNoDeadline otherwise), which is how the owner
+// chooses how long a route change may wait. Retrying is safe because every operation is
+// idempotent in effect: a repeat after a lost reply drops the same proofs again and declares the
+// same route. ErrPermission, ErrTenantGone and ErrInvalidRoute are answers, not outages, and are
+// returned at once.
+//
+// The owner is fixed by the mounted certificate (Owner). Routes passed in must name it, and the
+// server takes the owner from the certificate, never from the request.
+type Client struct {
+	endpoint string
+	dir      string
+	instance string
+	owner    Owner
+}
+
+// LoadActivatedClient is how an owner loads its client at startup. It returns nil (and the owner
+// calls nothing) while failed-event replay is locked off, whatever the environment says; once
+// replay is activated it is LoadClient.
+func LoadActivatedClient(instance string) (*Client, error) {
+	if err := readingquota.RequireReplayActivation(); err != nil {
+		if os.Getenv(EnvEndpoint) != "" || os.Getenv(EnvIdentityDir) != "" {
+			log.Info().Msg("Ignoring replay coverage settings until failed-event replay is activated")
+		}
+		return nil, nil
+	}
+	return LoadClient(instance)
+}
+
+// LoadClient reads the endpoint and identity mount from the environment. Both unset returns nil;
+// one without the other, or a mount that does not hold a coverage identity of this instance, is
+// an error, so a half-provisioned owner fails at startup rather than at its first route change.
+func LoadClient(instance string) (*Client, error) {
+	endpoint, dir := os.Getenv(EnvEndpoint), os.Getenv(EnvIdentityDir)
+	if endpoint == "" && dir == "" {
+		return nil, nil
+	}
+	if endpoint == "" || dir == "" {
+		return nil, errors.New("replay coverage requires an endpoint and a mounted owner identity")
+	}
+	return NewClient(endpoint, dir, instance)
+}
+
+// NewClient builds a client from an https endpoint (scheme, host and port only) and an identity
+// directory holding tls.crt, tls.key and ledger-ca.crt. The mount is read again on every call, so
+// a rotated identity is used at once; a rotation that names another owner or instance is refused.
+func NewClient(endpoint, dir, instance string) (*Client, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		dir == "" || instance == "" {
+		return nil, errors.New("invalid replay coverage endpoint, identity directory or instance")
+	}
+	c := &Client{endpoint: "https://" + u.Host, dir: dir, instance: instance}
+	_, _, owner, err := c.load(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	c.owner = owner
+	return c, nil
+}
+
+// Owner is the route owner this client authenticates as.
+func (c *Client) Owner() Owner { return c.owner }
+
+func (c *Client) load(now time.Time) (tls.Certificate, *x509.CertPool, Owner, error) {
+	// A mount that cannot be read now (mid-rotation, say) is an outage: the call retries it.
+	identity, err := tls.LoadX509KeyPair(filepath.Join(c.dir, CertFile), filepath.Join(c.dir, KeyFile))
+	if err != nil {
+		return tls.Certificate{}, nil, "", fmt.Errorf("%w: identity: %w", ErrUnavailable, err)
+	}
+	leaf, err := x509.ParseCertificate(identity.Certificate[0])
+	if err != nil {
+		return tls.Certificate{}, nil, "", fmt.Errorf("%w: identity: %w", ErrUnavailable, err)
+	}
+	owner, ok := ownerFromCertificate(leaf, c.instance, now)
+	if !ok || (c.owner != "" && owner != c.owner) {
+		return tls.Certificate{}, nil, "", ErrPermission
+	}
+	roots, err := loadPool(filepath.Join(c.dir, LedgerCAFile))
+	if err != nil {
+		return tls.Certificate{}, nil, "", fmt.Errorf("%w: ledger trust: %w", ErrUnavailable, err)
+	}
+	return identity, roots, owner, nil
+}
+
+func (c *Client) checkRoute(route Route) error {
+	if route.Owner != c.owner {
+		return fmt.Errorf("%w: %s cannot act for %s", ErrPermission, c.owner, route.Owner)
+	}
+	return route.Validate()
+}
+
+// InvalidateRoute declares route as it will be after a change to the route, its class or its
+// credential binding, and drops its proof. Call it BEFORE the change.
+func (c *Client) InvalidateRoute(ctx context.Context, tenant string, route Route) (int64, error) {
+	if err := c.checkRoute(route); err != nil {
+		return 0, err
+	}
+	return c.call(ctx, PathInvalidateRoute, tenant, InvalidateRouteRequest{Tenant: tenant, Route: wireRoute(route)})
+}
+
+// RetireRoute removes a route and its proof. Call it BEFORE the route is removed.
+func (c *Client) RetireRoute(ctx context.Context, tenant, key string) (int64, error) {
+	if err := ValidateKey(key); err != nil {
+		return 0, err
+	}
+	return c.call(ctx, PathRetireRoute, tenant, RetireRouteRequest{Tenant: tenant, Key: key})
+}
+
+// InvalidateStream drops every proof on stream. Call it BEFORE the stream is recreated or its
+// generation otherwise changes.
+func (c *Client) InvalidateStream(ctx context.Context, tenant, stream string) (int64, error) {
+	if err := ValidateKey(stream); err != nil {
+		return 0, err
+	}
+	return c.call(ctx, PathInvalidateStream, tenant, InvalidateStreamRequest{Tenant: tenant, Stream: stream})
+}
+
+// Census restates this owner's complete route set for the tenant (at startup, and after anything
+// that may have changed routes without the hook). An empty set retires every route the owner had.
+func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int64, error) {
+	if len(routes) > MaxCensusRoutes {
+		return 0, fmt.Errorf("%w: a census lists at most %d routes", ErrInvalidRoute, MaxCensusRoutes)
+	}
+	wire := make([]WireRoute, 0, len(routes))
+	for _, route := range routes {
+		if err := c.checkRoute(route); err != nil {
+			return 0, err
+		}
+		wire = append(wire, wireRoute(route))
+	}
+	return c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Routes: wire})
+}
+
+func (c *Client) call(ctx context.Context, path, tenant string, body any) (int64, error) {
+	if err := core.ValidateToken(tenant); err != nil {
+		return 0, fmt.Errorf("%w: tenant: %w", ErrInvalidRoute, err)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return 0, ErrNoDeadline
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	wait := retryFloor
+	for {
+		revision, err := c.attempt(ctx, path, data)
+		if !errors.Is(err, ErrUnavailable) {
+			return revision, err
+		}
+		jittered := wait/2 + randv2.N(wait/2+1)
+		timer := time.NewTimer(jittered)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, fmt.Errorf("%w: %w (last: %w)", ErrUnavailable, ctx.Err(), err)
+		case <-timer.C:
+		}
+		wait = min(2*wait, retryCeiling)
+	}
+}
+
+func (c *Client) attempt(ctx context.Context, path string, data []byte) (int64, error) {
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+	}
+	identity, roots, _, err := c.load(time.Now())
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{Certificates: []tls.Certificate{identity}, RootCAs: roots,
+			MinVersion: tls.VersionTLS13},
+		DisableKeepAlives: true, MaxResponseHeaderBytes: maxReplyBytes,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	reply, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	defer reply.Body.Close()
+	switch reply.StatusCode {
+	case http.StatusOK:
+		var out Reply
+		dec := json.NewDecoder(io.LimitReader(reply.Body, maxReplyBytes))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&out) != nil || out.Revision <= 0 {
+			return 0, fmt.Errorf("%w: malformed reply", ErrUnavailable)
+		}
+		return out.Revision, nil
+	case http.StatusBadRequest:
+		return 0, fmt.Errorf("%w: refused by the ledger", ErrInvalidRoute)
+	case http.StatusForbidden:
+		return 0, ErrPermission
+	case http.StatusGone:
+		return 0, ErrTenantGone
+	default:
+		return 0, fmt.Errorf("%w: status %d", ErrUnavailable, reply.StatusCode)
+	}
+}

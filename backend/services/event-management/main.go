@@ -621,6 +621,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := configureReadingQuota(peers); err != nil {
 				return err
 			}
+			if err := configureReplayCoverage(peers); err != nil {
+				return err
+			}
 			if infra.Messaging.FailedEventReplay {
 				// Coordinator ruling on Blocker 3. #3540 never shipped in a tag,
 				// and v1.12 strips the replay key and refuses enablement. This
@@ -771,7 +774,10 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	return startReadingQuota()
+	if err := startReadingQuota(); err != nil {
+		return err
+	}
+	return startReplayCoverage()
 }
 
 // Called before microservice has been stopped.
@@ -784,6 +790,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if readingQuotaServer != nil {
 		if err := readingQuotaServer.Shutdown(ctx); err != nil {
 			log.Error().Err(err).Msg("Reading quota control shutdown failed")
+		}
+	}
+	if replayCoverageServer != nil {
+		if err := replayCoverageServer.Shutdown(ctx); err != nil {
+			log.Error().Err(err).Msg("Replay coverage listener shutdown failed")
 		}
 	}
 	if replayBroker != nil {
