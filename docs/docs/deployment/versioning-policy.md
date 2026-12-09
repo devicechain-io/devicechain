@@ -140,7 +140,7 @@ In **v1.10** bulk changes themselves join the preview tier: the queries `bulkCha
 `previewBulkChangeReversal`, the mutations `createBulkChange`, `startBulkChange`,
 `pauseBulkChange`, `resumeBulkChange`, `abortBulkChange`, `reverseBulkChange` and
 `resolveAmbiguousBulkChangeLines`, with their dedicated types, inputs, enum values and error codes,
-and the `dcctl bulk-change` commands other than `readiness`. Promotion: **two minors after they
+and the `dcctl bulk-change` commands other than `readiness` and `evidence`. Promotion: **two minors after they
 joined (default)**. Planning, creating, starting, resuming, reversing and resolving require
 `device:write` and `fleet:operate`; pausing and aborting require `device:write`; reads require
 `device:read`. Agent and service identities and scoped members are refused.
@@ -191,6 +191,20 @@ runs, stay covered and are unchanged by it.
 The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
 
 In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
+
+In **v1.14** signed bulk-change evidence joins the preview tier: device-management's
+`bulkChangeEvidenceExport` query with its dedicated type and codes, the evidence download route and
+the evidence file format, the admin API's `initializeBulkChangeEvidenceIssuer` and
+`bulkChangeEvidenceTrust`, and `dcctl bulk-change evidence` with its subcommands, flags and output.
+Promotion: **two minors after they joined (default)**. See
+[signed evidence](../guides/bulk-changes.md#signed-evidence).
+
+In **v1.14** public dashboard share links join the preview tier: dashboard-management's
+`dashboardShareLinks` query and its `createDashboardShareLink`, `revokeDashboardShareLink` and
+`revokeDashboardShareLinks` mutations with their dedicated types, the public viewer page
+`/dash/share.html` and the public endpoint's `sharedDashboard`, `sharedLatest` and `sharedHistory`
+operations. Promotion: **two minors after they joined (default)**. See
+[public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
 
 ## Supported upgrade paths {#upgrade-paths}
 

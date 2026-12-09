@@ -70,8 +70,8 @@ func TestBulkChangeEvidenceFlagsAreFrozen(t *testing.T) {
 		t.Fatalf("evidence commands %v", got)
 	}
 	verify, _, _ := root.Find([]string{"evidence", "verify"})
-	if !strings.Contains(verify.Long, "--tenant is required") {
-		t.Error("verify's help does not say --tenant is required")
+	if !strings.Contains(verify.Long, "Requires --trust (the instance's public trust document), --issuer (its evidence issuer ID) and --tenant") {
+		t.Error("verify's help must list its required offline flags")
 	}
 }
 

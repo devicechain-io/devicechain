@@ -57,7 +57,7 @@ func newBulkChangeEvidenceCommand() *cobra.Command {
 		Use:   "export TOKEN",
 		Short: "Preview. Download one bulk change's signed evidence file",
 		Long: "Preview. Download one bulk change's signed evidence file to --out.\n\n" +
-			"Needs device:read and fleet:export-evidence, as a person with a whole-tenant membership, and an instance reached over HTTPS (--tls). " +
+			"Requires --tenant, --email and --password for a whole-tenant member with device:read and fleet:export-evidence, and an instance reached over HTTPS (--tls). " +
 			"The file is written to --out only once it has arrived complete and names this tenant and change; a failed download leaves --out as it was. " +
 			"Verify it with dcctl bulk-change evidence verify.",
 		Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runBulkChangeEvidenceExport,
@@ -69,8 +69,8 @@ func newBulkChangeEvidenceCommand() *cobra.Command {
 		Use:   "verify FILE",
 		Short: "Preview. Verify an evidence file offline against trusted public keys",
 		Long: "Preview. Verify an evidence file offline. Reads only local files and never contacts an instance.\n\n" +
-			"--trust is the instance's public trust document, --issuer its evidence issuer ID, and --tenant the tenant the file must belong to: " +
-			"take all three from the instance operator, not from the file. --tenant is required here as everywhere in bulk-change. " +
+			"Requires --trust (the instance's public trust document), --issuer (its evidence issuer ID) and --tenant (the tenant the file must belong to): " +
+			"take all three from the instance operator, not from the file. " +
 			"--change, when given, must be the file's bulk change token.\n\n" +
 			"Exits non-zero on any failure, and prints the verified issuer, tenant, change, capture time, evidence state and trust document ID only after every check passed.",
 		Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runBulkChangeEvidenceVerify,
@@ -84,8 +84,8 @@ func newBulkChangeEvidenceCommand() *cobra.Command {
 	trust := &cobra.Command{
 		Use:   "trust",
 		Short: "Preview. Instance operator: write the instance's public evidence trust document",
-		Long: "Preview. Write the instance's public evidence trust document to --out and print its issuer ID. For the instance operator: " +
-			"it signs in with an identity holding settings:read, selects no tenant, and needs HTTPS (--tls).\n\n" +
+		Long: "Preview. Write the instance's public evidence trust document to --out and print its issuer ID. " +
+			"Requires --email and --password for an instance operator identity holding settings:read, and HTTPS (--tls). It selects no tenant.\n\n" +
 			"Hand the document and the issuer ID to auditors through a channel of your own. Write it again, and hand it over again, after any evidence key is activated, retired or revoked, and after a restore.",
 		Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeEvidenceTrust,
 	}
@@ -97,7 +97,7 @@ func newBulkChangeEvidenceCommand() *cobra.Command {
 		Short: "Preview. Instance operator: create the instance's evidence issuer",
 		Long: "Preview. Create the instance's evidence issuer and its first signing key, and print the issuer ID. " +
 			"Until this has run, every evidence download is refused. Running it again changes nothing and prints the same ID. " +
-			"For the instance operator: it signs in with an identity holding settings:write, selects no tenant, and needs HTTPS (--tls).",
+			"Requires --email and --password for an instance operator identity holding settings:write, and HTTPS (--tls). It selects no tenant.",
 		Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeEvidenceInitialize,
 	}
 	command.AddCommand(export, verify, trust, initialize)

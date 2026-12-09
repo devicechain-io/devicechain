@@ -156,15 +156,16 @@ dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer 
 | 一个 device-management 副本上进行中的导出 | 2 个，每个租户最多 1 个 |
 | 每个副本的暂存卷（`evidenceSpoolMiB`） | 最小 288 MiB，默认 320 MiB |
 
-被拒绝的导出会返回以下代码之一，并且不发送任何文件：
+下表列出常见的导出拒绝原因。这些响应不会附带证据文件。
 
 | 状态 | 代码 | 含义 |
 | --- | --- | --- |
+| 404 | `EVIDENCE_NOT_FOUND` | 缺少令牌、令牌无效，或租户内没有匹配的变更。 |
+| 409 | `EVIDENCE_NOT_READY` | 变更仍在进行，或在记录计划前已中止。 |
+| 410 | `EVIDENCE_PURGED` | 证据保留期已结束，或部分证据已被清除。重试会得到相同的结果。 |
 | 413 | `EVIDENCE_TOO_LARGE` | 该变更的证据是完整的，但超出了上表中的某项限制。重试会得到相同的结果：该变更无法导出为单个签名文件。 |
-| 410 | `EVIDENCE_PURGED` | 证据已不再完整：其保留期已结束、部分内容已被清除，或该变更在任何目标发布之前就已中止。重试会得到相同的结果。 |
 | 429 | `EVIDENCE_BUSY` | 该副本已在准备两个导出，或已在为你的租户准备一个导出。请在 `Retry-After` 指定的间隔之后重试。 |
-
-未能在 30 秒内完成的捕获会以 `EVIDENCE_UNAVAILABLE`（503）被拒绝，其暂存的内容不会保留。
+| 503 | `EVIDENCE_UNAVAILABLE` | 无法准备导出。请检查签发者是否已初始化、暂存磁盘是否可用。捕获超过 30 秒也会返回此代码并丢弃暂存内容。 |
 
 ## 容量规划 {#sizing}
 
