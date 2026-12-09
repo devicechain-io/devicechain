@@ -56,6 +56,8 @@ func newSsoServed(t *testing.T) *ssoServed {
 type wireReply struct {
 	Status int
 	Body   string
+	// Cookies are the cookies the response set in the browser.
+	Cookies []*http.Cookie
 	Data   map[string]json.RawMessage
 	Errors []struct {
 		Message    string         `json:"message"`
@@ -100,7 +102,7 @@ func post(t *testing.T, h http.Handler, doc string, vars map[string]any, token, 
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	out := wireReply{Status: rec.Code, Body: rec.Body.String()}
+	out := wireReply{Status: rec.Code, Body: rec.Body.String(), Cookies: rec.Result().Cookies()}
 	if rec.Code == http.StatusOK {
 		require.NoErrorf(t, json.Unmarshal(rec.Body.Bytes(), &out), "not GraphQL JSON: %s", rec.Body.String())
 	}
@@ -386,20 +388,30 @@ func TestBeginSsoLinkOverTheWire(t *testing.T) {
 	begin := func(token string) wireReply {
 		return post(t, s.pub, beginLinkDoc, map[string]any{"i": token, "r": s.s.ReturnTo}, "", remote(), "")
 	}
-	// returnFrom plays the provider for (sub, email) and returns the address the callback
-	// sends the browser to.
-	returnFrom := func(r wireReply, sub, email string) url.Values {
+	// returnIn plays the provider for (sub, email) and returns the address the callback sends
+	// the browser to, in a browser holding cookies.
+	returnIn := func(cookies []*http.Cookie, r wireReply, sub, email string) url.Values {
 		t.Helper()
 		var b struct{ AuthorizationUrl string }
 		r.field(t, "beginSsoLink", &b)
 		state, code := s.s.Authorize(b.AuthorizationUrl, sub, email)
 		rec := httptest.NewRecorder()
-		s.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
-			s.s.CallbackPrefix+s.s.Connection+"?"+url.Values{"state": {state}, "code": {code}}.Encode(), nil))
+		req := httptest.NewRequest(http.MethodGet,
+			s.s.CallbackPrefix+s.s.Connection+"?"+url.Values{"state": {state}, "code": {code}}.Encode(), nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		s.mux.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusFound, rec.Code)
 		loc, err := url.Parse(rec.Header().Get("Location"))
 		require.NoError(t, err)
 		return loc.Query()
+	}
+	// returnFrom is returnIn in the browser that began: the one the begin's response set its
+	// cookie in.
+	returnFrom := func(r wireReply, sub, email string) url.Values {
+		t.Helper()
+		return returnIn(r.Cookies, r, sub, email)
 	}
 
 	// The connection is chosen by the server; the old argument no longer exists.
@@ -407,10 +419,27 @@ func TestBeginSsoLinkOverTheWire(t *testing.T) {
 		map[string]any{"i": "x", "r": s.s.ReturnTo}, "", remote(), "")
 	require.NotEmpty(t, r.Errors)
 
-	// The domain-selected happy path.
+	// The begin binds the browser: an HttpOnly cookie, over https a __Host- one. The address
+	// followed in ANOTHER browser (no cookie, or another begin's) links nothing.
 	lee := "lee@acme-corp.com"
 	leeTok := login(lee)
-	q := returnFrom(begin(leeTok), "sub-lee", lee)
+	r = begin(leeTok)
+	require.Len(t, r.Cookies, 1)
+	bound := r.Cookies[0]
+	require.Equal(t, "__Host-dc_sso_link", bound.Name)
+	require.True(t, bound.HttpOnly)
+	require.True(t, bound.Secure)
+	require.Equal(t, "/", bound.Path)
+	require.Equal(t, http.SameSiteLaxMode, bound.SameSite)
+	q := returnIn(nil, r, "sub-lee", lee)
+	require.Equal(t, "link_browser_mismatch", q.Get("error"), "%v", q)
+	require.Empty(t, q.Get("linked"))
+	other := begin(leeTok)
+	q = returnIn(other.Cookies, begin(leeTok), "sub-lee", lee)
+	require.Equal(t, "link_browser_mismatch", q.Get("error"), "another begin's cookie: %v", q)
+
+	// The domain-selected happy path, in the browser that began.
+	q = returnFrom(begin(leeTok), "sub-lee", lee)
 	require.Equal(t, "1", q.Get("linked"), "%v", q)
 	require.Empty(t, q.Get("error"))
 

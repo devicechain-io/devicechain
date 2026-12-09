@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"net/url"
 	"sync/atomic"
 	"testing"
 
@@ -321,7 +320,7 @@ func TestLinkFlowEndsWithTheSessionThatBeganIt(t *testing.T) {
 			e.createMember(t, linkedEmail, "pw-1")
 			ia, err := e.m.Login(ctx, linkedEmail, "pw-1")
 			require.NoError(t, err)
-			b, err := e.m.BeginSsoLink(ctx, ia.IdentityToken, ssoTestReturnTo, e.source())
+			b, err := e.beginLink(ctx, ia.IdentityToken, SsoLinkReauth{})
 			require.NoError(t, err)
 			if reset {
 				id, err := e.store.IdentityByEmail(ctx, linkedEmail)
@@ -330,8 +329,7 @@ func TestLinkFlowEndsWithTheSessionThatBeganIt(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, e.store.SetPasswordHash(ctx, id, string(hash)))
 			}
-			state, code := e.op.authorize(b.AuthorizationURL, "sub-pat", linkedEmail)
-			l := e.callback(t, "acme-idp", url.Values{"state": {state}, "code": {code}})
+			l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
 			if reset {
 				require.False(t, l.Linked, "a link begun by an ended sign-in was recorded")
 				e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkSession)

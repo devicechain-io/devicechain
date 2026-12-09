@@ -168,6 +168,49 @@ describe('LinkSsoAccount', () => {
     });
   });
 
+  it('asks an invitation account for its password again, and sends it only then', async () => {
+    mocks.beginSsoLink.mockRejectedValueOnce(refusal('SSO_LINK_STEP_UP_REQUIRED'));
+    render(<LinkSsoAccount />);
+    fireEvent.click(continueButton());
+    expect(await screen.findByText(t('userMenu:linkSsoStepUpExplain'))).toBeTruthy();
+    // The first begin sent no password.
+    expect(mocks.beginSsoLink).toHaveBeenLastCalledWith({
+      identityToken: LIVE,
+      returnTo: window.location.origin + '/login/sso/complete',
+    });
+    expect(screen.queryByLabelText(t('userMenu:linkSsoMfaCodeLabel'))).toBeNull();
+
+    // The account has a second factor: the server asks for the code too.
+    mocks.beginSsoLink.mockRejectedValueOnce(refusal('SSO_LINK_MFA_REQUIRED'));
+    fireEvent.change(screen.getByLabelText(t('userMenu:linkSsoPasswordLabel')), { target: { value: 'pw-inv' } });
+    fireEvent.click(continueButton());
+    expect(await screen.findByText(t('userMenu:linkSsoStepUpMfaExplain'))).toBeTruthy();
+    expect(mocks.beginSsoLink).toHaveBeenLastCalledWith({
+      identityToken: LIVE,
+      returnTo: window.location.origin + '/login/sso/complete',
+      password: 'pw-inv',
+      mfaCode: undefined,
+    });
+
+    // A wrong code is said so; the right one goes on to the provider.
+    mocks.beginSsoLink.mockRejectedValueOnce(refusal('SSO_LINK_STEP_UP_FAILED'));
+    fireEvent.change(screen.getByLabelText(t('userMenu:linkSsoMfaCodeLabel')), { target: { value: '000000' } });
+    fireEvent.click(continueButton());
+    expect(await screen.findByText(t('userMenu:linkSsoErrorStepUpFailed'))).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+
+    mocks.beginSsoLink.mockResolvedValueOnce(PROVIDER_URL);
+    fireEvent.change(screen.getByLabelText(t('userMenu:linkSsoMfaCodeLabel')), { target: { value: '123456' } });
+    fireEvent.click(continueButton());
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(PROVIDER_URL));
+    expect(mocks.beginSsoLink).toHaveBeenLastCalledWith({
+      identityToken: LIVE,
+      returnTo: window.location.origin + '/login/sso/complete',
+      password: 'pw-inv',
+      mfaCode: '123456',
+    });
+  });
+
   it('shows an uncoded refusal as the server gave it', async () => {
     mocks.beginSsoLink.mockRejectedValue(new GraphQLRequestError('single sign-on is not available', 200));
     render(<LinkSsoAccount />);

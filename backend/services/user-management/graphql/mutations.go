@@ -187,11 +187,21 @@ func (r *SchemaResolver) CompleteSso(ctx context.Context, args struct {
 }
 
 // BeginSsoLink starts linking the signed-in person's provider account to their identity.
+// The browser binding cookie is set on this response by the manager.
 func (r *SchemaResolver) BeginSsoLink(ctx context.Context, args struct {
 	IdentityToken string
 	ReturnTo      string
+	Password      *string
+	MfaCode       *string
 }) (*SsoBeginResolver, error) {
-	b, err := r.getIdentityManager(ctx).BeginSsoLink(ctx, args.IdentityToken, args.ReturnTo, gqlcore.SourceAddr(ctx))
+	var reauth identity.SsoLinkReauth
+	if args.Password != nil {
+		reauth.Password = *args.Password
+	}
+	if args.MfaCode != nil {
+		reauth.MfaCode = *args.MfaCode
+	}
+	b, err := r.getIdentityManager(ctx).BeginSsoLink(ctx, args.IdentityToken, args.ReturnTo, reauth, gqlcore.SourceAddr(ctx))
 	if err != nil {
 		return nil, err
 	}

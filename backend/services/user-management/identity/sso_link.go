@@ -5,9 +5,14 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"net/http"
 	"net/url"
+	"strings"
 
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/rs/zerolog/log"
@@ -36,6 +41,9 @@ const (
 	CodeSsoLinkNotAllowed       = "SSO_LINK_NOT_ALLOWED"
 	CodeSsoLinkNoConnection     = "SSO_LINK_NO_CONNECTION"
 	CodeSsoLinkAlreadyLinked    = "SSO_LINK_ALREADY_LINKED"
+	CodeSsoLinkStepUpRequired   = "SSO_LINK_STEP_UP_REQUIRED"
+	CodeSsoLinkMfaRequired      = "SSO_LINK_MFA_REQUIRED"
+	CodeSsoLinkStepUpFailed     = "SSO_LINK_STEP_UP_FAILED"
 )
 
 // The `error` classes a link's provider return carries. A link is begun by a signed-in
@@ -47,6 +55,8 @@ const (
 	linkErrorSessionEnded    = "link_session_ended"
 	linkErrorAlreadyLinked   = "link_already_linked"
 	linkErrorNotAllowed      = "link_not_allowed"
+	linkErrorBrowser         = "link_browser_mismatch"
+	linkErrorStepUpRequired  = "link_step_up_required"
 )
 
 // SsoLinkError is a typed beginSsoLink refusal. graphql-go copies Extensions onto the error,
@@ -99,7 +109,69 @@ var (
 		Code:    CodeSsoLinkAlreadyLinked,
 		Message: "your account is already linked to your organization's identity provider",
 	}
+	// ErrSsoLinkStepUpRequired refuses a link begun without the password, for an identity whose
+	// password was set by redeeming an invitation (see linkStepUp).
+	ErrSsoLinkStepUpRequired error = &SsoLinkError{
+		Code:    CodeSsoLinkStepUpRequired,
+		Message: "enter your password again to link an account",
+	}
+	// ErrSsoLinkMfaRequired refuses a step-up that gave the password but not the code of the
+	// second factor the identity has enrolled.
+	ErrSsoLinkMfaRequired error = &SsoLinkError{
+		Code:    CodeSsoLinkMfaRequired,
+		Message: "enter your password and a code from your authenticator to link an account",
+	}
+	// ErrSsoLinkStepUpFailed refuses a step-up whose password or code was not right. It does not
+	// say which.
+	ErrSsoLinkStepUpFailed error = &SsoLinkError{
+		Code:    CodeSsoLinkStepUpFailed,
+		Message: "the password or code is not correct",
+	}
 )
+
+// SsoLinkReauth is the fresh sign-in a link may need (linkStepUp): the password, and a code
+// from the second factor when one is enrolled. Both are optional on the wire.
+type SsoLinkReauth struct {
+	Password string
+	MfaCode  string
+}
+
+// The cookie that binds a link to the browser that began it. beginSsoLink sets it on its own
+// response, the provider's return to the callback carries it back, and the state record holds
+// only its hash: a return that arrives in any other browser carries no cookie and links
+// nothing. Over https it is a __Host- cookie, which a sibling host cannot set or overwrite;
+// that prefix requires Secure and the path "/", so both flavours use "/".
+const (
+	ssoLinkCookie       = "dc_sso_link"
+	ssoLinkSecureCookie = "__Host-dc_sso_link"
+)
+
+// SsoLinkCookieName is the name of the link's browser cookie on this instance.
+func (m *Manager) SsoLinkCookieName() string {
+	if m.ssoLinkCookieSecure() {
+		return ssoLinkSecureCookie
+	}
+	return ssoLinkCookie
+}
+
+func (m *Manager) ssoLinkCookieSecure() bool {
+	u, err := url.Parse(m.issuerUrl)
+	return err == nil && strings.EqualFold(u.Scheme, "https")
+}
+
+// linkBrowserBound is whether a link-kind state's return arrived in the browser that began it.
+//
+// 🔴 COEXISTENCE SHIM -- REMOVE IN v1.16. A state with no challenge was written by a release
+// that did not bind links (v1.14 and earlier), whose pods share the state bucket during a
+// rolling upgrade; it is completed as that release would have completed it. Every state this
+// release writes carries a challenge, so the window closes SsoStateTTL after the last older pod
+// stops serving beginSsoLink. v1.16 refuses a state without one.
+func linkBrowserBound(st ssoState, browserSecret string) bool {
+	if st.CodeChallenge == "" {
+		return true
+	}
+	return verifyPKCE(browserSecret, st.CodeChallenge)
+}
 
 // linkErrorClass is the `error` a link's provider return carries for a refusal outcome, or
 // "" for an outcome that keeps the sign-in's own class (the provider failing, a token that
@@ -116,6 +188,10 @@ func linkErrorClass(outcome string) string {
 		return linkErrorAlreadyLinked
 	case SsoOutcomeRefusedSystemRole:
 		return linkErrorNotAllowed
+	case SsoOutcomeRefusedLinkBrowser:
+		return linkErrorBrowser
+	case SsoOutcomeRefusedLinkStepUp:
+		return linkErrorStepUpRequired
 	}
 	return ""
 }
@@ -223,7 +299,15 @@ func (m *Manager) checkAddressForConnection(ctx context.Context, conn *iam.IdpCo
 // same lookup a sign-in by email uses, and it must be enabled and approved. An identity
 // already linked on it is refused. Every refusal but an unusable instance or a malformed
 // return address is a typed SsoLinkError.
-func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo, source string) (*SsoBegin, error) {
+//
+// The flow is bound to the browser that called this: the answer sets a short-lived HttpOnly
+// cookie on the response carrying ctx (gqlcore.SetResponseCookie), and the provider's return is
+// linked only when it brings that cookie back. A caller with no response to set it on is
+// refused, never answered with a flow that any browser could complete.
+//
+// An identity whose password was set by redeeming an invitation must also step up: reauth
+// carries the password again, and a code when the identity has a second factor (linkStepUp).
+func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo string, reauth SsoLinkReauth, source string) (*SsoBegin, error) {
 	if !m.SsoReady() {
 		return nil, ErrSsoUnavailable
 	}
@@ -288,9 +372,58 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo, sou
 			return nil, ErrSsoAlreadyLinked
 		}
 	}
+	// Last of the checks, so a request refused for another reason spends no password compare.
+	stepUp := false
+	if id.PasswordFromInvitation || reauth.Password != "" {
+		if err := m.linkStepUp(ctx, id, reauth, source); err != nil {
+			return nil, err
+		}
+		stepUp = true
+	}
+	secret, err := randomKey()
+	if err != nil {
+		return nil, ErrSsoUnavailable
+	}
+	if !gqlcore.SetResponseCookie(ctx, &http.Cookie{
+		Name: m.SsoLinkCookieName(), Value: secret, Path: "/", MaxAge: int(SsoStateTTL.Seconds()),
+		HttpOnly: true, Secure: m.ssoLinkCookieSecure(), SameSite: http.SameSiteLaxMode,
+	}) {
+		log.Error().Msg("beginSsoLink has no response to bind the browser with; refusing.")
+		return nil, ErrSsoUnavailable
+	}
+	sum := sha256.Sum256([]byte(secret))
 	return m.beginWithState(ctx, conn, ssoState{
 		Kind: ssoKindLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), StepUp: stepUp,
 	})
+}
+
+// linkStepUp is the fresh sign-in a link needs from an identity whose password was set by
+// redeeming an invitation. Such a password proves only that whoever chose it held a code a
+// tenant administrator also held, so the password session alone is not enough to attach a way
+// in through the address's own identity provider: the password is checked again here, with a
+// code from the second factor when one is enrolled (a TOTP or a recovery code, through the same
+// locks and budget as the self-service second-factor changes). A wrong password or code is one
+// refusal, ErrSsoLinkStepUpFailed; a throttle or an unavailable store passes through.
+func (m *Manager) linkStepUp(ctx context.Context, id *iam.Identity, reauth SsoLinkReauth, source string) error {
+	if reauth.Password == "" {
+		return ErrSsoLinkStepUpRequired
+	}
+	_, err := m.iam.ActiveMfaFactorFor(ctx, id.ID)
+	switch {
+	case errors.Is(err, iam.ErrMfaFactorNotFound):
+		err = m.checkPassword(ctx, id, reauth.Password)
+	case err != nil:
+		return err
+	case compactCode(reauth.MfaCode) == "":
+		return ErrSsoLinkMfaRequired
+	default:
+		err = m.reauthenticateWithCode(ctx, id, reauth.Password, reauth.MfaCode, source)
+	}
+	if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrMfaInvalidCode) {
+		return ErrSsoLinkStepUpFailed
+	}
+	return err
 }
 
 // finishLink completes a link-kind state: the provider has vouched for an account, and the
@@ -325,6 +458,12 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 	}
 	if len(id.SystemRoles) > 0 {
 		return finish(SsoOutcomeRefusedSystemRole, c.Email, nil)
+	}
+	// An invitation password links only after the step-up at the begin, judged on the identity
+	// as it is NOW: a begin without one (a release that did not ask for it, or an identity whose
+	// password came from an invitation meanwhile) links nothing.
+	if id.PasswordFromInvitation && !st.StepUp {
+		return finish(SsoOutcomeRefusedLinkStepUp, c.Email, nil)
 	}
 	if outcome, err := m.checkAddressForConnection(ctx, conn, c); outcome != "" || err != nil {
 		if err != nil {

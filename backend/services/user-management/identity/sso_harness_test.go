@@ -453,7 +453,16 @@ type ssoLanding struct {
 
 func (e *ssoEnv) callback(t *testing.T, connToken string, q url.Values) ssoLanding {
 	t.Helper()
+	return e.callbackIn(t, nil, connToken, q)
+}
+
+// callbackIn is callback in a browser that holds cookie (none when nil).
+func (e *ssoEnv) callbackIn(t *testing.T, cookie *http.Cookie, connToken string, q url.Values) ssoLanding {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, SsoCallbackPrefix+connToken+"?"+q.Encode(), nil)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
 	l := ssoLanding{Status: rec.Code}
@@ -469,6 +478,35 @@ func (e *ssoEnv) callback(t *testing.T, connToken string, q url.Values) ssoLandi
 		require.Equal(t, ssoTestReturnTo, u.Scheme+"://"+u.Host+u.Path, "the browser goes back only to the return page")
 	}
 	return l
+}
+
+// linkBegin is a begun self-service link and the binding cookie its begin set in the browser.
+type linkBegin struct {
+	*SsoBegin
+	Cookie *http.Cookie
+}
+
+// beginLink calls BeginSsoLink as the GraphQL handler does, with a response to set cookies
+// on, and returns the cookie it set (nil when it set none).
+func (e *ssoEnv) beginLink(ctx context.Context, token string, reauth SsoLinkReauth) (*linkBegin, error) {
+	h := http.Header{}
+	b, err := e.m.BeginSsoLink(dcgraphql.WithResponseCookies(ctx, h), token, ssoTestReturnTo, reauth, e.source())
+	var cookie *http.Cookie
+	for _, c := range (&http.Response{Header: h}).Cookies() {
+		cookie = c
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &linkBegin{SsoBegin: b, Cookie: cookie}, nil
+}
+
+// linkReturn plays the provider for (sub, email) on a begun link and returns the callback's
+// landing in the browser that holds cookie.
+func (e *ssoEnv) linkReturn(t *testing.T, b *linkBegin, cookie *http.Cookie, sub, email string) ssoLanding {
+	t.Helper()
+	state, code := e.op.authorize(b.AuthorizationURL, sub, email)
+	return e.callbackIn(t, cookie, "acme-idp", url.Values{"state": {state}, "code": {code}})
 }
 
 // signIn runs the whole flow for (sub, email) through connection connToken. It returns the

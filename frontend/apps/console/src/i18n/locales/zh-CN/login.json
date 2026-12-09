@@ -55,5 +55,7 @@
   "mfaRequired": "此租户要求使用双因素身份验证。请重新登录并输入验证器应用中的代码。",
   "mfaEnrollmentRequired": "此租户要求使用双因素身份验证。请在账号安全设置中完成设置，然后重新登录。",
   "sessionMfaRequired": "您的组织现已要求此租户使用双因素身份验证，因此您的会话已结束。请重新登录并输入验证器应用中的代码。",
-  "sessionMfaEnrollmentRequired": "您的组织现已要求此租户使用双因素身份验证，因此您的会话已结束。请登录，并在系统提示时设置验证器。"
+  "sessionMfaEnrollmentRequired": "您的组织现已要求此租户使用双因素身份验证，因此您的会话已结束。请登录，并在系统提示时设置验证器。",
+  "ssoLinkErrorBrowserMismatch": "关联在与发起时不同的浏览器中完成，因此未关联任何账户。请在此浏览器中重新开始关联。",
+  "ssoLinkErrorStepUpRequired": "关联此账户需要再次输入密码。请从用户菜单重新开始关联。"
 }

@@ -55,5 +55,7 @@
   "mfaRequired": "Este inquilino exige autenticación en dos pasos. Inicia sesión de nuevo e introduce el código de tu aplicación de autenticación.",
   "mfaEnrollmentRequired": "Este inquilino exige autenticación en dos pasos. Configúrala en los ajustes de seguridad de tu cuenta y vuelve a iniciar sesión.",
   "sessionMfaRequired": "Tu organización ahora exige autenticación en dos pasos para este inquilino, así que tu sesión terminó. Inicia sesión de nuevo e introduce el código de tu aplicación de autenticación.",
-  "sessionMfaEnrollmentRequired": "Tu organización ahora exige autenticación en dos pasos para este inquilino, así que tu sesión terminó. Inicia sesión y configura un autenticador cuando se te pida."
+  "sessionMfaEnrollmentRequired": "Tu organización ahora exige autenticación en dos pasos para este inquilino, así que tu sesión terminó. Inicia sesión y configura un autenticador cuando se te pida.",
+  "ssoLinkErrorBrowserMismatch": "La vinculación terminó en un navegador distinto del que la inició, así que no se vinculó nada. Vuelve a iniciar la vinculación en este navegador.",
+  "ssoLinkErrorStepUpRequired": "Para vincular esta cuenta hace falta tu contraseña de nuevo. Vuelve a iniciar la vinculación desde el menú de usuario."
 }

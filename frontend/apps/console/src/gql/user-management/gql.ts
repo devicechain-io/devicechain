@@ -52,6 +52,7 @@ type Documents = {
     "\n  mutation BeginSso($email: String, $connection: String, $returnTo: String!, $codeChallenge: String!) {\n    beginSso(\n      email: $email\n      connection: $connection\n      returnTo: $returnTo\n      codeChallenge: $codeChallenge\n    ) {\n      authorizationUrl\n    }\n  }\n": typeof types.BeginSsoDocument,
     "\n  mutation CompleteSso($code: String!, $codeVerifier: String!) {\n    completeSso(code: $code, codeVerifier: $codeVerifier) {\n      identityToken\n      expiresAt\n      superuser\n      memberships {\n        tenant\n        roles\n        ssoRequired\n      }\n    }\n  }\n": typeof types.CompleteSsoDocument,
     "\n  mutation BeginSsoLink($identityToken: String!, $returnTo: String!) {\n    beginSsoLink(identityToken: $identityToken, returnTo: $returnTo) {\n      authorizationUrl\n    }\n  }\n": typeof types.BeginSsoLinkDocument,
+    "\n  mutation BeginSsoLinkStepUp(\n    $identityToken: String!\n    $returnTo: String!\n    $password: String!\n    $mfaCode: String\n  ) {\n    beginSsoLink(\n      identityToken: $identityToken\n      returnTo: $returnTo\n      password: $password\n      mfaCode: $mfaCode\n    ) {\n      authorizationUrl\n    }\n  }\n": typeof types.BeginSsoLinkStepUpDocument,
     "\n  mutation SelectTenant($identityToken: String!, $tenant: String!) {\n    selectTenant(identityToken: $identityToken, tenant: $tenant) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": typeof types.SelectTenantDocument,
     "\n  query IdentityMemberships($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      roles\n      ssoRequired\n    }\n  }\n": typeof types.IdentityMembershipsDocument,
     "\n  mutation Refresh($refreshToken: String!) {\n    refresh(refreshToken: $refreshToken) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": typeof types.RefreshDocument,
@@ -106,6 +107,7 @@ const documents: Documents = {
     "\n  mutation BeginSso($email: String, $connection: String, $returnTo: String!, $codeChallenge: String!) {\n    beginSso(\n      email: $email\n      connection: $connection\n      returnTo: $returnTo\n      codeChallenge: $codeChallenge\n    ) {\n      authorizationUrl\n    }\n  }\n": types.BeginSsoDocument,
     "\n  mutation CompleteSso($code: String!, $codeVerifier: String!) {\n    completeSso(code: $code, codeVerifier: $codeVerifier) {\n      identityToken\n      expiresAt\n      superuser\n      memberships {\n        tenant\n        roles\n        ssoRequired\n      }\n    }\n  }\n": types.CompleteSsoDocument,
     "\n  mutation BeginSsoLink($identityToken: String!, $returnTo: String!) {\n    beginSsoLink(identityToken: $identityToken, returnTo: $returnTo) {\n      authorizationUrl\n    }\n  }\n": types.BeginSsoLinkDocument,
+    "\n  mutation BeginSsoLinkStepUp(\n    $identityToken: String!\n    $returnTo: String!\n    $password: String!\n    $mfaCode: String\n  ) {\n    beginSsoLink(\n      identityToken: $identityToken\n      returnTo: $returnTo\n      password: $password\n      mfaCode: $mfaCode\n    ) {\n      authorizationUrl\n    }\n  }\n": types.BeginSsoLinkStepUpDocument,
     "\n  mutation SelectTenant($identityToken: String!, $tenant: String!) {\n    selectTenant(identityToken: $identityToken, tenant: $tenant) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": types.SelectTenantDocument,
     "\n  query IdentityMemberships($identityToken: String!) {\n    identityMemberships(identityToken: $identityToken) {\n      tenant\n      roles\n      ssoRequired\n    }\n  }\n": types.IdentityMembershipsDocument,
     "\n  mutation Refresh($refreshToken: String!) {\n    refresh(refreshToken: $refreshToken) {\n      accessToken\n      refreshToken\n      expiresAt\n    }\n  }\n": types.RefreshDocument,
@@ -271,6 +273,10 @@ export function graphql(source: "\n  mutation CompleteSso($code: String!, $codeV
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation BeginSsoLink($identityToken: String!, $returnTo: String!) {\n    beginSsoLink(identityToken: $identityToken, returnTo: $returnTo) {\n      authorizationUrl\n    }\n  }\n"): typeof import('./graphql').BeginSsoLinkDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation BeginSsoLinkStepUp(\n    $identityToken: String!\n    $returnTo: String!\n    $password: String!\n    $mfaCode: String\n  ) {\n    beginSsoLink(\n      identityToken: $identityToken\n      returnTo: $returnTo\n      password: $password\n      mfaCode: $mfaCode\n    ) {\n      authorizationUrl\n    }\n  }\n"): typeof import('./graphql').BeginSsoLinkStepUpDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

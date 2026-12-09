@@ -640,12 +640,11 @@ func TestUserInitiatedLinkRequiresPasswordSid(t *testing.T) {
 	ia, err := e.m.Login(ctx, linkedEmail, "pw-1")
 	require.NoError(t, err)
 
-	begin := func(token string) (*SsoBegin, error) {
-		return e.m.BeginSsoLink(ctx, token, ssoTestReturnTo, e.source())
+	begin := func(token string) (*linkBegin, error) {
+		return e.beginLink(ctx, token, SsoLinkReauth{})
 	}
-	link := func(b *SsoBegin, sub, email string) ssoLanding {
-		state, code := e.op.authorize(b.AuthorizationURL, sub, email)
-		return e.callback(t, "acme-idp", url.Values{"state": {state}, "code": {code}})
+	link := func(b *linkBegin, sub, email string) ssoLanding {
+		return e.linkReturn(t, b, b.Cookie, sub, email)
 	}
 
 	// An attacker begins a link from THEIR session, then tricks a victim (different email)
@@ -721,7 +720,7 @@ func TestUserInitiatedLinkPicksTheConnectionByDomain(t *testing.T) {
 		return ia.IdentityToken
 	}
 	begin := func(token string) error {
-		_, err := e.m.BeginSsoLink(ctx, token, ssoTestReturnTo, e.source())
+		_, err := e.beginLink(ctx, token, SsoLinkReauth{})
 		return err
 	}
 
@@ -748,10 +747,9 @@ func TestUserInitiatedLinkPicksTheConnectionByDomain(t *testing.T) {
 	require.ErrorIs(t, begin(pat), ErrSsoLinkNoConnection)
 	_, err = e.m.UpdateIdpConnection(ctx, "acme-idp", &IdpConnectionUpdateRequest{Enabled: dcgraphql.OptionalBool{Set: true, Value: &on}})
 	require.NoError(t, err)
-	b, err := e.m.BeginSsoLink(ctx, pat, ssoTestReturnTo, e.source())
+	b, err := e.beginLink(ctx, pat, SsoLinkReauth{})
 	require.NoError(t, err)
-	state, code := e.op.authorize(b.AuthorizationURL, "sub-pat", linkedEmail)
-	l := e.callback(t, "acme-idp", url.Values{"state": {state}, "code": {code}})
+	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
 	require.True(t, l.Linked, "the domain's own connection links: %+v", l)
 
 	// Every refusal is typed for the client to branch on.
@@ -1177,7 +1175,7 @@ func TestSsoIsOffWithoutAPublicIssuerOrTheBuckets(t *testing.T) {
 	require.ErrorIs(t, err, ErrSsoUnavailable)
 	_, err = e.m.CreateIdpConnection(ctx, IdpConnectionInput{Token: "x", Name: "x", Kind: iam.IdpKindTenant, Issuer: e.op.url(), ClientID: "c"})
 	require.ErrorIs(t, err, ErrSsoNoPublicIssuer, "the administrator is told why")
-	res := e.m.HandleSsoCallback(ctx, "acme-idp", url.Values{"state": {"x"}})
+	res := e.m.HandleSsoCallback(ctx, "acme-idp", url.Values{"state": {"x"}}, "")
 	require.Empty(t, res.Location)
 	e.m.issuerUrl = issuer
 

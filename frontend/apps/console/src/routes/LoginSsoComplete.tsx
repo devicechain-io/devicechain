@@ -49,6 +49,8 @@ const LINK_ERROR_KEYS: Record<string, string> = {
   link_session_ended: 'ssoLinkErrorSessionEnded',
   link_already_linked: 'ssoLinkErrorAlreadyLinked',
   link_not_allowed: 'ssoLinkErrorNotAllowed',
+  link_browser_mismatch: 'ssoLinkErrorBrowserMismatch',
+  link_step_up_required: 'ssoLinkErrorStepUpRequired',
   idp_error: 'ssoErrorIdp',
 };
 

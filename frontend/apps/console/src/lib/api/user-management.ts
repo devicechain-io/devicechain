@@ -135,14 +135,62 @@ const BEGIN_SSO_LINK = graphql(`
   }
 `);
 
+// The same begin with the fresh sign-in an account whose password came from an invitation must
+// give (SSO_LINK_STEP_UP_REQUIRED / SSO_LINK_MFA_REQUIRED). A separate document, sent only with
+// a password: a server of the previous release does not know these arguments, and the plain
+// document above must keep working against it during an upgrade.
+const BEGIN_SSO_LINK_STEP_UP = graphql(`
+  mutation BeginSsoLinkStepUp(
+    $identityToken: String!
+    $returnTo: String!
+    $password: String!
+    $mfaCode: String
+  ) {
+    beginSsoLink(
+      identityToken: $identityToken
+      returnTo: $returnTo
+      password: $password
+      mfaCode: $mfaCode
+    ) {
+      authorizationUrl
+    }
+  }
+`);
+
 export interface BeginSsoLinkRequest {
   identityToken: string;
   returnTo: string;
+  /** The password again, for the step-up; leave out otherwise. */
+  password?: string;
+  /** A code from the authenticator, with the password, when the account has a second factor. */
+  mfaCode?: string;
 }
 
-/** The provider's authorization address to navigate the browser to, exactly as given. */
+/**
+ * The provider's authorization address to navigate the browser to, exactly as given. The
+ * response also sets the HttpOnly cookie that binds the link to this browser.
+ */
 export async function beginSsoLink(req: BeginSsoLinkRequest): Promise<string> {
-  const data = await gql('user-management', BEGIN_SSO_LINK, { ...req }, { anonymous: true });
+  if (req.password) {
+    const data = await gql(
+      'user-management',
+      BEGIN_SSO_LINK_STEP_UP,
+      {
+        identityToken: req.identityToken,
+        returnTo: req.returnTo,
+        password: req.password,
+        mfaCode: req.mfaCode || null,
+      },
+      { anonymous: true },
+    );
+    return data.beginSsoLink.authorizationUrl;
+  }
+  const data = await gql(
+    'user-management',
+    BEGIN_SSO_LINK,
+    { identityToken: req.identityToken, returnTo: req.returnTo },
+    { anonymous: true },
+  );
   return data.beginSsoLink.authorizationUrl;
 }
 

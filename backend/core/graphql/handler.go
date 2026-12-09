@@ -254,6 +254,8 @@ func (h *HttpHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), key, value))
 	}
 	r = r.WithContext(context.WithValue(r.Context(), contextRemoteAddrKey, requestSourceAddr(r)))
+	// The few resolvers that bind a browser set a cookie on this response (SetResponseCookie).
+	r = r.WithContext(WithResponseCookies(r.Context(), w.Header()))
 	// One memo per request, never shared with another (see Memoize).
 	r = r.WithContext(WithRequestMemo(r.Context()))
 

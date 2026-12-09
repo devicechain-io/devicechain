@@ -22,5 +22,10 @@
   "superuser": "Superusuario",
   "switchToTenant": "Cambiar de inquilino",
   "noTenantMemberships": "No tienes membresías de inquilino. Agrega una desde Identidades para acceder a un inquilino.",
-  "security": "Seguridad de la cuenta"
+  "security": "Seguridad de la cuenta",
+  "linkSsoStepUpExplain": "Tu contraseña se estableció al aceptar una invitación. Introdúcela de nuevo para vincular una cuenta.",
+  "linkSsoStepUpMfaExplain": "Introduce tu contraseña y un código de tu aplicación de autenticación para vincular una cuenta.",
+  "linkSsoPasswordLabel": "Contraseña",
+  "linkSsoMfaCodeLabel": "Código del autenticador",
+  "linkSsoErrorStepUpFailed": "La contraseña o el código no son correctos."
 }
