@@ -27,7 +27,7 @@ ALTER TABLE ONLY "event-management".replay_coverage_owners
 ALTER TABLE ONLY "event-management".replay_coverage_proofs
  ADD CONSTRAINT replay_coverage_proofs_pkey PRIMARY KEY (tenant_id, owner, route_key);
 ALTER TABLE ONLY "event-management".replay_coverage_replica_routes
- ADD CONSTRAINT replay_coverage_replica_routes_pkey PRIMARY KEY (tenant_id, owner, replica, route_key);
+ ADD CONSTRAINT replay_coverage_replica_routes_pkey PRIMARY KEY (tenant_id, owner, replica, route_key, hooked);
 ALTER TABLE ONLY "event-management".replay_coverage_replicas
  ADD CONSTRAINT replay_coverage_replicas_pkey PRIMARY KEY (tenant_id, owner, replica);
 ALTER TABLE ONLY "event-management".replay_coverage_routes
@@ -312,7 +312,8 @@ CREATE TABLE "event-management".replay_coverage_replica_routes (
  replica character varying(200) NOT NULL,
  route_key character varying(200) NOT NULL,
  class character varying(64) NOT NULL,
- bypassable boolean NOT NULL
+ bypassable boolean NOT NULL,
+ hooked boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "event-management".replay_coverage_replicas (
  tenant_id character varying(128) NOT NULL,
