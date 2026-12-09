@@ -315,6 +315,16 @@ cmd_skew() {
     --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" --dev-allow-egress "$ip" 2>&1 | scrub
   own_instance
   ensure_clients
+  # K0 and K1 run every caller on the baseline image, so the judge requires the baseline's own
+  # mint sites on those legs, dumped from the source upgrade-rig built the baseline from.
+  [[ -f "$out/upgrade/src/go.work" ]] || fail "no baseline source at $out/upgrade/src to dump its mint sites from"
+  (cd "$out/upgrade/src/backend/core" &&
+    DC_MINT_SITES_OUT="$(winpath "$out/baseline-sites.json")" go test ./test -run '^TestServiceMintSitesDump$' -count=1)
+  jq -e 'type == "array" and length > 0' "$out/baseline-sites.json" >/dev/null ||
+    fail "the $baseline mint site dump is empty"
+  # share_links is the tokceil-rig.sh global that share_links_ready and driver_job read.
+  # shellcheck disable=SC2034
+  if [[ "$baseline_has_share_links" == false ]]; then share_links=0; fi
   areas="$(exercise_areas)"
   old_images="$(deployment_images "$areas")"
   [[ "$(ns get deploy user-management -o jsonpath='{.spec.replicas}')" == 1 ]] ||
@@ -360,6 +370,11 @@ cmd_skew() {
   wait_ready_images "$k1" K1-mode-rollout
   record_driver_leg K1-enforce enforce "$k1" fresh
 
+  # From K2 on dashboard-management runs HEAD, on the HEAD values, which name the rig tenant.
+  # shellcheck disable=SC2034
+  share_links=1
+  share_links_ready
+
   # The old image is the only changed field in the identity pod template here.
   # Restore observe for a baseline that already ships the mode setting.
   ns set env deploy/user-management DC_SERVICE_TOKEN_CEILING_MODE=observe
@@ -376,10 +391,11 @@ cmd_skew() {
   record_driver_leg K4-refresh observe "$head_images" refresh
   enforce_legs K4-enforce "$tag" "$head_images"
   jq -s --arg baseline "$baseline" --argjson grants "$baseline_has_grants" --argjson mode "$baseline_has_mode" \
-    --slurpfile s9 "$out/s9.json" '
+    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" '
       {required_legs: ["K0", "K1-observe", "K1-enforce", "K2", "K3", "K4-fresh", "K4-refresh",
                        "K4-enforce", "N1", "N2", "N3"],
-       skew: {$baseline, baseline_has_grants: $grants, baseline_has_mode: $mode, s9: $s9[0]}, legs: .}
+       skew: {$baseline, baseline_has_grants: $grants, baseline_has_mode: $mode, s9: $s9[0],
+              baseline_sites: $bsites[0]}, legs: .}
   ' "$out"/{K0,K1-observe,K1-enforce,K2-checked,K3,K4-fresh,K4-refresh,K4-enforce,N1,N2,N3}.leg.json >"$out/record.json"
   exercise_judge "$out/record.json"
 }

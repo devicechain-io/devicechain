@@ -384,6 +384,9 @@ cmd_down() {
 
 out="" sites="" area_json="" batch_root="" leg_start="" sampler_pid="" probe_job="" scaled_from=""
 watch_pid="" watch_marker="" overlap_restore=""
+# share_links=0 only while skew's dashboard-management runs a baseline without share links: the
+# seed then skips share_links_ready and the drivers skip the share-link path.
+share_links=1
 declare -a stopped_callers=() caller_replicas=()
 judged_status=""
 
@@ -876,6 +879,7 @@ spec:
           env:
             - {name: DC_INSTANCE, value: "$instance"}
             - {name: NATS_CA, value: /nats/ca.crt}
+            - {name: DC_TOKCEIL_SHARE_LINKS, value: "$share_links"}
             - name: SU_PASSWORD
               valueFrom: {secretKeyRef: {name: dci-$instance-superuser, key: password}}
           volumeMounts:
@@ -986,6 +990,10 @@ run_drivers() { # <leg>
 # fails here by name instead of turning into a GAP for those two grant sets.
 share_links_ready() {
   local tenants proxies
+  if [[ "$share_links" == 0 ]]; then
+    say 'share links not checked: dashboard-management runs a baseline without them'
+    return 0
+  fi
   tenants="$(ns get deploy dashboard-management -o json | jq -r '
     [.spec.template.spec.containers[] | select(.name == "dashboard-management") | .env[]? |
      select(.name == "DC_DASHBOARD_SHARE_LINK_TENANTS") | .value][0] // ""')"
