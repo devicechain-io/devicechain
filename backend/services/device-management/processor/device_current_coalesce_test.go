@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -265,6 +266,56 @@ func TestDeviceCurrentTenantReadCap(t *testing.T) {
 	require.Equal(t, 9, reads.maxPerTenant)
 	require.Equal(t, 2, reads.immediateReads)
 	require.Equal(t, 2*time.Millisecond, reads.coalesceWait)
+}
+
+// A tenant holding its checks to gather devices could not have started a read, so a slot given to
+// another tenant meanwhile does not pass it over. The pod's cap is 7: tenant h runs its two first
+// reads and holds a check, and tenants b..f run one read each. Four times b's read returns and b's
+// next check takes the slot while h holds. Then h's hold ends and a quiet tenant asks: the next
+// freed slot goes to the quiet tenant, which runs no read, not to h, which was never passed over.
+func TestAHeldTenantIsNotPassedOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(7)
+		// Every read here returns in no time but c's, which takes the hold: the latency gate
+		// would close on it. The gate is not what this test is about.
+		reads.latencyHeadroom = math.Inf(1)
+
+		running, checks := startImmediate(t, reads, source, "h", 1)
+		others := map[string]heldTokenRead{}
+		for i, tenant := range []string{"b", "c", "d", "e", "f"} {
+			id := uint(10 * (i + 1))
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, id, "tok")))
+			others[tenant] = source.next(t, tenant, id)
+		}
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("h", 3, "tok")))
+		source.noneStarted(t, "the pod is full and h holds")
+
+		nextB := uint(100)
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("b", nextB, "tok")))
+		synctest.Wait()
+		for range deviceCurrentMaxBypass {
+			close(others["b"].finish)
+			others["b"] = source.next(t, "b", nextB)
+			nextB++
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("b", nextB, "tok")))
+			synctest.Wait()
+		}
+
+		time.Sleep(reads.coalesceWait) // h's hold ends; the pod is still full
+		synctest.Wait()
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("quiet", 500, "tok")))
+		source.noneStarted(t, "the pod is full")
+		close(others["c"].finish)
+		quiet := source.next(t, "quiet", 500)
+		delete(others, "c")
+		for _, r := range others {
+			running = append(running, r)
+		}
+		finishAll(t, source, append(running, quiet), checks)
+	})
 }
 
 // 🔴 NO FURTHER READS WHILE THE DATABASE QUEUES. Reads that return in 1ms set the floor; with
