@@ -137,6 +137,11 @@ type ssoCode struct {
 	// THAT link only, so an unlink and relink in the minute between them starts none. Zero in a
 	// code written by a build that predates it, which takes whichever link the identity holds.
 	LinkID uint `json:"link_id,omitempty"`
+	// Epoch is the identity's session epoch at the callback. A rotation in the minute before the
+	// code is redeemed (sign out everywhere, a password reset, a disable, a delete and re-create
+	// of the address) ends every sign-in of the identity, so it ends this one before it starts.
+	// Empty in a code written by a build that predates it, which is not checked.
+	Epoch string `json:"epoch,omitempty"`
 	// Authorize carries the pending request from an authorize-kind state to its resume.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
 }
@@ -633,12 +638,28 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			return finish(refused, claims.Email, nil)
 		}
 	}
-	id, outcome, err := m.resolveSsoIdentity(ctx, conn, claims)
+	id, resolved, outcome, err := m.resolveSsoIdentity(ctx, conn, claims)
 	if err != nil {
 		log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not resolve an identity.")
 		return finish(SsoOutcomeServerError, claims.Email, nil)
 	}
 	if outcome != "" {
+		return finish(outcome, claims.Email, nil)
+	}
+	// The link the subject was resolved through must still stand before the provider's groups
+	// change anything, and again before the code is written (below).
+	linkStands := func() string {
+		stands, err := m.iam.IdentityLinkStands(ctx, resolved.ID, id.ID, conn.ID)
+		if err != nil {
+			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the identity's link.")
+			return SsoOutcomeServerError
+		}
+		if !stands {
+			return SsoOutcomeRefusedLinkRequired
+		}
+		return ""
+	}
+	if outcome := linkStands(); outcome != "" {
 		return finish(outcome, claims.Email, nil)
 	}
 	// Rule E: the managed memberships follow the provider's groups at every sign-in.
@@ -648,23 +669,20 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			return finish(SsoOutcomeServerError, claims.Email, nil)
 		}
 	}
-	// The code records the link of the SUBJECT the provider vouched for, read by that subject:
-	// not whatever link the identity holds on the connection now, which an unlink and relink
-	// to another account since the subject was resolved would make someone else's.
-	link, err := m.iam.LinkBySubject(ctx, conn.ID, claims.Subject)
-	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && link.IdentityID != id.ID {
-		return finish(SsoOutcomeRefusedLinkRequired, claims.Email, nil)
+	// The code records the EXACT link the subject was resolved through, and that link must
+	// still stand: an unlink since then -- followed by a relink to another account, or to the
+	// same one, which is a new row -- refuses the sign-in rather than carrying it onto the
+	// replacement.
+	if outcome := linkStands(); outcome != "" {
+		return finish(outcome, claims.Email, nil)
 	}
-	if err != nil {
-		log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the identity's link.")
-		return finish(SsoOutcomeServerError, claims.Email, nil)
-	}
+	link := resolved
 	code, err := randomKey()
 	if err != nil {
 		return finish(SsoOutcomeServerError, claims.Email, nil)
 	}
 	rec, _ := json.Marshal(ssoCode{
-		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID,
+		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID, Epoch: id.SessionEpoch,
 		CodeChallenge: st.CodeChallenge, Anchor: time.Now().UTC(), Authorize: st.Authorize,
 	})
 	if _, err := m.ssoCodesKV.Create(code, rec); err != nil {
@@ -728,7 +746,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 		return nil, ErrSsoCodeInvalid
 	}
 	id, err := m.iam.IdentityByEmail(ctx, rec.Email)
-	if err != nil || !id.Enabled {
+	if err != nil || !id.Enabled || rec.Epoch != "" && rec.Epoch != id.SessionEpoch {
 		return nil, ErrSsoCodeInvalid
 	}
 	// A link resolves its identity by subject, not by address, so it can still name an
