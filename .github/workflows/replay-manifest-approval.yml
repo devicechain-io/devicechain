@@ -39,6 +39,13 @@
 # reads this run's own review record and refuses unless a required reviewer approved this
 # attempt's deployment.
 #
+# Name the release maintainer as an individual (User) required reviewer, not a team: the record
+# says who approved, and this job cannot read a team's membership with its token, so an
+# environment that names any team as a required reviewer is refused rather than half-checked.
+# And the record does not say which attempt an approval belongs to, so every approval of the run
+# is judged against the reviewers configured NOW: after the required reviewer changes, re-running
+# an attempt that the previous reviewer approved is refused -- dispatch a fresh run instead.
+#
 # Jobs are split by blast radius, as in release.yml: only `approve` holds `id-token: write`,
 # and it runs nothing but gh, jq and cosign; only `attach` can write to the Release.
 
@@ -175,6 +182,16 @@ jobs:
           # by a required reviewer -- one approval per attempt, since an earlier attempt's
           # approval stays in the record and must not admit a later one. A run whose gate was
           # never reached on some attempt is refused; dispatch a fresh run.
+          #
+          # Only individual reviewers can be matched against the record: it names the user who
+          # approved, and this token cannot read a team's members. A team among the required
+          # reviewers is refused here, by name, rather than every approval from it being
+          # discarded below as "not a required reviewer".
+          teams="$(jq -r '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | select(.type != "User") | "\(.type):\(.reviewer.slug // .reviewer.name // .reviewer.login // "?")"] | join(", ")' <<<"$settings")"
+          if [ -n "$teams" ]; then
+            echo "::error::the $ENVIRONMENT environment names $teams as a required reviewer; this job can match an approval only to an individual reviewer -- name the release maintainer as a User reviewer instead"
+            exit 1
+          fi
           who="$(jq -c '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | select(.type == "User") | .reviewer.login]' <<<"$settings")"
           if ! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")"; then
             echo "::error::this run's deployment review record cannot be read"
@@ -182,7 +199,7 @@ jobs:
           fi
           approved="$(jq --arg env "$ENVIRONMENT" --argjson who "$who"             '[.[] | select(.state == "approved" and any(.environments[]?; .name == $env) and (.user.login as $u | $who | index($u) != null))] | length' <<<"$record")"
           if [ "$approved" -lt "$GITHUB_RUN_ATTEMPT" ]; then
-            echo "::error::this run records $approved approval(s) of $ENVIRONMENT by a required reviewer for $GITHUB_RUN_ATTEMPT attempt(s); this job was not admitted by a review"
+            echo "::error::this run records $approved approval(s) of $ENVIRONMENT by a required reviewer for $GITHUB_RUN_ATTEMPT attempt(s); this job was not admitted by a review. Approvals are not tied to an attempt, so they are judged against the required reviewers configured now: if an attempt never reached the gate, or the required reviewer changed since an earlier attempt was approved, dispatch a fresh run"
             exit 1
           fi
           echo "$ENVIRONMENT: $reviewers required reviewer(s), no administrator bypass, deployments limited to tag:v*, approved by $(jq -r --arg env "$ENVIRONMENT" '[.[] | select(.state == "approved" and any(.environments[]?; .name == $env)) | .user.login] | unique | join(", ")' <<<"$record")" >> "$GITHUB_STEP_SUMMARY"
