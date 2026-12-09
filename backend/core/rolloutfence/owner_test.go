@@ -181,6 +181,12 @@ func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t
 		// opens no ledger, reads no floor and gates no write. Its controls are the refusal
 		// matrix in cli/replaymanifest/verify_test.go.
 		"cli/replaymanifest/verify.go": true,
+		// The release pipeline's manifest generator and its command read the area list, the
+		// protocol levels and the manifest encoding; they open no ledger, read no floor and
+		// gate no write. Their controls are cli/replaymanifest/generate_test.go and
+		// cmd/replaymanifest/main_test.go.
+		"cli/replaymanifest/generate.go":                true,
+		"cli/replaymanifest/cmd/replaymanifest/main.go": true,
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

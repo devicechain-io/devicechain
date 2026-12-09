@@ -68,6 +68,7 @@ backend/cli/internal/installtui/brand/brand_test.go
 backend/cli/internal/installtui/dependency_policy_test.go
 backend/cli/product/bundle.go
 backend/cli/product/documents_test.go
+backend/cli/replaymanifest/workflows_test.go
 backend/cli/sim/handshake_lockstep_test.go
 backend/core/backupset/backupset_test.go
 backend/core/blob/blob.go
