@@ -81,6 +81,11 @@ func allocatedPerDecode(t *testing.T, frame []byte) (uint64, error) {
 // the bytes a peer actually sent, for a packet just inside the property budget and for a packet
 // that fills the 1 MiB wire cap with properties.
 func TestDecodeAllocationBoundedByWireSize(t *testing.T) {
+	if raceEnabled {
+		// The bound is enforced by the ordinary test run. Under the race detector, TotalAlloc
+		// also counts the detector's own bookkeeping and the sync.Pool entries it discards.
+		t.Skip("heap allocation is not measurable under the race detector")
+	}
 	pair := []byte{packets.PropUser, 0, 1, 'k', 0, 1, 'v'}
 	cases := map[string][]byte{
 		"many small properties at the cap": connectFrame(bytes.Repeat(pair, maxPacketUserProperties)),
