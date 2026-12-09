@@ -114,6 +114,17 @@ func TestReadAssetsRefusals(t *testing.T) {
 			require.Zero(t, got)
 		})
 	}
+	// An asset that is there but cannot be read (here a directory where the file should be) is
+	// the local copy's failure, not the release's: never ErrRefused.
+	t.Run("unreadable "+ManifestAsset, func(t *testing.T) {
+		dir := copyReal(t, ManifestAsset)
+		require.NoError(t, os.Mkdir(filepath.Join(dir, ManifestAsset), 0o700))
+		got, err := ReadAssets(dir)
+		require.ErrorIs(t, err, ErrAssetUnreadable)
+		require.NotErrorIs(t, err, ErrRefused)
+		require.ErrorContains(t, err, ManifestAsset)
+		require.Zero(t, got)
+	})
 	t.Run("oversized bundle", func(t *testing.T) {
 		dir := copyReal(t, "")
 		require.NoError(t, os.WriteFile(filepath.Join(dir, ApprovalAsset), []byte(strings.Repeat(" ", MaxBundleBytes+1)), 0o600))

@@ -34,7 +34,11 @@ type fencePod struct {
 type fenceInventory struct {
 	kube      kubernetes.Interface
 	checkHeld func(context.Context) error
-	pods      []fencePod
+	// confirmHeld asks the API server and fails on any answer short of "still ours", a
+	// transient failure included (Claim.ConfirmHeld). A judgment a command reports as its
+	// verdict is confirmed with it; checkHeld is the step fence.
+	confirmHeld func(context.Context) error
+	pods        []fencePod
 }
 
 const (

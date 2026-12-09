@@ -90,18 +90,22 @@ func ReadAssets(dir string) (Assets, error) {
 	return Assets{Manifest: manifest, Publication: bundles[0], Approval: bundles[1]}, nil
 }
 
+// ErrAssetUnreadable wraps a failure to read an asset that is there (permissions, I/O). It is
+// not ErrRefused: it says nothing about the release's manifest, only about the local copy.
+var ErrAssetUnreadable = errors.New("replay manifest asset unreadable")
+
 func readBounded(dir, name string, limit int) ([]byte, error) {
 	f, err := os.Open(filepath.Join(dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, refused("%s is missing from %s", name, dir)
 	}
 	if err != nil {
-		return nil, refused("%s: %v", name, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrAssetUnreadable, name, err)
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
-		return nil, refused("%s: %v", name, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrAssetUnreadable, name, err)
 	}
 	if len(raw) > limit {
 		return nil, refused("%s is larger than %d bytes", name, limit)

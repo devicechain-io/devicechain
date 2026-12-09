@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +138,8 @@ type replayRunCase struct {
 	inst     *dcv1beta1.Instance
 	manifest func(string) (replaymanifest.Verified, error)
 	held     func(context.Context) error
+	// confirm is the final, confirming lease check; nil uses held.
+	confirm  func(context.Context) error
 	released []string // the releases the manifest loader was asked for
 	probes   []replayProbe
 }
@@ -172,7 +175,11 @@ func newReplayRunCase() *replayRunCase {
 
 func (c *replayRunCase) run(t *testing.T) (ReplayPreflightResult, error) {
 	t.Helper()
-	inventory := &fenceInventory{kube: c.kube, checkHeld: c.held}
+	confirm := c.confirm
+	if confirm == nil {
+		confirm = c.held
+	}
+	inventory := &fenceInventory{kube: c.kube, checkHeld: c.held, confirmHeld: confirm}
 	return runReplayPreflight(t.Context(), c.inst, replayPreflightDeps{
 		kube: c.kube, ledger: c.ledger, inventory: inventory, manifest: c.manifest, probes: c.probes,
 	})
@@ -452,6 +459,45 @@ func TestReplayPreflightRunRechecksTheLeaseLast(t *testing.T) {
 	}
 	if checks < 2 {
 		t.Fatalf("lease checked %d times, want during the inventory and again last", checks)
+	}
+}
+
+// The last lease check CONFIRMS: an API server that does not answer it fails the preflight,
+// even while the step fence (which falls back to the renewal loop) would carry on.
+func TestReplayPreflightRunUnconfirmedLeaseIsNoVerdict(t *testing.T) {
+	c := newReplayRunCase()
+	unanswered := errors.New("confirming this run still holds the cluster lock: 500")
+	c.confirm = func(context.Context) error { return unanswered }
+	got, err := c.run(t)
+	if !errors.Is(err, unanswered) {
+		t.Fatalf("err = %v, want the unconfirmed lease", err)
+	}
+	if len(got.Blockers) != 0 || got.Release != "" {
+		t.Fatalf("a verdict survived the unconfirmed lease: %+v", got)
+	}
+
+	// A preflight under the lease that was wired with no confirming check refuses too.
+	c = newReplayRunCase()
+	c.probes = passingReplayProbes()
+	got, err = runReplayPreflight(t.Context(), c.inst, replayPreflightDeps{
+		kube: c.kube, ledger: c.ledger, inventory: &fenceInventory{kube: c.kube, checkHeld: c.held},
+		manifest: c.manifest, probes: c.probes,
+	})
+	if err == nil || got.Ready {
+		t.Fatalf("err = %v ready = %v, want a lease nobody confirmed refused", err, got.Ready)
+	}
+}
+
+// An asset the operator's copy cannot read is an operational failure, not a refusal of the
+// release's manifest: the exit code must not say the release was refused.
+func TestReplayPreflightRunUnreadableAssetsAreNotARefusal(t *testing.T) {
+	c := newReplayRunCase()
+	c.manifest = func(string) (replaymanifest.Verified, error) {
+		return replaymanifest.Verified{}, fmt.Errorf("%w: replay-manifest.json: permission denied", replaymanifest.ErrAssetUnreadable)
+	}
+	_, err := c.run(t)
+	if err == nil || errors.Is(err, ErrReplayManifestRefused) {
+		t.Fatalf("err = %v, want an operational failure that is not a manifest refusal", err)
 	}
 }
 

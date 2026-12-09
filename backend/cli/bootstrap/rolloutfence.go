@@ -181,36 +181,78 @@ func withRolloutFence(ctx context.Context, instance, kubeContext string, write, 
 	if err := RefuseInstanceOnAnotherCluster(instance, binding, uid); err != nil {
 		return err
 	}
-	inventory := &fenceInventory{kube: typed}
+	return runFenceSession(ctx, fenceSession{
+		dyn: dyn, typed: typed, kubeContext: binding.KubeContext, namespace: operator.Namespace,
+		openLedger: func(ctx context.Context, inst *dcv1beta1.Instance, fn func(*rolloutfence.Ledger) error) error {
+			rec, err := readInstallRecord(ctx, typed, uid)
+			if err != nil {
+				return err
+			}
+			if activate {
+				if err := activateRolloutFence(ctx, typed, instance, binding.KubeContext, rec.Outputs.Rdb); err != nil {
+					return err
+				}
+			}
+			return withFenceOperatorLogin(ctx, binding.KubeContext, dyn, typed, inst, rec.Outputs.Rdb, fn)
+		},
+	}, instance, write, run)
+}
+
+// fenceSession is what a fence command runs against once its cluster is resolved: the clients,
+// the operator namespace the instance operation lease lives in, and how the instance's fence
+// ledger is opened (the install record, the activation a raise performs, the operator login).
+type fenceSession struct {
+	dyn         dynamic.Interface
+	typed       kubernetes.Interface
+	kubeContext string
+	namespace   func() (string, error)
+	openLedger  func(context.Context, *dcv1beta1.Instance, func(*rolloutfence.Ledger) error) error
+}
+
+// runFenceSession takes the instance operation lease when write is set, reads the instance
+// declaration, and runs fn against the fence ledger.
+//
+// 🔴 A LEASE THAT CANNOT BE GIVEN BACK IS THE COMMAND'S FAILURE. The lease is released before the
+// command reports anything, and a release the API server refused (rather than a lease another
+// operator has since reclaimed, which is left alone) is joined into the error: a verdict printed
+// over a stranded lease would send the next operator down the reclaim path without saying why.
+func runFenceSession(ctx context.Context, s fenceSession, instance string, write bool,
+	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
+) (err error) {
+	inventory := &fenceInventory{kube: s.typed}
 	if write {
-		ns, err := operator.Namespace()
-		if err != nil {
-			return err
+		ns, nerr := s.namespace()
+		if nerr != nil {
+			return nerr
 		}
-		claim, err := AcquireClaim(ctx, typed, ns, instance, binding.KubeContext)
-		if err != nil {
-			return err
+		claim, cerr := AcquireClaim(ctx, s.typed, ns, instance, s.kubeContext)
+		if cerr != nil {
+			return cerr
 		}
-		defer giveBackUpgradeClaim(ctx, claim)
+		// The release joins into the NAMED result: nothing in this block may shadow err.
+		defer func() {
+			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if rerr := claim.ReleaseChecked(release); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("giving back the instance operation lease: %w", rerr))
+			}
+		}()
 		inventory.checkHeld = claim.CheckHeld
+		inventory.confirmHeld = claim.ConfirmHeld
 	}
-	inst, err := readInstanceCR(ctx, dyn, instance)
+	inst, err := readInstanceCR(ctx, s.dyn, instance)
 	if err != nil {
 		return err
+	}
+	// readInstanceCR answers nil, nil for a declaration that is not there: nothing below may
+	// dereference it.
+	if inst == nil {
+		return fmt.Errorf("instance %q has no declaration on this cluster (kube context %q)", instance, s.kubeContext)
 	}
 	if write && inst.DeletionTimestamp != nil {
 		return fmt.Errorf("instance %q is being deleted", instance)
 	}
-	rec, err := readInstallRecord(ctx, typed, uid)
-	if err != nil {
-		return err
-	}
-	if activate {
-		if err := activateRolloutFence(ctx, typed, instance, binding.KubeContext, rec.Outputs.Rdb); err != nil {
-			return err
-		}
-	}
-	return withFenceOperatorLogin(ctx, binding.KubeContext, dyn, typed, inst, rec.Outputs.Rdb, func(ledger *rolloutfence.Ledger) error {
+	return s.openLedger(ctx, inst, func(ledger *rolloutfence.Ledger) error {
 		return run(inst, ledger, inventory)
 	})
 }

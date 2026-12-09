@@ -78,6 +78,12 @@ func TestReplayPreflightCommandExitCodes(t *testing.T) {
 
 	_, err = runReplayPreflightCommand(t, bootstrap.ReplayPreflightResult{}, nil, "-o", "yaml")
 	require.Equal(t, 2, exitCode(err))
+
+	// Cobra refuses these before RunE runs; they are still invalid arguments.
+	_, err = runReplayPreflightCommand(t, bootstrap.ReplayPreflightResult{}, nil, "--bogus=true")
+	require.Equal(t, 2, exitCode(err))
+	_, err = runReplayPreflightCommand(t, bootstrap.ReplayPreflightResult{}, nil, "extra")
+	require.Equal(t, 2, exitCode(err))
 }
 
 func TestReplayPreflightCommandRequiresTheManifestDirectory(t *testing.T) {
