@@ -140,6 +140,10 @@ var (
 	// OcspMetrics are the OCSP check's series, built once on the initialize path: the start path
 	// may run again after a failed start, and a second registration would panic.
 	OcspMetrics *processor.OcspMetrics
+	// MQTT5DoorDropped counts the MQTT 5 Preview's authorization requests answered without a
+	// credential decision, by reason. Built once on the initialize path like the rest; with the
+	// Preview off it is never handed to the responder and holds no series.
+	MQTT5DoorDropped *prometheus.CounterVec
 
 	// AlarmEventDrain relays committed alarm transitions from their outbox until the broker
 	// acknowledges them, one replica at a time (model/alarm_event_outbox.go); the gauges
@@ -333,6 +337,8 @@ func buildMetrics() {
 	CalloutMetrics = processor.NewCalloutMetrics(Microservice)
 	IssuerPinMetrics = processor.NewIssuerPinMetrics(Microservice)
 	OcspMetrics = processor.NewOcspMetrics(Microservice)
+	MQTT5DoorDropped = Microservice.NewCounterVec("callout_mqtt5_door_dropped_total",
+		"MQTT 5 Preview authorization requests answered without a credential decision, by reason.", []string{"reason"})
 	buildTrustAnchorExpiryGauge()
 	GeoFencePublishFails = Microservice.NewCounter(
 		"geofence_set_publish_failures_total",
@@ -1707,8 +1713,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if CalloutResponder == nil {
 			return errors.New("MQTT 5 Preview requires the device auth callout")
 		}
-		CalloutResponder.WithFrontendDropCounter(Microservice.NewCounterVec("callout_mqtt5_door_dropped_total",
-			"MQTT 5 Preview authorization requests answered without a credential decision, by reason.", []string{"reason"}))
+		CalloutResponder.WithFrontendDropCounter(MQTT5DoorDropped)
 		return CalloutResponder.ServeFrontend(seed, frontendPublic)
 	}); err != nil {
 		if CalloutResponder != nil {
