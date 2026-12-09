@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,7 +63,18 @@ type Client struct {
 	instance string
 	owner    Owner
 	replica  Replica
+
+	// Census and Depart for one tenant run one at a time, and once this replica has departed a
+	// tenant it takes no further census for it. Otherwise a renewal racing the departure (in
+	// flight, or retrying an unavailable ledger) lands after it and the ledger holds the departed
+	// process again: its lease lapses and it blocks its owner's coverage until the quarantine.
+	mu       sync.Mutex
+	gates    map[string]chan struct{}
+	departed map[string]bool
 }
+
+// ErrDeparted refuses a census for a tenant this replica has already departed.
+var ErrDeparted = errors.New("replay coverage: this replica has departed the tenant")
 
 // LoadActivatedClient is how an owner loads its client at startup. It returns nil (and the owner
 // calls nothing) while failed-event replay is locked off, whatever the environment says; once
@@ -215,6 +227,14 @@ func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int
 		}
 		wire = append(wire, wireRoute(route))
 	}
+	release, err := c.hold(ctx, tenant)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	if c.hasDeparted(tenant) {
+		return 0, ErrDeparted
+	}
 	return c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Replica: c.replica.Name,
 		Incarnation: c.replica.Incarnation, Routes: wire})
 }
@@ -223,9 +243,54 @@ func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int
 // stopped serving every route it declared (at shutdown, once its sources are stopped): the routes
 // no other replica declares leave the inventory with it. A replica that never departs is held
 // until its lease runs out, and then blocks its owner's coverage (see ReplicaLease).
+// Once Depart has been called for a tenant, Census for it returns ErrDeparted, whether or not the
+// departure was confirmed: the replica has stopped serving, so no later census can be true.
 func (c *Client) Depart(ctx context.Context, tenant string) (int64, error) {
+	release, err := c.hold(ctx, tenant)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	c.mu.Lock()
+	if c.departed == nil {
+		c.departed = map[string]bool{}
+	}
+	c.departed[tenant] = true
+	c.mu.Unlock()
 	return c.call(ctx, PathDepart, tenant, DepartRequest{Tenant: tenant, Replica: c.replica.Name,
 		Incarnation: c.replica.Incarnation})
+}
+
+// hold waits for the tenant's census/depart turn, until ctx ends.
+func (c *Client) hold(ctx context.Context, tenant string) (func(), error) {
+	if err := core.ValidateToken(tenant); err != nil {
+		return nil, fmt.Errorf("%w: tenant: %w", ErrInvalidRoute, err)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, ErrNoDeadline
+	}
+	c.mu.Lock()
+	if c.gates == nil {
+		c.gates = map[string]chan struct{}{}
+	}
+	gate := c.gates[tenant]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		c.gates[tenant] = gate
+	}
+	c.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+	}
+}
+
+func (c *Client) hasDeparted(tenant string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.departed[tenant]
 }
 
 func (c *Client) call(ctx context.Context, path, tenant string, body any) (int64, error) {
