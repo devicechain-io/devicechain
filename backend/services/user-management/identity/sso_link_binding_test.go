@@ -464,7 +464,10 @@ func TestSsoRedemptionRefusesAnEpochRotatedWhileRecording(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, e.store.RotateSessionEpoch(ctx, id))
 	}))
+	before := sessionKeysFor(t, e.m.refreshKV, linkedEmail)
 	_, err := e.m.CompleteSso(ctx, l.Code, verifier)
 	require.True(t, fired.Load(), "the rotation was never staged")
 	require.ErrorIs(t, err, ErrSsoCodeInvalid)
+	// The refused redemption leaves no session record for "sign out everywhere" to count.
+	require.ElementsMatch(t, before, sessionKeysFor(t, e.m.refreshKV, linkedEmail))
 }

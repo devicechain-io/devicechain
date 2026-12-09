@@ -125,6 +125,9 @@ type mfaEnv struct {
 	*sessionEnv
 	challenges *hookKV
 	metrics    *recordingMfaMetrics
+	// hook and disable are set by newMfaEnvWithPutHook only.
+	hook    *putHookKV
+	disable func()
 }
 
 // newMfaEnv is the session environment with everything the second factor needs, built the way

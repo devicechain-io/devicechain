@@ -476,6 +476,20 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 	}
 	var result, verifierErr error
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// A sign-in that ended before this confirmation is not charged for its code: a wrong one
+		// would otherwise spend the pending enrolment's budget, and the last one void it, for a
+		// request the rotation already refused. The compare-and-set below still decides a
+		// rotation that lands after this read.
+		if rotateEpoch != "" {
+			var live []Identity
+			if err := tx.Select("id").Where("id = ? AND session_epoch = ? AND enabled = ?", identityID, expectEpoch, true).
+				Find(&live).Error; err != nil {
+				return err
+			}
+			if expectEpoch == "" || len(live) == 0 {
+				return ErrMfaSessionEnded
+			}
+		}
 		var pending []MfaFactor
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("identity_id = ? AND state = ? AND created_at > ?", identityID, MfaStatePending,

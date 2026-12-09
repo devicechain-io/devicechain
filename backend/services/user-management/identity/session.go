@@ -168,6 +168,17 @@ func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConne
 	})
 }
 
+// discardSession removes a session record this request just wrote and its index entry, for a
+// sign-in refused after the record was written: a record no token was ever minted from must not
+// be left for "sign out everywhere" to count. Best effort; both expire with the bucket.
+func (m *Manager) discardSession(email string, sid auth.SessionID) {
+	for _, key := range []string{sessionIndexKey(email, sid), sessionKey(sid)} {
+		if err := m.refreshKV.Delete(key); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			log.Warn().Err(err).Msg("A refused sign-in could not remove the session record it wrote; it expires with the bucket.")
+		}
+	}
+}
+
 func (m *Manager) putSession(rec sessionRecord) (auth.SessionID, error) {
 	b, err := json.Marshal(rec)
 	if err != nil {

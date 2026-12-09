@@ -148,7 +148,13 @@ type ssoCode struct {
 	// Epoch is the identity's session epoch at the callback. A rotation in the minute before the
 	// code is redeemed (sign out everywhere, a password reset, a disable, a delete and re-create
 	// of the address) ends every sign-in of the identity, so it ends this one before it starts.
-	// Empty in a code written by a build that predates it, which is not checked.
+	// Empty in a code written by a build that predates it, which is not checked: that is the
+	// same rolling-upgrade window as LinkID's above, and it has the same bound. A rotation
+	// ("sign out everywhere", a reset, a disable) that lands between an older pod's callback and
+	// an upgraded pod's redemption does not end the sign-in, and the session it starts lives on
+	// as any session does, until it is ended or its ceiling passes; the previous release's
+	// redeemer ignores this field in the other direction. Refusing every code without an epoch
+	// would close one direction only, at the cost of failing each sign-in split across versions.
 	Epoch string `json:"epoch,omitempty"`
 	// Authorize carries the pending request from an authorize-kind state to its resume.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
@@ -789,6 +795,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// see will still find and end the one just recorded; one it does see refuses the code
 	// before a token is minted from the epoch it ended.
 	if now, err := m.iam.IdentityByEmail(ctx, rec.Email); err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+		m.discardSession(id.Email, sid)
 		return nil, ErrSsoCodeInvalid
 	}
 	tok, err := m.issueFederatedIdentity(id, conn, sid)

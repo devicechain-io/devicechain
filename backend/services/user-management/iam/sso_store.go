@@ -138,6 +138,12 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		return errors.New("deleting an identity provider connection needs the secret store its client secret is sealed in")
 	}
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// The connection row first (lockConnection): a sign-in's membership sync holds it
+		// shared, so it either finishes first and its grants are disabled below, or waits and
+		// finds the connection gone.
+		if err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+			return err
+		}
 		sealed, err := secrets.BindTx(store, tx)
 		if err != nil {
 			return err
@@ -194,6 +200,10 @@ func (s *Store) ReplaceConnectionTenants(ctx context.Context, c *IdpConnection, 
 	sort.Strings(want)
 
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// As DeleteIdpConnection: a membership sync in flight finishes first or sees the new set.
+		if err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+			return err
+		}
 		if len(want) > 0 {
 			var live []string
 			if err := tx.Model(&Tenant{}).
@@ -556,10 +566,31 @@ var ErrEmailTaken = errors.New("an identity with that email already exists")
 // transaction or wins and rolls it back with ErrIdentityLinkGone. A sign-in through a link
 // removed meanwhile changes no membership.
 //
+// Before either, the CONNECTION row is held shared (lockConnection), and the tenant must still
+// be one it serves. Deleting the connection and replacing its tenant set take that row for
+// update before they disable the memberships it manages, so a membership this creates cannot
+// slip in after their disable: either this commits first and they disable it, or they commit
+// first and this finds the connection gone (ErrIdentityLinkGone) or the tenant no longer
+// served (nothing changes).
+//
 // It reports whether anything changed.
 func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID, linkID uint, roles []Role) (bool, error) {
 	changed := false
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockConnection(tx, connectionID, "SHARE"); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrIdentityLinkGone
+			}
+			return err
+		}
+		var served int64
+		if err := tx.Model(&IdpConnectionTenant{}).
+			Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Count(&served).Error; err != nil {
+			return err
+		}
+		if served == 0 {
+			return nil
+		}
 		if err := syncManagedMembershipIn(tx, identityID, tenant, connectionID, roles, &changed); err != nil {
 			return err
 		}
@@ -578,6 +609,21 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 		changed = false
 	}
 	return changed, err
+}
+
+// lockConnection takes a connection's row with the given strength ("SHARE" or "UPDATE"), or
+// returns gorm.ErrRecordNotFound when there is none. It is the first lock every writer of the
+// memberships a connection manages takes, so they serialize on it.
+func lockConnection(tx *gorm.DB, connectionID uint, strength string) error {
+	var rows []IdpConnection
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id").
+		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // ErrIdentityLinkGone refuses a membership sync whose single sign-on's link was removed.
