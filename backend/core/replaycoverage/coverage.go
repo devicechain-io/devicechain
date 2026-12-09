@@ -142,6 +142,11 @@ type Route struct {
 	// process (none reloads mounted configuration in place). An owner that ever does must
 	// call the hook for it, or the change is a bypass the ledger cannot see.
 	Bypassable bool
+	// Binding names the credential binding the route admits readings through (a verifier and
+	// its version, say), opaque to the ledger; empty for a route with none. A rebind keeps the
+	// key, class and bypassability, so the binding is what lets a census tell the route before
+	// a rebind from the route after it. It follows the key rules (ValidateKey) when set.
+	Binding string
 }
 
 // Validate refuses a route the ledger must not record.
@@ -151,6 +156,11 @@ func (r Route) Validate() error {
 	}
 	if err := ValidateKey(r.Key); err != nil {
 		return err
+	}
+	if r.Binding != "" {
+		if err := ValidateKey(r.Binding); err != nil {
+			return fmt.Errorf("%w: binding: %w", ErrInvalidRoute, err)
+		}
 	}
 	if owner, provable := provableClasses[r.Class]; provable {
 		if owner != r.Owner {

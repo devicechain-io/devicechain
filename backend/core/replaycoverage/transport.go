@@ -109,14 +109,15 @@ type WireRoute struct {
 	Key        string `json:"key"`
 	Class      Class  `json:"class"`
 	Bypassable bool   `json:"bypassable"`
+	Binding    string `json:"binding,omitempty"`
 }
 
 func (w WireRoute) route(owner Owner) Route {
-	return Route{Owner: owner, Key: w.Key, Class: w.Class, Bypassable: w.Bypassable}
+	return Route{Owner: owner, Key: w.Key, Class: w.Class, Bypassable: w.Bypassable, Binding: w.Binding}
 }
 
 func wireRoute(r Route) WireRoute {
-	return WireRoute{Key: r.Key, Class: r.Class, Bypassable: r.Bypassable}
+	return WireRoute{Key: r.Key, Class: r.Class, Bypassable: r.Bypassable, Binding: r.Binding}
 }
 
 // InvalidateRouteRequest is the body of PathInvalidateRoute.

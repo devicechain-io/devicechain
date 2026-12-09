@@ -263,7 +263,7 @@ func deadline(t *testing.T, d time.Duration) context.Context {
 }
 
 var (
-	esMQTT = Route{Owner: OwnerEventSources, Key: "listener/mqtt", Class: ClassDeviceMQTT}
+	esMQTT = Route{Owner: OwnerEventSources, Key: "listener/mqtt", Class: ClassDeviceMQTT, Binding: "verifier-1"}
 	dmAuth = Route{Owner: OwnerDeviceManagement, Key: "binding/x509", Class: ClassDeviceAuth}
 )
 

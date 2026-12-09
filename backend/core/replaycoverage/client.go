@@ -206,6 +206,13 @@ func (c *Client) checkRoute(route Route) error {
 
 // InvalidateRoute declares route as it will be after a change to the route, its class or its
 // credential binding, and drops its proof. Call it BEFORE the change.
+//
+// The declaration stays PENDING for every replica of the owner until each replica's census lists
+// the route exactly so, Binding included (a rebind must name the new binding, or a census taken
+// before it would confirm it); a census taken before the replica applied the change cannot take it back.
+// So if the change fails after this returned nil, call InvalidateRoute again with the route as it
+// remains (or RetireRoute, for a route that was never added): otherwise the pending declaration
+// stays, and the stricter of it and what the census lists holds the tenant's coverage.
 func (c *Client) InvalidateRoute(ctx context.Context, tenant string, route Route) (int64, error) {
 	if err := c.checkRoute(route); err != nil {
 		return 0, err
