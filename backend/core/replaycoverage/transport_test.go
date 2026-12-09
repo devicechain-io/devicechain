@@ -588,3 +588,42 @@ func TestServerRefusesIncompleteConstruction(t *testing.T) {
 	require.Error(t, err, "an empty owner authority")
 	require.Equal(t, tls.RequireAndVerifyClientCert, config.ClientAuth)
 }
+
+// A replica that has departed a tenant takes no further census for it: a renewal that loses the
+// race with the departure would otherwise bring the departed process back to the ledger, where its
+// lease lapses and blocks its owner's coverage until the quarantine.
+func TestNoCensusAfterDeparture(t *testing.T) {
+	r := newRig(t)
+	es := r.client(t, OwnerEventSources)
+	ctx := deadline(t, 5*time.Second)
+	_, err := es.Census(ctx, "acme", []Route{esMQTT})
+	require.NoError(t, err)
+	_, err = es.Depart(ctx, "acme")
+	require.NoError(t, err)
+	_, err = es.Census(ctx, "acme", []Route{esMQTT})
+	require.ErrorIs(t, err, ErrDeparted)
+	// Another tenant is untouched.
+	_, err = es.Census(ctx, "beta", []Route{esMQTT})
+	require.NoError(t, err)
+	require.Equal(t, []ledgerCall{
+		{Op: "census", Tenant: "acme", Owner: OwnerEventSources, Routes: []Route{esMQTT}, Replica: es.Replica()},
+		{Op: "depart", Tenant: "acme", Owner: OwnerEventSources, Replica: es.Replica()},
+		{Op: "census", Tenant: "beta", Owner: OwnerEventSources, Routes: []Route{esMQTT}, Replica: es.Replica()},
+	}, r.ledger.recorded())
+}
+
+// A departure waits for a census of the same tenant that is still running (retrying, say), so
+// the census cannot land after it.
+func TestDepartureWaitsForARunningCensus(t *testing.T) {
+	r := newRig(t)
+	es := r.client(t, OwnerEventSources)
+	release, err := es.hold(deadline(t, time.Second), "acme")
+	require.NoError(t, err)
+	_, err = es.Depart(deadline(t, 50*time.Millisecond), "acme")
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, r.ledger.recorded())
+	release()
+	_, err = es.Depart(deadline(t, 5*time.Second), "acme")
+	require.NoError(t, err)
+}
