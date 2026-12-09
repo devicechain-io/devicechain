@@ -1,0 +1,59 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The APPROVER half of replay-manifest-dryrun.yml, called from it and from nothing else.
+#
+# A separate file because a Sigstore keyless identity is the WORKFLOW FILE that signs: this one
+# signs as replay-manifest-dryrun-attest.yml, the caller as replay-manifest-dryrun.yml, so the
+# dry run has the two distinct identities the verifier requires. The attestation is made
+# exactly as replay-manifest-approval.yml's `approve` job makes it: keep the two in step.
+
+name: replay-manifest-dryrun-attest
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: "The release the dry-run manifest names"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Sigstore keyless signing identity: this workflow at the caller's ref
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: replay-manifest-dryrun-manifest
+          path: ${{ runner.temp }}/approval
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+
+      - name: Attest the approval
+        working-directory: ${{ runner.temp }}/approval
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          sha="sha256:$(sha256sum replay-manifest.json | cut -d' ' -f1)"
+          jq -cn --arg release "$RELEASE" --arg commit "$GITHUB_SHA" --arg manifest "$sha" \
+            '{release: $release, commit: $commit, manifest: $manifest}' > predicate.json
+          cosign attest-blob --yes \
+            --type https://devicechain.io/attestations/replay-manifest-approval/v1 \
+            --predicate predicate.json \
+            --bundle replay-manifest-approval.sigstore.json \
+            replay-manifest.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: replay-manifest-dryrun-approval
+          path: ${{ runner.temp }}/approval/replay-manifest-approval.sigstore.json
+          if-no-files-found: error

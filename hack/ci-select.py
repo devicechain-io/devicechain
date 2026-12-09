@@ -174,6 +174,11 @@ READERS = [
     # sim tests (cmd/product_rotate_test.go, sim/*_test.go) call it through their fixtures.
     ("backend/cli", "internal/apitest", [SDL], [], "internal/apitest/capabilities_test.go"),
     ("backend/cli", "sim", [SDL], [], "sim/admin_conflict_test.go, hostheader_test.go, tier_test.go via apitest"),
+    # replaymanifest: the release workflow's replay-manifest jobs and the approval/dry-run workflows.
+    ("backend/cli", "replaymanifest", [
+        ".github/workflows/release.yml",
+        ".github/workflows/replay-manifest-*.yml",
+    ], [], "replaymanifest/workflows_test.go"),
     # deploy/fleet_premises_test.go:82 pins the recorded premises to the toolchain versions in ci.yml and
     # to the kind node image in hack/fleet-s0/kind.sh.
     ("deploy", ".", [".github/workflows/ci.yml", "hack/fleet-s0/kind.sh"], [], "fleet_premises_test.go:82"),

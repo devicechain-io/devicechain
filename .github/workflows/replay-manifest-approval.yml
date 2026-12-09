@@ -1,0 +1,228 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The release maintainer's APPROVAL of a release's replay protocol manifest.
+#
+# release.yml publishes replay-manifest.json on the Release and signs it (the publication). A
+# green pipeline proves the build, not that the protocol levels it states are right or that
+# the candidate passed the replay rehearsal, so failed-event replay is activated only on a
+# manifest that a person has also approved, by its exact SHA-256. This workflow is that
+# approval: dispatched by hand ON THE RELEASE TAG, it checks the publication, then waits for
+# the `replay-manifest-approval` environment's required reviewer, then attests the hash
+# (cosign attest-blob, an in-toto statement whose one subject is the manifest, predicate type
+# https://devicechain.io/attestations/replay-manifest-approval/v1 with {release, commit,
+# manifest}). dcctl requires both signatures, by these two different workflow identities at
+# the same tag, and nothing waives either.
+#
+# HOW TO APPROVE. Read the manifest on the Release (and the summary of release.yml's
+# replay-manifest-verify job, which prints it with its sha256). Then:
+#
+#   gh workflow run replay-manifest-approval.yml --ref vX.Y.Z -f manifest=sha256:<64 hex>
+#
+# and approve the deployment when the `approve` job asks. An approval of an RC authorizes
+# rehearsal of that RC alone; a rebuild changes the manifest's bytes and voids it.
+#
+# 🔴 DISPATCH ON THE TAG. The approval's signing identity is this file AT THE REF it runs on,
+# and the verifier accepts only refs/tags/<release>, so a run on a branch produces an
+# approval nothing accepts; the `check` job refuses it up front instead. Dispatching on a tag
+# also runs this file as the tag has it, so a release tagged before this file existed cannot
+# be approved.
+#
+# REPOSITORY SETUP (maintainer action, not in any file): the `replay-manifest-approval`
+# environment, with the release maintainer as its required reviewer and its deployments
+# limited to tags matching v*. Without the environment GitHub creates it on first use WITH
+# NO PROTECTION, so the gate is only as real as that setting.
+#
+# Jobs are split by blast radius, as in release.yml: only `approve` holds `id-token: write`,
+# and it runs nothing but gh, jq and cosign; only `attach` can write to the Release.
+
+name: replay-manifest-approval
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: "The sha256:<64 hex> of the replay-manifest.json you reviewed and approve"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: replay-manifest-approval-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout + gh release download
+    steps:
+      - name: Dispatched on a release tag, for a well-formed hash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ inputs.manifest }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::dispatch this workflow on the release TAG (--ref vX.Y.Z), not on a $REF_TYPE: the verifier accepts only an approval made at refs/tags/<release>"
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a release tag"
+            exit 1
+          fi
+          if ! [[ "$SHA" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the manifest input must be sha256:<64 lowercase hex>, got '$SHA'"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: backend/cli/go.sum
+
+      - name: go mod download
+        run: hack/go-mod-download.sh backend/cli
+
+      - name: Build the manifest tool
+        working-directory: backend/cli
+        run: go build -o "$RUNNER_TEMP/replaymanifest" ./replaymanifest/cmd/replaymanifest
+
+      # The same Go verifier dcctl uses: the manifest parses in its one canonical encoding, is
+      # for this tag and this tag's commit, carries release.yml's signature at this tag, and is
+      # byte for byte the hash the reviewer typed. The summary it prints is what the reviewer
+      # sees before approving the `approve` job.
+      - name: Check the published manifest is the one being approved
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ inputs.manifest }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/published"
+          mkdir -p "$dir"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern replay-manifest.json --pattern replay-manifest.json.sigstore.json
+          "$RUNNER_TEMP/replaymanifest" trusted-root --out "$dir/trusted_root.json"
+          "$RUNNER_TEMP/replaymanifest" check --manifest "$dir/replay-manifest.json" \
+            --publication "$dir/replay-manifest.json.sigstore.json" --trusted-root "$dir/trusted_root.json" \
+            --repo "$GITHUB_REPOSITORY" --release "$TAG" --commit "$GITHUB_SHA" --sha256 "$SHA" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  approve:
+    needs: check
+    runs-on: ubuntu-latest
+    # The gate. Its required reviewer is the release maintainer (repository settings).
+    environment: replay-manifest-approval
+    permissions:
+      contents: read  # gh release download
+      id-token: write # Sigstore keyless signing identity: this workflow at the tag
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+
+      # Downloaded again rather than handed over from `check`: what is attested is whatever
+      # bytes have the reviewed hash, and the hash is compared right here, after the gate.
+      - name: Attest the approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ inputs.manifest }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/approval"
+          mkdir -p "$dir"
+          cd "$dir"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern replay-manifest.json
+          got="sha256:$(sha256sum replay-manifest.json | cut -d' ' -f1)"
+          if [ "$got" != "$SHA" ]; then
+            echo "::error::the Release's replay-manifest.json is $got, not the $SHA being approved"
+            exit 1
+          fi
+          jq -cn --arg release "$TAG" --arg commit "$GITHUB_SHA" --arg manifest "$SHA" \
+            '{release: $release, commit: $commit, manifest: $manifest}' > predicate.json
+          cosign attest-blob --yes \
+            --type https://devicechain.io/attestations/replay-manifest-approval/v1 \
+            --predicate predicate.json \
+            --bundle replay-manifest-approval.sigstore.json \
+            replay-manifest.json
+
+      - name: Hand the approval to the verify job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: replay-manifest-approval
+          path: ${{ runner.temp }}/approval/replay-manifest-approval.sigstore.json
+          if-no-files-found: error
+
+  verify:
+    needs: approve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout + gh release download
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: backend/cli/go.sum
+
+      - name: go mod download
+        run: hack/go-mod-download.sh backend/cli
+
+      - name: Build the manifest tool
+        working-directory: backend/cli
+        run: go build -o "$RUNNER_TEMP/replaymanifest" ./replaymanifest/cmd/replaymanifest
+
+      - name: Fetch the approval
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: replay-manifest-approval
+          path: ${{ runner.temp }}/published
+
+      # Both signatures through the verifier dcctl uses, before the approval is published.
+      - name: Verify the publication and the approval together
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ inputs.manifest }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/published"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern replay-manifest.json --pattern replay-manifest.json.sigstore.json
+          "$RUNNER_TEMP/replaymanifest" trusted-root --out "$dir/trusted_root.json"
+          "$RUNNER_TEMP/replaymanifest" verify --manifest "$dir/replay-manifest.json" \
+            --publication "$dir/replay-manifest.json.sigstore.json" \
+            --approval "$dir/replay-manifest-approval.sigstore.json" --trusted-root "$dir/trusted_root.json" \
+            --repo "$GITHUB_REPOSITORY" --release "$TAG" --commit "$GITHUB_SHA" --sha256 "$SHA" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  attach:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release upload
+    steps:
+      - name: Fetch the approval
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: replay-manifest-approval
+          path: ${{ runner.temp }}/approval
+
+      - name: Attach the approval to the Release
+        working-directory: ${{ runner.temp }}/approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+            replay-manifest-approval.sigstore.json --clobber

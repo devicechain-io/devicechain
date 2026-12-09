@@ -8,8 +8,10 @@
 // release's RELEASE_SIGNING=warn hatch. Without both, activation is unavailable, which is the
 // safe state.
 //
-// Nothing calls it yet. Failed-event replay stays locked off; this is the verifier a later
-// slice's activation preflight consumes.
+// dcctl does not call it yet. Failed-event replay stays locked off; this is the verifier a later
+// slice's activation preflight consumes. The release pipeline already runs it (through
+// cmd/replaymanifest), on the manifest release.yml publishes and the approval
+// replay-manifest-approval.yml attests, so every release proves its real bundles verify.
 //
 // THE IDENTITY MODEL is the one hack/verify-release-signatures.sh checks release images
 // against: a Sigstore keyless signature whose Fulcio certificate names a GitHub Actions
@@ -180,21 +182,42 @@ func (v *Verifier) Verify(manifest []byte, publication, approval verify.SignedEn
 	if isNil(approval) {
 		return Verified{}, refused("the approval signature is missing")
 	}
+	p, err := v.VerifyPublication(manifest, publication)
+	if err != nil {
+		return Verified{}, err
+	}
+	if err := v.verifyApproval(p.Manifest, p.SHA256, approval); err != nil {
+		return Verified{}, err
+	}
+	return Verified(p), nil
+}
+
+// Published is a manifest whose bytes and publication signature passed, and nothing more: it
+// has NOT been approved, and nothing may act on it as if it had.
+type Published struct {
+	Manifest rolloutfence.ReplayManifest
+	SHA256   string
+}
+
+// VerifyPublication checks the manifest's bytes and the release workflow's signature over
+// them, without the approval. It is what the approval workflow checks before the release
+// maintainer attests, and what the release workflow checks right after signing; it is never
+// an activation input (Verify is).
+func (v *Verifier) VerifyPublication(manifest []byte, publication verify.SignedEntity) (Published, error) {
+	if isNil(publication) {
+		return Published{}, refused("the publication signature is missing")
+	}
 	m, err := rolloutfence.ParseReplayManifest(manifest)
 	if err != nil {
-		return Verified{}, fmt.Errorf("%w: %w", ErrRefused, err)
+		return Published{}, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	if m.Release != v.policy.Release {
-		return Verified{}, refused("the manifest is for release %s, not %s", m.Release, v.policy.Release)
+		return Published{}, refused("the manifest is for release %s, not %s", m.Release, v.policy.Release)
 	}
-	digest := rolloutfence.ReplayManifestSHA256(manifest)
 	if err := v.verifyPublication(manifest, publication); err != nil {
-		return Verified{}, err
+		return Published{}, err
 	}
-	if err := v.verifyApproval(m, digest, approval); err != nil {
-		return Verified{}, err
-	}
-	return Verified{Manifest: m, SHA256: digest}, nil
+	return Published{Manifest: m, SHA256: rolloutfence.ReplayManifestSHA256(manifest)}, nil
 }
 
 func (v *Verifier) verifyPublication(manifest []byte, publication verify.SignedEntity) error {
