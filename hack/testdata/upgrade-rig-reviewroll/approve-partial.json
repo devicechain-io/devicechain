@@ -1,0 +1,1 @@
+{"http":200,"body":{"errors":[{"message":"automation comparison is unavailable","path":["approveAutomationReview","approvals"],"extensions":{"code":"REVIEW_UNAVAILABLE","retryable":false}}],"data":{"approveAutomationReview":{"token":"acr_c","state":"APPROVED"}}}}

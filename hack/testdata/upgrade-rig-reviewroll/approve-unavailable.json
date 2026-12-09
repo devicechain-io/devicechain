@@ -1,0 +1,1 @@
+{"http":200,"body":{"errors":[{"message":"automation comparison is unavailable","locations":[{"line":1,"column":41}],"path":["approveAutomationReview"],"extensions":{"code":"REVIEW_UNAVAILABLE","retryable":false}}],"data":{"approveAutomationReview":null}}}

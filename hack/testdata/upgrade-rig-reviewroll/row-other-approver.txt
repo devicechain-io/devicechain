@@ -1,0 +1,1 @@
+APPROVED|[{"at": "2026-12-09T10:00:00Z", "sub": "someone-else@apiprobe.invalid", "incarnation": "inc1.mF2b0QwJ8gk3XyGq7d9pVZr1uTcLhE4sNoWiYa6KjB0", "policyRevision": 1}]
