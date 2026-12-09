@@ -621,7 +621,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := configureReadingQuota(peers); err != nil {
 				return err
 			}
-			if err := configureReplayCoverage(peers); err != nil {
+			if err := configureReplayCoverage(peers, infra.Messaging.FailedEventReplay); err != nil {
 				return err
 			}
 			if infra.Messaging.FailedEventReplay {

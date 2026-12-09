@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -36,8 +38,12 @@ import (
 // therefore be declared only by the area that controls it (Route.Validate, applied with the
 // authenticated owner), whichever area presents a request.
 //
-// Every request names exactly one tenant; the ledger runs scoped to it, and a tenant that has been
-// deleted is refused (410), so a late call cannot recreate inventory a purge removed.
+// Every request names exactly one tenant; the ledger runs scoped to it. A coverage identity names
+// an AREA, and every owner area serves every tenant of the instance, so the certificate grants
+// the owner's routes in all of them: there is no narrower grant for it to carry. A tenant that has
+// been deleted is refused (410), so a late call cannot recreate inventory a purge removed, and a
+// tenant the directory cannot show to be active right now (never existed, not yet resolved, the
+// directory unreachable) is not written for either: it is answered 503, which the owner retries.
 //
 // Like the reading-quota listener, nothing serves or calls this while failed-event replay is
 // locked off (readingquota.RequireReplayActivation); see LoadActivatedClient.
@@ -59,9 +65,17 @@ const (
 	// MaxCensusRoutes bounds one census, so one request has a bounded size.
 	MaxCensusRoutes = 4096
 	maxRequestBytes = 4096
-	maxCensusBytes  = 1 << 20
-	maxReplyBytes   = 4096
-	serverDeadline  = 5 * time.Second
+	// maxCensusBytes holds the largest VALID census with room to spare: MaxCensusRoutes routes of
+	// MaxKeyLen-character keys in the longest class encode to about 1.07 MB, so a cap of 1 MiB
+	// refused a census the client had every reason to send. TestLargestValidCensusFits pins it.
+	maxCensusBytes = 2 << 20
+	maxReplyBytes  = 4096
+	serverDeadline = 5 * time.Second
+	// maxConnections bounds the connections the listener holds at once, handshakes included:
+	// the handler's slots bound only the requests that got that far, after TLS and headers.
+	// Past it, Accept waits; every held connection ends within the handshake, header and read
+	// timeouts, so a waiting owner is admitted within seconds.
+	maxConnections = 32
 )
 
 // Transport errors. A client returns ErrInvalidRoute for a request the ledger (or the client
@@ -145,10 +159,30 @@ type Reply struct {
 }
 
 // ownerFromCertificate reads the route owner a verified coverage certificate names, for this
-// instance only.
+// instance only, while the certificate is valid.
 func ownerFromCertificate(cert *x509.Certificate, instance string, now time.Time) (Owner, bool) {
-	if cert == nil || instance == "" || len(cert.URIs) != 1 ||
-		now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+	if !withinValidity(cert, now) {
+		return "", false
+	}
+	return ownerFromIdentity(cert, instance)
+}
+
+func withinValidity(cert *x509.Certificate, now time.Time) bool {
+	return cert != nil && !now.Before(cert.NotBefore) && now.Before(cert.NotAfter)
+}
+
+// requestLimit is the largest body the listener reads on path.
+func requestLimit(path string) int64 {
+	if path == PathCensus {
+		return maxCensusBytes
+	}
+	return maxRequestBytes
+}
+
+// ownerFromIdentity reads the route owner a coverage certificate names for this instance,
+// whatever its validity period.
+func ownerFromIdentity(cert *x509.Certificate, instance string) (Owner, bool) {
+	if cert == nil || instance == "" || len(cert.URIs) != 1 {
 		return "", false
 	}
 	uri := cert.URIs[0]
@@ -216,17 +250,27 @@ func loadPool(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// NewServer builds the coverage listener. deleted reports a tenant that has been deleted; it is
-// required, so a server cannot be built that would write inventory for one.
-func NewServer(addr, instance string, tlsConfig *tls.Config, ledger Ledger, deleted func(string) bool) (*http.Server, error) {
-	if addr == "" || instance == "" || tlsConfig == nil || ledger == nil || deleted == nil {
+// Tenants is the tenant directory the listener asks before it writes for a tenant. Both
+// readings are needed, and they answer differently: Deleted is the delete door (fail-open: an
+// unknown tenant is not deleted), so it alone decides 410; GoneOrUnverified is fail-closed (true
+// unless a fresh answer says active), so it decides whether anything is written at all.
+// governance.TenantLifecycleResolver is one.
+type Tenants interface {
+	Deleted(tenant string) bool
+	GoneOrUnverified(tenant string) bool
+}
+
+// NewServer builds the coverage listener. tenants is required, so a server cannot be built that
+// would write inventory for a tenant it has not shown to be active. Serve it on Listen's listener.
+func NewServer(addr, instance string, tlsConfig *tls.Config, ledger Ledger, tenants Tenants) (*http.Server, error) {
+	if addr == "" || instance == "" || tlsConfig == nil || ledger == nil || tenants == nil {
 		return nil, errors.New("replay coverage requires its own listener, ledger and tenant directory")
 	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	server := &http.Server{
 		Addr: addr, TLSConfig: tlsConfig, Protocols: protocols,
-		Handler:           Handler(instance, ledger, deleted, 8),
+		Handler:           Handler(instance, ledger, tenants, 8),
 		ReadHeaderTimeout: time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: serverDeadline + time.Second,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096,
 	}
@@ -235,8 +279,66 @@ func NewServer(addr, instance string, tlsConfig *tls.Config, ledger Ledger, dele
 	return server, nil
 }
 
+// Listen opens server's address with the listener's connection bound (maxConnections), for
+// server.ServeTLS.
+func Listen(server *http.Server) (net.Listener, error) {
+	if server == nil || server.Addr == "" {
+		return nil, errors.New("replay coverage requires its own listener")
+	}
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return nil, err
+	}
+	return newLimitListener(listener, maxConnections), nil
+}
+
+func newLimitListener(listener net.Listener, n int) *limitListener {
+	return &limitListener{Listener: listener, slots: make(chan struct{}, n), done: make(chan struct{})}
+}
+
+// limitListener holds at most cap(slots) accepted connections open at once: Accept waits for a
+// slot before it takes the next connection from the kernel, and a connection gives its slot back
+// when it is closed (once, however often Close is called).
+type limitListener struct {
+	net.Listener
+	slots     chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &limitConn{Conn: conn, release: sync.OnceFunc(func() { <-l.slots })}, nil
+}
+
+// Close also ends an Accept waiting for a slot, so a server shut down while full stops serving.
+func (l *limitListener) Close() error {
+	l.closeOnce.Do(func() { close(l.done) })
+	return l.Listener.Close()
+}
+
+type limitConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.release()
+	return err
+}
+
 // Handler serves the owner operations. See the top of this file for who may call it.
-func Handler(instance string, ledger Ledger, deleted func(string) bool, concurrent int) http.Handler {
+func Handler(instance string, ledger Ledger, tenants Tenants, concurrent int) http.Handler {
 	slots := make(chan struct{}, max(concurrent, 1))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
@@ -244,7 +346,7 @@ func Handler(instance string, ledger Ledger, deleted func(string) bool, concurre
 			return
 		}
 		owner, ok := ownerFromCertificate(r.TLS.VerifiedChains[0][0], instance, time.Now())
-		if !ok || ledger == nil || deleted == nil {
+		if !ok || ledger == nil || tenants == nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -292,7 +394,7 @@ func Handler(instance string, ledger Ledger, deleted func(string) bool, concurre
 			}
 		case PathCensus:
 			var req CensusRequest
-			if !decode(w, r, maxCensusBytes, &req) {
+			if !decode(w, r, requestLimit(PathCensus), &req) {
 				return
 			}
 			if len(req.Routes) > MaxCensusRoutes {
@@ -332,8 +434,14 @@ func Handler(instance string, ledger Ledger, deleted func(string) bool, concurre
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if deleted(tenant) {
+		if tenants.Deleted(tenant) {
 			w.WriteHeader(http.StatusGone)
+			return
+		}
+		if tenants.GoneOrUnverified(tenant) {
+			// Not deleted, and not shown to be active either: nothing is written, and the owner
+			// retries rather than concluding the tenant is gone.
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		revision, err := call(core.WithTenant(ctx, tenant))

@@ -158,6 +158,29 @@ func (ca testCA) issue(t *testing.T, uris []string, alter ...func(*x509.Certific
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
+// rigTenants is the rig's tenant directory: deleted tenants are deleted, unverified ones are
+// unverified, and every other tenant is active.
+type rigTenants struct{ r *rig }
+
+func (d rigTenants) Deleted(tenant string) bool {
+	d.r.tenantsMu.Lock()
+	defer d.r.tenantsMu.Unlock()
+	return d.r.deleted[tenant]
+}
+
+func (d rigTenants) GoneOrUnverified(tenant string) bool {
+	d.r.tenantsMu.Lock()
+	defer d.r.tenantsMu.Unlock()
+	return d.r.deleted[tenant] || d.r.unverified[tenant]
+}
+
+// setUnverified marks tenant unverified, or verified again.
+func (r *rig) setUnverified(tenant string, unverified bool) {
+	r.tenantsMu.Lock()
+	defer r.tenantsMu.Unlock()
+	r.unverified[tenant] = unverified
+}
+
 func identityURI(owner string) string { return IdentityScheme + "://" + testInstance + "/" + owner }
 
 func writePEM(t *testing.T, path, kind string, der []byte) {
@@ -180,12 +203,16 @@ type rig struct {
 	ownerCA  testCA
 	ledgerCA testCA
 	deleted  map[string]bool
+	// unverified tenants are not deleted, and not shown to be active either.
+	unverified map[string]bool
+	// tenantsMu guards the two maps against a handler still answering a call its client gave up on.
+	tenantsMu sync.Mutex
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{ledger: new(fakeLedger), ownerCA: newTestCA(t), ledgerCA: newTestCA(t), deleted: map[string]bool{}}
-	r.server = httptest.NewUnstartedServer(Handler(testInstance, r.ledger, func(tenant string) bool { return r.deleted[tenant] }, 4))
+	r := &rig{ledger: new(fakeLedger), ownerCA: newTestCA(t), ledgerCA: newTestCA(t), deleted: map[string]bool{}, unverified: map[string]bool{}}
+	r.server = httptest.NewUnstartedServer(Handler(testInstance, r.ledger, rigTenants{r}, 4))
 	serverDir := t.TempDir()
 	writeIdentity(t, serverDir, r.ledgerCA.issue(t, nil), r.ownerCA.der, OwnerCAFile)
 	var err error
@@ -380,7 +407,7 @@ func TestOnlyAnOwnerIdentityOfThisInstanceIsACaller(t *testing.T) {
 
 	// A Handler reached without verified TLS (a plain listener) refuses everything.
 	rec := httptest.NewRecorder()
-	Handler(testInstance, r.ledger, func(string) bool { return false }, 1).
+	Handler(testInstance, r.ledger, rigTenants{r}, 1).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodPost, PathRetireRoute, strings.NewReader(body)))
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Empty(t, r.ledger.recorded())
@@ -577,7 +604,7 @@ func TestServerRefusesIncompleteConstruction(t *testing.T) {
 	config, err := ServerTLS(ca.issue(t, nil), ca.pool())
 	require.NoError(t, err)
 	ledger := new(fakeLedger)
-	deleted := func(string) bool { return false }
+	deleted := rigTenants{&rig{deleted: map[string]bool{}, unverified: map[string]bool{}}}
 	_, err = NewServer("127.0.0.1:0", testInstance, config, ledger, deleted)
 	require.NoError(t, err)
 	_, err = NewServer("127.0.0.1:0", testInstance, config, ledger, nil)

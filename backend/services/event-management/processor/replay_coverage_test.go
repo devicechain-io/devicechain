@@ -97,7 +97,7 @@ func TestReplayCoverageServerDrivesTheLedgerAsTheCertificateOwner(t *testing.T) 
 	owners, ledger := newCoverageCA(t), newCoverageCA(t)
 	serverTLS, err := rc.LoadServerTLS(ledger.mount(t, "", owners.der, rc.OwnerCAFile))
 	require.NoError(t, err)
-	server, err := NewReplayCoverageServer("127.0.0.1:0", "dc", serverTLS, api, func(tenant string) bool { return tenant == "gone" })
+	server, err := NewReplayCoverageServer("127.0.0.1:0", "dc", serverTLS, api, coverageTenants{gone: "gone"})
 	require.NoError(t, err)
 	listener := httptest.NewUnstartedServer(server.Handler)
 	listener.TLS = serverTLS
@@ -165,6 +165,13 @@ func TestReplayCoverageModelRefusalIsARefusal(t *testing.T) {
 }
 
 func TestReplayCoverageServerNeedsTheLedger(t *testing.T) {
-	_, err := NewReplayCoverageServer("127.0.0.1:0", "dc", &tls.Config{}, nil, func(string) bool { return false })
+	_, err := NewReplayCoverageServer("127.0.0.1:0", "dc", &tls.Config{}, nil, coverageTenants{})
 	require.Error(t, err)
 }
+
+// coverageTenants is a tenant directory in which every tenant is active except gone, which has
+// been deleted.
+type coverageTenants struct{ gone string }
+
+func (d coverageTenants) Deleted(tenant string) bool          { return tenant == d.gone }
+func (d coverageTenants) GoneOrUnverified(tenant string) bool { return tenant == d.gone }
