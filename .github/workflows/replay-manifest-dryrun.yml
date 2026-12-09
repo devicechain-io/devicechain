@@ -52,6 +52,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -93,7 +96,14 @@ jobs:
             --registry dryrun.invalid/stand-in --platforms linux/amd64,linux/arm64 \
             --images "$img" --out "$RUNNER_TEMP/out/replay-manifest.json"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      # The same handoff as release.yml's replay-manifest job: bound to this job's outputs.
+      - name: Record the manifest's digest
+        id: digest
+        run: echo "sha256=$(sha256sum "$RUNNER_TEMP/out/replay-manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the manifest to the signing job
+        id: handoff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: replay-manifest-dryrun-manifest
           path: ${{ runner.temp }}/out/replay-manifest.json
@@ -106,10 +116,26 @@ jobs:
       contents: read
       id-token: write # Sigstore keyless signing identity: this workflow at this ref
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # The same fetch and check as release.yml's replay-manifest-sign job.
+      - name: Fetch the manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: replay-manifest-dryrun-manifest
+          artifact-ids: ${{ needs.generate.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/out
+
+      - name: Refuse bytes the generator did not hand over
+        working-directory: ${{ runner.temp }}/out
+        env:
+          WANT: ${{ needs.generate.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the generator recorded no manifest digest"; exit 1; }
+          got="$(sha256sum replay-manifest.json | cut -d' ' -f1)"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the downloaded manifest is sha256:$got, not the sha256:$WANT the generator handed over"
+            exit 1
+          fi
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:

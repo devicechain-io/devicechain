@@ -31,7 +31,11 @@
 # REPOSITORY SETUP (maintainer action, not in any file): the `replay-manifest-approval`
 # environment, with the release maintainer as its required reviewer and its deployments
 # limited to tags matching v*. Without the environment GitHub creates it on first use WITH
-# NO PROTECTION, so the gate is only as real as that setting.
+# NO PROTECTION, so the gate is only as real as that setting -- and no signature can show it:
+# the approval's Sigstore certificate names this workflow at the tag, not the environment or
+# who approved. The `environment` job therefore reads the environment's protection before the
+# gated job may start, and refuses one with no required reviewer or deployments not limited
+# to exactly the v* tags.
 #
 # Jobs are split by blast radius, as in release.yml: only `approve` holds `id-token: write`,
 # and it runs nothing but gh, jq and cosign; only `attach` can write to the Release.
@@ -115,14 +119,52 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --release "$TAG" --commit "$GITHUB_SHA" --sha256 "$SHA" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The gate's own settings, read before the gated job starts: a missing environment (which
+  # `approve` would create unprotected), no required reviewer, or deployments not limited to
+  # exactly the v* tags all refuse the approval.
+  environment:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # read the environment and its deployment policies
+    steps:
+      - name: The approval environment requires a reviewer and admits only v* tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENVIRONMENT: replay-manifest-approval
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT"
+          if ! settings="$(gh api "$api")"; then
+            echo "::error::the $ENVIRONMENT environment cannot be read; if it does not exist, approving would create it with no reviewer"
+            exit 1
+          fi
+          reviewers="$(jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length' <<<"$settings")"
+          if [ "$reviewers" -lt 1 ]; then
+            echo "::error::the $ENVIRONMENT environment has no required reviewer"
+            exit 1
+          fi
+          if [ "$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<<"$settings")" != true ]; then
+            echo "::error::the $ENVIRONMENT environment does not limit its deployments to chosen refs"
+            exit 1
+          fi
+          policies="$(gh api "$api/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type):\(.name)"] | sort | join(",")')"
+          if [ "$policies" != "tag:v*" ]; then
+            echo "::error::the $ENVIRONMENT environment admits '$policies', not exactly the tags v*"
+            exit 1
+          fi
+          echo "$ENVIRONMENT: $reviewers required reviewer(s); deployments limited to tag:v*" >> "$GITHUB_STEP_SUMMARY"
+
   approve:
-    needs: check
+    needs: [check, environment]
     runs-on: ubuntu-latest
     # The gate. Its required reviewer is the release maintainer (repository settings).
     environment: replay-manifest-approval
     permissions:
       contents: read  # gh release download
       id-token: write # Sigstore keyless signing identity: this workflow at the tag
+    outputs:
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
@@ -154,7 +196,14 @@ jobs:
             --bundle replay-manifest-approval.sigstore.json \
             replay-manifest.json
 
+      # Bound to this job's outputs, not to a name any job of the run could upload under: the
+      # verify and attach jobs fetch it by this ID and refuse other bytes.
+      - name: Record the approval's digest
+        id: digest
+        run: echo "sha256=$(sha256sum "$RUNNER_TEMP/approval/replay-manifest-approval.sigstore.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Hand the approval to the verify job
+        id: handoff
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: replay-manifest-approval
@@ -185,8 +234,22 @@ jobs:
       - name: Fetch the approval
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: replay-manifest-approval
+          artifact-ids: ${{ needs.approve.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/published
+
+      - name: Refuse bytes the approve job did not hand over
+        working-directory: ${{ runner.temp }}/published
+        env:
+          WANT: ${{ needs.approve.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the approve job recorded no approval digest"; exit 1; }
+          got="$(sha256sum replay-manifest-approval.sigstore.json | cut -d' ' -f1)"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the downloaded approval is sha256:$got, not the sha256:$WANT the approve job handed over"
+            exit 1
+          fi
 
       # Both signatures through the verifier dcctl uses, before the approval is published.
       - name: Verify the publication and the approval together
@@ -207,7 +270,7 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
 
   attach:
-    needs: verify
+    needs: [approve, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -215,8 +278,22 @@ jobs:
       - name: Fetch the approval
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: replay-manifest-approval
+          artifact-ids: ${{ needs.approve.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/approval
+
+      - name: Refuse bytes the approve job did not hand over
+        working-directory: ${{ runner.temp }}/approval
+        env:
+          WANT: ${{ needs.approve.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the approve job recorded no approval digest"; exit 1; }
+          got="$(sha256sum replay-manifest-approval.sigstore.json | cut -d' ' -f1)"
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the downloaded approval is sha256:$got, not the sha256:$WANT the approve job handed over"
+            exit 1
+          fi
 
       - name: Attach the approval to the Release
         working-directory: ${{ runner.temp }}/approval
