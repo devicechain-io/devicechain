@@ -192,6 +192,9 @@ func TestRootKeyExtraEnv(t *testing.T) {
 		{"legacy", "dci-devicechain-config", "instance", true},
 		{"earlier mount copy", "dci-devicechain-config-mount-0123456789abcdef", "instance", true},
 		{"mount copy runtime entry", "dci-devicechain-config-mount-0123456789abcdef", "instance-runtime", false},
+		// Only the staged shape is reserved: an operator's own Secret that merely starts the
+		// same way was usable before the copies existed and still is.
+		{"operator secret with the prefix", "dci-devicechain-config-mount-monitoring", "instance", false},
 		{"ordinary credential", "operator-credential", "password", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,4 +276,38 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 		Header:     http.Header{"Content-Type": {"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
+}
+
+// An operator's own Secret that only starts like a mount copy stays writable through extraSecrets.
+func TestExtraSecretsMayUseANameThatOnlyStartsLikeAMountCopy(t *testing.T) {
+	files, err := renderWithRootKeyLookup(t, `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: `+rootKeyFixture+`}
+extraSecrets:
+  - name: dci-devicechain-config-mount-monitoring
+    stringData: {token: x}
+`, nil)
+	if err != nil || !strings.Contains(files["devicechain/templates/extra-secrets.yaml"], "dci-devicechain-config-mount-monitoring") {
+		t.Fatalf("an operator Secret named like a mount copy was refused: %v", err)
+	}
+}
+
+// DC_POD_UID names the replica to the replay coverage ledger, from the pod's own UID; an extraEnv
+// entry of the same name would come later in the list and replace it.
+func TestExtraEnvCannotReplaceThePodUID(t *testing.T) {
+	_, err := renderWithRootKeyLookup(t, `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: `+rootKeyFixture+`}
+functionalAreas:
+  event-sources:
+    extraEnv:
+      - {name: DC_POD_UID, value: planted}
+`, nil)
+	if err == nil || !strings.Contains(err.Error(), "functionalAreas.event-sources.extraEnv sets DC_POD_UID") {
+		t.Fatalf("an extraEnv DC_POD_UID was accepted: %v", err)
+	}
 }

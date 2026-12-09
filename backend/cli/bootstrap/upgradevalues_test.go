@@ -244,6 +244,11 @@ func TestUpgradeCarriesNonKeyEnv(t *testing.T) {
 	for _, ref := range [][2]string{
 		{instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64)), instanceRuntimeConfigKey},
 		{"dci-upgrade-configuration", "instance"},
+		// An operator's own Secret that only starts like a mount copy, as was usable before
+		// the copies existed: not the staged shape (16 lowercase hex characters).
+		{"dci-upgrade-config-mount-monitoring", "instance"},
+		{"dci-upgrade-config-mount-0123456789ABCDEF", "instance"},
+		{"dci-upgrade-config-mount-0123456789abcdef0", "instance"},
 	} {
 		previous := map[string]interface{}{}
 		setValue(previous, "functionalAreas.lwm2m-ingest.extraEnv", []interface{}{

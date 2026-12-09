@@ -157,8 +157,9 @@ func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) err
 			name, _ := ref["name"].(string)
 			key, _ := ref["key"].(string)
 			// Every versioned mount copy holds the `instance` entry too, the root key in it:
-			// the current one and each earlier one kept for an older ReplicaSet.
-			holdsDocuments := name == instanceConfigSecretName(instance) || strings.HasPrefix(name, instanceConfigSecretName(instance)+"-mount-")
+			// the current one and each earlier one kept for an older ReplicaSet. Only the
+			// exact staged shape: an operator's own dci-<id>-config-mount-monitoring is not one.
+			holdsDocuments := name == instanceConfigSecretName(instance) || isInstanceConfigMountSecret(instance, name)
 			if name == rootKeySecretName(instance) || holdsDocuments && key == "instance" {
 				return fmt.Errorf("functionalAreas.%s.extraEnv references Secret %s entry %s, which can expose the instance root key. Remove the reference before upgrading", area, name, key)
 			}
@@ -192,4 +193,20 @@ func withoutProfiler(value interface{}) interface{} {
 		}
 	}
 	return out
+}
+
+// isInstanceConfigMountSecret reports whether name is a versioned mount copy dcctl stages for
+// instance: instanceConfigMountSecretName's exact shape, 16 lowercase hex characters after
+// dci-<id>-config-mount-.
+func isInstanceConfigMountSecret(instance, name string) bool {
+	suffix, ok := strings.CutPrefix(name, instanceConfigSecretName(instance)+"-mount-")
+	if !ok || len(suffix) != 16 {
+		return false
+	}
+	for _, c := range suffix {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
