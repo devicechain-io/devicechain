@@ -172,10 +172,17 @@ type mqtt5DeployedPreview struct {
 }
 
 // deployedMQTT5Generations reads the generations out of a rendered broker configuration: every
-// grant to the instance's worker heartbeat bucket names one. The bucket's name is the instance id,
-// so it is anchored on a character that cannot be part of one.
+// Preview resource a grant names (each lane's queue and reader, the worker heartbeat bucket, the
+// bucket's stream) carries one, and EVERY one is read. A configuration partly restored from another
+// time can hold one generation's heartbeat grant beside another's queue grants, and reading only
+// one kind would report a single generation for it. The names begin with the instance id, so each
+// is anchored on a character that cannot be part of one, or on the bucket stream's "KV_".
 func deployedMQTT5Generations(instance, conf string) []string {
-	pattern := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(messaging.MQTT5WorkerBucket(instance, "")) + `([0-9]+)`)
+	prefixes := []string{regexp.QuoteMeta(messaging.MQTT5WorkerBucket(instance, ""))}
+	for _, lane := range messaging.MQTT5Lanes() {
+		prefixes = append(prefixes, regexp.QuoteMeta(messaging.MQTT5QueueStream(instance, "", lane)))
+	}
+	pattern := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-]|KV_)(?:` + strings.Join(prefixes, "|") + `)([0-9]+)`)
 	seen := map[string]bool{}
 	for _, m := range pattern.FindAllStringSubmatch(conf, -1) {
 		seen[m[1]] = true

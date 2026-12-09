@@ -166,7 +166,9 @@ func TestThePreviewNeedsItsGenerationAndLoginTogether(t *testing.T) {
 		// reconciled nothing of it.
 		"enabled with an empty Secret": {map[string]string{envMQTT5Preview: mqtt5PreviewEnabled, envMQTT5Generation: "", envMQTT5OpsUser: "", envMQTT5OpsPassword: ""}, "left these empty"},
 		"values without the switch":    {map[string]string{envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "all or nothing"},
-		"an unknown switch value":      {map[string]string{envMQTT5Preview: "true", envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "the only value"},
+		// The switch present but empty, as a malformed Job would carry it: present is not off.
+		"an empty switch over an empty Secret": {map[string]string{envMQTT5Preview: "", envMQTT5Generation: "", envMQTT5OpsUser: "", envMQTT5OpsPassword: ""}, "the only value"},
+		"an unknown switch value":              {map[string]string{envMQTT5Preview: "true", envMQTT5Generation: "1", envMQTT5OpsUser: natsauth.MQTT5OpsUser, envMQTT5OpsPassword: "x"}, "the only value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := map[string]string{"DC_INSTANCE_ID": hookInstance}
