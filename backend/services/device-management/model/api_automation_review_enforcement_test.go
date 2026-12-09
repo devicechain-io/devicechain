@@ -946,10 +946,12 @@ func TestReviewApprovalRecordsTheApproverIncarnation(t *testing.T) {
 	require.Len(t, approvals, 1)
 	require.Equal(t, "reviewer", approvals[0].Sub)
 	require.Equal(t, "inc:reviewer", approvals[0].Incarnation)
-	// Approving again is answered from the stored approval without asking again.
+	// Approving again is answered from the stored approval once the approver is confirmed as the
+	// incarnation that made it.
 	again := approveRigReview(t, r, row, "reviewer")
 	require.Equal(t, row.Token, again.Token)
-	require.Equal(t, 1, standing.approvals)
+	require.Equal(t, 2, standing.approvals)
+	require.Len(t, storedReviewApprovals(t, r, row.Token), 1)
 }
 
 // 🔴 A token that names no sign-in is refused even when its principal already approved: the
@@ -1090,5 +1092,65 @@ func TestProtectedPublishKeepsEmailStandingForApprovalsWithoutAnIncarnation(t *t
 		require.NoError(t, err)
 		require.Equal(t, 1, standing.calls, "the approval without an incarnation is checked by email")
 		require.Equal(t, [][]PrincipalIncarnation{{{Principal: "second", Incarnation: "inc:second"}}}, standing.boundAsked)
+	})
+}
+
+// 🔴 A retry by a principal who already approved is answered from the stored approval only when
+// it was made by the identity incarnation approving NOW. Otherwise (the email deleted and
+// re-created, a password or second-factor reset, a disable, or an approval recorded before
+// approvals were bound) the stored approval would fail every publish, yet the retry was told it
+// succeeded and the review could only be approved past it. The retry replaces it with the
+// current incarnation's own approval instead, and an approver who no longer qualifies is refused.
+func TestReviewApprovalRetryRebindsAStaleApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(t *testing.T, r *automationReviewRig, row *AutomationReview)
+	}{
+		{"incarnation rotated", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
+			r.api.PrincipalStanding.(*fakePrincipalStanding).incarnations = map[string]string{"reviewer": "inc:reviewer-again"}
+		}},
+		{"recorded unbound", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
+			approvals := storedReviewApprovals(t, r, row.Token)
+			approvals[0].Incarnation = ""
+			raw, err := json.Marshal(approvals)
+			require.NoError(t, err)
+			require.NoError(t, r.api.RDB.DB(r.ctx).Model(&AutomationReview{}).Where("token = ?", row.Token).Update("approvals", datatypes.JSON(raw)).Error)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAutomationReviewRig(t, true)
+			settings := DefaultReviewPolicySettings()
+			settings.RequiredApprovals = 2
+			protectReviewRig(t, r, settings)
+			r.changeRule(t, "author")
+			row := approveRigReview(t, r, r.run(t), "reviewer")
+			tc.before(t, r, row)
+			want := r.api.PrincipalStanding.(*fakePrincipalStanding).current("reviewer")
+
+			approveRigReview(t, r, row, "reviewer")
+			approvals := storedReviewApprovals(t, r, row.Token)
+			require.Len(t, approvals, 1, "a retry is still one approval per person")
+			require.Equal(t, want, approvals[0].Incarnation, "the retry did not bind the approval to the approver now")
+
+			approved := approveRigReview(t, r, row, "second")
+			require.Equal(t, ReviewStateApproved, approved.State)
+			_, err := publishRigReview(r, approved)
+			require.NoError(t, err, "the review was wedged on the stale approval")
+		})
+	}
+	t.Run("approver no longer qualifies", func(t *testing.T) {
+		r := newAutomationReviewRig(t, true)
+		settings := DefaultReviewPolicySettings()
+		settings.RequiredApprovals = 2
+		protectReviewRig(t, r, settings)
+		r.changeRule(t, "author")
+		row := approveRigReview(t, r, r.run(t), "reviewer")
+		r.api.PrincipalStanding.(*fakePrincipalStanding).denied = true
+		ctx, a := reviewIdentity("reviewer")
+		_, err := r.api.ApproveAutomationReview(ctx, a, row.Token, row.ReviewDigest)
+		reviewErrorCode(t, err, "APPROVER_NO_LONGER_QUALIFIES")
+		approvals := storedReviewApprovals(t, r, row.Token)
+		require.Len(t, approvals, 1)
+		require.Equal(t, "inc:reviewer", approvals[0].Incarnation, "a refused retry changed the stored approval")
 	})
 }

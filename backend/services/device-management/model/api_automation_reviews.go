@@ -520,20 +520,28 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 		if approver.Sid == "" {
 			return nil, actiongate.Refusal("NOT_A_PERSON", "automation reviews require a person's own session", true)
 		}
-		for _, a := range approvals {
-			if a.Sub == approver.Principal {
-				return r, nil
-			}
-		}
 		// Asked last, after every local refusal, so a request that cannot be approved costs no
-		// user-management call, and an approval already recorded is answered without one.
+		// user-management call. A retry by a principal who already approved asks too: the
+		// stored approval answers it only if the identity approving NOW made it.
 		if incarnation == "" {
 			if incarnation, err = api.approverIncarnation(ctx, approver); err != nil {
 				return nil, err
 			}
 		}
-		approvals = append(approvals, ReviewApproval{Approval: actiongate.Approval{Sub: approver.Principal, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now},
-			PolicyRevision: int(policyRevision), Incarnation: incarnation})
+		approval := ReviewApproval{Approval: actiongate.Approval{Sub: approver.Principal, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now},
+			PolicyRevision: int(policyRevision), Incarnation: incarnation}
+		// 🔴 A stored approval by the same email but another incarnation (the email deleted and
+		// re-created, a reset, a disable) or none (recorded before approvals were bound) is
+		// REPLACED by this one rather than answered: left in place it fails every publish, or
+		// is held only to the email, while the retry is told it succeeded.
+		if i := slices.IndexFunc(approvals, func(a ReviewApproval) bool { return a.Sub == approver.Principal }); i >= 0 {
+			if approvals[i].Incarnation == incarnation {
+				return r, nil
+			}
+			approvals[i] = approval
+		} else {
+			approvals = append(approvals, approval)
+		}
 		err = api.recordReviewApproval(ctx, r, approvals, now, policy, policyRevision)
 		if errors.Is(err, errReviewConcurrentApproval) && attempt == 0 {
 			continue
