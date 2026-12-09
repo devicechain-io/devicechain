@@ -317,7 +317,15 @@ mutation {
 
 ## 公开仪表板分享链接 {#public-dashboard-share-links}
 
-公开仪表板分享链接是 v1.14 的预览功能，仅通过 API 提供，默认关闭。运维人员通过在 dashboard-management 服务上设置 `DC_DASHBOARD_SHARE_LINK_TENANTS`（以逗号分隔的租户令牌列表）为指定租户启用，例如通过 `functionalAreas.dashboard-management.extraEnv`。租户管理员可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以查看共享的仪表板和链接允许查看的设备读数，无需登录。
+公开仪表板分享链接是 v1.14 的预览功能，通过 API 提供，默认关闭。使用 `dcctl` 时，在
+`--values` 文件中将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
+YAML 列表，再通过 `dcctl upgrade --values` 应用。请在该文件中保留已有的自定义设置。直接使用 Helm 时，
+也可以通过 `functionalAreas.dashboard-management.extraEnv` 将 `DC_DASHBOARD_SHARE_LINK_TENANTS`
+设为逗号分隔的列表。启用前，请满足[受信任的代理和 TCP 8082 端口要求](../deployment/releases-and-upgrades.md#v1140-before-upgrade)。
+
+租户管理员可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
+`/dash/share.html#<credential>`，无需登录即可查看仪表板和链接允许查看的设备读数。参见
+[打开公开分享链接](./viewing-dashboards-in-dash.md#opening-a-public-share-link)。
 
 仅在升级到 v1.14 已在所有 Pod 上完成之后再开启分享链接，不要在同一次升级中开启：v1.13 的 dashboard-management Pod 重新保存仪表板受众时可能悄悄使其链接失效。
 

@@ -14,6 +14,13 @@ at a dashboard. This chapter is for anyone who opens it, and for whoever sets up
 
 Dashboards themselves are built and published in the console; see [Dashboards](/user-guide/dashboards).
 
+## Opening a public share link {#opening-a-public-share-link}
+
+Open the complete link, including the credential after `#` in `/dash/share.html#<credential>`.
+The page opens the published dashboard version and the device readings allowed by the link without
+asking you to sign in. See [Public dashboard share links](./dashboards.md#public-dashboard-share-links)
+for setup and how to issue or revoke a link.
+
 ## Signing in
 
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with

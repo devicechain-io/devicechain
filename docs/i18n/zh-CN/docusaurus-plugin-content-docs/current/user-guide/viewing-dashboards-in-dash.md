@@ -11,6 +11,12 @@ import GuideShot from '@site/src/components/GuideShot';
 
 仪表板本身在控制台中构建和发布；参见[仪表板](/user-guide/dashboards)。
 
+## 打开公开分享链接 {#opening-a-public-share-link}
+
+打开完整链接，包括 `/dash/share.html#<credential>` 中 `#` 后面的凭据。页面会显示该链接允许查看的
+已发布仪表板版本和设备读数，无需登录。配置、创建或撤销链接的方法见
+[公开仪表板分享链接](./dashboards.md#public-dashboard-share-links)。
+
 ## 登录 {#signing-in}
 
 查看器有自己的登录表单，包含 **Email**（电子邮件）、**Password**（密码）、**Sign in**（登录）和 **Sign in with SSO**（使用单点登录），以及语言切换。使用单点登录时，先输入你的电子邮件地址，再选择 **Sign in with SSO**。如果你的账户属于多个租户，查看器会要求你选择其中一个。
