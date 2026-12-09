@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -164,6 +166,26 @@ type mqtt5DeployedPreview struct {
 	Accounts bool
 	// Hashes are the Preview logins' bcrypt hashes the broker holds, keyed by username.
 	Hashes map[string]string
+	// Generations are the activation generations the broker's Preview grants name, read from the
+	// worker's heartbeat grant: the generation the running broker serves, sorted.
+	Generations []string
+}
+
+// deployedMQTT5Generations reads the generations out of a rendered broker configuration: every
+// grant to the instance's worker heartbeat bucket names one. The bucket's name is the instance id,
+// so it is anchored on a character that cannot be part of one.
+func deployedMQTT5Generations(instance, conf string) []string {
+	pattern := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(messaging.MQTT5WorkerBucket(instance, "")) + `([0-9]+)`)
+	seen := map[string]bool{}
+	for _, m := range pattern.FindAllStringSubmatch(conf, -1) {
+		seen[m[1]] = true
+	}
+	out := make([]string, 0, len(seen))
+	for g := range seen {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // readDeployedMQTT5Preview reads the Preview out of the broker's rendered configuration. Unlike the
@@ -182,7 +204,12 @@ func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, i
 			"MQTT 5 Preview: %w", ns, name, err)
 	}
 	out := mqtt5DeployedPreview{Hashes: map[string]string{}}
+	generations := map[string]bool{}
 	for _, conf := range cm.Data {
+		for _, g := range deployedMQTT5Generations(instance, conf) {
+			generations[g] = true
+			out.Accounts = true
+		}
 		if strings.Contains(conf, natsauth.MQTT5PreviewAccount) || strings.Contains(conf, natsauth.MQTT5OpsAccount) {
 			out.Accounts = true
 		}
@@ -193,6 +220,10 @@ func readDeployedMQTT5Preview(ctx context.Context, typed kubernetes.Interface, i
 			}
 		}
 	}
+	for g := range generations {
+		out.Generations = append(out.Generations, g)
+	}
+	sort.Strings(out.Generations)
 	return out, nil
 }
 
@@ -245,6 +276,24 @@ func checkMQTT5PreviewAgainstBroker(st *State, missing []string, broker mqtt5Dep
 		}
 		st.Values[l.bcryptValue] = hash
 	}
+	// The passwords verifying is not the generation agreeing: the logins are the same across
+	// generations, so Secrets of one generation verify against a broker that serves another, and
+	// the run would render the broker's grants onto the Secrets' generation under a running listener
+	// and workers still on the broker's.
+	if gen := st.Values[mqtt5PreviewGenerationValue]; gen != "" && broker.Accounts {
+		switch {
+		case len(broker.Generations) == 0:
+			return fmt.Errorf("could not read which MQTT 5 Preview generation the broker serves, so the Secrets' "+
+				"generation %s cannot be checked against it", gen)
+		case len(broker.Generations) > 1:
+			return fmt.Errorf("the broker's configuration grants several MQTT 5 Preview generations (%s). "+
+				"Refusing to pick one", strings.Join(broker.Generations, ", "))
+		case broker.Generations[0] != gen:
+			return fmt.Errorf("the MQTT 5 Preview login Secrets are generation %s, but the broker serves generation %s: "+
+				"one of them was restored from another time. Restore them from the same backup before retrying",
+				gen, broker.Generations[0])
+		}
+	}
 	if !st.SkipInfrastructure || st.Values[mqtt5PreviewGenerationValue] == "" {
 		return nil
 	}
@@ -285,9 +334,18 @@ func checkMQTT5PreviewRecovery(ctx context.Context, typed kubernetes.Interface, 
 	return checkMQTT5PreviewAgainstBroker(st, missing, broker)
 }
 
+// lostMQTT5PreviewSecrets names both ways back, because the evidence cannot tell them apart. Secrets
+// that were written and then lost come back from a backup of the namespace. A first activation
+// interrupted after the broker took its hashes and before the Secrets were written has no Secrets
+// to restore: what comes back from backup there is the broker configuration from before that run,
+// which never held the Preview. Either way nothing is re-minted: a fresh password would be refused
+// by a broker still holding the old hash.
 func lostMQTT5PreviewSecrets(missing []string, evidence string) error {
-	return fmt.Errorf("MQTT 5 Preview login Secret(s) %s are missing. Restore the missing Secrets from backup before retrying. %s",
-		strings.Join(missing, ", "), evidence)
+	return fmt.Errorf("MQTT 5 Preview login Secret(s) %s are missing. %s. If these Secrets were written, restore "+
+		"them from backup before retrying. If the upgrade that first enabled the Preview was interrupted "+
+		"before writing them, restore the broker configuration from the backup taken before that upgrade, "+
+		"then retry",
+		strings.Join(missing, ", "), strings.TrimSuffix(evidence, "."))
 }
 
 // checkInstalledMQTT5Preview reports a kept Helm revision of any status (pending and failed included)

@@ -630,3 +630,40 @@ func TestTheDeployedMQTT5PreviewHashesAreReadFromTheBrokerConfig(t *testing.T) {
 		require.Equal(t, st.Values[l.bcryptValue], got.Logins[l.user], "the broker's hash for %s was not read", l.user)
 	}
 }
+
+// An interrupted first activation leaves the broker holding Preview hashes and no Secrets ever
+// written, so "restore the Secrets from backup" has nothing to restore. The refusal names the other
+// way back: the broker configuration from before that upgrade.
+func TestALostPreviewSecretRefusalNamesBothRestorePaths(t *testing.T) {
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, _ *State) {
+		deletePreviewSecrets(c, mqtt5PreviewLoginTable()[0].principal, mqtt5PreviewLoginTable()[1].principal,
+			mqtt5PreviewLoginTable()[2].principal)
+	}, "The broker already holds a hash for", "restore them from backup",
+		"interrupted before writing them, restore the broker configuration from the backup taken before that upgrade")
+}
+
+// 🔴 THE PASSWORDS VERIFYING IS NOT THE GENERATION AGREEING. The Preview logins are the same across
+// generations, so Secrets of generation 5 verify against a broker that grants generation 6. Read
+// as agreeing, the upgrade would render the broker's grants onto generation 5 under a listener and
+// workers still serving 6.
+func TestAnUpgradeRefusesPreviewSecretsOfAnotherGenerationThanTheBroker(t *testing.T) {
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+		other := aWritableState()
+		other.Instance = written.Instance
+		for k, v := range written.Values {
+			other.Values[k] = v
+		}
+		other.Values[mqtt5PreviewGenerationValue] = "6"
+		require.NoError(t, c.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"),
+			previewBrokerConfigMap(t, written.Instance, other), InstanceNamespace(written.Instance)))
+	}, "Secrets are generation 5, but the broker serves generation 6")
+}
+
+// The generation is read from this instance's own heartbeat grant: another instance's bucket whose
+// name ends in this one's is not it, and several generations are all reported.
+func TestTheDeployedMQTT5GenerationIsReadFromThisInstancesGrants(t *testing.T) {
+	conf := `"$KV.prod_mqtt5-workers-g7.workers.*", "$KV.xprod_mqtt5-workers-g9.workers.*", ` +
+		`"$MQTT5.API.STREAM.INFO.KV_prod_mqtt5-workers-g7", "$KV.prod_mqtt5-workers-g12.workers.*"`
+	require.Equal(t, []string{"12", "7"}, deployedMQTT5Generations("prod", conf))
+	require.Empty(t, deployedMQTT5Generations("prod", `"$KV.xprod_mqtt5-workers-g9.workers.*"`))
+}

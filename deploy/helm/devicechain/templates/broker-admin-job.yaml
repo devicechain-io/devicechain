@@ -110,7 +110,10 @@ spec:
             {{- if $admin.mqtt5Preview }}
             {{- /* The MQTT 5 Preview's activation: the generation and the hook's MQTT5_OPS login,
             from the Secret no Deployment mounts. Not optional: a Preview that is on and has no
-            login fails the Job rather than reconciling nothing. */}}
+            login fails the Job rather than reconciling nothing. DC_MQTT5_PREVIEW is a literal so the
+            hook knows the Preview is on even when the Secret's values are empty. */}}
+            - name: DC_MQTT5_PREVIEW
+              value: "enabled"
             {{- range $env, $key := dict "DC_MQTT5_PREVIEW_GENERATION" "generation" "DC_MQTT5_OPS_USER" "user" "DC_MQTT5_OPS_PASSWORD" "password" }}
             - name: {{ $env }}
               valueFrom:
