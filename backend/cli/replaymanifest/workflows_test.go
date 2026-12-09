@@ -141,7 +141,9 @@ func requireBoundHandoff(t *testing.T, w workflow, producer, consumer, file stri
 		}
 		if s.Env["WANT"] == "${{ needs."+producer+".outputs.sha256 }}" &&
 			strings.Contains(s.Run, "sha256sum "+file) && strings.Contains(s.Run, `if [ "$got" != "$WANT" ]`) {
-			requireDigestCheckRefuses(t, s, file)
+			// Its own subtest: where the scripts cannot run (Windows without DC_TEST_BASH) only
+			// this is skipped, not the rest of this handoff's checks or the next handoff's.
+			t.Run(consumer+" digest check runs", func(t *testing.T) { requireDigestCheckRefuses(t, s, file) })
 			requireStepRuns(t, c, i)
 			checked = i
 		}

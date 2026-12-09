@@ -98,13 +98,54 @@ func runStep(t *testing.T, script, dir string, env map[string]string, api map[st
 }
 
 // requireStepRuns: a step that gates is not skippable, so no condition can leave it out (a
-// re-run attempt, for instance).
+// re-run attempt, for instance), and its refusal stops the job: no step after it carries a
+// status-check function that runs it once an earlier step has failed. Without the second half,
+// an `if: always()` on the step that signs or publishes would act on bytes the gate refused.
 func requireStepRuns(t *testing.T, j job, i int) {
 	t.Helper()
 	require.Empty(t, j.If, "a condition on the job can leave out its gate")
 	for _, s := range j.Steps[:i+1] {
 		require.Empty(t, s.If, "a condition on step %q can leave out the gate", s.Name)
 		require.Nil(t, s.ContinueOnError, "step %q can fail and the job carry on", s.Name)
+	}
+	for _, s := range j.Steps[i+1:] {
+		require.False(t, runsAfterFailure(s.If), "step %q (if: %s) runs after the gate refused", s.Name, s.If)
+	}
+}
+
+// runsAfterFailure reports whether a step condition may run the step after an earlier step
+// failed. A condition with no status-check function implies success(); any status-check
+// function in it replaces that implied check, so the condition then decides alone:
+// always(), failure(), cancelled() and !cancelled() run after a failure, and so does
+// !success(). Only a bare success() is known not to, so every other condition that names a
+// status-check function is reported, rather than parsed.
+func runsAfterFailure(cond string) bool {
+	c := strings.ToLower(strings.Join(strings.Fields(cond), ""))
+	if strings.HasPrefix(c, "${{") && strings.HasSuffix(c, "}}") {
+		c = strings.TrimSuffix(strings.TrimPrefix(c, "${{"), "}}")
+	}
+	if c == "success()" {
+		return false
+	}
+	for _, f := range []string{"always(", "failure(", "cancelled(", "success("} {
+		if strings.Contains(c, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRequireStepRunsCatchesALaterStepThatRunsAfterFailure(t *testing.T) {
+	for _, c := range []struct {
+		cond string
+		runs bool
+	}{
+		{"", false}, {"success()", false}, {"${{ success() }}", false}, {"github.event_name == 'push'", false},
+		{"always()", true}, {"${{ always() }}", true}, {"failure()", true},
+		{"!cancelled()", true}, {"cancelled()", true}, {"success() || failure()", true}, {"Always ( )", true},
+		{"!success()", true}, {"${{ !success() }}", true}, {"success() || true", true},
+	} {
+		require.Equal(t, c.runs, runsAfterFailure(c.cond), "if: %q", c.cond)
 	}
 }
 
@@ -185,6 +226,29 @@ func TestApprovalGateRefusesWhatItShould(t *testing.T) {
 			return "1"
 		}, "was not admitted by a review"},
 		{"a re-run admitted on the first attempt's approval", func(map[string]any) string { return "2" }, "was not admitted by a review"},
+		{"a team as the required reviewer", func(api map[string]any) string {
+			env(api)["protection_rules"] = []any{map[string]any{"type": "required_reviewers", "reviewers": []any{
+				map[string]any{"type": "Team", "reviewer": map[string]any{"slug": "release"}},
+			}}}
+			return "1"
+		}, "names Team:release as a required reviewer"},
+		{"a team beside the individual reviewer", func(api map[string]any) string {
+			rules := env(api)["protection_rules"].([]any)
+			rule := rules[0].(map[string]any)
+			rule["reviewers"] = append(rule["reviewers"].([]any),
+				map[string]any{"type": "Team", "reviewer": map[string]any{"slug": "release"}})
+			return "1"
+		}, "names Team:release as a required reviewer"},
+		{"the required reviewer replaced since an approved earlier attempt", func(api map[string]any) string {
+			// The record does not say which attempt an approval belongs to, so the earlier
+			// reviewer's approval is not counted: refused, and told to dispatch a fresh run.
+			env(api)["protection_rules"] = []any{map[string]any{"type": "required_reviewers", "reviewers": []any{
+				map[string]any{"type": "User", "reviewer": map[string]any{"login": "successor"}},
+			}}}
+			api[recordPath] = []any{approval("maintainer", ApprovalEnvironment, "approved"),
+				approval("successor", ApprovalEnvironment, "approved")}
+			return "2"
+		}, "the required reviewer changed since an earlier attempt was approved, dispatch a fresh run"},
 		{"control: a re-run reviewed again", func(api map[string]any) string {
 			api[recordPath] = append(api[recordPath].([]any), approval("maintainer", ApprovalEnvironment, "approved"))
 			return "2"
