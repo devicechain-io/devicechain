@@ -92,6 +92,11 @@ type PrincipalSessionStanding struct {
 //     re-create of the email gives the new identity a fresh epoch, and so does every other
 //     "sign out everywhere" rotation (password or MFA reset, disable), so a token minted for
 //     the old identity cannot speak for the new one even if its record survived;
+//   - the sign-in may still enter this tenant, under the same admission a refresh applies
+//     (resolveTenantGrantRecord): a single sign-on whose connection is disabled, deleted or no
+//     longer serves the tenant, or whose identity was unlinked, does not qualify, and neither
+//     does a password sign-in into a tenant that now requires single sign-on or a missing
+//     second factor, nor a member of a deleted or disabled tenant;
 //   - the identity's membership qualifies exactly as PrincipalStanding's does.
 //
 // 🔴 A PAIR WITH NO SID DOES NOT QUALIFY. There is no fallback to the email: a fallback is the
@@ -145,6 +150,23 @@ func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s Princip
 	}
 	if rec.Epoch == "" || id.SessionEpoch == "" || rec.Epoch != id.SessionEpoch {
 		return false, nil
+	}
+	mem := findMembership(id.Memberships, tenant)
+	if mem == nil || !mem.Enabled {
+		return false, nil
+	}
+	// The sign-in's own terms and the tenant's, exactly as a refresh re-checks them: a single
+	// sign-on whose connection was disabled, deleted or stopped serving this tenant, or whose
+	// identity was unlinked, has ended even though its record, the epoch and the membership
+	// remain; a password sign-in into a tenant that now requires single sign-on or a second
+	// factor it lacks is refused; a deleted or disabled tenant admits no member. su is false
+	// (as for a proposer's and an approver's standing), so a superuser is held to a member's
+	// rules and never reaches the audited break-glass paths: this read writes nothing.
+	if _, _, _, _, err := m.resolveTenantGrantRecord(ctx, rec, id, tenant, mem, false); err != nil {
+		if errors.Is(err, errTenantAccessDenied) || errors.Is(err, errSessionEnded) {
+			return false, nil
+		}
+		return false, err
 	}
 	return membershipQualifies(id, tenant, authorities), nil
 }

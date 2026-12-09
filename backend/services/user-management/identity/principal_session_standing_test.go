@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
+	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,17 +29,25 @@ func (e *sessionEnv) standingMember(t *testing.T, email, password string, author
 	} else {
 		authorities = standingAuthorities
 	}
-	if roles, err := e.store.CatalogueRolesByScopeTokens(ctx, iam.ScopeTenant, []string{token}); err != nil || len(roles) == 0 {
-		held := make([]string, len(authorities))
-		for i, a := range authorities {
-			held[i] = string(a)
-		}
-		require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeTenant, Token: token, Authorities: held}))
-	}
+	e.ensureStandingRole(t, token, authorities)
 	_, err := e.admin.CreateIdentity(ctx, admin.CreateIdentityInput{Email: email, Password: password, Enabled: true})
 	require.NoError(t, err)
 	_, err = e.admin.AddMembership(ctx, email, "acme", []string{token})
 	require.NoError(t, err)
+}
+
+// ensureStandingRole creates the catalogue tenant role token holding authorities, once.
+func (e *sessionEnv) ensureStandingRole(t *testing.T, token string, authorities []auth.Authority) {
+	t.Helper()
+	ctx := context.Background()
+	if roles, err := e.store.CatalogueRolesByScopeTokens(ctx, iam.ScopeTenant, []string{token}); err == nil && len(roles) > 0 {
+		return
+	}
+	held := make([]string, len(authorities))
+	for i, a := range authorities {
+		held[i] = string(a)
+	}
+	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeTenant, Token: token, Authorities: held}))
 }
 
 // accessSid signs email in, enters acme, and returns the sid the ACCESS token carries: the
@@ -106,21 +115,81 @@ func TestPrincipalSessionStandingDoesNotResurrectARecreatedEmail(t *testing.T) {
 		"the re-created identity's own sign-in qualifies and the old one still does not")
 }
 
-// The same deletion with the record gone, as the record store would normally leave it.
-func TestPrincipalSessionStandingRefusesADeletedIdentitysSignIn(t *testing.T) {
+// The same deletion and re-creation with the old sign-in's record GONE, so the refusal rests
+// on the missing record alone: the re-created identity exists, is enabled and qualifies, and
+// the old sid is still asked under its email.
+func TestPrincipalSessionStandingRefusesADeletedIdentitysEndedSignIn(t *testing.T) {
 	e := newSessionEnv(t)
 	e.standingMember(t, "pat@example.com", "pw-1")
 	sid := e.accessSid(t, "pat@example.com", "pw-1")
 	_, err := e.admin.DeleteIdentity(context.Background(), "pat@example.com")
 	require.NoError(t, err)
+	e.standingMember(t, "pat@example.com", "pw-new")
+	require.NoError(t, e.m.refreshKV.Delete(sessionKey(auth.SessionID(sid))))
+	_, err = e.m.refreshKV.Get(sessionKey(auth.SessionID(sid)))
+	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the record must be gone for this test to mean anything")
+	require.True(t, e.emailStanding(t, "pat@example.com"), "control: the re-created identity qualifies by email")
 	require.Equal(t, []bool{false}, e.sessionStanding(t, PrincipalSession{"pat@example.com", sid}))
+}
+
+// 🔴 A SINGLE SIGN-ON THAT REFRESH WOULD REFUSE MUST NOT QUALIFY. Disabling the connection,
+// deleting it, unlinking the identity, or the connection ceasing to serve the tenant ends the
+// sign-in at its next exchange while its record, the identity's epoch and the membership (with
+// a manually assigned role) all remain; the standing must end with it.
+func TestPrincipalSessionStandingRefusesAnEndedSingleSignOn(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, e *ssoEnv){
+		"none": func(*testing.T, *ssoEnv) {},
+		"connection disabled": func(t *testing.T, e *ssoEnv) {
+			_, err := e.m.UpdateIdpConnection(context.Background(), "acme-idp", &IdpConnectionUpdateRequest{Enabled: optBool(false)})
+			require.NoError(t, err)
+		},
+		"connection deleted": func(t *testing.T, e *ssoEnv) {
+			ok, err := e.m.DeleteIdpConnection(context.Background(), "acme-idp")
+			require.NoError(t, err)
+			require.True(t, ok)
+		},
+		"identity unlinked": func(t *testing.T, e *ssoEnv) {
+			ok, err := e.m.UnlinkIdentity(context.Background(), linkedEmail, "acme-idp")
+			require.NoError(t, err)
+			require.True(t, ok)
+		},
+		"tenant no longer served": func(t *testing.T, e *ssoEnv) {
+			e.seedTenant(t, "other")
+			_, err := e.m.SetIdpConnectionTenants(context.Background(), "acme-idp", []string{"other"})
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			ctx := context.Background()
+			e.ensureStandingRole(t, "standing-reviewers", standingAuthorities)
+			e.ssoIdentity(t, linkedEmail, "acme-idp", "sub-pat")
+			_, err := e.admin.AddMembership(ctx, linkedEmail, "acme", []string{"standing-reviewers"})
+			require.NoError(t, err)
+			got, _ := e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+			pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+			require.NoError(t, err)
+			claims, err := e.validator.Validate(pair.AccessToken)
+			require.NoError(t, err)
+			sid := string(claims.SessionID)
+			require.Equal(t, []bool{true}, e.sessionStanding(t, PrincipalSession{linkedEmail, sid}),
+				"control: the single sign-on qualifies before it ends")
+
+			end(t, e)
+			_, refreshErr := e.m.Refresh(ctx, pair.RefreshToken)
+			want := name == "none"
+			require.Equal(t, want, refreshErr == nil, "the premise: refresh refuses exactly when the sign-in ended")
+			require.Equal(t, []bool{want}, e.sessionStanding(t, PrincipalSession{linkedEmail, sid}),
+				"standing must refuse whenever refresh refuses")
+		})
+	}
 }
 
 func TestPrincipalSessionStanding(t *testing.T) {
 	for _, name := range []string{
 		"qualifies", "no sid", "malformed sid", "unknown sid", "logged out", "epoch rotated",
 		"record without epoch", "another identity's sign-in", "disabled identity", "missing authority",
-		"scoped", "another tenant",
+		"scoped", "another tenant", "tenant now requires single sign-on", "tenant disabled",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSessionEnv(t)
@@ -167,6 +236,10 @@ func TestPrincipalSessionStanding(t *testing.T) {
 				require.NoError(t, e.db().WithContext(core.WithSystemContext(ctx)).Model(&iam.Membership{}).Where("tenant_id = ?", "acme").
 					Where("identity_id = (SELECT id FROM iam_identities WHERE email = ?)", principal).
 					Update("scope", `["customer:one"]`).Error)
+			case "tenant now requires single sign-on":
+				require.NoError(t, e.db().WithContext(core.WithSystemContext(ctx)).Model(&iam.Tenant{}).Where("token = ?", "acme").Update("sso_enforced", true).Error)
+			case "tenant disabled":
+				require.NoError(t, e.db().WithContext(core.WithSystemContext(ctx)).Model(&iam.Tenant{}).Where("token = ?", "acme").Update("enabled", false).Error)
 			case "another tenant":
 				got, err := e.m.PrincipalSessionStanding(ctx, "other", []PrincipalSession{{principal, sid}}, standingAuthorities)
 				require.NoError(t, err)
@@ -204,6 +277,22 @@ func TestPrincipalSessionStandingStoreErrorAborts(t *testing.T) {
 	sid := e.accessSid(t, "pat@example.com", "pw-1")
 	repair := e.breakIdentityStore(t)
 	defer repair()
+	got, err := e.m.PrincipalSessionStanding(context.Background(), "acme",
+		[]PrincipalSession{{"pat@example.com", sid}}, standingAuthorities)
+	require.Error(t, err)
+	require.Nil(t, got)
+}
+
+// The same for a failure while applying the sign-in's admission: the tenant cannot be read.
+func TestPrincipalSessionStandingAdmissionStoreErrorAborts(t *testing.T) {
+	e := newSessionEnv(t)
+	e.standingMember(t, "pat@example.com", "pw-1")
+	sid := e.accessSid(t, "pat@example.com", "pw-1")
+	sqlDB, err := e.db().DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, e.db().Exec("ALTER TABLE iam_tenants RENAME TO iam_tenants_away").Error)
+	defer func() { require.NoError(t, e.db().Exec("ALTER TABLE iam_tenants_away RENAME TO iam_tenants").Error) }()
 	got, err := e.m.PrincipalSessionStanding(context.Background(), "acme",
 		[]PrincipalSession{{"pat@example.com", sid}}, standingAuthorities)
 	require.Error(t, err)
