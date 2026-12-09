@@ -18,6 +18,20 @@ deployment_images() {
 
 exercise_areas() { jq -c 'map(.caller) | unique' "$sites"; }
 
+# instance_trusted_proxies <secret>: reads a `get secret -o json` list on stdin and prints the
+# fewest infrastructure.http.trustedProxies entries in that Secret's documents (its instance and
+# instance-runtime keys), or 0 when the Secret, both keys or the block are absent. Only the
+# instance Secret is read, by name: the automation area's migrate Secret carries an `instance`
+# key too, and its reduced document has no http block by design, so the fewest over every
+# Secret in the namespace is 0 on any instance that runs that area.
+instance_trusted_proxies() {
+  jq -r --arg name "$1" '
+    [.items[] | select(.metadata.name == $name) | .data // {} | to_entries[] |
+     select(.key == "instance" or .key == "instance-runtime") |
+     (try (.value | @base64d | fromjson) catch {}) |
+     (.infrastructure.http.trustedProxies // []) | length] | min // 0'
+}
+
 check_ready() {
   jq -e --argjson images "$1" --slurpfile deployments "$2" '
     .items as $pods | $deployments[0].items as $deploys |
