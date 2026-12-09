@@ -231,7 +231,7 @@ func TestInstanceSecretCheckSanitisesIntoAVersionedCopy(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if same, err := sameJSONDocument(staged, want); err != nil || !same {
+				if string(staged) != string(want) {
 					t.Fatalf("staged %s differs from the supplied entry beyond the replay key", entry)
 				}
 			}
@@ -340,5 +340,119 @@ func TestReadInstanceConfigSecretMissing(t *testing.T) {
 	_, err := readInstanceConfigSecret(t.Context(), fake.NewSimpleClientset(), gitopsInstance, digest("a"))
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("want the NotFound read error, got %v", err)
+	}
+}
+
+// withLogging writes the infrastructure.logging object into a document as literal text, in
+// the order given: editDocument re-encodes through a map, which sorts keys, and the order of
+// case variants is exactly what these tests are about.
+func withLogging(t *testing.T, raw []byte, logging string) []byte {
+	t.Helper()
+	cleared := editDocument(t, raw, func(d map[string]any) { delete(d["infrastructure"].(map[string]any), "logging") })
+	out := strings.Replace(string(cleared), `"infrastructure":{`, `"infrastructure":{"logging":`+logging+`,`, 1)
+	if out == string(cleared) {
+		t.Fatal("the document has no infrastructure object")
+	}
+	return []byte(out)
+}
+
+func loadedLogLevel(t *testing.T, raw []byte) string {
+	t.Helper()
+	cfg, err := loadInstanceDocument(raw)
+	if err != nil {
+		t.Fatalf("the document does not load: %v", err)
+	}
+	return cfg.Infrastructure.Logging.Level
+}
+
+// The services apply case variants of one key in document order, so removing the replay key
+// must leave every other byte where it was. A re-encoding through a map sorts "Level" before
+// "level" and turns a document that loads as info into one that does not load at all. The
+// check judges the bytes it stages, not only the bytes it was given.
+func TestInstanceSecretCheckStagesBytesThatLoadAsSupplied(t *testing.T) {
+	for _, tc := range []struct{ logging, want string }{
+		{`{"level":"bogus","Level":"info"}`, "info"},
+		{`{"level":"error","Level":"warn"}`, "warn"},
+	} {
+		t.Run(tc.logging, func(t *testing.T) {
+			base := editDocument(t, gitopsInstanceDocument(t), withReplayFalse)
+			instance := withLogging(t, base, tc.logging)
+			runtimeDoc, err := instanceRuntimeDocument(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtimeDoc = withLogging(t, editDocument(t, runtimeDoc, withReplayFalse), tc.logging)
+			config, rootKey, _ := gitopsSecrets(t, gitopsInstanceDocument(t))
+			config.Data = map[string][]byte{"instance": instance, instanceRuntimeConfigKey: runtimeDoc}
+			got, err := checkInstanceConfigSecret(gitopsInstance, config, rootKey, instanceConfigChecksum(runtimeDoc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Sanitise {
+				t.Fatal("no copy asked for")
+			}
+			for entry, supplied := range config.Data {
+				if level := loadedLogLevel(t, supplied); level != tc.want {
+					t.Fatalf("fixture: supplied %s loads as %q", entry, level)
+				}
+				staged := got.mountData[entry]
+				if level := loadedLogLevel(t, staged); level != tc.want {
+					t.Fatalf("staged %s loads with log level %q, supplied %q", entry, level, tc.want)
+				}
+				if !strings.Contains(string(staged), `"logging":`+tc.logging) {
+					t.Fatalf("staged %s moved bytes it had no reason to touch", entry)
+				}
+			}
+		})
+	}
+}
+
+// The two entries are compared as the services load them. A pair equal as JSON maps can load
+// differently (case variants in different orders) and is refused; a pair that differs only in
+// the spelling of a key loads the same and passes.
+func TestInstanceSecretCheckComparesEffectiveConfiguration(t *testing.T) {
+	build := func(t *testing.T, instanceLogging, runtimeLogging string) (*corev1.Secret, *corev1.Secret, string) {
+		base := gitopsInstanceDocument(t)
+		runtimeDoc, err := instanceRuntimeDocument(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimeDoc = withLogging(t, runtimeDoc, runtimeLogging)
+		config, rootKey, _ := gitopsSecrets(t, base)
+		config.Data = map[string][]byte{"instance": withLogging(t, base, instanceLogging), instanceRuntimeConfigKey: runtimeDoc}
+		return config, rootKey, instanceConfigChecksum(runtimeDoc)
+	}
+	config, rootKey, sum := build(t, `{"level":"warn","Level":"info"}`, `{"Level":"info","level":"warn"}`)
+	if _, err := checkInstanceConfigSecret(gitopsInstance, config, rootKey, sum); err == nil || !strings.Contains(err.Error(), "is not entry instance without its root key") {
+		t.Fatalf("entries that load as info and warn were accepted: %v", err)
+	}
+	// The counterweight: the same setting under two spellings is one configuration.
+	config, rootKey, sum = build(t, `{"level":"info"}`, `{"Level":"info"}`)
+	if _, err := checkInstanceConfigSecret(gitopsInstance, config, rootKey, sum); err != nil {
+		t.Fatalf("entries that load identically were refused: %v", err)
+	}
+}
+
+// A copy under the content-derived name is reused only when it is immutable: a mutable one can
+// be changed later under a pod that restarts on it.
+func TestStageInstanceConfigMountRefusesAMutableCopy(t *testing.T) {
+	config, rootKey, _ := gitopsSecrets(t, editDocument(t, gitopsInstanceDocument(t), withReplayFalse))
+	sum := instanceConfigChecksum(config.Data[instanceRuntimeConfigKey])
+	check, err := checkInstanceConfigSecret(gitopsInstance, config, rootKey, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: check.MountSecret, Namespace: InstanceNamespace(gitopsInstance)},
+		Data:       check.mountData,
+	}
+	err = stageInstanceConfigMount(t.Context(), fake.NewSimpleClientset(planted), gitopsInstance, check)
+	if err == nil || !strings.Contains(err.Error(), "not immutable") {
+		t.Fatalf("a mutable copy with the right content was accepted: %v", err)
+	}
+	immutable := true
+	planted.Immutable = &immutable
+	if err := stageInstanceConfigMount(t.Context(), fake.NewSimpleClientset(planted), gitopsInstance, check); err != nil {
+		t.Fatalf("an immutable copy with the right content was refused: %v", err)
 	}
 }

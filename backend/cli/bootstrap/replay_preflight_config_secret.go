@@ -4,9 +4,13 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +42,7 @@ type ReplayConfigMount struct {
 func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance string, required []string) (*ReplayConfigMount, *ReplayPreflightBlocker, error) {
 	ns := InstanceNamespace(instance)
 	declared := ""
+	mounts := map[string]string{} // area -> the instance config Secret its pods mount
 	for _, area := range required {
 		d, err := kube.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -45,6 +50,9 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading Deployment %s/%s: %w", ns, area, err)
+		}
+		if name := instanceConfigVolumeSecret(d.Spec.Template.Spec.Volumes); name != "" {
+			mounts[area] = name
 		}
 		sum := d.Spec.Template.Annotations[instanceSecretChecksumAnnotation]
 		switch {
@@ -62,18 +70,73 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		return nil, nil, nil // no required workload exists; each is already a blocker
 	}
 	check, err := readInstanceConfigSecret(ctx, kube, instance, declared)
-	var status apierrors.APIStatus
+	var refusal *instanceSecretRefusal
 	switch {
-	case apierrors.IsNotFound(err):
+	case apierrors.IsNotFound(err), errors.As(err, &refusal):
 		return nil, &ReplayPreflightBlocker{Reason: ReplayConfigSecretInvalid, Detail: err.Error()}, nil
-	case errors.As(err, &status):
-		return nil, nil, err
 	case err != nil:
-		return nil, &ReplayPreflightBlocker{Reason: ReplayConfigSecretInvalid, Detail: err.Error()}, nil
+		// A transport or API failure says nothing about the Secret: it is an error, never a
+		// verdict.
+		return nil, nil, err
+	}
+	// The digest above is the canonical Secret's; a workload that mounts a versioned copy
+	// reads the copy. The copy must be the one for the canonical content as it is now,
+	// immutable and holding exactly that content, or the pods run other configuration than
+	// the one just judged.
+	canonical := instanceConfigSecretName(instance)
+	for _, area := range required {
+		name, ok := mounts[area]
+		if !ok || name == canonical || !strings.HasPrefix(name, canonical+"-mount-") {
+			continue
+		}
+		if blocker, err := replayConfigMountCopy(ctx, kube, ns, area, name, check); blocker != nil || err != nil {
+			return nil, blocker, err
+		}
 	}
 	if !check.Sanitise {
 		return nil, nil, nil
 	}
 	return &ReplayConfigMount{Secret: check.MountSecret,
 		Detail: fmt.Sprintf("Secret %s/%s still carries infrastructure.messaging.failedEventReplay, which a restarting pod of an older release refuses. Activation stages %s, the same documents without that key, and points the pods at it with instance.configMountSecret; the canonical Secret is not changed", ns, instanceConfigSecretName(instance), check.MountSecret)}, nil, nil
+}
+
+// instanceConfigVolumeSecret is the Secret a pod template mounts the instance document from,
+// or "" when it mounts none.
+func instanceConfigVolumeSecret(volumes []corev1.Volume) string {
+	for _, v := range volumes {
+		if v.Name == "instance-config" && v.Secret != nil {
+			return v.Secret.SecretName
+		}
+	}
+	return ""
+}
+
+// replayConfigMountCopy judges the versioned copy a required area mounts against the check of
+// the canonical Secret. A refusal is a blocker; an API failure is an error.
+func replayConfigMountCopy(ctx context.Context, kube kubernetes.Interface, ns, area, name string, check instanceSecretCheck) (*ReplayPreflightBlocker, error) {
+	block := func(format string, args ...any) *ReplayPreflightBlocker {
+		return &ReplayPreflightBlocker{Area: area, Reason: ReplayConfigSecretInvalid, Detail: fmt.Sprintf(format, args...)}
+	}
+	if name != check.contentMount {
+		return block("Deployment %s/%s mounts Secret %s, which is not the copy of the instance config Secret as it is now (that is %s). Its pods run the configuration the copy was made from, not the one judged here: set instance.configMountSecret to the current copy", ns, area, name, check.contentMount), nil
+	}
+	copied, err := kube.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return block("Deployment %s/%s mounts Secret %s/%s, which does not exist", ns, area, ns, name), nil
+	case err != nil:
+		return nil, fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
+	}
+	if copied.Immutable == nil || !*copied.Immutable {
+		return block("Secret %s/%s, mounted by Deployment %s/%s, is not immutable, so its content is not bound to its name", ns, name, ns, area), nil
+	}
+	if len(copied.Data) != len(check.mountData) {
+		return block("Secret %s/%s, mounted by Deployment %s/%s, does not hold the instance config Secret's current content", ns, name, ns, area), nil
+	}
+	for entry, want := range check.mountData {
+		if !bytes.Equal(copied.Data[entry], want) {
+			return block("Secret %s/%s, mounted by Deployment %s/%s, does not hold the instance config Secret's current content", ns, name, ns, area), nil
+		}
+	}
+	return nil, nil
 }

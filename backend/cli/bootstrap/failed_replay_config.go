@@ -71,20 +71,101 @@ func checkedFailedReplayDocument(raw []byte, strip bool) ([]byte, error) {
 	if _, err := refuseFailedReplayDocument(raw); err != nil {
 		return nil, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var doc map[string]any
-	if err := decoder.Decode(&doc); err != nil {
+	if !strip {
+		return raw, nil
+	}
+	return stripFailedReplayMember(raw)
+}
+
+// stripFailedReplayMember removes the infrastructure.messaging.failedEventReplay member from
+// raw and leaves every other byte as written. It must not re-encode the document: a
+// re-encoding through a map sorts keys, and the services' case-folding decoder applies case
+// variants of one key in document order, so {"level":"bogus","Level":"info"} loads as info and
+// its sorted re-encoding {"Level":"info","level":"bogus"} as bogus. The caller has already
+// refused a document with more than one spelling of the setting, so there is at most one
+// member to cut.
+func stripFailedReplayMember(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var cuts [][2]int64
+	if err := failedReplayMemberSpans(dec, nil, &cuts); err != nil {
 		return nil, err
 	}
-	removed, err := checkFailedReplayDocumentMap(doc, strip)
+	switch len(cuts) {
+	case 0:
+		return raw, nil
+	case 1:
+		start, end := cuts[0][0], cuts[0][1]
+		if end < 0 {
+			end = -end
+			for end < int64(len(raw)) && raw[end] != ',' {
+				end++
+			}
+			if end == int64(len(raw)) {
+				return nil, errors.New("the instance configuration document is truncated after infrastructure.messaging.failedEventReplay")
+			}
+			end++ // the comma itself
+		}
+		out := make([]byte, 0, len(raw))
+		out = append(out, raw[:start]...)
+		return append(out, raw[end:]...), nil
+	}
+	return nil, fmt.Errorf("the instance configuration document sets infrastructure.messaging.failedEventReplay %d times", len(cuts))
+}
+
+// failedReplayMemberSpans walks a value and records, for every replay member, the byte span
+// whose removal leaves valid JSON: the member and the comma that separated it from its
+// neighbour.
+func failedReplayMemberSpans(dec *json.Decoder, path []string, cuts *[][2]int64) error {
+	tok, err := dec.Token()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if removed {
-		return json.Marshal(doc)
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
 	}
-	return raw, nil
+	switch delim {
+	case '[':
+		for dec.More() {
+			if err := failedReplayMemberSpans(dec, append(path[:len(path):len(path)], "[]"), cuts); err != nil {
+				return err
+			}
+		}
+	case '{':
+		first := true
+		for dec.More() {
+			// After '{' or the previous value: a later member's span starts at the comma.
+			start := dec.InputOffset()
+			tok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key := tok.(string)
+			if len(path) == 2 && strings.EqualFold(path[0], "infrastructure") &&
+				strings.EqualFold(path[1], "messaging") && strings.EqualFold(key, "failedEventReplay") {
+				var leaf json.RawMessage
+				if err := dec.Decode(&leaf); err != nil {
+					return err
+				}
+				end := dec.InputOffset()
+				if first && dec.More() {
+					// The first member of several has no comma before it: take the one
+					// after it instead (marked by a negative end, resolved on raw).
+					end = -end
+				}
+				*cuts = append(*cuts, [2]int64{start, end})
+				first = false
+				continue
+			}
+			if err := failedReplayMemberSpans(dec, append(path[:len(path):len(path)], key), cuts); err != nil {
+				return err
+			}
+			first = false
+		}
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
 }
 
 // failedReplayScan is what a raw read of a document found of the replay setting.
