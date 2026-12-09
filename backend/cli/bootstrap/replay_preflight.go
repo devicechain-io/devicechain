@@ -33,11 +33,12 @@ import (
 
 // replayWriterAreas write events or mutate the device registry, the two sides of the event
 // identity cutover. They are required whatever the profile, so their absence is a blocker.
-var replayWriterAreas = []string{"event-management", "device-management"}
+// The list is the rollout fence's, the same one a replay protocol manifest must cover.
+var replayWriterAreas = rolloutfence.ReplayWriterAreas()
 
 // replayLivePublisherAreas publish live readings against the shared reading budget; each one
 // the instance enables is required.
-var replayLivePublisherAreas = []string{"event-sources", "sparkplug-ingest", "lwm2m-ingest"}
+var replayLivePublisherAreas = rolloutfence.ReplayLivePublisherAreas()
 
 // ReplayPreflightReason is a machine reason for a replay preflight blocker. The protocol
 // evidence reasons are the rollout fence's own (rolloutfence.Reason).
