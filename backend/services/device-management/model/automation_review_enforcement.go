@@ -25,6 +25,20 @@ type PrincipalStandingChecker interface {
 	PrincipalStanding(context.Context, []string, []string) (map[string]bool, error)
 }
 
+// PrincipalSession is a person named by sign-in name together with the sign-in (the token's
+// "sid" claim) the asking token descends from.
+type PrincipalSession struct {
+	Principal string
+	Sid       string
+}
+
+// PrincipalSessionStandingChecker is PrincipalStandingChecker bound to a sign-in: a pair
+// qualifies only while that sign-in is open, was started under the identity's current
+// incarnation, and the membership qualifies. An empty sid never qualifies.
+type PrincipalSessionStandingChecker interface {
+	PrincipalSessionStanding(context.Context, []PrincipalSession, []string) (map[PrincipalSession]bool, error)
+}
+
 func mapAutomationReviewGuard(err error) error {
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) {

@@ -33,7 +33,7 @@ type evidenceDeps struct {
 	source       evidenceexport.Source
 	spool        *evidenceexport.Spool
 	tenantActive func(context.Context, string) bool
-	standing     func() model.PrincipalStandingChecker
+	standing     func() model.PrincipalSessionStandingChecker
 	gate         *core.ReadinessGate
 }
 
@@ -99,6 +99,12 @@ func wireEvidence(ctx context.Context, api *model.Api, peers *svcclient.Peers, g
 	d.tenantActive = func(ctx context.Context, tenant string) bool {
 		return strict != nil && !strict(tenant) && rdb.CheckTenantFence(ctx, database, tenant) == nil
 	}
-	d.standing = func() model.PrincipalStandingChecker { return api.PrincipalStanding }
+	// The evidence surfaces ask about the sign-in the caller's token descends from. The one
+	// user-management client answers both standing questions; a checker that does not answer
+	// the sign-in-bound one leaves downloads refused as unavailable, never email-bound.
+	d.standing = func() model.PrincipalSessionStandingChecker {
+		standing, _ := api.PrincipalStanding.(model.PrincipalSessionStandingChecker)
+		return standing
+	}
 	return registerEvidence(Microservice.Mux(), d)
 }

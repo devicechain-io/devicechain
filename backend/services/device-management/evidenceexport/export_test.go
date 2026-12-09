@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -146,6 +147,14 @@ func TestBothSurfacesRefuseBeforeReadingAnything(t *testing.T) {
 			c.Username = ""
 			h.standing.members[fixtureTenant+"/"] = true
 		}},
+		// Every person's access token names its sign-in. One that does not is refused
+		// locally: there is no fallback to the email-bound answer.
+		"no session id": {want: 403, alter: func(_ *harness, c *auth.Claims) { c.SessionID = "" }},
+		// The member still qualifies by email, but the sign-in this token descends from is
+		// over (signed out, or its identity deleted and its email re-created).
+		"sign-in ended since the token was minted": {want: 403, alter: func(h *harness, c *auth.Claims) {
+			h.standing.ended = map[string]bool{string(c.SessionID): true}
+		}},
 		"standing revoked since the token was minted": {want: 403, alter: func(h *harness, _ *auth.Claims) {
 			h.standing.members = map[string]bool{}
 		}},
@@ -153,7 +162,7 @@ func TestBothSurfacesRefuseBeforeReadingAnything(t *testing.T) {
 			h.standing.err = errors.New("user-management down")
 		}},
 		"standing not wired": {want: 503, alter: func(h *harness, _ *auth.Claims) {
-			h.svc.opts.Standing = func() model.PrincipalStandingChecker { return nil }
+			h.svc.opts.Standing = func() model.PrincipalSessionStandingChecker { return nil }
 		}},
 		"tenant not active": {want: 503, alter: func(h *harness, _ *auth.Claims) {
 			h.active = func(context.Context, string) bool { return false }
@@ -200,7 +209,8 @@ func TestBothSurfacesRefuseBeforeReadingAnything(t *testing.T) {
 	}
 }
 
-// The standing check asks user-management for both authorities, not just one.
+// The standing check asks user-management for both authorities, not just one, about the
+// sign-in the token descends from, not just its email.
 func TestStandingIsAskedForBothAuthorities(t *testing.T) {
 	h := newHarness(t)
 	if _, err := h.svc.Metadata(claimsContext(accessClaims(fixtureTenant, "alice")), fixtureChange); err != nil {
@@ -209,6 +219,26 @@ func TestStandingIsAskedForBothAuthorities(t *testing.T) {
 	want := []string{string(auth.DeviceRead), string(auth.FleetExportEvidence)}
 	if len(h.standing.asked) != 1 || strings.Join(h.standing.asked[0], ",") != strings.Join(want, ",") {
 		t.Fatalf("standing asked for %v, want %v", h.standing.asked, want)
+	}
+	wantSession := []model.PrincipalSession{{Principal: "alice", Sid: "sid-alice"}}
+	if !slices.Equal(h.standing.sessions[0], wantSession) {
+		t.Fatalf("standing asked about %v, want %v", h.standing.sessions[0], wantSession)
+	}
+}
+
+// A token without a sid is refused before user-management is asked anything.
+func TestASidlessTokenNeverReachesStanding(t *testing.T) {
+	h := newHarness(t)
+	c := accessClaims(fixtureTenant, "alice")
+	c.SessionID = ""
+	if _, err := h.svc.Metadata(claimsContext(c), fixtureChange); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("metadata err = %v, want forbidden", err)
+	}
+	if w := download(h.svc, c, fixturePath); w.Code != http.StatusForbidden {
+		t.Fatalf("download = %d %q, want 403", w.Code, w.Body)
+	}
+	if asked, _ := h.standing.calls(); asked != 0 {
+		t.Fatalf("standing was asked %d times for a sid-less token", asked)
 	}
 }
 

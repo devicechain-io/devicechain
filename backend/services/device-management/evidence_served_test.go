@@ -92,6 +92,17 @@ func (s *servedSource) WriteFleetEvidenceBody(ctx context.Context, token, issuer
 
 type servedStanding struct{ members map[string]bool }
 
+// PrincipalSessionStanding is what the evidence surfaces ask: every served access token
+// names a sign-in, and a pair without one never qualifies.
+func (s servedStanding) PrincipalSessionStanding(ctx context.Context, sessions []model.PrincipalSession, authorities []string) (map[model.PrincipalSession]bool, error) {
+	tenant, _ := core.TenantFromContext(ctx)
+	out := map[model.PrincipalSession]bool{}
+	for _, p := range sessions {
+		out[p] = s.members[tenant+"/"+p.Principal] && p.Sid == "sid-"+p.Principal && len(authorities) == 2
+	}
+	return out, nil
+}
+
 func (s servedStanding) PrincipalStanding(ctx context.Context, principals, authorities []string) (map[string]bool, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	out := map[string]bool{}
@@ -170,7 +181,7 @@ func newServedInstance(t *testing.T) *servedInstance {
 	svc := registerEvidence(mux, evidenceDeps{
 		store: secrets.NewStore(db, kek), source: source, spool: spool, gate: gate,
 		tenantActive: func(context.Context, string) bool { return true },
-		standing:     func() model.PrincipalStandingChecker { return standing },
+		standing:     func() model.PrincipalSessionStandingChecker { return standing },
 	})
 	mux.Handle("/graphql", gqlcore.NewHttpHandler(gqlcore.MustParseSchema(graphql.SchemaContent,
 		&graphql.SchemaResolver{EvidenceExport: svc}), nil, gate))
@@ -182,6 +193,7 @@ func newServedInstance(t *testing.T) *servedInstance {
 func (s *servedInstance) token(kind, tenant, user string, authorities ...string) string {
 	s.t.Helper()
 	c := &auth.Claims{Tenant: tenant, Username: user, TokenType: kind, Authorities: authorities,
+		SessionID:        auth.SessionID("sid-" + user),
 		RegisteredClaims: jwt.RegisteredClaims{Subject: user, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}}
 	raw, err := jwt.NewWithClaims(jwt.SigningMethodRS256, c).SignedString(s.key)
 	if err != nil {
