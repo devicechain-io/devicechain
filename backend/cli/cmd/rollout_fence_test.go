@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -188,4 +189,25 @@ func TestRolloutFenceRaiseRefusesBesideAnEarlierReleasesPod(t *testing.T) {
 	require.Equal(t, "EARLIER_RELEASE_PODS", got["reason"])
 	require.Equal(t, "blocked", got["outcome"])
 	require.Contains(t, got["message"], "automation-old")
+}
+
+// A raise that is blocked or busy AND could not give the instance operation lease back reports
+// both: the reshaped outcome keeps its exit code, and the stranded lease is still named.
+func TestRolloutFenceRaiseReportsAStrandedLease(t *testing.T) {
+	for name, outcome := range map[string]error{"blocked": rolloutfence.ErrBlocked, "writers busy": rolloutfence.ErrWritersBusy} {
+		t.Run(name, func(t *testing.T) {
+			stranded := &bootstrap.LeaseNotReturnedError{Err: errors.New("leases is forbidden: delete denied")}
+			cmd := newRolloutFenceCommand(nil, func(_ context.Context, instance, _, area string, level int64) (bootstrap.RolloutFenceRaiseResult, error) {
+				return bootstrap.RolloutFenceRaiseResult{Instance: instance, Area: area, Level: level}, errors.Join(outcome, stranded)
+			})
+			var out, stderr bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3", "-o", "json"})
+			err := cmd.ExecuteContext(t.Context())
+			require.ErrorIs(t, err, outcome)
+			require.ErrorAs(t, err, new(*bootstrap.LeaseNotReturnedError))
+			require.Contains(t, out.String(), "giving back the instance operation lease")
+		})
+	}
 }

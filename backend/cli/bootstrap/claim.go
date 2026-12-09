@@ -516,6 +516,14 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 		c.setLost(lost)
 		return lost
 	}
+	// Still named as the holder is not enough: a run that has not renewed for a full lease
+	// duration is reclaimable by anyone who has watched the Lease that long, whether or not
+	// its own renewal goroutine has got round to saying so (its latest attempt may still be
+	// in flight). The window is this run's own clock, as staleness reads it.
+	if stale := c.staleness(); stale != nil {
+		c.setLost(stale)
+		return stale
+	}
 	return nil
 }
 
@@ -565,28 +573,39 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 	defer cancel()
 
 	leases := c.client.CoordinationV1().Leases(c.ns)
-	cur, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
+	// A Conflict means the Lease changed between the read and the delete. That may be a
+	// reclaim (no longer ours: left alone) or anything else that writes it, an annotation say,
+	// with this run still the holder: so it is read again and the delete retried, a few times.
+	for range releaseAttempts {
+		cur, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading the cluster lock to give it back: %w", err)
+		}
+		if ptrString(cur.Spec.HolderIdentity) != c.holder {
+			return nil
+		}
+		uid := cur.UID
+		rv := cur.ResourceVersion
+		err = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
+		})
+		switch {
+		case err == nil, apierrors.IsNotFound(err):
+			return nil
+		case apierrors.IsConflict(err):
+			continue
+		default:
+			return fmt.Errorf("deleting the cluster lock %s/%s: %w", c.ns, claimLeaseName, err)
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("reading the cluster lock to give it back: %w", err)
-	}
-	if ptrString(cur.Spec.HolderIdentity) != c.holder {
-		return nil
-	}
-	uid := cur.UID
-	rv := cur.ResourceVersion
-	err = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
-		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
-	})
-	// NotFound: gone already. Conflict: the precondition failed, so the Lease changed after the
-	// read above, and with this run's renewal stopped only a reclaim changes it — not ours.
-	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return fmt.Errorf("deleting the cluster lock %s/%s: %w", c.ns, claimLeaseName, err)
-	}
-	return nil
+	return fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
 }
+
+// releaseAttempts bounds ReleaseChecked's read-and-delete retries after a Conflict.
+const releaseAttempts = 5
 
 // Reclaim takes an abandoned cluster lock for a new holder.
 //

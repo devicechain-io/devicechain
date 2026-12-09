@@ -198,6 +198,18 @@ func withRolloutFence(ctx context.Context, instance, kubeContext string, write, 
 	}, instance, write, run)
 }
 
+// LeaseNotReturnedError is a fence command's failure to give back the instance operation lease.
+// It is joined to whatever else the command returned, and a caller that reshapes that error
+// (the raise's blocked and busy outcomes) must carry it over (errors.As), or the stranded lease
+// goes unreported.
+type LeaseNotReturnedError struct{ Err error }
+
+func (e *LeaseNotReturnedError) Error() string {
+	return "giving back the instance operation lease: " + e.Err.Error()
+}
+
+func (e *LeaseNotReturnedError) Unwrap() error { return e.Err }
+
 // fenceSession is what a fence command runs against once its cluster is resolved: the clients,
 // the operator namespace the instance operation lease lives in, and how the instance's fence
 // ledger is opened (the install record, the activation a raise performs, the operator login).
@@ -234,7 +246,7 @@ func runFenceSession(ctx context.Context, s fenceSession, instance string, write
 			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if rerr := claim.ReleaseChecked(release); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("giving back the instance operation lease: %w", rerr))
+				err = errors.Join(err, &LeaseNotReturnedError{Err: rerr})
 			}
 		}()
 		inventory.checkHeld = claim.CheckHeld

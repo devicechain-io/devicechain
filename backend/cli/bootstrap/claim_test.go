@@ -820,6 +820,55 @@ func TestConfirmHeldDoesNotFallBack(t *testing.T) {
 	}
 }
 
+// A run still named as the holder but unrenewed for a full lease duration is reclaimable: the
+// confirming check calls it lost, even while its renewal goroutine has not said so yet.
+func TestConfirmHeldRefusesALeaseUnrenewedForItsDuration(t *testing.T) {
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, c)
+	c.mu.Lock()
+	c.lastHeld = time.Now().Add(-2 * claimLeaseDuration)
+	c.mu.Unlock()
+	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err = %v, want a lease past its renewal window reported lost", err)
+	}
+}
+
+// A Conflict on the delete while this run is still the holder (something else wrote the Lease,
+// an annotation say) is retried, not taken for a reclaim; one that never clears is an error.
+func TestReleaseCheckedRetriesAConflictWhileStillTheHolder(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "coordination.k8s.io", Resource: "leases"}, claimLeaseName, errors.New("the object has been modified"))
+	for _, tc := range []struct {
+		conflicts int
+		wantErr   bool
+	}{{1, false}, {releaseAttempts, true}} {
+		cs := fake.NewClientset()
+		c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left := tc.conflicts
+		cs.PrependReactor("delete", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if left > 0 {
+				left--
+				return true, nil, conflict
+			}
+			return false, nil, nil
+		})
+		err = c.ReleaseChecked(t.Context())
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%d conflicts: err = %v, want error %v", tc.conflicts, err, tc.wantErr)
+		}
+		_, gerr := getLease(t, cs, testClaimNS)
+		if tc.wantErr != (gerr == nil) {
+			t.Fatalf("%d conflicts: lease present = %v", tc.conflicts, gerr == nil)
+		}
+	}
+}
+
 // ReleaseChecked: a lease another operator reclaimed is not this run's failure to give back,
 // and neither is one already gone; an API server that will not answer the read is.
 func TestReleaseCheckedAnswersOnlyForItsOwnLease(t *testing.T) {
