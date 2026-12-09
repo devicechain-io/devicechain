@@ -258,7 +258,7 @@ record_overlap() {
 
 cmd_skew() {
   local baseline="${DC_BASELINE_TAG:-}" tag areas old_images head_images old_callers k1 k2 cluster_name
-  local baseline_has_grants baseline_has_mode baseline_has_overlay baseline_values head_config old_config tool ip
+  local baseline_has_grants baseline_has_mode baseline_has_overlay baseline_has_share_links baseline_values head_config old_config tool ip
   for tool in kind kubectl docker jq ko go make git openssl helm curl python3; do need "$tool"; done
   if [[ -z "$baseline" ]]; then
     baseline="$(git -C "$root" tag --list --sort=-version:refname | awk '
@@ -271,6 +271,7 @@ cmd_skew() {
   baseline_has_mode="$(baseline_feature "$baseline" '"service_token_ceiling_mode"' backend/services/user-management/main.go)"
   baseline_has_overlay="$(baseline_feature "$baseline" '"functionalAreas.user-management.serviceTokenCeilingMode"' \
     backend/cli/bootstrap/valuesoverlay.go)"
+  baseline_has_share_links="$(baseline_feature "$baseline" '"DC_DASHBOARD_SHARE_LINK_TENANTS"'     backend/services/dashboard-management/share_links.go)"
   prepare_evidence
   record_s9 "$baseline"
   make -C "$(winpath "$root/backend/cli")" build >/dev/null
@@ -281,9 +282,16 @@ cmd_skew() {
   stage_fixtures
   ip="$(sink_ip)"
   baseline_values="$state/values.yaml"
-  if [[ "$baseline_has_overlay" == false ]]; then
+  if [[ "$baseline_has_overlay" == false || "$baseline_has_share_links" == false ]]; then
     baseline_values="$out/baseline.values.yaml"
-    sed '/serviceTokenCeilingMode:/d' "$state/values.yaml" >"$baseline_values"
+    cp "$state/values.yaml" "$baseline_values"
+  fi
+  if [[ "$baseline_has_overlay" == false ]]; then
+    sed -i '/serviceTokenCeilingMode:/d' "$baseline_values"
+  fi
+  # A baseline without share links does not know shareLinks; the HEAD upgrades put it back.
+  if [[ "$baseline_has_share_links" == false ]]; then
+    sed -i '/# tokceil:share-links$/d' "$baseline_values"
   fi
   stage_begin "baseline install $baseline"
   DC_BASELINE_TAG="$baseline" DC_INSTANCE="$instance" DC_UPGRADE_WORK="$out/upgrade" \

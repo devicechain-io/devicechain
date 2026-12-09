@@ -311,6 +311,9 @@ functionalAreas:
     config:
       lpwanDownlink:
         enabled: true
+  dashboard-management:  # tokceil:share-links
+    shareLinks:          # tokceil:share-links
+      tenants: [tokceil] # tokceil:share-links
 EOF
 }
 
@@ -792,6 +795,10 @@ live_controls() {
 #   command-delivery {device:read,location:installed:read}
 #                                              a SOLAR campaign on a group of positioned devices
 #   dashboard-management {tenant:read}/{device:read}   createDashboard / shareDashboard to a customer
+#   dashboard-management {member:verify}/{share-link:read}
+#                                              createDashboardShareLink, then a read of the link
+#                                              through the public endpoint (share links are on for
+#                                              the rig tenant: values.yaml, see share_links_ready)
 #   device-management {device:read}/{tenant:read}      publishing a changed detection rule
 #   device-state {device:read,tenant:read}     the orphan sweep (startup, then every 10 min)
 #   event-management {device:read}             a deleted device repaired by the 60 s anchor sweep
@@ -972,8 +979,29 @@ run_drivers() { # <leg>
   sleep "$settle"
 }
 
+# share_links_ready: dashboard-management wires its share-link peers ({member:verify},
+# {share-link:read}) only when the instance names a share-link tenant, and refuses to start if it
+# does while infrastructure.http.trustedProxies is empty (dcctl renders that from the cluster's
+# pod range). Both are read off the running instance, so a values change that drops either one
+# fails here by name instead of turning into a GAP for those two grant sets.
+share_links_ready() {
+  local tenants proxies
+  tenants="$(ns get deploy dashboard-management -o json | jq -r '
+    [.spec.template.spec.containers[] | select(.name == "dashboard-management") | .env[]? |
+     select(.name == "DC_DASHBOARD_SHARE_LINK_TENANTS") | .value][0] // ""')"
+  [[ ",$tenants," == *",tokceil,"* ]] ||
+    fail "dashboard-management does not name tokceil in DC_DASHBOARD_SHARE_LINK_TENANTS ('$tenants'): the share-link driver would reach no mint site"
+  proxies="$(ns get secret -o json | jq -r '[.items[] | .data // {} | to_entries[] |
+    select(.key == "instance" or .key == "instance-runtime") | .value | @base64d | fromjson? |
+    (.infrastructure.http.trustedProxies // []) | length] | if length == 0 then 0 else min end')"
+  [[ "$proxies" =~ ^[1-9][0-9]*$ ]] ||
+    fail "the instance document has no infrastructure.http.trustedProxies ($proxies): enabled share links need them"
+  green "share links on for tokceil ($tenants), $proxies trusted proxy range(s)"
+}
+
 seed_fixtures() {
   stage_begin 'seed the rig tenant and fixtures'
+  share_links_ready
   lwm2m_psk_secret
   driver_job seed seed
   if grep -q ' fail$' "$workflows_file"; then fail "seeding failed; see $out"; fi
