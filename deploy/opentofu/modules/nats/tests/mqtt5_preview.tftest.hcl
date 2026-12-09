@@ -1,0 +1,124 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+mock_provider "helm" {}
+mock_provider "kubernetes" {}
+
+variables {
+  namespace             = "dci-test"
+  server_image_tag      = "v0.0.0-test"
+  enable_tls            = false
+  enable_auth           = true
+  callout_issuer_public = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  login_password_bcrypts = {
+    "dc-broker-admin-g1" = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+  }
+  service_users = <<-EOT
+    {"APP": {
+      "dc_service": {"publish": {"deny": ["*.*.devices.*.events"]}},
+      "dc-broker-admin-g1": {"publish": {"allow": ["$JS.API.>"]}}
+    }}
+  EOT
+}
+
+run "fresh_off_has_no_preview_accounts" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts)) == jsonencode(["APP", "SYS"])
+    error_message = "A fresh broker with Preview off must render only its existing accounts."
+  }
+}
+
+run "upgrade_off_keeps_shared_app_grant" {
+  command = plan
+
+  variables {
+    service_password_bcrypt = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+  }
+
+  assert {
+    condition     = jsonencode(keys(yamldecode(helm_release.nats.values[0]).config.merge.accounts)) == jsonencode(["APP", "SYS"])
+    error_message = "A v1.12 broker upgrade with Preview off must render only its existing accounts."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.nats.values[0]).config.merge.accounts.APP.users[0].permissions.publish.deny == ["*.*.devices.*.events"]
+    error_message = "The overlapping dc_service user must keep its existing deny list."
+  }
+}
+
+run "preview_uses_separate_accounts" {
+  command = plan
+
+  variables {
+    mqtt_capable_users = []
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$listener"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$worker"
+        "dc-mqtt5-ops-g1"              = "$2a$ops"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]}}}}
+    EOT
+  }
+
+  assert {
+    condition = [
+      for u in yamldecode(helm_release.nats.values[0]).config.merge.accounts.MQTT5_PREVIEW.users : u.user
+    ] == ["dc-mqtt5-preview-listener-g1", "dc-mqtt5-preview-worker-g1"]
+    error_message = "The Preview account must hold exactly its two runtime users."
+  }
+
+  assert {
+    condition = alltrue([
+      for u in yamldecode(helm_release.nats.values[0]).config.merge.accounts.MQTT5_PREVIEW.users :
+      u.allowed_connection_types == ["STANDARD"] && contains(yamldecode(helm_release.nats.values[0]).config.merge.authorization.auth_callout.auth_users, u.user)
+    ])
+    error_message = "Both runtime logins must use standard NATS and bypass device authorization."
+  }
+
+  assert {
+    condition     = !can(yamldecode(helm_release.nats.values[0]).config.merge.accounts.APP.imports)
+    error_message = "APP must have no Preview imports."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.nats.values[0]).config.merge.accounts.MQTT5_PREVIEW.exports[0].accounts == ["MQTT5_OPS"]
+    error_message = "Only Ops may import the named Preview service."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.nats.values[0]).config.merge.accounts.MQTT5_OPS.imports[0].service.subject == "$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"
+    error_message = "Ops must import the exact generated service."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.nats.values[0]).config.merge.accounts.MQTT5_OPS.imports[0].to == "$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"
+    error_message = "Ops must reach the imported service through its own API prefix."
+  }
+}
+
+run "missing_preview_permissions_are_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$listener"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$worker"
+        "dc-mqtt5-ops-g1"              = "$2a$ops"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+  }
+
+  expect_failures = [helm_release.nats]
+}

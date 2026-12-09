@@ -37,6 +37,14 @@ func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error
 }
 
 func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, features ...bool) (string, error) {
+	users, err := brokerPermissions(instance, withSharedLogin, shards, features...)
+	if err != nil {
+		return "", err
+	}
+	return encodeBrokerPermissions(users)
+}
+
+func brokerPermissions(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, features ...bool) (map[string]map[string]natsauth.Permissions, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -47,13 +55,17 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 		users, err = natsauth.ServiceUsers(instance)
 	}
 	if err != nil {
-		return "", fmt.Errorf("generating the broker permissions for instance %q: %w", instance, err)
+		return nil, fmt.Errorf("generating the broker permissions for instance %q: %w", instance, err)
 	}
 	natsauth.AddReplayPermissions(instance, users, len(features) > 0 && features[0])
 	if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
-		return "", err
+		return nil, err
 	}
 	natsauth.AddProjectionFeedPermissions(instance, users, shards, len(features) > 1 && features[1])
+	return users, nil
+}
+
+func encodeBrokerPermissions(users map[string]map[string]natsauth.Permissions) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -80,6 +92,9 @@ const brokerPermissionsVarFile = "dcctl-broker-permissions.auto.tfvars.json"
 func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	path := filepath.Join(rootdir, brokerPermissionsVarFile)
 	auth := st.Values["natsCalloutIssuerPublic"] != ""
+	if !auth && st.Values["natsMQTT5PreviewGeneration"] != "" {
+		return fmt.Errorf("MQTT 5 broker activation requires broker authentication")
+	}
 	affinity := false
 	if deviceAffinityOn(st) {
 		areas, err := instanceAreas(st)
@@ -105,7 +120,18 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 			return err
 		}
 		// Failed-event replay is locked off (refused above), so its grants are never rendered.
-		doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
+		users, err := brokerPermissions(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
+		if err != nil {
+			return err
+		}
+		preview, err := mqtt5PreviewBroker(st, users)
+		if err != nil {
+			return err
+		}
+		if preview != nil {
+			vars["nats_mqtt5_preview"] = preview
+		}
+		doc, err := encodeBrokerPermissions(users)
 		if err != nil {
 			return err
 		}
