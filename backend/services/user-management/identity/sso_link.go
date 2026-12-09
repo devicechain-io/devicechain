@@ -121,35 +121,21 @@ func linkErrorClass(outcome string) string {
 }
 
 // resolveSsoIdentity applies rule C to a login-kind sign-in. It returns the identity to sign
-// in, or a refusal outcome, or an error for a store failure. Exactly one of the three is set.
-func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims) (*iam.Identity, string, error) {
+// in and the link it was reached through, or a refusal outcome, or an error for a store
+// failure. Exactly one of the three is set.
+func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims) (*iam.Identity, *iam.IdentityLink, string, error) {
 	link, err := m.iam.LinkBySubject(ctx, conn.ID, c.Subject)
 	switch {
 	case err == nil:
-		id, err := m.iam.IdentityByID(ctx, link.IdentityID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, SsoOutcomeRefusedLinkRequired, nil
-			}
-			return nil, "", err
-		}
-		// C.1. A tenant connection never reaches an identity that holds a system role --
-		// including one that was linked BEFORE the role was granted.
-		if conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) > 0 {
-			return nil, SsoOutcomeRefusedSystemRole, nil
-		}
-		if !id.Enabled {
-			return nil, SsoOutcomeRefusedIdentityDisabled, nil
-		}
-		return id, "", nil
+		return m.linkedSsoIdentity(ctx, conn, link)
 	case !errors.Is(err, gorm.ErrRecordNotFound):
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	// C.2: no link. The provider must vouch for the address, and the address must be in a
 	// domain a superuser asserted for THIS connection.
 	if outcome, err := m.checkAddressForConnection(ctx, conn, c); outcome != "" || err != nil {
-		return nil, outcome, err
+		return nil, nil, outcome, err
 	}
 
 	// C.4: no link and NO identity with this address, on a tenant connection that provisions:
@@ -159,25 +145,22 @@ func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnectio
 		_, err := m.iam.IdentityByEmail(ctx, c.Email)
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
-			id, perr := m.provisionIdentity(ctx, conn, c)
-			if perr == nil {
-				return id, "", nil
-			}
-			// Two first sign-ins of one person can race: the loser finds the winner's
-			// link (or, if another route took the address meanwhile, falls through to a
-			// request below).
+			_, perr := m.provisionIdentity(ctx, conn, c)
+			// The link just provisioned -- or, when two first sign-ins of one person race,
+			// the winner's -- is read back by subject and held to the same rules as any
+			// link, so the loser of the race is not let past a disable or a system role
+			// granted in between. If another route took the address meanwhile, this falls
+			// through to a request below.
 			if link, lerr := m.iam.LinkBySubject(ctx, conn.ID, c.Subject); lerr == nil {
-				id, ierr := m.iam.IdentityByID(ctx, link.IdentityID)
-				if ierr != nil {
-					return nil, "", ierr
-				}
-				return id, "", nil
+				return m.linkedSsoIdentity(ctx, conn, link)
+			} else if perr == nil {
+				return nil, nil, "", lerr
 			}
 			if _, ierr := m.iam.IdentityByEmail(ctx, c.Email); ierr != nil {
-				return nil, "", perr
+				return nil, nil, "", perr
 			}
 		case err != nil:
-			return nil, "", err
+			return nil, nil, "", err
 		}
 	}
 
@@ -187,9 +170,29 @@ func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnectio
 	if err := m.iam.UpsertLinkRequest(ctx, &iam.SsoLinkRequest{
 		ConnectionID: conn.ID, Subject: c.Subject, Email: c.Email, ClaimsDigest: claimsDigest(c),
 	}); err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	return nil, SsoOutcomeRefusedLinkRequired, nil
+	return nil, nil, SsoOutcomeRefusedLinkRequired, nil
+}
+
+// linkedSsoIdentity is rule C.1 for a sign-in that reached an identity through link.
+func (m *Manager) linkedSsoIdentity(ctx context.Context, conn *iam.IdpConnection, link *iam.IdentityLink) (*iam.Identity, *iam.IdentityLink, string, error) {
+	id, err := m.iam.IdentityByID(ctx, link.IdentityID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, SsoOutcomeRefusedLinkRequired, nil
+		}
+		return nil, nil, "", err
+	}
+	// C.1. A tenant connection never reaches an identity that holds a system role --
+	// including one that was linked BEFORE the role was granted.
+	if conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) > 0 {
+		return nil, nil, SsoOutcomeRefusedSystemRole, nil
+	}
+	if !id.Enabled {
+		return nil, nil, SsoOutcomeRefusedIdentityDisabled, nil
+	}
+	return id, link, "", nil
 }
 
 // checkAddressForConnection is rule C.2: the provider vouches for the address and the
