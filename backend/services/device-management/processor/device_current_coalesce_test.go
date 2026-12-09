@@ -318,6 +318,47 @@ func TestAHeldTenantIsNotPassedOver(t *testing.T) {
 	})
 }
 
+// 🔴 ABANDONED READS ARE NOT A TENANT'S FIRST READS. At the shipped caps (a pod of 10, 9 a
+// tenant) and with the latency gate closed, a tenant's two first reads hang past their deadline
+// and are abandoned. Its next check must still be read for (or fail fast once every slot it may
+// take is abandoned), never wait for a read that will not return: counted as running, the two
+// abandoned reads would leave it neither a first read nor a further one, with no wake set.
+func TestAbandonedFirstReadsDoNotWedgeATenantWhileTheGateIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		require.Equal(t, 9, reads.maxPerTenant)
+
+		warm := reads.asyncCheck(t.Context(), tenantDevice("acme", 100, "tok"))
+		w := source.next(t, "acme", 100)
+		time.Sleep(time.Millisecond)
+		close(w.finish)
+		require.Equal(t, checkResult{current: true}, settledCheck(t, warm))
+		reads.latencyHeadroom = 0.5 // recent == floor > half the floor: the gate is closed
+		reads.mu.Lock()
+		require.False(t, reads.extrasOpen())
+		reads.mu.Unlock()
+
+		var stuck []heldTokenRead
+		for id := uint(1); id <= uint(reads.immediateReads); id++ {
+			ch := reads.asyncCheck(t.Context(), tenantDevice("acme", id, "tok"))
+			stuck = append(stuck, source.next(t, "acme", id))
+			defer func() { <-ch }()
+		}
+		time.Sleep(deviceCurrentReadTimeout + time.Second) // both are abandoned, still running
+		synctest.Wait()
+
+		next := reads.asyncCheck(t.Context(), tenantDevice("acme", 7, "tok"))
+		r := source.next(t, "acme", 7)
+		close(r.finish)
+		require.Equal(t, checkResult{current: true}, settledCheck(t, next), "a tenant whose first reads are abandoned still reads")
+		for _, s := range stuck {
+			close(s.finish)
+		}
+	})
+}
+
 // 🔴 NO FURTHER READS WHILE THE DATABASE QUEUES. Reads that return in 1ms set the floor; with
 // a tenant's first reads running, three distinct devices start a further read at once. Once
 // reads take 2ms the recent latency is past latencyHeadroom times the floor: the same three
@@ -499,4 +540,20 @@ func simulateTokenReads(t *testing.T, cores, burst, workers int, arm tokenReadAr
 		}
 	})
 	return out
+}
+
+// A straggler, such as an abandoned read returning long after its deadline, moves the recent
+// latency by no more than deviceCurrentLatencyStraggler times it: one late return must not keep
+// further reads closed for a hundred returns.
+func TestOneStragglerMovesTheRecentLatencyBoundedly(t *testing.T) {
+	reads := newDeviceCurrentReads(nil)
+	now := time.Now()
+	for range 2 * deviceCurrentLatencySmoothing {
+		reads.observeLatency(now, time.Millisecond)
+	}
+	before := reads.recent
+	reads.observeLatency(now, deviceCurrentReadTimeout+time.Second)
+	limit := before + (deviceCurrentLatencyStraggler*before-before)/deviceCurrentLatencySmoothing
+	require.LessOrEqual(t, reads.recent, limit, "the straggler is clamped")
+	require.Greater(t, reads.recent, before, "control: it still counts")
 }

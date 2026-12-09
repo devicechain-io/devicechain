@@ -46,6 +46,7 @@ const (
 	deviceCurrentLatencyHeadroom  = 1.25
 	deviceCurrentLatencyWindow    = 10 * time.Second
 	deviceCurrentLatencySmoothing = 16
+	deviceCurrentLatencyStraggler = 4
 	// The most times a pod slot goes to another tenant while a tenant could have started a
 	// read in it. The next slot is that tenant's.
 	deviceCurrentMaxBypass = 4
@@ -299,8 +300,9 @@ func (r *deviceCurrentReads) drain() {
 }
 
 // dispatch requires mu. It starts the tenant's reads that may start now, and sets a wake for a
-// batch it holds. Only this tenant's queue changed, so no other tenant could start a read in a
-// free slot (schedule left none that could), and none is passed over. It fails queued checks if
+// batch it holds, if a slot is free to start it in. Only this tenant's queue changed, so another
+// tenant could start a read in a free slot only if its hold has ended and its wake has not run
+// yet; it is not counted as passed over then, and the next schedule orders it as usual. It fails queued checks if
 // all slots at either limit are abandoned and there is no live read at that limit to wait on.
 func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 	if q.abandoned >= r.maxPerTenant || r.abandoned >= r.maxReads {
@@ -321,7 +323,7 @@ func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 		}
 		r.startBatch(tenant, q, why)
 	}
-	if at, held := r.heldUntil(q); held {
+	if at, held := r.heldUntil(q); held && r.running < r.maxReads {
 		r.wakeBy(at)
 	}
 }
@@ -369,14 +371,15 @@ func (r *deviceCurrentReads) schedule() {
 }
 
 // canStart requires mu. It reports whether the tenant can start a read now, and what lets it:
-// a check waiting, a slot of its own, and either fewer than immediateReads reads running, a
+// a check waiting, a slot of its own, and either fewer than immediateReads live reads running
+// (an abandoned read still holds its slot, but is no read to wait on), a
 // draining pod, a batch naming coalesceDevices distinct devices, or an oldest check that has
 // waited coalesceWait. The pod's limit is the caller's.
 func (r *deviceCurrentReads) canStart(q *deviceCurrentQueue, now time.Time) (deviceCurrentReadStart, bool) {
 	switch {
 	case len(q.waiting) == 0 || q.running >= r.maxPerTenant:
 		return 0, false
-	case q.running < r.immediateReads:
+	case q.running-q.abandoned < r.immediateReads:
 		return deviceCurrentReadFirst, true
 	case r.draining:
 		return deviceCurrentReadDraining, true
@@ -394,7 +397,7 @@ func (r *deviceCurrentReads) canStart(q *deviceCurrentQueue, now time.Time) (dev
 // read only because its batch is still gathering devices is held until its oldest check has
 // waited coalesceWait; that check is first in the queue, so later checks never move it.
 func (r *deviceCurrentReads) heldUntil(q *deviceCurrentQueue) (time.Time, bool) {
-	if r.draining || len(q.waiting) == 0 || q.running >= r.maxPerTenant || q.running < r.immediateReads || !r.extrasOpen() {
+	if r.draining || len(q.waiting) == 0 || q.running >= r.maxPerTenant || q.running-q.abandoned < r.immediateReads || !r.extrasOpen() {
 		return time.Time{}, false
 	}
 	return q.waiting[0].asked.Add(r.coalesceWait), true
@@ -422,6 +425,11 @@ func (r *deviceCurrentReads) latencyFloor() time.Duration {
 // The floor follows the average, not single reads, so one fast read does not close the gate.
 func (r *deviceCurrentReads) observeLatency(now time.Time, took time.Duration) {
 	took = max(took, time.Nanosecond)
+	if r.recent > 0 {
+		// One straggler (an abandoned read returning after its deadline) moves the average by
+		// at most a few reads' worth, rather than closing the gate for a hundred returns.
+		took = min(took, deviceCurrentLatencyStraggler*r.recent)
+	}
 	if r.recent == 0 {
 		r.recent = took
 	} else {
