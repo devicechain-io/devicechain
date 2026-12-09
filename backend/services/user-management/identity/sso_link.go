@@ -311,8 +311,11 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 	if err != nil || rec.Method != SessionMethodPassword {
 		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)
 	}
+	// Open means of THIS identity's current epoch: a password reset or a disable rotates the
+	// epoch and leaves the record, and a delete and re-create of the address makes another
+	// identity. Either ends the sign-in that began the flow.
 	id, err := m.iam.IdentityByEmail(ctx, st.LinkEmail)
-	if err != nil || !id.Enabled {
+	if err != nil || !id.Enabled || id.SessionEpoch == "" || rec.Epoch != id.SessionEpoch {
 		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)
 	}
 	if len(id.SystemRoles) > 0 {

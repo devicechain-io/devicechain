@@ -648,7 +648,13 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			return finish(SsoOutcomeServerError, claims.Email, nil)
 		}
 	}
-	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
+	// The code records the link of the SUBJECT the provider vouched for, read by that subject:
+	// not whatever link the identity holds on the connection now, which an unlink and relink
+	// to another account since the subject was resolved would make someone else's.
+	link, err := m.iam.LinkBySubject(ctx, conn.ID, claims.Subject)
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && link.IdentityID != id.ID {
+		return finish(SsoOutcomeRefusedLinkRequired, claims.Email, nil)
+	}
 	if err != nil {
 		log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the identity's link.")
 		return finish(SsoOutcomeServerError, claims.Email, nil)
@@ -734,8 +740,10 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// is not signed in by a code minted before the unlink.
 	// The session records WHICH link, so an unlink ends it even if the identity is linked again;
 	// and it is the link the callback resolved, so an unlink and relink since then starts none.
+	// A code written by the previous release names no link; it is completed only on a link
+	// that already existed at its callback.
 	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
-	if err != nil || (rec.LinkID != 0 && link.ID != rec.LinkID) {
+	if err != nil || (rec.LinkID != 0 && link.ID != rec.LinkID) || (rec.LinkID == 0 && !linkPredates(link, rec.Anchor)) {
 		return nil, ErrSsoCodeInvalid
 	}
 	// Rule C.1 again: the identity may have been granted a system role since the callback.

@@ -455,12 +455,18 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 	// The link the sign-in rested on must still exist: unlinking an identity ends the
 	// sessions it signed in with, and a later relink on the same connection is a different
 	// link that does not revive them. A record with no link id predates it and is held to
-	// what its build checked: some link on the connection.
+	// what its build checked, some link on the connection, as long as that link existed when
+	// the sign-in began: one created since is a relink, which revives nothing.
 	var linked bool
 	if rec.LinkID != 0 {
 		linked, err = m.iam.IdentityLinkStands(ctx, rec.LinkID, id.ID, conn.ID)
 	} else {
-		linked, err = m.iam.IdentityLinkedTo(ctx, id.ID, conn.ID)
+		var link *iam.IdentityLink
+		link, err = m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = nil
+		}
+		linked = err == nil && link != nil && linkPredates(link, rec.Anchor)
 	}
 	if err != nil {
 		return nil, err
@@ -485,6 +491,30 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 		return nil, errSessionEnded
 	}
 	return conn, nil
+}
+
+// standingSession loads the sign-in an identity token names and, for a single sign-on, applies
+// the rules that bind it whatever it is used for (admitSsoSession), so a caller that changes
+// something on the token's say-so refuses a single sign-on that has ended BEFORE it does.
+// errSessionEnded for one that has.
+func (m *Manager) standingSession(ctx context.Context, sid auth.SessionID, id *iam.Identity) (*sessionRecord, error) {
+	rec, err := m.loadSession(sid, id.Email)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Method == SessionMethodSso {
+		if _, err := m.admitSsoSession(ctx, rec, id); err != nil {
+			return nil, err
+		}
+	}
+	return rec, nil
+}
+
+// linkPredates reports whether link existed at anchor, the callback time a record WITHOUT a link
+// id (written by the previous release) was made at: the only link such a record can have rested
+// on. A link created after it is a relink.
+func linkPredates(link *iam.IdentityLink, anchor time.Time) bool {
+	return !link.CreatedAt.After(anchor)
 }
 
 // sessionMemberships is the membership list a sign-in is shown: for a password sign-in,
