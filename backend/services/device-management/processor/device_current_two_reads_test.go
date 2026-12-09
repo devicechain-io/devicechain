@@ -19,8 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The tests in this file run at the shipped per-tenant limit of two reads, where the tests
-// that set maxPerTenant to 1 cannot reach: a tenant with BOTH slots taken.
+// The tests in this file run at a per-tenant limit of two reads (v1.14's, and what a pod cap of
+// 3 gives), where the tests that set maxPerTenant to 1 cannot reach: a tenant with BOTH slots
+// taken.
 
 // With both of a tenant's slots held by abandoned reads there is no live read to wait on, so
 // its next check fails at once and starts no statement. Another tenant still reads, and the
@@ -30,7 +31,7 @@ func TestBothAbandonedTenantSlotsFailItsChecksWithoutAStatement(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		require.Equal(t, 2, reads.maxPerTenant)
+		reads.maxPerTenant = 2
 		device := tenantDevice("acme", 1, "tok")
 
 		var held []heldTokenRead
@@ -70,6 +71,7 @@ func TestCancelledChecksWithBothTenantSlotsBusy(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.maxPerTenant = 2
 		device := tenantDevice("acme", 1, "tok")
 
 		leaderCtx, cancelLeader := context.WithCancel(t.Context())
@@ -111,6 +113,7 @@ func TestQueuedChecksBatchIntoTheNextFreeSlot(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.maxPerTenant = 2
 
 		first := reads.asyncCheck(t.Context(), tenantDevice("acme", 1, "tok"))
 		a := source.next(t, "acme", 1)
@@ -163,6 +166,7 @@ func TestAFailedBatchBesideALiveRead(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.maxPerTenant = 2
 
 		first := reads.asyncCheck(t.Context(), tenantDevice("acme", 1, "tok"))
 		a := source.next(t, "acme", 1)

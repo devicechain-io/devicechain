@@ -281,6 +281,10 @@ func (iproc *InboundEventsProcessor) pacer(i int) *core.ReadPacer {
 // It is a type of its own so it can be built in a DIFFERENT PHASE from the processor
 // that reads it. See NewResolveMetrics.
 type ResolveMetrics struct {
+	// tokenReads counts the token-currency reads started, by what started them, and the
+	// devices each named (see deviceCurrentReads). Nil counts nothing.
+	tokenReads *deviceCurrentReadMetrics
+
 	// red is RED instrumentation for the resolve loop (E13); it is shared across every
 	// resolver worker.
 	red *core.ProcessorMetrics
@@ -350,10 +354,11 @@ type ResolveMetrics struct {
 func NewResolveMetrics(ms *core.Microservice) ResolveMetrics {
 	calc := newCalcMetrics(ms)
 	return ResolveMetrics{
-		calc:   &calc,
-		drops:  newMeasurementDropMetrics(ms),
-		decode: newDecodeMetrics(ms),
-		red:    ms.NewProcessorMetrics("resolve"),
+		calc:       &calc,
+		tokenReads: newDeviceCurrentReadMetrics(ms),
+		drops:      newMeasurementDropMetrics(ms),
+		decode:     newDecodeMetrics(ms),
+		red:        ms.NewProcessorMetrics("resolve"),
 		eventTimeBounded: ms.NewCounter(
 			"resolve_event_time_bounded_total",
 			"Reported event times refused for leading the server clock by more than the configured tolerance, and replaced with the ceiling"),
@@ -614,7 +619,8 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 		// The resolver count in effect, which initializeEventResolvers decides the same way.
 		width := config.ResolutionConfiguration{Workers: iproc.resolverCount}
 		width.ApplyDefaults()
-		iproc.deviceCurrentReads.maxReads = deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool))
+		iproc.deviceCurrentReads.setReadCap(deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool)))
+		iproc.deviceCurrentReads.metrics = iproc.metrics.tokenReads
 	}
 
 	// Create lifecycle manager.
@@ -1386,6 +1392,11 @@ func (iproc *InboundEventsProcessor) ExecuteStop(context.Context) error {
 		iproc.procCancel()
 	}
 	iproc.readerWG.Wait() // every reader stopped: no more sends to messages
+	// What the resolvers still hold is read as soon as a slot allows: no token-currency read
+	// is held back to gather more devices while the pod drains.
+	if iproc.deviceCurrentReads != nil {
+		iproc.deviceCurrentReads.drain()
+	}
 	// 🔴 The walk-cancel grace is armed HERE, before the resolver and outbound waits below, not
 	// after them. A full walk pool blocks a writer's settle callback in startWalk, which backs up
 	// the submitters and the resolvers behind it; armed after those waits, the timer that frees
