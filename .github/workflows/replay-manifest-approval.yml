@@ -35,7 +35,9 @@
 # the approval's Sigstore certificate names this workflow at the tag, not the environment or
 # who approved. The `approve` job therefore reads the environment's protection itself, before it
 # signs, and refuses one with no required reviewer, an administrator bypass, or deployments not
-# limited to exactly the v* tags.
+# limited to exactly the v* tags -- and, since settings say only how the gate stands now, it also
+# reads this run's own review record and refuses unless a required reviewer approved this
+# attempt's deployment.
 #
 # Jobs are split by blast radius, as in release.yml: only `approve` holds `id-token: write`,
 # and it runs nothing but gh, jq and cosign; only `attach` can write to the Release.
@@ -125,7 +127,7 @@ jobs:
     # The gate. Its required reviewer is the release maintainer (repository settings).
     environment: replay-manifest-approval
     permissions:
-      actions: read   # read the environment's protection (the first step)
+      actions: read   # the first step: the environment's protection and this run's review record
       contents: read  # gh release download
       id-token: write # Sigstore keyless signing identity: this workflow at the tag
     outputs:
@@ -136,7 +138,8 @@ jobs:
       # job alone reads them again) and before anything is signed. A missing environment (which
       # this job would have created unprotected), no required reviewer, an administrator bypass
       # (which lets an approval through with no review), or deployments not limited to exactly
-      # the v* tags all refuse the approval.
+      # the v* tags all refuse the approval, as does a run whose review record shows no approval
+      # of this attempt by a required reviewer.
       - name: The approval environment requires a review nobody can bypass, and admits only v* tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -166,7 +169,23 @@ jobs:
             echo "::error::the $ENVIRONMENT environment admits '$policies', not exactly the tags v*"
             exit 1
           fi
-          echo "$ENVIRONMENT: $reviewers required reviewer(s), no administrator bypass, deployments limited to tag:v*" >> "$GITHUB_STEP_SUMMARY"
+          # The settings say how the gate is configured NOW, not how this job got past it: an
+          # administrator could bypass the waiting deployment and turn bypass off again before
+          # this step reads it. So this run's own review record must show the deployment approved
+          # by a required reviewer -- one approval per attempt, since an earlier attempt's
+          # approval stays in the record and must not admit a later one. A run whose gate was
+          # never reached on some attempt is refused; dispatch a fresh run.
+          who="$(jq -c '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | select(.type == "User") | .reviewer.login]' <<<"$settings")"
+          if ! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")"; then
+            echo "::error::this run's deployment review record cannot be read"
+            exit 1
+          fi
+          approved="$(jq --arg env "$ENVIRONMENT" --argjson who "$who"             '[.[] | select(.state == "approved" and any(.environments[]?; .name == $env) and (.user.login as $u | $who | index($u) != null))] | length' <<<"$record")"
+          if [ "$approved" -lt "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::this run records $approved approval(s) of $ENVIRONMENT by a required reviewer for $GITHUB_RUN_ATTEMPT attempt(s); this job was not admitted by a review"
+            exit 1
+          fi
+          echo "$ENVIRONMENT: $reviewers required reviewer(s), no administrator bypass, deployments limited to tag:v*, approved by $(jq -r --arg env "$ENVIRONMENT" '[.[] | select(.state == "approved" and any(.environments[]?; .name == $env)) | .user.login] | unique | join(", ")' <<<"$record")" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
