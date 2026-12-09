@@ -515,6 +515,11 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 		if approvals == nil {
 			return nil, fmt.Errorf("stored review approvals are missing")
 		}
+		// A token that names no sign-in is refused BEFORE the duplicate answer below, which is a
+		// success: a retry by a principal who already approved is owed it only through a sign-in.
+		if approver.Sid == "" {
+			return nil, actiongate.Refusal("NOT_A_PERSON", "automation reviews require a person's own session", true)
+		}
 		for _, a := range approvals {
 			if a.Sub == approver.Principal {
 				return r, nil

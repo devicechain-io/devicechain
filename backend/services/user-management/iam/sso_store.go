@@ -397,6 +397,25 @@ func (s *Store) IdentityLinkedTo(ctx context.Context, identityID, connectionID u
 	return n > 0, err
 }
 
+// IdentityLinkOn resolves an identity's link on a connection, or gorm.ErrRecordNotFound.
+func (s *Store) IdentityLinkOn(ctx context.Context, identityID, connectionID uint) (*IdentityLink, error) {
+	var l IdentityLink
+	if err := s.sys(ctx).Where("identity_id = ? AND connection_id = ?", identityID, connectionID).First(&l).Error; err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// IdentityLinkStands reports whether the one link a single sign-on rested on, by its id, still
+// binds that identity on that connection. Removing a link and linking again creates a NEW
+// row with a new id, so a sign-in the old link admitted does not stand on its replacement.
+func (s *Store) IdentityLinkStands(ctx context.Context, linkID, identityID, connectionID uint) (bool, error) {
+	var n int64
+	err := s.sys(ctx).Model(&IdentityLink{}).
+		Where("id = ? AND identity_id = ? AND connection_id = ?", linkID, identityID, connectionID).Count(&n).Error
+	return n > 0, err
+}
+
 // ErrTenantNotServed refuses a role mapping for a tenant the connection does not serve. The
 // migration's composite foreign key refuses it too; this is the sentence an administrator can
 // act on.

@@ -153,6 +153,21 @@ func TestPrincipalSessionStandingRefusesAnEndedSingleSignOn(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, ok)
 		},
+		// 🔴 A RELINK IS A NEW LINK. The sign-in rested on the link that was removed; linking the
+		// identity on the same connection again, to the same external account or another,
+		// admits new sign-ins and never revives the ones the unlink ended.
+		"identity unlinked then relinked to the same subject": func(t *testing.T, e *ssoEnv) {
+			ok, err := e.m.UnlinkIdentity(context.Background(), linkedEmail, "acme-idp")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, e.m.LinkIdentity(context.Background(), linkedEmail, "acme-idp", "sub-pat"))
+		},
+		"identity unlinked then relinked to another subject": func(t *testing.T, e *ssoEnv) {
+			ok, err := e.m.UnlinkIdentity(context.Background(), linkedEmail, "acme-idp")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, e.m.LinkIdentity(context.Background(), linkedEmail, "acme-idp", "sub-pat-2"))
+		},
 		"tenant no longer served": func(t *testing.T, e *ssoEnv) {
 			e.seedTenant(t, "other")
 			_, err := e.m.SetIdpConnectionTenants(context.Background(), "acme-idp", []string{"other"})

@@ -85,7 +85,14 @@ type sessionRecord struct {
 	Method         string      `json:"method"`
 	ConnectionID   uint        `json:"connection_id,omitempty"`
 	ConnectionKind iam.IdpKind `json:"connection_kind,omitempty"`
-	Anchor         time.Time   `json:"anchor"`
+	// LinkID is the identity link a SINGLE SIGN-ON rested on: the row, not the connection.
+	// Unlinking deletes that row and linking again creates another, so the sign-ins the
+	// removed link admitted stay ended even if the identity is relinked on the same
+	// connection, to the same external account or another. Zero for a password sign-in and
+	// for a single sign-on recorded by a build that predates it, which is admitted on any
+	// link the identity holds on the connection, as that build admitted it.
+	LinkID uint      `json:"link_id,omitempty"`
+	Anchor time.Time `json:"anchor"`
 	// Amr is how a PASSWORD sign-in proved who the person is (auth.AmrPasswordOnly,
 	// AmrPasswordOTP, AmrPasswordRecovery). Written by startSession and advanced by StepUp,
 	// every token minted from this sign-in takes its "amr" claim from HERE and nowhere else: never
@@ -152,12 +159,12 @@ func (m *Manager) startSession(email string, epoch string, amr []string) (auth.S
 	return m.putSession(rec)
 }
 
-// startSsoSession records a new single sign-on for email through conn, anchored at the
-// moment the callback accepted it.
-func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, anchor time.Time) (auth.SessionID, error) {
+// startSsoSession records a new single sign-on for email through conn and the link it rests
+// on, anchored at the moment the callback accepted it.
+func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, link *iam.IdentityLink, anchor time.Time) (auth.SessionID, error) {
 	return m.putSession(sessionRecord{
 		Email: email, Epoch: epoch, Method: SessionMethodSso,
-		ConnectionID: conn.ID, ConnectionKind: conn.Kind, Anchor: anchor.UTC(),
+		ConnectionID: conn.ID, ConnectionKind: conn.Kind, LinkID: link.ID, Anchor: anchor.UTC(),
 	})
 }
 
@@ -446,8 +453,15 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 		return nil, errSessionEnded
 	}
 	// The link the sign-in rested on must still exist: unlinking an identity ends the
-	// sessions it signed in with.
-	linked, err := m.iam.IdentityLinkedTo(ctx, id.ID, conn.ID)
+	// sessions it signed in with, and a later relink on the same connection is a different
+	// link that does not revive them. A record with no link id predates it and is held to
+	// what its build checked: some link on the connection.
+	var linked bool
+	if rec.LinkID != 0 {
+		linked, err = m.iam.IdentityLinkStands(ctx, rec.LinkID, id.ID, conn.ID)
+	} else {
+		linked, err = m.iam.IdentityLinkedTo(ctx, id.ID, conn.ID)
+	}
 	if err != nil {
 		return nil, err
 	}

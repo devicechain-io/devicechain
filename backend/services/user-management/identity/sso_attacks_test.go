@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -995,6 +996,13 @@ func TestDisabledConnectionEndsSessions(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, ok)
 		},
+		// A relink is a new link: it admits new sign-ins and revives none the unlink ended.
+		"identity unlinked then relinked": func(t *testing.T, e *ssoEnv) {
+			ok, err := e.m.UnlinkIdentity(context.Background(), linkedEmail, "acme-idp")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, e.m.LinkIdentity(context.Background(), linkedEmail, "acme-idp", "sub-pat"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSsoEnv(t)
@@ -1012,6 +1020,40 @@ func TestDisabledConnectionEndsSessions(t *testing.T) {
 			require.Nil(t, pair2)
 		})
 	}
+}
+
+// A single sign-on recorded by a build that predates the link id (rolling upgrade) is still
+// admitted while the identity holds a link on the connection, as that build admitted it, and
+// ended by an unlink. A new record carries the id.
+func TestSsoSessionWithoutLinkIDKeepsTheConnectionCheck(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	got, _ := e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+	pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+	claims, err := e.validator.Validate(pair.AccessToken)
+	require.NoError(t, err)
+	key := sessionKey(claims.SessionID)
+
+	entry, err := e.m.refreshKV.Get(key)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(entry.Value(), &fields))
+	require.NotZero(t, fields["link_id"], "a new single sign-on records the link it rests on")
+	delete(fields, "link_id")
+	raw, err := json.Marshal(fields)
+	require.NoError(t, err)
+	_, err = e.m.refreshKV.Put(key, raw)
+	require.NoError(t, err)
+
+	pair, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.NoError(t, err, "an older build's record is admitted on the connection's link")
+	ok, err := e.m.UnlinkIdentity(ctx, linkedEmail, "acme-idp")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.ErrorIs(t, err, ErrInvalidToken, "and ended by an unlink")
 }
 
 func TestDisabledConnectionRefusesRefresh(t *testing.T) {
