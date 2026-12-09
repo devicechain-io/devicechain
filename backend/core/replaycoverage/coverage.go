@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 )
 
 // Owner is the area that controls an ingest route and must invalidate it before changing it.
@@ -162,3 +163,45 @@ func ValidateKey(key string) error {
 	}
 	return nil
 }
+
+// Replica names one running process of a route owner. An owner runs several replicas, and during
+// a rolling upgrade they serve DIFFERENT configurations, so each replica's census speaks only for
+// itself: the owner's route set is the union of its replicas' sets, and a route leaves the
+// inventory only when no replica the ledger still holds declares it.
+type Replica struct {
+	// Name is stable for the life of the pod (its hostname), so a restarted container replaces
+	// the census of the process it follows, which cannot be running any more.
+	Name string
+	// Incarnation is the process's start time in Unix nanoseconds. A later process of the same
+	// Name has a larger one, and a census or departure from an earlier one is refused, so a late
+	// request from a dead process can never shrink what its successor declared.
+	Incarnation int64
+}
+
+// Validate refuses a replica the ledger must not record.
+func (r Replica) Validate() error {
+	if err := ValidateKey(r.Name); err != nil {
+		return fmt.Errorf("%w: replica name: %w", ErrInvalidRoute, err)
+	}
+	if r.Incarnation <= 0 {
+		return fmt.Errorf("%w: replica %s has no incarnation", ErrInvalidRoute, r.Name)
+	}
+	return nil
+}
+
+// The ledger's replica lease. A replica's census counts for ReplicaLease after it was taken or
+// last renewed, by the database clock; an owner renews by taking its census again, for every
+// tenant, at least every RenewEvery. A census identical to the live one renews without moving the
+// tenant's inventory revision.
+//
+// A replica whose lease has run out is NOT forgotten: the ledger cannot tell a dead process from
+// a live one it cannot hear, so the routes it declared stay in the inventory and its owner blocks
+// coverage (replica-expired) until the replica renews, departs, is replaced by a later process of
+// the same name, or has been expired for ReplicaQuarantine, after which the next change to its
+// owner's inventory forgets it. A replica that stops cleanly departs (Client.Depart) after it has
+// stopped serving, so a rollout never waits for the quarantine.
+const (
+	ReplicaLease      = 15 * time.Minute
+	RenewEvery        = 5 * time.Minute
+	ReplicaQuarantine = 24 * time.Hour
+)

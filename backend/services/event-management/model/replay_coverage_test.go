@@ -22,7 +22,7 @@ func newCoverageTestApi(t *testing.T) *Api {
 	t.Helper()
 	api, _ := newQuotaTestApi(t)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaRegistration{}, &ReplayCoverageInventory{},
-		&ReplayCoverageOwner{}, &ReplayCoverageRoute{}, &ReplayCoverageProof{}))
+		&ReplayCoverageOwner{}, &ReplayCoverageReplica{}, &ReplayCoverageReplicaRoute{}, &ReplayCoverageRoute{}, &ReplayCoverageProof{}))
 	return api
 }
 
@@ -44,7 +44,7 @@ func coverageVerdict(t *testing.T, api *Api, ctx context.Context, required ...rc
 	if len(required) == 0 {
 		required = []rc.Owner{rc.OwnerEventSources}
 	}
-	verdict, err := api.ReplayCoverage(ctx, required)
+	verdict, err := api.ReplayCoverage(ctx, broker, required)
 	require.NoError(t, err)
 	require.Equal(t, verdict.Current, len(verdict.Blockers) == 0, "Current must be exactly 'no blockers': %+v", verdict)
 	return verdict
@@ -65,6 +65,9 @@ func blockerReasons(v ReplayCoverage) []string {
 
 var (
 	mqttRoute = rc.Route{Owner: rc.OwnerEventSources, Key: "mqtt", Class: rc.ClassDeviceMQTT}
+	replicaA  = rc.Replica{Name: "event-sources-a", Incarnation: 100}
+	// broker holds every stream at generation 7, far past any first sequence a test names.
+	broker    = newFakeBroker()
 	httpRoute = rc.Route{Owner: rc.OwnerEventSources, Key: "http", Class: rc.ClassBoundHTTP}
 )
 
@@ -72,11 +75,11 @@ func TestReplayCoverageIdleUnprovenRouteBlocksOnlyItsTenant(t *testing.T) {
 	api := newCoverageTestApi(t)
 	for _, tenant := range []string{"acme", "beta"} {
 		ctx, holder := coverageTenant(t, api, tenant)
-		revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, httpRoute})
+		revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, httpRoute})
 		require.NoError(t, err)
-		require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+		require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 		if tenant == "beta" {
-			require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "http", "events-1")))
+			require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "http", "events-1")))
 		}
 	}
 	// acme's HTTP route has carried nothing and has no proof: coverage is never inferred
@@ -99,15 +102,19 @@ func TestReplayCoverageEveryBlockedClassBlocksAndRefusesProof(t *testing.T) {
 			api := newCoverageTestApi(t)
 			ctx, holder := coverageTenant(t, api, "acme")
 			blocked := rc.Route{Owner: rc.OwnerEventSources, Key: "blocked", Class: class}
-			revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, blocked})
+			revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, blocked})
 			require.NoError(t, err)
-			require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
-			require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "blocked", "events-1")), ErrReplayCoverageBlocked)
+			require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
+			require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "blocked", "events-1")), ErrReplayCoverageBlocked)
 			verdict := coverageVerdict(t, api, ctx)
 			require.Equal(t, []string{"event-sources/blocked:" + ReplayCoverageBlockedClass}, blockerReasons(verdict))
 
-			// Retiring the blocked route (after invalidating it) is what makes the tenant current.
+			// A retirement cannot take the route away from a replica that still declares it...
 			_, err = api.RetireReplayCoverageRoute(ctx, rc.OwnerEventSources, "blocked")
+			require.NoError(t, err)
+			require.Equal(t, []string{"event-sources/blocked:" + ReplayCoverageBlockedClass}, blockerReasons(coverageVerdict(t, api, ctx)))
+			// ...the replica's own census without it is what makes the tenant current.
+			_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 			require.NoError(t, err)
 			require.Empty(t, blockerReasons(coverageVerdict(t, api, ctx)))
 		})
@@ -117,10 +124,10 @@ func TestReplayCoverageEveryBlockedClassBlocksAndRefusesProof(t *testing.T) {
 func TestReplayCoverageInvalidationBeforeChangeRefusesAnAttestationPreparedEarlier(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, httpRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, httpRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "http", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "http", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
 	// The owner is about to rebind the MQTT route's credential: it invalidates first.
@@ -129,8 +136,8 @@ func TestReplayCoverageInvalidationBeforeChangeRefusesAnAttestationPreparedEarli
 	require.Equal(t, revision+1, next)
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageUnproven}, blockerReasons(coverageVerdict(t, api, ctx)))
 	// A publisher that prepared its proof against the old inventory cannot land it.
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageStale)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(next, holder, "mqtt", "events-1")))
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageStale)
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(next, holder, "mqtt", "events-1")))
 	verdict := coverageVerdict(t, api, ctx)
 	require.True(t, verdict.Current)
 	require.Equal(t, next, verdict.Revision)
@@ -143,39 +150,32 @@ func TestReplayCoverageInvalidationBeforeChangeRefusesAnAttestationPreparedEarli
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageBlockedClass}, blockerReasons(coverageVerdict(t, api, ctx)))
 }
 
-func TestReplayCoverageStreamGenerationIsPartOfTheProof(t *testing.T) {
+func TestReplayCoverageInvalidatingAStreamDropsOnlyItsProofs(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, httpRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, httpRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
-	// A stream recreated behind the ledger's back shows up as a second generation of the
-	// same stream: refused, never taken as the newer truth.
-	recreated := attestation(revision, holder, "http", "events-1")
-	recreated.StreamGeneration = 8
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, recreated), ErrReplayCoverageStreamConflict)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "http", "events-2")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "http", "events-2")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
 	// Invalidating one stream before it is recreated drops only the proofs on it.
 	next, err := api.InvalidateReplayCoverageStream(ctx, rc.OwnerEventSources, "events-1")
 	require.NoError(t, err)
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageUnproven}, blockerReasons(coverageVerdict(t, api, ctx)))
-	recreated = attestation(next, holder, "mqtt", "events-1")
-	recreated.StreamGeneration = 8
-	require.NoError(t, api.AttestReplayCoverage(ctx, recreated))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(next, holder, "mqtt", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 }
 
 func TestReplayCoverageFollowsTheAccountingGeneration(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
 	wrong := attestation(revision, holder, "mqtt", "events-1")
 	wrong.AccountingGeneration = 2
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, wrong), ErrReplayCoverageAccountingStale)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, wrong), ErrReplayCoverageAccountingStale)
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
 	// A lower ceiling opens a new accounting generation inside the ledger itself; no owner
@@ -187,10 +187,10 @@ func TestReplayCoverageFollowsTheAccountingGeneration(t *testing.T) {
 	verdict := coverageVerdict(t, api, ctx)
 	require.EqualValues(t, 2, verdict.AccountingGeneration)
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageAccountingStale}, blockerReasons(verdict))
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageAccountingStale)
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageAccountingStale)
 	renewed := attestation(revision, holder, "mqtt", "events-1")
 	renewed.AccountingGeneration = 2
-	require.NoError(t, api.AttestReplayCoverage(ctx, renewed))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, renewed))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 }
 
@@ -199,35 +199,35 @@ func TestReplayCoverageRequiresLiveAccounting(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "acme")
 	source := readingquota.Source{Tenant: "acme", Holder: "publisher", Scope: "mqtt", Incarnation: "i"}
 	require.NoError(t, api.RegisterReplayQuotaSource(ctx, source))
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, source.ReservationHolder(), "mqtt", "events-1")),
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, source.ReservationHolder(), "mqtt", "events-1")),
 		ErrReplayCoverageNoAccounting)
 	verdict := coverageVerdict(t, api, ctx)
 	require.Contains(t, blockerReasons(verdict), "/:"+ReplayCoverageNoAccounting)
 
 	// An epoch change the account has not applied yet is not current accounting either.
 	ctx, holder := coverageTenant(t, api, "beta")
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	epoch := fakeQuotaEpoch(t)
 	*epoch = replayQuotaInitialTimeline + "promoted"
 	require.Contains(t, blockerReasons(coverageVerdict(t, api, ctx)), "/:"+ReplayCoverageNoAccounting)
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageNoAccounting)
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageNoAccounting)
 	*epoch = replayQuotaTestEpoch
 
 	// An account whose ceiling was discarded (an epoch change resets it until the tier
 	// authority answers again) is not current accounting either.
 	ctx, holder = coverageTenant(t, api, "gamma")
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 	require.NoError(t, api.RDB.DB(ctx).Model(&ReplayQuotaAccount{}).Where("tenant_id = ?", "gamma").
 		Update("ceiling_version", 0).Error)
 	require.Contains(t, blockerReasons(coverageVerdict(t, api, ctx)), "/:"+ReplayCoverageNoAccounting)
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageNoAccounting)
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageNoAccounting)
 }
 
 func TestReplayCoverageProofExpiresAfterItsLifetime(t *testing.T) {
@@ -238,15 +238,23 @@ func TestReplayCoverageProofExpiresAfterItsLifetime(t *testing.T) {
 	replayQuotaClock = func(*gorm.DB) (time.Time, error) { return now, nil }
 	t.Cleanup(func() { replayQuotaClock = previous })
 
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
-	now = now.Add(ReplayCoverageProofLifetime - time.Nanosecond)
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
+	// The replica renews its lease as an owner does; a renewal leaves the revision alone.
+	attested := now
+	for now.Add(rc.RenewEvery).Before(attested.Add(ReplayCoverageProofLifetime)) {
+		now = now.Add(rc.RenewEvery)
+		renewed, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
+		require.NoError(t, err)
+		require.Equal(t, revision, renewed)
+	}
+	now = attested.Add(ReplayCoverageProofLifetime - time.Nanosecond)
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 	now = now.Add(time.Nanosecond)
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageExpired}, blockerReasons(coverageVerdict(t, api, ctx)))
 	// Re-attesting heals a missed invalidation's window without any owner noticing it.
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 }
 
@@ -254,40 +262,44 @@ func TestReplayCoverageCensusReplacesTheOwnersRoutes(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
 	mounted := rc.Route{Owner: rc.OwnerEventSources, Key: "capture", Class: rc.ClassAssertedCapture, Bypassable: true}
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, httpRoute, mounted})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, httpRoute, mounted})
 	require.NoError(t, err)
 	for _, key := range []string{"mqtt", "http", "capture"} {
-		require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, key, "events-1")))
+		require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, key, "events-1")))
 	}
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
-	// The owner restarts (a rollout may have replaced its mounted configuration) and takes a
-	// census in which the HTTP route is gone and the MQTT route is unchanged.
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, mounted})
+	// The owner's only replica restarts (a rollout may have replaced its mounted configuration)
+	// and takes a census in which the HTTP route is gone and the MQTT route is unchanged.
+	restarted := replicaA
+	restarted.Incarnation++
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, restarted, []rc.Route{mqttRoute, mounted})
 	require.NoError(t, err)
 	verdict := coverageVerdict(t, api, ctx)
 	// The bypassable route must be proven again after every census; the unchanged
 	// non-bypassable route keeps its proof; the dropped route is gone, proof and all.
 	require.Equal(t, []string{"event-sources/capture:" + ReplayCoverageUnproven}, blockerReasons(verdict))
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "http", "events-1")), ErrReplayCoverageUnknownRoute)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "capture", "events-1")))
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "http", "events-1")), ErrReplayCoverageUnknownRoute)
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "capture", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
 	// A census that changes a route's class drops its proof.
 	changed := mqttRoute
 	changed.Class = rc.ClassBoundHTTP
-	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{changed, mounted})
+	restarted.Incarnation++
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, restarted, []rc.Route{changed, mounted})
 	require.NoError(t, err)
 	require.Equal(t, []string{"event-sources/capture:" + ReplayCoverageUnproven, "event-sources/mqtt:" + ReplayCoverageUnproven},
 		blockerReasons(coverageVerdict(t, api, ctx)))
 	// So does a census that makes a route bypassable, whatever it was before.
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{changed, mounted})
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, restarted, []rc.Route{changed, mounted})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "capture", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "capture", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 	changed.Bypassable = true
-	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{changed, mounted})
+	restarted.Incarnation++
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, restarted, []rc.Route{changed, mounted})
 	require.NoError(t, err)
 	require.Equal(t, []string{"event-sources/capture:" + ReplayCoverageUnproven, "event-sources/mqtt:" + ReplayCoverageUnproven},
 		blockerReasons(coverageVerdict(t, api, ctx)))
@@ -299,23 +311,23 @@ func TestReplayCoverageBypassableRouteNeedsItsOwnersCensus(t *testing.T) {
 	mounted := rc.Route{Owner: rc.OwnerEventSources, Key: "capture", Class: rc.ClassAssertedCapture, Bypassable: true}
 	revision, err := api.InvalidateReplayCoverageRoute(ctx, mounted)
 	require.NoError(t, err)
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "capture", "events-1")), ErrReplayCoverageNoCensus)
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mounted})
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "capture", "events-1")), ErrReplayCoverageNoCensus)
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mounted})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "capture", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "capture", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 }
 
 func TestReplayCoverageRequiresEveryNamedOwnersCensus(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	verdict := coverageVerdict(t, api, ctx, rc.OwnerEventSources, rc.OwnerDeviceManagement)
 	require.Equal(t, []string{"device-management/:" + ReplayCoverageNoCensus}, blockerReasons(verdict))
 	// An owner whose census lists no route is a statement, not a gap.
-	_, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, nil)
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, replicaA, nil)
 	require.NoError(t, err)
 	require.True(t, coverageVerdict(t, api, ctx, rc.OwnerEventSources, rc.OwnerDeviceManagement).Current)
 
@@ -325,11 +337,11 @@ func TestReplayCoverageRequiresEveryNamedOwnersCensus(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"device-management/binding:" + ReplayCoverageUnproven}, blockerReasons(coverageVerdict(t, api, ctx)))
 
-	_, err = api.ReplayCoverage(ctx, nil)
+	_, err = api.ReplayCoverage(ctx, broker, nil)
 	require.ErrorIs(t, err, ErrReplayCoverageInvalid)
-	_, err = api.ReplayCoverage(ctx, []rc.Owner{"nobody"})
+	_, err = api.ReplayCoverage(ctx, broker, []rc.Owner{"nobody"})
 	require.ErrorIs(t, err, ErrReplayCoverageInvalid)
-	_, err = api.ReplayCoverage(ctx, []rc.Owner{rc.OwnerEventSources, rc.OwnerEventSources})
+	_, err = api.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources, rc.OwnerEventSources})
 	require.ErrorIs(t, err, ErrReplayCoverageInvalid)
 }
 
@@ -344,33 +356,33 @@ func TestReplayCoverageWithNoInventoryIsNotCurrent(t *testing.T) {
 func TestReplayCoverageSourceBinding(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
 	// Another tenant's registered holder is not a source for this one.
 	_, otherHolder := coverageTenant(t, api, "beta")
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, otherHolder, "mqtt", "events-1")), ErrReplayCoverageSource)
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, "unregistered", "mqtt", "events-1")), ErrReplayCoverageSource)
-	require.NoError(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")))
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, otherHolder, "mqtt", "events-1")), ErrReplayCoverageSource)
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, "unregistered", "mqtt", "events-1")), ErrReplayCoverageSource)
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")))
 	require.True(t, coverageVerdict(t, api, ctx).Current)
 
 	// Fencing the holder (its publisher incarnation is gone) voids its proofs.
 	require.NoError(t, api.FenceReplayQuotaHolder(ctx, holder))
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageSourceFenced}, blockerReasons(coverageVerdict(t, api, ctx)))
-	require.ErrorIs(t, api.AttestReplayCoverage(ctx, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageSource)
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, attestation(revision, holder, "mqtt", "events-1")), ErrReplayCoverageSource)
 }
 
 func TestReplayCoverageRefusesMalformedInput(t *testing.T) {
 	api := newCoverageTestApi(t)
 	ctx, holder := coverageTenant(t, api, "acme")
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute})
 	require.NoError(t, err)
 
 	foreign := rc.Route{Owner: rc.OwnerDeviceManagement, Key: "mqtt", Class: rc.ClassDeviceMQTT}
 	_, err = api.InvalidateReplayCoverageRoute(ctx, foreign)
 	require.ErrorIs(t, err, rc.ErrInvalidRoute)
-	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{mqttRoute, mqttRoute})
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{mqttRoute, mqttRoute})
 	require.ErrorIs(t, err, ErrReplayCoverageInvalid)
-	_, err = api.CensusReplayCoverage(ctx, rc.OwnerSparkplug, []rc.Route{mqttRoute})
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerSparkplug, replicaA, []rc.Route{mqttRoute})
 	require.ErrorIs(t, err, ErrReplayCoverageInvalid)
 	_, err = api.InvalidateReplayCoverageStream(ctx, rc.OwnerEventSources, "")
 	require.ErrorIs(t, err, rc.ErrInvalidRoute)
@@ -389,13 +401,13 @@ func TestReplayCoverageRefusesMalformedInput(t *testing.T) {
 	} {
 		a := attestation(revision, holder, "mqtt", "events-1")
 		mutate(&a)
-		require.Error(t, api.AttestReplayCoverage(ctx, a), name)
+		require.Error(t, api.AttestReplayCoverage(ctx, broker, a), name)
 	}
 	// Nothing malformed reached the inventory.
 	verdict := coverageVerdict(t, api, ctx)
 	require.Equal(t, revision, verdict.Revision)
 	require.Equal(t, []string{"event-sources/mqtt:" + ReplayCoverageUnproven}, blockerReasons(verdict))
 
-	_, err = api.ReplayCoverage(context.Background(), []rc.Owner{rc.OwnerEventSources})
+	_, err = api.ReplayCoverage(context.Background(), broker, []rc.Owner{rc.OwnerEventSources})
 	require.ErrorIs(t, err, core.ErrNoTenant)
 }

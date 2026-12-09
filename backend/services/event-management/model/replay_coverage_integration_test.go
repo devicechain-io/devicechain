@@ -23,7 +23,7 @@ import (
 )
 
 var replayCoverageTables = []string{"replay_coverage_inventories", "replay_coverage_owners",
-	"replay_coverage_routes", "replay_coverage_proofs"}
+	"replay_coverage_routes", "replay_coverage_proofs", "replay_coverage_replicas", "replay_coverage_replica_routes"}
 
 // seedReplayCoverage gives the tenant live accounting, a registered source and one proven
 // route, through the migrated schema.
@@ -36,18 +36,18 @@ func seedReplayCoverage(t *testing.T, api *Api, ctx context.Context, tenant stri
 	source := readingquota.Source{Tenant: tenant, Holder: "publisher", Scope: "mqtt", Incarnation: tenant}
 	require.NoError(t, api.RegisterReplayQuotaSource(ctx, source))
 	route := rc.Route{Owner: rc.OwnerEventSources, Key: "mqtt", Class: rc.ClassDeviceMQTT}
-	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{route})
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{route})
 	require.NoError(t, err)
 	// A second census of the same route exercises every ON CONFLICT target against the
 	// migration's own keys, which the SQLite tests (live structs) cannot.
-	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, []rc.Route{route})
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerEventSources, replicaA, []rc.Route{route})
 	require.NoError(t, err)
 	for range 2 {
-		require.NoError(t, api.AttestReplayCoverage(ctx, ReplayCoverageAttestation{Owner: rc.OwnerEventSources,
-			RouteKey: "mqtt", Revision: revision, Stream: "inbound-events", StreamGeneration: 1,
+		require.NoError(t, api.AttestReplayCoverage(ctx, broker, ReplayCoverageAttestation{Owner: rc.OwnerEventSources,
+			RouteKey: "mqtt", Revision: revision, Stream: "inbound-events", StreamGeneration: 7,
 			AccountingGeneration: 1, SourceHolder: source.ReservationHolder(), FirstSequence: 1}))
 	}
-	verdict, err := api.ReplayCoverage(ctx, []rc.Owner{rc.OwnerEventSources})
+	verdict, err := api.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources})
 	require.NoError(t, err)
 	require.True(t, verdict.Current, "%+v", verdict)
 	return revision
@@ -80,7 +80,7 @@ func TestIntegrationReplayCoverageVerdictExcludesInvalidation(t *testing.T) {
 		}))
 	verdicts := make(chan ReplayCoverage, 1)
 	go func() {
-		v, err := reader.ReplayCoverage(ctx, []rc.Owner{rc.OwnerEventSources})
+		v, err := reader.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources})
 		if err != nil {
 			v.Blockers = append(v.Blockers, ReplayCoverageBlocker{Reason: err.Error()})
 		}
@@ -103,7 +103,7 @@ func TestIntegrationReplayCoverageVerdictExcludesInvalidation(t *testing.T) {
 	next, err := owner.InvalidateReplayCoverageRoute(ctx, rc.Route{Owner: rc.OwnerEventSources, Key: "mqtt", Class: rc.ClassDeviceMQTT})
 	require.NoError(t, err)
 	require.Equal(t, revision+1, next)
-	verdict, err = owner.ReplayCoverage(ctx, []rc.Owner{rc.OwnerEventSources})
+	verdict, err = owner.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources})
 	require.NoError(t, err)
 	require.False(t, verdict.Current)
 }
@@ -202,4 +202,96 @@ func TestIntegrationReplayCoverageAndPurgeUseSameLockOrder(t *testing.T) {
 			Raw(`SELECT count(*) FROM "event-management".`+table+` WHERE tenant_id = ?`, tenant).Scan(&left).Error)
 		require.Zero(t, left, "%s keeps rows of the purged tenant", table)
 	}
+}
+
+// GAP 1 on the real server. Two replicas of one owner, on their own connections, take their
+// censuses at once while a rolling upgrade has them serving different configurations. The
+// censuses serialize on the tenant's inventory row (one waits while the other holds it), every
+// one of the migration's ON CONFLICT targets is exercised, and the inventory ends as the UNION of
+// what the two declare: neither census retires a route the other still serves.
+func TestIntegrationReplayCoverageTwoReplicasKeepTheirUnion(t *testing.T) {
+	const instance = "itcoveragereplicas"
+	oldPod, newPod := NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))
+	tenant := fmt.Sprintf("coverage-replicas-%d", time.Now().UnixNano())
+	deadline, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx := core.WithTenant(deadline, tenant)
+	seedReplayCoverage(t, oldPod, ctx, tenant)
+
+	mqtt := rc.Route{Owner: rc.OwnerEventSources, Key: "mqtt", Class: rc.ClassDeviceMQTT}
+	external := rc.Route{Owner: rc.OwnerEventSources, Key: "external", Class: rc.ClassExternalMQTT}
+	capture := rc.Route{Owner: rc.OwnerEventSources, Key: "capture", Class: rc.ClassAssertedCapture, Bypassable: true}
+	oldReplica := rc.Replica{Name: "event-sources-old", Incarnation: 1}
+	newReplica := rc.Replica{Name: "event-sources-new", Incarnation: 2}
+
+	// The old pod's census is paused while it holds the tenant's inventory row.
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	var once, resume sync.Once
+	defer resume.Do(func() { close(release) })
+	require.NoError(t, oldPod.RDB.Database.Callback().Create().Before("gorm:create").
+		Register("test:pause-old-census", func(tx *gorm.DB) {
+			if tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[ReplayCoverageReplica]() {
+				once.Do(func() { close(holding) })
+				select {
+				case <-release:
+				case <-deadline.Done():
+				}
+			}
+		}))
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := oldPod.CensusReplayCoverage(ctx, rc.OwnerEventSources, oldReplica, []rc.Route{mqtt, external})
+		oldDone <- err
+	}()
+	select {
+	case <-holding:
+	case err := <-oldDone:
+		t.Fatalf("the old pod's census finished before it was paused: %v", err)
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	probe, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+	_, err := newPod.CensusReplayCoverage(probe, rc.OwnerEventSources, newReplica, []rc.Route{mqtt, capture})
+	stop()
+	require.Error(t, err, "a second replica's census must wait while the first holds the inventory")
+	newDone := make(chan error, 1)
+	go func() {
+		_, err := newPod.CensusReplayCoverage(ctx, rc.OwnerEventSources, newReplica, []rc.Route{mqtt, capture})
+		newDone <- err
+	}()
+	resume.Do(func() { close(release) })
+	require.NoError(t, <-oldDone)
+	require.NoError(t, <-newDone)
+
+	routes := func() []string {
+		var rows []ReplayCoverageRoute
+		require.NoError(t, newPod.RDB.Database.WithContext(ctx).Order("route_key").Find(&rows).Error)
+		out := make([]string, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.RouteKey+":"+r.Class)
+		}
+		return out
+	}
+	require.Equal(t, []string{"capture:asserted-capture", "external:external-mqtt", "mqtt:device-mqtt"}, routes(),
+		"the union of both replicas' routes, whichever census committed last")
+
+	// Both renew (every ON CONFLICT target again); the new pod's renewal moves no revision.
+	before, err := newPod.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources})
+	require.NoError(t, err)
+	renewed, err := newPod.CensusReplayCoverage(ctx, rc.OwnerEventSources, newReplica, []rc.Route{mqtt, capture})
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, renewed)
+
+	// A late census from an earlier process of the new pod is refused; the old pod departs once it
+	// has stopped serving, and only then does its external route go.
+	_, err = newPod.CensusReplayCoverage(ctx, rc.OwnerEventSources, rc.Replica{Name: newReplica.Name, Incarnation: newReplica.Incarnation - 1}, nil)
+	require.ErrorIs(t, err, ErrReplayCoverageSuperseded)
+	_, err = oldPod.DepartReplayCoverage(ctx, rc.OwnerEventSources, oldReplica)
+	require.NoError(t, err)
+	require.Equal(t, []string{"capture:asserted-capture", "mqtt:device-mqtt"}, routes())
+	verdict, err := newPod.ReplayCoverage(ctx, broker, []rc.Owner{rc.OwnerEventSources})
+	require.NoError(t, err)
+	require.Equal(t, []ReplayCoverageBlocker{{Owner: "event-sources", RouteKey: "capture", Class: "asserted-capture",
+		Reason: ReplayCoverageUnproven}}, verdict.Blockers, "the MQTT route kept its proof through both censuses")
 }

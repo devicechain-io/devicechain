@@ -52,6 +52,7 @@ const (
 	PathRetireRoute      = "/v1/coverage/route/retire"
 	PathInvalidateStream = "/v1/coverage/stream/invalidate"
 	PathCensus           = "/v1/coverage/census"
+	PathDepart           = "/v1/coverage/replica/depart"
 )
 
 const (
@@ -85,7 +86,8 @@ type Ledger interface {
 	InvalidateRoute(ctx context.Context, route Route) (int64, error)
 	RetireRoute(ctx context.Context, owner Owner, key string) (int64, error)
 	InvalidateStream(ctx context.Context, owner Owner, stream string) (int64, error)
-	Census(ctx context.Context, owner Owner, routes []Route) (int64, error)
+	Census(ctx context.Context, owner Owner, replica Replica, routes []Route) (int64, error)
+	Depart(ctx context.Context, owner Owner, replica Replica) (int64, error)
 }
 
 // WireRoute is a Route on the wire: it has no owner, which the server takes from the caller.
@@ -121,10 +123,20 @@ type InvalidateStreamRequest struct {
 	Stream string `json:"stream"`
 }
 
-// CensusRequest is the body of PathCensus.
+// CensusRequest is the body of PathCensus. Replica and Incarnation name the replica whose
+// census it is (Replica); a census without them is refused.
 type CensusRequest struct {
-	Tenant string      `json:"tenant"`
-	Routes []WireRoute `json:"routes"`
+	Tenant      string      `json:"tenant"`
+	Replica     string      `json:"replica"`
+	Incarnation int64       `json:"incarnation"`
+	Routes      []WireRoute `json:"routes"`
+}
+
+// DepartRequest is the body of PathDepart: the replica has stopped serving the tenant's routes.
+type DepartRequest struct {
+	Tenant      string `json:"tenant"`
+	Replica     string `json:"replica"`
+	Incarnation int64  `json:"incarnation"`
 }
 
 // Reply is the body of every successful (200) answer.
@@ -223,7 +235,7 @@ func NewServer(addr, instance string, tlsConfig *tls.Config, ledger Ledger, dele
 	return server, nil
 }
 
-// Handler serves the four owner operations. See the top of this file for who may call it.
+// Handler serves the owner operations. See the top of this file for who may call it.
 func Handler(instance string, ledger Ledger, deleted func(string) bool, concurrent int) http.Handler {
 	slots := make(chan struct{}, max(concurrent, 1))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -287,12 +299,30 @@ func Handler(instance string, ledger Ledger, deleted func(string) bool, concurre
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			replica := Replica{Name: req.Replica, Incarnation: req.Incarnation}
+			if replica.Validate() != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			routes := make([]Route, 0, len(req.Routes))
 			for _, wr := range req.Routes {
 				routes = append(routes, wr.route(owner))
 			}
 			tenant, call = req.Tenant, func(ctx context.Context) (int64, error) {
-				return ledger.Census(ctx, owner, routes)
+				return ledger.Census(ctx, owner, replica, routes)
+			}
+		case PathDepart:
+			var req DepartRequest
+			if !decode(w, r, maxRequestBytes, &req) {
+				return
+			}
+			replica := Replica{Name: req.Replica, Incarnation: req.Incarnation}
+			if replica.Validate() != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			tenant, call = req.Tenant, func(ctx context.Context) (int64, error) {
+				return ledger.Depart(ctx, owner, replica)
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)

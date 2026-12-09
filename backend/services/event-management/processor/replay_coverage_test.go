@@ -92,7 +92,7 @@ func TestReplayCoverageServerDrivesTheLedgerAsTheCertificateOwner(t *testing.T) 
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
 	require.NoError(t, db.AutoMigrate(&model.ReplayQuotaAccount{}, &model.ReplayQuotaRegistration{},
-		&model.ReplayCoverageInventory{}, &model.ReplayCoverageOwner{}, &model.ReplayCoverageRoute{}, &model.ReplayCoverageProof{}))
+		&model.ReplayCoverageInventory{}, &model.ReplayCoverageOwner{}, &model.ReplayCoverageReplica{}, &model.ReplayCoverageReplicaRoute{}, &model.ReplayCoverageRoute{}, &model.ReplayCoverageProof{}))
 
 	owners, ledger := newCoverageCA(t), newCoverageCA(t)
 	serverTLS, err := rc.LoadServerTLS(ledger.mount(t, "", owners.der, rc.OwnerCAFile))
@@ -136,7 +136,22 @@ func TestReplayCoverageServerDrivesTheLedgerAsTheCertificateOwner(t *testing.T) 
 	require.ErrorIs(t, err, rc.ErrTenantGone)
 	require.Empty(t, coverageRoutes(t, db, "gone"))
 
+	// Retiring a route its replica still declares withdraws the proof, not the route...
 	_, err = es.RetireRoute(ctx, "acme", "mqtt")
+	require.NoError(t, err)
+	require.Equal(t, []string{"device-management/mqtt:integration", "event-sources/mqtt:device-mqtt"}, coverageRoutes(t, db, "acme"))
+	// ...and a later process of the same replica (the same pod) supersedes this one, whose
+	// census is then a refusal rather than an outage.
+	successor := client(rc.OwnerEventSources)
+	require.Equal(t, es.Replica().Name, successor.Replica().Name)
+	require.Greater(t, successor.Replica().Incarnation, es.Replica().Incarnation)
+	_, err = successor.Census(ctx, "acme", []rc.Route{mqtt})
+	require.NoError(t, err)
+	_, err = es.Census(ctx, "acme", nil)
+	require.ErrorIs(t, err, rc.ErrInvalidRoute)
+	require.Equal(t, []string{"device-management/mqtt:integration", "event-sources/mqtt:device-mqtt"}, coverageRoutes(t, db, "acme"))
+	// The successor departs once it has stopped serving: its routes go.
+	_, err = successor.Depart(ctx, "acme")
 	require.NoError(t, err)
 	require.Equal(t, []string{"device-management/mqtt:integration"}, coverageRoutes(t, db, "acme"))
 }

@@ -382,6 +382,10 @@ func (nmgr *NatsManager) ReconcileBroker(ctx context.Context, areas []string) (*
 		}
 	}
 
+	// This recreates a stream without telling failed-event replay's coverage ledger, which is not
+	// a gap: a coverage proof names the stream's broker-assigned creation time, and the ledger
+	// compares it with the broker for every proof it counts (replaycoverage.Streams), so the
+	// recreate withdraws the proofs made against the stream it replaces.
 	if err := nmgr.MigratePendingRetention(ctx); err != nil {
 		return report, err
 	}

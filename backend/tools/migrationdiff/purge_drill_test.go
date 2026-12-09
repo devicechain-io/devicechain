@@ -257,6 +257,12 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		(tenant_id, owner, route_key, stream, stream_generation, accounting_generation, source_holder,
 		 first_sequence, revision, attested_at, expires_at)
 		VALUES (?, 'event-sources', 'mqtt', 'inbound-events', 1, 1, 'pod/1', 1, 2, now(), now() + interval '1 hour')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_replicas
+		(tenant_id, owner, replica, incarnation, revision, taken_at, expires_at)
+		VALUES (?, 'event-sources', 'event-sources-0', 1, 2, now(), now() + interval '15 minutes')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_coverage_replica_routes
+		(tenant_id, owner, replica, route_key, class, bypassable)
+		VALUES (?, 'event-sources', 'event-sources-0', 'mqtt', 'device-mqtt', false)`, tenant)
 }
 
 // materializationOf returns the hypertable holding a continuous aggregate's rows.

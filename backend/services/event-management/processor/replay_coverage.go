@@ -50,7 +50,12 @@ func (l coverageLedger) InvalidateStream(ctx context.Context, owner rc.Owner, st
 	return revision, coverageError(err)
 }
 
-func (l coverageLedger) Census(ctx context.Context, owner rc.Owner, routes []rc.Route) (int64, error) {
-	revision, err := l.api.CensusReplayCoverage(ctx, owner, routes)
+func (l coverageLedger) Census(ctx context.Context, owner rc.Owner, replica rc.Replica, routes []rc.Route) (int64, error) {
+	revision, err := l.api.CensusReplayCoverage(ctx, owner, replica, routes)
+	return revision, coverageError(err)
+}
+
+func (l coverageLedger) Depart(ctx context.Context, owner rc.Owner, replica rc.Replica) (int64, error) {
+	revision, err := l.api.DepartReplayCoverage(ctx, owner, replica)
 	return revision, coverageError(err)
 }
