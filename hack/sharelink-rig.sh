@@ -435,6 +435,33 @@ needles_for() {
 # nginx_base_from <Dockerfile text>: the nginx image frontend/Dockerfile serves from (its last FROM).
 nginx_base_from() { awk '$1 == "FROM" && $2 ~ /nginx/ { img = $2 } END { print img }' <<<"$1"; }
 
+# PORT-FORWARDS. A forward is started as `kubectl ... &` itself, never through a shell function such as
+# k: a backgrounded function runs in a subshell, so $! names the subshell, and killing it leaves kubectl
+# running and holding the local port, still forwarding to the pod it started with. When that pod is
+# deleted, everything later sent to the port reaches the orphan and is dropped (curl answers 000), and a
+# new forward cannot bind the port. pf_release kills a forward and REFUSES unless the port is free
+# afterwards; `selftest` shows it refusing an orphan and accepting a forward started directly.
+
+# port_held <port>: something accepts connections on 127.0.0.1:<port>.
+port_held() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# pf_release <pid> <port>: kill the forward, reap it, and wait up to 10 s for its port to be free. Prints
+# what it saw; status 1 when the port is still held. Call it in the shell that started the forward.
+pf_release() {
+  local pid="$1" port="$2"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    if ! port_held "$port"; then
+      echo "port $port is free after the forward (pid $pid) ended"
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "port $port is still held after the forward (pid $pid) was killed: an orphaned process holds it (a forward started through a shell function leaves one), and whatever is sent to the port reaches it, not the pod the rig means"
+  return 1
+}
+
 # THE PLANTED DEFECTS IN dashboard-management, each a perl edit of a copy of the source that must match
 # exactly once: a defect that did not plant is a control that cannot fail, so a moved source FAILS here.
 # Each takes the module directory of the copy.
@@ -693,6 +720,48 @@ selftest_helpers() {
   got="$(nginx_base_from "$(cat "$repo_root/frontend/Dockerfile")")"
   [[ "$got" == nginxinc/nginx-unprivileged:*@sha256:* ]] || fail "selftest: the nginx base read from frontend/Dockerfile is '$got'"
   [[ "$(header_values $'HTTP/2 200\r\nX-A: 1\r\nx-a:  2 \r\n' X-A | tr '\n' ',')" == "1,2," ]] || fail "selftest: header_values"
+  selftest_pf
+}
+
+# A stand-in for kubectl port-forward: listens on a free 127.0.0.1 port, writes "<its pid> <port>" to the
+# file it is given, and exits by itself after 60 s (an interrupted accept does not end it: only a signal
+# that kills it, or the alarm, frees the port).
+ST_LISTENER='my $f = shift;
+  my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 5) or die "listen: $!\n";
+  open(my $o, ">", "$f.tmp") or die "$f.tmp: $!\n"; print $o "$$ ", $s->sockport, "\n"; close $o;
+  rename("$f.tmp", $f) or die "$f: $!\n";
+  $SIG{HUP} = "IGNORE"; $SIG{PIPE} = "IGNORE"; alarm 60;
+  while (1) { if (accept(my $c, $s)) { close $c } else { select(undef, undef, undef, 0.05) } }'
+st_listener_wrapped() { perl -MIO::Socket::INET -e "$ST_LISTENER" "$1"; }
+# st_listening <pid file>: wait for the listener, print "<its pid> <port>", and require the port held.
+st_listening() {
+  local lpid lport
+  for _ in $(seq 1 40); do [[ -s "$1" ]] && break; sleep 0.25; done
+  [[ -s "$1" ]] || fail "selftest: the stand-in listener did not start"
+  read -r lpid lport <"$1"
+  port_held "$lport" || fail "selftest: the stand-in listener's port $lport is not held, so pf_release would prove nothing"
+  echo "$lpid $lport"
+}
+# pf_release, on a forward started directly (released: the port is free) and on the rc.1 defect, one started
+# through a function (refused: the orphan still holds the port; the orphan is then killed by its own pid).
+selftest_pf() {
+  local d pid lpid lport out
+  d="$(mktemp -d)"
+  perl -MIO::Socket::INET -e "$ST_LISTENER" "$d/direct" &
+  pid=$!
+  read -r lpid lport <<<"$(st_listening "$d/direct")"
+  out="$(pf_release "$pid" "$lport")" || { kill "$lpid" 2>/dev/null; rm -rf "$d"; fail "selftest: pf_release refused a forward started directly: $out"; }
+
+  st_listener_wrapped "$d/wrapped" &
+  pid=$!
+  read -r lpid lport <<<"$(st_listening "$d/wrapped")"
+  [[ "$lpid" != "$pid" ]] || { kill "$lpid" 2>/dev/null; rm -rf "$d"; fail "selftest: this shell ran the wrapped listener as \$! itself, so the orphan premise does not hold"; }
+  if out="$(pf_release "$pid" "$lport")"; then kill "$lpid" 2>/dev/null; rm -rf "$d"; fail "selftest: pf_release accepted a release that left an orphan holding port $lport: $out"; fi
+  grep -qF "port $lport is still held" <<<"$out" || { kill "$lpid" 2>/dev/null; rm -rf "$d"; fail "selftest: pf_release refused the orphan without naming its port: $out"; }
+  kill "$lpid" 2>/dev/null || true
+  for _ in $(seq 1 40); do port_held "$lport" || break; sleep 0.25; done
+  rm -rf "$d"
+  ! port_held "$lport" || fail "selftest: the orphan listener on $lport outlived its own kill"
 }
 
 # Each planted defect is applied to a copy of THIS tree's source: it must apply exactly once, change the
@@ -766,7 +835,7 @@ cmd_selftest() {
     total_f=$((total_f + ${SELFTEST_FAIL[$j]:-0}))
     note "$j: ${SELFTEST_PASS[$j]:-0} recorded pass, ${SELFTEST_FAIL[$j]:-0} recorded fail"
   done
-  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; N2, N4 and N6 apply exactly once to this tree; ${#CONTROL_JUDGES[@]} planted defects, each bound to a stage, an expectation set and a registered judge"
+  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; N2, N4 and N6 apply exactly once to this tree; a port-forward orphan is refused and a direct one released; ${#CONTROL_JUDGES[@]} planted defects, each bound to a stage, an expectation set and a registered judge"
 }
 
 case "${1:-}" in
@@ -1065,7 +1134,7 @@ cmd_down() {
   fi
   remove_cluster_state "$uid"
   rm -rf "${HOME:?}/.devicechain/instances/${instance:?}" "${state_dir:?}/marks" "${state_dir:?}/creds" "${state_dir:?}/src" "${state_dir:?}/ev"
-  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}"/{seeded,target-tag,member,edge-at,old-dm-pod.json,traefik-args.json,instance-secret.json}
+  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}"/{seeded,target-tag,member,edge-at,old-dm-pod.json,old-pod-share.log,traefik-args.json,instance-secret.json}
 }
 
 # ---------------------------------------------------------------------------
@@ -1215,7 +1284,8 @@ seed() {
   dmq 'mutation($t:String!){publishDashboard(token:$t){version{version}}}' "$(jq -n --arg t "$board" '{t:$t}')" >/dev/null || fail "publishDashboard"
   dmq 'mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}' \
     "$(jq -n --arg t "$board" --arg c "$customer" '{t:$t,a:[{kind:"CUSTOMER",token:$c}]}')" >/dev/null || fail "shareDashboard"
-  touch "$state_dir/seeded"
+  # -s, not -f, is what run and S-ROLL test: the marker holds the time the seed finished.
+  date -u +%FT%TZ >"$state_dir/seeded"
   pass "seeded at $baseline"
 }
 
@@ -1283,25 +1353,66 @@ old_pod_settle() {
   old_pod_state
 }
 
-# old_pod_share prints "<HTTP status> <token or graphql-error>" for shareDashboard(acme) sent to the old
-# pod's own GraphQL listener through a port-forward (no Service reaches it).
-old_pod_share() {
-  local body code tok
-  k -n "$namespace" port-forward "pod/$old_pod" "$pf_port:8080" >"$rig_tmp/pf.log" 2>&1 &
+# pf_open <target> <remote port>: forward a FRESH local port (DC_SHARELINK_RIG_PF_PORT, then the next one
+# for each forward) to <target>, with kubectl as the background job itself (see PORT-FORWARDS above), and
+# wait until it forwards. A port that is held before the forward starts, and a forward that never
+# forwards, end the rig with kubectl's own words. Run it in the main shell, so the cleanup trap sees
+# pf_pid.
+pf_seq=0
+pf_port_now=""
+pf_open() {
+  pf_port_now=$((pf_port + pf_seq))
+  pf_seq=$((pf_seq + 1))
+  ! port_held "$pf_port_now" || fail "port $pf_port_now is held before the rig forwarded it: another process (an orphaned port-forward?) would answer in the pod's place; free it, or set DC_SHARELINK_RIG_PF_PORT"
+  : >"$rig_tmp/pf.log"
+  kubectl --kubeconfig "$kubeconfig" --context "$kube_context" -n "$namespace" port-forward "$1" "$pf_port_now:$2" >"$rig_tmp/pf.log" 2>&1 &
   pf_pid=$!
   for _ in $(seq 1 60); do
-    if grep -q 'Forwarding from' "$rig_tmp/pf.log"; then break; fi
+    if grep -q "Forwarding from 127.0.0.1:$pf_port_now" "$rig_tmp/pf.log"; then return 0; fi
+    kill -0 "$pf_pid" 2>/dev/null || break
     sleep 0.25
   done
+  local said
+  said="$(tr '\n' ' ' <"$rig_tmp/pf.log" | cut -c1-400)"
+  pf_close
+  fail "the port-forward to $1 on 127.0.0.1:$pf_port_now never forwarded: ${said:-kubectl said nothing}"
+}
+# pf_close: end the forward pf_open started; the rig ends if its port is still held afterwards.
+pf_close() {
+  local pid="$pf_pid"
+  [[ -n "$pid" ]] || return 0
+  pf_pid=""
+  pf_release "$pid" "$pf_port_now" >"$rig_tmp/pf.release" || fail "$(cat "$rig_tmp/pf.release")"
+}
+
+# old_pod_share sets OPS to "<HTTP status> <token or graphql-error>" for shareDashboard(acme) sent to the
+# old pod's own GraphQL listener through a port-forward (no Service reaches it). When nothing answered,
+# the status is 000 and curl's own error follows it, never a body left by an earlier call. Each call's
+# forward log and curl error are kept in $state_dir/old-pod-share.log. Run it in the main shell (not in
+# $(...)): a forward that fails must end the rig, with the trap able to stop it.
+OPS=""
+old_pod_share() {
+  local body code tok
+  OPS=""
+  rm -f "$rig_tmp/pf.body" "$rig_tmp/pf.curl"
+  pf_open "pod/$old_pod" 8080
   body="$(jq -n --arg t "$board" --arg c "$customer" \
     '{query: "mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}", variables: {t: $t, a: [{kind: "CUSTOMER", token: $c}]}}')"
-  code="$(curl -sS -o "$rig_tmp/pf.body" -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$pf_port/graphql" \
-    -H 'Content-Type: application/json' -H "Authorization: Bearer $tenant_token" --data-binary @- <<<"$body" 2>/dev/null)" || code=000
-  kill "$pf_pid" 2>/dev/null || true
-  wait "$pf_pid" 2>/dev/null || true
-  pf_pid=""
-  tok="$(jq -r '.data.shareDashboard.token // "graphql-error"' "$rig_tmp/pf.body" 2>/dev/null || echo unreadable)"
-  printf '%s %s' "$code" "$tok"
+  code="$(curl -sS -o "$rig_tmp/pf.body" -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$pf_port_now/graphql" \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $tenant_token" --data-binary @- <<<"$body" 2>"$rig_tmp/pf.curl")" || code=000
+  pf_close
+  if [[ "$code" == 000 || ! -s "$rig_tmp/pf.body" ]]; then
+    tok="no-answer: $(tr '\n' ' ' <"$rig_tmp/pf.curl" | cut -c1-300)"
+  else
+    tok="$(jq -r '.data.shareDashboard.token // "graphql-error"' "$rig_tmp/pf.body" 2>/dev/null || echo unreadable)"
+  fi
+  {
+    printf '=== %s old_pod_share via 127.0.0.1:%s: %s %s\n' "$(date -u +%FT%TZ)" "$pf_port_now" "$code" "$tok"
+    sed 's/^/  pf | /' "$rig_tmp/pf.log"
+    sed 's/^/  curl | /' "$rig_tmp/pf.curl"
+    cat "$rig_tmp/pf.release"
+  } >>"$state_dir/old-pod-share.log"
+  OPS="$code $tok"
 }
 
 # ---------------------------------------------------------------------------
@@ -1632,7 +1743,8 @@ hazard() {
   code="$(pub "hz-$l-before" POST "hazard-$l" "$(body_for dashboard)")"
   need_http "$l: the link opens before the re-save" "$code" 200
   refresh_token
-  need_eq "$l: the old pod re-saves the audience" "$(old_pod_share)" "200 $board"
+  old_pod_share
+  need_eq "$l: the old pod re-saves the audience" "$OPS" "200 $board"
   HZ="$(pub "hz-$l-after" POST "hazard-$l" "$(body_for dashboard)")"
 }
 
@@ -1648,7 +1760,8 @@ s_roll() {
   save_old_pod_spec
   old_pod_start
   green "old pod before the upgrade" j_pod_ready "old pod ($baseline)" "$(old_pod_settle 240)"
-  green "old pod saves the audience before the upgrade" j_same "shareDashboard($customer) through the old pod" "$(old_pod_share)" "200 $board"
+  old_pod_share
+  green "old pod saves the audience before the upgrade" j_same "shareDashboard($customer) through the old pod" "$OPS" "200 $board"
 
   say "dcctl install + dcctl upgrade to $target_id, sharing OFF, while the old pod serves"
   sel="$(selector_of "$namespace" dashboard-management)"
@@ -1665,7 +1778,8 @@ s_roll() {
       '.items[] | select(.spec.containers[0].image | endswith($t)) | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name')" ]]; then
       overlap=1
       refresh_token
-      during="$(old_pod_share)"
+      old_pod_share
+      during="$OPS"
       note "a $target_id dashboard-management pod is Ready (it ran the migration); the old pod answered shareDashboard with: $during"
     fi
     sleep 3
@@ -1684,7 +1798,8 @@ s_roll() {
   refresh_token
   old_pod_start
   green "old pod restarted under $target_id's document" j_pod_ready "old pod (restarted)" "$(old_pod_settle 240)"
-  green "the restarted old pod saves the audience" j_same "shareDashboard($customer) through the old pod" "$(old_pod_share)" "200 $board"
+  old_pod_share
+  green "the restarted old pod saves the audience" j_same "shareDashboard($customer) through the old pod" "$OPS" "200 $board"
 
   say "N5: the opt-in planted in the SHARED instance document, a key $baseline does not know"
   local secret planted
