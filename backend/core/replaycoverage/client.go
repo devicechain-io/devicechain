@@ -31,6 +31,10 @@ import (
 const (
 	EnvEndpoint    = "DC_REPLAY_COVERAGE_ENDPOINT"
 	EnvIdentityDir = "DC_REPLAY_COVERAGE_IDENTITY_DIR"
+	// EnvPodUID names the replica (Replica.Name) when it is set: the chart passes the pod's UID
+	// (downward API), which, unlike a hostname, two live pods never share (hostNetwork, a pinned
+	// hostname) and a restarted container keeps. The hostname is the fallback.
+	EnvPodUID = "DC_POD_UID"
 )
 
 const (
@@ -71,6 +75,8 @@ type Client struct {
 	mu       sync.Mutex
 	gates    map[string]chan struct{}
 	departed map[string]bool
+	// censused is when each tenant's census last succeeded, by this process's clock.
+	censused map[string]time.Time
 }
 
 // ErrDeparted refuses a census for a tenant this replica has already departed.
@@ -137,11 +143,16 @@ func (c *Client) Replica() Replica { return c.replica }
 // the clock's resolution.
 var lastIncarnation atomic.Int64
 
-// thisReplica names this process: the pod's hostname, and the time the client was built.
+// thisReplica names this process: the pod's UID (EnvPodUID) or else its hostname, and the time
+// the client was built.
 func thisReplica() (Replica, error) {
-	name, err := os.Hostname()
-	if err != nil {
-		return Replica{}, fmt.Errorf("replay coverage: this replica has no name: %w", err)
+	name := os.Getenv(EnvPodUID)
+	if name == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return Replica{}, fmt.Errorf("replay coverage: this replica has no name: %w", err)
+		}
+		name = host
 	}
 	incarnation := time.Now().UnixNano()
 	for {
@@ -216,6 +227,13 @@ func (c *Client) InvalidateStream(ctx context.Context, tenant, stream string) (i
 // it serves anything, and again at least every RenewEvery to renew its lease (ReplicaLease). The
 // owner's inventory is the union of its replicas' sets, so a census never retires a route another
 // replica still declares; an empty set declares nothing for this replica.
+//
+// A replica whose census for a tenant has LAPSED (Lapsed) cannot know what the ledger holds for
+// it: once a replica has been unheard for ReplicaQuarantine, the ledger forgets it and the routes
+// only it declared, though it may still be serving them. So while a tenant has lapsed, the
+// replica reports that tenant's coverage blocked (it attests nothing for it, and says so in its
+// health and metrics, for an operator to act on well inside the quarantine). It never drops the
+// tenant's ingest over it.
 func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int64, error) {
 	if len(routes) > MaxCensusRoutes {
 		return 0, fmt.Errorf("%w: a census lists at most %d routes", ErrInvalidRoute, MaxCensusRoutes)
@@ -235,8 +253,34 @@ func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int
 	if c.hasDeparted(tenant) {
 		return 0, ErrDeparted
 	}
-	return c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Replica: c.replica.Name,
+	started := time.Now()
+	revision, err := c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Replica: c.replica.Name,
 		Incarnation: c.replica.Incarnation, Routes: wire})
+	if err == nil {
+		c.mu.Lock()
+		if c.censused == nil {
+			c.censused = map[string]time.Time{}
+		}
+		// The lease runs from the ledger's commit, which is after the call started.
+		c.censused[tenant] = started
+		c.mu.Unlock()
+	}
+	return revision, err
+}
+
+// LastCensus is when this replica's last successful census for tenant began (zero if none).
+func (c *Client) LastCensus(tenant string) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.censused[tenant]
+}
+
+// Lapsed reports whether this replica's lease for tenant may have run out by now: it has no
+// successful census for the tenant, or the last one began ReplicaLease or more ago. See Census
+// for what a replica does while a tenant has lapsed.
+func (c *Client) Lapsed(tenant string, now time.Time) bool {
+	last := c.LastCensus(tenant)
+	return last.IsZero() || !now.Before(last.Add(ReplicaLease))
 }
 
 // Depart withdraws this replica's census for the tenant. Call it only AFTER the replica has
