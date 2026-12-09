@@ -6,7 +6,6 @@ package identity
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"slices"
@@ -238,8 +237,10 @@ func (m *Manager) PrincipalIncarnationStanding(ctx context.Context, tenant strin
 				return nil, err
 			case id.Enabled:
 				current := identityIncarnation(id.SessionEpoch)
-				standing.Qualifies = current != "" &&
-					subtle.ConstantTimeCompare([]byte(current), []byte(p.Incarnation)) == 1 &&
+				// A plain comparison: the incarnation is not a credential. Only
+				// device-management's own service token can ask, and it presents a value
+				// this service handed it, never one a caller supplies.
+				standing.Qualifies = current != "" && current == p.Incarnation &&
 					membershipQualifies(id, tenant, authorities)
 			}
 		}
