@@ -1667,7 +1667,7 @@ resource "helm_release" "nats" {
     precondition {
       condition = !local.mqtt5_preview_enabled || try(
         toset(keys(var.mqtt5_preview.passwords)) == toset(local.mqtt5_static_users) &&
-        alltrue([for hash in values(var.mqtt5_preview.passwords) : can(regex("^\\$2[abxy]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$", hash))]) &&
+        alltrue([for hash in values(var.mqtt5_preview.passwords) : can(regex("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$", hash))]) &&
         length(local.mqtt5_admin_subjects) > 0 &&
         alltrue([for s in local.mqtt5_admin_subjects : startswith(s, "$JS.API.") && !strcontains(s, "*") && !strcontains(s, ">")]),
         false,

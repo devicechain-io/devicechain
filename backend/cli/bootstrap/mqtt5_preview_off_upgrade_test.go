@@ -14,6 +14,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -173,4 +174,21 @@ func TestAPreviewOffUpgradeRefusesAnUnreadableHelmHistory(t *testing.T) {
 func TestAPreviewOffUpgradeRefusesUnreadableWorkloads(t *testing.T) {
 	requireOffUpgradeRefusal(t, forbid("list", "deployments", InstanceNamespace("prod"), ""),
 		"for MQTT 5 Preview workloads")
+}
+
+// An operator's own workload that merely SOUNDS like the Preview (named mqtt5-worker, labelled as an
+// mqtt5-listener component) and references no Preview login Secret is not Preview evidence: the
+// Preview-off upgrade proceeds.
+func TestAPreviewOffUpgradeIgnoresAWorkloadThatOnlySharesAPreviewName(t *testing.T) {
+	_, st, err := neverActivatedUpgradeFixture(t, func(c *fake.Clientset) {
+		ns := InstanceNamespace("prod")
+		for _, name := range []string{"mqtt5-worker", "prod-mqtt5-listener", "mqtt5-preview-worker"} {
+			require.NoError(t, c.Tracker().Add(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name,
+				Labels: map[string]string{"app.kubernetes.io/component": "mqtt5-listener"}}}))
+			require.NoError(t, c.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-0",
+				Labels: map[string]string{"devicechain.io/component": "mqtt5-worker"}}}))
+		}
+	})
+	require.NoError(t, err, "a workload named like the Preview, using none of its Secrets, blocked a Preview-off upgrade")
+	require.NotNil(t, st)
 }

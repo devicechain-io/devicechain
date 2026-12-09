@@ -64,6 +64,7 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 func TestMQTT5BrokerActivationRefusesWhatTheBrokerWouldReadAsPlaintext(t *testing.T) {
 	good := "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
 	for _, bad := range []string{"$2a$listener", "$2a$10$tooshort", "$2z$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+		"$2x$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
 		"$2a$1$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ012345", good + "x", "", "listener"} {
 		st := &State{Instance: "acme", Values: map[string]string{
 			"natsMQTT5PreviewGeneration":             "1",

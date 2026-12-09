@@ -351,8 +351,21 @@ func TestAnUpgradeRefusesToRemintWhenPreviewWorkloadsOutliveHelmHistory(t *testi
 						Spec:       previewHookPodSpec(written.Instance),
 					}))
 				default:
+					// A runtime workload that mounts its own Preview login, under any name.
+					principal := mqtt5PreviewLoginTable()[0].principal
+					if workload == "worker" {
+						principal = mqtt5PreviewLoginTable()[1].principal
+					}
 					require.NoError(t, c.Tracker().Add(&appsv1.Deployment{
-						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "mqtt5-preview-" + workload},
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "any-name-" + workload},
+						Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+							Containers: []corev1.Container{{Name: workload, Env: []corev1.EnvVar{{
+								Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: natsLoginSecretName(written.Instance, principal)},
+									Key:                  natsLoginPasswordKey,
+								}},
+							}}}},
+						}}},
 					}))
 				}
 			}, natsLoginSecretName("prod", lost.principal), "from backup")

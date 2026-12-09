@@ -357,7 +357,7 @@ func findMQTT5PreviewWorkload(ctx context.Context, typed kubernetes.Interface, i
 		return "", fmt.Errorf("checking Deployments in %s for MQTT 5 Preview workloads: %w", ns, err)
 	}
 	for _, dep := range deployments.Items {
-		if isMQTT5PreviewWorkload(dep.ObjectMeta, instance) || usesMQTT5PreviewSecret(dep.Spec.Template.Spec, loginSecrets) {
+		if usesMQTT5PreviewSecret(dep.Spec.Template.Spec, loginSecrets) {
 			return evidence("Deployment", dep.Name), nil
 		}
 	}
@@ -366,23 +366,16 @@ func findMQTT5PreviewWorkload(ctx context.Context, typed kubernetes.Interface, i
 		return "", fmt.Errorf("checking Pods in %s for MQTT 5 Preview workloads: %w", ns, err)
 	}
 	for _, pod := range pods.Items {
-		if isMQTT5PreviewWorkload(pod.ObjectMeta, instance) || usesMQTT5PreviewSecret(pod.Spec, loginSecrets) {
+		if usesMQTT5PreviewSecret(pod.Spec, loginSecrets) {
 			return evidence("Pod", pod.Name), nil
 		}
 	}
 	return "", nil
 }
 
-func isMQTT5PreviewWorkload(meta metav1.ObjectMeta, instance string) bool {
-	for _, component := range []string{messaging.MQTT5ListenerPrincipal, messaging.MQTT5WorkerPrincipal, "mqtt5-listener", "mqtt5-worker"} {
-		if meta.Name == component || meta.Name == instance+"-"+component ||
-			meta.Labels["devicechain.io/component"] == component || meta.Labels["app.kubernetes.io/component"] == component {
-			return true
-		}
-	}
-	return false
-}
-
+// 🔴 A workload is Preview evidence only when it references a Preview login Secret, never by its
+// name or labels: an operator's own workload called mqtt5-worker in the instance namespace would
+// otherwise make a Preview-off upgrade refuse and ask for Secrets the instance never had.
 func usesMQTT5PreviewSecret(pod corev1.PodSpec, secrets map[string]bool) bool {
 	for _, volume := range pod.Volumes {
 		if volume.Secret != nil && secrets[volume.Secret.SecretName] {

@@ -33,15 +33,7 @@ func (nmgr *NatsManager) ReconcileMQTT5Preview(ctx context.Context, generation, 
 	if !config.IsNatsLoginOf(user, MQTT5OpsPrincipal) || password == "" {
 		return report, fmt.Errorf("the MQTT 5 Preview is enabled (generation %s) but the hook has no %s login", generation, MQTT5OpsPrincipal)
 	}
-	if limits.MaxBytes == 0 {
-		limits.MaxBytes = MQTT5DefaultQueueMaxBytes
-	}
-	if limits.MaxMsgs == 0 {
-		limits.MaxMsgs = MQTT5DefaultQueueMaxMsgs
-	}
-	if limits.Replicas == 0 {
-		limits.Replicas = nmgr.desiredStreamReplicas()
-	}
+	limits = nmgr.mqtt5PreviewLimits(limits)
 
 	cfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	serverName := cfg.Hostname
@@ -74,4 +66,21 @@ func (nmgr *NatsManager) ReconcileMQTT5Preview(ctx context.Context, generation, 
 		report.Actions = append(report.Actions, ReconcileAction{Kind: kind, Name: name, Action: action})
 	})
 	return report, err
+}
+
+// mqtt5PreviewLimits fills the limits the caller left zero. The replicas are the platform streams'
+// EFFECTIVE count, clamped to what the connected broker can satisfy, not the configured one: a
+// single-server broker refuses a replicated stream, so the configured count would fail the
+// Preview's creates on exactly the instances where every platform stream was created at R1.
+func (nmgr *NatsManager) mqtt5PreviewLimits(limits MQTT5QueueLimits) MQTT5QueueLimits {
+	if limits.MaxBytes == 0 {
+		limits.MaxBytes = MQTT5DefaultQueueMaxBytes
+	}
+	if limits.MaxMsgs == 0 {
+		limits.MaxMsgs = MQTT5DefaultQueueMaxMsgs
+	}
+	if limits.Replicas == 0 {
+		limits.Replicas = nmgr.effectiveStreamReplicas()
+	}
+	return limits
 }

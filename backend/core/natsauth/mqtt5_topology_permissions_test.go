@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -205,6 +206,23 @@ func TestMQTT5RuntimeLoginsCannotShapeTheTopology(t *testing.T) {
 	bucketAfter, err := opsJS.StreamInfo(heartbeat)
 	require.NoError(t, err)
 	require.True(t, bucketAfter.Created.Equal(bucketInfo.Created))
-	_, err = opsJS.StreamInfo("mqtt5_own")
-	require.Error(t, err, "a runtime login created a stream of its own")
+	// Asked of the broker itself, not over a login: the hook's own login may not even ask about a
+	// stream outside the named topology, so its refusal would pass whether or not the stream exists.
+	require.True(t, brokerHasStream(t, srv, target.Stream), "the probe cannot see the topology it reconciled")
+	require.False(t, brokerHasStream(t, srv, "mqtt5_own"), "a runtime login created a stream of its own")
+}
+
+// brokerHasStream reports whether any account on the broker holds a stream of this name.
+func brokerHasStream(t *testing.T, srv *natsserver.Server, name string) bool {
+	t.Helper()
+	jsz, err := srv.Jsz(&natsserver.JSzOptions{Accounts: true, Streams: true})
+	require.NoError(t, err)
+	for _, acc := range jsz.AccountDetails {
+		for _, st := range acc.Streams {
+			if st.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
