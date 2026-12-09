@@ -39,6 +39,38 @@ type PrincipalSessionStandingChecker interface {
 	PrincipalSessionStanding(context.Context, []PrincipalSession, []string) (map[PrincipalSession]bool, error)
 }
 
+// PrincipalIncarnation names a person by sign-in name and the identity incarnation recorded for
+// them at approval: an opaque value user-management derives from the identity's session epoch.
+type PrincipalIncarnation struct {
+	Principal   string
+	Incarnation string
+}
+
+// ReviewStandingChecker binds an automation-review approval to the IDENTITY that approved,
+// rather than to the email (which a delete and re-create hands to someone else) or to the
+// sign-in (which ends when the approver signs out, and an approval must outlive that).
+//
+// ApproverIncarnation asks about the sign-in an approval is made through and returns the
+// incarnation of the identity holding it, or "" when that sign-in does not qualify.
+// PrincipalIncarnationStanding later asks whether each recorded incarnation still qualifies:
+// the identity holding the email is still that incarnation (no delete and re-create, password
+// or second-factor set or reset, disable, or "sign out everywhere" since) and its membership
+// still holds the authorities.
+type ReviewStandingChecker interface {
+	ApproverIncarnation(context.Context, PrincipalSession, []string) (string, error)
+	PrincipalIncarnationStanding(context.Context, []PrincipalIncarnation, []string) (map[PrincipalIncarnation]bool, error)
+}
+
+// reviewStandingAuthorities are what an approver must hold, at approval and again at publish.
+var reviewStandingAuthorities = []string{"device:write", "event:read"}
+
+// reviewApprover is one approver counted towards a protected publish, with the identity
+// incarnation recorded at approval ("" for an approval recorded without one).
+type reviewApprover struct {
+	Sub         string
+	Incarnation string
+}
+
 func mapAutomationReviewGuard(err error) error {
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) {
@@ -60,7 +92,7 @@ func mapAutomationReviewGuard(err error) error {
 	return reviewRefusal(code, message)
 }
 
-func qualifyingReviewApprovers(r *AutomationReview, p ReviewPolicySettings) ([]string, error) {
+func qualifyingReviewApprovers(r *AutomationReview, p ReviewPolicySettings) ([]reviewApprover, error) {
 	var authors []string
 	var approvals []ReviewApproval
 	if err := json.Unmarshal(r.DraftAuthors, &authors); err != nil || authors == nil {
@@ -69,44 +101,114 @@ func qualifyingReviewApprovers(r *AutomationReview, p ReviewPolicySettings) ([]s
 	if err := json.Unmarshal(r.Approvals, &approvals); err != nil || approvals == nil {
 		return nil, reviewRefusal("REVIEW_UNAVAILABLE", "review approvals are unreadable")
 	}
-	distinct := map[string]bool{}
+	// One approver per person; an approval is recorded once per person, so the first counted
+	// one is the only one.
+	distinct := map[string]reviewApprover{}
 	for _, a := range approvals {
 		if a.Sub == "" || !p.AllowSelfApproval && (a.Sub == r.CreatedBy || slices.Contains(authors, a.Sub)) {
 			continue
 		}
+		if _, seen := distinct[a.Sub]; seen {
+			continue
+		}
 		if auth.StepUpFreshAt(a.Amr, a.MfaTime, auth.StepUp{MaxAge: time.Duration(p.StepUpMaxAgeSeconds) * time.Second}, a.At) {
-			distinct[a.Sub] = true
+			distinct[a.Sub] = reviewApprover{Sub: a.Sub, Incarnation: a.Incarnation}
 		}
 	}
-	out := make([]string, 0, len(distinct))
-	for sub := range distinct {
-		out = append(out, sub)
+	out := make([]reviewApprover, 0, len(distinct))
+	for _, approver := range distinct {
+		out = append(out, approver)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Sub < out[j].Sub })
 	return out, nil
 }
 
-func (api *Api) checkReviewStanding(ctx context.Context, principals []string) error {
+// checkReviewStanding confirms every counted approver still qualifies, each by the binding
+// its approval recorded:
+//
+//   - an approval that recorded an identity incarnation is asked about that incarnation, never
+//     the email alone, so it outlives the approver signing out but not a delete and re-create of
+//     the email, a password or second-factor reset, a disable or a "sign out everywhere";
+//   - 🔴 an approval recorded WITHOUT one keeps the email-bound check it has always had. That is
+//     every approval made before approvals were bound, and one recorded during the rolling
+//     upgrade by an older device-management pod (which neither asks for nor keeps the field).
+//     It is the previous behaviour exactly, not a weaker one, and it ends as such reviews are
+//     consumed or expire.
+func (api *Api) checkReviewStanding(ctx context.Context, approvers []reviewApprover) error {
 	if api.PrincipalStanding == nil {
 		return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	standing, err := api.PrincipalStanding.PrincipalStanding(ctx, principals, []string{"device:write", "event:read"})
-	if err != nil || ctx.Err() != nil || len(standing) != len(principals) {
-		return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
-	}
-	for _, sub := range principals {
-		if _, ok := standing[sub]; !ok {
-			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is incomplete")
+	var byEmail []string
+	var bound []PrincipalIncarnation
+	for _, a := range approvers {
+		if a.Incarnation == "" {
+			byEmail = append(byEmail, a.Sub)
+		} else {
+			bound = append(bound, PrincipalIncarnation{Principal: a.Sub, Incarnation: a.Incarnation})
 		}
 	}
-	for _, sub := range principals {
-		if !standing[sub] {
-			return reviewRefusal("APPROVER_NO_LONGER_QUALIFIES", fmt.Sprintf("approver %s no longer qualifies", sub))
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	qualifies := map[string]bool{}
+	if len(byEmail) > 0 {
+		standing, err := api.PrincipalStanding.PrincipalStanding(ctx, byEmail, reviewStandingAuthorities)
+		if err != nil || ctx.Err() != nil || len(standing) != len(byEmail) {
+			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
+		}
+		for _, sub := range byEmail {
+			ok, answered := standing[sub]
+			if !answered {
+				return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is incomplete")
+			}
+			qualifies[sub] = ok
+		}
+	}
+	if len(bound) > 0 {
+		checker, ok := api.PrincipalStanding.(ReviewStandingChecker)
+		if !ok {
+			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
+		}
+		standing, err := checker.PrincipalIncarnationStanding(ctx, bound, reviewStandingAuthorities)
+		if err != nil || ctx.Err() != nil || len(standing) != len(bound) {
+			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
+		}
+		for _, p := range bound {
+			ok, answered := standing[p]
+			if !answered {
+				return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is incomplete")
+			}
+			qualifies[p.Principal] = ok
+		}
+	}
+	for _, a := range approvers {
+		if !qualifies[a.Sub] {
+			return reviewRefusal("APPROVER_NO_LONGER_QUALIFIES", fmt.Sprintf("approver %s no longer qualifies", a.Sub))
 		}
 	}
 	return nil
+}
+
+// approverIncarnation is the identity incarnation an approval records: the approver's sign-in
+// must qualify now, and user-management names the identity holding it. Every failure refuses
+// the approval rather than recording one without a binding.
+func (api *Api) approverIncarnation(ctx context.Context, approver actiongate.Approver) (string, error) {
+	if approver.Sid == "" {
+		return "", actiongate.Refusal("NOT_A_PERSON", "automation reviews require a person's own session", true)
+	}
+	checker, ok := api.PrincipalStanding.(ReviewStandingChecker)
+	if !ok {
+		return "", reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	incarnation, err := checker.ApproverIncarnation(ctx, PrincipalSession{Principal: approver.Principal, Sid: approver.Sid}, reviewStandingAuthorities)
+	if err != nil || ctx.Err() != nil {
+		return "", reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
+	}
+	if incarnation == "" {
+		return "", reviewRefusal("APPROVER_NO_LONGER_QUALIFIES", fmt.Sprintf("approver %s no longer qualifies", approver.Principal))
+	}
+	return incarnation, nil
 }
 
 func (api *Api) checkProtectedPublish(ctx context.Context, tx *gorm.DB, profile *DeviceProfile, token *string, snapshot datatypes.JSON, p ReviewPolicySettings, now time.Time) (*AutomationReview, error) {
@@ -156,14 +258,14 @@ func (api *Api) checkProtectedPublish(ctx context.Context, tx *gorm.DB, profile 
 	if len(activations) != 1 || activations[0].ID != r.BaselineActivationId {
 		return nil, reviewRefusal("REVIEW_STALE_BASELINE_CHANGED", "the active baseline changed after this review")
 	}
-	principals, err := qualifyingReviewApprovers(&r, p)
+	approvers, err := qualifyingReviewApprovers(&r, p)
 	if err != nil {
 		return nil, err
 	}
-	if len(principals) < p.RequiredApprovals {
+	if len(approvers) < p.RequiredApprovals {
 		return nil, reviewRefusal("REVIEW_STALE_POLICY_CHANGED", "the approvals no longer satisfy the current protection policy")
 	}
-	if err = api.checkReviewStanding(ctx, principals); err != nil {
+	if err = api.checkReviewStanding(ctx, approvers); err != nil {
 		return nil, err
 	}
 	return &r, nil

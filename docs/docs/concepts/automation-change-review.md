@@ -95,7 +95,7 @@ By default, the person who ran the review and every draft author cannot approve 
 
 The default is one approval; policy can require two different people. Without self-approval, neither may be the creator or a draft author. Approval records include the person, authentication methods, second-factor time, approval time and policy revision.
 
-Approval is judged from the approver's own session token at approval time. Signing out later does not end it. At publish, every approver must still have enabled, unscoped membership with `device:write` and `event:read`, or publishing is refused with `APPROVER_NO_LONGER_QUALIFIES`.
+Approval is judged from the approver's own session token at approval time: that sign-in must still be open and qualify, and the approval records which account gave it. Signing out later does not end it. At publish, every approver must still be the same account and still have enabled, unscoped membership with `device:write` and `event:read`, or publishing is refused with `APPROVER_NO_LONGER_QUALIFIES`. An approval stops counting when its account's sessions are all ended: the email is deleted and created again, the password or second factor is set or reset, the account is disabled, or an administrator signs it out everywhere. Approvals recorded before v1.15 are checked by membership alone.
 
 The lifecycle is `RAN` → `APPROVED` when enough people approve → `CONSUMED` when published. `consumedVersion` identifies the version. A `RAN` or `APPROVED` review can be rejected with `rejectAutomationReview(token, note)`, without step-up, unless it has expired; rejecting an expired review returns `REVIEW_NOT_PENDING`. Runs, approvals and rejections are journaled with the person as actor.
 

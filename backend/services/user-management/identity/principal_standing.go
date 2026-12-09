@@ -5,6 +5,9 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"slices"
 
@@ -75,11 +78,13 @@ type PrincipalSession struct {
 	Sid       string
 }
 
-// PrincipalSessionStanding is a sign-in's current standing in a tenant.
+// PrincipalSessionStanding is a sign-in's current standing in a tenant. Incarnation names the
+// identity that holds the sign-in (identityIncarnation); it is set only when Qualifies is.
 type PrincipalSessionStanding struct {
-	Principal string
-	Sid       string
-	Qualifies bool
+	Principal   string
+	Sid         string
+	Qualifies   bool
+	Incarnation string
 }
 
 // PrincipalSessionStanding is PrincipalStanding bound to a SIGN-IN rather than to an email. A
@@ -116,44 +121,46 @@ func (m *Manager) PrincipalSessionStanding(ctx context.Context, tenant string, s
 			continue
 		}
 		seen[s] = true
-		qualifies, err := m.sessionQualifies(ctx, tenant, s, authorities)
+		incarnation, err := m.sessionQualifies(ctx, tenant, s, authorities)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, PrincipalSessionStanding{Principal: s.Principal, Sid: s.Sid, Qualifies: qualifies})
+		out = append(out, PrincipalSessionStanding{Principal: s.Principal, Sid: s.Sid, Qualifies: incarnation != "", Incarnation: incarnation})
 	}
 	return out, nil
 }
 
-func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s PrincipalSession, authorities []auth.Authority) (bool, error) {
+// sessionQualifies returns the incarnation of the identity holding a qualifying sign-in, and
+// "" for one that does not qualify.
+func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s PrincipalSession, authorities []auth.Authority) (string, error) {
 	// A sid is minted by uuid.NewString, so only the canonical 36-character form is one; the
 	// length test also refuses the urn:, braced and undashed forms uuid.Parse accepts, and no
 	// other string reaches the session store as a key.
 	if _, err := uuid.Parse(s.Sid); len(s.Sid) != 36 || err != nil {
-		return false, nil
+		return "", nil
 	}
 	rec, err := m.loadSession(auth.SessionID(s.Sid), s.Principal)
 	switch {
 	case errors.Is(err, errSessionEnded):
-		return false, nil
+		return "", nil
 	case err != nil:
-		return false, err
+		return "", err
 	}
 	id, err := m.iam.IdentityByEmail(ctx, s.Principal)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		return false, nil
+		return "", nil
 	case err != nil:
-		return false, err
+		return "", err
 	case !id.Enabled:
-		return false, nil
+		return "", nil
 	}
 	if rec.Epoch == "" || id.SessionEpoch == "" || rec.Epoch != id.SessionEpoch {
-		return false, nil
+		return "", nil
 	}
 	mem := findMembership(id.Memberships, tenant)
 	if mem == nil || !mem.Enabled {
-		return false, nil
+		return "", nil
 	}
 	// The sign-in's own terms and the tenant's, exactly as a refresh re-checks them: a single
 	// sign-on whose connection was disabled, deleted or stopped serving this tenant, or whose
@@ -164,9 +171,79 @@ func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s Princip
 	// rules and never reaches the audited break-glass paths: this read writes nothing.
 	if _, _, _, _, err := m.resolveTenantGrantRecord(ctx, rec, id, tenant, mem, false); err != nil {
 		if errors.Is(err, errTenantAccessDenied) || errors.Is(err, errSessionEnded) {
-			return false, nil
+			return "", nil
 		}
-		return false, err
+		return "", err
 	}
-	return membershipQualifies(id, tenant, authorities), nil
+	if !membershipQualifies(id, tenant, authorities) {
+		return "", nil
+	}
+	return identityIncarnation(id.SessionEpoch), nil
+}
+
+// identityIncarnation names one incarnation of an identity: the identity as it stands between
+// two rotations of its session epoch. A delete and re-create of the email, a password set or
+// reset, a second factor enrolled, reset or removed, a disable and an administrator's "sign out
+// everywhere" each start a new incarnation; a person signing out does not. It is derived from
+// the epoch rather than being the epoch, so the value a caller stores is not one a token
+// carries ("sep"), and only this service compares it. An empty epoch names no incarnation.
+func identityIncarnation(epoch string) string {
+	if epoch == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("devicechain identity incarnation v1|" + epoch))
+	return "inc1." + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// PrincipalIncarnation names a person by sign-in name and the identity incarnation recorded
+// for them earlier (an approval's, through PrincipalSessionStanding).
+type PrincipalIncarnation struct {
+	Principal   string
+	Incarnation string
+}
+
+// PrincipalIncarnationStanding is an identity incarnation's current standing in a tenant.
+type PrincipalIncarnationStanding struct {
+	Principal   string
+	Incarnation string
+	Qualifies   bool
+}
+
+// PrincipalIncarnationStanding is PrincipalStanding bound to an IDENTITY INCARNATION rather
+// than to an email or a sign-in. A pair qualifies only while the identity holding the email now
+// is enabled, is still the incarnation named (no rotation of its session epoch since), and its
+// membership qualifies exactly as PrincipalStanding's does.
+//
+// It is the standing of a decision made earlier rather than of a live token: an approval keeps
+// counting after its approver signs out, but not after the email is deleted and re-created, the
+// password or second factor is reset, the identity is disabled, or its sessions are revoked. An
+// empty incarnation never qualifies; there is no fallback to the email.
+//
+// Pairs are answered once each, in first-seen order. A store failure aborts the whole answer,
+// never a partial one.
+func (m *Manager) PrincipalIncarnationStanding(ctx context.Context, tenant string, pairs []PrincipalIncarnation, authorities []auth.Authority) ([]PrincipalIncarnationStanding, error) {
+	out := make([]PrincipalIncarnationStanding, 0, len(pairs))
+	seen := make(map[PrincipalIncarnation]bool, len(pairs))
+	for _, p := range pairs {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		standing := PrincipalIncarnationStanding{Principal: p.Principal, Incarnation: p.Incarnation}
+		if p.Incarnation != "" {
+			id, err := m.iam.IdentityByEmail(ctx, p.Principal)
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+			case err != nil:
+				return nil, err
+			case id.Enabled:
+				current := identityIncarnation(id.SessionEpoch)
+				standing.Qualifies = current != "" &&
+					subtle.ConstantTimeCompare([]byte(current), []byte(p.Incarnation)) == 1 &&
+					membershipQualifies(id, tenant, authorities)
+			}
+		}
+		out = append(out, standing)
+	}
+	return out, nil
 }

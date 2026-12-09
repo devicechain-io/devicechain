@@ -91,6 +91,15 @@ func (r *PrincipalSessionStandingResolver) Principal() string { return r.standin
 func (r *PrincipalSessionStandingResolver) Sid() string       { return r.standing.Sid }
 func (r *PrincipalSessionStandingResolver) Qualifies() bool   { return r.standing.Qualifies }
 
+// Incarnation is null unless the sign-in qualifies.
+func (r *PrincipalSessionStandingResolver) Incarnation() *string {
+	if !r.standing.Qualifies || r.standing.Incarnation == "" {
+		return nil
+	}
+	v := r.standing.Incarnation
+	return &v
+}
+
 // PrincipalSessionStanding is PrincipalStanding bound to a sign-in, behind the same gate. An
 // empty or malformed sid is not refused as invalid input: it is answered as not qualifying, so
 // a caller can pass a token's sid claim straight through and one sid-less token cannot fail the
@@ -124,6 +133,56 @@ func (r *SchemaResolver) PrincipalSessionStanding(ctx context.Context, args stru
 	out := make([]*PrincipalSessionStandingResolver, 0, len(standing))
 	for _, entry := range standing {
 		out = append(out, &PrincipalSessionStandingResolver{standing: entry})
+	}
+	return out, nil
+}
+
+// PrincipalIncarnationInput is one identity incarnation principalIncarnationStanding is asked about.
+type PrincipalIncarnationInput struct {
+	Principal   string
+	Incarnation string
+}
+
+type PrincipalIncarnationStandingResolver struct {
+	standing identity.PrincipalIncarnationStanding
+}
+
+func (r *PrincipalIncarnationStandingResolver) Principal() string   { return r.standing.Principal }
+func (r *PrincipalIncarnationStandingResolver) Incarnation() string { return r.standing.Incarnation }
+func (r *PrincipalIncarnationStandingResolver) Qualifies() bool     { return r.standing.Qualifies }
+
+// PrincipalIncarnationStanding is PrincipalStanding bound to an identity incarnation recorded
+// earlier, behind the same gate. An empty incarnation is answered as not qualifying rather than
+// refused as invalid input, as an empty sid is by PrincipalSessionStanding.
+func (r *SchemaResolver) PrincipalIncarnationStanding(ctx context.Context, args struct {
+	Incarnations []PrincipalIncarnationInput
+	Authorities  []string
+}) ([]*PrincipalIncarnationStandingResolver, error) {
+	tenant, err := standingCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(args.Incarnations) < 1 || len(args.Incarnations) > 10 || len(args.Authorities) < 1 || len(args.Authorities) > 8 {
+		return nil, integrity.NewRefusal(integrity.ClassInvalid, "incarnations must contain 1 to 10 entries and authorities 1 to 8 entries")
+	}
+	pairs := make([]identity.PrincipalIncarnation, len(args.Incarnations))
+	for i, p := range args.Incarnations {
+		if p.Principal == "" {
+			return nil, integrity.NewRefusal(integrity.ClassInvalid, "principals must be non-empty")
+		}
+		pairs[i] = identity.PrincipalIncarnation{Principal: p.Principal, Incarnation: p.Incarnation}
+	}
+	authorities, err := standingAuthorities(args.Authorities)
+	if err != nil {
+		return nil, err
+	}
+	standing, err := r.getIdentityManager(ctx).PrincipalIncarnationStanding(ctx, tenant, pairs, authorities)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*PrincipalIncarnationStandingResolver, 0, len(standing))
+	for _, entry := range standing {
+		out = append(out, &PrincipalIncarnationStandingResolver{standing: entry})
 	}
 	return out, nil
 }

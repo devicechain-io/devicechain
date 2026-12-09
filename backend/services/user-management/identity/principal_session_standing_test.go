@@ -248,7 +248,12 @@ func TestPrincipalSessionStanding(t *testing.T) {
 			}
 			got, err := e.m.PrincipalSessionStanding(ctx, "acme", []PrincipalSession{{principal, sid}}, standingAuthorities)
 			require.NoError(t, err)
-			require.Equal(t, []PrincipalSessionStanding{{Principal: principal, Sid: sid, Qualifies: name == "qualifies"}}, got)
+			want := PrincipalSessionStanding{Principal: principal, Sid: sid, Qualifies: name == "qualifies"}
+			if want.Qualifies {
+				// Only a qualifying sign-in names its identity's incarnation.
+				want.Incarnation = identityIncarnation(string(e.rowEpoch(t, principal)))
+			}
+			require.Equal(t, []PrincipalSessionStanding{want}, got)
 		})
 	}
 }
@@ -264,9 +269,9 @@ func TestPrincipalSessionStandingAnswersEachPairOnceInOrder(t *testing.T) {
 	}, standingAuthorities)
 	require.NoError(t, err)
 	require.Equal(t, []PrincipalSessionStanding{
-		{Principal: "sam@example.com", Sid: sam, Qualifies: true},
+		{Principal: "sam@example.com", Sid: sam, Qualifies: true, Incarnation: identityIncarnation(string(e.rowEpoch(t, "sam@example.com")))},
 		{Principal: "pat@example.com", Sid: ""},
-		{Principal: "pat@example.com", Sid: pat, Qualifies: true},
+		{Principal: "pat@example.com", Sid: pat, Qualifies: true, Incarnation: identityIncarnation(string(e.rowEpoch(t, "pat@example.com")))},
 	}, got)
 }
 

@@ -1173,6 +1173,26 @@ type PrincipalSessionStanding {
     sid: String!
     """(Preview: may change in a minor release.) Whether the sign-in is still open for the identity that holds this sign-in name now, and that identity is enabled and has an enabled, unscoped membership with every requested authority."""
     qualifies: Boolean!
+    """(Preview: may change in a minor release.) An opaque value naming the identity that holds this sign-in, as it stands now; null unless the sign-in qualifies. It changes when the identity's sessions are all ended (its email deleted and re-created, its password or second factor set or reset, a disable, or an administrator signing it out everywhere), and not when the person signs out. Pass it to principalIncarnationStanding later to ask whether the same identity still qualifies."""
+    incarnation: String
+}
+
+"""(Preview: may change in a minor release.) A person named by a sign-in name and an identity incarnation recorded earlier."""
+input PrincipalIncarnationInput {
+    """(Preview: may change in a minor release.) The person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The incarnation principalSessionStanding named for this person. Empty never qualifies."""
+    incarnation: String!
+}
+
+"""(Preview: may change in a minor release.) An identity incarnation's current standing in this tenant."""
+type PrincipalIncarnationStanding {
+    """(Preview: may change in a minor release.) The requested person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The requested incarnation, as it was asked."""
+    incarnation: String!
+    """(Preview: may change in a minor release.) Whether the identity holding this sign-in name now is still the incarnation named, is enabled, and has an enabled, unscoped membership with every requested authority."""
+    qualifies: Boolean!
 }
 
 """
@@ -1229,6 +1249,21 @@ type Query {
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
     ): [PrincipalSessionStanding!]!
+    """
+    (Preview: may change in a minor release.) Service-only: principalStanding bound to an identity
+    incarnation recorded earlier rather than to a sign-in name or a live sign-in. A pair qualifies
+    only while the identity holding the sign-in name now is still that incarnation (its sessions
+    have not all been ended since), is enabled, and holds an enabled, unscoped membership of this
+    tenant with every listed authority. It outlives the person signing out. An empty incarnation
+    never qualifies. Answers only the device-management service's own token; every other caller is
+    refused.
+    """
+    principalIncarnationStanding(
+        """(Preview: may change in a minor release.) The incarnations to check, 1 to 10."""
+        incarnations: [PrincipalIncarnationInput!]!
+        """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
+        authorities: [String!]!
+    ): [PrincipalIncarnationStanding!]!
     """
     The token of every tenant on the instance. Returns tokens only, not tenant records.
     Requires tenant:read, which only an instance-level caller holds, so a tenant user,

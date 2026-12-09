@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Both standing documents validate against the schema user-management serves. The clients'
+// Every standing document validates against the schema user-management serves. The clients'
 // own tests answer from a canned body, so without this a misspelt field or argument would pass
 // them and fail only against a real user-management.
 func TestStandingDocumentsValidateAgainstUserManagementSchema(t *testing.T) {
@@ -27,6 +27,10 @@ func TestStandingDocumentsValidateAgainstUserManagementSchema(t *testing.T) {
 		"principalStanding": {principalStandingQuery, map[string]any{"principals": []any{"a@x"}, "authorities": authorities}},
 		"principalSessionStanding": {principalSessionStandingQuery, map[string]any{
 			"sessions": []any{map[string]any{"principal": "a@x", "sid": "s-1"}}, "authorities": authorities}},
+		"approverIncarnation": {approverIncarnationQuery, map[string]any{
+			"sessions": []any{map[string]any{"principal": "a@x", "sid": "s-1"}}, "authorities": authorities}},
+		"principalIncarnationStanding": {principalIncarnationStandingQuery, map[string]any{
+			"incarnations": []any{map[string]any{"principal": "a@x", "incarnation": "inc1.a"}}, "authorities": authorities}},
 	} {
 		require.Empty(t, schema.ValidateWithVariables(tc.document, tc.vars), name)
 	}

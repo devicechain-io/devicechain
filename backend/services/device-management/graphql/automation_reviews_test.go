@@ -45,7 +45,7 @@ func (automationWireComparer) CompareRuleVersions(context.Context, model.Compare
 }
 
 func automationWireClaims(name string) *auth.Claims {
-	return &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: name,
+	return &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: name, SessionID: auth.SessionID("sid-" + name),
 		Authorities: []string{string(auth.DeviceRead), string(auth.DeviceWrite), string(auth.EventRead)},
 		Amr:         auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now())}
 }
@@ -73,6 +73,8 @@ func automationWireRig(t *testing.T) (context.Context, *model.Api, *gqlcore.Sche
 	rule.Definition = datatypes.JSON(`{"threshold":25.5}`)
 	require.NoError(t, api.RDB.DB(editor).Save(rule).Error)
 	api.RuleComparer = automationWireComparer{}
+	// An approval records the approver's identity incarnation, so approving needs standing.
+	api.PrincipalStanding = policyWireStanding{}
 	return auth.WithClaims(ctx, automationWireClaims("creator")), api, gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
 }
 
