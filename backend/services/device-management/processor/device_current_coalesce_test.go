@@ -143,8 +143,8 @@ func TestDeviceCurrentTenantReadCap(t *testing.T) {
 // given to another tenant meanwhile does not pass it over. The pod's cap is 7: tenant h runs its
 // two first reads and queues a check (a resolver is still free, so it waits for h's return), and
 // tenants b..f run one read each. Four times b's read returns and b's next check takes the slot.
-// Then a quiet tenant asks: the next freed slot goes to the quiet tenant, which runs no read, not
-// to h, which was never passed over.
+// Then a quiet tenant asks, and one of h's reads returns: h could now start a read, but the slot
+// goes to the quiet tenant, which runs none, because h was never passed over.
 func TestATenantWaitingForItsOwnReturnIsNotPassedOver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := newHeldTokenReads()
@@ -175,13 +175,13 @@ func TestATenantWaitingForItsOwnReturnIsNotPassedOver(t *testing.T) {
 
 		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("quiet", 500, "tok")))
 		source.noneStarted(t, "the pod is full")
-		close(others["c"].finish)
+		close(running[0].finish)
 		quiet := source.next(t, "quiet", 500)
-		delete(others, "c")
+		rest := []heldTokenRead{running[1], quiet}
 		for _, r := range others {
-			running = append(running, r)
+			rest = append(rest, r)
 		}
-		finishAll(t, source, append(running, quiet), checks)
+		finishAll(t, source, rest, checks)
 	})
 }
 

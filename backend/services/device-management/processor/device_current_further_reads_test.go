@@ -227,3 +227,126 @@ func TestFurtherReadsCostNoMoreStatementsThanTwoReadsATenant(t *testing.T) {
 		require.Greater(t, eager, k2, "%s: control: reads started for whatever is queued cost more", name)
 	}
 }
+
+// A caller that has left is not waiting. Four resolvers: acme runs its two first reads, and a
+// queued check's caller gives up and leaves. The next check makes three resolvers waiting on
+// acme, not four, so it waits for a return.
+func TestACallerThatLeftIsNotCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.askers = 4
+
+		running, checks := startImmediate(t, reads, source, "acme", 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		gone := reads.asyncCheck(ctx, tenantDevice("acme", 10, "tok"))
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, settledCheck(t, gone).err, context.Canceled)
+		live := reads.asyncCheck(t.Context(), tenantDevice("acme", 11, "tok"))
+		source.noneStarted(t, "three resolvers wait on acme")
+		close(running[0].finish)
+		taken := source.nextRead(t, "acme")
+		require.Equal(t, []uint{11}, taken.ids)
+		finishAll(t, source, []heldTokenRead{running[1], taken}, append(checks, live))
+	})
+}
+
+// The callers of an abandoned read have their answer (the deadline's error) and are free, so they
+// are not waiting. Four resolvers: acme's two first reads hang past their deadline. Two more
+// checks start acme's next first reads, since the abandoned reads are nothing to wait on, and a
+// third waits: three resolvers wait on acme, not five.
+func TestTheCallersOfAnAbandonedReadAreNotCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.askers = 4
+
+		stuck, stuckChecks := startImmediate(t, reads, source, "acme", 1)
+		time.Sleep(deviceCurrentReadTimeout + time.Second)
+		for _, ch := range stuckChecks {
+			require.ErrorIs(t, settledCheck(t, ch).err, errDeviceCurrentReadTimedOut)
+		}
+		running, checks := startImmediate(t, reads, source, "acme", 10)
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("acme", 20, "tok")))
+		source.noneStarted(t, "three resolvers wait on acme")
+		close(running[0].finish)
+		taken := source.nextRead(t, "acme")
+		require.Equal(t, []uint{20}, taken.ids)
+		finishAll(t, source, []heldTokenRead{running[1], taken}, checks)
+		for _, s := range stuck {
+			close(s.finish)
+		}
+	})
+}
+
+// The callers of a read that returned have their answers, so they are not waiting. Four
+// resolvers: one of acme's two first reads returns, the next check starts a first read in its
+// place, and the check after that waits: three resolvers wait on acme, not four.
+func TestTheCallersOfAReturnedReadAreNotCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.askers = 4
+
+		running, checks := startImmediate(t, reads, source, "acme", 1)
+		close(running[0].finish)
+		require.Equal(t, checkResult{current: true}, settledCheck(t, checks[0]))
+		checks = append(checks[1:], reads.asyncCheck(t.Context(), tenantDevice("acme", 10, "tok")))
+		r10 := source.next(t, "acme", 10)
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("acme", 20, "tok")))
+		source.noneStarted(t, "three resolvers wait on acme")
+		close(r10.finish)
+		taken := source.nextRead(t, "acme")
+		require.Equal(t, []uint{20}, taken.ids)
+		finishAll(t, source, []heldTokenRead{running[1], taken}, checks)
+	})
+}
+
+// The callers of checks failed as stalled have their answer, so they are not waiting. The pod's
+// cap is 5, so acme may run 4 reads; while every check starts a read, acme starts four, and all
+// four hang past their deadline, every slot acme may take abandoned. Its next check fails at once
+// as stalled. Three of the abandoned reads then return, and with four resolvers, two checks start
+// acme's next first reads and a third waits: three resolvers wait on acme, not four.
+func TestTheCallersOfStalledChecksAreNotCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(5)
+		require.Equal(t, 4, reads.maxPerTenant)
+		reads.askers = 1 // every check is all the resolvers: each starts a read alone
+
+		var stuck []heldTokenRead
+		var stuckChecks []<-chan checkResult
+		for id := uint(1); id <= 4; id++ {
+			stuckChecks = append(stuckChecks, reads.asyncCheck(t.Context(), tenantDevice("acme", id, "tok")))
+			stuck = append(stuck, source.next(t, "acme", id))
+		}
+		time.Sleep(deviceCurrentReadTimeout + time.Second)
+		for _, ch := range stuckChecks {
+			require.ErrorIs(t, settledCheck(t, ch).err, errDeviceCurrentReadTimedOut)
+		}
+		reads.mu.Lock()
+		reads.askers = 4
+		reads.mu.Unlock()
+		stalled := reads.asyncCheck(t.Context(), tenantDevice("acme", 5, "tok"))
+		require.ErrorIs(t, settledCheck(t, stalled).err, errDeviceCurrentReadsStalled)
+		for _, s := range stuck[:3] {
+			close(s.finish)
+		}
+		synctest.Wait()
+
+		running, checks := startImmediate(t, reads, source, "acme", 10)
+		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("acme", 20, "tok")))
+		source.noneStarted(t, "three resolvers wait on acme")
+		close(running[0].finish)
+		taken := source.nextRead(t, "acme")
+		require.Equal(t, []uint{20}, taken.ids)
+		finishAll(t, source, []heldTokenRead{running[1], taken}, checks)
+		close(stuck[3].finish)
+	})
+}
