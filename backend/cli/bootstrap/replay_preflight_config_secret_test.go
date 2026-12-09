@@ -224,8 +224,7 @@ func (c *replayRunCase) mountInstanceConfig(t *testing.T, name string) {
 		// "" mounts none: the volume is gone.
 		var volumes []corev1.Volume
 		if name != "" {
-			volumes = []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: name}}}}
+			volumes = []corev1.Volume{instanceConfigVolume(name)}
 		}
 		d.Spec.Template.Spec.Volumes = volumes
 		if err := c.kube.Tracker().Update(schemeDeployments, d, d.Namespace); err != nil {
@@ -324,6 +323,99 @@ func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
 			if tc.want == "" {
 				if !got.Ready || len(blockers) != 0 {
 					t.Fatalf("a correctly mounted instance blocked: %+v", got.Blockers)
+				}
+			} else if got.Ready || len(blockers) != 1 || !strings.Contains(blockers[0].Detail, tc.want) {
+				t.Fatalf("want one %s blocker containing %q, got %+v", ReplayConfigSecretInvalid, tc.want, got.Blockers)
+			}
+			c.assertReadOnly(t)
+		})
+	}
+}
+
+// editPodSpecs applies edit to every required area's pod template and its rolled-out ReplicaSet
+// and Pod, so the rollout stays complete.
+func (c *replayRunCase) editPodSpecs(t *testing.T, edit func(*corev1.PodSpec)) {
+	t.Helper()
+	ns := InstanceNamespace(replayRunInstance)
+	for _, area := range replayRunAreas {
+		d, err := c.kube.AppsV1().Deployments(ns).Get(t.Context(), area, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&d.Spec.Template.Spec)
+		if err := c.kube.Tracker().Update(schemeDeployments, d, ns); err != nil {
+			t.Fatal(err)
+		}
+		rs, err := c.kube.AppsV1().ReplicaSets(ns).Get(t.Context(), area+"-current", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&rs.Spec.Template.Spec)
+		if err := c.kube.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("replicasets"), rs, ns); err != nil {
+			t.Fatal(err)
+		}
+		pod, err := c.kube.CoreV1().Pods(ns).Get(t.Context(), area+"-0", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&pod.Spec)
+		if err := c.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, ns); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The Secret's name is not the whole projection. A pod reads <instanceConfigDir>/instance, so a
+// template that maps another entry of the judged Secret there, mounts the volume elsewhere, or
+// mounts something else over the path, runs a document nothing here read: a blocker. The chart's
+// projections (either key-free or key-bearing entry, or the whole Secret) are the controls.
+func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
+	config, _ := replayRunConfigSecrets()
+	config.Data["planted"] = []byte(`{"infrastructure":{}}`)
+	items := func(key, path string) func(*corev1.PodSpec) {
+		return func(s *corev1.PodSpec) { s.Volumes[0].Secret.Items = []corev1.KeyToPath{{Key: key, Path: path}} }
+	}
+	mounts := func(m ...corev1.VolumeMount) func(*corev1.PodSpec) {
+		return func(s *corev1.PodSpec) { s.Containers[0].VolumeMounts = m }
+	}
+	other := corev1.Volume{Name: "planted", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+	for _, tc := range []struct {
+		name string
+		edit func(*corev1.PodSpec)
+		want string // "" is a pass
+	}{
+		{"chart projection, key-free entry", func(*corev1.PodSpec) {}, ""},
+		{"chart projection, key-bearing entry", items("instance", "instance"), ""},
+		{"whole Secret", func(s *corev1.PodSpec) { s.Volumes[0].Secret.Items = nil }, ""},
+		{"a third entry mapped to instance", items("planted", "instance"), `projects entry "planted"`},
+		{"nothing mapped to instance", items(instanceRuntimeConfigKey, "runtime"), "projects no entry"},
+		{"no container mounts it", mounts(), "has no container that mounts the instance-config volume"},
+		{"mounted elsewhere", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: "/etc/elsewhere"}), "has no container that mounts the instance-config volume"},
+		{"another volume over the path", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = append(s.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "planted", MountPath: instanceConfigDir + "/instance"})
+		}, "mounts volume planted at /etc/dci-config/instance"},
+		{"another volume at the path, the projection elsewhere", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = []corev1.VolumeMount{
+				{Name: "instance-config", MountPath: "/etc/elsewhere"}, {Name: "planted", MountPath: instanceConfigDir}}
+		}, "mounts volume planted at /etc/dci-config"},
+		{"a subPath of it", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: instanceConfigDir, SubPath: "planted"}), "mounts volume instance-config at /etc/dci-config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReplayRunCase()
+			c.probes = passingReplayProbes()
+			c.replaceSecret(t, config)
+			c.editPodSpecs(t, tc.edit)
+			c.kube.ClearActions()
+			got, err := c.run(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockers := configSecretBlockers(got)
+			if tc.want == "" {
+				if !got.Ready || len(blockers) != 0 {
+					t.Fatalf("the chart's projection blocked: %+v", got.Blockers)
 				}
 			} else if got.Ready || len(blockers) != 1 || !strings.Contains(blockers[0].Detail, tc.want) {
 				t.Fatalf("want one %s blocker containing %q, got %+v", ReplayConfigSecretInvalid, tc.want, got.Blockers)

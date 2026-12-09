@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -197,16 +198,21 @@ func TestRootKeyExtraEnv(t *testing.T) {
 		{"legacy", "dci-devicechain-config", "instance", true},
 		{"earlier mount copy", stagedCopy, "instance", true},
 		{"mount copy runtime entry", stagedCopy, "instance-runtime", false},
-		// A copy is known by dcctl's label on the live Secret: an operator's own Secret of the
-		// same shape, which an earlier release accepted, is not one, nor is a name the cluster
-		// does not hold, nor one that merely starts the same way.
-		{"operator secret of the staged shape", "dci-devicechain-config-mount-fedcba9876543210", "instance", false},
-		{"no such Secret", "dci-devicechain-config-mount-00000000ffffffff", "instance", false},
+		// A render that cannot read the cluster (helm template, Argo CD) cannot tell a staged
+		// copy from an operator's Secret of the same shape, so the instance entry of every name
+		// of that shape is refused, in every render, whatever the cluster holds. A name that
+		// merely starts the same way is not of the shape.
+		{"operator secret of the staged shape", "dci-devicechain-config-mount-fedcba9876543210", "instance", true},
+		{"no such Secret", "dci-devicechain-config-mount-00000000ffffffff", "instance", true},
 		{"operator secret with the prefix", "dci-devicechain-config-mount-monitoring", "instance", false},
+		{"sixteen characters, not hex", "dci-devicechain-config-mount-ghijklmnopqrstuv", "instance", false},
+		{"sixteen hex characters, upper case", "dci-devicechain-config-mount-FEDCBA9876543210", "instance", false},
 		{"ordinary credential", "operator-credential", "password", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := `
+		for _, live := range []bool{true, false} {
+			name := tc.name + map[bool]string{true: ", live", false: ", offline"}[live]
+			t.Run(name, func(t *testing.T) {
+				input := `
 instance:
   config:
     infrastructure:
@@ -218,16 +224,21 @@ functionalAreas:
         valueFrom:
           secretKeyRef: {name: ` + tc.secret + `, key: ` + tc.key + `}
 `
-			files, err := renderWithLiveSecrets(t, input, map[string]string{},
-				map[string]bool{stagedCopy: true, "dci-devicechain-config-mount-fedcba9876543210": false})
-			if tc.refuse {
-				if err == nil || !strings.Contains(err.Error(), "functionalAreas.device-state.extraEnv") {
-					t.Fatalf("expected the extraEnv root-key refusal, got %v", err)
+				secrets := map[string]string{}
+				if !live {
+					secrets = nil
 				}
-			} else if err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "name: PLANTED") {
-				t.Fatalf("expected an unrelated credential to render, got error %v", err)
-			}
-		})
+				files, err := renderWithLiveSecrets(t, input, secrets,
+					map[string]bool{stagedCopy: true, "dci-devicechain-config-mount-fedcba9876543210": false})
+				if tc.refuse {
+					if err == nil || !strings.Contains(err.Error(), "functionalAreas.device-state.extraEnv") {
+						t.Fatalf("expected the extraEnv root-key refusal, got %v", err)
+					}
+				} else if err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "name: PLANTED") {
+					t.Fatalf("expected an unrelated credential to render, got error %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -375,8 +386,23 @@ instance:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`name: DC_POD_UID\s+valueFrom:\s+fieldRef:\s+fieldPath: metadata.uid`).MatchString(clean["devicechain/templates/deployment.yaml"]) {
-		t.Fatal("the chart does not project DC_POD_UID from metadata.uid")
+	// Judged per Deployment: across the whole file, one area's projection would cover for
+	// another's missing one.
+	projected := regexp.MustCompile(`name: DC_POD_UID\s+valueFrom:\s+fieldRef:\s+fieldPath: metadata.uid`)
+	named := regexp.MustCompile(`(?m)^kind: Deployment\s+metadata:\s+name: (\S+)`)
+	var areas []string
+	for _, doc := range strings.Split(clean["devicechain/templates/deployment.yaml"], "\n---") {
+		m := named.FindStringSubmatch(doc)
+		if m == nil {
+			continue
+		}
+		areas = append(areas, m[1])
+		if !projected.MatchString(doc) {
+			t.Errorf("Deployment %s does not project DC_POD_UID from metadata.uid", m[1])
+		}
+	}
+	if !slices.Contains(areas, "event-sources") {
+		t.Fatalf("the clean render has no event-sources Deployment to judge (rendered %v)", areas)
 	}
 	_, err = renderWithRootKeyLookup(t, `
 instance:

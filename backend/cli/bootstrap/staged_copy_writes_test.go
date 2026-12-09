@@ -1,0 +1,109 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+// An extraSecrets entry that would overwrite a copy dcctl staged of the instance configuration
+// is refused from the live Secret, before the first write: the chart refuses it too, but only in
+// the release, after dcctl has written the credentials and the configuration. An operator Secret
+// of the same shape (unlabelled), one not in the cluster, and a name only starting like a copy
+// pass; a read the API refuses is an error, never a pass.
+func TestRefuseStagedMountCopyWrites(t *testing.T) {
+	const instance = "acme"
+	ns := InstanceNamespace(instance)
+	staged := instanceConfigMountSecretName(instance, strings.Repeat("a", 64))
+	operator := instanceConfigMountSecretName(instance, strings.Repeat("b", 64))
+	absent := instanceConfigMountSecretName(instance, strings.Repeat("c", 64))
+	live := func(name string, labels map[string]string) runtime.Object {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels}}
+	}
+	vals := func(names ...string) map[string]interface{} {
+		var entries []interface{}
+		for _, n := range names {
+			entries = append(entries, map[string]interface{}{"name": n, "stringData": map[string]interface{}{"k": "v"}})
+		}
+		return map[string]interface{}{"extraSecrets": entries}
+	}
+	objects := []runtime.Object{
+		live(staged, map[string]string{instanceConfigMountLabel: "true"}),
+		live(operator, nil),
+		live("dci-acme-config-mount-monitoring", map[string]string{instanceConfigMountLabel: "true"}),
+	}
+	for _, tc := range []struct {
+		name   string
+		vals   map[string]interface{}
+		refuse string
+	}{
+		{"a staged copy", vals("operator-credential", staged), "extraSecrets cannot write the reserved Secret " + staged},
+		{"an operator Secret of the shape", vals(operator), ""},
+		{"not in the cluster", vals(absent), ""},
+		{"a name only starting like a copy", vals("dci-acme-config-mount-monitoring"), ""},
+		{"no extraSecrets", map[string]interface{}{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewSimpleClientset(objects...)
+			err := refuseStagedMountCopyWrites(t.Context(), c, instance, tc.vals)
+			if tc.refuse == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refuse) || !strings.Contains(err.Error(), "Nothing has been changed") {
+				t.Fatalf("want the refusal %q, got %v", tc.refuse, err)
+			}
+		})
+	}
+	t.Run("the read fails", func(t *testing.T) {
+		c := fake.NewSimpleClientset(objects...)
+		c.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("planted failure")
+		})
+		if err := refuseStagedMountCopyWrites(t.Context(), c, instance, vals(operator)); err == nil || !strings.Contains(err.Error(), "planted failure") {
+			t.Fatalf("a failed read was not an error: %v", err)
+		}
+	})
+}
+
+// helmInstall makes that check before its first write to the cluster: before it creates the
+// namespace, takes over a chart-written Secret, or writes any credential or configuration
+// (applyRelease). A check made after them would refuse with the writes already done.
+func TestHelmInstallRefusesStagedCopyWritesBeforeAnyWrite(t *testing.T) {
+	raw, err := os.ReadFile("helm.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	start := strings.Index(src, "\nfunc helmInstall(")
+	if start < 0 {
+		t.Fatal("helmInstall not found")
+	}
+	end := strings.Index(src[start+1:], "\n}\n")
+	body := src[start : start+1+end]
+	check := strings.Index(body, "refuseStagedMountCopyWrites(ctx, typed, st.Instance, vals)")
+	if check < 0 {
+		t.Fatal("helmInstall does not call refuseStagedMountCopyWrites")
+	}
+	for _, write := range []string{"ensureNamespaceForRelease(", "adoptChartWrittenSecret(", "applyRelease("} {
+		at := strings.Index(body, write)
+		if at < 0 {
+			t.Fatalf("helmInstall no longer calls %s: re-check this test's premise", write)
+		}
+		if at < check {
+			t.Errorf("helmInstall calls %s before refuseStagedMountCopyWrites", write)
+		}
+	}
+}

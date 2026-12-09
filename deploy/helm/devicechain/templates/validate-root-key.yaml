@@ -77,8 +77,11 @@ SPDX-License-Identifier: Apache-2.0
   {{- end -}}
 {{- end -}}
 {{- /* A mount copy dcctl staged holds the instance documents, root key included, and only the
-live Secret says a name of that shape is one (devicechain.isInstanceConfigSecret). Offline there
-is nothing to read and nothing staged to protect. */ -}}
+live Secret says a name of that shape is one (devicechain.isInstanceConfigSecret). These are the
+extraSecrets entries that would WRITE such a name; offline there is nothing to read, and dcctl
+reads the live Secret itself before its first write (refuseStagedMountCopyWrites). A reference
+that would PROJECT a copy's instance entry is refused by its shape in every render
+(devicechain.validateRootKeyExtraEnv). */ -}}
 {{- range $c := include "devicechain.mountCopyCandidates" . | fromJsonArray -}}
 {{- $copy := lookup "v1" "Secret" $ns $c.name -}}
 {{- if eq (get ((($copy | default dict).metadata | default dict).labels | default dict) "devicechain.io/instance-config-mount") "true" -}}

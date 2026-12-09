@@ -246,6 +246,12 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to write the instance configuration: %w", err)
 	}
+	// A staged copy of the instance configuration that extraSecrets would overwrite is told apart
+	// from an operator's Secret of its shape only by the live Secret. The chart reads it too, but
+	// only in the release, after everything below has written; this reads it before the first write.
+	if err := refuseStagedMountCopyWrites(ctx, typed, st.Instance, vals); err != nil {
+		return err
+	}
 	if err := ensureNamespaceForRelease(ctx, typed, st.Instance, releaseName, releaseNamespace); err != nil {
 		return err
 	}
@@ -352,12 +358,14 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		}
 		// A variable the chart now reserves, held by a release that predates the reservation,
 		// did nothing there: it is dropped, and named, rather than refusing the upgrade.
-		previous, reservedNotice := withoutReservedCarriedEnv(previous)
+		previous, reservedNotice, err := withoutReservedCarriedEnv(previous)
+		if err != nil {
+			return nil, nil, err
+		}
 		carryReleaseValues(vals, previous)
-		// Offline: only the selected mount copy is known to be one here. A copy already in the
-		// cluster is told from an operator Secret of its shape by the chart, which reads the
-		// live Secret during the upgrade and refuses a reference to it.
-		if err := validateCarriedRootKeyEnv(st.Instance, vals, selectedMountCopy(vals)); err != nil {
+		// Offline, before any write: a reference to the instance entry of a copy-shaped name is
+		// refused by its shape, as the chart refuses it.
+		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
 			return nil, nil, err
 		}
 		if reservedNotice != "" {
