@@ -4,7 +4,6 @@
 package bootstrap
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -29,7 +28,8 @@ import (
 // reads the live inventory the rollout fence reads (listFencePods) and refuses on each of
 // them. It applies nothing and activates nothing: activation stays refused
 // (readingquota.RequireReplayActivation) until the later slice that seals the event
-// identity watermark under the instance operation lease.
+// identity watermark under the instance operation lease. Its production caller is
+// runReplayPreflight (replay_preflight_run.go).
 
 // replayWriterAreas write events or mutate the device registry, the two sides of the event
 // identity cutover. They are required whatever the profile, so their absence is a blocker.
@@ -59,7 +59,9 @@ const (
 // ReplayPreflightBlocker names the workload and, where there is one, the exact Pod and
 // container incarnation that blocks activation.
 type ReplayPreflightBlocker struct {
-	Area        string                `json:"area"`
+	Area string `json:"area"`
+	// Probe names the authenticated probe that blocks, for a probe blocker.
+	Probe       string                `json:"probe,omitempty"`
 	Pod         string                `json:"pod,omitempty"`
 	PodUID      string                `json:"podUid,omitempty"`
 	Incarnation string                `json:"incarnation,omitempty"`
@@ -95,7 +97,7 @@ type replayPreflightInput struct {
 	// Evidence is the fence ledger's process evidence, read at AsOfMillis on the database
 	// clock; Lifetime is the instance's heartbeat lifetime. AsOfMillis must come from the same
 	// database clock as the ledger read that returned Evidence, never the local wall clock:
-	// Ledger.Inspect does not return it today, so the activation slice must supply it.
+	// Ledger.Inspect returns it as Inspection.AsOfMillis.
 	Evidence   []rolloutfence.Evidence
 	AsOfMillis int64
 	Lifetime   time.Duration
@@ -242,9 +244,7 @@ func replayPreflight(ctx context.Context, kube kubernetes.Interface, in replayPr
 			block(ReplayPreflightBlocker{Area: area, Reason: ReplayNoServingProcess, Detail: "no Pod of the current revision passes every check"})
 		}
 	}
-	slices.SortFunc(report.Blockers, func(a, b ReplayPreflightBlocker) int {
-		return cmp.Or(cmp.Compare(a.Area, b.Area), cmp.Compare(a.Pod, b.Pod), cmp.Compare(a.Reason, b.Reason))
-	})
+	sortReplayBlockers(report.Blockers)
 	return report, nil
 }
 

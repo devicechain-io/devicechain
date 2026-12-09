@@ -176,11 +176,18 @@ func TestFenceReleaseRequiresEpochAndGuardAcknowledgementsBeforeFloorConsumers(t
 		// no floor and gates no write. Its controls are the envtest matrix in
 		// replay_preflight_apiserver_test.go.
 		"cli/bootstrap/replay_preflight.go": true,
-		"cli/cmd/rollout_fence.go":          true,
+		// Its production caller reads the ledger only through Activated and Inspect (a read-only
+		// snapshot) and judges what it returns; it writes no floor and gates no write. Its
+		// controls are the refusal matrix in replay_preflight_run_test.go.
+		"cli/bootstrap/replay_preflight_run.go": true,
+		"cli/cmd/rollout_fence.go":              true,
 		// The replay manifest verifier parses the manifest document (ParseReplayManifest); it
 		// opens no ledger, reads no floor and gates no write. Its controls are the refusal
 		// matrix in cli/replaymanifest/verify_test.go.
 		"cli/replaymanifest/verify.go": true,
+		// dcctl's release entry point reads the manifest size bound and nothing else of the
+		// fence. Its controls are cli/replaymanifest/release_test.go.
+		"cli/replaymanifest/release.go": true,
 		// The release pipeline's manifest generator and its command read the area list, the
 		// protocol levels and the manifest encoding; they open no ledger, read no floor and
 		// gate no write. Their controls are cli/replaymanifest/generate_test.go and

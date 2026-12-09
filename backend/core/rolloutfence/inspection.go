@@ -33,6 +33,11 @@ type Inspection struct {
 	Status
 	NextLevels map[string]int64
 	Evidence   []Evidence
+	// AsOfMillis is the database clock, in Unix milliseconds, sampled inside the inspection's
+	// snapshot: the instant the evidence's heartbeat freshness is judged at. A caller that
+	// judges Evidence itself (the replay preflight) must use this instant, never its own wall
+	// clock, which may be skewed from the database's by any amount.
+	AsOfMillis int64
 }
 
 // Inspect reports the committed floors, process evidence and blockers for the
@@ -49,6 +54,7 @@ func (l *Ledger) Inspect(ctx context.Context, areas []string, observe Observe) (
 		if err != nil {
 			return fmt.Errorf("rollout fence: read snapshot clock: %w", err)
 		}
+		report.AsOfMillis = asOf
 		report.Floors, report.Pending, err = l.floorState(tx, nil)
 		if err != nil {
 			return err

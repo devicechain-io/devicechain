@@ -8,8 +8,9 @@
 // release's RELEASE_SIGNING=warn hatch. Without both, activation is unavailable, which is the
 // safe state.
 //
-// dcctl does not call it yet. Failed-event replay stays locked off; this is the verifier a later
-// slice's activation preflight consumes. The release pipeline already runs it (through
+// dcctl's replay preflight (`dcctl replay preflight`) consumes it through VerifyRelease, against
+// the trust root compiled into dcctl (CompiledTrustedRoot). Failed-event replay stays locked
+// off whatever it says. The release pipeline already runs it (through
 // cmd/replaymanifest), on the manifest release.yml publishes and the approval
 // replay-manifest-approval.yml attests, so every release proves its real bundles verify.
 //
@@ -22,7 +23,8 @@
 // matched EXACTLY, never by regexp, and both name the tag, so another release's genuine
 // signatures do not verify.
 //
-// THE TRUST ROOT is an explicit input (a Sigstore trusted_root.json, or any TrustedMaterial).
+// THE TRUST ROOT is an explicit input (a Sigstore trusted_root.json, or any TrustedMaterial);
+// dcctl always passes CompiledTrustedRoot (release.go explains why it is compiled in).
 // Verification is offline: nothing here fetches TUF metadata or calls Rekor. Each signature
 // must carry a transparency log entry and an observer timestamp, which together prove the
 // short-lived certificate was valid when it signed. Certificate transparency (SCT) is not

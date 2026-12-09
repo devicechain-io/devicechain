@@ -472,6 +472,20 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 			require.NotEqual(t, pod.Area, blocker.Area)
 		}
 	})
+	t.Run("inspection reports the database clock it judged freshness at", func(t *testing.T) {
+		// The replay preflight judges heartbeats at this instant, never at the CLI's wall clock:
+		// it must be the database's own reading, taken inside the inspection's snapshot.
+		pod := process("inspection-clock", "current")
+		advertise(pod, 1)
+		before, err := databaseMillis(ownerDB)
+		require.NoError(t, err)
+		inspection, err := ops.Inspect(ctx, []string{pod.Area}, observed(pod))
+		require.NoError(t, err)
+		after, err := databaseMillis(ownerDB)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, inspection.AsOfMillis, before)
+		require.LessOrEqual(t, inspection.AsOfMillis, after)
+	})
 	t.Run("departed process requires two heartbeat lifetimes", func(t *testing.T) {
 		current, old := process("departure", "replacement"), process("departure", "original")
 		old.PodName = current.PodName
