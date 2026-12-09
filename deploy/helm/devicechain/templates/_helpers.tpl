@@ -233,6 +233,20 @@ one the root-key check reads; only the mounts move.
 {{- end -}}
 {{- end -}}
 
+{{/*
+"true" when the Secret named .name holds the instance documents, the root key among them in
+the `instance` entry: the instance config Secret, or ANY versioned mount copy dcctl staged
+beside it (dci-<id>-config-mount-*), the one the pods mount now and every earlier one, which
+stays in the namespace so a pod of an older ReplicaSet can still restart on it. Called with
+(dict "root" $ "name" $name).
+*/}}
+{{- define "devicechain.isInstanceConfigSecret" -}}
+{{- $root := .root -}}
+{{- if or (eq .name (include "devicechain.instanceConfigSecret" $root)) (eq .name (include "devicechain.instanceConfigMountSecret" $root)) (hasPrefix (printf "dci-%s-config-mount-" $root.Values.instance.id) (.name | toString)) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.rootKeySecret" -}}
 {{- printf "dci-%s-root-key" .Values.instance.id -}}
 {{- end -}}
@@ -1334,13 +1348,12 @@ full config document needs the same key even when the dedicated Secret is extern
 {{- define "devicechain.validateRootKeyExtraEnv" -}}
 {{- $keyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) -}}
 {{- $rootSecret := include "devicechain.rootKeySecret" . -}}
-{{- $configSecret := include "devicechain.instanceConfigSecret" . -}}
-{{- $mountSecret := include "devicechain.instanceConfigMountSecret" . -}}
+{{- $root := . -}}
 {{- range $area, $values := .Values.functionalAreas -}}
   {{- if not (has $area $keyAreas) -}}
     {{- range $entry := $values.extraEnv | default list -}}
       {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
-      {{- if or (eq $ref.name $rootSecret) (and (or (eq $ref.name $configSecret) (eq $ref.name $mountSecret)) (eq $ref.key "instance")) -}}
+      {{- if or (eq $ref.name $rootSecret) (and (include "devicechain.isInstanceConfigSecret" (dict "root" $root "name" ($ref.name | default ""))) (eq $ref.key "instance")) -}}
         {{- fail (printf "functionalAreas.%s.extraEnv entry %q references Secret %s entry %s, which can expose the instance root key. Remove the reference." $area $entry.name $ref.name $ref.key) -}}
       {{- end -}}
     {{- end -}}

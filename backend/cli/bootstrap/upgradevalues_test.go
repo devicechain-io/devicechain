@@ -14,8 +14,11 @@ func TestUpgradeRejectsRootKeyEnvCarry(t *testing.T) {
 	}{
 		{"sparkplug-ingest", rootKeySecretName("upgrade"), rootKeySecretKey},
 		{"lwm2m-ingest", instanceConfigSecretName("upgrade"), "instance"},
+		// Every staged mount copy holds the instance document, root key included: an earlier
+		// one stays in the namespace after the pods move on.
+		{"lwm2m-ingest", instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64)), "instance"},
 	} {
-		t.Run(tc.area, func(t *testing.T) {
+		t.Run(tc.area+"/"+tc.secret, func(t *testing.T) {
 			st := profileState(false, false, "default")("upgrade")
 			st.Evolving = true
 			previous := map[string]interface{}{}
@@ -232,5 +235,24 @@ func TestReleaseValuesCarriesNothingOnAFreshInstall(t *testing.T) {
 	areas, _ := vals["functionalAreas"].(map[string]interface{})
 	if lwm2m, ok := areas["lwm2m-ingest"].(map[string]interface{}); ok && lwm2m["config"] != nil {
 		t.Errorf("a fresh install carried an lwm2m-ingest config: %v", lwm2m["config"])
+	}
+}
+
+// The counterweight: a mount copy's key-free runtime entry, and an unrelated Secret whose name
+// merely resembles one, carry nothing that holds the root key.
+func TestUpgradeCarriesNonKeyEnv(t *testing.T) {
+	for _, ref := range [][2]string{
+		{instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64)), instanceRuntimeConfigKey},
+		{"dci-upgrade-configuration", "instance"},
+	} {
+		previous := map[string]interface{}{}
+		setValue(previous, "functionalAreas.lwm2m-ingest.extraEnv", []interface{}{
+			map[string]interface{}{"name": "PLANTED", "valueFrom": map[string]interface{}{
+				"secretKeyRef": map[string]interface{}{"name": ref[0], "key": ref[1]},
+			}},
+		})
+		if err := validateCarriedRootKeyEnv("upgrade", previous); err != nil {
+			t.Fatalf("%s/%s refused: %v", ref[0], ref[1], err)
+		}
 	}
 }
