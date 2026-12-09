@@ -519,6 +519,13 @@ jobs:
       - name: dependabot covers every workspace module
         run: hack/check-dependabot-modules.sh
 
+      # hack/pre-pr.sh is the local gate a lane runs before pushing; a guard CI runs that it
+      # neither runs nor lists in its EXCLUDED_GUARDS (with a reason) fails only after the push.
+      - name: pre-pr.sh runs, or excludes with a reason, every guard CI runs
+        run: |
+          python3 -I hack/check-pre-pr-coverage.py --self-test
+          python3 -I hack/check-pre-pr-coverage.py
+
       # The release pipeline calls this guard from two places (the workflow's first job
       # and build-release-manifest.sh), and it only runs on a tag — so without this the
       # first time anyone learns it is broken is mid-release. The self-test is the part

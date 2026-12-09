@@ -83,12 +83,80 @@ dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^
 egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/core/egress/|^hack/check-egress-ranges\.sh$
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
+credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
+default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
+redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
+mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
+duplicate-indexes|migrations: no duplicate index in a golden schema|git|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
+action-pins|actions: every action reference pinned to a SHA|git|^\.github/|^hack/check-action-pins\.sh$
+image-pins|actions: every image a script pulls pinned by digest|git|\.sh$|^\.github/|^hack/check-image-pins\.sh$
+loadtest-l3-tenants|actions: load-test gate tenant count|git|^\.github/workflows/|^hack/check-loadtest-l3-tenants\.sh$
+osm-tile-policy|actions: the console keeps sending a Referer for map tiles|git|^frontend/|^hack/check-osm-tile-policy\.sh$
+ci-gate-complete|actions: ci-complete lists every other job|git|^\.github/workflows/ci\.yml$|^hack/check-ci-gate-complete\.sh$
+go-version-source|actions: every setup-go step takes its version from go.work|git|^\.github/|^go\.work$|^hack/check-go-version-source\.sh$
+upgrade-gate-paths|actions: the upgrade-drill path rule|git|^\.github/workflows/upgrade-gate\.yml$|^hack/check-upgrade-gate-paths\.sh$
+unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-model: committed .meta for every Unity asset|git|^(demos|sdks)/|^hack/check-unity-metas\.sh$
+docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
+transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
+dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
+evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
+oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
+profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
+sparkplug-commands-chart|helm: Sparkplug command flag derivation|helm|^deploy/helm/|^hack/check-sparkplug-commands-chart\.sh$
+cnpg-chart-schema|helm: rendered CloudNativePG chart against the real CRD schemas|helm|^deploy/opentofu/modules/cnpg-cluster/|^hack/check-cnpg-chart-schema\.sh$
+broker-version-skew|opentofu: one nats-server version everywhere|go|^backend/broker/|^deploy/|/go\.mod$|^hack/check-broker-version-skew\.sh$
+chart-pins|opentofu: third-party charts pinned to an exact version|git|^deploy/opentofu/|^hack/check-chart-pins(-self-test)?\.sh$
+helm-release-history|opentofu: every helm_release bounds its history|git|^deploy/opentofu/|^hack/check-helm-release-history\.sh$
+nats-config-adoption|opentofu: NATS config changes reach the running broker|git|^deploy/opentofu/|^hack/check-nats-config-adoption\.sh$
+tofu-destroy-outputs|opentofu: destroy output notice|tofu|^deploy/opentofu/|^hack/check-tofu-destroy-outputs\.sh$
+security-txt|supply-chain guards: security.txt valid and not near expiry|git|^docs/static/\.well-known/|^hack/check-security-txt\.sh$
+graphql-compat|api-compat: served GraphQL schemas against the release baseline|go git-history|\.(graphql|graphqls)$|^hack/check-graphql-compat\.sh$
+deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|graphqls)$|^hack/check-deprecation-window\.sh$
+csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
+unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
+gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
+pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
 actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
 EOF
 )
 # The two regexes above are spelled out inline in the table, which is what is matched; the
 # variables document the shapes most rows share.
 : "$GO_SRC" "$SDL"
+
+# ---------------------------------------------------------------------------------------
+# Guards CI runs that this script deliberately does NOT. One line each: file | reason.
+# hack/check-pre-pr-coverage.py (itself a check above, and a CI step) fails when CI invokes
+# a hack/check-*.sh|py that is neither run by a run_<name> below nor listed here, when a
+# line here has no reason, and when a line here names a guard CI dropped or this script
+# also runs. A guard belongs here only for a reason a maintainer can act on.
+# ---------------------------------------------------------------------------------------
+EXCLUDED_GUARDS=$(
+  cat <<'EOF'
+check-govulncheck-coverage.py|reads DISCOVERED_MODULES, which CI's discover job exports; it fails without it
+check-ko-base-used.sh|its --lint walks every tracked script and takes ~70s in Git Bash; CI runs it on Linux
+check-cli-compat.sh|dcctl command tree against the release baseline: builds two dcctl trees, ~80s in Git Bash; run it by hand when a dcctl command or flag changes
+check-schema-compat.sh|wire/topic/report schema compat against the release baseline: ~50s in Git Bash, takes a surface argument CI loops over; run it by hand when a wire contract changes
+check-npm-api.sh|needs frontend/node_modules (npm ci) and a built package surface; CI-only
+check-detected-license.sh|asks the GitHub API what license it detects on the default branch; needs network and a token
+check-image-pulls.sh|pulls images from registries; needs network and a container runtime
+check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's state; offline it only reports SKIPPED
+check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
+check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
+check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
+check-go-mod-tidy.sh|per-module GOWORK=off resolve over the network; the full sweep in CLAUDE.md runs it
+check-lifecycle-phase.sh|type-checks the whole workspace (~70s) and fails on the examples/ota-device import graph under Git Bash on Windows; CI runs it on Linux
+check-subscribe-confirmed.sh|analyzer over every workspace module, over 100s in Git Bash; CI runs it on Linux
+check-docs-drafts-rot.sh|walks the git history of every draft, over 100s in Git Bash; CI runs it on Linux
+check-prometheus-rules.sh|promtool rule tests for every alert, over 100s in Git Bash; CI runs it on Linux
+check-fleet-roots.sh|builds and walks every fleet root, ~80s in Git Bash; run it by hand when a fleet root changes
+check-reproducible-build.sh|builds the release binaries twice and compares them, over 100s; CI runs it on Linux
+check-tofu-validations.sh|tofu init + validate over every module, over 100s in Git Bash; CI runs it on Linux
+check-tofu-module-tests.sh|runs every OpenTofu module test (tofu test), over 100s in Git Bash; CI runs it on Linux
+check-migration-chains.py|judges the PR event payload (--github-event); there is no event outside CI
+EOF
+)
+# Read by hack/check-pre-pr-coverage.py, not by this script.
+: "$EXCLUDED_GUARDS"
 
 check_names() { cut -d'|' -f1 <<<"$CHECK_TABLE"; }
 check_field() { # <name> <field#>
@@ -138,7 +206,7 @@ unmet() { # <needs...>
   local n
   for n in "$@"; do
     case "$n" in
-      go | node | helm | shellcheck | openssl | jq)
+      go | node | helm | shellcheck | openssl | jq | tofu | dotnet)
         command -v "$n" >/dev/null 2>&1 || { echo "$n is not on PATH"; return; } ;;
       python3)
         python3 -c 'import sys' >/dev/null 2>&1 || { echo "python3 is not runnable"; return; } ;;
@@ -290,6 +358,135 @@ run_dashboards() {
 # CI's step runs only --self-test, which includes the real comparison.
 run_egress_ranges() { hack/check-egress-ranges.sh --self-test; }
 
+# --- guards added so that pre-pr.sh runs what CI runs (see hack/check-pre-pr-coverage.py) ---
+run_credential_compare() {
+  selftest_if_changed '^hack/check-credential-compare\.sh$' hack/check-credential-compare.sh --self-test
+  hack/check-credential-compare.sh
+}
+run_default_servemux() {
+  selftest_if_changed '^hack/check-default-servemux\.sh$' hack/check-default-servemux.sh --self-test
+  hack/check-default-servemux.sh
+}
+run_redlines() {
+  selftest_if_changed '^hack/check-redlines\.sh$' hack/check-redlines.sh --self-test
+  hack/check-redlines.sh
+}
+run_mojibake() {
+  selftest_if_changed '^hack/check-mojibake\.sh$' hack/check-mojibake.sh --self-test
+  hack/check-mojibake.sh
+}
+run_duplicate_indexes() {
+  selftest_if_changed '^hack/check-duplicate-indexes\.sh$' hack/check-duplicate-indexes.sh --self-test
+  hack/check-duplicate-indexes.sh
+}
+run_action_pins() {
+  selftest_if_changed '^hack/check-action-pins\.sh$' hack/check-action-pins.sh --self-test
+  hack/check-action-pins.sh
+}
+run_image_pins() {
+  selftest_if_changed '^hack/check-image-pins\.sh$' hack/check-image-pins.sh --self-test
+  hack/check-image-pins.sh
+}
+run_loadtest_l3_tenants() {
+  selftest_if_changed '^hack/check-loadtest-l3-tenants\.sh$' hack/check-loadtest-l3-tenants.sh --self-test
+  hack/check-loadtest-l3-tenants.sh
+}
+run_osm_tile_policy() {
+  selftest_if_changed '^hack/check-osm-tile-policy\.sh$' hack/check-osm-tile-policy.sh --self-test
+  hack/check-osm-tile-policy.sh
+}
+run_ci_gate_complete() {
+  selftest_if_changed '^hack/check-ci-gate-complete\.sh$' hack/check-ci-gate-complete.sh --self-test
+  hack/check-ci-gate-complete.sh
+}
+run_go_version_source() {
+  selftest_if_changed '^hack/check-go-version-source\.sh$' hack/check-go-version-source.sh --self-test
+  hack/check-go-version-source.sh
+}
+run_upgrade_gate_paths() {
+  selftest_if_changed '^hack/check-upgrade-gate-paths\.sh$' hack/check-upgrade-gate-paths.sh --self-test
+  hack/check-upgrade-gate-paths.sh
+}
+# CI runs this once per Unity package directory (the three shared packages and the two demo models).
+run_unity_metas() {
+  local d
+  selftest_if_changed '^hack/check-unity-metas\.sh$' hack/check-unity-metas.sh --self-test
+  for d in demos/shared/io.devicechain.sim-traffic demos/shared/io.devicechain.demo-platform \
+    demos/shared/io.devicechain.demo-hud demos/towerpulse-unity/Assets/Towerpulse \
+    demos/harborpulse-unity/Assets/Harborpulse; do
+    [ -d "$d" ] || { echo "unity package directory $d is gone; update run_unity_metas and CI together"; return 1; }
+    hack/check-unity-metas.sh "$d"
+  done
+}
+run_unity_shared_sources() {
+  selftest_if_changed '^hack/check-unity-shared-sources\.sh$' hack/check-unity-shared-sources.sh --self-test
+  hack/check-unity-shared-sources.sh demos/shared/io.devicechain.sim-traffic
+}
+run_gke_extraction_plans() {
+  selftest_if_changed '^hack/check-gke-extraction-plans\.sh$' hack/check-gke-extraction-plans.sh --self-test
+  hack/check-gke-extraction-plans.sh deploy/gke/fixtures
+}
+run_docs_alert_coverage() {
+  selftest_if_changed '^hack/check-docs-alert-coverage\.sh$' hack/check-docs-alert-coverage.sh --self-test
+  hack/check-docs-alert-coverage.sh
+}
+run_transport_matrix() {
+  selftest_if_changed '^hack/check-transport-matrix\.sh$' hack/check-transport-matrix.sh --self-test
+  hack/check-transport-matrix.sh
+}
+run_dependabot_modules() {
+  selftest_if_changed '^hack/check-dependabot-modules\.sh$' hack/check-dependabot-modules.sh --self-test
+  hack/check-dependabot-modules.sh
+}
+run_evidence_pack_workflow() {
+  selftest_if_changed '^hack/check-evidence-pack-workflow\.sh$' hack/check-evidence-pack-workflow.sh --self-test
+  hack/check-evidence-pack-workflow.sh
+}
+run_oauth_discovery_routing() {
+  selftest_if_changed '^hack/check-oauth-discovery-routing\.sh$' hack/check-oauth-discovery-routing.sh --self-test
+  hack/check-oauth-discovery-routing.sh
+}
+run_profile_workloads() { hack/check-profile-workloads.sh; }
+run_sparkplug_commands_chart() {
+  selftest_if_changed '^hack/check-sparkplug-commands-chart\.sh$' hack/check-sparkplug-commands-chart.sh --self-test
+  hack/check-sparkplug-commands-chart.sh
+}
+run_cnpg_chart_schema() { hack/check-cnpg-chart-schema.sh; }
+run_broker_version_skew() {
+  selftest_if_changed '^hack/check-broker-version-skew\.sh$' hack/check-broker-version-skew.sh --self-test
+  hack/check-broker-version-skew.sh
+}
+run_chart_pins() {
+  selftest_if_changed '^hack/check-chart-pins(-self-test)?\.sh$' bash hack/check-chart-pins.sh --self-test
+  hack/check-chart-pins.sh
+}
+run_helm_release_history() {
+  selftest_if_changed '^hack/check-helm-release-history\.sh$' hack/check-helm-release-history.sh --self-test
+  hack/check-helm-release-history.sh
+}
+run_nats_config_adoption() { hack/check-nats-config-adoption.sh; }
+run_tofu_destroy_outputs() { hack/check-tofu-destroy-outputs.sh; }
+run_security_txt() {
+  selftest_if_changed '^hack/check-security-txt\.sh$' hack/check-security-txt.sh --self-test
+  hack/check-security-txt.sh
+}
+run_graphql_compat() {
+  selftest_if_changed '^hack/check-graphql-compat\.sh$' hack/check-graphql-compat.sh --self-test
+  hack/check-graphql-compat.sh
+}
+run_deprecation_window() {
+  selftest_if_changed '^hack/check-deprecation-window\.sh$' hack/check-deprecation-window.sh --self-test
+  hack/check-deprecation-window.sh
+}
+run_csharp_api() {
+  selftest_if_changed '^hack/check-csharp-api\.sh$' hack/check-csharp-api.sh --self-test
+  hack/check-csharp-api.sh
+}
+run_pre_pr_coverage() {
+  python3 -I hack/check-pre-pr-coverage.py --self-test
+  python3 -I hack/check-pre-pr-coverage.py
+}
+
 run_helm() {
   local key
   key="$(openssl rand -base64 32)"
@@ -342,6 +539,8 @@ run_one() { # <name>
   local fn="run_${1//-/_}"
   CHANGED="${PREPR_CHANGED:-}"
   declare -F "$fn" >/dev/null || { echo "no such check: $1" >&2; exit 2; }
+  # Windows Python reads files as cp1252 by default; CI (Linux) is UTF-8. Make the guards agree.
+  export PYTHONUTF8=1
   "$fn"
 }
 
