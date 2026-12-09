@@ -207,6 +207,10 @@ type fakeStanding struct {
 	members map[string]bool
 	err     error
 	asked   [][]string
+	// sessions records the sign-ins each call asked about.
+	sessions [][]model.PrincipalSession
+	// ended names sign-ins that are over: a member asked about one does not qualify.
+	ended map[string]bool
 	// revokeAfter, when positive, empties members once that many calls have been answered:
 	// a grant removed while the caller's export is staging.
 	revokeAfter int
@@ -217,7 +221,7 @@ type fakeStanding struct {
 	peak     int
 }
 
-func (f *fakeStanding) PrincipalStanding(ctx context.Context, principals, authorities []string) (map[string]bool, error) {
+func (f *fakeStanding) PrincipalSessionStanding(ctx context.Context, sessions []model.PrincipalSession, authorities []string) (map[model.PrincipalSession]bool, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -236,12 +240,13 @@ func (f *fakeStanding) PrincipalStanding(ctx context.Context, principals, author
 		f.members = map[string]bool{}
 	}
 	f.asked = append(f.asked, authorities)
+	f.sessions = append(f.sessions, sessions)
 	if f.err != nil {
 		return nil, f.err
 	}
-	out := map[string]bool{}
-	for _, p := range principals {
-		out[p] = f.members[tenant+"/"+p]
+	out := map[model.PrincipalSession]bool{}
+	for _, s := range sessions {
+		out[s] = f.members[tenant+"/"+s.Principal] && s.Sid != "" && !f.ended[s.Sid]
 	}
 	return out, nil
 }
@@ -253,7 +258,7 @@ func (f *fakeStanding) calls() (asked, peak int) {
 }
 
 func accessClaims(tenant, user string) *auth.Claims {
-	return &auth.Claims{Tenant: tenant, Username: user, TokenType: auth.TokenTypeAccess,
+	return &auth.Claims{Tenant: tenant, Username: user, TokenType: auth.TokenTypeAccess, SessionID: auth.SessionID("sid-" + user),
 		Authorities: []string{string(auth.DeviceRead), string(auth.FleetExportEvidence)}}
 }
 
@@ -296,7 +301,7 @@ func newHarness(t testing.TB) *harness {
 func (h *harness) build() {
 	h.svc = New(Options{Source: h.source, Signer: h.signer, Spool: h.spool,
 		TenantActive: func(ctx context.Context, tenant string) bool { return h.active(ctx, tenant) },
-		Standing:     func() model.PrincipalStandingChecker { return h.standing }})
+		Standing:     func() model.PrincipalSessionStandingChecker { return h.standing }})
 	// A short wait keeps the refusal cases fast; the cold-cache test restores the real one.
 	h.svc.wait = 50 * time.Millisecond
 }

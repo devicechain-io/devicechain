@@ -78,9 +78,10 @@ type Options struct {
 	// TenantActive reports a fresh, successful answer that the tenant is active and that
 	// its data is not being erased here. It must not block; the service waits for it.
 	TenantActive func(ctx context.Context, tenant string) bool
-	// Standing returns the checker that confirms the caller's current membership and
-	// grants with user-management. It is read per request, so late wiring is seen.
-	Standing func() model.PrincipalStandingChecker
+	// Standing returns the checker that confirms, with user-management, that the sign-in
+	// the caller's token descends from is still open and its membership and grants still
+	// qualify. It is read per request, so late wiring is seen.
+	Standing func() model.PrincipalSessionStandingChecker
 }
 
 // Service is the tenant-plane evidence surface of one replica.
@@ -116,44 +117,52 @@ func New(opts Options) *Service {
 
 // The authorization is the one check both tenant surfaces pass before anything reads evidence:
 //   - a verified human ACCESS token for the tenant in context (no service, agent-origin,
-//     service-account, identity or system caller);
+//     service-account, identity or system caller) that names its sign-in (a "sid" claim);
 //   - a whole-tenant membership (a scoped one is refused);
 //   - device:read and fleet:export-evidence on the token;
 //   - an active tenant whose data is not being erased (fail-closed);
 //   - the same two authorities held NOW, by a current enabled whole-tenant membership,
-//     as user-management answers it, so a token minted before a revocation is refused.
+//     through the sign-in the token descends from, as user-management answers it, so a
+//     token minted before a revocation, a sign-out, or a delete and re-create of its
+//     email is refused.
 //
 // It is the local half (claims) and then the remote half (vouch), always both, in that
 // order. A surface may refuse on what it already holds between the two, so a request that
 // cannot be served costs no database or user-management call.
 
 // claims is the local half of the authorization: the token alone. It returns the tenant and the
-// token's username.
-func (s *Service) claims(ctx context.Context) (string, string, error) {
+// token's username with the sign-in it descends from.
+//
+// A token without a sid is refused here: standing is asked about the sign-in, and there is no
+// fallback to the email alone. Every person's access token user-management mints names its
+// sign-in, so only a token that is not a person's own session lacks one.
+func (s *Service) claims(ctx context.Context) (string, model.PrincipalSession, error) {
+	none := model.PrincipalSession{}
 	c, ok := auth.ClaimsFromContext(ctx)
 	if !ok || c == nil {
-		return "", "", auth.ErrUnauthenticated
+		return "", none, auth.ErrUnauthenticated
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	if c.TokenType != auth.TokenTypeAccess || tenant == "" || c.Tenant != tenant || core.IsSystemContext(ctx) ||
-		auth.IsAgentOrigin(c) || strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) || c.Username == "" {
-		return "", "", auth.ErrForbidden
+		auth.IsAgentOrigin(c) || strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) || c.Username == "" ||
+		c.SessionID == "" {
+		return "", none, auth.ErrForbidden
 	}
 	if _, scoped := auth.ScopeFromContext(ctx); scoped {
-		return "", "", auth.ErrScopeUnsupported
+		return "", none, auth.ErrScopeUnsupported
 	}
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
-		return "", "", err
+		return "", none, err
 	}
 	if err := auth.Authorize(ctx, auth.FleetExportEvidence); err != nil {
-		return "", "", err
+		return "", none, err
 	}
-	return tenant, c.Username, nil
+	return tenant, model.PrincipalSession{Principal: c.Username, Sid: string(c.SessionID)}, nil
 }
 
 // vouch is the remote half of the authorization: the tenant's lifecycle and the caller's standing,
 // taken under the tenant's authorization gate.
-func (s *Service) vouch(ctx context.Context, tenant, username string) error {
+func (s *Service) vouch(ctx context.Context, tenant string, who model.PrincipalSession) error {
 	done, err := s.enterVouch(ctx, tenant)
 	if err != nil {
 		return err
@@ -162,24 +171,25 @@ func (s *Service) vouch(ctx context.Context, tenant, username string) error {
 	if err := s.checkTenant(ctx, tenant); err != nil {
 		return err
 	}
-	return s.checkStanding(ctx, username)
+	return s.checkStanding(ctx, who)
 }
 
-// checkStanding asks user-management whether username holds both authorities now.
-func (s *Service) checkStanding(ctx context.Context, username string) error {
-	var standing model.PrincipalStandingChecker
+// checkStanding asks user-management whether the sign-in who's token descends from is still
+// open and holds both authorities now.
+func (s *Service) checkStanding(ctx context.Context, who model.PrincipalSession) error {
+	var standing model.PrincipalSessionStandingChecker
 	if s.opts.Standing != nil {
 		standing = s.opts.Standing()
 	}
 	if standing == nil {
 		return model.ErrFleetEvidenceUnavailable
 	}
-	answer, err := standing.PrincipalStanding(ctx, []string{username},
+	answer, err := standing.PrincipalSessionStanding(ctx, []model.PrincipalSession{who},
 		[]string{string(auth.DeviceRead), string(auth.FleetExportEvidence)})
 	if err != nil {
 		return model.ErrFleetEvidenceUnavailable
 	}
-	if !answer[username] {
+	if !answer[who] {
 		return auth.ErrForbidden
 	}
 	return nil
@@ -262,14 +272,14 @@ func (s *Service) lookup(ctx context.Context, token string) (string, error) {
 // Metadata answers the GraphQL field. A malformed token is absent for every caller the
 // token alone authorizes, so it is answered before the remote half of the check.
 func (s *Service) Metadata(ctx context.Context, token string) (*Metadata, error) {
-	tenant, username, err := s.claims(ctx)
+	tenant, who, err := s.claims(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if core.ValidateToken(token) != nil {
 		return nil, nil
 	}
-	if err := s.vouch(ctx, tenant, username); err != nil {
+	if err := s.vouch(ctx, tenant, who); err != nil {
 		return nil, err
 	}
 	state, err := s.lookup(ctx, token)
@@ -382,7 +392,7 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 		defer cancel()
 		// Everything the replica can refuse on its own is refused before the remote half of
 		// the check: the token's claims, a malformed change token, and a busy slot.
-		tenant, username, err := s.claims(ctx)
+		tenant, who, err := s.claims(ctx)
 		if err != nil {
 			refuse(w, err)
 			return
@@ -396,7 +406,7 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 			refuse(w, ErrBusy)
 			return
 		}
-		if err := s.vouch(ctx, tenant, username); err != nil {
+		if err := s.vouch(ctx, tenant, who); err != nil {
 			refuse(w, err)
 			return
 		}
@@ -406,11 +416,11 @@ func (s *Service) Handler(bearer auth.BearerAuth) http.Handler {
 			refuse(w, err)
 			return
 		}
-		s.download(ctx, w, tenant, username, token)
+		s.download(ctx, w, tenant, who, token)
 	})
 }
 
-func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, username, token string) {
+func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant string, who model.PrincipalSession, token string) {
 	if !s.admit(tenant) {
 		refuse(w, ErrBusy)
 		return
@@ -448,7 +458,7 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, u
 		refuse(w, err)
 		return
 	}
-	if err := s.recheckStanding(ctx, tenant, username); err != nil {
+	if err := s.recheckStanding(ctx, tenant, who); err != nil {
 		refuse(w, err)
 		return
 	}
@@ -460,13 +470,13 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant, u
 }
 
 // recheckStanding is the standing half of vouch again, under the tenant's gate.
-func (s *Service) recheckStanding(ctx context.Context, tenant, username string) error {
+func (s *Service) recheckStanding(ctx context.Context, tenant string, who model.PrincipalSession) error {
 	done, err := s.enterVouch(ctx, tenant)
 	if err != nil {
 		return err
 	}
 	defer done()
-	return s.checkStanding(ctx, username)
+	return s.checkStanding(ctx, who)
 }
 
 // stage captures, commits, signs and stages the complete file. The capture's transaction
