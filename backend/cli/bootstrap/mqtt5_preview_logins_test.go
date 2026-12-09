@@ -4,7 +4,6 @@
 package bootstrap
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/strvals"
 	"sigs.k8s.io/yaml"
 
@@ -21,33 +21,81 @@ import (
 	"github.com/devicechain-io/dc-microservice/natsauth"
 )
 
+// 🔴 THE PREVIEW ADDS NOT ONE BYTE TO AN OFF RENDER. The whole chart (hooks included) rendered with
+// the Preview off must equal, byte for byte, the same chart with the Preview's own lines taken out:
+// the brokerAdmin.mqtt5Preview default and the broker-admin hook's activation block. Compared against
+// the chart as it is rather than a pinned hash, so a chart change elsewhere on main does not need a
+// re-pin taken on trust; what it pins is exactly the claim (off = the chart without the Preview).
 func TestMQTT5PreviewOffMatchesPriorChartRender(t *testing.T) {
-	ch := shippedChart(t)
-	vals := map[string]interface{}{}
-	require.NoError(t, strvals.ParseInto("instance.config.infrastructure.secrets.rootKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", vals))
-	inst := action.NewInstall(&action.Configuration{})
-	inst.ReleaseName, inst.Namespace = "dc-mqtt5", "default"
-	inst.DryRun, inst.ClientOnly = true, true
-	rel, err := inst.RunWithContext(t.Context(), ch, vals)
-	require.NoError(t, err)
-	var manifest strings.Builder
-	fmt.Fprintln(&manifest, strings.TrimSpace(rel.Manifest))
-	var brokerHooks []string
-	for _, hook := range rel.Hooks {
-		fmt.Fprintf(&manifest, "---\n# Source: %s\n%s\n", hook.Path, hook.Manifest)
-		if hook.Path == "devicechain/templates/broker-admin-job.yaml" {
-			brokerHooks = append(brokerHooks, fmt.Sprintf("%x", sha256.Sum256([]byte(hook.Manifest))))
+	render := func(ch *chart.Chart) string {
+		t.Helper()
+		vals := map[string]interface{}{}
+		require.NoError(t, strvals.ParseInto("instance.config.infrastructure.secrets.rootKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", vals))
+		inst := action.NewInstall(&action.Configuration{})
+		inst.ReleaseName, inst.Namespace = "dc-mqtt5", "default"
+		inst.DryRun, inst.ClientOnly = true, true
+		rel, err := inst.RunWithContext(t.Context(), ch, vals)
+		require.NoError(t, err)
+		var manifest strings.Builder
+		fmt.Fprintln(&manifest, strings.TrimSpace(rel.Manifest))
+		for _, hook := range rel.Hooks {
+			fmt.Fprintf(&manifest, "---\n# Source: %s\n%s\n", hook.Path, hook.Manifest)
+		}
+		return manifest.String()
+	}
+	shipped := shippedChart(t)
+	withPreview := render(shipped)
+
+	without := shippedChart(t)
+	admin, ok := without.Values["brokerAdmin"].(map[string]interface{})
+	require.True(t, ok, "premise: the chart has brokerAdmin values")
+	_, ok = admin["mqtt5Preview"]
+	require.True(t, ok, "premise: the chart declares brokerAdmin.mqtt5Preview")
+	delete(admin, "mqtt5Preview")
+	stripped := 0
+	for _, f := range without.Templates {
+		if f.Name != "templates/broker-admin-job.yaml" {
+			continue
+		}
+		f.Data = []byte(withoutTemplateBlock(t, string(f.Data), "{{- if $admin.mqtt5Preview }}"))
+		stripped++
+	}
+	require.Equal(t, 1, stripped, "premise: the broker-admin hook template was found and stripped")
+	require.Equal(t, render(without), withPreview, "the Preview changed the chart's off render")
+	require.NotContains(t, withPreview, "mqtt5", "an inactive Preview rendered into the chart")
+	require.NotContains(t, withPreview, "MQTT5", "an inactive Preview rendered into the chart")
+}
+
+// withoutTemplateBlock removes the template block whose opening action is opener (on a line of its
+// own) through its matching end, counting nested if/range/with/define blocks.
+func withoutTemplateBlock(t *testing.T, src, opener string) string {
+	t.Helper()
+	lines := strings.SplitAfter(src, "\n")
+	first := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == opener {
+			require.Equal(t, -1, first, "the block %q opens twice", opener)
+			first = i
 		}
 	}
-	// SHA-256 of the complete Helm template output, including hooks, at 034414553
-	// (the chart before MQTT 5). Keep raw bytes so whitespace drift also fails.
-	require.Equal(t, "26f99047d310eef525de829e4eba475e091f88eb26394f004c893181fb5dd500",
-		fmt.Sprintf("%x", sha256.Sum256([]byte(manifest.String()))))
-	// The broker-admin hook bodies also match the previous release, v1.13.0-rc.4.
-	require.ElementsMatch(t, []string{
-		"1b9190d843685981b1e1a8c9be4583780748a4c8514eadbd9556d672c948fc8d",
-		"f5f0aa053f1eb0939eacb466bb705d426747e4f12be00e7990427508f8639c35",
-	}, brokerHooks)
+	require.NotEqual(t, -1, first, "no block %q in the template", opener)
+	depth := 0
+	for i := first; i < len(lines); i++ {
+		l := strings.TrimSpace(lines[i])
+		for _, open := range []string{"{{- if ", "{{ if ", "{{- range ", "{{ range ", "{{- with ", "{{ with ", "{{- define ", "{{ define "} {
+			if strings.HasPrefix(l, open) {
+				depth++
+			}
+		}
+		if strings.HasPrefix(l, "{{- end") || strings.HasPrefix(l, "{{ end") {
+			depth--
+		}
+		if depth == 0 {
+			return strings.Join(lines[:first], "") + strings.Join(lines[i+1:], "")
+		}
+	}
+	t.Fatalf("the block %q never ends", opener)
+	return ""
 }
 
 func previewPasswords(st *State) map[string]string {
