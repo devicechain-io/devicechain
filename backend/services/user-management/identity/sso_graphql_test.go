@@ -58,8 +58,8 @@ type wireReply struct {
 	Body   string
 	// Cookies are the cookies the response set in the browser.
 	Cookies []*http.Cookie
-	Data   map[string]json.RawMessage
-	Errors []struct {
+	Data    map[string]json.RawMessage
+	Errors  []struct {
 		Message    string         `json:"message"`
 		Extensions map[string]any `json:"extensions"`
 	}
