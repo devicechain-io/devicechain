@@ -166,7 +166,7 @@ func rootKeyChartObjects(t *testing.T) []rootKeyChartObject {
 var rootKeyAreaExpectations = map[string]bool{
 	"user-management": true, "notification-management": true, "outbound-connectors": true,
 	"ai-inference": true, "update-management": true, "device-management": true, "event-sources": true,
-	"event-management": false, "device-state": false, "dashboard-management": false,
+	"dashboard-management": true, "event-management": false, "device-state": false,
 	"command-delivery": false, "event-processing": false, "mcp": false, "sparkplug-ingest": false,
 	"lwm2m-ingest": false, "automation": false, "frontend": false,
 }

@@ -846,6 +846,7 @@ Estas notas son de la versión en desarrollo y crecen hasta su publicación.
   antes de volver a abrir los enlaces, para terminar todos los enlaces que existían en la copia.
   Con Helm se define mediante `functionalAreas.dashboard-management.extraEnv`; el overlay de
   `dcctl --values` no acepta `extraEnv`.
+- **dashboard-management ahora monta la clave raíz de la instancia.** Deriva de ella la clave con la que firma los enlaces compartidos, así que, como las demás áreas que usan la clave, sus pods montan el Secret dedicado `dci-<id>-root-key` y el documento `instance` completo, estén activados o no los enlaces compartidos. Si mantiene un inventario de las cargas de trabajo que pueden leer la clave raíz, añada dashboard-management. Si gestiona usted mismo `dci-<id>-config`, conserve su entrada `instance`, que dashboard-management ahora lee.
 - **Los enlaces públicos de paneles requieren proxies de confianza.** Cuando
   `DC_DASHBOARD_SHARE_LINK_TENANTS` nombra algún tenant, dashboard-management se niega a arrancar
   si `infrastructure.http.trustedProxies` no está definido, porque sin él la cuota de peticiones por
