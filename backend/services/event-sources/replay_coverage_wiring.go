@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/replaycoverage"
+	"github.com/rs/zerolog/log"
 )
 
 // Failed-event replay's coverage ledger, from event-sources' side (see package coverage for what
@@ -47,8 +48,13 @@ var useRecreateHook = func(hook messaging.RecreateHook) {
 	}
 }
 
-// coverageStartupBound bounds the census that gates the sources' start.
-const coverageStartupBound = 5 * time.Minute
+// coverageStartupBound bounds the census taken before the sources start. A ledger that does not
+// answer within it holds the sources back no longer: they start, and the tenants it did not
+// confirm are blocked for replay on this replica until the renewal pass censuses them.
+const coverageStartupBound = 30 * time.Second
+
+// coverageDepartBound bounds the departure at shutdown.
+const coverageDepartBound = 15 * time.Second
 
 func loadReplayCoverage() error {
 	client, err := replaycoverage.LoadActivatedClient(Microservice.InstanceId)
@@ -59,19 +65,21 @@ func loadReplayCoverage() error {
 	return nil
 }
 
-// startEventSources starts every source, but only after the ledger holds this process's route
-// set for every tenant: the configuration this process serves may differ from what the ledger
-// last heard, and the census is what withdraws the proofs made against the old one. A census that
-// fails stops the start (and so the service, which restarts and tries again).
+// startEventSources starts every source, after a bounded attempt to give the ledger this
+// replica's route set for every tenant: the configuration this process serves may differ from
+// what the ledger last heard, and the census is what withdraws the proofs made against the old
+// one. A census that fails is logged and leaves the sources to start: coverage is a judgement
+// about replay, and must never take ordinary ingest down with it.
 func startEventSources(ctx context.Context) error {
 	CoverageHooks = newCoverageHooks()
 	useRecreateHook(CoverageHooks.RecreateHook())
 	if CoverageHooks != nil {
 		cctx, cancel := context.WithTimeout(ctx, coverageStartupBound)
-		err := CoverageHooks.CensusNew(cctx)
+		err := CoverageHooks.Census(cctx, 0)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("event sources not started: %w", err)
+			log.Warn().Err(err).Msg("The replay coverage census did not complete before the event sources start. " +
+				"They start anyway; the tenants it did not confirm are blocked for replay on this replica until a later census succeeds")
 		}
 	}
 	for _, source := range EventSources {
@@ -81,15 +89,35 @@ func startEventSources(ctx context.Context) error {
 	}
 	if CoverageHooks != nil {
 		runCtx, cancel := context.WithCancel(context.Background())
-		coverageCancel = cancel
-		go CoverageHooks.Run(runCtx, coverage.DefaultInterval)
+		done := make(chan struct{})
+		coverageCancel = func() {
+			cancel()
+			<-done
+		}
+		go func() {
+			defer close(done)
+			CoverageHooks.Run(runCtx, replaycoverage.RenewEvery, coverage.RetryEvery)
+		}()
 	}
 	return nil
 }
 
+// stopReplayCoverage ends the renewal pass and waits for it, so no census is in flight when the
+// sources stop. Call it before the sources stop; departReplayCoverage runs after.
 func stopReplayCoverage() {
 	if coverageCancel != nil {
 		coverageCancel()
 		coverageCancel = nil
 	}
+}
+
+// departReplayCoverage withdraws this replica's census for every tenant. Call it only after every
+// source has stopped: the routes it declared are then no longer served by it.
+func departReplayCoverage(ctx context.Context) {
+	if CoverageHooks == nil {
+		return
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageDepartBound)
+	defer cancel()
+	CoverageHooks.Depart(dctx)
 }
