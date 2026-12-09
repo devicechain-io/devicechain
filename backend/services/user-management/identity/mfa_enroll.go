@@ -189,7 +189,8 @@ func (m *Manager) ConfirmTotpEnrollment(ctx context.Context, identityToken, pass
 			step, ok := ot.VerifyTOTP(seed, code, m.clock(), MfaTOTPSkew)
 			return step, ok, nil
 		}, digests, m.clock())
-		if confirmErr != nil {
+		// The credentials were right; the sign-in ended meanwhile. Not charged as a mismatch.
+		if confirmErr != nil && !errors.Is(confirmErr, iam.ErrMfaSessionEnded) {
 			return credential.ErrMismatch
 		}
 		return nil
@@ -203,6 +204,8 @@ func (m *Manager) ConfirmTotpEnrollment(ctx context.Context, identityToken, pass
 			return nil, ErrMfaInvalidCode
 		case errors.Is(confirmErr, iam.ErrMfaEnrollmentVoid), errors.Is(confirmErr, iam.ErrMfaEnrollmentNotPending):
 			return nil, confirmErr
+		case errors.Is(confirmErr, iam.ErrMfaSessionEnded):
+			return nil, sessionRefusal(errSessionEnded)
 		}
 		log.Error().Err(confirmErr).Msg("Could not confirm a second-factor enrolment.")
 		return nil, ErrMfaUnavailable

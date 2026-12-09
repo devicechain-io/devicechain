@@ -74,6 +74,10 @@ var (
 	ErrMfaEnrollmentNotPending = errors.New("there is no pending enrolment to confirm, or it has expired")
 	// ErrMfaNeedsSecretStore: a store that can seal and remove seeds was required and absent.
 	ErrMfaNeedsSecretStore = errors.New("the identity has a second factor, so the secret store its seed is sealed in is required")
+	// ErrMfaSessionEnded: confirming an enrolment whose identity's session epoch rotated (sign out
+	// everywhere, a password reset, a disable) after the caller's sign-in was checked. Nothing is
+	// activated and the epoch it rotated to is kept.
+	ErrMfaSessionEnded = errors.New("the sign-in confirming the enrolment has ended")
 	// ErrMfaSourceKey: an attempt carried no source key to charge.
 	ErrMfaSourceKey = errors.New("a second-factor attempt needs a source key")
 )
@@ -447,7 +451,7 @@ var ErrMfaEnrollmentVoid = errors.New("too many wrong confirmation codes; the pe
 // replace any codes the identity held.
 func (s *Store) ConfirmMfaEnrollment(ctx context.Context, store secrets.SecretStore, identityID uint,
 	verify func(seed []byte) (step int64, ok bool, err error), recoveryDigests []string, now time.Time) error {
-	return s.confirmMfaEnrollment(ctx, store, identityID, verify, recoveryDigests, now, "")
+	return s.confirmMfaEnrollment(ctx, store, identityID, verify, recoveryDigests, now, "", "")
 }
 
 // ConfirmMfaEnrollmentRotating is ConfirmMfaEnrollment that also rotates the identity's session
@@ -457,7 +461,7 @@ func (s *Store) ConfirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 func (s *Store) ConfirmMfaEnrollmentRotating(ctx context.Context, store secrets.SecretStore, id *Identity,
 	verify func(seed []byte) (step int64, ok bool, err error), recoveryDigests []string, now time.Time) error {
 	epoch := NewSessionEpoch()
-	if err := s.confirmMfaEnrollment(ctx, store, id.ID, verify, recoveryDigests, now, epoch); err != nil {
+	if err := s.confirmMfaEnrollment(ctx, store, id.ID, verify, recoveryDigests, now, id.SessionEpoch, epoch); err != nil {
 		return err
 	}
 	id.SessionEpoch = epoch
@@ -466,7 +470,7 @@ func (s *Store) ConfirmMfaEnrollmentRotating(ctx context.Context, store secrets.
 
 func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretStore, identityID uint,
 	verify func(seed []byte) (step int64, ok bool, err error), recoveryDigests []string, now time.Time,
-	rotateEpoch string) error {
+	expectEpoch, rotateEpoch string) error {
 	if store == nil || verify == nil {
 		return errors.New("confirming an enrolment needs the secret store and a verifier")
 	}
@@ -523,7 +527,18 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 			return err
 		}
 		if rotateEpoch != "" {
-			return tx.Model(&Identity{Model: gorm.Model{ID: identityID}}).Update("session_epoch", rotateEpoch).Error
+			// A compare-and-set on the epoch the caller's sign-in was checked under: a rotation
+			// since (the bcrypt compare before this transaction is the window) ended that sign-in,
+			// so it activates nothing, keeps the newer epoch, and starts no session from it.
+			res := tx.Model(&Identity{Model: gorm.Model{ID: identityID}}).
+				Where("session_epoch = ? AND enabled = ?", expectEpoch, true).
+				Update("session_epoch", rotateEpoch)
+			if res.Error != nil {
+				return res.Error
+			}
+			if expectEpoch == "" || res.RowsAffected == 0 {
+				return ErrMfaSessionEnded
+			}
 		}
 		return nil
 	})

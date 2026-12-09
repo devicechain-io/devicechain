@@ -520,3 +520,44 @@ func TestTheSweepPrunesIdleSourceRowsAndOnlyThose(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, "198.51.100.2", rows[0].SourceKey, "the idle row went and the recent one stayed")
 }
+
+// 🔴 Confirming an enrolment activates the factor and rotates the epoch only if the epoch is
+// still the one the caller's sign-in was checked under. A rotation in between (sign out
+// everywhere, a password reset, a disable) ended that sign-in: the confirmation activates
+// nothing and keeps the newer epoch, so it can neither undo the rotation nor start a session.
+func TestEnrollmentConfirmationRefusesARotatedEpoch(t *testing.T) {
+	for name, rotate := range map[string]bool{"control": false, "rotated": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newMfaEnv(t)
+			e.createMember(t, "pat@example.com", "pw-1")
+			ctx := context.Background()
+			ia, err := e.m.Login(ctx, "pat@example.com", "pw-1")
+			require.NoError(t, err)
+			_, err = e.m.BeginTotpEnrollment(ctx, ia.IdentityToken, "pw-1")
+			require.NoError(t, err)
+			checked, err := e.store.IdentityByEmail(ctx, "pat@example.com")
+			require.NoError(t, err)
+			want := checked.SessionEpoch
+			if rotate {
+				now, err := e.store.IdentityByEmail(ctx, "pat@example.com")
+				require.NoError(t, err)
+				require.NoError(t, e.store.RotateSessionEpoch(ctx, now))
+				want = now.SessionEpoch
+			}
+			accept := func([]byte) (int64, bool, error) { return 1, true, nil }
+			err = e.store.ConfirmMfaEnrollmentRotating(ctx, e.m.secrets, checked, accept, nil, time.Now())
+			_, state, _, _ := e.factorState(t, "pat@example.com")
+			after, ierr := e.store.IdentityByEmail(ctx, "pat@example.com")
+			require.NoError(t, ierr)
+			if !rotate {
+				require.NoError(t, err)
+				require.Equal(t, iam.MfaStateActive, state)
+				require.NotEqual(t, want, after.SessionEpoch, "control: the confirmation rotates the epoch")
+				return
+			}
+			require.ErrorIs(t, err, iam.ErrMfaSessionEnded)
+			require.Equal(t, iam.MfaStatePending, state, "an ended sign-in activated the factor")
+			require.Equal(t, want, after.SessionEpoch, "the confirmation overwrote the newer epoch")
+		})
+	}
+}
