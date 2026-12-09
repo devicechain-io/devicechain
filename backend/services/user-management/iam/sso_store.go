@@ -550,52 +550,82 @@ var ErrEmailTaken = errors.New("an identity with that email already exists")
 //   - one exists that no connection manages, or another connection does: it is not touched.
 //     A manual grant is an administrator's, and another connection's is that connection's.
 //
+// The single sign-on it follows rests on link linkID. That link must still stand when the
+// transaction commits: it is read FOR SHARE last, after the membership rows (the order a
+// connection or identity delete takes them in), so an unlink either waits for this
+// transaction or wins and rolls it back with ErrIdentityLinkGone. A sign-in through a link
+// removed meanwhile changes no membership.
+//
 // It reports whether anything changed.
-func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID uint, roles []Role) (bool, error) {
+func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID, linkID uint, roles []Role) (bool, error) {
 	changed := false
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var mem Membership
-		err := tx.Preload("TenantRoles").
-			Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			if len(roles) == 0 {
-				return nil
-			}
-			by := connectionID
-			changed = true
-			return tx.Create(&Membership{
-				IdentityID: identityID, TenantId: tenant, Enabled: true, ManagedBy: &by, TenantRoles: roles,
-			}).Error
-		case err != nil:
+		if err := syncManagedMembershipIn(tx, identityID, tenant, connectionID, roles, &changed); err != nil {
 			return err
 		}
-		if mem.ManagedBy == nil || *mem.ManagedBy != connectionID {
-			return nil
+		var links []IdentityLink
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("id = ? AND identity_id = ? AND connection_id = ?", linkID, identityID, connectionID).
+			Find(&links).Error; err != nil {
+			return err
 		}
-		want := make(map[uint]struct{}, len(roles))
-		for _, r := range roles {
-			want[r.ID] = struct{}{}
-		}
-		same := len(mem.TenantRoles) == len(want)
-		for _, r := range mem.TenantRoles {
-			if _, ok := want[r.ID]; !ok {
-				same = false
-			}
-		}
-		if !same {
-			if err := tx.Model(&mem).Association("TenantRoles").Replace(roles); err != nil {
-				return err
-			}
-			changed = true
-		}
-		if enabled := len(roles) > 0; mem.Enabled != enabled {
-			if err := tx.Model(&mem).Update("enabled", enabled).Error; err != nil {
-				return err
-			}
-			changed = true
+		if len(links) == 0 {
+			return ErrIdentityLinkGone
 		}
 		return nil
 	})
+	if err != nil {
+		changed = false
+	}
 	return changed, err
+}
+
+// ErrIdentityLinkGone refuses a membership sync whose single sign-on's link was removed.
+var ErrIdentityLinkGone = errors.New("the identity link the sign-in rests on was removed")
+
+// syncManagedMembershipIn is SyncManagedMembership's membership half, inside its transaction.
+func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connectionID uint, roles []Role, changed *bool) error {
+
+	var mem Membership
+	err := tx.Preload("TenantRoles").
+		Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		if len(roles) == 0 {
+			return nil
+		}
+		by := connectionID
+		*changed = true
+		return tx.Create(&Membership{
+			IdentityID: identityID, TenantId: tenant, Enabled: true, ManagedBy: &by, TenantRoles: roles,
+		}).Error
+	case err != nil:
+		return err
+	}
+	if mem.ManagedBy == nil || *mem.ManagedBy != connectionID {
+		return nil
+	}
+	want := make(map[uint]struct{}, len(roles))
+	for _, r := range roles {
+		want[r.ID] = struct{}{}
+	}
+	same := len(mem.TenantRoles) == len(want)
+	for _, r := range mem.TenantRoles {
+		if _, ok := want[r.ID]; !ok {
+			same = false
+		}
+	}
+	if !same {
+		if err := tx.Model(&mem).Association("TenantRoles").Replace(roles); err != nil {
+			return err
+		}
+		*changed = true
+	}
+	if enabled := len(roles) > 0; mem.Enabled != enabled {
+		if err := tx.Model(&mem).Update("enabled", enabled).Error; err != nil {
+			return err
+		}
+		*changed = true
+	}
+	return nil
 }

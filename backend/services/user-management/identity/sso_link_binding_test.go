@@ -5,6 +5,7 @@ package identity
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/url"
 	"sync/atomic"
@@ -30,6 +31,11 @@ func (e *ssoEnv) relinkDuringCallback(t *testing.T, nth int32, newSub string) *a
 	armed.Store(true)
 	t.Cleanup(func() { armed.Store(false) })
 	require.NoError(t, e.db().Callback().Query().Before("gorm:query").Register("test:relink-during-callback", func(db *gorm.DB) {
+		// Questions asked inside a transaction (the group sync's own link check) are not
+		// counted: the relink is staged between the callback's own steps.
+		if _, inTx := db.Statement.ConnPool.(*sql.Tx); inTx {
+			return
+		}
 		if !armed.Load() || db.Statement.Table != "iam_identity_links" || fired.Load() {
 			return
 		}
@@ -121,8 +127,9 @@ func TestJitRaceLoserIsHeldToTheLinkedRules(t *testing.T) {
 }
 
 // A login code is ended by a rotation of the identity's session epoch in the minute before it
-// is redeemed, as every sign-in of the identity is. A code from the previous release (no epoch)
-// is not checked.
+// is redeemed, as every sign-in of the identity is. A code from the previous release (neither
+// epoch nor link id) is not checked: that is the rolling-upgrade window ssoCode documents, which
+// closes one code lifetime after the last older pod stops.
 func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -144,8 +151,11 @@ func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
 				require.NoError(t, err)
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(entry.Value(), &fields))
+				// The previous release writes neither field.
 				require.NotEmpty(t, fields["epoch"], "a new code carries the epoch")
+				require.NotZero(t, fields["link_id"], "a new code carries the link")
 				delete(fields, "epoch")
+				delete(fields, "link_id")
 				raw, err := json.Marshal(fields)
 				require.NoError(t, err)
 				_, err = e.m.ssoCodesKV.Put(l.Code, raw)
@@ -330,4 +340,131 @@ func TestLinkFlowEndsWithTheSessionThatBeganIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mappedPat links pat (no membership yet) on acme-idp and maps the provider group "ops" to a
+// role in acme, so a sign-in that reaches the group sync creates a managed membership.
+func (e *ssoEnv) mappedPat(t *testing.T) {
+	t.Helper()
+	e.tenantRole(t, "viewer", "device:read")
+	e.mapping(t, "acme-idp", "acme", "ops", "viewer")
+	e.idpGroups("ops")
+	e.ssoIdentity(t, linkedEmail, "acme-idp", "sub-pat")
+}
+
+// A refused callback changes no membership: a relink before the groups are applied leaves
+// pat with no managed membership, where the unchanged sign-in creates one.
+func TestRefusedCallbackChangesNoMembership(t *testing.T) {
+	t.Run("control", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.mappedPat(t)
+		e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+		require.NotNil(t, e.membership(t, linkedEmail, "acme"), "control: the group sync created the membership")
+	})
+	t.Run("relinked before the groups", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.mappedPat(t)
+		fired := e.relinkDuringCallback(t, 2, "sub-new")
+		l, _, _, _ := e.signIn(t, "acme-idp", "sub-pat", linkedEmail)
+		require.True(t, fired.Load())
+		e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkRequired)
+		require.Nil(t, e.membership(t, linkedEmail, "acme"), "a refused sign-in's groups were applied")
+	})
+}
+
+// The group sync commits a tenant's change only while the link the sign-in was resolved
+// through stands: checked inside the membership transaction, so an unlink that wins the race
+// rolls the change back rather than following it.
+func TestGroupSyncCommitsOnlyOnAStandingLink(t *testing.T) {
+	for name, unlink := range map[string]bool{"control": false, "unlinked": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			ctx := context.Background()
+			e.mappedPat(t)
+			conn := e.reloadConn(t, "acme-idp")
+			id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+			require.NoError(t, err)
+			link, err := e.store.LinkBySubject(ctx, conn.ID, "sub-pat")
+			require.NoError(t, err)
+			mappings, err := e.store.ListIdpRoleMappings(ctx, conn.ID)
+			require.NoError(t, err)
+			if unlink {
+				ok, err := e.m.UnlinkIdentity(ctx, linkedEmail, "acme-idp")
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			err = e.m.syncSsoMemberships(ctx, conn, id, link, map[string]struct{}{"ops": {}}, mappings)
+			if unlink {
+				require.ErrorIs(t, err, iam.ErrIdentityLinkGone)
+				require.Nil(t, e.membership(t, linkedEmail, "acme"), "a sync through a removed link committed")
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, e.membership(t, linkedEmail, "acme"))
+			}
+		})
+	}
+}
+
+// A provisioned sign-in rests on the link it INSERTED. Here, right after provisioning, the
+// new link is removed and the same external subject is linked to another identity: the
+// sign-in must not come out as that other identity.
+func TestJitSignInRestsOnTheInsertedLink(t *testing.T) {
+	e := newSsoEnv(t)
+	e.tenantRole(t, "viewer", "device:read")
+	e.jit(t, "acme-idp", true, "viewer")
+	const nia = "nia@" + ssoTestDomain
+	const other = "other@" + ssoTestDomain
+	e.ssoIdentity(t, other, "", "", "acme")
+	var seen atomic.Int32
+	var fired atomic.Bool
+	require.NoError(t, e.db().Callback().Query().Before("gorm:query").Register("test:jit-relink", func(db *gorm.DB) {
+		// The first link question is the miss that leads to provisioning; the next one comes
+		// after the provisioning transaction has committed.
+		if db.Statement.Table != "iam_identity_links" || fired.Load() || seen.Add(1) != 2 {
+			return
+		}
+		fired.Store(true)
+		ctx := context.Background()
+		ok, err := e.m.UnlinkIdentity(ctx, nia, "acme-idp")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, e.m.LinkIdentity(ctx, other, "acme-idp", "sub-nia"))
+	}))
+	l, verifier, _, _ := e.signIn(t, "acme-idp", "sub-nia", nia)
+	require.True(t, fired.Load(), "the relink was never staged")
+	if l.Code != "" {
+		got, err := e.m.CompleteSso(context.Background(), l.Code, verifier)
+		if err == nil {
+			claims, verr := e.validator.ValidateIdentity(got.IdentityToken)
+			require.NoError(t, verr)
+			require.NotEqual(t, other, claims.Email, "the provisioned sign-in came out as the identity the subject was relinked to")
+		}
+	}
+	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkRequired)
+}
+
+// A redemption re-reads the identity's epoch after recording the session: a rotation in that
+// gap refuses the code instead of minting a token from the epoch it ended.
+func TestSsoRedemptionRefusesAnEpochRotatedWhileRecording(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	l, verifier, _, _ := e.signIn(t, "acme-idp", "sub-pat", linkedEmail)
+	require.NotEmpty(t, l.Code)
+	var seen atomic.Int32
+	var fired atomic.Bool
+	require.NoError(t, e.db().Callback().Query().Before("gorm:query").Register("test:rotate-while-recording", func(db *gorm.DB) {
+		// The redemption's first identity read is the one its checks use; the rotation lands
+		// before the next.
+		if db.Statement.Table != "iam_identities" || fired.Load() || seen.Add(1) != 2 {
+			return
+		}
+		fired.Store(true)
+		id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+		require.NoError(t, err)
+		require.NoError(t, e.store.RotateSessionEpoch(ctx, id))
+	}))
+	_, err := e.m.CompleteSso(ctx, l.Code, verifier)
+	require.True(t, fired.Load(), "the rotation was never staged")
+	require.ErrorIs(t, err, ErrSsoCodeInvalid)
 }
