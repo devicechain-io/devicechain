@@ -595,6 +595,13 @@ jobs:
       - name: upgrade-rig self-test
         run: hack/upgrade-rig.sh selftest
 
+      # The share-link rig's judges against recorded evidence, plus a check that each of its
+      # planted source defects (N2, N4, N6) still applies exactly once to this tree, so an edit
+      # to dashboard-management that stops a plant applying fails here rather than on the next
+      # release candidate's cluster run. Needs no cluster.
+      - name: sharelink-rig self-test
+        run: hack/sharelink-rig.sh selftest
+
       - name: service-token ceiling offline record controls
         run: python3 -I hack/tokceil/test_judge.py
 

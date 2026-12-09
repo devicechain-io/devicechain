@@ -93,11 +93,10 @@
 # upgraded instance refuses S-ROLL by name; `down` + `up` starts again. DC_SHARELINK_RIG_STAGES (e.g.
 # "S-LOG S-HDR") runs a subset while a stage is being worked on; `verdict` still needs every stage.
 #
-# DASHBOARD-MANAGEMENT WRITES NO LINE PER REQUEST. S-LOG's correlation, as specified, wants one
-# correlated line from dashboard-management for every request, and at the time of writing the service
-# logs nothing per public request, so a clean S-LOG is expected to FAIL that judge until it does. That
-# is reported, never hidden: DC_SHARELINK_RIG_DM_REQUEST_LINES=0 judges the ingress lines alone, and
-# the stage mark and the verdict then say WAIVED. The credential search is the same either way.
+# DASHBOARD-MANAGEMENT WRITES NO LINE PER REQUEST, so S-LOG ties each request to its log through the
+# ingress: Traefik's access-log line names, as ServiceAddr, the pod that answered, and that pod's WHOLE
+# log (from its startup line) must be in the capture. A request answered by a pod whose log was not
+# read end to end fails the coverage judge, so the credential search cannot pass over an unread log.
 #
 # ISOLATION. The cluster has its own kubeconfig under the work directory ($HOME/.sharelink-rig) and every
 # kubectl, kind and dcctl call names it; nothing changes another kubeconfig's current context, the shared
@@ -296,15 +295,17 @@ j_no_credential() {
   echo "$label: none of $n needles in $(grep -c '' <<<"$capture") captured lines"
 }
 
-# j_log_coverage <label> <capture> <requests> <need dashboard-management 0|1>: every request
-# ("<id>|<start>|<end>|<status>|<method>|<path suffix>|<client address>", timestamps normalised by
-# norm_ts) has at least one ingress line in its window with its method, path, status and client address
-# (Traefik's JSON access log), and, when asked, at least one dashboard-management line in its window.
+# j_log_coverage <label> <capture> <requests>: every request ("<id>|<start>|<end>|<status>|<method>|
+# <path suffix>|<client address>", timestamps normalised by norm_ts) has an ingress line in its window
+# with its method, path, status and client address (Traefik's JSON access log), and that line names, as
+# ServiceAddr, the pod that answered it. That pod's WHOLE log must be in the capture as source
+# "dm-pod@<pod IP>", from its start: it holds the startup line "Dashboard share links enabled". So
+# each request is tied to a log that was read end to end, not to a window of whichever pods were up.
 j_log_coverage() {
-  local label="$1" capture="${2:-}" reqs="${3:-}" need_dm="${4:-1}" out rc=0
+  local label="$1" capture="${2:-}" reqs="${3:-}" out rc=0
   [[ -n "$capture" ]] || { echo "$label: the capture is empty"; return 1; }
   [[ -n "$reqs" ]] || { echo "$label: no request was recorded"; return 1; }
-  out="$(REQS="$reqs" NEED_DM="$need_dm" awk -F'\t' '
+  out="$(REQS="$reqs" awk -F'\t' '
     function field(t, k) { if (match(t, "\"" k "\":\"[^\"]*\"")) return substr(t, RSTART + length(k) + 4, RLENGTH - length(k) - 5); return "" }
     function num(t, k) { if (match(t, "\"" k "\":[0-9]+")) return substr(t, RSTART + length(k) + 3, RLENGTH - length(k) - 3); return "" }
     function endswith(s, x) { return x != "" && length(s) >= length(x) && substr(s, length(s) - length(x) + 1) == x }
@@ -313,29 +314,42 @@ j_log_coverage() {
       for (i = 1; i <= n; i++) {
         if (R[i] == "") continue
         if (split(R[i], f, "|") != 7 || f[7] == "") { bad_spec = 1; continue }
-        m++; id[m] = f[1]; st[m] = f[2]; en[m] = f[3]; code[m] = f[4]; meth[m] = f[5]; path[m] = f[6]; cl[m] = f[7]; ing[m] = 0; dm[m] = 0
+        m++; id[m] = f[1]; st[m] = f[2]; en[m] = f[3]; code[m] = f[4]; meth[m] = f[5]; path[m] = f[6]; cl[m] = f[7]; ing[m] = 0; pod[m] = ""
       }
     }
     {
       src = $1; ts = $2; text = substr($0, length($1) + length($2) + 3)
+      if (index(src, "dm-pod@") == 1) {
+        ip = substr(src, 8); logged[ip] = 1
+        if (index(text, "Dashboard share links enabled") > 0) started[ip] = 1
+        next
+      }
+      if (src != "ingress") next
       for (j = 1; j <= m; j++) {
         if (ts < st[j] || ts > en[j]) continue
-        if (src == "dashboard-management") dm[j]++
-        if (src == "ingress" && field(text, "RequestMethod") == meth[j] && endswith(field(text, "RequestPath"), path[j]) &&
-            num(text, "DownstreamStatus") == code[j] && field(text, "ClientHost") == cl[j]) ing[j]++
+        if (field(text, "RequestMethod") == meth[j] && endswith(field(text, "RequestPath"), path[j]) &&
+            num(text, "DownstreamStatus") == code[j] && field(text, "ClientHost") == cl[j]) {
+          ing[j]++; a = field(text, "ServiceAddr"); sub(/:[0-9]+$/, "", a)
+          if (pod[j] == "" || pod[j] == "-") pod[j] = (a == "" ? "-" : a)
+        }
       }
     }
     END {
       bad = (m == 0 || bad_spec)
       if (bad_spec) printf "a request spec is incomplete; "
       for (j = 1; j <= m; j++) {
-        printf "%s=%d/%d ", id[j], ing[j], dm[j]
-        if (ing[j] < 1 || (ENVIRON["NEED_DM"] == 1 && dm[j] < 1)) bad = 1
+        p = pod[j]; v = "ok"
+        if (ing[j] < 1) v = "no-ingress-line"
+        else if (p == "" || p == "-") v = "no-ServiceAddr"
+        else if (!(p in logged)) v = "pod-log-missing"
+        else if (!(p in started)) v = "pod-log-not-from-start"
+        printf "%s=%s@%s ", id[j], v, (p == "" ? "-" : p)
+        if (v != "ok") bad = 1
       }
       exit bad
     }' <<<"$capture")" || rc=$?
-  if ((rc == 0)); then echo "$label: every request has its correlated lines (ingress/dashboard-management): $out"; return 0; fi
-  echo "$label: a request has no correlated line (ingress/dashboard-management per request): ${out:-nothing read}"
+  if ((rc == 0)); then echo "$label: every request has its ingress line and the answering pod's whole log: $out"; return 0; fi
+  echo "$label: a request is not tied to a whole log that was read: ${out:-nothing read}"
   return 1
 }
 
@@ -628,18 +642,22 @@ selftest_judges() {
   st_fail "no needles" j_no_credential "S-LOG" "$cap" ""
   st_fail "a needle too short to mean anything" j_no_credential "S-LOG" "$cap" "A.body=abc"
 
-  # Coverage: one correlated ingress line and one dashboard-management line per request.
+  # Coverage: each request's ingress line names the answering pod, whose whole log was captured.
   local reqs="r200|2026-12-08T10:00:00.000000000Z|2026-12-08T10:00:03.999999999Z|200|POST|/public/graphql|10.244.0.1"
-  st_pass "covered" j_log_coverage "S-LOG" "$cap" "$reqs" 1
-  st_fail_says "no dashboard-management line" "r200=1/0" j_log_coverage "S-LOG" "$(grep -v '^dashboard-management' <<<"$cap")" "$reqs" 1
-  st_pass "dashboard-management waived" j_log_coverage "S-LOG" "$(grep -v '^dashboard-management' <<<"$cap")" "$reqs" 0
-  st_fail_says "another client" "r200=0/1" j_log_coverage "S-LOG" "${cap/10.244.0.1/10.244.0.9}" "$reqs" 1
+  local ccap="${cap/'"DownstreamStatus":200'/'"DownstreamStatus":200,"ServiceAddr":"10.244.1.7:8080"'}"
+  local podlog=$'dm-pod@10.244.1.7\t2026-12-08T09:50:00.000000000Z\t{"message":"Dashboard share links enabled (Preview)."}\ndm-pod@10.244.1.7\t2026-12-08T10:00:01.100000000Z\t{"message":"x"}'
+  st_pass "covered" j_log_coverage "S-LOG" "$ccap"$'\n'"$podlog" "$reqs"
+  st_fail_says "the answering pod's log is missing" "r200=pod-log-missing@10.244.1.7" j_log_coverage "S-LOG" "$ccap" "$reqs"
+  st_fail_says "another pod's log" "pod-log-missing" j_log_coverage "S-LOG" "$ccap"$'\n'"${podlog//10.244.1.7/10.244.1.8}" "$reqs"
+  st_fail_says "the pod's log cut short" "r200=pod-log-not-from-start" j_log_coverage "S-LOG" "$ccap"$'\n'"$(sed -n 2p <<<"$podlog")" "$reqs"
+  st_fail_says "no ServiceAddr" "r200=no-ServiceAddr" j_log_coverage "S-LOG" "$cap"$'\n'"$podlog" "$reqs"
+  st_fail_says "another client" "r200=no-ingress-line" j_log_coverage "S-LOG" "${ccap/10.244.0.1/10.244.0.9}"$'\n'"$podlog" "$reqs"
   # shellcheck disable=SC2001 # a JSON key with quotes reads more plainly in sed than in ${var//}
-  st_fail_says "another status" "r200=0/1" j_log_coverage "S-LOG" "$(sed 's/"DownstreamStatus":200/"DownstreamStatus":404/' <<<"$cap")" "$reqs" 1
-  st_fail_says "outside the window" "r200=0/0" j_log_coverage "S-LOG" "${cap//T10:00:0/T10:01:0}" "$reqs" 1
-  st_fail_says "an incomplete request spec" "incomplete" j_log_coverage "S-LOG" "$cap" "${reqs%|*}|" 1
-  st_fail "an empty capture" j_log_coverage "S-LOG" "" "$reqs" 1
-  st_fail "no requests" j_log_coverage "S-LOG" "$cap" "" 1
+  st_fail_says "another status" "r200=no-ingress-line" j_log_coverage "S-LOG" "$(sed 's/"DownstreamStatus":200/"DownstreamStatus":404/' <<<"$ccap")"$'\n'"$podlog" "$reqs"
+  st_fail_says "outside the window" "r200=no-ingress-line" j_log_coverage "S-LOG" "${ccap//T10:00:0/T10:01:0}"$'\n'"$podlog" "$reqs"
+  st_fail_says "an incomplete request spec" "incomplete" j_log_coverage "S-LOG" "$ccap"$'\n'"$podlog" "${reqs%|*}|"
+  st_fail "an empty capture" j_log_coverage "S-LOG" "" "$reqs"
+  st_fail "no requests" j_log_coverage "S-LOG" "$ccap"$'\n'"$podlog" ""
 
   st_pass "ready" j_pod_ready "old pod" "ready=true restarts=0 phase=Running"
   st_fail_says "N5: crash-looping" "not Ready" j_pod_ready "old pod" "ready=false restarts=3 phase=Running"
@@ -792,8 +810,6 @@ mqtt_node_port="${DC_SHARELINK_RIG_MQTT_NODE_PORT:-31883}"
 # device-management's maxEventFutureSkewSeconds: a link reads a device only from its ownership edge plus
 # this, so readings are published only after it has passed.
 skew_seconds="${DC_SHARELINK_RIG_SKEW_SECONDS:-300}"
-need_dm_lines="${DC_SHARELINK_RIG_DM_REQUEST_LINES:-1}"
-[[ "$need_dm_lines" == 0 || "$need_dm_lines" == 1 ]] || { echo "DC_SHARELINK_RIG_DM_REQUEST_LINES must be 0 or 1" >&2; exit 2; }
 only_stages="${DC_SHARELINK_RIG_STAGES:-}"
 traefik_ns="${DC_SHARELINK_RIG_TRAEFIK_NAMESPACE:-traefik}"
 traefik_deploy="${DC_SHARELINK_RIG_TRAEFIK_DEPLOYMENT:-traefik}"
@@ -1508,6 +1524,22 @@ capture_logs() { # <since epoch> <out>
   for a in dashboard-management user-management device-management event-management; do
     capture_src "$a" "$2" "$since" -n "$namespace" -l "$(selector_of "$namespace" "$a")"
   done
+  capture_dm_pods "$2"
+}
+# capture_dm_pods <out>: the WHOLE log of every dashboard-management pod, from its start, as source
+# "dm-pod@<pod IP>", so the coverage judge can tie the ingress line's ServiceAddr to a log read end to end.
+capture_dm_pods() {
+  local pods name ip
+  pods="$(k -n "$namespace" get pods -l "$(selector_of "$namespace" dashboard-management)" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.podIP}{"\n"}{end}')" ||
+    fail "the dashboard-management pods could not be listed"
+  [[ -n "$pods" ]] || fail "no dashboard-management pod to read"
+  while read -r name ip; do
+    [[ -n "$name" && -n "$ip" ]] || continue
+    k -n "$namespace" logs "$name" -c dashboard-management --timestamps --tail=-1 >"$rig_tmp/cap.raw" ||
+      fail "the whole log of $name could not be read"
+    awk -v s="dm-pod@$ip" '{ i = index($0, " "); if (i == 0) next; print s "\t" substr($0, 1, i - 1) "\t" substr($0, i + 1) }' "$rig_tmp/cap.raw" | norm_ts >>"$1"
+  done <<<"$pods"
 }
 
 # run_browser <link> <calibration path> <out dir>: the shipped viewer, opened at /dash/share.html#<cred>
@@ -1788,19 +1820,16 @@ s_log() {
   stage_begin S-LOG "the credential never appears in a log"
   need_sharing S-LOG
   discover
-  local waived=""
-  [[ "$need_dm_lines" == 1 ]] || { waived="WAIVED dashboard-management-lines-per-request"; warn "DC_SHARELINK_RIG_DM_REQUEST_LINES=0: the per-request dashboard-management lines are NOT required; the stage mark says so"; }
-
   say "Traefik's access log on, JSON, its default field rules (request headers dropped)"
   traefik_accesslog json
   slog_walk clean
-  green "every request is in the ingress and dashboard-management logs" j_log_coverage "S-LOG coverage" "$SLOG_CAP" "$SLOG_REQS" "$need_dm_lines"
+  green "every request has its ingress line and the answering pod's whole log" j_log_coverage "S-LOG coverage" "$SLOG_CAP" "$SLOG_REQS"
   green "the credential is in no log" j_no_credential "S-LOG" "$SLOG_CAP" "$SLOG_NEEDLES"
 
   say "N1: Traefik's access log keeps request headers"
   traefik_accesslog keep
   slog_walk N1
-  green "N1 premise: the ingress logged every request" j_log_coverage "S-LOG coverage (N1)" "$SLOG_CAP" "$SLOG_REQS" 0
+  green "N1 premise: every request is covered" j_log_coverage "S-LOG coverage (N1)" "$SLOG_CAP" "$SLOG_REQS"
   expect_red N1 credential "Traefik keeps request headers" j_no_credential "S-LOG" "$SLOG_CAP" "$SLOG_NEEDLES"
   traefik_accesslog json
 
@@ -1810,13 +1839,13 @@ s_log() {
   dm_restore_to="$(image_of dashboard-management)"
   set_image dashboard-management "$planted_img"
   slog_walk N2
-  green "N2 premise: the ingress logged every request" j_log_coverage "S-LOG coverage (N2)" "$SLOG_CAP" "$SLOG_REQS" 0
+  green "N2 premise: every request is covered" j_log_coverage "S-LOG coverage (N2)" "$SLOG_CAP" "$SLOG_REQS"
   expect_red N2 credential "refused requests logged with their headers" j_no_credential "S-LOG" "$SLOG_CAP" "$SLOG_NEEDLES"
   set_image dashboard-management "$dm_restore_to"
   dm_restore_to=""
   traefik_accesslog restore
-  mark stage-S-LOG "$waived"
-  pass "S-LOG${waived:+ ($waived)}"
+  mark stage-S-LOG
+  pass S-LOG
 }
 
 # hdr <label> <name> <want status> <policy array name>: the status and the header policy of one recorded
