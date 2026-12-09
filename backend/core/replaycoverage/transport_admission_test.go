@@ -137,21 +137,14 @@ func TestClientRefusesARequestTheListenerWouldNotRead(t *testing.T) {
 // opened and whatever stage they are in (here none of them gets past the TCP accept); a connection
 // that closes gives its place to the next one.
 func TestListenerBoundsConnections(t *testing.T) {
-	var open, peak, accepted atomic.Int64
+	// Counted by accepts, not by the server's open/closed states: the server reports a closed
+	// connection after its place is already free, so a correct listener can briefly show one
+	// more "open" than it ever held.
+	var accepted atomic.Int64
 	server := &http.Server{Addr: "127.0.0.1:0", Handler: http.NotFoundHandler(),
 		ConnState: func(_ net.Conn, state http.ConnState) {
-			switch state {
-			case http.StateNew:
+			if state == http.StateNew {
 				accepted.Add(1)
-				n := open.Add(1)
-				for {
-					p := peak.Load()
-					if n <= p || peak.CompareAndSwap(p, n) {
-						break
-					}
-				}
-			case http.StateClosed, http.StateHijacked:
-				open.Add(-1)
 			}
 		}}
 	listener, err := Listen(server)
@@ -181,7 +174,6 @@ func TestListenerBoundsConnections(t *testing.T) {
 	require.Eventually(t, func() bool { return accepted.Load() == maxConnections }, 5*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 	require.EqualValues(t, maxConnections, accepted.Load(), "the listener took more connections than its bound")
-	require.LessOrEqual(t, peak.Load(), int64(maxConnections))
 
 	// One closes; one waiting connection takes its place, and no more.
 	mu.Lock()
@@ -190,7 +182,6 @@ func TestListenerBoundsConnections(t *testing.T) {
 	require.Eventually(t, func() bool { return accepted.Load() == maxConnections+1 }, 5*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 	require.EqualValues(t, maxConnections+1, accepted.Load())
-	require.LessOrEqual(t, peak.Load(), int64(maxConnections))
 
 	// A server closed while connections wait for a place stops serving.
 	require.NoError(t, server.Close())

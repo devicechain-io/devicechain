@@ -339,3 +339,37 @@ func TestAStalledDepartureLeavesTheShutdownItsBudget(t *testing.T) {
 	departReplayCoverage(done)
 	require.Less(t, time.Since(start), 50*time.Millisecond)
 }
+
+// An instance with failed-event replay turned off loads no coverage client, even once replay
+// can be activated and whatever is mounted: event-management serves no coverage listener there,
+// and the sources must not wait on a census nothing answers.
+func TestReplayTurnedOffLoadsNoCoverageClient(t *testing.T) {
+	swapStartState(t)
+	savedMs, savedClient, savedLoad := Microservice, coverageClient, loadActivatedCoverageClient
+	t.Cleanup(func() { Microservice, coverageClient, loadActivatedCoverageClient = savedMs, savedClient, savedLoad })
+	Microservice = &core.Microservice{InstanceId: "inst-1"}
+	t.Setenv(rc.EnvEndpoint, "https://ledger:8443")
+	t.Setenv(rc.EnvIdentityDir, t.TempDir())
+	loads := 0
+	loadActivatedCoverageClient = func(string) (*rc.Client, error) {
+		loads++
+		return &rc.Client{}, nil
+	}
+
+	require.NoError(t, loadReplayCoverage())
+	require.Zero(t, loads, "an instance with replay turned off reached the client loader")
+	require.Nil(t, coverageClient)
+
+	var log []string
+	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}}
+	require.NoError(t, startEventSources(context.Background()))
+	require.Nil(t, CoverageHooks)
+	require.Equal(t, []string{"start:http1"}, log)
+
+	// Control: with replay turned on, the loader is reached and its client kept.
+	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = true
+	require.NoError(t, loadReplayCoverage())
+	require.Equal(t, 1, loads)
+	require.NotNil(t, coverageClient)
+	coverageClient = nil
+}
