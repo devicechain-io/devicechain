@@ -53,6 +53,8 @@ POLICY = "tokceil-policy"
 PROVIDER = "tokceil-ai"
 INTEGRATION = "tokceil-lora"
 CONNECTOR = "tokceil-lora-dl"
+SHARE_DEVICE = "tc-share"         # owned by CUSTOMER through a tracked relationship: a share link shows it
+SHARE_OWNS = "tokceil-owns"
 DEVEUI = "70b3d57ed0000001"
 RULE = "tokceil-rule"
 
@@ -178,6 +180,17 @@ def dm(query, variables=None, create=False):
 
 def credential(device):
     return "tc" + derive("credential/" + device, 40)
+
+
+def share_board():
+    """A board a share link can carry: one latest-value card on the customer's device."""
+    return json.dumps({
+        "schemaVersion": 3, "title": "Token-ceiling rig",
+        "canvas": {"grid": {"columns": 12, "gutter": 8}, "breakpoints": {"base": 0}},
+        "widgets": [{"id": "w-temp", "type": "latest-card",
+                     "layout": {"base": {"mode": "grid", "col": 0, "row": 0, "cols": 3, "rows": 2}},
+                     "datasource": {"kind": "device", "deviceToken": SHARE_DEVICE, "measurements": ["temperature"]},
+                     "options": {"measurement": "temperature"}}]})
 
 
 def make_device(device, device_type, aliases=None):
@@ -372,6 +385,13 @@ def seed():
        {"r": {"token": CUSTOMER_TYPE}}, create=True)
     dm("mutation($r:CustomerCreateRequest!){createCustomer(request:$r){token}}",
        {"r": {"token": CUSTOMER, "customerTypeToken": CUSTOMER_TYPE}}, create=True)
+    # A share link shows only devices its customer owns through a TRACKED relationship.
+    dm("mutation($r:EntityRelationshipTypeCreateRequest!){createEntityRelationshipType(request:$r){token}}",
+       {"r": {"token": SHARE_OWNS, "name": "Owned by", "tracked": True}}, create=True)
+    make_device(SHARE_DEVICE, SENSOR_TYPE)
+    dm("mutation($r:[EntityRelationshipCreateRequest!]!){createEntityRelationships(requests:$r){token}}",
+       {"r": [{"token": f"{SHARE_DEVICE}-owner", "sourceType": "device", "source": SHARE_DEVICE,
+               "targetType": "customer", "target": CUSTOMER, "relationshipType": SHARE_OWNS}]}, create=True)
     workflow("seed-device-model", True)
 
     idem("notification-management", tenant(),
@@ -520,6 +540,42 @@ def drive(suffix, threshold):
                      {"t": board, "c": CUSTOMER})
         workflow("dash-create-share", shared["shareDashboard"]["token"] == board)
     step("dash-create-share", dashboard)
+
+    # dashboard-management {member:verify} and {share-link:read}: the public share-link path,
+    # wired only when the instance names the rig tenant in shareLinks.tenants (the rig's values
+    # do). Issuing a link asks user-management for the member's standing ({member:verify}) and
+    # device-management whether the customer owns the board's device ({share-link:read}); reading
+    # it through the public endpoint asks device-management again. A credential that names no
+    # link is refused before any peer call, so it shows the endpoint tells the two apart; it
+    # mints nothing. The credential is never printed.
+    def share_link():
+        board = f"tc-link-{suffix}"
+        gql("dashboard-management", tenant(),
+            "mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}",
+            {"r": {"token": board, "definition": share_board()}})
+        version = gql("dashboard-management", tenant(),
+                      "mutation($t:String!){publishDashboard(token:$t){version{version}}}",
+                      {"t": board})["publishDashboard"]["version"]["version"]
+        gql("dashboard-management", tenant(),
+            "mutation($t:String!,$c:String!){shareDashboard(token:$t,anchors:[{kind:CUSTOMER,token:$c}]){token}}",
+            {"t": board, "c": CUSTOMER})
+        issued = gql("dashboard-management", tenant(),
+                     "mutation($i:DashboardShareLinkInput!){createDashboardShareLink(input:$i){link{id} credential}}",
+                     {"i": {"dashboardToken": board, "customerToken": CUSTOMER, "version": version,
+                            "expiresInSeconds": 3600}})["createDashboardShareLink"]
+        cred = issued["credential"]
+        workflow("dash-share-link-issue", cred.startswith("dcsl1_") and bool(issued["link"]["id"]))
+        status, raw = post(url("dashboard-management", "/public/graphql"), b'{"id":"sharedDashboard"}',
+                           {"Authorization": f"Bearer {cred}"})
+        series = 0
+        if status == 200:
+            series = len(json.loads(raw)["data"]["sharedDashboard"]["series"])
+        workflow("dash-share-link-read", status == 200 and series == 1, f"HTTP {status}, {series} series")
+        unknown = "dcsl1_" + base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        status, _ = post(url("dashboard-management", "/public/graphql"), b'{"id":"sharedDashboard"}',
+                         {"Authorization": f"Bearer {unknown}"})
+        workflow("dash-share-link-refused", status == 404, f"HTTP {status} for a credential that names no link")
+    step("dash-share-link", share_link)
 
     # update-management {tenant:read} (write gate) and {device:read} (profile checker).
     def artifact():
