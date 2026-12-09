@@ -1,0 +1,35 @@
+---
+section: whats-new
+---
+
+## en
+
+- **Up to two token checks per tenant at once.** Before resolving an event, device-management confirms
+  that the sending device still holds its token. Each pod ran at most one such database read per
+  tenant at a time, so under load a busy tenant's events queued behind that read. A pod now runs
+  up to two per tenant, and its reads across all tenants are capped by its resolver count and by the
+  headroom in its database connection pool. The guarantee is
+  unchanged: every check is answered by a read that started after the check was made, so an event
+  from a deleted or retokened device is still refused, and a read that fails or times out never
+  confirms a token. There is no setting to change.
+
+## es
+
+- **Hasta dos comprobaciones de token por inquilino a la vez.** Antes de resolver un evento,
+  device-management confirma que el dispositivo emisor aún posee su token. Cada pod ejecutaba como
+  máximo una de esas lecturas de base de datos por inquilino a la vez, de modo que, bajo carga, los
+  eventos de un inquilino activo esperaban en cola detrás de esa lectura. Ahora un pod ejecuta hasta
+  dos por inquilino, y sus lecturas en total, entre todos los inquilinos, quedan limitadas por su
+  número de resolvedores y por el margen libre de su pool de conexiones a la base de datos. La
+  garantía no cambia: cada comprobación se responde con una lectura que empezó después de hacerse la
+  comprobación, por lo que un evento de un dispositivo eliminado o con un token nuevo se sigue
+  rechazando, y una lectura que falla o agota su tiempo nunca confirma un token. No hay ningún ajuste
+  que cambiar.
+
+## zh-CN
+
+- **每个租户最多同时进行两次令牌检查。** 在解析事件之前，device-management 会确认发送设备仍持有其令牌。
+  过去每个 pod 对每个租户同一时间最多只执行一次这样的数据库读取，因此在负载下，繁忙租户的事件会排队等待该读取。
+  现在每个 pod 对每个租户最多同时执行两次，且所有租户的读取总数受其解析器数量和数据库连接池余量的限制。
+  保证不变：每次检查都由在该检查发起之后才开始的读取来回答，
+  因此来自已删除或已更换令牌的设备的事件仍会被拒绝，而失败或超时的读取永远不会确认令牌。无需修改任何设置。

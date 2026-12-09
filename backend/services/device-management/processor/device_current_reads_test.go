@@ -474,7 +474,6 @@ func spinFor(d time.Duration) {
 func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
 	b.Run("latency-bound/K=1", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 1) })
 	b.Run("latency-bound/K=2", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 2) })
-	b.Run("latency-bound/K=derived", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 0) })
 	const workers, fleet = 10, 20000
 	for _, shape := range []struct{ work, read time.Duration }{
 		{100 * time.Microsecond, 250 * time.Microsecond},
@@ -544,19 +543,12 @@ func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
 // benchmarkLatencyBoundDeviceCurrentReads runs a saturated pod serving one hot tenant.
 // A finite connection pool and blocking, jittered statement latency let reads overlap as
 // they would against a database. The CPU work represents work outside the currency check.
-// k is the tenant's limit, or 0 for the shipped one (derived from the pod's cap). It reports
-// the hot tenant's reads in flight, on average (the statements' summed latency over the run)
-// and at the most.
 func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 	const workers = 10
 	const poolSize = 20
 	connections := make(chan struct{}, poolSize)
-	var statements, inFlight, peak, busy atomic.Int64
+	var statements atomic.Int64
 	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
-		now := inFlight.Add(1)
-		defer inFlight.Add(-1)
-		for p := peak.Load(); now > p && !peak.CompareAndSwap(p, now); p = peak.Load() {
-		}
 		select {
 		case connections <- struct{}{}:
 		case <-ctx.Done():
@@ -565,7 +557,6 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 		defer func() { <-connections }()
 		stmt := statements.Add(1)
 		latency := 2*time.Millisecond + time.Duration(stmt%5)*250*time.Microsecond
-		busy.Add(int64(latency))
 		timer := time.NewTimer(latency)
 		defer timer.Stop()
 		select {
@@ -580,9 +571,7 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 		return tokens, nil
 	}
 	reads := newDeviceCurrentReads(read)
-	if k > 0 {
-		reads.maxPerTenant = k
-	}
+	reads.maxPerTenant = k
 
 	b.ResetTimer()
 	var pool sync.WaitGroup
@@ -604,6 +593,4 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 	b.StopTimer()
 	b.ReportMetric(float64(statements.Load())/float64(b.N), "statements/event")
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "events/s")
-	b.ReportMetric(float64(busy.Load())/float64(b.Elapsed()), "reads-in-flight")
-	b.ReportMetric(float64(peak.Load()), "peak-reads-in-flight")
 }

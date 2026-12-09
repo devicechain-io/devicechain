@@ -26,7 +26,7 @@ type heldTokenReads struct {
 }
 
 func newHeldTokenReads() *heldTokenReads {
-	return &heldTokenReads{token: "tok", started: make(chan heldTokenRead, 32), stop: make(chan struct{})}
+	return &heldTokenReads{token: "tok", started: make(chan heldTokenRead, 8), stop: make(chan struct{})}
 }
 
 func (s *heldTokenReads) read(_ context.Context, tenant string, ids []uint) (map[uint]string, error) {
@@ -92,7 +92,6 @@ func TestDeviceCurrentReadsWaitForNewSnapshotWhenBothSlotsBusy(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2 // a tenant with two slots, both taken
 		device := tenantDevice("acme", 1, "tok")
 
 		first := reads.asyncCheck(t.Context(), device)
@@ -122,7 +121,6 @@ func TestDeviceCurrentReadsAbandonmentRetainsTenantSlot(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2 // a tenant with two slots, both taken
 		device := tenantDevice("acme", 1, "tok")
 
 		first := reads.asyncCheck(t.Context(), device)

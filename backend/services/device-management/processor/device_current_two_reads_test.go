@@ -19,10 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The tests in this file run a tenant with a limit of two reads, where the tests that set
-// maxPerTenant to 1 cannot reach: a tenant with more than one slot and EVERY slot taken. The
-// shipped limit is derived from the pod's cap (deviceCurrentTenantReadCap); two is the smallest
-// limit with that shape, and the behaviour at the limit does not depend on its size.
+// The tests in this file run at the shipped per-tenant limit of two reads, where the tests
+// that set maxPerTenant to 1 cannot reach: a tenant with BOTH slots taken.
 
 // With both of a tenant's slots held by abandoned reads there is no live read to wait on, so
 // its next check fails at once and starts no statement. Another tenant still reads, and the
@@ -32,7 +30,7 @@ func TestBothAbandonedTenantSlotsFailItsChecksWithoutAStatement(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2
+		require.Equal(t, 2, reads.maxPerTenant)
 		device := tenantDevice("acme", 1, "tok")
 
 		var held []heldTokenRead
@@ -72,7 +70,6 @@ func TestCancelledChecksWithBothTenantSlotsBusy(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2
 		device := tenantDevice("acme", 1, "tok")
 
 		leaderCtx, cancelLeader := context.WithCancel(t.Context())
@@ -114,7 +111,6 @@ func TestQueuedChecksBatchIntoTheNextFreeSlot(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2
 
 		first := reads.asyncCheck(t.Context(), tenantDevice("acme", 1, "tok"))
 		a := source.next(t, "acme", 1)
@@ -167,7 +163,6 @@ func TestAFailedBatchBesideALiveRead(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
-		reads.maxPerTenant = 2
 
 		first := reads.asyncCheck(t.Context(), tenantDevice("acme", 1, "tok"))
 		a := source.next(t, "acme", 1)
@@ -225,16 +220,8 @@ func TestDeviceCurrentReadCap(t *testing.T) {
 	}
 }
 
-// A tenant's limit is the pod's cap less the slot kept for other tenants, never below one read.
-func TestDeviceCurrentTenantReadCap(t *testing.T) {
-	for podCap, want := range map[int]int{1: 1, 2: 1, 3: 2, 10: 9, 16: 15, 64: 63} {
-		require.Equal(t, want, deviceCurrentTenantReadCap(podCap), "pod cap %d", podCap)
-	}
-}
-
 // The processor applies the cap of the resolver pool and the database pool it was configured
 // with to its token-current reads, defaulting either when it was not given one.
-// Each tenant's limit is derived from that cap.
 func TestTheProcessorCapsItsTokenReadsByItsPools(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -248,7 +235,6 @@ func TestTheProcessorCapsItsTokenReadsByItsPools(t *testing.T) {
 			WithConnectionPool(dcconfig.MicroserviceDatastoreConfiguration{MaxOpenConnections: 11})}, 7},
 		{"the default pool binds", []InboundOption{WithResolvers(19)}, 16},
 		{"few resolvers", []InboundOption{WithResolvers(3)}, 3},
-		{"one resolver", []InboundOption{WithResolvers(1)}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
@@ -257,7 +243,6 @@ func TestTheProcessorCapsItsTokenReadsByItsPools(t *testing.T) {
 			iproc := NewInboundEventsProcessor(ms, nil, nil, nil, core.NewNoOpLifecycleCallbacks(), nil,
 				config.AuthModeOptional, time.Minute, NewResolveMetrics(ms), opts...)
 			require.Equal(t, tc.want, iproc.DeviceCurrentReadCap())
-			require.Equal(t, max(1, tc.want-1), iproc.deviceCurrentReads.maxPerTenant)
 		})
 	}
 }
