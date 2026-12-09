@@ -139,7 +139,7 @@ variable "image" {
     default install runs.
   EOT
   type        = string
-  default     = "cgr.dev/chainguard/minio:latest@sha256:482c1279e6609a7e874c2e95f9de0968b33573c26cd12cf966fd343be0b83589"
+  default     = "cgr.dev/chainguard/minio:latest@sha256:a297e7c5e7f9f28dc7915cccf952f9a0acda26a1e22f667a502b1c751eee7096"
 }
 
 variable "buckets" {
