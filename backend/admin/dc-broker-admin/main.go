@@ -53,7 +53,7 @@ func main() {
 	log.Logger = zerolog.New(os.Stderr).With().Timestamp().Str("area", "broker-admin").Logger()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout); err != nil {
+	if err := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "dc-broker-admin: %v\n", err)
 		os.Exit(1)
 	}
@@ -98,9 +98,11 @@ const (
 // holds an empty string sets the variable to "", which getenv cannot tell from unset: deciding on
 // the three Secret values alone read an enabled Preview whose Secret was emptied as off, and the
 // hook then skipped the Preview's reconcile and succeeded. With the switch set, all three must hold
-// a value. Without it, none may: a login with no switch is a broken render too.
-func parseMQTT5Activation(getenv func(string) string) (*mqtt5Activation, error) {
-	switchValue := getenv(envMQTT5Preview)
+// a value. Without it, none may: a login with no switch is a broken render too. The switch is read
+// by PRESENCE: one present but empty is a malformed Job, refused like any value but "enabled".
+func parseMQTT5Activation(lookupenv func(string) (string, bool)) (*mqtt5Activation, error) {
+	getenv := valueOf(lookupenv)
+	switchValue, switchPresent := lookupenv(envMQTT5Preview)
 	a := &mqtt5Activation{getenv(envMQTT5Generation), getenv(envMQTT5OpsUser), getenv(envMQTT5OpsPassword)}
 	var set, empty []string
 	for _, v := range []struct{ name, value string }{
@@ -113,9 +115,9 @@ func parseMQTT5Activation(getenv func(string) string) (*mqtt5Activation, error) 
 		}
 	}
 	switch {
-	case switchValue == "" && len(set) == 0:
+	case !switchPresent && len(set) == 0:
 		return nil, nil
-	case switchValue == "":
+	case !switchPresent:
 		return nil, fmt.Errorf("%s set but %s is not: the MQTT 5 Preview's activation is all or nothing, so this "+
 			"is a broken render, not a Preview that is off", strings.Join(set, ", "), envMQTT5Preview)
 	case switchValue != mqtt5PreviewEnabled:
@@ -130,7 +132,15 @@ func parseMQTT5Activation(getenv func(string) string) (*mqtt5Activation, error) 
 	return a, nil
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
+// valueOf reads the environment the way os.Getenv does: an unset variable is "".
+func valueOf(lookupenv func(string) (string, bool)) func(string) string {
+	return func(k string) string {
+		v, _ := lookupenv(k)
+		return v
+	}
+}
+
+func run(ctx context.Context, args []string, lookupenv func(string) (string, bool), out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: dc-broker-admin reconcile --areas a,b,c | version")
 	}
@@ -139,17 +149,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		fmt.Fprintf(out, "dc-broker-admin %s (commit %s)\n", version, gitCommit)
 		return nil
 	case "reconcile":
-		r, err := parseReconcile(args[1:], getenv)
+		r, err := parseReconcile(args[1:], lookupenv)
 		if err != nil {
 			return err
 		}
-		return r.run(ctx, getenv, out)
+		return r.run(ctx, valueOf(lookupenv), out)
 	default:
 		return fmt.Errorf("unknown command %q (known: reconcile, version)", args[0])
 	}
 }
 
-func parseReconcile(args []string, getenv func(string) string) (*reconcileRun, error) {
+func parseReconcile(args []string, lookupenv func(string) (string, bool)) (*reconcileRun, error) {
+	getenv := valueOf(lookupenv)
 	fs := flag.NewFlagSet("reconcile", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	r := &reconcileRun{}
@@ -173,7 +184,7 @@ func parseReconcile(args []string, getenv func(string) string) (*reconcileRun, e
 	if len(r.areas) == 0 {
 		return nil, errors.New("--areas is empty: there is nothing to reconcile for an installation with no areas")
 	}
-	mqtt5, err := parseMQTT5Activation(getenv)
+	mqtt5, err := parseMQTT5Activation(lookupenv)
 	if err != nil {
 		return nil, err
 	}

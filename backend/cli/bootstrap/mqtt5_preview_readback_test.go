@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -666,4 +667,36 @@ func TestTheDeployedMQTT5GenerationIsReadFromThisInstancesGrants(t *testing.T) {
 		`"$MQTT5.API.STREAM.INFO.KV_prod_mqtt5-workers-g7", "$KV.prod_mqtt5-workers-g12.workers.*"`
 	require.Equal(t, []string{"12", "7"}, deployedMQTT5Generations("prod", conf))
 	require.Empty(t, deployedMQTT5Generations("prod", `"$KV.xprod_mqtt5-workers-g9.workers.*"`))
+}
+
+// 🔴 A PARTIAL RESTORE CAN MIX GENERATIONS ACROSS GRANTS. The heartbeat grant alone would read a
+// configuration holding generation 5's heartbeat grant beside generation 6's queue grants as
+// generation 5. Every Preview resource a grant names is read, so the mix is reported, and refused.
+func TestTheDeployedMQTT5GenerationIsReadFromEveryPreviewGrant(t *testing.T) {
+	st := aWritableState()
+	st.Instance = "prod"
+	st.Values[mqtt5PreviewGenerationValue] = "6"
+	six := previewBrokerConfigMap(t, "prod", st).Data["nats.conf"]
+	require.Equal(t, []string{"6"}, deployedMQTT5Generations("prod", six), "a whole generation reads as itself")
+
+	mixed := strings.ReplaceAll(six, "$KV.prod_mqtt5-workers-g6.", "$KV.prod_mqtt5-workers-g5.")
+	require.NotEqual(t, six, mixed, "the premise: the heartbeat grant was rewritten")
+	require.Equal(t, []string{"5", "6"}, deployedMQTT5Generations("prod", mixed))
+}
+
+// The upgrade over a partly restored broker configuration: generation 5's Secrets and passwords,
+// generation 5's heartbeat grant, generation 6's queue grants. Nothing reads it as generation 5.
+func TestAnUpgradeRefusesABrokerConfigurationOfMixedPreviewGenerations(t *testing.T) {
+	requirePreviewUpgradeRefusal(t, UpgradeOptions{}, func(c *fake.Clientset, written *State) {
+		six := aWritableState()
+		six.Instance = written.Instance
+		for k, v := range written.Values {
+			six.Values[k] = v
+		}
+		six.Values[mqtt5PreviewGenerationValue] = "6"
+		cm := previewBrokerConfigMap(t, written.Instance, six)
+		cm.Data["nats.conf"] = strings.ReplaceAll(cm.Data["nats.conf"], "$KV.prod_mqtt5-workers-g6.", "$KV.prod_mqtt5-workers-g5.")
+		require.NoError(t, c.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), cm,
+			InstanceNamespace(written.Instance)))
+	}, "grants several MQTT 5 Preview generations (5, 6)")
 }

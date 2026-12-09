@@ -21,7 +21,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 )
 
-func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+// env is an environment holding exactly m: a key present with "" is set, not unset.
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
 
 func TestArgumentsAreRefusedWithAMessageThatSaysWhat(t *testing.T) {
 	var out bytes.Buffer
