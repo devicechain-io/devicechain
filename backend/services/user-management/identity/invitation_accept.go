@@ -82,7 +82,9 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 			}
 			return nil, err
 		}
-		rec, err := m.loadSession(claims.SessionID, who.Email)
+		// A single sign-on that has ended (its link removed, its connection disabled, its
+		// ceiling passed) is refused here, before the transaction changes anything.
+		rec, err := m.standingSession(ctx, claims.SessionID, who)
 		if err != nil {
 			if errors.Is(err, errSessionEnded) {
 				return nil, ErrInvalidToken

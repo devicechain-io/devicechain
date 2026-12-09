@@ -59,6 +59,9 @@ func (m *Manager) mfaIdentity(ctx context.Context, identityToken string) (*iam.I
 		return nil, ErrInvalidToken
 	}
 	id, err := m.sessionIdentity(ctx, claims.Email, claims.SessionEpoch, claims.SessionID)
+	if err == nil {
+		_, err = m.standingSession(ctx, claims.SessionID, id)
+	}
 	if err != nil {
 		if errors.Is(err, errSessionEnded) {
 			return nil, sessionRefusal(err)
