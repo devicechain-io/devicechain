@@ -6,6 +6,7 @@ package evidenceexport
 import (
 	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +164,17 @@ func TestAGETWithABodyIsRefusedWithoutWaitingForIt(t *testing.T) {
 	// Control: the same request without a body is served over the same server.
 	if resp := exchange(""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("control: GET without a body = %d", resp.StatusCode)
+	} else {
+		_, _ = io.Copy(io.Discard, resp.Body)
+	}
+	// The control's handler releases its staged file just after the response is written, so
+	// the client can see the response first. Wait for that release, so the check at the end
+	// measures only the refused requests.
+	for deadline := time.Now().Add(2 * time.Second); h.spool.live.Load() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("control: %d staged files still held after the download", h.spool.live.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	asked, _ := h.standing.calls()
 	statuses, _ := h.source.calls()
