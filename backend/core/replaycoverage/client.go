@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -60,6 +61,7 @@ type Client struct {
 	dir      string
 	instance string
 	owner    Owner
+	replica  Replica
 }
 
 // LoadActivatedClient is how an owner loads its client at startup. It returns nil (and the owner
@@ -99,7 +101,11 @@ func NewClient(endpoint, dir, instance string) (*Client, error) {
 		dir == "" || instance == "" {
 		return nil, errors.New("invalid replay coverage endpoint, identity directory or instance")
 	}
-	c := &Client{endpoint: "https://" + u.Host, dir: dir, instance: instance}
+	replica, err := thisReplica()
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{endpoint: "https://" + u.Host, dir: dir, instance: instance, replica: replica}
 	_, _, owner, err := c.load(time.Now())
 	if err != nil {
 		return nil, err
@@ -110,6 +116,35 @@ func NewClient(endpoint, dir, instance string) (*Client, error) {
 
 // Owner is the route owner this client authenticates as.
 func (c *Client) Owner() Owner { return c.owner }
+
+// Replica is the replica this client's census and departure speak for: this process. A process
+// builds one client, at startup.
+func (c *Client) Replica() Replica { return c.replica }
+
+// lastIncarnation keeps the incarnations this process hands out strictly increasing, whatever
+// the clock's resolution.
+var lastIncarnation atomic.Int64
+
+// thisReplica names this process: the pod's hostname, and the time the client was built.
+func thisReplica() (Replica, error) {
+	name, err := os.Hostname()
+	if err != nil {
+		return Replica{}, fmt.Errorf("replay coverage: this replica has no name: %w", err)
+	}
+	incarnation := time.Now().UnixNano()
+	for {
+		last := lastIncarnation.Load()
+		incarnation = max(incarnation, last+1)
+		if lastIncarnation.CompareAndSwap(last, incarnation) {
+			break
+		}
+	}
+	replica := Replica{Name: name, Incarnation: incarnation}
+	if err := replica.Validate(); err != nil {
+		return Replica{}, err
+	}
+	return replica, nil
+}
 
 func (c *Client) load(now time.Time) (tls.Certificate, *x509.CertPool, Owner, error) {
 	// A mount that cannot be read now (mid-rotation, say) is an outage: the call retries it.
@@ -165,8 +200,10 @@ func (c *Client) InvalidateStream(ctx context.Context, tenant, stream string) (i
 	return c.call(ctx, PathInvalidateStream, tenant, InvalidateStreamRequest{Tenant: tenant, Stream: stream})
 }
 
-// Census restates this owner's complete route set for the tenant (at startup, and after anything
-// that may have changed routes without the hook). An empty set retires every route the owner had.
+// Census restates the complete route set THIS REPLICA serves for the tenant: at startup, before
+// it serves anything, and again at least every RenewEvery to renew its lease (ReplicaLease). The
+// owner's inventory is the union of its replicas' sets, so a census never retires a route another
+// replica still declares; an empty set declares nothing for this replica.
 func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int64, error) {
 	if len(routes) > MaxCensusRoutes {
 		return 0, fmt.Errorf("%w: a census lists at most %d routes", ErrInvalidRoute, MaxCensusRoutes)
@@ -178,7 +215,17 @@ func (c *Client) Census(ctx context.Context, tenant string, routes []Route) (int
 		}
 		wire = append(wire, wireRoute(route))
 	}
-	return c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Routes: wire})
+	return c.call(ctx, PathCensus, tenant, CensusRequest{Tenant: tenant, Replica: c.replica.Name,
+		Incarnation: c.replica.Incarnation, Routes: wire})
+}
+
+// Depart withdraws this replica's census for the tenant. Call it only AFTER the replica has
+// stopped serving every route it declared (at shutdown, once its sources are stopped): the routes
+// no other replica declares leave the inventory with it. A replica that never departs is held
+// until its lease runs out, and then blocks its owner's coverage (see ReplicaLease).
+func (c *Client) Depart(ctx context.Context, tenant string) (int64, error) {
+	return c.call(ctx, PathDepart, tenant, DepartRequest{Tenant: tenant, Replica: c.replica.Name,
+		Incarnation: c.replica.Incarnation})
 }
 
 func (c *Client) call(ctx context.Context, path, tenant string, body any) (int64, error) {

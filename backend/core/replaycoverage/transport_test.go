@@ -32,12 +32,13 @@ import (
 const testInstance = "dc"
 
 type ledgerCall struct {
-	Op     string
-	Tenant string
-	Owner  Owner
-	Route  Route
-	Key    string
-	Routes []Route
+	Op      string
+	Tenant  string
+	Owner   Owner
+	Route   Route
+	Key     string
+	Routes  []Route
+	Replica Replica
 }
 
 // fakeLedger validates like the real ledger does (Route.Validate on the route as the transport
@@ -85,7 +86,8 @@ func (l *fakeLedger) InvalidateStream(ctx context.Context, owner Owner, stream s
 	return l.record(ctx, ledgerCall{Op: "stream", Owner: owner, Key: stream})
 }
 
-func (l *fakeLedger) Census(ctx context.Context, owner Owner, routes []Route) (int64, error) {
+func (l *fakeLedger) Census(ctx context.Context, owner Owner, replica Replica, routes []Route) (int64, error) {
+	// The replica is recorded as received: refusing a request without one is the transport's job.
 	for _, r := range routes {
 		if r.Owner != owner {
 			return 0, fmt.Errorf("%w: foreign route in census", ErrInvalidRoute)
@@ -94,7 +96,12 @@ func (l *fakeLedger) Census(ctx context.Context, owner Owner, routes []Route) (i
 			return 0, err
 		}
 	}
-	return l.record(ctx, ledgerCall{Op: "census", Owner: owner, Routes: routes})
+	return l.record(ctx, ledgerCall{Op: "census", Owner: owner, Routes: routes, Replica: replica})
+}
+
+func (l *fakeLedger) Depart(ctx context.Context, owner Owner, replica Replica) (int64, error) {
+	// The replica is recorded as received: refusing a request without one is the transport's job.
+	return l.record(ctx, ledgerCall{Op: "depart", Owner: owner, Replica: replica})
 }
 
 func (l *fakeLedger) recorded() []ledgerCall {
@@ -233,7 +240,7 @@ var (
 	dmAuth = Route{Owner: OwnerDeviceManagement, Key: "binding/x509", Class: ClassDeviceAuth}
 )
 
-// The owner the ledger acts for is the certificate's, for all four operations, and every call is
+// The owner the ledger acts for is the certificate's, for every operation, and every call is
 // scoped to exactly the tenant it names.
 func TestOwnerAndTenantComeFromTheCertificateAndTheRequest(t *testing.T) {
 	r := newRig(t)
@@ -254,14 +261,56 @@ func TestOwnerAndTenantComeFromTheCertificateAndTheRequest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = dm.Census(ctx, "acme", []Route{dmAuth})
 	require.NoError(t, err)
+	_, err = es.Depart(ctx, "acme")
+	require.NoError(t, err)
 
 	require.Equal(t, []ledgerCall{
 		{Op: "invalidate", Tenant: "acme", Owner: OwnerEventSources, Route: esMQTT},
 		{Op: "invalidate", Tenant: "beta", Owner: OwnerDeviceManagement, Route: dmAuth},
 		{Op: "retire", Tenant: "acme", Owner: OwnerEventSources, Key: "listener/old"},
 		{Op: "stream", Tenant: "acme", Owner: OwnerDeviceManagement, Key: "events-1"},
-		{Op: "census", Tenant: "beta", Owner: OwnerEventSources, Routes: []Route{esMQTT}},
-		{Op: "census", Tenant: "acme", Owner: OwnerDeviceManagement, Routes: []Route{dmAuth}},
+		{Op: "census", Tenant: "beta", Owner: OwnerEventSources, Routes: []Route{esMQTT}, Replica: es.Replica()},
+		{Op: "census", Tenant: "acme", Owner: OwnerDeviceManagement, Routes: []Route{dmAuth}, Replica: dm.Replica()},
+		{Op: "depart", Tenant: "acme", Owner: OwnerEventSources, Replica: es.Replica()},
+	}, r.ledger.recorded())
+}
+
+// A census and a departure speak for one replica: this process, named by its host and a start
+// that later processes exceed. The wire must carry it, and a request without it is refused before
+// the ledger.
+func TestCensusAndDepartureNameTheReplica(t *testing.T) {
+	r := newRig(t)
+	es := r.client(t, OwnerEventSources)
+	host, err := os.Hostname()
+	require.NoError(t, err)
+	require.Equal(t, host, es.Replica().Name)
+	require.NoError(t, es.Replica().Validate())
+	later := r.client(t, OwnerEventSources)
+	require.Greater(t, later.Replica().Incarnation, es.Replica().Incarnation, "a later process has a later incarnation")
+
+	esCert := r.ownerCA.issue(t, []string{identityURI(string(OwnerEventSources))})
+	for name, body := range map[string]string{
+		"census without a replica":     `{"tenant":"acme","routes":[]}`,
+		"census without incarnation":   `{"tenant":"acme","replica":"pod-a","routes":[]}`,
+		"census with a malformed name": `{"tenant":"acme","replica":"pod a","incarnation":1,"routes":[]}`,
+		"census before 1970":           `{"tenant":"acme","replica":"pod-a","incarnation":-1,"routes":[]}`,
+	} {
+		require.Equal(t, http.StatusBadRequest, r.raw(t, &esCert, PathCensus, body), name)
+	}
+	for name, body := range map[string]string{
+		"departure without a replica":   `{"tenant":"acme"}`,
+		"departure without incarnation": `{"tenant":"acme","replica":"pod-a"}`,
+		"departure naming an owner":     `{"tenant":"acme","owner":"device-management","replica":"pod-a","incarnation":1}`,
+	} {
+		require.Equal(t, http.StatusBadRequest, r.raw(t, &esCert, PathDepart, body), name)
+	}
+	require.Empty(t, r.ledger.recorded())
+	// The negative control: the same requests with a replica are taken.
+	require.Equal(t, http.StatusOK, r.raw(t, &esCert, PathCensus, `{"tenant":"acme","replica":"pod-a","incarnation":1,"routes":[]}`))
+	require.Equal(t, http.StatusOK, r.raw(t, &esCert, PathDepart, `{"tenant":"acme","replica":"pod-a","incarnation":1}`))
+	require.Equal(t, []ledgerCall{
+		{Op: "census", Tenant: "acme", Owner: OwnerEventSources, Routes: []Route{}, Replica: Replica{Name: "pod-a", Incarnation: 1}},
+		{Op: "depart", Tenant: "acme", Owner: OwnerEventSources, Replica: Replica{Name: "pod-a", Incarnation: 1}},
 	}, r.ledger.recorded())
 }
 
@@ -279,13 +328,13 @@ func TestAnOwnerCannotActForAnotherOwner(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, r.raw(t, &dmCert, PathInvalidateRoute,
 		`{"tenant":"acme","route":{"owner":"event-sources","key":"listener/x","class":"integration"}}`))
 	require.Equal(t, http.StatusBadRequest, r.raw(t, &dmCert, PathCensus,
-		`{"tenant":"acme","owner":"event-sources","routes":[]}`))
+		`{"tenant":"acme","owner":"event-sources","replica":"pod-a","incarnation":1,"routes":[]}`))
 	// A provable class of another owner, sent by device-management, is judged as
 	// device-management's declaration and refused.
 	require.Equal(t, http.StatusBadRequest, r.raw(t, &dmCert, PathInvalidateRoute,
 		`{"tenant":"acme","route":{"key":"listener/mqtt","class":"device-mqtt"}}`))
 	require.Equal(t, http.StatusBadRequest, r.raw(t, &dmCert, PathCensus,
-		`{"tenant":"acme","routes":[{"key":"listener/mqtt","class":"device-mqtt"}]}`))
+		`{"tenant":"acme","replica":"pod-a","incarnation":1,"routes":[{"key":"listener/mqtt","class":"device-mqtt"}]}`))
 	// The same request from event-sources is accepted: the refusal is the caller, not the body.
 	esCert := r.ownerCA.issue(t, []string{identityURI(string(OwnerEventSources))})
 	require.Equal(t, http.StatusOK, r.raw(t, &esCert, PathInvalidateRoute,
@@ -475,7 +524,7 @@ func TestCensusIsBounded(t *testing.T) {
 	require.NotErrorIs(t, err, ErrUnavailable)
 
 	var body bytes.Buffer
-	body.WriteString(`{"tenant":"acme","routes":[`)
+	body.WriteString(`{"tenant":"acme","replica":"pod-a","incarnation":1,"routes":[`)
 	for i := range routes {
 		if i > 0 {
 			body.WriteString(",")
