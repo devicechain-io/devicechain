@@ -699,12 +699,17 @@ mutation {
 
 ## Public dashboard share links {#public-dashboard-share-links}
 
-Public dashboard share links are a v1.14 Preview, available through the API and off by default. An operator turns them on for named tenants by
-setting `DC_DASHBOARD_SHARE_LINK_TENANTS` (a comma-separated list of tenant tokens) on the
-dashboard-management service, for example through `functionalAreas.dashboard-management.extraEnv`.
+Public dashboard share links are a v1.14 Preview, available through the API and off by default.
+With `dcctl`, set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list of
+tenant tokens in your `--values` file and apply it with `dcctl upgrade --values`. Include any
+existing overrides in that file. With Helm directly, you can also set `DC_DASHBOARD_SHARE_LINK_TENANTS`
+as a comma-separated list through `functionalAreas.dashboard-management.extraEnv`. Follow the
+[trusted proxy and TCP 8082 requirements](../deployment/releases-and-upgrades.md#v1140-before-upgrade)
+before enabling the feature.
+
 A tenant administrator can issue a read-only link for a customer the dashboard is already shared
-with. Anyone with the link can view the shared dashboard and its eligible device readings
-without signing in.
+with. Anyone with the link can open `/dash/share.html#<credential>` and view the dashboard and its
+eligible device readings without signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
 
 Turn share links on only after the upgrade to v1.14 has finished on every pod, and not in the same upgrade: a v1.13 dashboard-management pod that re-saves a dashboard's audience can silently end its links.
 

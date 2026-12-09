@@ -543,20 +543,19 @@ dcctl bootstrap local devicechain
   `functionalAreas.dashboard-management.extraEnv` 设置；`dcctl --values` 覆盖文件不接受 `extraEnv`。
 - **仪表板公开分享链接需要配置受信任的代理。** 当 `DC_DASHBOARD_SHARE_LINK_TENANTS`
   列出任何租户时，如果未设置 `infrastructure.http.trustedProxies`，dashboard-management
-  将拒绝启动，因为否则入口控制器后面的所有查看者会共用同一份请求配额。该列表必须覆盖入口控制器以及其前面
+  将拒绝启动，因为否则公开查看器在每个副本上按来源计算的请求配额会以入口代理的地址为键，通过同一代理到达的所有查看者会共用一份配额。该列表必须覆盖入口控制器以及其前面
   转发客户端地址的任何代理。`dcctl` 优先使用显式给出的 `--trusted-proxies`，并在之后的升级中保留该列表；
   否则根据集群的 Pod 网段设置，无法读取时回退到实例已记录的列表，若也没有，则需要提供
   `--trusted-proxies`。直接使用 Helm 时，请在启用分享链接之前将
   `instance.config.infrastructure.http.trustedProxies` 设置为入口控制器的 CIDR 范围。未启用分享链接的实例不受影响。
-- **dcctl 拒绝含义不明确的实例配置文档。** `dcctl bootstrap` 和 `dcctl upgrade` 现在会在更改实例配置之前，逐个键读取实例配置 Secret 的 `instance` 条目（以及存在时的 `instance-runtime` 条目）；当任一条目在同一对象内重复某个键、以不止一种写法拼写 `infrastructure.messaging.failedEventReplay`（服务匹配键时不区分大小写），或为该设置赋予不是 JSON 布尔值的值时，命令会停止。值为 `true` 同样会被拒绝：本版本中失败事件重放仍然被锁定关闭，试运行也不例外。`dcctl bootstrap` 在取得集群占用并可能已构建本地镜像之后才进行该检查，因此在那里的拒绝不会立刻出现。读取该 Secret 的其他命令（例如 HA 辅助命令）直接解码 `instance` 条目，不执行此检查。dcctl 写入的文档从不会出现这些情况，只有手工编辑或外部提供的 Secret 才可能出现。请删除重复的键或多余的写法，删除非布尔值的重放设置或将其设为 JSON 的 `false`，然后重新运行命令。
-- **已知问题：在默认配置下，每个 device-management 部署持续摄入每秒 20,000 个事件的能力尚未验证。** 在我们基于参考性能形态的测量中，以每秒 20,000 个事件的输入，默认配置可跟上约每秒 17,600 个。将 `resolution.workers` 提高到 16 后可跟上每秒 20,000 个，但关系型数据库余量很小。在默认配置下的持续每秒 20,000 个事件得到验证之前，规划每秒约 17,000 个事件以上的容量时请考虑这一点，并关注可观测性指南中介绍的解析器指标。
+- **dcctl 拒绝含义不明确的实例配置文档。** `dcctl bootstrap` 和 `dcctl upgrade` 现在会在更改实例配置之前，逐个键读取实例配置 Secret 的 `instance` 条目（以及存在时的 `instance-runtime` 条目）；当任一条目在同一对象内重复某个键、以不止一种写法拼写 `infrastructure.messaging.failedEventReplay`（服务匹配键时不区分大小写），或为该设置赋予不是 JSON 布尔值的值时，命令会停止。值为 `true` 同样会被拒绝：本版本中失败事件重放仍然被锁定关闭。`dcctl upgrade --dry-run` 执行同样的检查。`dcctl bootstrap --dry-run` 不执行，因为它只是尽力读取已有的 Secret；正式运行的 `dcctl bootstrap` 在取得集群占用并可能已构建本地镜像之后才进行该检查，因此在那里的拒绝不会立刻出现。`dcctl backup` 执行同样的检查；HA 辅助命令直接解码 `instance` 条目，不执行此检查。dcctl 写入的文档从不会出现这些情况，只有手工编辑或外部提供的 Secret 才可能出现。请删除重复的键或多余的写法，删除非布尔值的重放设置或将其设为 JSON 的 `false`，然后重新运行命令。
 
 #### v1.14.0 新增内容 {#v1140-whats-new}
 
 - **`dcctl backup` 可以挺过集群代理上的消费者领导者选举。** 在集群代理上，代理导出一个流时会向该流的每个消费者询问其状态；如果某个消费者在两秒内没有可达的领导者（例如在代理 Pod 滚动重启期间其领导者正在重新选举），代理就会放弃。此前 `dcctl backup` 会直接失败并报告 `snapshot status: 500 failed to get consumer state`。现在它会在最多十秒内重新请求，且仅在该流的归档尚未写入任何内容时才会这样做。同样的重试也适用于集群代理的 `stream assignment not present in clustered mode` 拒绝，已恢复的流在其分配尚未挂接的短暂时间内可能给出该拒绝。任何其他拒绝，或在已写入归档字节之后才出现的拒绝，仍会使备份失败，并且已经开始的快照尝试可能运行超过十秒。
-- **`dcctl bulk-change evidence` 用于导出和验证签名证据（Preview）。** `export TOKEN --out FILE` 通过 HTTPS 下载（拒绝明文 HTTP；请传入 `--tls`，或使用 `--instance` 从实例的声明中获取该设置）一次批量变更的签名证据，只有当文件完整到达、并且写明了你的租户和该变更时，才会写入 `--out`。`verify FILE --trust TRUST.json --issuer ID --tenant ID [--change TOKEN]` 只读取本地文件，离线检查文件，并且只有在全部检查通过之后才打印它所验证的内容。对于实例运维人员，`initialize` 创建证据签发者，`trust --out FILE` 写出要交给审计人员的公开信任文档；两者都使用身份令牌登录，不选择租户，并且同样要求 HTTPS。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
-- **证据下载拒绝带请求体的请求，并在发送前再次检查授权。** 对 `/api/device-management/bulk-change-evidence` 发出的声明了请求体的 `GET` 会以 HTTP 400 被拒绝，并关闭连接。`dcctl` 和普通 HTTP 客户端不会发送请求体，不受影响。在文件准备期间被移除 `fleet:export-evidence` 授权的成员，现在会收到 `forbidden`，而不是文件。格式错误的变更令牌，或已有下载正在进行的租户，会在任何成员资格检查之前被拒绝；每个租户的成员资格检查在每个 device-management 副本上同时最多进行两个。`dcctl bulk-change evidence verify` 也会拒绝签名时间早于捕获时间的文件。
-- **可以下载已签名的批量变更证据（Preview）。** 拥有整个租户成员资格并持有 `device:read` 和 `fleet:export-evidence` 的人员，可以把一次批量变更的证据下载为一个已签名的文件，供审计人员离线验证。device-management 上的 `bulkChangeEvidenceExport(token)` 查询会检查调用者的资格和该变更的证据状态，并返回其下载路径 `/api/device-management/bulk-change-evidence?token=…`；其 `ready` 标志仅供参考，因为下载时会另外检查签发者是否已初始化、暂存磁盘是否可用且不繁忙。文件取自数据库的同一个一致视图，在发送第一个字节之前就已完整签名并暂存，因此中断的下载永远不会看起来是完整的。代理、服务和有范围限制的成员会被拒绝；令牌签发后被撤销授权的成员同样会被拒绝。`fleet:export-evidence` 已在上一版本中预留，现在开始检查。持有全部权限（`*`）的角色（例如内置的租户管理员）已经拥有它；请把它授予其他需要的人员。
+- **`dcctl bulk-change evidence` 用于导出和验证签名证据（Preview）。** `export TOKEN --out FILE --tenant TENANT` 通过 HTTPS 下载（拒绝明文 HTTP；请传入 `--tls`，或使用 `--instance` 从实例的声明中获取该设置）一次批量变更的签名证据，只有当文件完整到达、并且写明了你的租户和该变更时，才会写入 `--out`。`verify FILE --trust TRUST.json --issuer ID --tenant ID [--change TOKEN]` 只读取本地文件，离线检查文件，并且只有在全部检查通过之后才打印它所验证的内容。对于实例运维人员，`initialize` 创建证据签发者，`trust --out FILE` 写出要交给审计人员的公开信任文档；两者都使用身份令牌登录，不选择租户，并且同样要求 HTTPS。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
+- **证据下载拒绝带请求体的请求，并在发送前再次检查授权。** 对 `/api/device-management/bulk-change-evidence` 发出的声明了请求体的 `GET` 会以 HTTP 400 被拒绝，在 HTTP/1 上还会关闭连接。`dcctl` 和普通 HTTP 客户端不会发送请求体，不受影响。在文件准备期间失去 `device:read` 或 `fleet:export-evidence` 授权的成员，现在会收到 `forbidden`，而不是文件。格式错误的变更令牌会在任何成员资格检查之前被拒绝；副本已能看出会因繁忙而拒绝的下载（该租户在此副本上已有下载正在进行，或此副本上已有两个下载正在进行）同样如此。这一提前检查不预留任何名额：通过它的下载，如果在此期间名额被其他下载占用，仍可能在成员资格检查之后因繁忙被拒绝。每个租户的成员资格检查在每个 device-management 副本上同时最多进行两个。`dcctl bulk-change evidence verify` 也会拒绝签名时间早于捕获时间的文件。
+- **可以下载已签名的批量变更证据（Preview）。** 拥有整个租户成员资格并持有 `device:read` 和 `fleet:export-evidence` 的人员，可以把一次批量变更的证据下载为一个已签名的文件，供审计人员离线验证。device-management 上的 `bulkChangeEvidenceExport(token)` 查询会检查调用者的资格和该变更的证据状态。令牌未指向你租户中的任何批量变更时返回 null；变更无法导出时，`ready` 为 false，`code` 说明原因，且没有下载路径；否则返回其下载路径 `/api/device-management/bulk-change-evidence?token=…`。其 `ready` 标志仅供参考，因为下载时会另外检查签发者是否已初始化、暂存磁盘是否可用且不繁忙。文件取自数据库的同一个一致视图，在发送第一个字节之前就已完整签名并暂存，因此中断的下载永远不会看起来是完整的。代理、服务和有范围限制的成员会被拒绝；令牌签发后被撤销授权的成员同样会被拒绝。`fleet:export-evidence` 已在上一版本中预留，现在开始检查。持有全部权限（`*`）的角色（例如内置的租户管理员）已经拥有它；请把它授予其他需要的人员。
 - **证据签发者归实例运维人员所有。** device-management 现在在 `/api/device-management/admin/graphql` 提供一个仅接受身份令牌的管理 API。`initializeBulkChangeEvidenceIssuer`（需要 `settings:write`）创建实例的证据签发者及其签名密钥；在它运行之前，所有下载都会被拒绝。`bulkChangeEvidenceTrust`（需要 `settings:read`）返回签发者 ID 以及验证者用来核对文件的公开信任文档。请通过你自己的渠道把这两者交给审计人员，并在任何密钥变更或恢复之后重新获取信任文档。`@devicechain/client` 在 `AREAS` 中加入了 `device-management/admin`，并使用身份令牌调用它。
 - **仪表板公开分享链接（Preview）。** 租户管理员可以向任何人提供一个只读链接，无需登录即可
   查看某个仪表板的一个已发布版本，显示该仪表板已共享给的某一个客户的设备读数。链接通过 GraphQL API
@@ -582,7 +581,7 @@ dcctl bootstrap local devicechain
 - **device-state 在关闭时可以干净地停止。** 如果在不活动扫描仍在运行时开始关闭，已排队的扫描可能在关闭信号之后启动。现在不活动监控会先检查是否正在关闭，不再开始新的扫描。
 - **文档版本历史。** 版本菜单显示近期版本和下一版本。已归档版本（不再出现在菜单中）的链接会打开最新版本中的对应页面。如果该页面已移除，则会打开相应语言的文档首页。
 - **MQTT 捕获丢失告警允许个别读数落在界限内。** 对于已稳定的事件，如果在覆盖至少 10 秒的窗口内，最新一次读取和至少三分之二的读取显示缺口超过恢复阶段的上界与容差之和，该事件现在会以原因 `deficit_grew` 记录，并计入 `MqttCaptureGapUnestimated`（原因记录在事件指标上，告警读取的是汇总计数器）。落在界限内的读取会使该事件在该次采样时无法被确认，同一事件仍可能在之后的读取中满足条件；回落的缺口仍由估算涵盖。
-- **固定的基础镜像和集群内 MinIO 默认镜像已更新为较新的构建。** 所有已发布的 DeviceChain 镜像的基础镜像，以及用于备份的集群内对象存储的默认镜像，都按摘要固定，现在两者都指向包含最新安全修复的较新上游构建。使用默认对象存储镜像的实例会在下次应用其对象存储时拉取新镜像；集群根不提供覆盖该镜像的选项。
+- **固定的基础镜像和集群内 MinIO 默认镜像已更新为较新的构建。** DeviceChain 服务镜像（使用 `ko` 构建的镜像；前端镜像有自己的基础镜像）的基础镜像，以及用于备份的集群内对象存储的默认镜像，都按摘要固定，现在两者都指向较新的上游构建。集群的对象存储会在 v1.14.0 的 `dcctl install` 应用集群先决组件时采用新镜像，而升级本来就要求在 `dcctl upgrade` 之前运行该命令；集群根不提供覆盖该镜像的选项。
 - **在命令被声明期间过期的保持仍会记录为拒绝。** 如果匹配的控制保持裁决在设备声明命令之后、写入日志之前过期，`SHADOW` 日志现在会将该次声明记录为 `WOULD_REFUSE` / `CONTROL_HOLD`。
 - **在仍然有效的保持下由设备拉取的命令，即使其他控制证据发生变化，也会记录为拒绝。** 此前，当设备在保持有效期间拉取命令、而命令投递在该次声明期间收到了更新的控制证据时，这次派发有时会被记录为 `WOULD_DEFER` / `FLOOR_STALE`。现在，只要命令投递已持有的证据仍能证明声明时刻保持有效，就会记录为 `WOULD_REFUSE` / `CONTROL_HOLD`。该回退仅适用于控制证据的修订在声明期间发生变化的情况；没有保持的声明，或证据已过时的声明，仍记录为 `WOULD_DEFER` / `FLOOR_STALE`，其他情况可能记录为 `FLOOR_UNINITIALIZED` 或 `VERDICT_EXPIRED`，或采用当前决定。不会额外读取证据。
 - **每个租户最多同时进行两次令牌检查。** 在解析事件之前，device-management 会确认发送设备仍持有其令牌。
@@ -709,7 +708,7 @@ dcctl bootstrap local devicechain
 
 ## 较早版本 {#older-releases}
 
-新增次版本发布线时，最早一条完整记录的发布线会以简短条目移到此处。每个条目链接到该版本文档中的完整说明（保持其发布时的内容），以及其 GitHub 发布页面。所有版本都列在 [GitHub Releases](https://github.com/devicechain-io/devicechain/releases) 上。
+新增次版本发布线时，最早一条完整记录的发布线会以简短条目移到此处。在网站仍发布该版本期间，每个条目链接到该版本文档中的完整说明（保持其发布时的内容）；网站保留最近的四个版本，指向更早版本的链接会改为打开本页中该版本的条目。每个条目还链接到其 GitHub 发布页面。所有版本都列在 [GitHub Releases](https://github.com/devicechain-io/devicechain/releases) 上。
 
 ### v1.11.0 — 可以声明并预览意图，控制保持会记录其将拒绝的操作 {#v1110-upgrade}
 

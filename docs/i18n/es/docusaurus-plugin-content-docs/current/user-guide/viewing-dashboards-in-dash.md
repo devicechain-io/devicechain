@@ -15,6 +15,13 @@ pantalla mural.
 
 Los paneles se crean y se publican en la consola; consulta [Paneles](./dashboards.md).
 
+## Abrir un enlace público {#opening-a-public-share-link}
+
+Abre el enlace completo, incluida la credencial que sigue a `#` en `/dash/share.html#<credential>`.
+La página muestra la versión publicada del panel y las lecturas de dispositivos que permite el
+enlace sin pedirte que inicies sesión. Consulta [Enlaces públicos de paneles](./dashboards.md#public-dashboard-share-links)
+para configurar la función y crear o revocar enlaces.
+
 ## Iniciar sesión
 
 El visor tiene su propio formulario de inicio de sesión, con **Correo electrónico**, **Contraseña**,
