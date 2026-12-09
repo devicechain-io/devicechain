@@ -133,6 +133,10 @@ type ssoCode struct {
 	Email         string    `json:"email"`
 	CodeChallenge string    `json:"code_challenge"`
 	Anchor        time.Time `json:"anchor"`
+	// LinkID is the identity link the callback resolved. Redeeming the code starts a session on
+	// THAT link only, so an unlink and relink in the minute between them starts none. Zero in a
+	// code written by a build that predates it, which takes whichever link the identity holds.
+	LinkID uint `json:"link_id,omitempty"`
 	// Authorize carries the pending request from an authorize-kind state to its resume.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
 }
@@ -644,12 +648,17 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			return finish(SsoOutcomeServerError, claims.Email, nil)
 		}
 	}
+	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
+	if err != nil {
+		log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the identity's link.")
+		return finish(SsoOutcomeServerError, claims.Email, nil)
+	}
 	code, err := randomKey()
 	if err != nil {
 		return finish(SsoOutcomeServerError, claims.Email, nil)
 	}
 	rec, _ := json.Marshal(ssoCode{
-		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email,
+		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID,
 		CodeChallenge: st.CodeChallenge, Anchor: time.Now().UTC(), Authorize: st.Authorize,
 	})
 	if _, err := m.ssoCodesKV.Create(code, rec); err != nil {
@@ -723,7 +732,10 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	}
 	// And the link the callback resolved must still exist: an identity unlinked since then
 	// is not signed in by a code minted before the unlink.
-	if linked, err := m.iam.IdentityLinkedTo(ctx, id.ID, conn.ID); err != nil || !linked {
+	// The session records WHICH link, so an unlink ends it even if the identity is linked again;
+	// and it is the link the callback resolved, so an unlink and relink since then starts none.
+	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
+	if err != nil || (rec.LinkID != 0 && link.ID != rec.LinkID) {
 		return nil, ErrSsoCodeInvalid
 	}
 	// Rule C.1 again: the identity may have been granted a system role since the callback.
@@ -731,7 +743,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 		m.countSso(conn.Token, SsoOutcomeRefusedSystemRole)
 		return nil, ErrSsoCodeInvalid
 	}
-	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, rec.Anchor)
+	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, link, rec.Anchor)
 	if err != nil {
 		return nil, err
 	}

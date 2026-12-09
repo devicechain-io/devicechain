@@ -621,7 +621,10 @@ func (m *Manager) createLink(ctx context.Context, conn *iam.IdpConnection, id *i
 }
 
 // UnlinkIdentity removes an identity's link on a connection. Its single sign-on sessions end
-// at their next exchange (admitTenant).
+// at their next exchange (admitTenant), and linking the identity again does not revive them:
+// each session names the link it was made through. The session epoch is NOT rotated: an unlink
+// closes one route in, not the identity, so password sign-ins, other connections' sign-ins
+// and approvals bound to the identity's incarnation all stand.
 func (m *Manager) UnlinkIdentity(ctx context.Context, email, connectionToken string) (bool, error) {
 	conn, err := m.loadConnection(ctx, connectionToken)
 	if err != nil {

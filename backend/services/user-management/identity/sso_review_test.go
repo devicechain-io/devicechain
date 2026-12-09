@@ -171,6 +171,18 @@ func TestCompleteRejudgesTheConnectionAndTheLink(t *testing.T) {
 			}
 			return err
 		}},
+		// The callback resolved sub-root's link; the code must not start a session on the
+		// different link an administrator made in the minute since.
+		{"identity unlinked then relinked to another subject", func(e *ssoEnv) error {
+			ok, err := e.m.UnlinkIdentity(ctx, "root@ops.example", "ops-idp")
+			if err == nil && !ok {
+				err = errors.New("nothing was unlinked")
+			}
+			if err != nil {
+				return err
+			}
+			return e.m.LinkIdentity(ctx, "root@ops.example", "ops-idp", "sub-root-2")
+		}},
 		{"discovery approval withdrawn", func(e *ssoEnv) error {
 			e.op.authorizePath = "/moved/authorize"
 			_, err := e.m.RefreshIdpDiscovery(ctx, "ops-idp")

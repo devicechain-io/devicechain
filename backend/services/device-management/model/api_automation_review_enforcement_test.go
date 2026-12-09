@@ -952,6 +952,26 @@ func TestReviewApprovalRecordsTheApproverIncarnation(t *testing.T) {
 	require.Equal(t, 1, standing.approvals)
 }
 
+// 🔴 A token that names no sign-in is refused even when its principal already approved: the
+// duplicate answer is success, and success is not what a sid-less token is owed.
+func TestReviewApprovalRetryWithoutSignInIsRefused(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	settings := DefaultReviewPolicySettings()
+	settings.RequiredApprovals = 2
+	protectReviewRig(t, r, settings)
+	r.changeRule(t, "author")
+	row := approveRigReview(t, r, r.run(t), "reviewer")
+	require.Equal(t, row.Token, approveRigReview(t, r, row, "reviewer").Token,
+		"control: a retry through a sign-in is answered from the stored approval")
+
+	ctx, a := reviewIdentity("reviewer")
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.SessionID = ""
+	_, err := r.api.ApproveAutomationReview(auth.WithClaims(ctx, claims), a, row.Token, row.ReviewDigest)
+	reviewErrorCode(t, err, "NOT_A_PERSON")
+	require.Len(t, storedReviewApprovals(t, r, row.Token), 1, "the stored approval is unchanged")
+}
+
 // An approval that cannot be bound to the approver's identity is not recorded.
 func TestReviewApprovalRefusedWhenItCannotBeBound(t *testing.T) {
 	for _, tc := range []struct {
