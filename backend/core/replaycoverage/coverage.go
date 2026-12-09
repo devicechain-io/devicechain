@@ -11,7 +11,9 @@
 // facts: each declares its routes for a tenant and invalidates a route BEFORE changing it. The
 // ledger never infers coverage from traffic, so an idle route counts exactly like a busy one.
 //
-// Nothing calls the ledger yet and replay stays locked off (readingquota.RequireReplayActivation).
+// event-sources calls it (its coverage package); the other owners' hooks come in later slices.
+// While replay is locked off (readingquota.RequireReplayActivation) LoadActivatedClient returns
+// nil and no owner calls anything.
 package replaycoverage
 
 import (
@@ -45,11 +47,14 @@ type Class string
 // Provable classes can carry a proof that the route charges the tenant's reading budget, and
 // only their own owner may declare them: an area cannot vouch for a path it does not control.
 const (
-	// ClassDeviceMQTT is a broker connection authenticated by a device credential.
+	// ClassDeviceMQTT is the MQTT gateway's message store: a device's QoS 1 publish on its own
+	// broker-authenticated connection, the copy the broker acknowledged it on, charged when read.
 	ClassDeviceMQTT Class = "device-mqtt"
-	// ClassBoundHTTP is HTTP ingest that requires a bound device credential.
+	// ClassBoundHTTP is HTTP ingest that publishes readings only after a device credential is
+	// verified and the readings are bound to the budget (refused when it cannot verify).
 	ClassBoundHTTP Class = "bound-http"
-	// ClassAssertedCapture is a capture subject whose publisher the broker asserts.
+	// ClassAssertedCapture is the platform broker's capture stream, whose every subject the
+	// broker grant confines to the publishing device or gateway, charged when read.
 	ClassAssertedCapture Class = "asserted-capture"
 	// ClassDeviceAuth is a device-auth binding that admits a tenant's devices.
 	ClassDeviceAuth Class = "device-auth"
