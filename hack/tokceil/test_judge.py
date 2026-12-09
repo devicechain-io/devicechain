@@ -229,6 +229,35 @@ class ExerciseRecords(unittest.TestCase):
         self.record["skew"]["baseline_has_grants"] = True
         self.expect("GAP", "event-sources {tenant:read}")
 
+    def test_baseline_legs_require_the_baseline_sites(self):
+        # HEAD added dashboard-management {member:verify}; the baseline image cannot mint it.
+        self.record["skew"]["baseline_has_grants"] = True
+        self.sites = self.sites + [{"caller": "dashboard-management", "grant": "member:verify", "kind": "direct"}]
+        self.leg["caller_images"]["dashboard-management"] = "dash:old"
+        self.leg["samples"][0]["mints"] = [["event-sources", "tenant:read", "ok", 1]]
+        self.leg["samples"].append({"at": 12, "started": 11, "uid": "dash", "area": "dashboard-management",
+                                    "image": "dash:old", "restarts": 0, "mint_totals": {"ok": 0, "error": 0},
+                                    "mints": []})
+        # Without the baseline's own sites the HEAD pair is required, as before.
+        self.expect("GAP", "dashboard-management {member:verify} has no successful mint")
+        self.record["skew"]["baseline_sites"] = [{"caller": "event-sources", "grant": "tenant:read", "kind": "direct"},
+                                                 {"caller": "dashboard-management", "grant": "tenant:read",
+                                                  "kind": "direct"}]
+        # The baseline's own pairs stay required on its legs...
+        self.expect("GAP", "dashboard-management {tenant:read} has no successful mint")
+        self.leg["samples"][2]["mints"] = [["dashboard-management", "tenant:read", "ok", 1]]
+        self.leg["samples"][2]["mint_totals"]["ok"] = 1
+        self.leg["samples"][1]["checks"].append(["dashboard-management", "within_ceiling", 1])
+        result = self.expect("PASS")
+        self.assertNotIn("member:verify", json.dumps(result))
+        # ...and a leg whose callers run HEAD still requires the pair HEAD added.
+        self.leg.update(name="K2", mode="observe")
+        self.leg["samples"][1]["mode"] = "observe"
+        self.leg["identity_config"] = {"head": "d", "baseline": "d"}
+        self.record["skew"]["baseline_has_mode"] = True
+        self.record["required_legs"] = ["K2"]
+        self.expect("GAP", "K2: dashboard-management {member:verify} has no successful mint")
+
     def test_k1_conservation_is_by_caller(self):
         self.leg["samples"][1]["checks"][0][0] = "other"
         self.expect("GAP", "conservation")

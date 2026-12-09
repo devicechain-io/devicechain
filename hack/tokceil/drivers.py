@@ -39,6 +39,9 @@ TENANT = os.environ.get("DC_TENANT", "tokceil")
 SINK = os.environ.get("DC_SINK", "http://echo.tokceil-sink.svc.cluster.local:8080")
 SU_PASSWORD = os.environ["SU_PASSWORD"]
 NATS_CA = os.environ.get("NATS_CA", "/nats/ca.crt")
+# "0" only on a skew leg whose dashboard-management runs a baseline without share links; any
+# other value, or none, drives them.
+SHARE_LINKS = os.environ.get("DC_TOKCEIL_SHARE_LINKS", "1") != "0"
 
 PROFILE = "tokceil-profile"
 SENSOR_TYPE = "tokceil-sensor"     # profile with the detection rule and the cool-down command
@@ -575,7 +578,10 @@ def drive(suffix, threshold):
         status, _ = post(url("dashboard-management", "/public/graphql"), b'{"id":"sharedDashboard"}',
                          {"Authorization": f"Bearer {unknown}"})
         workflow("dash-share-link-refused", status == 404, f"HTTP {status} for a credential that names no link")
-    step("dash-share-link", share_link)
+    if SHARE_LINKS:
+        step("dash-share-link", share_link)
+    else:
+        say("SKIP dash-share-link: this leg's dashboard-management runs a baseline without share links")
 
     # update-management {tenant:read} (write gate) and {device:read} (profile checker).
     def artifact():

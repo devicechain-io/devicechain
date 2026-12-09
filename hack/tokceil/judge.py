@@ -18,7 +18,10 @@ or a soak can name its own required legs.
 
 The exercise adds pinned, overlap and probe records. Image references are taken
 from the pod specs. Skew metadata states the baseline's metric capabilities and
-the S9 outcome for that same release tag.
+the S9 outcome for that same release tag. It may also carry baseline_sites, the
+mint sites dumped from the baseline's own source: K0 and K1 run every caller on
+the baseline image, so those legs require the baseline's pairs, not HEAD's. A
+pair HEAD added is still required on every leg whose callers run HEAD.
 
 Each leg also carries pod_inventory: the independent lifecycle watch and the
 expected terminal scrape time for each surviving workload process.
@@ -37,6 +40,8 @@ PROBES = {
     "N2": ("device-state", "wildcard"),
     "N3": ("other", "unknown_caller"),
 }
+# Skew legs whose callers all run the baseline image.
+BASELINE_CALLER_LEGS = {"K0", "K1-observe", "K1-enforce"}
 SKEW_MODES = {
     "K0": "observe", "K1-observe": "observe", "K1-enforce": "enforce", "K2": "observe",
     "K3": "observe", "K4-fresh": "observe", "K4-refresh": "observe", "K4-enforce": "enforce",
@@ -164,7 +169,7 @@ def judge_exercise(leg, required, skew):
     """Validate leg-specific evidence and select which caller metrics to judge."""
     name, strategy = leg["name"], leg["strategy"]
     fails, gaps = [], []
-    legacy_callers = name in {"K0", "K1-observe", "K1-enforce"} and not skew["baseline_has_grants"]
+    legacy_callers = name in BASELINE_CALLER_LEGS and not skew["baseline_has_grants"]
     legacy_identity = name in {"K0", "K2"} and not skew["baseline_has_mode"]
     if strategy == "probes":
         probe = "N1" if name == "N7" else name
@@ -375,6 +380,11 @@ def judge(samples, mint_sites, exemptions):
             raise ValueError("required_legs is empty")
         fails, gaps = [], []
         skew = samples.get("skew", {})
+        baseline_required = None
+        if "baseline_sites" in skew:
+            baseline_pairs = {(site["caller"], site["grant"]) for site in skew["baseline_sites"]}
+            baseline_required, _ = requirements(skew["baseline_sites"], [
+                entry for entry in exemptions if (entry["caller"], entry["grant"]) in baseline_pairs])
         seen = set()
         activity = {}
         empty_fresh = {"mints": set(), "processes": set()}
@@ -397,7 +407,10 @@ def judge(samples, mint_sites, exemptions):
             fresh_name = {"refresh": "fresh", "K4-refresh": "K4-fresh"}.get(name)
             fresh = activity.get(fresh_name, empty_fresh)
             mints = set()
-            leg_fails, leg_gaps = judge_leg(leg, required, skew, attribution, fresh, mints)
+            leg_required = required
+            if name in BASELINE_CALLER_LEGS and baseline_required is not None:
+                leg_required = baseline_required
+            leg_fails, leg_gaps = judge_leg(leg, leg_required, skew, attribution, fresh, mints)
             activity[name] = {"mints": mints, "processes": {
                 process(pod) for pod in leg.get("pod_inventory", {}).get("pods", []) if not pod["retired"]
             }}
