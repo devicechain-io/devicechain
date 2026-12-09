@@ -1145,6 +1145,24 @@ type PrincipalStanding {
     qualifies: Boolean!
 }
 
+"""(Preview: may change in a minor release.) A person named by a sign-in name and the sign-in a token descends from."""
+input PrincipalSessionInput {
+    """(Preview: may change in a minor release.) The person's sign-in name, as the token's subject carries it."""
+    principal: String!
+    """(Preview: may change in a minor release.) The sign-in the token descends from (its "sid" claim). Empty or malformed never qualifies."""
+    sid: String!
+}
+
+"""(Preview: may change in a minor release.) A sign-in's current standing in this tenant."""
+type PrincipalSessionStanding {
+    """(Preview: may change in a minor release.) The requested person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The requested sign-in, as it was asked."""
+    sid: String!
+    """(Preview: may change in a minor release.) Whether the sign-in is still open for the identity that holds this sign-in name now, and that identity is enabled and has an enabled, unscoped membership with every requested authority."""
+    qualifies: Boolean!
+}
+
 """
 Sign-in, session and self-service reads, and this tenant's own members, invitations and
 roles. Everything here is scoped to the caller's own tenant or identity; instance-level
@@ -1185,6 +1203,20 @@ type Query {
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
     ): [PrincipalStanding!]!
+    """
+    (Preview: may change in a minor release.) Service-only: principalStanding bound to the sign-in a
+    token descends from rather than to its sign-in name. A pair qualifies only while that sign-in
+    is still open, was started by the identity that holds the sign-in name NOW, and that identity
+    holds an enabled, unscoped membership of this tenant with every listed authority; a pair with
+    no sign-in never qualifies. Answers only the device-management service's own token; every
+    other caller is refused.
+    """
+    principalSessionStanding(
+        """(Preview: may change in a minor release.) The sign-ins to check, 1 to 10."""
+        sessions: [PrincipalSessionInput!]!
+        """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
+        authorities: [String!]!
+    ): [PrincipalSessionStanding!]!
     """
     The token of every tenant on the instance. Returns tokens only, not tenant records.
     Requires tenant:read, which only an instance-level caller holds, so a tenant user,
