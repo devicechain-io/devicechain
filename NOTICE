@@ -31,6 +31,13 @@ actions with these client libraries:
   Copyright Amazon.com, Inc. or its affiliates
   Licensed under the Apache License, Version 2.0.
 
+The MQTT 5 listener (event-sources, Preview) encodes and decodes MQTT 5 packets with:
+
+  Eclipse Paho MQTT 5 Go client — https://github.com/eclipse/paho.golang
+  Copyright (c) the Eclipse Paho contributors
+  Dual licensed under the Eclipse Public License 2.0 and the Eclipse
+  Distribution License 1.0 (a BSD 3-Clause license).
+
 Each of these licenses is compatible with the Apache License, Version 2.0, under
 which DeviceChain is distributed.
 
