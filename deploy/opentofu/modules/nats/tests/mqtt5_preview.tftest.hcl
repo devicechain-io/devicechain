@@ -67,18 +67,18 @@ run "preview_uses_separate_accounts" {
     mqtt_capable_users = []
     mqtt5_preview = {
       passwords = {
-        "dc-mqtt5-preview-listener-g1" = "$2a$listener"
-        "dc-mqtt5-preview-worker-g1"   = "$2a$worker"
-        "dc-mqtt5-ops-g1"              = "$2a$ops"
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
       }
       admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
     }
     service_users = <<-EOT
       {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
        "MQTT5_PREVIEW":{
-        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]}},
-        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]}}},
-       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]}}}}
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
     EOT
   }
 
@@ -124,12 +124,137 @@ run "missing_preview_permissions_are_refused" {
   variables {
     mqtt5_preview = {
       passwords = {
-        "dc-mqtt5-preview-listener-g1" = "$2a$listener"
-        "dc-mqtt5-preview-worker-g1"   = "$2a$worker"
-        "dc-mqtt5-ops-g1"              = "$2a$ops"
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
       }
       admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
     }
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+# A present but EMPTY block ({}) is unrestricted to nats-server: refused like a missing one.
+run "empty_preview_permissions_are_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+# A block with no subscribe list leaves subscribe unrestricted: refused.
+run "one_sided_preview_permissions_are_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+# A block with no publish list leaves publish unrestricted: refused.
+run "publish_less_preview_permissions_are_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+# "$2a$listener" is not a bcrypt hash to nats-server, which would compare it as a PLAINTEXT password: refused.
+run "malformed_preview_hash_is_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$listener"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+# A $2a$NN$ prefix with a truncated body is not a complete hash: refused.
+run "short_preview_hash_is_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$tooshort"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
   }
 
   expect_failures = [helm_release.nats]

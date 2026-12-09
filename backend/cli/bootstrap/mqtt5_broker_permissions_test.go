@@ -45,9 +45,9 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			require.NotContains(t, off, "MQTT5_OPS")
 
 			st.Values["natsMQTT5PreviewGeneration"] = "1"
-			st.Values["natsMQTT5PreviewListenerPasswordBcrypt"] = "$2a$listener"
-			st.Values["natsMQTT5PreviewWorkerPasswordBcrypt"] = "$2a$worker"
-			st.Values["natsMQTT5PreviewOpsPasswordBcrypt"] = "$2a$ops"
+			st.Values["natsMQTT5PreviewListenerPasswordBcrypt"] = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+			st.Values["natsMQTT5PreviewWorkerPasswordBcrypt"] = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+			st.Values["natsMQTT5PreviewOpsPasswordBcrypt"] = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
 			onVars, on := read()
 			require.Contains(t, onVars, "nats_mqtt5_preview")
 			require.Len(t, on["MQTT5_PREVIEW"], 2)
@@ -55,5 +55,26 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			require.Equal(t, off[natsauth.AppAccount], on[natsauth.AppAccount])
 			require.Equal(t, off[natsauth.SystemAccount], on[natsauth.SystemAccount])
 		})
+	}
+}
+
+// 🔴 nats-server takes a configured password as a bcrypt hash only in the shape ^\$2[abxy]\$NN\$ and
+// compares anything else as PLAINTEXT. A "$2..." value of any other shape must be refused before the
+// broker render, never handed over to become a literal password.
+func TestMQTT5BrokerActivationRefusesWhatTheBrokerWouldReadAsPlaintext(t *testing.T) {
+	good := "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+	for _, bad := range []string{"$2a$listener", "$2a$10$tooshort", "$2z$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+		"$2a$1$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ012345", good + "x", "", "listener"} {
+		st := &State{Instance: "acme", Values: map[string]string{
+			"natsMQTT5PreviewGeneration":             "1",
+			"natsMQTT5PreviewListenerPasswordBcrypt": bad,
+			"natsMQTT5PreviewWorkerPasswordBcrypt":   "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+			"natsMQTT5PreviewOpsPasswordBcrypt":      "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+		}}
+		_, err := mqtt5PreviewBroker(st, map[string]map[string]natsauth.Permissions{})
+		require.ErrorContains(t, err, "bcrypt", "%q was accepted as a broker hash", bad)
+		st.Values["natsMQTT5PreviewListenerPasswordBcrypt"] = good
+		_, err = mqtt5PreviewBroker(st, map[string]map[string]natsauth.Permissions{})
+		require.NoError(t, err, "premise: the same state with a complete hash renders")
 	}
 }
