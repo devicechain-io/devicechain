@@ -106,6 +106,40 @@ func (nmgr *NatsManager) PendingRetentionMigrations() []string {
 	return out
 }
 
+// RecreateHook is told, before a drained stream is deleted and created again, the name of the
+// stream. Recreating a stream gives it a new generation, so a route owner that has vouched for
+// the readings on it (the replay coverage ledger's stream proofs) has to withdraw that BEFORE the
+// stream goes. Any error stops the migration with the stream untouched; ctx carries a deadline.
+type RecreateHook func(ctx context.Context, stream string) error
+
+// recreateHookTimeout bounds one run of the recreate hook.
+const recreateHookTimeout = 2 * time.Minute
+
+// UseRecreateHook installs hook to run before every recreate this manager performs. nil removes
+// it. The hook runs on THIS manager's migrations only: a recreate by another process (the broker
+// administrator's hook Job, an operator) does not pass it, so an owner must treat the stream's
+// generation as something that can change without telling it.
+func (nmgr *NatsManager) UseRecreateHook(hook RecreateHook) {
+	nmgr.streamMu.Lock()
+	defer nmgr.streamMu.Unlock()
+	nmgr.recreateHook = hook
+}
+
+func (nmgr *NatsManager) beforeRecreate(ctx context.Context, name string) error {
+	nmgr.streamMu.Lock()
+	hook := nmgr.recreateHook
+	nmgr.streamMu.Unlock()
+	if hook == nil {
+		return nil
+	}
+	hctx, cancel := context.WithTimeout(ctx, recreateHookTimeout)
+	defer cancel()
+	if err := hook(hctx, name); err != nil {
+		return fmt.Errorf("messaging: stream %s was not recreated, because the step that must precede it failed: %w", name, err)
+	}
+	return nil
+}
+
 // MigratePendingRetention drains and recreates every stream ensureStream found holding an
 // older retention than declared. It returns nil when there is none. It must be called while
 // the stream's reader is consuming, or the wait cannot end; it is bounded, and an error means
@@ -186,6 +220,13 @@ func (nmgr *NatsManager) migrateRetention(ctx context.Context, suffix, name stri
 				return ctx.Err()
 			case <-time.After(poll):
 			}
+		}
+		// The hook runs outside the lock: it may take longer than the lock's TTL, and a lock that
+		// expired under it would let a second replica delete a stream this one then deletes again.
+		// It runs for every drained stream this replica may recreate, so it has always run before
+		// the delete below; a run for a stream another replica then moves is harmless.
+		if err := nmgr.beforeRecreate(ctx, name); err != nil {
+			return err
 		}
 		moved := false
 		err := withLock(ctx, func(ctx context.Context) error {

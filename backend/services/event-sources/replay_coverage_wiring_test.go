@@ -1,0 +1,269 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/devicechain-io/dc-event-sources/config"
+	"github.com/devicechain-io/dc-event-sources/coverage"
+	"github.com/devicechain-io/dc-event-sources/processor"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/readingquota"
+	rc "github.com/devicechain-io/dc-microservice/replaycoverage"
+	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+)
+
+type orderLedger struct {
+	mu       sync.Mutex
+	log      *[]string
+	censused []string
+	err      error
+}
+
+func (l *orderLedger) Census(_ context.Context, tenant string, routes []rc.Route) (int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	*l.log = append(*l.log, "census:"+tenant)
+	if l.err != nil {
+		return 0, l.err
+	}
+	l.censused = append(l.censused, tenant)
+	return 1, nil
+}
+
+func (l *orderLedger) InvalidateStream(_ context.Context, tenant, stream string) (int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	*l.log = append(*l.log, "stream:"+tenant+":"+stream)
+	return 1, nil
+}
+
+type listTenants []string
+
+func (l listTenants) TenantTokens(context.Context) ([]string, error) { return l, nil }
+
+type startRecorder struct {
+	core.LifecycleComponent
+	id  string
+	log *[]string
+}
+
+func (s startRecorder) Start(context.Context) error {
+	*s.log = append(*s.log, "start:"+s.id)
+	return nil
+}
+
+func swapStartState(t *testing.T) {
+	t.Helper()
+	savedSources, savedHooks, savedNew, savedUse := EventSources, CoverageHooks, newCoverageHooks, useRecreateHook
+	t.Cleanup(func() {
+		stopReplayCoverage()
+		EventSources, CoverageHooks, newCoverageHooks, useRecreateHook = savedSources, savedHooks, savedNew, savedUse
+	})
+	installed = nil
+	useRecreateHook = func(hook messaging.RecreateHook) { installed = hook }
+}
+
+// installed is the recreate hook startEventSources handed the broker manager.
+var installed messaging.RecreateHook
+
+// THE CENSUS GATES THE START. With replay active the ledger hears this process's route set for
+// every tenant before any source serves a byte; otherwise a proof made against the configuration
+// this rollout replaced would go on counting while the new one is served.
+func TestEventSourcesStartOnlyAfterTheCensus(t *testing.T) {
+	swapStartState(t)
+	var log []string
+	ledger := &orderLedger{log: &log}
+	newCoverageHooks = func() *coverage.Hooks {
+		return coverage.NewWithLedger(ledger, listTenants{"acme", "globex"}, CoverageRoutes)
+	}
+	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}, startRecorder{id: "mqtt1", log: &log}}
+
+	require.NoError(t, startEventSources(context.Background()))
+	require.Equal(t, []string{"census:acme", "census:globex", "start:http1", "start:mqtt1"}, log)
+
+	// The capture stream's migration invalidates the stream for every tenant before it recreates it.
+	require.NotNil(t, installed, "no recreate hook was installed")
+	log = nil
+	require.NoError(t, installed(context.Background(), "inst-1-device-events-capture"))
+	require.Equal(t, []string{"stream:acme:inst-1-device-events-capture", "stream:globex:inst-1-device-events-capture"}, log)
+}
+
+// A census the ledger does not confirm is an answer not to start: no source starts, and the
+// error stops the service, which restarts and tries again.
+func TestAFailedCensusStartsNoSource(t *testing.T) {
+	swapStartState(t)
+	var log []string
+	refused := errors.New("ledger unavailable")
+	ledger := &orderLedger{log: &log, err: refused}
+	newCoverageHooks = func() *coverage.Hooks {
+		return coverage.NewWithLedger(ledger, listTenants{"acme"}, CoverageRoutes)
+	}
+	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}}
+
+	require.ErrorIs(t, startEventSources(context.Background()), refused)
+	require.Equal(t, []string{"census:acme"}, log, "a source started although the census failed")
+}
+
+// WHILE REPLAY IS LOCKED nothing changes: the coverage settings are ignored, there are no hooks,
+// no tenant is listed, and the sources start exactly as they did before the hooks existed.
+func TestReplayLockedMeansNoCoverageHooks(t *testing.T) {
+	swapStartState(t)
+	savedMs, savedClient := Microservice, coverageClient
+	t.Cleanup(func() { Microservice, coverageClient = savedMs, savedClient })
+	Microservice = &core.Microservice{InstanceId: "inst-1"}
+	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = true
+	t.Setenv(rc.EnvEndpoint, "https://ledger:8443")
+	t.Setenv(rc.EnvIdentityDir, t.TempDir())
+
+	require.NoError(t, loadReplayCoverage())
+	require.Nil(t, coverageClient)
+	require.Nil(t, newCoverageHooks())
+
+	var log []string
+	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}}
+	require.NoError(t, startEventSources(context.Background()))
+	require.Nil(t, CoverageHooks)
+	require.Nil(t, coverageCancel, "a locked instance ran the census pass")
+	require.Nil(t, installed, "a locked instance installed a recreate hook")
+	require.Equal(t, []string{"start:http1"}, log)
+}
+
+func coverageClassesOf(routes []rc.Route) map[string]rc.Class {
+	out := map[string]rc.Class{}
+	for _, r := range routes {
+		out[r.Key] = r.Class
+	}
+	return out
+}
+
+// CLASSIFICATION, through the wiring that builds the routes: each route is declared with the
+// class of what was actually wired, every one bypassable.
+func TestBuildEventSourcesDeclaresEveryRouteWithItsClass(t *testing.T) {
+	sealingFixture(t)
+	savedConfig, savedSources, savedMs := Configuration, EventSources, Microservice
+	savedUndecoded, savedPublisher, savedRoutes := integrationUndecoded, readingPublisher, CoverageRoutes
+	savedExternal, savedGateway, savedStore := ExternalPublishers, GatewaySource, StoreSource
+	t.Cleanup(func() {
+		Configuration, EventSources, Microservice = savedConfig, savedSources, savedMs
+		integrationUndecoded, readingPublisher, CoverageRoutes = savedUndecoded, savedPublisher, savedRoutes
+		ExternalPublishers, GatewaySource, StoreSource = savedExternal, savedGateway, savedStore
+	})
+	Microservice = &core.Microservice{InstanceId: "inst-1", FunctionalArea: "event-sources"}
+	Microservice.InstanceConfiguration.Infrastructure = integrationInfra()
+	Microservice.InstanceConfiguration.Infrastructure.Nats.Hostname = "nats"
+	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+	initializeMetrics()
+	Configuration = &config.EventSourcesConfiguration{
+		HttpIngest: config.HttpIngest{DeviceUplinks: true},
+		EventSources: []config.EventSource{
+			{Id: "gw", Type: processor.TYPE_MQTT, Configuration: map[string]string{"host": "nats", "port": "1883"},
+				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
+			{Id: "ext", Type: processor.TYPE_MQTT, Configuration: map[string]string{"host": "customer-broker", "port": "1883"},
+				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
+			{Id: "web", Type: config.SourceTypeHttp, Configuration: map[string]string{"port": "8081"},
+				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
+		},
+	}
+	Configuration.ApplyDefaults()
+	buildTestRateLimiters(t)
+	build := func() map[string]rc.Class {
+		require.NoError(t, buildEventSources(svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, "event-sources")))
+		for _, r := range CoverageRoutes {
+			require.True(t, r.Bypassable, "%s: every event-sources route comes from mounted configuration", r.Key)
+			require.Equal(t, rc.OwnerEventSources, r.Owner)
+			require.NoError(t, r.Validate())
+		}
+		return coverageClassesOf(CoverageRoutes)
+	}
+
+	readingPublisher = &readingquota.Publisher{}
+	require.Equal(t, map[string]rc.Class{
+		"capture/gw":           rc.ClassAssertedCapture,
+		"mqtt-store/gw":        rc.ClassDeviceMQTT,
+		"capture-uplink/gw":    rc.ClassRawUplink,
+		"external-mqtt/ext":    rc.ClassExternalMQTT,
+		"http/web":             rc.ClassBoundHTTP,
+		"http-integration/web": rc.ClassIntegration,
+		"http-uplink/web":      rc.ClassRawUplink,
+	}, build())
+
+	// Without a reading-quota capability no route charges the budget, whatever its shape.
+	readingPublisher = nil
+	require.Equal(t, map[string]rc.Class{
+		"capture/gw":           rc.ClassNoSourceCapability,
+		"mqtt-store/gw":        rc.ClassNoSourceCapability,
+		"capture-uplink/gw":    rc.ClassRawUplink,
+		"external-mqtt/ext":    rc.ClassExternalMQTT,
+		"http/web":             rc.ClassNoSourceCapability,
+		"http-integration/web": rc.ClassIntegration,
+		"http-uplink/web":      rc.ClassRawUplink,
+	}, build())
+
+	// A route that is not wired is not declared.
+	Configuration.HttpIngest.DeviceUplinks = false
+	Microservice.InstanceConfiguration.Infrastructure.DeviceManagement.Hostname = ""
+	classes := build()
+	for _, key := range []string{"capture-uplink/gw", "http-uplink/web", "http-integration/web"} {
+		require.NotContains(t, classes, key)
+	}
+}
+
+// NO LEDGER CALL ON THE INGEST PATH. The hooks run on route changes only (startup, a new tenant,
+// a stream recreate); nothing a message passes through may reach the coverage client.
+func TestTheIngestPathNeverReachesTheCoverageLedger(t *testing.T) {
+	for _, dir := range []string{"processor", "adapter", "integration", "credcheck", "model", "presence", "proto"} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, e.Name()), nil, parser.ImportsOnly)
+			require.NoError(t, err)
+			for _, imp := range f.Imports {
+				path, _ := strconv.Unquote(imp.Path.Value)
+				require.False(t, slices.Contains([]string{
+					"github.com/devicechain-io/dc-microservice/replaycoverage",
+					"github.com/devicechain-io/dc-event-sources/coverage",
+				}, path), "%s/%s imports %s: the ingest path must not call the coverage ledger", dir, e.Name(), path)
+			}
+		}
+	}
+	// In main, only the wiring file and buildEventSources' declarations name the package.
+	for _, name := range []string{"onEventDecoded", "inboundEventMessage", "admitInbound", "publishInbound", "writeInbound"} {
+		require.NotContains(t, functionSource(t, "main.go", name), "Coverage", "%s touches coverage", name)
+	}
+}
+
+func functionSource(t *testing.T, file, name string) string {
+	t.Helper()
+	src, err := os.ReadFile(file)
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, src, 0)
+	require.NoError(t, err)
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == name {
+			return string(src[fset.Position(fd.Pos()).Offset:fset.Position(fd.End()).Offset])
+		}
+	}
+	t.Fatalf("function %s not found in %s", name, file)
+	return ""
+}

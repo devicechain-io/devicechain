@@ -14,7 +14,7 @@ import (
 
 // A capture stream created before it became a work queue is only recreated when the service
 // asks for it, and only a running source can drain it. Nothing exercises main.go, so this
-// reads it: afterMicroserviceStarted must start every source and THEN call
+// reads it: afterMicroserviceStarted must start every source (startEventSources) and THEN call
 // MigratePendingRetention, and must not swallow its error.
 func TestStartupMigratesTheCaptureStreamAfterTheSourcesStart(t *testing.T) {
 	fset := token.NewFileSet()
@@ -34,6 +34,10 @@ func TestStartupMigratesTheCaptureStreamAfterTheSourcesStart(t *testing.T) {
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
+			// The sources start in startEventSources, after the replay coverage census.
+			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "startEventSources" {
+				startPos = x.Pos()
+			}
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
 				case "Start":

@@ -233,8 +233,11 @@ type NatsManager struct {
 	// retentionDrainBound and retentionDrainPoll override the drain wait's bound and poll
 	// interval when non-zero; production leaves them zero.
 	retentionDrainBound, retentionDrainPoll, retentionAddBackoff time.Duration
-	metrics                                                      *streamMetrics
-	samplerWg                                                    sync.WaitGroup
+	// recreateHook, when set, runs before a drained stream is deleted and recreated; see
+	// UseRecreateHook. Guarded by streamMu.
+	recreateHook RecreateHook
+	metrics      *streamMetrics
+	samplerWg    sync.WaitGroup
 
 	// samplerCancel ends the metrics sampler. It is a CancelFunc rather than a plain
 	// signalling channel because closing a channel only tells the loop to stop at its
