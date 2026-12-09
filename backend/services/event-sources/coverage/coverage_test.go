@@ -187,13 +187,20 @@ func TestAFailedCensusBlocksTheTenantAndIsRetried(t *testing.T) {
 // not remembered at all: a released token can name a new tenant. An ordinary failure is retried
 // on the next pass. Every one of them leaves the tenant blocked meanwhile.
 func TestCensusAnswersAndTheirRetries(t *testing.T) {
+	busy := errors.New("ledger busy")
 	ledger := &fakeLedger{fail: map[string]error{"acme": rc.ErrInvalidRoute, "left": rc.ErrDeparted,
-		"gone": rc.ErrTenantGone, "flaky": errors.New("ledger busy")}}
+		"gone": rc.ErrTenantGone, "flaky": busy}}
 	h := newHooks(ledger, &fakeTenants{list: []string{"acme", "left", "gone", "flaky"}}, testRoutes())
 	c := &clock{t: time.Unix(1_000_000, 0)}
 	h.now = c.now
-	require.Error(t, h.Census(context.Background(), 0))
-	require.Error(t, h.Census(context.Background(), 0))
+	// Every tenant's failure is reported, whichever finished first: the refusal and the outage
+	// on the first pass, the outage alone on the second (the refusal waits for the renewal).
+	err := h.Census(context.Background(), 0)
+	require.ErrorIs(t, err, busy)
+	require.ErrorIs(t, err, rc.ErrInvalidRoute)
+	err = h.Census(context.Background(), 0)
+	require.ErrorIs(t, err, busy)
+	require.NotErrorIs(t, err, rc.ErrInvalidRoute, "a refused tenant was retried before the renewal")
 	require.Equal(t, []string{"acme", "flaky", "flaky", "gone", "gone", "left"}, ledger.tenants("census"))
 	for _, tenant := range []string{"acme", "left", "gone", "flaky"} {
 		require.True(t, h.Blocked(tenant), tenant)
@@ -358,4 +365,32 @@ func TestRouteKeysAreValidAndOneToOne(t *testing.T) {
 	}
 	require.Equal(t, "http/web", RouteKey(KeyHttp, "web"), "a plain id is its own key")
 	require.Equal(t, "http/plant:20west", RouteKey(KeyHttp, "plant west"))
+}
+
+// A census counts from when its call began: a slow answer does not lengthen the lease this
+// replica believes it holds, and the clock it judges the lease by carries no monotonic reading,
+// which stops while the host is suspended.
+func TestTheLeaseCountsFromTheCallsStart(t *testing.T) {
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	slow := &slowLedger{advance: func() { c.t = c.t.Add(20 * time.Second) }}
+	h := newHooks(slow, &fakeTenants{list: []string{"acme"}}, testRoutes())
+	h.now = c.now
+	require.NoError(t, h.Census(context.Background(), 0))
+	c.t = c.t.Add(rc.ReplicaLease - 20*time.Second)
+	require.True(t, h.Blocked("acme"), "the lease was counted from the end of a 20 s call")
+
+	h.now = time.Now
+	read := h.clock()
+	require.False(t, read.IsZero())
+	require.Equal(t, read, read.Round(0), "the lease clock carries a monotonic reading")
+}
+
+type slowLedger struct {
+	fakeLedger
+	advance func()
+}
+
+func (s *slowLedger) Census(ctx context.Context, tenant string, routes []rc.Route) (int64, error) {
+	s.advance()
+	return s.fakeLedger.Census(ctx, tenant, routes)
 }
