@@ -76,3 +76,12 @@ SPDX-License-Identifier: Apache-2.0
     {{- end -}}
   {{- end -}}
 {{- end -}}
+{{- /* A mount copy dcctl staged holds the instance documents, root key included, and only the
+live Secret says a name of that shape is one (devicechain.isInstanceConfigSecret). Offline there
+is nothing to read and nothing staged to protect. */ -}}
+{{- range $c := include "devicechain.mountCopyCandidates" . | fromJsonArray -}}
+{{- $copy := lookup "v1" "Secret" $ns $c.name -}}
+{{- if eq (get ((($copy | default dict).metadata | default dict).labels | default dict) "devicechain.io/instance-config-mount") "true" -}}
+  {{- fail (printf "%s %s: dcctl staged it as a copy of the instance configuration, which holds the instance root key. Remove the entry." $c.use $c.name) -}}
+{{- end -}}
+{{- end -}}

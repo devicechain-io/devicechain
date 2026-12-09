@@ -234,19 +234,50 @@ one the root-key check reads; only the mounts move.
 {{- end -}}
 
 {{/*
-"true" when the Secret named .name holds the instance documents, the root key among them in
-the `instance` entry: the instance config Secret, or ANY versioned mount copy dcctl staged
-beside it (dci-<id>-config-mount- and exactly the 16 lowercase hex characters dcctl names them
-with), the one the pods mount now and every earlier one, which stays in the namespace so a pod
-of an older ReplicaSet can still restart on it. Only that exact shape: an operator's own Secret
-that merely starts the same way (dci-<id>-config-mount-monitoring) is not one, and was usable
-before the copies existed. Called with (dict "root" $ "name" $name).
+"true" when the Secret named .name is known, from the values alone, to hold the instance
+documents, the root key among them in the `instance` entry: the instance config Secret, or the
+mount copy instance.configMountSecret selects. Any other versioned mount copy dcctl staged (one
+an older ReplicaSet may still restart on) is known only by dcctl's
+devicechain.io/instance-config-mount label on the live Secret: validate-root-key.yaml reads it
+and refuses those (devicechain.mountCopyCandidates). The name's shape alone does not make a
+copy: dci-<id>-config-mount-<16 hex> was an operator's to use before the copies existed, and an
+operator Secret of that name in an earlier release must still upgrade. Called with
+(dict "root" $ "name" $name).
 */}}
 {{- define "devicechain.isInstanceConfigSecret" -}}
 {{- $root := .root -}}
-{{- if or (eq .name (include "devicechain.instanceConfigSecret" $root)) (eq .name (include "devicechain.instanceConfigMountSecret" $root)) (regexMatch (printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta $root.Values.instance.id)) (.name | toString)) -}}
+{{- $name := .name | toString -}}
+{{- if or (eq $name (include "devicechain.instanceConfigSecret" $root)) (eq $name (include "devicechain.instanceConfigMountSecret" $root)) -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The names the values would write or project the `instance` entry of that have a versioned mount
+copy's shape (dci-<id>-config-mount-<16 hex>), as a JSON list of {name, use}: each extraSecrets
+entry, and each extraEnv reference to an `instance` key in an area that does not use the root
+key. validate-root-key.yaml looks each one up and refuses it when dcctl staged it.
+*/}}
+{{- define "devicechain.mountCopyCandidates" -}}
+{{- $pattern := printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta .Values.instance.id) -}}
+{{- $keyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) -}}
+{{- $out := list -}}
+{{- range $s := .Values.extraSecrets | default list -}}
+  {{- if regexMatch $pattern ($s.name | toString) -}}
+    {{- $out = append $out (dict "name" ($s.name | toString) "use" "extraSecrets cannot write the reserved Secret") -}}
+  {{- end -}}
+{{- end -}}
+{{- range $area, $values := .Values.functionalAreas -}}
+  {{- if not (has $area $keyAreas) -}}
+    {{- range $entry := $values.extraEnv | default list -}}
+      {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
+      {{- if and (eq ($ref.key | toString) "instance") (regexMatch $pattern ($ref.name | toString)) -}}
+        {{- $out = append $out (dict "name" ($ref.name | toString) "use" (printf "functionalAreas.%s.extraEnv entry %q references the instance entry of the reserved Secret" $area ($entry.name | toString))) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{- define "devicechain.rootKeySecret" -}}

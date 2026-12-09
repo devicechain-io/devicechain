@@ -5,6 +5,8 @@ package bootstrap
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -145,7 +147,14 @@ func carryReleaseValues(vals, previous map[string]interface{}) {
 
 // Only the two ingest areas carry extraEnv between releases. Refuse a key-bearing
 // reference even when that area is currently disabled.
-func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) error {
+//
+// isCopy answers whether a Secret named like a versioned mount copy is one, which its name
+// alone cannot say: dci-<id>-config-mount-<16 hex> was an operator's to use before the copies
+// existed, so a release of an earlier version may reference an operator Secret of that name,
+// and refusing it would refuse that upgrade. releaseValues runs offline and passes
+// selectedMountCopy (the copy these values point the pods at); a copy already in the cluster is
+// told apart by the chart (devicechain.isInstanceConfigSecret), which reads the live Secret.
+func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}, isCopy func(name string) (bool, error)) error {
 	areas, _ := vals["functionalAreas"].(map[string]interface{})
 	for _, area := range []string{"lwm2m-ingest", "sparkplug-ingest"} {
 		values, _ := areas[area].(map[string]interface{})
@@ -156,16 +165,75 @@ func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) err
 			ref, _ := from["secretKeyRef"].(map[string]interface{})
 			name, _ := ref["name"].(string)
 			key, _ := ref["key"].(string)
-			// Every versioned mount copy holds the `instance` entry too, the root key in it:
-			// the current one and each earlier one kept for an older ReplicaSet. Only the
-			// exact staged shape: an operator's own dci-<id>-config-mount-monitoring is not one.
-			holdsDocuments := name == instanceConfigSecretName(instance) || isInstanceConfigMountSecret(instance, name)
-			if name == rootKeySecretName(instance) || holdsDocuments && key == "instance" {
+			refused := name == rootKeySecretName(instance) || key == "instance" && name == instanceConfigSecretName(instance)
+			if !refused && key == "instance" && isInstanceConfigMountSecret(instance, name) {
+				// Every versioned mount copy holds the `instance` entry too, the root key in it:
+				// the current one and each earlier one kept for an older ReplicaSet.
+				copied, err := isCopy(name)
+				if err != nil {
+					return err
+				}
+				refused = copied
+			}
+			if refused {
 				return fmt.Errorf("functionalAreas.%s.extraEnv references Secret %s entry %s, which can expose the instance root key. Remove the reference before upgrading", area, name, key)
 			}
 		}
 	}
 	return nil
+}
+
+// selectedMountCopy is validateCarriedRootKeyEnv's offline answer: only the copy vals select
+// (instance.configMountSecret) is known to be one without reading the cluster.
+func selectedMountCopy(vals map[string]interface{}) func(string) (bool, error) {
+	inst, _ := vals["instance"].(map[string]interface{})
+	selected, _ := inst["configMountSecret"].(string)
+	return func(name string) (bool, error) { return selected != "" && name == selected, nil }
+}
+
+// reservedCarriedEnv are variables the chart sets on the carried areas and refuses from
+// extraEnv. No release before the one that reserved each read it, so an entry a release of an
+// earlier version holds did nothing there: withoutReservedCarriedEnv drops it from what is
+// carried, so that it cannot refuse the upgrade, and names it.
+var reservedCarriedEnv = []string{"DC_POD_UID"}
+
+// withoutReservedCarriedEnv returns previous without the carried areas' extraEnv entries named
+// in reservedCarriedEnv, and a notice naming each dropped one ("" when none was). It copies
+// rather than edits: previous is the release's own record.
+func withoutReservedCarriedEnv(previous map[string]interface{}) (map[string]interface{}, string) {
+	areas, _ := previous["functionalAreas"].(map[string]interface{})
+	var dropped []string
+	outAreas := map[string]interface{}{}
+	for _, area := range []string{"lwm2m-ingest", "sparkplug-ingest"} {
+		values, _ := areas[area].(map[string]interface{})
+		env, ok := values["extraEnv"].([]interface{})
+		if !ok {
+			continue
+		}
+		kept := make([]interface{}, 0, len(env))
+		for _, entry := range env {
+			item, _ := entry.(map[string]interface{})
+			name, _ := item["name"].(string)
+			if slices.Contains(reservedCarriedEnv, name) {
+				dropped = append(dropped, fmt.Sprintf("functionalAreas.%s.extraEnv %s", area, name))
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		if len(kept) != len(env) {
+			copied := maps.Clone(values)
+			copied["extraEnv"] = kept
+			outAreas[area] = copied
+		}
+	}
+	if len(dropped) == 0 {
+		return previous, ""
+	}
+	out := maps.Clone(previous)
+	merged := maps.Clone(areas)
+	maps.Copy(merged, outAreas)
+	out["functionalAreas"] = merged
+	return out, fmt.Sprintf("Not carried: %s. The chart now sets it itself and refuses it from extraEnv; no earlier release read it, so dropping it changes nothing the release did.", strings.Join(dropped, ", "))
 }
 
 // withoutProfiler drops an area's profiler block from what is carried.

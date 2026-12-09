@@ -58,7 +58,10 @@ func replayRunWorkload(area, digest string) []runtime.Object {
 	one, yes := int32(1), true
 	template := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{instanceSecretChecksumAnnotation: replayRunConfigSum()}},
-		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: area, Image: "registry.invalid/devicechain/" + area + "@" + digest}}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: area, Image: "registry.invalid/devicechain/" + area + "@" + digest}},
+			// The chart's own projection: the canonical instance config Secret.
+			Volumes: []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: instanceConfigSecretName(replayRunInstance)}}}}},
 	}
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: area, Namespace: ns, UID: types.UID(area + "-deployment"), Generation: 1},

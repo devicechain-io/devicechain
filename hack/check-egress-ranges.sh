@@ -261,7 +261,9 @@ assert_no_render_context_branches() {
   # the podSelector and the policy selects no pods on every upgrade.
   #
   # The root-key template emits no resources. These API reads feed refusals
-  # covered by deploy's Helm client render tests.
+  # covered by deploy's Helm client render tests: the two root-key Secrets, and each name
+  # shaped like a staged mount copy the values would write or project (TestRootKeyExtraEnv,
+  # TestExtraSecretsMayUseTheStagedShapeForAnOperatorSecret).
   #
   # The device-state affinity bootstrap Job passes .Release.IsUpgrade through as an env VALUE,
   # not a branch: the line renders on install and upgrade alike, the Job carries no egress rule,
@@ -283,7 +285,7 @@ assert_no_render_context_branches() {
     ' "$affinity_job")" || return 2
   fi
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
-    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' || true)"
+    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
   fi

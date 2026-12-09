@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -162,12 +163,16 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 	}
 }
 
+// stagedCopy is a mount copy dcctl staged, as the cluster holds it: labelled as one.
+const stagedCopy = "dci-devicechain-config-mount-0123456789abcdef"
+
 func TestRootKeySecretsAreReserved(t *testing.T) {
-	// Every staged mount copy (dci-<id>-config-mount-*) holds the instance document with the
-	// root key in it, the earlier ones too: none may be written by a second writer.
-	for _, secret := range []string{rootKeySecret, configSecret, "dci-devicechain-config-mount-0123456789abcdef"} {
+	// Every staged mount copy holds the instance document with the root key in it, the earlier
+	// ones too: none may be written by a second writer. A copy is known by dcctl's label on the
+	// live Secret, so this render reads the cluster.
+	for _, secret := range []string{rootKeySecret, configSecret, stagedCopy} {
 		t.Run(secret, func(t *testing.T) {
-			_, err := renderWithRootKeyLookup(t, `
+			_, err := renderWithLiveSecrets(t, `
 instance:
   config:
     infrastructure:
@@ -175,7 +180,7 @@ instance:
 extraSecrets:
   - name: `+secret+`
     stringData: {planted: replacement}
-`, nil)
+`, map[string]string{}, map[string]bool{stagedCopy: true})
 			if err == nil || !strings.Contains(err.Error(), "extraSecrets cannot write the reserved Secret "+secret) {
 				t.Fatalf("expected refusal of a second writer for %s, got %v", secret, err)
 			}
@@ -190,10 +195,13 @@ func TestRootKeyExtraEnv(t *testing.T) {
 	}{
 		{"dedicated", "dci-devicechain-root-key", "rootKey", true},
 		{"legacy", "dci-devicechain-config", "instance", true},
-		{"earlier mount copy", "dci-devicechain-config-mount-0123456789abcdef", "instance", true},
-		{"mount copy runtime entry", "dci-devicechain-config-mount-0123456789abcdef", "instance-runtime", false},
-		// Only the staged shape is reserved: an operator's own Secret that merely starts the
-		// same way was usable before the copies existed and still is.
+		{"earlier mount copy", stagedCopy, "instance", true},
+		{"mount copy runtime entry", stagedCopy, "instance-runtime", false},
+		// A copy is known by dcctl's label on the live Secret: an operator's own Secret of the
+		// same shape, which an earlier release accepted, is not one, nor is a name the cluster
+		// does not hold, nor one that merely starts the same way.
+		{"operator secret of the staged shape", "dci-devicechain-config-mount-fedcba9876543210", "instance", false},
+		{"no such Secret", "dci-devicechain-config-mount-00000000ffffffff", "instance", false},
 		{"operator secret with the prefix", "dci-devicechain-config-mount-monitoring", "instance", false},
 		{"ordinary credential", "operator-credential", "password", false},
 	} {
@@ -210,7 +218,8 @@ functionalAreas:
         valueFrom:
           secretKeyRef: {name: ` + tc.secret + `, key: ` + tc.key + `}
 `
-			files, err := renderWithRootKeyLookup(t, input, nil)
+			files, err := renderWithLiveSecrets(t, input, map[string]string{},
+				map[string]bool{stagedCopy: true, "dci-devicechain-config-mount-fedcba9876543210": false})
 			if tc.refuse {
 				if err == nil || !strings.Contains(err.Error(), "functionalAreas.device-state.extraEnv") {
 					t.Fatalf("expected the extraEnv root-key refusal, got %v", err)
@@ -223,6 +232,14 @@ functionalAreas:
 }
 
 func renderWithRootKeyLookup(t *testing.T, input string, secrets map[string]string) (map[string]string, error) {
+	t.Helper()
+	return renderWithLiveSecrets(t, input, secrets, nil)
+}
+
+// renderWithLiveSecrets renders against a cluster holding secrets (name -> data JSON) and, for
+// each name in copies, a Secret of that name, labelled as a staged mount copy when its value is
+// true. A nil secrets map renders offline.
+func renderWithLiveSecrets(t *testing.T, input string, secrets map[string]string, copies map[string]bool) (map[string]string, error) {
 	t.Helper()
 	ch, err := loader.LoadDir("../helm/devicechain")
 	if err != nil {
@@ -241,7 +258,7 @@ func renderWithRootKeyLookup(t *testing.T, input string, secrets map[string]stri
 	}
 	client := &rest.Config{
 		Host:      "https://kubernetes.invalid",
-		Transport: secretLookupTransport{t: t, secrets: secrets},
+		Transport: secretLookupTransport{t: t, secrets: secrets, copies: copies},
 	}
 	return engine.RenderWithClient(ch, data, client)
 }
@@ -249,6 +266,7 @@ func renderWithRootKeyLookup(t *testing.T, input string, secrets map[string]stri
 type secretLookupTransport struct {
 	t       *testing.T
 	secrets map[string]string
+	copies  map[string]bool
 }
 
 func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -268,14 +286,65 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 			body = `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`
 		}
 	default:
-		s.t.Errorf("unexpected Kubernetes lookup %s", req.URL.Path)
-		return nil, fmt.Errorf("unexpected Kubernetes lookup")
+		name, isSecret := strings.CutPrefix(req.URL.Path, prefix+"/")
+		if !isSecret || !strings.HasPrefix(name, "dci-devicechain-config-mount-") {
+			s.t.Errorf("unexpected Kubernetes lookup %s", req.URL.Path)
+			return nil, fmt.Errorf("unexpected Kubernetes lookup")
+		}
+		labelled, ok := s.copies[name]
+		switch {
+		case !ok:
+			status = http.StatusNotFound
+			body = `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`
+		case labelled:
+			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain","labels":{"devicechain.io/instance-config-mount":"true"}},"immutable":true,"data":{}}`, name)
+		default:
+			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":{}}`, name)
+		}
 	}
 	return &http.Response{
 		StatusCode: status,
 		Header:     http.Header{"Content-Type": {"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
+}
+
+// An operator's own Secret of the staged shape, which an earlier release rendered, stays
+// writable through extraSecrets: on the upgrade the cluster holds it unlabelled (it is the
+// release's own), and an offline render reads nothing. A labelled copy is the control.
+func TestExtraSecretsMayUseTheStagedShapeForAnOperatorSecret(t *testing.T) {
+	const name = "dci-devicechain-config-mount-fedcba9876543210"
+	input := `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: ` + rootKeyFixture + `}
+extraSecrets:
+  - name: ` + name + `
+    stringData: {instance: operator}
+`
+	for _, tc := range []struct {
+		label   string
+		secrets map[string]string
+		copies  map[string]bool
+		refuse  bool
+	}{
+		{"offline", nil, nil, false},
+		{"live, the release's own", map[string]string{}, map[string]bool{name: false}, false},
+		{"live, not yet created", map[string]string{}, map[string]bool{}, false},
+		{"live, a staged copy", map[string]string{}, map[string]bool{name: true}, true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			files, err := renderWithLiveSecrets(t, input, tc.secrets, tc.copies)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "extraSecrets cannot write the reserved Secret "+name) {
+					t.Fatalf("a staged copy was writable through extraSecrets: %v", err)
+				}
+			} else if err != nil || !strings.Contains(files["devicechain/templates/extra-secrets.yaml"], name) {
+				t.Fatalf("the operator's Secret was refused: %v", err)
+			}
+		})
+	}
 }
 
 // An operator's own Secret that only starts like a mount copy stays writable through extraSecrets.
@@ -297,7 +366,19 @@ extraSecrets:
 // DC_POD_UID names the replica to the replay coverage ledger, from the pod's own UID; an extraEnv
 // entry of the same name would come later in the list and replace it.
 func TestExtraEnvCannotReplaceThePodUID(t *testing.T) {
-	_, err := renderWithRootKeyLookup(t, `
+	clean, err := renderWithRootKeyLookup(t, `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: `+rootKeyFixture+`}
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`name: DC_POD_UID\s+valueFrom:\s+fieldRef:\s+fieldPath: metadata.uid`).MatchString(clean["devicechain/templates/deployment.yaml"]) {
+		t.Fatal("the chart does not project DC_POD_UID from metadata.uid")
+	}
+	_, err = renderWithRootKeyLookup(t, `
 instance:
   config:
     infrastructure:
@@ -309,5 +390,29 @@ functionalAreas:
 `, nil)
 	if err == nil || !strings.Contains(err.Error(), "functionalAreas.event-sources.extraEnv sets DC_POD_UID") {
 		t.Fatalf("an extraEnv DC_POD_UID was accepted: %v", err)
+	}
+}
+
+// DC_REPLAY_WRITER_ROLLOUT tells event-management how its writers are rolled, from the
+// Deployment's own strategy; an extraEnv entry of the same name would replace it. Another area
+// may still use the name: only event-management reads it.
+func TestExtraEnvCannotReplaceTheWriterRollout(t *testing.T) {
+	render := func(area string) (map[string]string, error) {
+		return renderWithRootKeyLookup(t, `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: `+rootKeyFixture+`}
+functionalAreas:
+  `+area+`:
+    extraEnv:
+      - {name: DC_REPLAY_WRITER_ROLLOUT, value: Recreate}
+`, nil)
+	}
+	if _, err := render("event-management"); err == nil || !strings.Contains(err.Error(), "functionalAreas.event-management.extraEnv sets DC_REPLAY_WRITER_ROLLOUT") {
+		t.Fatalf("an extraEnv DC_REPLAY_WRITER_ROLLOUT was accepted: %v", err)
+	}
+	if files, err := render("device-state"); err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "DC_REPLAY_WRITER_ROLLOUT") {
+		t.Fatalf("another area's DC_REPLAY_WRITER_ROLLOUT was refused: %v", err)
 	}
 }

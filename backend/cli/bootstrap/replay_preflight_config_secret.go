@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -43,6 +42,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 	ns := InstanceNamespace(instance)
 	declared := ""
 	mounts := map[string]string{} // area -> the instance config Secret its pods mount
+	var present []string          // the required areas whose Deployment exists
 	for _, area := range required {
 		d, err := kube.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -51,6 +51,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading Deployment %s/%s: %w", ns, area, err)
 		}
+		present = append(present, area)
 		if name := instanceConfigVolumeSecret(d.Spec.Template.Spec.Volumes); name != "" {
 			mounts[area] = name
 		}
@@ -82,11 +83,17 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 	// The digest above is the canonical Secret's; a workload that mounts a versioned copy
 	// reads the copy. The copy must be the one for the canonical content as it is now,
 	// immutable and holding exactly that content, or the pods run other configuration than
-	// the one just judged.
+	// the one just judged. Only the two projections the chart renders are judged: a workload
+	// that mounts no instance config Secret, or some other Secret, runs a configuration
+	// nothing here has read, so it is a blocker and never a pass on the canonical Secret.
 	canonical := instanceConfigSecretName(instance)
-	for _, area := range required {
+	for _, area := range present {
 		name, ok := mounts[area]
-		if !ok || name == canonical || !strings.HasPrefix(name, canonical+"-mount-") {
+		if !ok {
+			return nil, &ReplayPreflightBlocker{Area: area, Reason: ReplayConfigSecretInvalid,
+				Detail: fmt.Sprintf("Deployment %s/%s mounts no instance config Secret as its instance-config volume, so the configuration its pods run cannot be judged", ns, area)}, nil
+		}
+		if name == canonical {
 			continue
 		}
 		if blocker, err := replayConfigMountCopy(ctx, kube, ns, area, name, check); blocker != nil || err != nil {

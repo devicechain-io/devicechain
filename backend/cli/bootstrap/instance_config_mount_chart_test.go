@@ -259,6 +259,13 @@ func TestConfigMountSecretValueRefusals(t *testing.T) {
 			v["extraSecrets"] = []interface{}{map[string]interface{}{"name": good, "stringData": map[string]interface{}{"instance": "{}"}}}
 			return v
 		}, "reserved Secret " + good},
+		{"its instance entry projected by extraEnv", func() map[string]interface{} {
+			v := gitopsReleaseValues(digest("a"), good)
+			v["functionalAreas"] = map[string]interface{}{"device-state": map[string]interface{}{"extraEnv": []interface{}{
+				map[string]interface{}{"name": "PLANTED", "valueFrom": map[string]interface{}{
+					"secretKeyRef": map[string]interface{}{"name": good, "key": "instance"}}}}}}
+			return v
+		}, "references Secret " + good},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := renderChartClientSide(t.Context(), ch, tc.vals())
