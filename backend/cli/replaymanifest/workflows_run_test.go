@@ -113,12 +113,21 @@ func requireStepRuns(t *testing.T, j job, i int) {
 	}
 }
 
-// runsAfterFailure reports whether a step condition can run the step after an earlier step
-// failed: any status-check function but success(), which a condition without one implies.
-// always(), failure() and cancelled() all can, and so can !cancelled().
+// runsAfterFailure reports whether a step condition may run the step after an earlier step
+// failed. A condition with no status-check function implies success(); any status-check
+// function in it replaces that implied check, so the condition then decides alone:
+// always(), failure(), cancelled() and !cancelled() run after a failure, and so does
+// !success(). Only a bare success() is known not to, so every other condition that names a
+// status-check function is reported, rather than parsed.
 func runsAfterFailure(cond string) bool {
 	c := strings.ToLower(strings.Join(strings.Fields(cond), ""))
-	for _, f := range []string{"always()", "failure()", "cancelled()"} {
+	if strings.HasPrefix(c, "${{") && strings.HasSuffix(c, "}}") {
+		c = strings.TrimSuffix(strings.TrimPrefix(c, "${{"), "}}")
+	}
+	if c == "success()" {
+		return false
+	}
+	for _, f := range []string{"always(", "failure(", "cancelled(", "success("} {
 		if strings.Contains(c, f) {
 			return true
 		}
@@ -131,9 +140,10 @@ func TestRequireStepRunsCatchesALaterStepThatRunsAfterFailure(t *testing.T) {
 		cond string
 		runs bool
 	}{
-		{"", false}, {"success()", false}, {"github.event_name == 'push'", false},
+		{"", false}, {"success()", false}, {"${{ success() }}", false}, {"github.event_name == 'push'", false},
 		{"always()", true}, {"${{ always() }}", true}, {"failure()", true},
 		{"!cancelled()", true}, {"cancelled()", true}, {"success() || failure()", true}, {"Always ( )", true},
+		{"!success()", true}, {"${{ !success() }}", true}, {"success() || true", true},
 	} {
 		require.Equal(t, c.runs, runsAfterFailure(c.cond), "if: %q", c.cond)
 	}
