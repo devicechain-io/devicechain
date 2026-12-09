@@ -39,6 +39,9 @@ type fakePrincipalStanding struct {
 	boundAsked [][]PrincipalIncarnation
 	// onAsk, when set, runs inside each ApproverIncarnation call, after the answer is chosen.
 	onAsk func()
+	// ended names sign-ins that have ended: like user-management, the checker answers that
+	// such a sign-in no longer qualifies, whatever the principal's current incarnation.
+	ended map[string]bool
 }
 
 func (f *fakePrincipalStanding) current(principal string) string {
@@ -54,7 +57,7 @@ func (f *fakePrincipalStanding) ApproverIncarnation(ctx context.Context, who Pri
 	if f.err != nil {
 		return "", f.err
 	}
-	if f.denied || who.Sid == "" || strings.Join(authorities, ",") != "device:write,event:read" {
+	if f.denied || who.Sid == "" || f.ended[who.Sid] || strings.Join(authorities, ",") != "device:write,event:read" {
 		return "", nil
 	}
 	current := f.current(who.Principal)
@@ -1162,9 +1165,11 @@ func TestReviewApprovalRetryRebindsAStaleApproval(t *testing.T) {
 }
 
 // 🔴 A retry that loses the compare-and-set reloads the review and asks for the approver's
-// incarnation AGAIN. Here the reviewer's incarnation changes while the first request is in
-// flight and the reviewer approves again through the new one; the first request must not then
-// overwrite that fresh approval with the incarnation it cached, which would fail every publish.
+// incarnation AGAIN. Here, while the first request is in flight, the reviewer's sessions are
+// all ended (a rotation) and the reviewer approves again through a NEW sign-in. The first
+// request's retry is then asked about a sign-in that has ended: it is refused, and the fresh
+// approval stands. An answer cached from before the race would have overwritten it with an
+// incarnation that fails every publish.
 func TestReviewApprovalRetryAsksAgainAfterLosingTheRace(t *testing.T) {
 	r := newAutomationReviewRig(t, true)
 	settings := DefaultReviewPolicySettings()
@@ -1181,14 +1186,22 @@ func TestReviewApprovalRetryAsksAgainAfterLosingTheRace(t *testing.T) {
 			return
 		}
 		raced = true
-		// Answered "inc:reviewer-2"; before the write, the incarnation rotates again and the
-		// reviewer approves through it.
+		// Answered "inc:reviewer-2"; before the write, the incarnation rotates, ending the
+		// sign-in this request came through, and the reviewer approves through a new one.
 		standing.incarnations = map[string]string{"reviewer": "inc:reviewer-3"}
-		approveRigReview(t, r, row, "reviewer")
+		standing.ended = map[string]bool{"sid-reviewer": true}
+		ctx, a := reviewIdentity("reviewer")
+		claims, _ := auth.ClaimsFromContext(ctx)
+		claims.SessionID = "sid-reviewer-new"
+		a.Sid = "sid-reviewer-new"
+		_, err := r.api.ApproveAutomationReview(auth.WithClaims(ctx, claims), a, row.Token, row.ReviewDigest)
+		require.NoError(t, err)
 	}
-	approveRigReview(t, r, row, "reviewer")
+	ctx, a := reviewIdentity("reviewer")
+	_, err := r.api.ApproveAutomationReview(ctx, a, row.Token, row.ReviewDigest)
 	require.True(t, raced)
+	reviewErrorCode(t, err, "APPROVER_NO_LONGER_QUALIFIES")
 	approvals := storedReviewApprovals(t, r, row.Token)
 	require.Len(t, approvals, 1)
-	require.Equal(t, "inc:reviewer-3", approvals[0].Incarnation, "a stale request overwrote the fresh approval")
+	require.Equal(t, "inc:reviewer-3", approvals[0].Incarnation, "the fresh approval did not stand")
 }
