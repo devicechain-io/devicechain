@@ -221,8 +221,12 @@ func (c *replayRunCase) mountInstanceConfig(t *testing.T, name string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		volumes := []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{SecretName: name}}}}
+		// "" mounts none: the volume is gone.
+		var volumes []corev1.Volume
+		if name != "" {
+			volumes = []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: name}}}}
+		}
 		d.Spec.Template.Spec.Volumes = volumes
 		if err := c.kube.Tracker().Update(schemeDeployments, d, d.Namespace); err != nil {
 			t.Fatal(err)
@@ -250,7 +254,9 @@ func (c *replayRunCase) mountInstanceConfig(t *testing.T, name string) {
 // The digest the workloads state is the canonical Secret's, but a workload under
 // instance.configMountSecret reads the copy. The preflight judges the copy the pods actually
 // mount: it must be the copy of the canonical content as it is now, immutable, holding exactly
-// that content. Mounting the current copy, or the canonical Secret itself, is the control.
+// that content. A workload that mounts no instance config Secret, or a Secret that is neither,
+// runs a configuration nothing judged. Mounting the current copy, or the canonical Secret
+// itself, is the control.
 func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
 	config, rootKey := replayRunConfigSecrets()
 	config.Data["instance"] = editDocument(t, config.Data["instance"], withReplayFalse)
@@ -296,6 +302,8 @@ func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
 		{"current copy missing", current.MountSecret, nil, "does not exist"},
 		{"current copy mutable", current.MountSecret, []*corev1.Secret{copyOf(current.MountSecret, current.mountData, &mutable)}, "is not immutable"},
 		{"current name, other content", current.MountSecret, []*corev1.Secret{copyOf(current.MountSecret, tampered, &immutable)}, "does not hold the instance config Secret's current content"},
+		{"no instance config mounted", "", nil, "mounts no instance config Secret"},
+		{"some other Secret mounted", "operator-config", []*corev1.Secret{copyOf("operator-config", current.mountData, &immutable)}, "is not the copy of the instance config Secret as it is now"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newReplayRunCase()

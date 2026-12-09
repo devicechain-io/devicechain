@@ -4,6 +4,9 @@
 package bootstrap
 
 import (
+	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -14,9 +17,6 @@ func TestUpgradeRejectsRootKeyEnvCarry(t *testing.T) {
 	}{
 		{"sparkplug-ingest", rootKeySecretName("upgrade"), rootKeySecretKey},
 		{"lwm2m-ingest", instanceConfigSecretName("upgrade"), "instance"},
-		// Every staged mount copy holds the instance document, root key included: an earlier
-		// one stays in the namespace after the pods move on.
-		{"lwm2m-ingest", instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64)), "instance"},
 	} {
 		t.Run(tc.area+"/"+tc.secret, func(t *testing.T) {
 			st := profileState(false, false, "default")("upgrade")
@@ -238,14 +238,50 @@ func TestReleaseValuesCarriesNothingOnAFreshInstall(t *testing.T) {
 	}
 }
 
+// The selected mount copy holds the instance document, root key included: offline, a carried
+// reference to it is refused. Any other name of the staged shape is not known to be a copy
+// without reading the cluster (the chart does that), and a release of an earlier version could
+// hold an operator Secret of that name, so it is carried.
+func TestUpgradeRefusesACarriedReferenceToTheSelectedCopy(t *testing.T) {
+	copyName := instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64))
+	carried := func(key string) map[string]interface{} {
+		vals := map[string]interface{}{}
+		setValue(vals, "functionalAreas.lwm2m-ingest.extraEnv", []interface{}{
+			map[string]interface{}{"name": "PLANTED", "valueFrom": map[string]interface{}{
+				"secretKeyRef": map[string]interface{}{"name": copyName, "key": key},
+			}},
+		})
+		return vals
+	}
+	selected := carried("instance")
+	setValue(selected, "instance.configMountSecret", copyName)
+	if err := validateCarriedRootKeyEnv("upgrade", selected, selectedMountCopy(selected)); err == nil || !strings.Contains(err.Error(), "functionalAreas.lwm2m-ingest.extraEnv") {
+		t.Fatalf("a carried reference to the selected copy was not refused: %v", err)
+	}
+	runtimeEntry := carried(instanceRuntimeConfigKey)
+	setValue(runtimeEntry, "instance.configMountSecret", copyName)
+	if err := validateCarriedRootKeyEnv("upgrade", runtimeEntry, selectedMountCopy(runtimeEntry)); err != nil {
+		t.Fatalf("the selected copy's key-free entry was refused: %v", err)
+	}
+	unselected := carried("instance")
+	if err := validateCarriedRootKeyEnv("upgrade", unselected, selectedMountCopy(unselected)); err != nil {
+		t.Fatalf("an unselected name of that shape was refused: %v", err)
+	}
+	failing := func(string) (bool, error) { return false, errors.New("cannot tell") }
+	if err := validateCarriedRootKeyEnv("upgrade", unselected, failing); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("a predicate that cannot answer was not an error: %v", err)
+	}
+}
+
 // The counterweight: a mount copy's key-free runtime entry, and an unrelated Secret whose name
-// merely resembles one, carry nothing that holds the root key.
+// merely resembles one, carry nothing that holds the root key. The predicate would call any
+// copy-shaped name it is asked about a copy, so these pass only because none is asked about.
 func TestUpgradeCarriesNonKeyEnv(t *testing.T) {
+	always := func(string) (bool, error) { return true, nil }
 	for _, ref := range [][2]string{
 		{instanceConfigMountSecretName("upgrade", strings.Repeat("0", 64)), instanceRuntimeConfigKey},
 		{"dci-upgrade-configuration", "instance"},
-		// An operator's own Secret that only starts like a mount copy, as was usable before
-		// the copies existed: not the staged shape (16 lowercase hex characters).
+		// Not the staged shape (16 lowercase hex characters).
 		{"dci-upgrade-config-mount-monitoring", "instance"},
 		{"dci-upgrade-config-mount-0123456789ABCDEF", "instance"},
 		{"dci-upgrade-config-mount-0123456789abcdef0", "instance"},
@@ -256,8 +292,62 @@ func TestUpgradeCarriesNonKeyEnv(t *testing.T) {
 				"secretKeyRef": map[string]interface{}{"name": ref[0], "key": ref[1]},
 			}},
 		})
-		if err := validateCarriedRootKeyEnv("upgrade", previous); err != nil {
+		if err := validateCarriedRootKeyEnv("upgrade", previous, always); err != nil {
 			t.Fatalf("%s/%s refused: %v", ref[0], ref[1], err)
 		}
+	}
+}
+
+// 🔴 AN UPGRADE FROM v1.14.0 KEEPS WHAT v1.14.0 ACCEPTED. Its chart rendered an operator's
+// extraSecrets entry named dci-<id>-config-mount-<16 hex>, an extraEnv reference to that
+// Secret's `instance` key, and an extraEnv DC_POD_UID, none of which any v1.14 code read. The
+// release values below are what v1.14.0 recorded for them. The upgrade carries the Secret and
+// the reference unchanged, drops DC_POD_UID (the chart now sets it and refuses it from
+// extraEnv), and the chart renders the result.
+func TestUpgradeFromV114KeepsAnOperatorSecretShapedLikeAMountCopy(t *testing.T) {
+	const instance = "dci-upgrade"
+	name := instanceConfigMountSecretName(instance, strings.Repeat("a", 64))
+	secret := map[string]interface{}{"name": name, "stringData": map[string]interface{}{"instance": "operator data"}}
+	ref := map[string]interface{}{"name": "OPERATOR_INSTANCE", "valueFrom": map[string]interface{}{
+		"secretKeyRef": map[string]interface{}{"name": name, "key": "instance"}}}
+	previous := aPreviousRelease()
+	previous["extraSecrets"] = []interface{}{secret}
+	setValue(previous, "functionalAreas.lwm2m-ingest.extraEnv", []interface{}{
+		ref, map[string]interface{}{"name": "DC_POD_UID", "value": "operator"}})
+	before := fmt.Sprint(previous)
+
+	// The full profile, so lwm2m-ingest is rendered and its extraEnv judged by the chart.
+	st := profileState(false, false, "full")(instance)
+	st.Evolving = true
+	carryForwardFromRelease(st, previous)
+	vals, _, err := releaseValues(t.Context(), chartForTest(t), st, previous)
+	if err != nil {
+		t.Fatalf("composing the upgrade's release values: %v", err)
+	}
+	if fmt.Sprint(previous) != before {
+		t.Fatal("the upgrade edited the release's own record")
+	}
+	if got := vals["extraSecrets"]; !reflect.DeepEqual(got, []interface{}{secret}) {
+		t.Fatalf("extraSecrets = %v, want the operator's entry carried unchanged", got)
+	}
+	areas, _ := vals["functionalAreas"].(map[string]interface{})
+	lwm2m, _ := areas["lwm2m-ingest"].(map[string]interface{})
+	if got := lwm2m["extraEnv"]; !reflect.DeepEqual(got, []interface{}{ref}) {
+		t.Fatalf("lwm2m-ingest extraEnv = %v, want the reference carried and DC_POD_UID dropped", got)
+	}
+	docs, err := renderChartDocsE(t, chartForTest(t), vals)
+	if err != nil {
+		t.Fatalf("the chart refused the carried values: %v", err)
+	}
+	secretRendered, refRendered := false, false
+	for _, d := range docs {
+		meta, _ := d["metadata"].(map[string]interface{})
+		secretRendered = secretRendered || d["kind"] == "Secret" && meta["name"] == name
+		if d["kind"] == "Deployment" && meta["name"] == "lwm2m-ingest" {
+			refRendered = strings.Contains(fmt.Sprint(d), "OPERATOR_INSTANCE")
+		}
+	}
+	if !secretRendered || !refRendered {
+		t.Fatalf("rendered the operator's Secret %v, its lwm2m-ingest reference %v; want both", secretRendered, refRendered)
 	}
 }

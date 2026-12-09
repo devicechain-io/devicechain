@@ -350,9 +350,18 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		if st.Lwm2mIdentitiesGiven {
 			previous = withoutLwm2mIdentities(previous)
 		}
+		// A variable the chart now reserves, held by a release that predates the reservation,
+		// did nothing there: it is dropped, and named, rather than refusing the upgrade.
+		previous, reservedNotice := withoutReservedCarriedEnv(previous)
 		carryReleaseValues(vals, previous)
-		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
+		// Offline: only the selected mount copy is known to be one here. A copy already in the
+		// cluster is told from an operator Secret of its shape by the chart, which reads the
+		// live Secret during the upgrade and refuses a reference to it.
+		if err := validateCarriedRootKeyEnv(st.Instance, vals, selectedMountCopy(vals)); err != nil {
 			return nil, nil, err
+		}
+		if reservedNotice != "" {
+			out(ctx).println(color.YellowString(reservedNotice))
 		}
 		pointLwm2mEnvAtTheIdentitiesSecret(st.Instance, vals)
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
