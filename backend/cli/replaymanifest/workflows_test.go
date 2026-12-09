@@ -30,15 +30,19 @@ type job struct {
 	Permissions     map[string]string `json:"permissions"`
 	ContinueOnError any               `json:"continue-on-error"`
 	Uses            string            `json:"uses"`
+	Outputs         map[string]string `json:"outputs"`
 	Steps           []step            `json:"steps"`
 }
 
 type step struct {
-	Name            string `json:"name"`
-	If              string `json:"if"`
-	Uses            string `json:"uses"`
-	Run             string `json:"run"`
-	ContinueOnError any    `json:"continue-on-error"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	If              string            `json:"if"`
+	Uses            string            `json:"uses"`
+	Run             string            `json:"run"`
+	With            map[string]any    `json:"with"`
+	Env             map[string]string `json:"env"`
+	ContinueOnError any               `json:"continue-on-error"`
 }
 
 func readWorkflow(t *testing.T, file string) workflow {
@@ -91,6 +95,63 @@ func idTokenJobs(w workflow) []string {
 	return out
 }
 
+func needsOf(j job) []string {
+	switch n := j.Needs.(type) {
+	case string:
+		return []string{n}
+	case []any:
+		var out []string
+		for _, v := range n {
+			s, _ := v.(string)
+			out = append(out, s)
+		}
+		return out
+	}
+	return nil
+}
+
+// requireBoundHandoff: consumer takes file from producer by the artifact ID producer recorded in
+// its own outputs, never by a name another job of the run could upload under, and refuses bytes
+// whose SHA-256 is not the one producer recorded beside it.
+func requireBoundHandoff(t *testing.T, w workflow, producer, consumer, file string) {
+	t.Helper()
+	p, c := w.Jobs[producer], w.Jobs[consumer]
+	require.Equal(t, "${{ steps.handoff.outputs.artifact-id }}", p.Outputs["artifact-id"], producer)
+	require.Equal(t, "${{ steps.digest.outputs.sha256 }}", p.Outputs["sha256"], producer)
+	var uploaded, digested bool
+	for _, s := range p.Steps {
+		switch s.ID {
+		case "handoff":
+			uploaded = strings.HasPrefix(s.Uses, "actions/upload-artifact@")
+		case "digest":
+			digested = strings.Contains(s.Run, "sha256sum") && strings.Contains(s.Run, file) && strings.Contains(s.Run, "$GITHUB_OUTPUT")
+		}
+	}
+	require.True(t, uploaded, "%s: the handoff step uploads the artifact", producer)
+	require.True(t, digested, "%s: the digest step records the SHA-256 of %s", producer, file)
+
+	require.Contains(t, needsOf(c), producer, "%s reads %s's outputs", consumer, producer)
+	fetched, checked := -1, -1
+	for i, s := range c.Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+			require.NotContains(t, s.With, "name", "%s fetches by a name any job could upload under", consumer)
+			require.NotContains(t, s.With, "pattern", consumer)
+			require.Equal(t, "${{ needs."+producer+".outputs.artifact-id }}", s.With["artifact-ids"], consumer)
+			fetched = i
+		}
+		if s.Env["WANT"] == "${{ needs."+producer+".outputs.sha256 }}" &&
+			strings.Contains(s.Run, "sha256sum "+file) && strings.Contains(s.Run, `if [ "$got" != "$WANT" ]`) {
+			checked = i
+		}
+	}
+	require.GreaterOrEqual(t, fetched, 0, "%s downloads nothing from %s", consumer, producer)
+	require.Greater(t, checked, fetched, "%s checks the downloaded %s against %s's digest before using it", consumer, file, producer)
+	for _, s := range c.Steps[:checked] {
+		require.NotContains(t, s.Run, "cosign", "%s signs before it checks what it downloaded", consumer)
+		require.NotContains(t, s.Run, "gh release upload", "%s publishes before it checks what it downloaded", consumer)
+	}
+}
+
 func TestReleaseWorkflowCannotWaiveTheReplayManifest(t *testing.T) {
 	w := readWorkflow(t, PublisherWorkflow)
 	for _, name := range []string{"replay-manifest", "replay-manifest-sign", "replay-manifest-verify"} {
@@ -117,6 +178,14 @@ func TestReleaseWorkflowCannotWaiveTheReplayManifest(t *testing.T) {
 	verify := w.Jobs["replay-manifest-verify"]
 	require.Contains(t, verify.run(), "replaymanifest\" check")
 	require.Empty(t, verify.Permissions["id-token"])
+
+	requireBoundHandoff(t, w, "replay-manifest", "replay-manifest-sign", ManifestAsset)
+}
+
+// The dry run hands the manifest to its signer as release.yml does, so a pull request runs the
+// handoff a release will.
+func TestDryRunHandsOverAsTheReleaseDoes(t *testing.T) {
+	requireBoundHandoff(t, readWorkflow(t, "replay-manifest-dryrun.yml"), "generate", "sign", ManifestAsset)
 }
 
 func TestApprovalWorkflowIsGatedDispatchedAndAttestsTheHash(t *testing.T) {
@@ -133,7 +202,18 @@ func TestApprovalWorkflowIsGatedDispatchedAndAttestsTheHash(t *testing.T) {
 	require.Equal(t, []string{"approve"}, idTokenJobs(w), "only the gated job may sign")
 	approve := w.Jobs["approve"]
 	require.Equal(t, ApprovalEnvironment, approve.Environment, "the approval is behind the reviewer gate")
-	require.Equal(t, "check", approve.Needs)
+	require.ElementsMatch(t, []string{"check", "environment"}, needsOf(approve))
+
+	// The gate's settings are read before the gated job starts, by a job with no signing grant.
+	env := w.Jobs["environment"]
+	require.Empty(t, env.Permissions["id-token"])
+	require.Empty(t, env.Permissions["contents"])
+	envRun := env.run()
+	require.Contains(t, envRun, `select(.type == "required_reviewers")`)
+	require.Contains(t, envRun, `if [ "$reviewers" -lt 1 ]`)
+	require.Contains(t, envRun, `.deployment_branch_policy.custom_branch_policies`)
+	require.Contains(t, envRun, `if [ "$policies" != "tag:v*" ]`)
+	require.Equal(t, ApprovalEnvironment, env.Steps[0].Env["ENVIRONMENT"])
 	require.NotEqual(t, "write", approve.Permissions["contents"])
 	run := approve.run()
 	require.Contains(t, run, "cosign attest-blob")
@@ -147,7 +227,9 @@ func TestApprovalWorkflowIsGatedDispatchedAndAttestsTheHash(t *testing.T) {
 	require.Contains(t, check.run(), "--sha256 \"$SHA\"")
 
 	require.Equal(t, "write", w.Jobs["attach"].Permissions["contents"])
-	require.Equal(t, "verify", w.Jobs["attach"].Needs, "nothing is published that did not verify")
+	require.Contains(t, needsOf(w.Jobs["attach"]), "verify", "nothing is published that did not verify")
+	requireBoundHandoff(t, w, "approve", "verify", ApprovalAsset)
+	requireBoundHandoff(t, w, "approve", "attach", ApprovalAsset)
 	require.Contains(t, w.Jobs["attach"].run(), ApprovalAsset+" --clobber")
 	for name, j := range w.Jobs {
 		require.Empty(t, waivable(j), "%s can be waived", name)
