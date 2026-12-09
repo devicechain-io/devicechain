@@ -73,6 +73,7 @@ func TestEverySelectorInstanceFlagComesWithServer(t *testing.T) {
 		"dcctl rollout-fence abort":             "names the Kubernetes Instance whose pending fence operation is aborted",
 		"dcctl rollout-fence raise":             "names the Kubernetes Instance whose control database holds the fence",
 		"dcctl rollout-fence status":            "names the Kubernetes Instance whose control database and workloads are inspected",
+		"dcctl replay preflight":                "names the Kubernetes Instance whose fence ledger and workloads are judged",
 	}
 	walkRunnable(rootCmd, func(c *cobra.Command) {
 		fs := allFlags(c)

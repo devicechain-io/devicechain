@@ -83,18 +83,9 @@ type fenceLedger interface {
 func RolloutFenceStatus(ctx context.Context, instance, kubeContext string) (RolloutFenceReport, error) {
 	var report RolloutFenceReport
 	err := withRolloutFence(ctx, instance, kubeContext, false, false, func(inst *dcv1beta1.Instance, ledger *rolloutfence.Ledger, inventory *fenceInventory) error {
-		areas, err := ResolveEnabledAreas(inst.Spec.Profile, inst.Spec.ExtraFunctionalAreas)
+		areas, err := fenceEnabledAreas(inst)
 		if err != nil {
 			return err
-		}
-		if areas == nil {
-			base, err := functionalarea.ResolveEnabled(inst.Spec.Profile, nil)
-			if err != nil {
-				return err
-			}
-			for _, area := range base {
-				areas = append(areas, string(area))
-			}
 		}
 		activated, err := ledger.Activated(ctx)
 		if err != nil {
