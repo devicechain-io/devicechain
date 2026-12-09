@@ -141,6 +141,8 @@ func requireBoundHandoff(t *testing.T, w workflow, producer, consumer, file stri
 		}
 		if s.Env["WANT"] == "${{ needs."+producer+".outputs.sha256 }}" &&
 			strings.Contains(s.Run, "sha256sum "+file) && strings.Contains(s.Run, `if [ "$got" != "$WANT" ]`) {
+			requireRefusalExits(t, s.Run, `if [ "$got" != "$WANT" ]; then`)
+			require.Contains(t, s.Run, "set -euo pipefail", consumer)
 			checked = i
 		}
 	}
@@ -150,6 +152,18 @@ func requireBoundHandoff(t *testing.T, w workflow, producer, consumer, file stri
 		require.NotContains(t, s.Run, "cosign", "%s signs before it checks what it downloaded", consumer)
 		require.NotContains(t, s.Run, "gh release upload", "%s publishes before it checks what it downloaded", consumer)
 	}
+}
+
+// requireRefusalExits: in run, the if-block opened by condition ends in `exit 1` before its fi,
+// so the refusal it reports is also the step's failure.
+func requireRefusalExits(t *testing.T, run, condition string) {
+	t.Helper()
+	at := strings.Index(run, condition)
+	require.GreaterOrEqual(t, at, 0, "missing refusal %q", condition)
+	body := run[at+len(condition):]
+	end := strings.Index(body, "\nfi")
+	require.GreaterOrEqual(t, end, 0, "refusal %q has no fi", condition)
+	require.Contains(t, body[:end], "exit 1", "refusal %q reports and carries on", condition)
 }
 
 func TestReleaseWorkflowCannotWaiveTheReplayManifest(t *testing.T) {
@@ -202,18 +216,24 @@ func TestApprovalWorkflowIsGatedDispatchedAndAttestsTheHash(t *testing.T) {
 	require.Equal(t, []string{"approve"}, idTokenJobs(w), "only the gated job may sign")
 	approve := w.Jobs["approve"]
 	require.Equal(t, ApprovalEnvironment, approve.Environment, "the approval is behind the reviewer gate")
-	require.ElementsMatch(t, []string{"check", "environment"}, needsOf(approve))
+	require.Equal(t, "check", approve.Needs)
 
-	// The gate's settings are read before the gated job starts, by a job with no signing grant.
-	env := w.Jobs["environment"]
-	require.Empty(t, env.Permissions["id-token"])
-	require.Empty(t, env.Permissions["contents"])
-	envRun := env.run()
-	require.Contains(t, envRun, `select(.type == "required_reviewers")`)
-	require.Contains(t, envRun, `if [ "$reviewers" -lt 1 ]`)
-	require.Contains(t, envRun, `.deployment_branch_policy.custom_branch_policies`)
-	require.Contains(t, envRun, `if [ "$policies" != "tag:v*" ]`)
-	require.Equal(t, ApprovalEnvironment, env.Steps[0].Env["ENVIRONMENT"])
+	// The gate's settings are read by the signing job itself, first, on every attempt: a re-run
+	// of approve alone cannot reuse an earlier attempt's answer. Every refusal exits non-zero.
+	gate := approve.Steps[0]
+	require.Equal(t, ApprovalEnvironment, gate.Env["ENVIRONMENT"])
+	require.Equal(t, "read", approve.Permissions["actions"])
+	for _, refusal := range []string{
+		`if ! settings="$(gh api "$api")"; then`,
+		`if [ "$reviewers" -lt 1 ]; then`,
+		`if [ "$(jq -r '.can_admins_bypass' <<<"$settings")" != false ]; then`,
+		`if [ "$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<<"$settings")" != true ]; then`,
+		`if [ "$policies" != "tag:v*" ]; then`,
+	} {
+		requireRefusalExits(t, gate.Run, refusal)
+	}
+	require.Contains(t, gate.Run, `select(.type == "required_reviewers")`)
+	require.Contains(t, gate.Run, "set -euo pipefail")
 	require.NotEqual(t, "write", approve.Permissions["contents"])
 	run := approve.run()
 	require.Contains(t, run, "cosign attest-blob")
