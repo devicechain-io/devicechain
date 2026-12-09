@@ -541,6 +541,7 @@ dcctl bootstrap local devicechain
   关于这两者的单独说明。恢复备份后，在重新开放链接之前，将 `DC_DASHBOARD_SHARE_LINK_EPOCH` 设为新值
   （例如 `2`），以终止备份中存在的所有链接。使用 Helm 时通过
   `functionalAreas.dashboard-management.extraEnv` 设置；`dcctl --values` 覆盖文件不接受 `extraEnv`。
+- **dashboard-management 现在挂载实例根密钥。** 它从根密钥派生分享链接的签名密钥，因此与其他使用该密钥的区域一样，无论分享链接是否开启，其 Pod 都会挂载专用的 `dci-<id>-root-key` Secret 和完整的 `instance` 文档。如果您维护着可读取根密钥的工作负载清单，请将 dashboard-management 加入其中。如果您自行管理 `dci-<id>-config`，请保留其 `instance` 条目，dashboard-management 现在会读取它。
 - **仪表板公开分享链接需要配置受信任的代理。** 当 `DC_DASHBOARD_SHARE_LINK_TENANTS`
   列出任何租户时，如果未设置 `infrastructure.http.trustedProxies`，dashboard-management
   将拒绝启动，因为否则公开查看器在每个副本上按来源计算的请求配额会以入口代理的地址为键，通过同一代理到达的所有查看者会共用一份配额。该列表必须覆盖入口控制器以及其前面

@@ -28,9 +28,13 @@ that serves no schema, add it here in the same commit.
 sparkplug-ingest,lwm2m-ingest
 {{- end }}
 
-{{/* Areas that open the secret store or derive credential keys from the instance root key. */}}
+{{/* Areas that open the secret store or derive credential keys from the instance root key.
+dashboard-management derives the share-link signing key from it. It is listed whether or not
+share links are on, because they can be switched on through extraEnv as well as
+shareLinks.tenants. deploy/root_key_consumers_test.go fails when a service reads the key and is
+not listed here. */}}
 {{- define "devicechain.areasUsingRootKey" -}}
-user-management,notification-management,outbound-connectors,ai-inference,update-management,device-management,event-sources
+user-management,notification-management,outbound-connectors,ai-inference,update-management,device-management,event-sources,dashboard-management
 {{- end }}
 
 {{/*

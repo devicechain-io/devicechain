@@ -790,6 +790,7 @@ The three most recent release lines are documented in full, newest first. Within
   value (for example `2`) before reopening links, to end every link that existed in the backup.
   Set it with Helm through `functionalAreas.dashboard-management.extraEnv`; the `dcctl --values`
   overlay does not accept `extraEnv`.
+- **dashboard-management now mounts the instance root key.** It derives the share-link signing key from it, so, like the other areas that use the key, its pods mount the dedicated `dci-<id>-root-key` Secret and the full `instance` document, whether share links are on or off. If you keep an inventory of the workloads that can read the root key, add dashboard-management to it. If you manage `dci-<id>-config` yourself, keep its `instance` entry, which dashboard-management now reads.
 - **Public dashboard share links require trusted proxies.** When
   `DC_DASHBOARD_SHARE_LINK_TENANTS` names any tenant, dashboard-management refuses to start
   unless `infrastructure.http.trustedProxies` is set, because without it the public viewer's
