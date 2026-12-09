@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
+	"github.com/devicechain-io/dc-event-sources/coverage"
 	"github.com/devicechain-io/dc-event-sources/processor"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -338,9 +339,25 @@ func TestServiceStopClosesTheExternalWritersBeforeTheBrokerStops(t *testing.T) {
 			}
 			EventSources = append(EventSources, rec)
 
+			// The replay coverage departure: only after every source has stopped, and not at all
+			// after a source that failed to stop (it may still serve its routes).
+			savedHooks := CoverageHooks
+			t.Cleanup(func() { CoverageHooks = savedHooks })
+			var departLog []string
+			departLedger := &orderLedger{log: &departLog, onDepart: func() {
+				assert.True(t, rec.stopped, "the replica departed the ledger before its sources stopped")
+			}}
+			CoverageHooks = coverage.NewWithLedger(departLedger, listTenants{"acme"}, nil)
+			require.NoError(t, CoverageHooks.Census(ctx, 0))
+
 			require.NoError(t, w.publish(t, 0), "the writer must work before the stop")
 			err := beforeMicroserviceStopped(ctx)
 			assert.True(t, rec.stopped, "the hook never stopped the sources")
+			if tc.failingSource {
+				assert.Equal(t, []string{"census:acme"}, departLog, "departed although a source failed to stop")
+			} else {
+				assert.Equal(t, []string{"census:acme", "depart:acme"}, departLog, "the replica never departed the ledger")
+			}
 
 			if tc.failingSource {
 				require.ErrorIs(t, err, rec.err)

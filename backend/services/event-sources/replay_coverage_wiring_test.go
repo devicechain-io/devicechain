@@ -34,6 +34,17 @@ type orderLedger struct {
 	log      *[]string
 	censused []string
 	err      error
+	onDepart func()
+}
+
+func (l *orderLedger) Depart(_ context.Context, tenant string) (int64, error) {
+	if l.onDepart != nil {
+		l.onDepart()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	*l.log = append(*l.log, "depart:"+tenant)
+	return 1, nil
 }
 
 func (l *orderLedger) Census(_ context.Context, tenant string, routes []rc.Route) (int64, error) {
@@ -105,20 +116,21 @@ func TestEventSourcesStartOnlyAfterTheCensus(t *testing.T) {
 	require.Equal(t, []string{"stream:acme:inst-1-device-events-capture", "stream:globex:inst-1-device-events-capture"}, log)
 }
 
-// A census the ledger does not confirm is an answer not to start: no source starts, and the
-// error stops the service, which restarts and tries again.
-func TestAFailedCensusStartsNoSource(t *testing.T) {
+// A LEDGER THAT CANNOT BE REACHED NEVER TAKES INGEST DOWN. A census the ledger does not confirm
+// leaves the sources to start and the service to run; the tenant is blocked for replay on this
+// replica until the renewal pass confirms a census.
+func TestAFailedCensusStillStartsTheSources(t *testing.T) {
 	swapStartState(t)
 	var log []string
-	refused := errors.New("ledger unavailable")
-	ledger := &orderLedger{log: &log, err: refused}
+	ledger := &orderLedger{log: &log, err: errors.New("ledger unavailable")}
 	newCoverageHooks = func() *coverage.Hooks {
 		return coverage.NewWithLedger(ledger, listTenants{"acme"}, CoverageRoutes)
 	}
 	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}}
 
-	require.ErrorIs(t, startEventSources(context.Background()), refused)
-	require.Equal(t, []string{"census:acme"}, log, "a source started although the census failed")
+	require.NoError(t, startEventSources(context.Background()), "a ledger failure stopped the service")
+	require.Equal(t, []string{"census:acme", "start:http1"}, log)
+	require.True(t, CoverageHooks.Blocked("acme"), "a tenant with no confirmed census was reported covered")
 }
 
 // WHILE REPLAY IS LOCKED nothing changes: the coverage settings are ignored, there are no hooks,
@@ -143,6 +155,8 @@ func TestReplayLockedMeansNoCoverageHooks(t *testing.T) {
 	require.Nil(t, coverageCancel, "a locked instance ran the census pass")
 	require.Nil(t, installed, "a locked instance installed a recreate hook")
 	require.Equal(t, []string{"start:http1"}, log)
+	stopReplayCoverage()
+	departReplayCoverage(context.Background())
 }
 
 func coverageClassesOf(routes []rc.Route) map[string]rc.Class {
@@ -168,6 +182,7 @@ func TestBuildEventSourcesDeclaresEveryRouteWithItsClass(t *testing.T) {
 	Microservice = &core.Microservice{InstanceId: "inst-1", FunctionalArea: "event-sources"}
 	Microservice.InstanceConfiguration.Infrastructure = integrationInfra()
 	Microservice.InstanceConfiguration.Infrastructure.Nats.Hostname = "nats"
+	Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutIssuerPublic = "AcalloutissuerpublicPlaceholder"
 	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
 	initializeMetrics()
 	Configuration = &config.EventSourcesConfiguration{
@@ -178,6 +193,9 @@ func TestBuildEventSourcesDeclaresEveryRouteWithItsClass(t *testing.T) {
 			{Id: "ext", Type: processor.TYPE_MQTT, Configuration: map[string]string{"host": "customer-broker", "port": "1883"},
 				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
 			{Id: "web", Type: config.SourceTypeHttp, Configuration: map[string]string{"port": "8081"},
+				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
+			// An operator's id is free text; its keys must still be valid ledger keys.
+			{Id: "plant west", Type: config.SourceTypeHttp, Configuration: map[string]string{"port": "8082"},
 				Decoder: config.EventDecoder{Type: processor.DECODER_TYPE_JSON}},
 		},
 	}
@@ -195,31 +213,46 @@ func TestBuildEventSourcesDeclaresEveryRouteWithItsClass(t *testing.T) {
 
 	readingPublisher = &readingquota.Publisher{}
 	require.Equal(t, map[string]rc.Class{
-		"capture/gw":           rc.ClassAssertedCapture,
-		"mqtt-store/gw":        rc.ClassDeviceMQTT,
-		"capture-uplink/gw":    rc.ClassRawUplink,
-		"external-mqtt/ext":    rc.ClassExternalMQTT,
-		"http/web":             rc.ClassBoundHTTP,
-		"http-integration/web": rc.ClassIntegration,
-		"http-uplink/web":      rc.ClassRawUplink,
+		"capture/gw":                    rc.ClassAssertedCapture,
+		"mqtt-store/gw":                 rc.ClassDeviceMQTT,
+		"capture-uplink/gw":             rc.ClassRawUplink,
+		"external-mqtt/ext":             rc.ClassExternalMQTT,
+		"http/web":                      rc.ClassBoundHTTP,
+		"http-integration/web":          rc.ClassIntegration,
+		"http-uplink/web":               rc.ClassRawUplink,
+		"http/plant:20west":             rc.ClassBoundHTTP,
+		"http-integration/plant:20west": rc.ClassIntegration,
+		"http-uplink/plant:20west":      rc.ClassRawUplink,
 	}, build())
+
+	// A broker that asserts no publisher (no device auth callout) confines nobody: the capture
+	// and the message store are unasserted.
+	Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutIssuerPublic = ""
+	classes := build()
+	require.Equal(t, rc.ClassUnassertedCapture, classes["capture/gw"])
+	require.Equal(t, rc.ClassUnassertedCapture, classes["mqtt-store/gw"])
+	require.Equal(t, rc.ClassBoundHTTP, classes["http/web"])
+	Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutIssuerPublic = "AcalloutissuerpublicPlaceholder"
 
 	// Without a reading-quota capability no route charges the budget, whatever its shape.
 	readingPublisher = nil
 	require.Equal(t, map[string]rc.Class{
-		"capture/gw":           rc.ClassNoSourceCapability,
-		"mqtt-store/gw":        rc.ClassNoSourceCapability,
-		"capture-uplink/gw":    rc.ClassRawUplink,
-		"external-mqtt/ext":    rc.ClassExternalMQTT,
-		"http/web":             rc.ClassNoSourceCapability,
-		"http-integration/web": rc.ClassIntegration,
-		"http-uplink/web":      rc.ClassRawUplink,
+		"capture/gw":                    rc.ClassNoSourceCapability,
+		"mqtt-store/gw":                 rc.ClassNoSourceCapability,
+		"capture-uplink/gw":             rc.ClassRawUplink,
+		"external-mqtt/ext":             rc.ClassExternalMQTT,
+		"http/web":                      rc.ClassNoSourceCapability,
+		"http-integration/web":          rc.ClassIntegration,
+		"http-uplink/web":               rc.ClassRawUplink,
+		"http/plant:20west":             rc.ClassNoSourceCapability,
+		"http-integration/plant:20west": rc.ClassIntegration,
+		"http-uplink/plant:20west":      rc.ClassRawUplink,
 	}, build())
 
 	// A route that is not wired is not declared.
 	Configuration.HttpIngest.DeviceUplinks = false
 	Microservice.InstanceConfiguration.Infrastructure.DeviceManagement.Hostname = ""
-	classes := build()
+	classes = build()
 	for _, key := range []string{"capture-uplink/gw", "http-uplink/web", "http-integration/web"} {
 		require.NotContains(t, classes, key)
 	}
