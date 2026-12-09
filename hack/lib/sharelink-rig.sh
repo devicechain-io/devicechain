@@ -479,7 +479,7 @@ sl_plant_go_image() {
     perl -0777 -i -pe "$prog" "$wt/$file"
     cd "$wt/backend/services/$service"
     go build ./...
-    KO_DOCKER_REPO="$repo" KO_CONFIG_PATH="$wt/.ko.yaml" ko build --bare --tags "$tag" --platform linux/amd64 ./ >/dev/null
+    KO_DOCKER_REPO="$repo" "$wt/hack/ko-build.sh" --bare --tags "$tag" --platform linux/amd64 ./ >/dev/null
   ) || rc=$?
   git -C "$sl_repo_root" worktree remove --force "$wt" >/dev/null 2>&1 || true
   git -C "$sl_repo_root" worktree prune >/dev/null 2>&1 || true
