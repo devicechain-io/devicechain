@@ -225,10 +225,10 @@ func (h *Hooks) tenant(token string) *tenantState {
 
 // finalCensusError reports whether the ledger's answer means no census of this replica for the
 // tenant can count again. ErrInvalidRoute from a census of routes this process validated when it
-// wired them means the ledger holds a later incarnation of this replica (superseded); a deleted
-// tenant has nothing to cover.
+// wired them means the ledger holds a later incarnation of this replica (superseded); ErrDeparted
+// means this replica has already withdrawn from the tenant; a deleted tenant has nothing to cover.
 func finalCensusError(err error) bool {
-	return errors.Is(err, rc.ErrInvalidRoute) || errors.Is(err, rc.ErrTenantGone)
+	return errors.Is(err, rc.ErrInvalidRoute) || errors.Is(err, rc.ErrDeparted) || errors.Is(err, rc.ErrTenantGone)
 }
 
 // Census restates this replica's route set for every tenant whose last confirmed census is older

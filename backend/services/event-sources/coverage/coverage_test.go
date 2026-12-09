@@ -162,15 +162,18 @@ func TestAFailedCensusBlocksTheTenantAndIsRetried(t *testing.T) {
 	require.True(t, h.Blocked("acme"), "a census older than the lease still counted")
 }
 
-// A census the ledger answers with ErrInvalidRoute (this replica superseded) or ErrTenantGone is
-// final: the tenant is not censused again and stays blocked on this replica.
+// A census the ledger answers with ErrInvalidRoute (this replica superseded), ErrDeparted (this
+// replica already withdrew from the tenant) or ErrTenantGone is final: the tenant is not censused
+// again and stays blocked on this replica. An ordinary failure is the control: it is retried.
 func TestAFinalCensusAnswerIsNotRetried(t *testing.T) {
-	ledger := &fakeLedger{fail: map[string]error{"acme": rc.ErrInvalidRoute, "gone": rc.ErrTenantGone}}
-	h := newHooks(ledger, &fakeTenants{list: []string{"acme", "gone"}}, testRoutes())
-	require.NoError(t, h.Census(context.Background(), 0))
-	require.NoError(t, h.Census(context.Background(), 0))
-	require.Equal(t, []string{"acme", "gone"}, ledger.tenants("census"))
+	ledger := &fakeLedger{fail: map[string]error{"acme": rc.ErrInvalidRoute, "left": rc.ErrDeparted,
+		"gone": rc.ErrTenantGone, "flaky": errors.New("ledger busy")}}
+	h := newHooks(ledger, &fakeTenants{list: []string{"acme", "left", "gone", "flaky"}}, testRoutes())
+	require.Error(t, h.Census(context.Background(), 0))
+	require.Error(t, h.Census(context.Background(), 0))
+	require.Equal(t, []string{"acme", "left", "gone", "flaky", "flaky"}, ledger.tenants("census"))
 	require.True(t, h.Blocked("acme"))
+	require.True(t, h.Blocked("left"))
 }
 
 func TestAFailedTenantListingIsReported(t *testing.T) {
