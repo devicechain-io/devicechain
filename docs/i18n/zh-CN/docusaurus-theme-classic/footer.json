@@ -39,6 +39,10 @@
     "message": "YouTube",
     "description": "The label of footer link with label=YouTube linking to https://www.youtube.com/@devicechain-iot"
   },
+  "link.item.label.Trademarks": {
+    "message": "商标",
+    "description": "The label of footer link with label=Trademarks linking to https://devicechain.io/trademarks"
+  },
   "copyright": {
     "message": "Copyright © 2026 DeviceChain。Apache 2.0。",
     "description": "The footer copyright"
