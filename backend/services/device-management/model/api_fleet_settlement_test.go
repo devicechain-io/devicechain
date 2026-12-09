@@ -29,7 +29,7 @@ func settlementFixture(t *testing.T) (*Api, context.Context, *FleetOperationLine
 	require.NoError(t, db.Model(op).Update("dispatch", "DISPATCHED").Error)
 	var line FleetOperationLine
 	require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
-	require.NoError(t, db.Model(&line).Updates(map[string]any{"posting": "POSTED", "posted_revision": 5, "posted_at": time.Now().Add(-time.Minute), "settle_by": time.Now().Add(-time.Second), "posted_value": `{"present":true,"valueType":"DOUBLE","value":"22.0"}`}).Error)
+	require.NoError(t, db.Model(&line).Updates(map[string]any{"posting": "POSTED", "posted_revision": 5, "posted_at": time.Now().UTC().Add(-time.Minute), "settle_by": time.Now().UTC().Add(-time.Second), "posted_value": `{"present":true,"valueType":"DOUBLE","value":"22.0"}`}).Error)
 	require.NoError(t, db.Create(&DeviceConfigurationRevision{DeviceId: uint(line.TargetId.Int64), Revision: 5, Document: `{"site":22}`, Digest: "digest"}).Error)
 	return api, ctx, &line
 }
@@ -68,9 +68,11 @@ func TestSettlementErasedAndUnknown(t *testing.T) {
 	}
 }
 
+// SQLite keeps times as text and the settlement window compares them with a UTC cutoff, as the
+// service writes them (time.Now().UTC()); a local-zone stamp reads hours stale off UTC.
 func settlementReport(t *testing.T, db *gorm.DB, line *FleetOperationLine, revision int64, status, source string) {
 	t.Helper()
-	require.NoError(t, db.Create(&DeviceConfigurationReport{DeviceId: uint(line.TargetId.Int64), Revision: revision, Status: status, Source: source, Digest: "digest", CreatedAt: time.Now()}).Error)
+	require.NoError(t, db.Create(&DeviceConfigurationReport{DeviceId: uint(line.TargetId.Int64), Revision: revision, Status: status, Source: source, Digest: "digest", CreatedAt: time.Now().UTC()}).Error)
 }
 
 func TestSettlementLogFirstWinsAndDeadlinePrecedence(t *testing.T) {
@@ -239,7 +241,7 @@ func settlementRawOp(t *testing.T, api *Api, ctx context.Context, target int64, 
 	db := api.RDB.DB(ctx)
 	op := &FleetOperation{Token: fmt.Sprintf("raw%d", target), Kind: "config.set", Name: "raw", Dispatch: dispatch, Evidence: "OPEN", DriverProtocol: 1, RequestDigest: "x", Intent: `{"key":"k"}`, TargetKind: "DEVICE_LIST", TargetCount: 1, MaxPostsPerSecond: 50, EffPostsPerSecond: 50, SettleDeadlineS: 60, Initiator: "test"}
 	require.NoError(t, db.Create(op).Error)
-	line := &FleetOperationLine{OperationId: int64(op.ID), Ordinal: 1, TargetId: sql.NullInt64{Int64: target, Valid: true}, Posting: "POSTED", PostedRevision: sql.NullInt64{Int64: 5, Valid: true}, PostedValue: sql.NullString{String: postedValue, Valid: true}, SettleBy: sql.NullTime{Time: time.Now().Add(-time.Minute), Valid: true}}
+	line := &FleetOperationLine{OperationId: int64(op.ID), Ordinal: 1, TargetId: sql.NullInt64{Int64: target, Valid: true}, Posting: "POSTED", PostedRevision: sql.NullInt64{Int64: 5, Valid: true}, PostedValue: sql.NullString{String: postedValue, Valid: true}, SettleBy: sql.NullTime{Time: time.Now().UTC().Add(-time.Minute), Valid: true}}
 	require.NoError(t, db.Create(line).Error)
 	require.NoError(t, db.Create(&DeviceConfigurationRevision{DeviceId: uint(target), Revision: 5, Document: `{"k":"v"}`, Digest: "x"}).Error)
 	settlementReport(t, db, line, 5, "APPLIED", "REPORT")

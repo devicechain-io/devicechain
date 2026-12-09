@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -237,6 +238,9 @@ func envTrials(def int) int {
 // that treats an unreadable original as empty, an id keyed on the first source instead of the
 // bucket, and a missing probe each leave duplicates or losses here.
 func TestKillBetweenRoundZeroPubAckAndAckLosesAndDuplicatesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the 3-node JetStream cluster harness holds a refusing route address, which is implemented only on unix; Linux CI runs this test")
+	}
 	prev := zerolog.GlobalLevel()
 	zerolog.SetGlobalLevel(zerolog.ErrorLevel)
 	t.Cleanup(func() { zerolog.SetGlobalLevel(prev) })
