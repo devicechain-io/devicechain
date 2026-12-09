@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/coverage"
@@ -58,8 +59,23 @@ const coverageStartupBound = 30 * time.Second
 // depart is only held by the ledger until its lease runs out.
 const coverageDepartBound = 15 * time.Second
 
+// loadActivatedCoverageClient is replaycoverage.LoadActivatedClient; a test replaces it to see
+// whether it was reached.
+var loadActivatedCoverageClient = replaycoverage.LoadActivatedClient
+
+// loadReplayCoverage loads the coverage client, or none: while replay is locked off, and while
+// the instance has failed-event replay turned off, whatever is mounted. event-management serves
+// no coverage listener on such an instance, so a client would only spend the sources' start
+// waiting on a census nothing answers.
 func loadReplayCoverage() error {
-	client, err := replaycoverage.LoadActivatedClient(Microservice.InstanceId)
+	coverageClient = nil
+	if !Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+		if os.Getenv(replaycoverage.EnvEndpoint) != "" || os.Getenv(replaycoverage.EnvIdentityDir) != "" {
+			log.Info().Msg("Ignoring replay coverage settings: failed-event replay is turned off on this instance")
+		}
+		return nil
+	}
+	client, err := loadActivatedCoverageClient(Microservice.InstanceId)
 	if err != nil {
 		return fmt.Errorf("replay coverage: %w", err)
 	}
