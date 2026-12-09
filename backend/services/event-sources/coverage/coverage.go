@@ -156,9 +156,12 @@ type Tenants interface {
 type tenantState struct {
 	// censusAt is when the ledger last confirmed this replica's census; zero before it has.
 	censusAt time.Time
-	// final is set when the ledger answered that no census of this replica can ever count
-	// again (superseded, departed or tenant deleted): the tenant is not censused again.
+	// final is set when this replica has departed the tenant: it is not censused again.
 	final bool
+	// refusedAt is when the ledger last refused the census as invalid. The refusal is not
+	// final (the client reports every rejection that way, a listener of another version
+	// included), but it is retried at the renewal cadence, not the failure cadence.
+	refusedAt time.Time
 	// blocked is what was last reported for the tenant, so a change is logged once.
 	blocked bool
 }
@@ -205,7 +208,7 @@ func newHooks(ledger Ledger, tenants Tenants, routes []rc.Route) *Hooks {
 }
 
 func (h *Hooks) list(ctx context.Context) ([]string, error) {
-	lctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	lctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	tenants, err := h.tenants.TenantTokens(lctx)
 	if err != nil {
@@ -223,17 +226,17 @@ func (h *Hooks) tenant(token string) *tenantState {
 	return st
 }
 
-// finalCensusError reports whether the ledger's answer means no census of this replica for the
-// tenant can count again. ErrInvalidRoute from a census of routes this process validated when it
-// wired them means the ledger holds a later incarnation of this replica (superseded); a deleted
-// tenant has nothing to cover.
-func finalCensusError(err error) bool {
-	return errors.Is(err, rc.ErrInvalidRoute) || errors.Is(err, rc.ErrTenantGone)
-}
+// CensusParallel is how many tenants a pass censuses at once, so tenants the ledger is slow to
+// answer cannot hold the others past their lease.
+const CensusParallel = 8
+
+// callTimeout is CallTimeout; a test shortens it.
+var callTimeout = CallTimeout
 
 // Census restates this replica's route set for every tenant whose last confirmed census is older
-// than renewAfter (zero: every tenant). It returns the first error after trying every tenant; a
-// failed tenant is tried again on the next call. Nothing is censused once Depart has run.
+// than renewAfter (zero: every tenant), CensusParallel at a time, the oldest census first. It
+// returns the first error after trying every tenant; a failed tenant is tried again on the next
+// call (one the ledger refused, at the renewal cadence). Nothing is censused once Depart has run.
 func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	if h == nil {
 		return nil
@@ -242,35 +245,87 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	if err != nil {
 		return err
 	}
-	var first error
+	// The due tenants, the oldest confirmed census first (never confirmed first of all), so a
+	// pass that runs long reaches the tenants nearest their lease's end before the others.
+	type due struct {
+		tenant string
+		at     time.Time
+	}
+	var queue []due
+	h.mu.Lock()
+	now := h.now()
 	for _, tenant := range tenants {
-		h.mu.Lock()
 		st := h.tenant(tenant)
-		skip := h.stopped || st.final || (!st.censusAt.IsZero() && renewAfter > 0 && h.now().Sub(st.censusAt) < renewAfter)
-		h.mu.Unlock()
-		if skip {
+		switch {
+		case h.stopped || st.final:
+			continue
+		case !st.refusedAt.IsZero() && now.Sub(st.refusedAt) < rc.RenewEvery:
+			continue
+		case !st.censusAt.IsZero() && renewAfter > 0 && now.Sub(st.censusAt) < renewAfter:
 			continue
 		}
-		cctx, cancel := context.WithTimeout(ctx, CallTimeout)
-		_, err := h.ledger.Census(cctx, tenant, h.routes)
-		cancel()
-		h.mu.Lock()
-		switch {
-		case err == nil:
-			st.censusAt = h.now()
-		case finalCensusError(err):
-			st.final = true
-			log.Warn().Err(err).Str("tenant", tenant).Msg("The replay coverage ledger will not count this replica's census " +
-				"for a tenant again; it is not censused again by this process")
-		default:
-			if first == nil {
-				first = fmt.Errorf("replay coverage: census of tenant %s: %w", tenant, err)
-			}
-		}
-		h.mu.Unlock()
+		queue = append(queue, due{tenant, st.censusAt})
 	}
+	h.mu.Unlock()
+	slices.SortStableFunc(queue, func(a, b due) int { return a.at.Compare(b.at) })
+
+	var (
+		wg    sync.WaitGroup
+		errMu sync.Mutex
+		first error
+		next  = make(chan string)
+	)
+	for range min(CensusParallel, len(queue)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tenant := range next {
+				if err := h.censusOne(ctx, tenant); err != nil {
+					errMu.Lock()
+					if first == nil {
+						first = err
+					}
+					errMu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, d := range queue {
+		next <- d.tenant
+	}
+	close(next)
+	wg.Wait()
 	h.report()
 	return first
+}
+
+// censusOne censuses one tenant and records the answer.
+func (h *Hooks) censusOne(ctx context.Context, tenant string) error {
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	_, err := h.ledger.Census(cctx, tenant, h.routes)
+	cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.tenant(tenant)
+	switch {
+	case err == nil:
+		st.censusAt = h.now()
+		st.refusedAt = time.Time{}
+	case errors.Is(err, rc.ErrDeparted):
+		// This replica withdrew from the tenant: no census of it counts again.
+		st.final = true
+	case errors.Is(err, rc.ErrTenantGone):
+		// Nothing to cover now. Not remembered: a token can be released and reused by a new
+		// tenant, which the next listing names and the next pass censuses.
+	case errors.Is(err, rc.ErrInvalidRoute):
+		st.refusedAt = h.now()
+		log.Warn().Err(err).Str("tenant", tenant).Msg("The replay coverage ledger refused this replica's census " +
+			"for a tenant; it is tried again at the renewal cadence and the tenant stays blocked for replay meanwhile")
+		return fmt.Errorf("replay coverage: census of tenant %s: %w", tenant, err)
+	default:
+		return fmt.Errorf("replay coverage: census of tenant %s: %w", tenant, err)
+	}
+	return nil
 }
 
 // Blocked reports whether this replica's coverage of tenant is blocked: it has no census the
@@ -326,7 +381,7 @@ func (h *Hooks) BeforeStreamRecreate(ctx context.Context, stream string) error {
 		return nil
 	}
 	for _, tenant := range tenants {
-		cctx, cancel := context.WithTimeout(ctx, CallTimeout)
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
 		_, err := h.ledger.InvalidateStream(cctx, tenant, stream)
 		cancel()
 		if err != nil && !errors.Is(err, rc.ErrTenantGone) {
@@ -393,13 +448,26 @@ func (h *Hooks) Depart(ctx context.Context) {
 	}
 	h.mu.Unlock()
 	slices.Sort(tenants)
-	for _, tenant := range tenants {
-		cctx, cancel := context.WithTimeout(ctx, CallTimeout)
-		_, err := h.ledger.Depart(cctx, tenant)
-		cancel()
-		if err != nil && !errors.Is(err, rc.ErrTenantGone) {
-			log.Warn().Err(err).Str("tenant", tenant).Msg("Could not withdraw this replica's replay coverage census; " +
-				"the ledger holds it until its lease runs out")
-		}
+	next := make(chan string)
+	var wg sync.WaitGroup
+	for range min(CensusParallel, len(tenants)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tenant := range next {
+				cctx, cancel := context.WithTimeout(ctx, callTimeout)
+				_, err := h.ledger.Depart(cctx, tenant)
+				cancel()
+				if err != nil && !errors.Is(err, rc.ErrTenantGone) {
+					log.Warn().Err(err).Str("tenant", tenant).Msg("Could not withdraw this replica's replay coverage census; " +
+						"the ledger holds it until its lease runs out")
+				}
+			}
+		}()
 	}
+	for _, tenant := range tenants {
+		next <- tenant
+	}
+	close(next)
+	wg.Wait()
 }

@@ -53,7 +53,9 @@ var useRecreateHook = func(hook messaging.RecreateHook) {
 // confirm are blocked for replay on this replica until the renewal pass censuses them.
 const coverageStartupBound = 30 * time.Second
 
-// coverageDepartBound bounds the departure at shutdown.
+// coverageDepartBound bounds the departure at shutdown. It never takes more than half of what the
+// shutdown has left: the broker teardown after it must still run, and a replica that could not
+// depart is only held by the ledger until its lease runs out.
 const coverageDepartBound = 15 * time.Second
 
 func loadReplayCoverage() error {
@@ -117,7 +119,21 @@ func departReplayCoverage(ctx context.Context) {
 	if CoverageHooks == nil {
 		return
 	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageDepartBound)
-	defer cancel()
-	CoverageHooks.Depart(dctx)
+	CoverageHooks.Depart(departContext(ctx))
+}
+
+// departContext is the departure's share of the shutdown: coverageDepartBound, or half of the
+// time left before ctx's deadline when that is less. It does not inherit ctx's cancellation
+// before then (a shutdown cancels its context as it goes), and it is already done when ctx is.
+func departContext(ctx context.Context) context.Context {
+	bound := coverageDepartBound
+	if deadline, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(deadline)/2)
+	}
+	if ctx.Err() != nil {
+		bound = 0
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
+	context.AfterFunc(dctx, cancel)
+	return dctx
 }
