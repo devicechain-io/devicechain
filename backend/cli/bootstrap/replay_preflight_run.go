@@ -68,9 +68,12 @@ type ReplayPreflightResult struct {
 	// fence has recorded no evidence.
 	EvidenceAsOf *time.Time `json:"evidenceAsOf"`
 	// Ready is true when nothing blocks. It is never an activation: see Activation.
-	Ready            bool   `json:"ready"`
-	Activation       string `json:"activation"`
-	ActivationDetail string `json:"activationDetail,omitempty"`
+	Ready bool `json:"ready"`
+	// ConfigMount, when set, is the versioned instance config mount activation would stage
+	// before it applies anything. It is not a blocker.
+	ConfigMount      *ReplayConfigMount `json:"configMount,omitempty"`
+	Activation       string             `json:"activation"`
+	ActivationDetail string             `json:"activationDetail,omitempty"`
 }
 
 // replayLedger is the part of the fence ledger the preflight reads; it has no write method.
@@ -189,6 +192,13 @@ func runReplayPreflight(ctx context.Context, inst *dcv1beta1.Instance, d replayP
 		report.Blockers = append(report.Blockers, ReplayPreflightBlocker{Reason: ReplayFenceNotActivated,
 			Detail: "the rollout fence has never been raised on this instance, so no process has recorded replay protocol evidence"})
 	}
+	mount, secretBlocker, err := replayConfigSecret(ctx, d.kube, inst.Name, required)
+	if err != nil {
+		return ReplayPreflightResult{}, err
+	}
+	if secretBlocker != nil {
+		report.Blockers = append(report.Blockers, *secretBlocker)
+	}
 	for _, p := range d.probes {
 		switch {
 		case p.run == nil:
@@ -211,7 +221,7 @@ func runReplayPreflight(ctx context.Context, inst *dcv1beta1.Instance, d replayP
 	}
 	result := ReplayPreflightResult{
 		ReplayPreflightReport: report, Release: release, ManifestSHA256: verified.SHA256,
-		Ready: len(report.Blockers) == 0, Activation: ReplayActivationUnlocked,
+		Ready: len(report.Blockers) == 0, Activation: ReplayActivationUnlocked, ConfigMount: mount,
 	}
 	if activated {
 		instant := time.UnixMilli(asOf).UTC()

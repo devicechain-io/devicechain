@@ -112,6 +112,9 @@ func printReplayPreflight(w io.Writer, r bootstrap.ReplayPreflightResult) error 
 	if len(r.Rollout.Recreate) > 0 {
 		fmt.Fprintf(&text, "Activation would recreate: %s (%s)\n", strings.Join(r.Rollout.Recreate, ", "), r.Rollout.Reason)
 	}
+	if r.ConfigMount != nil {
+		fmt.Fprintf(&text, "Activation would first stage instance config mount %s (%s)\n", r.ConfigMount.Secret, r.ConfigMount.Detail)
+	}
 	for _, b := range r.Blockers {
 		subject := b.Area
 		switch {

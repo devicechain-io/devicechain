@@ -39,7 +39,7 @@ owner and uses the broker administrator's Secret for feed provisioning.
 {{- fail (printf "functionalAreas.device-state.config.projection.deviceAffinity is \"on\", and instance.areaDatabaseSecrets.%s names no Secret. An affinity instance's device-state pods sign in as a login of their own (%s_device-state), and its bootstrap Job as the device-state schema's owner (%s_device-state-owner); this release creates neither. Install with `dcctl install` (or upgrade with `dcctl upgrade`), which creates both logins and their Secrets and sets instance.areaDatabaseSecrets.device-state and instance.areaDatabaseSecrets.device-state-owner. To manage the instance with Helm alone, create both logins and a Secret for each (keys username and password) in the instance namespace first, then name them there; or turn deviceAffinity off." $key $root.Values.instance.id $root.Values.instance.id) }}
 {{- end }}
 {{- end }}
-{{- $docSecret := include "devicechain.instanceConfigSecret" $root }}
+{{- $docSecret := include "devicechain.instanceConfigMountSecret" $root }}
 {{- if not $root.Values.instance.existingSecret }}
 {{- $docSecret = printf "dci-%s-config-device-state-affinity" $root.Values.instance.id }}
 ---

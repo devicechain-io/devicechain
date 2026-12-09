@@ -1,0 +1,197 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+var (
+	replayRunConfigOnce sync.Once
+	replayRunConfig     map[string][]byte
+)
+
+// replayRunConfigSecrets is the instance config Secret pair of the preflight's healthy
+// instance: both entries, derived from one chart-rendered document, and the root-key Secret.
+func replayRunConfigSecrets() (config, rootKey *corev1.Secret) {
+	replayRunConfigOnce.Do(func() {
+		ch, err := loadEmbeddedChart()
+		if err != nil {
+			panic(err)
+		}
+		doc, err := renderInstanceConfigDocument(context.Background(), ch, map[string]interface{}{"instance": map[string]interface{}{
+			"id":     replayRunInstance,
+			"config": map[string]interface{}{"infrastructure": map[string]interface{}{"secrets": map[string]interface{}{"rootKey": testRootKey}}},
+		}})
+		if err != nil {
+			panic(err)
+		}
+		runtime, err := instanceRuntimeDocument(doc)
+		if err != nil {
+			panic(err)
+		}
+		replayRunConfig = map[string][]byte{"instance": doc, instanceRuntimeConfigKey: runtime}
+	})
+	ns := InstanceNamespace(replayRunInstance)
+	config = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(replayRunInstance), Namespace: ns},
+		Data: map[string][]byte{"instance": slices.Clone(replayRunConfig["instance"]), instanceRuntimeConfigKey: slices.Clone(replayRunConfig[instanceRuntimeConfigKey])}}
+	rootKey = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: rootKeySecretName(replayRunInstance), Namespace: ns},
+		Data: map[string][]byte{rootKeySecretKey: []byte(testRootKey)}}
+	return config, rootKey
+}
+
+func replayRunConfigSum() string {
+	config, _ := replayRunConfigSecrets()
+	return instanceConfigChecksum(config.Data[instanceRuntimeConfigKey])
+}
+
+// replaceSecret swaps a Secret in the fake cluster before the run, out of the recorded actions.
+func (c *replayRunCase) replaceSecret(t *testing.T, s *corev1.Secret) {
+	t.Helper()
+	if err := c.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"), s, s.Namespace); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configSecretBlockers(r ReplayPreflightResult) []ReplayPreflightBlocker {
+	var out []ReplayPreflightBlocker
+	for _, b := range r.Blockers {
+		if b.Reason == ReplayConfigSecretInvalid {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// The preflight judges the instance config Secret with both entries against the digest the
+// running workloads were rolled with, and a bad one blocks. Each case leaves the cluster
+// unwritten. The runtime-entry cases are the planted "validated only the instance entry"
+// defect; the healthy run (TestReplayPreflightRunHealthyInstanceIsReadyButLocked) is the
+// negative control.
+func TestReplayPreflightRunJudgesTheInstanceConfigSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, c *replayRunCase)
+		want  string
+	}{
+		{"bad runtime entry", func(t *testing.T, c *replayRunCase) {
+			config, _ := replayRunConfigSecrets()
+			config.Data[instanceRuntimeConfigKey] = editDocument(t, config.Data[instanceRuntimeConfigKey], func(d map[string]any) { d["plantedKey"] = 1 })
+			c.replaceSecret(t, config)
+		}, "entry instance-runtime is a document the services will refuse"},
+		{"runtime entry missing", func(t *testing.T, c *replayRunCase) {
+			config, _ := replayRunConfigSecrets()
+			delete(config.Data, instanceRuntimeConfigKey)
+			c.replaceSecret(t, config)
+		}, "no instance-runtime entry"},
+		{"checksum mismatch", func(t *testing.T, c *replayRunCase) {
+			config, _ := replayRunConfigSecrets()
+			config.Data[instanceRuntimeConfigKey] = append(config.Data[instanceRuntimeConfigKey], '\n')
+			c.replaceSecret(t, config)
+		}, "has sha256"},
+		{"root key differs", func(t *testing.T, c *replayRunCase) {
+			_, rootKey := replayRunConfigSecrets()
+			rootKey.Data[rootKeySecretKey] = []byte(strings.Repeat("A", 43) + "=")
+			c.replaceSecret(t, rootKey)
+		}, "have different root keys"},
+		{"config Secret missing", func(t *testing.T, c *replayRunCase) {
+			config, _ := replayRunConfigSecrets()
+			if err := c.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), config.Namespace, config.Name); err != nil {
+				t.Fatal(err)
+			}
+		}, "not found"},
+		{"workloads disagree on the digest", func(t *testing.T, c *replayRunCase) {
+			d, err := c.kube.AppsV1().Deployments(InstanceNamespace(replayRunInstance)).Get(t.Context(), "event-sources", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Spec.Template.Annotations[instanceSecretChecksumAnnotation] = digest("other")
+			if err := c.kube.Tracker().Update(schemeDeployments, d, d.Namespace); err != nil {
+				t.Fatal(err)
+			}
+		}, "between two configurations"},
+		{"no digest annotation", func(t *testing.T, c *replayRunCase) {
+			d, err := c.kube.AppsV1().Deployments(InstanceNamespace(replayRunInstance)).Get(t.Context(), "device-management", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(d.Spec.Template.Annotations, instanceSecretChecksumAnnotation)
+			if err := c.kube.Tracker().Update(schemeDeployments, d, d.Namespace); err != nil {
+				t.Fatal(err)
+			}
+		}, "states no checksum/instance-secret annotation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReplayRunCase()
+			c.probes = passingReplayProbes()
+			tc.plant(t, c)
+			c.kube.ClearActions()
+			got, err := c.run(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockers := configSecretBlockers(got)
+			if got.Ready || len(blockers) != 1 || !strings.Contains(blockers[0].Detail, tc.want) {
+				t.Fatalf("want one %s blocker containing %q, got %+v", ReplayConfigSecretInvalid, tc.want, got.Blockers)
+			}
+			if got.ConfigMount != nil {
+				t.Fatal("a refused Secret still names a mount")
+			}
+			c.assertReadOnly(t)
+		})
+	}
+}
+
+// A Secret that passes but still carries the replay key (false) is not a blocker: the
+// preflight names the versioned copy activation would stage, and stages nothing.
+func TestReplayPreflightRunNamesTheVersionedMount(t *testing.T) {
+	c := newReplayRunCase()
+	c.probes = passingReplayProbes()
+	config, _ := replayRunConfigSecrets()
+	config.Data["instance"] = editDocument(t, config.Data["instance"], withReplayFalse)
+	c.replaceSecret(t, config)
+	c.kube.ClearActions()
+	got, err := c.run(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Ready || len(got.Blockers) != 0 {
+		t.Fatalf("a sanitisable Secret blocked: %+v", got.Blockers)
+	}
+	if got.ConfigMount == nil || !strings.HasPrefix(got.ConfigMount.Secret, "dci-"+replayRunInstance+"-config-mount-") {
+		t.Fatalf("no versioned mount named: %+v", got.ConfigMount)
+	}
+	c.assertReadOnly(t)
+}
+
+// An API failure reading the Secret is an error, never a pass and never a blocker that reads
+// like a verdict on the Secret.
+func TestReplayPreflightRunConfigSecretReadFailureIsAnError(t *testing.T) {
+	c := newReplayRunCase()
+	c.probes = passingReplayProbes()
+	c.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errForbidden
+	})
+	if _, err := c.run(t); err == nil || !strings.Contains(err.Error(), "forbidden") {
+		t.Fatalf("want the read failure, got %v", err)
+	}
+}
+
+var (
+	schemeDeployments = appsv1.SchemeGroupVersion.WithResource("deployments")
+	errForbidden      = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "dci-replay-run-config", errors.New("denied"))
+)

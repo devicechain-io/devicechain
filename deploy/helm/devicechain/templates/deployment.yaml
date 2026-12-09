@@ -633,7 +633,7 @@ spec:
             {{- if has $area $areaBound }}
             secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
             {{- else }}
-            secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            secretName: {{ include "devicechain.instanceConfigMountSecret" $root }}
             items:
               - key: {{ if $mountRootKey }}instance{{ else }}instance-runtime{{ end }}
                 path: instance

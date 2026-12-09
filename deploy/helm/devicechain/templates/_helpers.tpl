@@ -218,6 +218,21 @@ at an External-Secrets-managed / pre-created Secret holding the `instance` key.
 {{- .Values.instance.existingSecret | default (printf "dci-%s-config" .Values.instance.id) -}}
 {{- end -}}
 
+{{/*
+The Secret the pods MOUNT the instance documents from. It is the instance config Secret
+unless instance.configMountSecret names a versioned copy dcctl staged beside an external
+one: the same two entries with a key removed that a restarting pod of an older release
+would refuse. The canonical Secret stays the one dcctl reads to find the instance, and the
+one the root-key check reads; only the mounts move.
+*/}}
+{{- define "devicechain.instanceConfigMountSecret" -}}
+{{- if and .Values.instance.existingSecret .Values.instance.configMountSecret -}}
+{{- .Values.instance.configMountSecret -}}
+{{- else -}}
+{{- include "devicechain.instanceConfigSecret" . -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.rootKeySecret" -}}
 {{- printf "dci-%s-root-key" .Values.instance.id -}}
 {{- end -}}
@@ -1320,11 +1335,12 @@ full config document needs the same key even when the dedicated Secret is extern
 {{- $keyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) -}}
 {{- $rootSecret := include "devicechain.rootKeySecret" . -}}
 {{- $configSecret := include "devicechain.instanceConfigSecret" . -}}
+{{- $mountSecret := include "devicechain.instanceConfigMountSecret" . -}}
 {{- range $area, $values := .Values.functionalAreas -}}
   {{- if not (has $area $keyAreas) -}}
     {{- range $entry := $values.extraEnv | default list -}}
       {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
-      {{- if or (eq $ref.name $rootSecret) (and (eq $ref.name $configSecret) (eq $ref.key "instance")) -}}
+      {{- if or (eq $ref.name $rootSecret) (and (or (eq $ref.name $configSecret) (eq $ref.name $mountSecret)) (eq $ref.key "instance")) -}}
         {{- fail (printf "functionalAreas.%s.extraEnv entry %q references Secret %s entry %s, which can expose the instance root key. Remove the reference." $area $entry.name $ref.name $ref.key) -}}
       {{- end -}}
     {{- end -}}
@@ -1407,7 +1423,19 @@ a gate ends up trusted for something it never checked.
 {{- include "devicechain.validateTokenAudienceNotHandSet" . -}}
 {{- include "devicechain.validateTokenAudienceExternal" . -}}
 {{- $external := .Values.instance.existingSecret | default "" -}}
+{{- $mount := .Values.instance.configMountSecret | default "" -}}
+{{- if and $mount (not $external) -}}
+  {{- fail "instance.configMountSecret is set without instance.existingSecret. It names a versioned copy of an externally supplied instance config Secret; with inline config the chart writes the documents itself. Remove the value." -}}
+{{- end -}}
 {{- if $external -}}
+  {{/* The versioned copy dcctl stages: dci-<id>-config-mount- and 16 lowercase hex
+  characters of its content digest. Anything else would let the mounts point at a Secret
+  nobody checked, while the canonical one, which is checked, sits unused. */}}
+  {{- if $mount -}}
+    {{- if not (regexMatch (printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta .Values.instance.id)) $mount) -}}
+      {{- fail (printf "instance.configMountSecret must be dci-%s-config-mount- followed by 16 lowercase hex characters, the versioned copy dcctl stages, and is %q. Set the name dcctl printed, or remove the value to mount %s itself." .Values.instance.id $mount $external) -}}
+    {{- end -}}
+  {{- end -}}
   {{/* 🔴 THE NAME IS NOT FREE, AND LETTING IT BE FREE COSTS EVERY CREDENTIAL.
   dcctl reads this Secret back by the name the chart would have given it — see
   DeployedInstanceConfig — and a NotFound there does not mean "cannot tell", it

@@ -90,6 +90,13 @@ instance:
   # applies cleanly, restarts nothing and reports success. Ignored (and unnecessary)
   # when the config is supplied inline below.
   existingSecretChecksum: ""
+  # Optional, only beside existingSecret: a versioned copy of that Secret, named
+  # dci-<id>-config-mount-<16 hex>, for the pods to mount instead. dcctl stages it when the
+  # supplied documents still carry a key a restarting pod of an older release would refuse,
+  # and prints the name to set. The canonical Secret keeps its name, both entries and the
+  # original root key, and stays the one dcctl reads; only the mounts move. Empty mounts
+  # existingSecret itself.
+  configMountSecret: ""
   # Name a pre-created dci-<id>-root-key Secret containing a base64-encoded
   # 32-byte key under rootKey. Required when existingSecret is set. With inline
   # config and this value empty, the chart uses the legacy rootKey value to create it.
