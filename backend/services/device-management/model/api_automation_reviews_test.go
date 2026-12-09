@@ -44,10 +44,10 @@ type automationReviewRig struct {
 
 func reviewIdentity(name string) (context.Context, actiongate.Approver) {
 	now := time.Now().UTC().Truncate(time.Second)
-	claims := &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: name,
+	claims := &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: name, SessionID: auth.SessionID("sid-" + name),
 		Authorities: []string{string(auth.DeviceWrite), string(auth.DeviceRead), string(auth.EventRead)}, Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(now)}
 	ctx := auth.WithClaims(core.WithTenant(context.Background(), "acme"), claims)
-	return ctx, actiongate.Approver{Principal: name, Amr: claims.Amr, MfaTime: &now, Claims: claims}
+	return ctx, actiongate.Approver{Sid: string(claims.SessionID), Principal: name, Amr: claims.Amr, MfaTime: &now, Claims: claims}
 }
 
 func newAutomationReviewRig(t *testing.T, baseline bool) *automationReviewRig {
@@ -72,6 +72,8 @@ func newAutomationReviewRig(t *testing.T, baseline bool) *automationReviewRig {
 		InputDigest: "inputs", EngineBuild: "test-engine", Fidelity: ReviewFidelity{Status: "SUPPORTED"},
 		Windows: []ReviewWindowResult{{Role: "INCIDENT", Stream: "resolved", FirstSeq: "12", LastSeq: "19"}, {Role: "NORMAL", Stream: "resolved", FirstSeq: "20", LastSeq: "25"}}}}
 	api.RuleComparer = comparer
+	// Approvals are bound to the approver's identity, so a rig without standing could approve nothing.
+	api.PrincipalStanding = &fakePrincipalStanding{}
 	ctx, _ = reviewIdentity("creator")
 	return &automationReviewRig{api: api, ctx: ctx, profile: profile, rule: &rule, comparer: comparer}
 }

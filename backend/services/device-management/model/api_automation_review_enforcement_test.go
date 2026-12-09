@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,57 @@ type fakePrincipalStanding struct {
 	err     error
 	calls   int
 	missing bool
+	// incarnations is each principal's current identity incarnation; a principal not named
+	// holds "inc:"+principal.
+	incarnations map[string]string
+	// approvals counts ApproverIncarnation calls and asked records the sign-ins they named;
+	// bound counts PrincipalIncarnationStanding calls and boundAsked what they asked.
+	approvals  int
+	asked      []PrincipalSession
+	bound      int
+	boundAsked [][]PrincipalIncarnation
+}
+
+func (f *fakePrincipalStanding) current(principal string) string {
+	if v, ok := f.incarnations[principal]; ok {
+		return v
+	}
+	return "inc:" + principal
+}
+
+func (f *fakePrincipalStanding) ApproverIncarnation(ctx context.Context, who PrincipalSession, authorities []string) (string, error) {
+	f.approvals++
+	f.asked = append(f.asked, who)
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.denied || who.Sid == "" || strings.Join(authorities, ",") != "device:write,event:read" {
+		return "", nil
+	}
+	return f.current(who.Principal), nil
+}
+
+func (f *fakePrincipalStanding) PrincipalIncarnationStanding(ctx context.Context, pairs []PrincipalIncarnation, authorities []string) (map[PrincipalIncarnation]bool, error) {
+	f.bound++
+	f.boundAsked = append(f.boundAsked, pairs)
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[PrincipalIncarnation]bool{}
+	for _, p := range pairs {
+		if !f.missing {
+			out[p] = !f.denied && p.Incarnation == f.current(p.Principal)
+		}
+	}
+	return out, nil
+}
+
+// emailOnlyStanding answers only the email-bound question, as a checker built before
+// approvals were bound to an identity incarnation would.
+type emailOnlyStanding struct{ f *fakePrincipalStanding }
+
+func (e emailOnlyStanding) PrincipalStanding(ctx context.Context, principals, authorities []string) (map[string]bool, error) {
+	return e.f.PrincipalStanding(ctx, principals, authorities)
 }
 
 func (f *fakePrincipalStanding) PrincipalStanding(ctx context.Context, principals, authorities []string) (map[string]bool, error) {
@@ -193,6 +245,15 @@ func TestProtectedPublishRefusals(t *testing.T) {
 		{"standing nil", "REVIEW_UNAVAILABLE", func(t *testing.T, r *automationReviewRig, row *AutomationReview) { r.api.PrincipalStanding = nil }},
 		{"standing missing", "REVIEW_UNAVAILABLE", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
 			r.api.PrincipalStanding = &fakePrincipalStanding{missing: true}
+		}},
+		// The approver's sessions were all ended (password reset, disable, delete and re-create of
+		// the email, revoke): the approval no longer counts, though the email still qualifies.
+		{"approver incarnation rotated", "APPROVER_NO_LONGER_QUALIFIES", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
+			r.api.PrincipalStanding = &fakePrincipalStanding{incarnations: map[string]string{"reviewer": "inc:reviewer-again"}}
+		}},
+		// An approval bound to an incarnation is never checked by email alone.
+		{"standing cannot check an incarnation", "REVIEW_UNAVAILABLE", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
+			r.api.PrincipalStanding = emailOnlyStanding{&fakePrincipalStanding{}}
 		}},
 		{"wrong profile", "REVIEW_WRONG_PROFILE", func(t *testing.T, r *automationReviewRig, row *AutomationReview) {
 			require.NoError(t, r.api.RDB.DB(r.ctx).Model(row).Update("device_profile_id", r.profile.ID+999).Error)
@@ -858,4 +919,156 @@ func TestProtectedPublishRetalliesSelfApprovalUnderTheCurrentPolicy(t *testing.T
 	reviewErrorCode(t, err, "REVIEW_STALE_POLICY_CHANGED")
 	require.NoError(t, r.api.RDB.DB(r.ctx).Model(&DeviceProfileVersion{}).Count(&after).Error)
 	require.Equal(t, before, after)
+}
+
+func storedReviewApprovals(t *testing.T, r *automationReviewRig, token string) []ReviewApproval {
+	t.Helper()
+	stored, err := r.api.AutomationReviewByToken(r.ctx, token)
+	require.NoError(t, err)
+	var approvals []ReviewApproval
+	require.NoError(t, json.Unmarshal(stored.Approvals, &approvals))
+	return approvals
+}
+
+// An approval records the incarnation of the identity that approved, asked about the sign-in
+// the approval was made through and the authorities a publish later requires.
+func TestReviewApprovalRecordsTheApproverIncarnation(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	// Two approvals required, so the review is still pending when the same person approves again.
+	settings := DefaultReviewPolicySettings()
+	settings.RequiredApprovals = 2
+	protectReviewRig(t, r, settings)
+	r.changeRule(t, "author")
+	row := approveRigReview(t, r, r.run(t), "reviewer")
+	standing := r.api.PrincipalStanding.(*fakePrincipalStanding)
+	require.Equal(t, []PrincipalSession{{Principal: "reviewer", Sid: "sid-reviewer"}}, standing.asked)
+	approvals := storedReviewApprovals(t, r, row.Token)
+	require.Len(t, approvals, 1)
+	require.Equal(t, "reviewer", approvals[0].Sub)
+	require.Equal(t, "inc:reviewer", approvals[0].Incarnation)
+	// Approving again is answered from the stored approval without asking again.
+	again := approveRigReview(t, r, row, "reviewer")
+	require.Equal(t, row.Token, again.Token)
+	require.Equal(t, 1, standing.approvals)
+}
+
+// An approval that cannot be bound to the approver's identity is not recorded.
+func TestReviewApprovalRefusedWhenItCannotBeBound(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		prepare    func(*automationReviewRig) context.Context
+	}{
+		{"standing not wired", "REVIEW_UNAVAILABLE", func(r *automationReviewRig) context.Context {
+			r.api.PrincipalStanding = nil
+			return nil
+		}},
+		{"standing answers only by email", "REVIEW_UNAVAILABLE", func(r *automationReviewRig) context.Context {
+			r.api.PrincipalStanding = emailOnlyStanding{&fakePrincipalStanding{}}
+			return nil
+		}},
+		{"standing unanswerable", "REVIEW_UNAVAILABLE", func(r *automationReviewRig) context.Context {
+			r.api.PrincipalStanding = &fakePrincipalStanding{err: errors.New("user-management down")}
+			return nil
+		}},
+		{"approver does not qualify", "APPROVER_NO_LONGER_QUALIFIES", func(r *automationReviewRig) context.Context {
+			r.api.PrincipalStanding = &fakePrincipalStanding{denied: true}
+			return nil
+		}},
+		{"token names no sign-in", "NOT_A_PERSON", func(r *automationReviewRig) context.Context {
+			ctx, _ := reviewIdentity("reviewer")
+			claims, _ := auth.ClaimsFromContext(ctx)
+			claims.SessionID = ""
+			return auth.WithClaims(ctx, claims)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAutomationReviewRig(t, true)
+			protectReviewRig(t, r, DefaultReviewPolicySettings())
+			r.changeRule(t, "author")
+			row := r.run(t)
+			ctx := tc.prepare(r)
+			if ctx == nil {
+				ctx, _ = reviewIdentity("reviewer")
+			}
+			_, a := reviewIdentity("reviewer")
+			_, err := r.api.ApproveAutomationReview(ctx, a, row.Token, row.ReviewDigest)
+			reviewErrorCode(t, err, tc.code)
+			require.Empty(t, storedReviewApprovals(t, r, row.Token), "a refused approval recorded nothing")
+		})
+	}
+}
+
+// 🔴 THE RULING. An approval is bound to the approver's identity, not to the sign-in it was made
+// through: the approver signing out does not withdraw it. Publish asks about the incarnation
+// recorded at approval and never the email alone.
+func TestProtectedPublishChecksTheRecordedIncarnation(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	protectReviewRig(t, r, DefaultReviewPolicySettings())
+	r.changeRule(t, "author")
+	row := approveRigReview(t, r, r.run(t), "reviewer")
+	// The approver has since signed out: the sign-in no longer exists, the incarnation is unchanged.
+	standing := &fakePrincipalStanding{}
+	r.api.PrincipalStanding = standing
+	_, err := publishRigReview(r, row)
+	require.NoError(t, err)
+	require.Equal(t, [][]PrincipalIncarnation{{{Principal: "reviewer", Incarnation: "inc:reviewer"}}}, standing.boundAsked)
+	require.Zero(t, standing.calls, "an incarnation-bound approval was checked by email")
+}
+
+// 🔴 APPROVALS RECORDED WITHOUT AN INCARNATION KEEP TODAY'S CHECK. An approval made before this
+// release, or through an older device-management pod during the rolling upgrade, carries none;
+// it is checked by email, exactly as before, and only it is.
+func TestProtectedPublishKeepsEmailStandingForApprovalsWithoutAnIncarnation(t *testing.T) {
+	strip := func(t *testing.T, r *automationReviewRig, row *AutomationReview, subs ...string) {
+		t.Helper()
+		approvals := storedReviewApprovals(t, r, row.Token)
+		for i := range approvals {
+			if slices.Contains(subs, approvals[i].Sub) {
+				approvals[i].Incarnation = ""
+			}
+		}
+		raw, err := actiongate.Canonical(approvals)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "inc:"+subs[0])
+		require.NoError(t, r.api.RDB.DB(r.ctx).Model(&AutomationReview{}).Where("token = ?", row.Token).Update("approvals", datatypes.JSON(raw)).Error)
+	}
+	t.Run("email qualifies", func(t *testing.T) {
+		r := newAutomationReviewRig(t, true)
+		protectReviewRig(t, r, DefaultReviewPolicySettings())
+		r.changeRule(t, "author")
+		row := approveRigReview(t, r, r.run(t), "reviewer")
+		strip(t, r, row, "reviewer")
+		standing := &fakePrincipalStanding{}
+		// A checker that answers only by email is enough for such an approval.
+		r.api.PrincipalStanding = emailOnlyStanding{standing}
+		_, err := publishRigReview(r, row)
+		require.NoError(t, err)
+		require.Equal(t, 1, standing.calls)
+		require.Zero(t, standing.bound)
+	})
+	t.Run("email no longer qualifies", func(t *testing.T) {
+		r := newAutomationReviewRig(t, true)
+		protectReviewRig(t, r, DefaultReviewPolicySettings())
+		r.changeRule(t, "author")
+		row := approveRigReview(t, r, r.run(t), "reviewer")
+		strip(t, r, row, "reviewer")
+		r.api.PrincipalStanding = &fakePrincipalStanding{denied: true}
+		_, err := publishRigReview(r, row)
+		reviewErrorCode(t, err, "APPROVER_NO_LONGER_QUALIFIES")
+	})
+	t.Run("one of each", func(t *testing.T) {
+		r := newAutomationReviewRig(t, true)
+		settings := DefaultReviewPolicySettings()
+		settings.RequiredApprovals = 2
+		protectReviewRig(t, r, settings)
+		r.changeRule(t, "author")
+		row := approveRigReview(t, r, approveRigReview(t, r, r.run(t), "first"), "second")
+		strip(t, r, row, "first")
+		standing := &fakePrincipalStanding{}
+		r.api.PrincipalStanding = standing
+		_, err := publishRigReview(r, row)
+		require.NoError(t, err)
+		require.Equal(t, 1, standing.calls, "the approval without an incarnation is checked by email")
+		require.Equal(t, [][]PrincipalIncarnation{{{Principal: "second", Incarnation: "inc:second"}}}, standing.boundAsked)
+	})
 }

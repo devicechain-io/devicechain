@@ -142,6 +142,18 @@ func TestAutomationReviewPolicyWireExplicitSettingsAndDelayedLoosening(t *testin
 
 type policyWireStanding struct{}
 
+func (policyWireStanding) ApproverIncarnation(_ context.Context, who model.PrincipalSession, _ []string) (string, error) {
+	return "inc:" + who.Principal, nil
+}
+
+func (policyWireStanding) PrincipalIncarnationStanding(_ context.Context, pairs []model.PrincipalIncarnation, _ []string) (map[model.PrincipalIncarnation]bool, error) {
+	out := make(map[model.PrincipalIncarnation]bool, len(pairs))
+	for _, p := range pairs {
+		out[p] = p.Incarnation == "inc:"+p.Principal
+	}
+	return out, nil
+}
+
 func (policyWireStanding) PrincipalStanding(_ context.Context, principals, _ []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(principals))
 	for _, p := range principals {

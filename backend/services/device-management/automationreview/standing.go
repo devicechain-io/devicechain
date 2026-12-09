@@ -112,3 +112,96 @@ func (c *StandingClient) PrincipalSessionStanding(ctx context.Context, sessions 
 	}
 	return result, nil
 }
+
+var _ model.ReviewStandingChecker = (*StandingClient)(nil)
+
+// approverIncarnationQuery is principalSessionStanding asking also for the incarnation. A
+// user-management that does not serve the field refuses the document, and the approval is
+// refused as unavailable: it is never recorded without its binding.
+const approverIncarnationQuery = `query($sessions:[PrincipalSessionInput!]!,$authorities:[String!]!){
+ principalSessionStanding(sessions:$sessions, authorities:$authorities){ principal sid qualifies incarnation }
+}`
+
+// ApproverIncarnation asks whether the sign-in an approval is made through qualifies, and returns
+// the incarnation of the identity holding it; "" means it does not qualify. An answer that
+// qualifies without an incarnation, or names one without qualifying, is malformed.
+func (c *StandingClient) ApproverIncarnation(ctx context.Context, who model.PrincipalSession, authorities []string) (string, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return "", fmt.Errorf("approver incarnation requires a tenant")
+	}
+	var out struct {
+		PrincipalSessionStanding *[]struct {
+			Principal   string  `json:"principal"`
+			Sid         string  `json:"sid"`
+			Qualifies   *bool   `json:"qualifies"`
+			Incarnation *string `json:"incarnation"`
+		} `json:"principalSessionStanding"`
+	}
+	vars := map[string]any{"sessions": []map[string]string{{"principal": who.Principal, "sid": who.Sid}}, "authorities": authorities}
+	if err := c.client.Query(ctx, c.url, tenant, approverIncarnationQuery, vars, &out); err != nil {
+		return "", err
+	}
+	if out.PrincipalSessionStanding == nil || len(*out.PrincipalSessionStanding) != 1 {
+		return "", fmt.Errorf("approver incarnation answer is missing or incomplete")
+	}
+	row := (*out.PrincipalSessionStanding)[0]
+	if row.Principal != who.Principal || row.Sid != who.Sid || row.Qualifies == nil {
+		return "", fmt.Errorf("approver incarnation answer is malformed")
+	}
+	incarnation := ""
+	if row.Incarnation != nil {
+		incarnation = *row.Incarnation
+	}
+	if *row.Qualifies != (incarnation != "") {
+		return "", fmt.Errorf("approver incarnation answer is malformed")
+	}
+	return incarnation, nil
+}
+
+const principalIncarnationStandingQuery = `query($incarnations:[PrincipalIncarnationInput!]!,$authorities:[String!]!){
+ principalIncarnationStanding(incarnations:$incarnations, authorities:$authorities){ principal incarnation qualifies }
+}`
+
+// PrincipalIncarnationStanding asks whether each recorded identity incarnation still qualifies.
+// The answer must name every pair asked exactly once, or it is an error.
+func (c *StandingClient) PrincipalIncarnationStanding(ctx context.Context, pairs []model.PrincipalIncarnation, authorities []string) (map[model.PrincipalIncarnation]bool, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return nil, fmt.Errorf("principal incarnation standing requires a tenant")
+	}
+	vars := make([]map[string]string, len(pairs))
+	expected := map[model.PrincipalIncarnation]bool{}
+	for i, p := range pairs {
+		vars[i] = map[string]string{"principal": p.Principal, "incarnation": p.Incarnation}
+		expected[p] = true
+	}
+	var out struct {
+		PrincipalIncarnationStanding *[]struct {
+			Principal   string `json:"principal"`
+			Incarnation string `json:"incarnation"`
+			Qualifies   *bool  `json:"qualifies"`
+		} `json:"principalIncarnationStanding"`
+	}
+	if err := c.client.Query(ctx, c.url, tenant, principalIncarnationStandingQuery, map[string]any{"incarnations": vars, "authorities": authorities}, &out); err != nil {
+		return nil, err
+	}
+	if out.PrincipalIncarnationStanding == nil {
+		return nil, fmt.Errorf("principal incarnation standing answer is missing")
+	}
+	result := map[model.PrincipalIncarnation]bool{}
+	for _, row := range *out.PrincipalIncarnationStanding {
+		key := model.PrincipalIncarnation{Principal: row.Principal, Incarnation: row.Incarnation}
+		if !expected[key] || row.Qualifies == nil {
+			return nil, fmt.Errorf("principal incarnation standing answer is malformed")
+		}
+		if _, seen := result[key]; seen {
+			return nil, fmt.Errorf("principal incarnation standing answer contains a duplicate")
+		}
+		result[key] = *row.Qualifies
+	}
+	if len(result) != len(expected) {
+		return nil, fmt.Errorf("principal incarnation standing answer is incomplete")
+	}
+	return result, nil
+}

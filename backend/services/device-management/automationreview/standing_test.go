@@ -131,3 +131,113 @@ func TestPrincipalSessionStanding(t *testing.T) {
 		})
 	}
 }
+
+// The approval-side question: the sign-in's standing with the incarnation user-management names.
+func TestApproverIncarnation(t *testing.T) {
+	inc := "inc1.abc"
+	for _, tc := range []struct {
+		name, body, want string
+		bad, transport   bool
+	}{
+		{"qualifies", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-1","qualifies":true,"incarnation":"` + inc + `"}]}}`, inc, false, false},
+		{"does not qualify", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-1","qualifies":false,"incarnation":null}]}}`, "", false, false},
+		// A user-management that does not serve the field (older than this release) refuses the document.
+		{"field not served", `{"errors":[{"message":"Cannot query field \"incarnation\" on type \"PrincipalSessionStanding\"."}]}`, "", true, false},
+		{"qualifies without an incarnation", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-1","qualifies":true,"incarnation":null}]}}`, "", true, false},
+		{"incarnation without qualifying", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-1","qualifies":false,"incarnation":"` + inc + `"}]}}`, "", true, false},
+		{"another sign-in", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-2","qualifies":true,"incarnation":"` + inc + `"}]}}`, "", true, false},
+		{"two answers", `{"data":{"principalSessionStanding":[{"principal":"a@x","sid":"s-1","qualifies":true,"incarnation":"` + inc + `"},{"principal":"a@x","sid":"s-1","qualifies":true,"incarnation":"` + inc + `"}]}}`, "", true, false},
+		{"missing", `{"data":{"principalSessionStanding":[]}}`, "", true, false},
+		{"transport", "", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Query     string
+					Variables struct {
+						Sessions    []struct{ Principal, Sid string }
+						Authorities []string
+					}
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+				require.Equal(t, []struct{ Principal, Sid string }{{"a@x", "s-1"}}, request.Variables.Sessions)
+				require.Equal(t, []string{"device:write", "event:read"}, request.Variables.Authorities)
+				require.Contains(t, request.Query, "incarnation")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer endpoint.Close()
+			if tc.transport {
+				endpoint.Close()
+			}
+			got, err := NewStandingClient(standingTestClient(t), endpoint.URL).ApproverIncarnation(core.WithTenant(context.Background(), "acme"),
+				model.PrincipalSession{Principal: "a@x", Sid: "s-1"}, []string{"device:write", "event:read"})
+			if tc.bad {
+				require.Error(t, err)
+				require.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestPrincipalIncarnationStanding(t *testing.T) {
+	asked := []model.PrincipalIncarnation{{Principal: "a@x", Incarnation: "inc1.a"}, {Principal: "b@x", Incarnation: "inc1.b"}}
+	for _, tc := range []struct {
+		name, body     string
+		bad, transport bool
+	}{
+		{"happy", `{"data":{"principalIncarnationStanding":[{"principal":"a@x","incarnation":"inc1.a","qualifies":true},{"principal":"b@x","incarnation":"inc1.b","qualifies":false}]}}`, false, false},
+		{"graphql", `{"errors":[{"message":"unknown field"}]}`, true, false},
+		{"missing", `{"data":{"principalIncarnationStanding":[]}}`, true, false},
+		{"incomplete", `{"data":{"principalIncarnationStanding":[{"principal":"a@x","incarnation":"inc1.a","qualifies":true}]}}`, true, false},
+		{"unasked incarnation", `{"data":{"principalIncarnationStanding":[{"principal":"a@x","incarnation":"inc1.a","qualifies":true},{"principal":"b@x","incarnation":"inc1.x","qualifies":true}]}}`, true, false},
+		{"duplicate", `{"data":{"principalIncarnationStanding":[{"principal":"a@x","incarnation":"inc1.a","qualifies":true},{"principal":"a@x","incarnation":"inc1.a","qualifies":true}]}}`, true, false},
+		{"null qualifies", `{"data":{"principalIncarnationStanding":[{"principal":"a@x","incarnation":"inc1.a","qualifies":null},{"principal":"b@x","incarnation":"inc1.b","qualifies":false}]}}`, true, false},
+		{"transport", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Query     string
+					Variables struct {
+						Incarnations []struct{ Principal, Incarnation string }
+						Authorities  []string
+					}
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+				require.Equal(t, []struct{ Principal, Incarnation string }{{"a@x", "inc1.a"}, {"b@x", "inc1.b"}}, request.Variables.Incarnations)
+				require.Equal(t, []string{"device:write", "event:read"}, request.Variables.Authorities)
+				require.Contains(t, request.Query, "principalIncarnationStanding(")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer endpoint.Close()
+			if tc.transport {
+				endpoint.Close()
+			}
+			result, err := NewStandingClient(standingTestClient(t), endpoint.URL).PrincipalIncarnationStanding(core.WithTenant(context.Background(), "acme"), asked, []string{"device:write", "event:read"})
+			if tc.bad {
+				require.Error(t, err)
+				require.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, map[model.PrincipalIncarnation]bool{asked[0]: true, asked[1]: false}, result)
+			}
+		})
+	}
+}
+
+// standingTestClient is a user-management client whose service-token mint always answers.
+func standingTestClient(t *testing.T) *svcclient.Client {
+	t.Helper()
+	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "service-token", ExpiresAt: 1 << 40})
+	}))
+	t.Cleanup(mint.Close)
+	host, portText, err := net.SplitHostPort(mint.Listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+	return svcclient.New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)}, "secret", "device-management", []string{string(auth.TenantRead)})
+}

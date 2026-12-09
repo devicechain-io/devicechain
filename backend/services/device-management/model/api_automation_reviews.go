@@ -394,6 +394,10 @@ func (api *Api) CurrentDraftDigest(ctx context.Context, profileId uint) (string,
 type ReviewApproval struct {
 	actiongate.Approval
 	PolicyRevision int `json:"policyRevision"`
+	// Incarnation is the approving identity's incarnation, as user-management named it for the
+	// sign-in the approval was made through (checkReviewStanding). Empty on an approval recorded
+	// before approvals were bound to it, which keeps the email-bound check.
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // checkReviewCurrent runs before step-up, so an approver is never asked to verify
@@ -449,6 +453,7 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 	if err != nil {
 		return nil, err
 	}
+	incarnation := ""
 	for attempt := 0; attempt < 2; attempt++ {
 		r, err := api.AutomationReviewByToken(ctx, token)
 		if err != nil {
@@ -515,7 +520,15 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 				return r, nil
 			}
 		}
-		approvals = append(approvals, ReviewApproval{Approval: actiongate.Approval{Sub: approver.Principal, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now}, PolicyRevision: int(policyRevision)})
+		// Asked last, after every local refusal, so a request that cannot be approved costs no
+		// user-management call, and an approval already recorded is answered without one.
+		if incarnation == "" {
+			if incarnation, err = api.approverIncarnation(ctx, approver); err != nil {
+				return nil, err
+			}
+		}
+		approvals = append(approvals, ReviewApproval{Approval: actiongate.Approval{Sub: approver.Principal, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now},
+			PolicyRevision: int(policyRevision), Incarnation: incarnation})
 		err = api.recordReviewApproval(ctx, r, approvals, now, policy, policyRevision)
 		if errors.Is(err, errReviewConcurrentApproval) && attempt == 0 {
 			continue

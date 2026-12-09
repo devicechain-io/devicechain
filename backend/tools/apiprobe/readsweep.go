@@ -751,6 +751,9 @@ var sweepExemptions = map[string]string{
 	"user-management.principalSessionStanding": "answers only device-management's own SERVICE token, exactly as " +
 		"principalStanding does; every other caller, the tenant administrator this probe runs as included, is refused " +
 		"by design. It holds no row of its own: it reads the sign-in records and memberships principalStanding and members already read",
+	"user-management.principalIncarnationStanding": "answers only device-management's own SERVICE token, exactly as " +
+		"principalStanding does; every other caller, the tenant administrator this probe runs as included, is refused " +
+		"by design. It holds no row of its own: it reads the identities and memberships principalStanding and members already read",
 	"automation.intentShadowReport":                 "takes a REQUIRED time window (`from`) that no value this tool can defend: a window the probe invents reads a draft intent that never ran and answers an all-zero report, which is a clean sweep that read nothing. It holds no row of its own: it aggregates the intent_events, intent_evaluation_events and intent_plans rows the sweep reads through intent, intentPlans and intentVersions",
 	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",

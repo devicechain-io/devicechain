@@ -52,6 +52,7 @@ func TestAutomationReviewPostgresEvidenceAndPublication(t *testing.T) {
 			{Role: "NORMAL", Stream: "resolved", FirstSeq: "20", LastSeq: "25"},
 		}}}
 	api.RuleComparer = comparer
+	api.PrincipalStanding = &fakePrincipalStanding{}
 	creator, person := reviewIdentity("review-creator")
 	row, err := api.RunAutomationReview(creator, person, reviewRunInput())
 	require.NoError(t, err)
