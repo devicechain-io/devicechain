@@ -177,6 +177,9 @@ READERS = [
     # deploy/fleet_premises_test.go:82 pins the recorded premises to the toolchain versions in ci.yml and
     # to the kind node image in hack/fleet-s0/kind.sh.
     ("deploy", ".", [".github/workflows/ci.yml", "hack/fleet-s0/kind.sh"], [], "fleet_premises_test.go:82"),
+    # deploy/root_key_consumers_test.go scans every service's non-test source for root-key reads and
+    # requires the chart to mount the key in exactly those areas.
+    ("deploy", ".", ["backend/services/**/*.go"], NONTEST, "root_key_consumers_test.go:26"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
