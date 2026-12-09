@@ -137,3 +137,111 @@ func repeatedStandingInput(n int, value string) []string {
 	}
 	return out
 }
+
+const principalSessionStandingQuery = `query($sessions:[PrincipalSessionInput!]!,$authorities:[String!]!){
+	principalSessionStanding(sessions:$sessions,authorities:$authorities){principal sid qualifies}
+}`
+
+func sessionVars(pairs ...[2]string) []any {
+	out := make([]any, len(pairs))
+	for i, p := range pairs {
+		out[i] = map[string]any{"principal": p[0], "sid": p[1]}
+	}
+	return out
+}
+
+// The sign-in-bound standing sits behind exactly principalStanding's gate. Its semantics are
+// tested in the identity package against a real session store; this pins the wire: the gate,
+// the bounds, and that a sid-less or malformed pair is answered as not qualifying (before any
+// store is touched) rather than refused as invalid input.
+func TestPrincipalSessionStandingWire(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &iam.Role{}, &iam.Identity{}, &iam.Membership{})
+	rdbm := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(rdbm)
+	mgr := identity.NewManager(nil, rdbm, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	role := iam.Role{Scope: iam.ScopeTenant, Token: "reviewers", Authorities: []string{string(auth.DeviceWrite)}}
+	require.NoError(t, store.CreateRole(context.Background(), &role))
+	id := iam.Identity{Email: "person@example.invalid", Enabled: true, PasswordHash: "x", Memberships: []iam.Membership{{TenantId: "acme", Enabled: true, TenantRoles: []iam.Role{role}}}}
+	require.NoError(t, store.CreateIdentity(context.Background(), &id))
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	vars := map[string]any{
+		"sessions":    sessionVars([2]string{id.Email, ""}, [2]string{id.Email, "not-a-session"}, [2]string{id.Email, ""}),
+		"authorities": []any{string(auth.DeviceWrite)},
+	}
+	for _, name := range []string{"person", "other service", "device-management", "agent service", "missing authority", "scoped service", "no claims"} {
+		t.Run(name, func(t *testing.T) {
+			claims := principalStandingServiceClaims()
+			switch name {
+			case "person":
+				claims.TokenType = auth.TokenTypeAccess
+				claims.Username = id.Email
+			case "other service":
+				claims.Subject = "event-processing"
+			case "agent service":
+				claims.ClientId = "agent"
+			case "missing authority":
+				claims.Authorities = nil
+			case "scoped service":
+				claims.ScopeAnchors = []string{"customer:one"}
+			}
+			ctx := context.Background()
+			if name != "no claims" {
+				ctx = auth.WithClaims(ctx, claims)
+			}
+			ctx = context.WithValue(core.WithTenant(ctx, "acme"), ContextIdentityKey, mgr)
+			res := schema.Exec(ctx, principalSessionStandingQuery, "", vars)
+			if name != "device-management" {
+				require.Len(t, res.Errors, 1)
+				require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])
+				return
+			}
+			require.Empty(t, res.Errors)
+			require.JSONEq(t, `{"principalSessionStanding":[
+				{"principal":"person@example.invalid","sid":"","qualifies":false},
+				{"principal":"person@example.invalid","sid":"not-a-session","qualifies":false}]}`, string(res.Data))
+		})
+	}
+	_, err := (&SchemaResolver{}).PrincipalSessionStanding(auth.WithClaims(context.Background(), principalStandingServiceClaims()), struct {
+		Sessions    []PrincipalSessionInput
+		Authorities []string
+	}{[]PrincipalSessionInput{{Principal: id.Email}}, []string{"device:write"}})
+	require.ErrorIs(t, err, core.ErrNoTenant)
+}
+
+func TestPrincipalSessionStandingInputLimitsWire(t *testing.T) {
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	ctx := core.WithTenant(auth.WithClaims(context.Background(), principalStandingServiceClaims()), "acme")
+	pair := [2]string{"person@example.invalid", ""}
+	eleven := make([][2]string, 11)
+	for i := range eleven {
+		eleven[i] = pair
+	}
+	for _, tc := range []struct {
+		name        string
+		sessions    []any
+		authorities []string
+	}{
+		{"no sessions", sessionVars(), []string{"device:write"}},
+		{"too many sessions", sessionVars(eleven...), []string{"device:write"}},
+		{"empty principal", sessionVars([2]string{"", "00000000-0000-4000-8000-000000000000"}), []string{"device:write"}},
+		{"no authorities", sessionVars(pair), []string{}},
+		{"too many authorities", sessionVars(pair), repeatedStandingInput(9, "device:write")},
+		{"empty authority", sessionVars(pair), []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No manager is injected: every invalid request must fail before accessing storage.
+			res := schema.Exec(ctx, principalSessionStandingQuery, "", map[string]any{"sessions": tc.sessions, "authorities": standingVars(tc.authorities)})
+			require.Len(t, res.Errors, 1)
+			require.Equal(t, integrity.CodeInvalid, res.Errors[0].Extensions["code"], res.Errors[0].Message)
+		})
+	}
+	// The maximum lengths are accepted (every pair is sid-less, so no store is reached).
+	ten := make([][2]string, 10)
+	for i := range ten {
+		ten[i] = pair
+	}
+	ctx = context.WithValue(ctx, ContextIdentityKey, identity.NewManager(nil, nil, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil))
+	res := schema.Exec(ctx, principalSessionStandingQuery, "", map[string]any{"sessions": sessionVars(ten...), "authorities": standingVars(repeatedStandingInput(8, "device:write"))})
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, `{"principalSessionStanding":[{"principal":"person@example.invalid","sid":"","qualifies":false}]}`, string(res.Data))
+}
