@@ -313,7 +313,8 @@ CREATE TABLE "event-management".replay_coverage_replica_routes (
  route_key character varying(200) NOT NULL,
  class character varying(64) NOT NULL,
  bypassable boolean NOT NULL,
- hooked boolean DEFAULT false NOT NULL
+ hooked boolean DEFAULT false NOT NULL,
+ binding character varying(200) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "event-management".replay_coverage_replicas (
  tenant_id character varying(128) NOT NULL,
@@ -331,7 +332,8 @@ CREATE TABLE "event-management".replay_coverage_routes (
  route_key character varying(200) NOT NULL,
  class character varying(64) NOT NULL,
  bypassable boolean NOT NULL,
- declared_at timestamp with time zone NOT NULL
+ declared_at timestamp with time zone NOT NULL,
+ binding character varying(200) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "event-management".replay_cutoffs (
  route text NOT NULL,

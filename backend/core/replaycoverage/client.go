@@ -178,7 +178,8 @@ func (c *Client) checkRoute(route Route) error {
 // credential binding, and drops its proof. Call it BEFORE the change.
 //
 // The declaration stays PENDING for every replica of the owner until each replica's census lists
-// the route exactly so; a census taken before the replica applied the change cannot take it back.
+// the route exactly so, Binding included (a rebind must name the new binding, or a census taken
+// before it would confirm it); a census taken before the replica applied the change cannot take it back.
 // So if the change fails after this returned nil, call InvalidateRoute again with the route as it
 // remains (or RetireRoute, for a route that was never added): otherwise the pending declaration
 // stays, and the stricter of it and what the census lists holds the tenant's coverage.

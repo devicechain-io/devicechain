@@ -13,8 +13,11 @@ import (
 // the replica applied the change can neither retire the route nor take back its class.
 //
 // It adds replay_coverage_replica_routes.hooked (false for every existing row, which is what
-// each was: a census declaration) and widens the primary key with it, in ONE statement, so an
-// interrupted run leaves the old key or the new one and a replay from the top converges. No pod
+// each was: a census declaration), a binding column on the replica routes and the owner's routes
+// (empty: no binding named), and widens the replica routes' primary key with hooked, in ONE
+// statement, so an interrupted run leaves the old key or the new one and a replay from the top
+// converges. A pod built before it (between unreleased builds only: no release carries the
+// replica tables) fails its census upsert against the widened key, which is fail-closed. No pod
 // of the previous release reads or writes the table. The DDL is this migration's own snapshot,
 // not the live struct.
 func NewReplayCoveragePendingHookSchema() *gormigrate.Migration {
@@ -24,6 +27,10 @@ func NewReplayCoveragePendingHookSchema() *gormigrate.Migration {
 			for _, statement := range []string{
 				`ALTER TABLE "event-management".replay_coverage_replica_routes
 					ADD COLUMN IF NOT EXISTS hooked boolean NOT NULL DEFAULT false`,
+				`ALTER TABLE "event-management".replay_coverage_replica_routes
+					ADD COLUMN IF NOT EXISTS binding varchar(200) NOT NULL DEFAULT ''`,
+				`ALTER TABLE "event-management".replay_coverage_routes
+					ADD COLUMN IF NOT EXISTS binding varchar(200) NOT NULL DEFAULT ''`,
 				`ALTER TABLE "event-management".replay_coverage_replica_routes
 					DROP CONSTRAINT IF EXISTS replay_coverage_replica_routes_pkey,
 					ADD CONSTRAINT replay_coverage_replica_routes_pkey

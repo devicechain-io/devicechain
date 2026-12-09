@@ -522,3 +522,70 @@ func blockerReasonsWithReplica(v ReplayCoverage) []string {
 	}
 	return out
 }
+
+// B1. The only replica holding a pending declaration departs before any replica confirmed it;
+// its replacement, started from configuration loaded before the change, must still not read as
+// covered.
+func TestReplayCoverageAPendingDeclarationOutlivesItsLastHolder(t *testing.T) {
+	api := newCoverageTestApi(t)
+	ctx, holder := coverageTenant(t, api, "acme")
+	binding := rc.Route{Owner: rc.OwnerDeviceManagement, Key: "binding", Class: rc.ClassDeviceAuth}
+	x := rc.Replica{Name: "device-management-x", Incarnation: 1}
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, x, []rc.Route{binding})
+	require.NoError(t, err)
+	proof := attestation(revision, holder, "binding", "events-1")
+	proof.Owner = rc.OwnerDeviceManagement
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, proof))
+	integration := rc.Route{Owner: rc.OwnerDeviceManagement, Key: "integration-1", Class: rc.ClassIntegration}
+	_, err = api.InvalidateReplayCoverageRoute(ctx, integration)
+	require.NoError(t, err)
+	_, err = api.DepartReplayCoverage(ctx, rc.OwnerDeviceManagement, x)
+	require.NoError(t, err)
+	y := rc.Replica{Name: "device-management-y", Incarnation: 1}
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, y, []rc.Route{binding})
+	require.NoError(t, err)
+	// The binding left with X (and its proof); Y declares it again and proves it.
+	proof.Revision = revision
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, proof))
+	require.Equal(t, []string{"device-management/integration-1:" + ReplayCoverageBlockedClass},
+		blockerReasons(coverageVerdict(t, api, ctx, rc.OwnerDeviceManagement)))
+	// Confirmed by the replacement once it serves it; retired, it leaves.
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, y, []rc.Route{binding, integration})
+	require.NoError(t, err)
+	_, err = api.RetireReplayCoverageRoute(ctx, rc.OwnerDeviceManagement, "integration-1")
+	require.NoError(t, err)
+	_, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, y, []rc.Route{binding})
+	require.NoError(t, err)
+	require.True(t, coverageVerdict(t, api, ctx, rc.OwnerDeviceManagement).Current)
+}
+
+// B2. A credential rebind keeps the route's key, class and bypassability: only the binding moves.
+// A census taken before the rebind lists the old binding and must not confirm the new one, nor
+// let the route be proven against the binding it is about to leave.
+func TestReplayCoverageAStaleCensusCannotConfirmARebind(t *testing.T) {
+	api := newCoverageTestApi(t)
+	ctx, holder := coverageTenant(t, api, "acme")
+	before := rc.Route{Owner: rc.OwnerDeviceManagement, Key: "binding", Class: rc.ClassDeviceAuth, Binding: "verifier-1"}
+	after := before
+	after.Binding = "verifier-2"
+	x := rc.Replica{Name: "device-management-x", Incarnation: 1}
+	revision, err := api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, x, []rc.Route{before})
+	require.NoError(t, err)
+	proof := attestation(revision, holder, "binding", "events-1")
+	proof.Owner = rc.OwnerDeviceManagement
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, proof))
+	_, err = api.InvalidateReplayCoverageRoute(ctx, after)
+	require.NoError(t, err)
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, x, []rc.Route{before})
+	require.NoError(t, err)
+	require.Equal(t, []string{"device-management/binding:" + ReplayCoverageClassConflict},
+		blockerReasons(coverageVerdict(t, api, ctx, rc.OwnerDeviceManagement)))
+	proof.Revision = revision
+	require.ErrorIs(t, api.AttestReplayCoverage(ctx, broker, proof), ErrReplayCoverageClassConflict)
+	// After the rebind the census lists the new binding and confirms it.
+	revision, err = api.CensusReplayCoverage(ctx, rc.OwnerDeviceManagement, x, []rc.Route{after})
+	require.NoError(t, err)
+	proof.Revision = revision
+	require.NoError(t, api.AttestReplayCoverage(ctx, broker, proof))
+	require.True(t, coverageVerdict(t, api, ctx, rc.OwnerDeviceManagement).Current)
+}
