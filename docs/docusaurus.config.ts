@@ -281,6 +281,7 @@ const config: Config = {
             // name rather than only by clicking a glyph.
             { label: 'Follow @DeviceChain_IoT', href: 'https://x.com/DeviceChain_IoT' },
             { label: 'YouTube', href: 'https://www.youtube.com/@devicechain-iot' },
+            { label: 'Trademarks', href: 'https://devicechain.io/trademarks' },
           ],
         },
       ],
