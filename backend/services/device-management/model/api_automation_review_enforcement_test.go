@@ -37,6 +37,8 @@ type fakePrincipalStanding struct {
 	asked      []PrincipalSession
 	bound      int
 	boundAsked [][]PrincipalIncarnation
+	// onAsk, when set, runs inside each ApproverIncarnation call, after the answer is chosen.
+	onAsk func()
 }
 
 func (f *fakePrincipalStanding) current(principal string) string {
@@ -55,7 +57,11 @@ func (f *fakePrincipalStanding) ApproverIncarnation(ctx context.Context, who Pri
 	if f.denied || who.Sid == "" || strings.Join(authorities, ",") != "device:write,event:read" {
 		return "", nil
 	}
-	return f.current(who.Principal), nil
+	current := f.current(who.Principal)
+	if f.onAsk != nil {
+		f.onAsk()
+	}
+	return current, nil
 }
 
 func (f *fakePrincipalStanding) PrincipalIncarnationStanding(ctx context.Context, pairs []PrincipalIncarnation, authorities []string) (map[PrincipalIncarnation]bool, error) {
@@ -1153,4 +1159,36 @@ func TestReviewApprovalRetryRebindsAStaleApproval(t *testing.T) {
 		require.Len(t, approvals, 1)
 		require.Equal(t, "inc:reviewer", approvals[0].Incarnation, "a refused retry changed the stored approval")
 	})
+}
+
+// 🔴 A retry that loses the compare-and-set reloads the review and asks for the approver's
+// incarnation AGAIN. Here the reviewer's incarnation changes while the first request is in
+// flight and the reviewer approves again through the new one; the first request must not then
+// overwrite that fresh approval with the incarnation it cached, which would fail every publish.
+func TestReviewApprovalRetryAsksAgainAfterLosingTheRace(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	settings := DefaultReviewPolicySettings()
+	settings.RequiredApprovals = 2
+	protectReviewRig(t, r, settings)
+	r.changeRule(t, "author")
+	row := approveRigReview(t, r, r.run(t), "reviewer")
+	standing := r.api.PrincipalStanding.(*fakePrincipalStanding)
+	standing.incarnations = map[string]string{"reviewer": "inc:reviewer-2"}
+
+	raced := false
+	standing.onAsk = func() {
+		if raced {
+			return
+		}
+		raced = true
+		// Answered "inc:reviewer-2"; before the write, the incarnation rotates again and the
+		// reviewer approves through it.
+		standing.incarnations = map[string]string{"reviewer": "inc:reviewer-3"}
+		approveRigReview(t, r, row, "reviewer")
+	}
+	approveRigReview(t, r, row, "reviewer")
+	require.True(t, raced)
+	approvals := storedReviewApprovals(t, r, row.Token)
+	require.Len(t, approvals, 1)
+	require.Equal(t, "inc:reviewer-3", approvals[0].Incarnation, "a stale request overwrote the fresh approval")
 }

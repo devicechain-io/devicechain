@@ -453,7 +453,6 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 	if err != nil {
 		return nil, err
 	}
-	incarnation := ""
 	for attempt := 0; attempt < 2; attempt++ {
 		r, err := api.AutomationReviewByToken(ctx, token)
 		if err != nil {
@@ -522,11 +521,12 @@ func (api *Api) ApproveAutomationReview(ctx context.Context, approver actiongate
 		}
 		// Asked last, after every local refusal, so a request that cannot be approved costs no
 		// user-management call. A retry by a principal who already approved asks too: the
-		// stored approval answers it only if the identity approving NOW made it.
-		if incarnation == "" {
-			if incarnation, err = api.approverIncarnation(ctx, approver); err != nil {
-				return nil, err
-			}
+		// stored approval answers it only if the identity approving NOW made it. Asked again on
+		// the retry after a lost compare-and-set: the incarnation may have changed with whatever
+		// won, and an answer cached from before it would overwrite a newer approval.
+		incarnation, err := api.approverIncarnation(ctx, approver)
+		if err != nil {
+			return nil, err
 		}
 		approval := ReviewApproval{Approval: actiongate.Approval{Sub: approver.Principal, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now},
 			PolicyRevision: int(policyRevision), Incarnation: incarnation}
