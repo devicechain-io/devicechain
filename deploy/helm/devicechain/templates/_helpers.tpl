@@ -236,13 +236,15 @@ one the root-key check reads; only the mounts move.
 {{/*
 "true" when the Secret named .name holds the instance documents, the root key among them in
 the `instance` entry: the instance config Secret, or ANY versioned mount copy dcctl staged
-beside it (dci-<id>-config-mount-*), the one the pods mount now and every earlier one, which
-stays in the namespace so a pod of an older ReplicaSet can still restart on it. Called with
-(dict "root" $ "name" $name).
+beside it (dci-<id>-config-mount- and exactly the 16 lowercase hex characters dcctl names them
+with), the one the pods mount now and every earlier one, which stays in the namespace so a pod
+of an older ReplicaSet can still restart on it. Only that exact shape: an operator's own Secret
+that merely starts the same way (dci-<id>-config-mount-monitoring) is not one, and was usable
+before the copies existed. Called with (dict "root" $ "name" $name).
 */}}
 {{- define "devicechain.isInstanceConfigSecret" -}}
 {{- $root := .root -}}
-{{- if or (eq .name (include "devicechain.instanceConfigSecret" $root)) (eq .name (include "devicechain.instanceConfigMountSecret" $root)) (hasPrefix (printf "dci-%s-config-mount-" $root.Values.instance.id) (.name | toString)) -}}
+{{- if or (eq .name (include "devicechain.instanceConfigSecret" $root)) (eq .name (include "devicechain.instanceConfigMountSecret" $root)) (regexMatch (printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta $root.Values.instance.id)) (.name | toString)) -}}
 true
 {{- end -}}
 {{- end -}}

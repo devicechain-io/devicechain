@@ -506,6 +506,9 @@ spec:
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
             {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
+            {{- end }}
             {{- if and (eq $area "user-management") (eq (get $e "name") "DC_SERVICE_TOKEN_CEILING_MODE") }}
             {{- fail "Set functionalAreas.user-management.serviceTokenCeilingMode to configure DC_SERVICE_TOKEN_CEILING_MODE, and remove the duplicate entry from extraEnv." }}
             {{- end }}
