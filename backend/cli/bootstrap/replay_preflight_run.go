@@ -142,6 +142,11 @@ func runReplayPreflight(ctx context.Context, inst *dcv1beta1.Instance, d replayP
 			ErrReplayManifestRefused, inst.Name, release)
 	}
 	verified, err := d.manifest(release)
+	if errors.Is(err, replaymanifest.ErrAssetUnreadable) {
+		// The operator's copy could not be read (permissions, I/O): that says nothing about the
+		// release's manifest, so it is an operational failure, not a refusal.
+		return ReplayPreflightResult{}, fmt.Errorf("reading the replay manifest assets: %w", err)
+	}
 	if err != nil {
 		return ReplayPreflightResult{}, fmt.Errorf("%w: %w", ErrReplayManifestRefused, err)
 	}
@@ -212,12 +217,16 @@ func runReplayPreflight(ctx context.Context, inst *dcv1beta1.Instance, d replayP
 		}
 	}
 	sortReplayBlockers(report.Blockers)
-	if d.inventory.checkHeld != nil {
+	// The last check CONFIRMS the lease (an unanswered GET is a failure, not "carry on"): the
+	// report below is the verdict, and it may not claim a lease this run could not confirm.
+	if d.inventory.confirmHeld != nil {
 		leaseCtx, cancel := context.WithTimeout(ctx, fenceLeaseCheckTimeout)
 		defer cancel()
-		if err := d.inventory.checkHeld(leaseCtx); err != nil {
+		if err := d.inventory.confirmHeld(leaseCtx); err != nil {
 			return ReplayPreflightResult{}, err
 		}
+	} else if d.inventory.checkHeld != nil {
+		return ReplayPreflightResult{}, errors.New("the instance operation lease cannot be confirmed: this preflight was wired without a confirming check")
 	}
 	result := ReplayPreflightResult{
 		ReplayPreflightReport: report, Release: release, ManifestSHA256: verified.SHA256,

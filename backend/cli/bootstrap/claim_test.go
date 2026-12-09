@@ -787,6 +787,69 @@ func TestCheckHeldAsksTheApiServerRatherThanReadingAFlag(t *testing.T) {
 	})
 }
 
+// ConfirmHeld is CheckHeld without the fallback: the transient error CheckHeld carries on
+// through is a failure here, while an answered "still ours" passes and a steal is a loss.
+func TestConfirmHeldDoesNotFallBack(t *testing.T) {
+	const theirs = "colleague@another-laptop/2222/eeff0011"
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, c)
+	if err := c.ConfirmHeld(t.Context()); err != nil {
+		t.Fatalf("control: a held lease did not confirm: %v", err)
+	}
+	failing := true
+	cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failing {
+			return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
+		}
+		return false, nil, nil
+	})
+	if err := c.CheckHeld(t.Context()); err != nil {
+		t.Fatalf("control: the step fence should carry on through one unanswered read: %v", err)
+	}
+	if err := c.ConfirmHeld(t.Context()); err == nil || errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err = %v, want an unconfirmed lease that is not (yet) a loss", err)
+	}
+	failing = false
+	stealLease(t, cs, testClaimNS, theirs)
+	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err = %v, want a stolen lease reported lost", err)
+	}
+}
+
+// ReleaseChecked: a lease another operator reclaimed is not this run's failure to give back,
+// and neither is one already gone; an API server that will not answer the read is.
+func TestReleaseCheckedAnswersOnlyForItsOwnLease(t *testing.T) {
+	const theirs = "colleague@another-laptop/2222/eeff0011"
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stealLease(t, cs, testClaimNS, theirs)
+	if err := c.ReleaseChecked(t.Context()); err != nil {
+		t.Fatalf("a reclaimed lease was reported as this run's failure: %v", err)
+	}
+	if _, err := getLease(t, cs, testClaimNS); err != nil {
+		t.Fatalf("the reclaimed lease was deleted: %v", err)
+	}
+
+	cs = fake.NewClientset()
+	c, err = AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
+	})
+	if err := c.ReleaseChecked(t.Context()); err == nil {
+		t.Fatal("a release that could not read its lease reported success")
+	}
+}
+
 // reclaimWindow builds the injected wait for the tests below: it runs during,
 // which is where a test says what the rest of the world did while this machine
 // was timing its window.

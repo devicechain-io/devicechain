@@ -493,6 +493,32 @@ func (c *Claim) CheckHeld(ctx context.Context) error {
 	return nil
 }
 
+// ConfirmHeld is CheckHeld without the fallback: an API server that does not answer is an
+// error, not "carry on". CheckHeld's fallback suits a step boundary, where aborting a healthy run
+// over one failed GET costs more than the bounded staleness it accepts; a read-only command that
+// is about to report a verdict as judged under the lease has nothing to lose by asking again,
+// and must not claim a lease it could not confirm.
+func (c *Claim) ConfirmHeld(ctx context.Context) error {
+	if cached := c.cachedLoss(); cached != nil {
+		return cached
+	}
+	cur, err := c.client.CoordinationV1().Leases(c.ns).Get(ctx, claimLeaseName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			lost := fmt.Errorf("%w: the cluster lock was deleted", ErrClaimLost)
+			c.setLost(lost)
+			return lost
+		}
+		return fmt.Errorf("confirming this run still holds the cluster lock: %w", err)
+	}
+	if got := ptrString(cur.Spec.HolderIdentity); got != c.holder {
+		lost := fmt.Errorf("%w: it is now held by %s", ErrClaimLost, got)
+		c.setLost(lost)
+		return lost
+	}
+	return nil
+}
+
 func (c *Claim) cachedLoss() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -517,6 +543,14 @@ func (c *Claim) Lost() bool { return c.cachedLoss() != nil }
 // destroy the claim of whoever reclaimed it, which is the one thing a losing
 // process must never do on its way out.
 func (c *Claim) Release(ctx context.Context) {
+	_ = c.ReleaseChecked(ctx)
+}
+
+// ReleaseChecked is Release for a caller that must not report anything over a lease it could
+// not give back. It answers nil when the lease is gone or belongs to someone else (both are
+// "this run holds nothing"), and an error when the API server would not say, or refused the
+// delete: that lease is still on the cluster in this run's name.
+func (c *Claim) ReleaseChecked(ctx context.Context) error {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
 
@@ -532,14 +566,26 @@ func (c *Claim) Release(ctx context.Context) {
 
 	leases := c.client.CoordinationV1().Leases(c.ns)
 	cur, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
-	if err != nil || ptrString(cur.Spec.HolderIdentity) != c.holder {
-		return
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the cluster lock to give it back: %w", err)
+	}
+	if ptrString(cur.Spec.HolderIdentity) != c.holder {
+		return nil
 	}
 	uid := cur.UID
 	rv := cur.ResourceVersion
-	_ = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
+	err = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
 	})
+	// NotFound: gone already. Conflict: the precondition failed, so the Lease changed after the
+	// read above, and with this run's renewal stopped only a reclaim changes it — not ours.
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("deleting the cluster lock %s/%s: %w", c.ns, claimLeaseName, err)
+	}
+	return nil
 }
 
 // Reclaim takes an abandoned cluster lock for a new holder.

@@ -84,6 +84,14 @@ func newReplayCommand(preflight func(context.Context, string, string, string) (b
 			return nil
 		},
 	}
+	// Cobra rejects a bad flag or a stray argument before RunE runs, and its errors would exit 1
+	// (an operational failure). They are invalid arguments, which this command promises exit 2.
+	for _, c := range []*cobra.Command{root, cmd} {
+		c.Args = replayInvalidArgs(cobra.NoArgs)
+		c.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+			return fenceCommandError{err, replayPreflightInvalidArgument}
+		})
+	}
 	f := cmd.Flags()
 	f.StringVar(&instance, "instance", "", "Instance ID")
 	f.StringVar(&kubeContext, "kube-context", "", "Kubernetes context (default: recorded context or kind-<instance>)")
@@ -91,6 +99,16 @@ func newReplayCommand(preflight func(context.Context, string, string, string) (b
 	f.StringVarP(&output, "output", "o", "text", "output format: text or json")
 	root.AddCommand(cmd)
 	return root
+}
+
+// replayInvalidArgs makes a positional-argument refusal exit 2.
+func replayInvalidArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := check(cmd, args); err != nil {
+			return fenceCommandError{err, replayPreflightInvalidArgument}
+		}
+		return nil
+	}
 }
 
 func replayPreflightError(cmd *cobra.Command, machine bool, err error, code int, reason string) error {
