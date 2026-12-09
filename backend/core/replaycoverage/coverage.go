@@ -135,8 +135,12 @@ type Route struct {
 	Key   string
 	Class Class
 	// Bypassable marks a route that can change without passing the owner's invalidation hook,
-	// such as mounted configuration replaced by a rollout. Its proofs do not survive the
-	// owner's next census, so the route must be proven again after every restart of its owner.
+	// such as mounted configuration replaced by a rollout. Its proofs do not survive the census
+	// of a NEW process (or of one whose lease lapsed) that declares it, so the route must be
+	// proven again after every restart of a replica that serves it. A live process's renewal
+	// keeps them: that is sound only because no owner changes a bypassable route inside one
+	// process (none reloads mounted configuration in place). An owner that ever does must
+	// call the hook for it, or the change is a bypass the ledger cannot see.
 	Bypassable bool
 }
 
@@ -205,6 +209,11 @@ func (r Replica) Validate() error {
 // the same name, or has been expired for ReplicaQuarantine, after which the next change to its
 // owner's inventory forgets it. A replica that stops cleanly departs (Client.Depart) after it has
 // stopped serving, so a rollout never waits for the quarantine.
+//
+// The quarantine is the one place staleness makes coverage look MORE current: a live replica the
+// ledger has not heard for ReplicaQuarantine is forgotten with the routes only it declared. That
+// is why a replica tracks its own lease (Client.Lapsed) and, once a tenant has lapsed, reports
+// that tenant's coverage blocked until a census succeeds again (see Client.Census).
 const (
 	ReplicaLease      = 15 * time.Minute
 	RenewEvery        = 5 * time.Minute

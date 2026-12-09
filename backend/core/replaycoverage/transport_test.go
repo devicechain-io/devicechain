@@ -627,3 +627,40 @@ func TestDepartureWaitsForARunningCensus(t *testing.T) {
 	_, err = es.Depart(deadline(t, 5*time.Second), "acme")
 	require.NoError(t, err)
 }
+
+// A replica tracks its own lease per tenant: it has lapsed until a census succeeds, and again
+// once ReplicaLease has passed since the last one began. A refused census does not renew it.
+func TestAReplicaKnowsWhenItsCensusHasLapsed(t *testing.T) {
+	r := newRig(t)
+	es := r.client(t, OwnerEventSources)
+	ctx := deadline(t, 5*time.Second)
+	require.True(t, es.Lapsed("acme", time.Now()), "no census yet")
+	before := time.Now()
+	_, err := es.Census(ctx, "acme", []Route{esMQTT})
+	require.NoError(t, err)
+	last := es.LastCensus("acme")
+	require.False(t, last.Before(before))
+	require.False(t, es.Lapsed("acme", last.Add(ReplicaLease-time.Nanosecond)))
+	require.True(t, es.Lapsed("acme", last.Add(ReplicaLease)))
+	require.True(t, es.Lapsed("beta", time.Now()), "a lease is per tenant")
+
+	// A census the ledger refuses renews nothing.
+	r.deleted["acme"] = true
+	_, err = es.Census(ctx, "acme", []Route{esMQTT})
+	require.ErrorIs(t, err, ErrTenantGone)
+	require.Equal(t, last, es.LastCensus("acme"))
+}
+
+// The replica is named by the pod's UID when the chart passes it, and by the hostname otherwise.
+func TestTheReplicaIsNamedByThePodUID(t *testing.T) {
+	r := newRig(t)
+	t.Setenv(EnvPodUID, "6f1c2e0a-3b4d-4e5f-8a9b-0c1d2e3f4a5b")
+	require.Equal(t, "6f1c2e0a-3b4d-4e5f-8a9b-0c1d2e3f4a5b", r.client(t, OwnerEventSources).Replica().Name)
+	t.Setenv(EnvPodUID, "")
+	host, err := os.Hostname()
+	require.NoError(t, err)
+	require.Equal(t, host, r.client(t, OwnerEventSources).Replica().Name)
+	t.Setenv(EnvPodUID, "not a key")
+	_, err = NewClient(r.server.URL, r.mount(t, r.ownerCA.issue(t, []string{identityURI(string(OwnerEventSources))})), testInstance)
+	require.Error(t, err, "a malformed name fails at startup")
+}

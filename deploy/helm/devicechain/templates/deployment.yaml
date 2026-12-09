@@ -319,6 +319,12 @@ spec:
             {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            {{/* The pod's UID names this replica to failed-event replay's coverage ledger: it is
+            unique per pod, unlike a hostname, and a restarted container keeps it. */}}
+            - name: DC_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: DC_MICROSERVICE_ID
               value: {{ $area | quote }}
             - name: DC_MS_FUNCTIONAL_AREA

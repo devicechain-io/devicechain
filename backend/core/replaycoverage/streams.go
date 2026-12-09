@@ -29,7 +29,9 @@ type StreamIdentity struct {
 	// Generation is the stream's creation time in Unix nanoseconds (GenerationOf).
 	Generation int64
 	// LastSequence is the last sequence the stream assigned; a proof whose first sequence lies
-	// beyond the next one describes a stream that has gone backwards (a restore).
+	// beyond the next one describes a stream that has gone backwards past it. That catches a
+	// restore only to a point before the proof's first sequence: a restore keeps the stream's
+	// creation time (its generation), so one to a later point is not seen here.
 	LastSequence uint64
 }
 
