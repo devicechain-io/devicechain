@@ -273,6 +273,7 @@ record_overlap() {
 cmd_skew() {
   local baseline="${DC_BASELINE_TAG:-}" tag areas old_images head_images old_callers k1 k2 cluster_name
   local baseline_has_grants baseline_has_mode baseline_has_overlay baseline_has_share_links baseline_values head_config old_config tool ip
+  local k2_share_links=on
   for tool in kind kubectl docker jq ko go make git openssl helm curl python3; do need "$tool"; done
   if [[ -z "$baseline" ]]; then
     baseline="$(git -C "$root" tag --list --sort=-version:refname | awk '
@@ -374,6 +375,13 @@ cmd_skew() {
   # shellcheck disable=SC2034
   share_links=1
   share_links_ready
+  # K2's identity is the baseline's. Without share links it has no share issuer, so issuing a
+  # link must be refused there, writing no row and minting no {share-link:read}.
+  if [[ "$baseline_has_share_links" == false ]]; then
+    k2_share_links=refused
+    # shellcheck disable=SC2034
+    share_links=refused
+  fi
 
   # The old image is the only changed field in the identity pod template here.
   # Restore observe for a baseline that already ships the mode setting.
@@ -386,16 +394,28 @@ cmd_skew() {
     '.identity_config = {$head, $baseline}' "$out/K2.leg.json" >"$out/K2-checked.leg.json"
 
   pin_images "$head_images" K4-pinned
+  # shellcheck disable=SC2034
+  share_links=1
+  if [[ "$k2_share_links" == refused ]]; then
+    # Listing asks the share issuer too, so the refused issue is checked for a row only now that
+    # the identity runs HEAD. The outcome joins K2's workflows, where the judge requires it.
+    stage_begin 'K2 refused share link left no row'
+    : >"$workflows_file"
+    driver_job k2-rows share-rows "$(leg_suffix k2)"
+    jq --argjson rows "$(workflows_json "$workflows_file")" '.workflows += $rows' \
+      "$out/K2-checked.leg.json" >"$out/K2-rows.leg.json"
+    mv "$out/K2-rows.leg.json" "$out/K2-checked.leg.json"
+  fi
   restart_identity
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh
   enforce_legs K4-enforce "$tag" "$head_images"
   jq -s --arg baseline "$baseline" --argjson grants "$baseline_has_grants" --argjson mode "$baseline_has_mode" \
-    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" '
+    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" --arg k2share "$k2_share_links" '
       {required_legs: ["K0", "K1-observe", "K1-enforce", "K2", "K3", "K4-fresh", "K4-refresh",
                        "K4-enforce", "N1", "N2", "N3"],
        skew: {$baseline, baseline_has_grants: $grants, baseline_has_mode: $mode, s9: $s9[0],
-              baseline_sites: $bsites[0]}, legs: .}
+              baseline_sites: $bsites[0], k2_share_links: $k2share}, legs: .}
   ' "$out"/{K0,K1-observe,K1-enforce,K2-checked,K3,K4-fresh,K4-refresh,K4-enforce,N1,N2,N3}.leg.json >"$out/record.json"
   exercise_judge "$out/record.json"
 }

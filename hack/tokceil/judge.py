@@ -22,6 +22,9 @@ the S9 outcome for that same release tag. It may also carry baseline_sites, the
 mint sites dumped from the baseline's own source: K0 and K1 run every caller on
 the baseline image, so those legs require the baseline's pairs, not HEAD's. A
 pair HEAD added is still required on every leg whose callers run HEAD.
+skew.k2_share_links == "refused" says K2's baseline identity has no share issuer:
+K2 must then show the issue refused and no row written (its two workflows), and
+mint no {share-link:read}, which is not required there.
 
 Each leg also carries pod_inventory: the independent lifecycle watch and the
 expected terminal scrape time for each surviving workload process.
@@ -40,6 +43,10 @@ PROBES = {
     "N2": ("device-state", "wildcard"),
     "N3": ("other", "unknown_caller"),
 }
+# K2 with a baseline identity that has no share issuer: issuing is refused, writes no row, and
+# never reaches the {share-link:read} mint.
+SHARE_READ = ("dashboard-management", "share-link:read")
+REFUSED_SHARE_WORKFLOWS = ("dash-share-link-identity-refused", "dash-share-link-no-row")
 # Skew legs whose callers all run the baseline image.
 BASELINE_CALLER_LEGS = {"K0", "K1-observe", "K1-enforce"}
 SKEW_MODES = {
@@ -224,6 +231,12 @@ def judge_leg(leg, required, skew, attribution, fresh, activity):
     pair_requirements, legacy_identity = required, False
     if strategy:
         fails, gaps, pair_requirements, legacy_identity = judge_exercise(leg, required, skew)
+    share_refused = name == "K2" and skew.get("k2_share_links") == "refused"
+    if share_refused:
+        pair_requirements = [pair for pair in pair_requirements if pair != SHARE_READ]
+        for workflow in REFUSED_SHARE_WORKFLOWS:
+            if workflow not in leg["workflows"]:
+                fails.append(f"{name}: no {workflow} outcome while the identity has no share issuer")
     gaps.extend(inventory_gaps(leg, {caller for caller, _ in required} if strategy != "probes" else set()))
     refreshing = name in {"refresh", "K4-refresh"}
     refresh_coverage = set()
@@ -343,6 +356,9 @@ def judge_leg(leg, required, skew, attribution, fresh, activity):
         for result in results:
             if grant_by_process[key, result] != total_by_process[key, result]:
                 gaps.append(f"{name}: aggregate and per-grant {result} mints differ on {key[0]}")
+    if share_refused and mints[(*SHARE_READ, "ok")] > 0:
+        fails.append(f"{name}: {describe(SHARE_READ)} minted {mints[(*SHARE_READ, 'ok')]} while the identity "
+                     "has no share issuer: issuing must be refused before it")
     for caller, grant in pair_requirements:
         if mints[caller, grant, "ok"] == 0:
             gaps.append(f"{name}: {describe((caller, grant))} has no successful mint")
