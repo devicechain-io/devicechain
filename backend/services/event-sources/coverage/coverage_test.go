@@ -6,6 +6,7 @@ package coverage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ type fakeLedger struct {
 	mu    sync.Mutex
 	calls []call
 	fail  map[string]error // tenant -> error
+	// stall holds a call for these tenants until its context ends, as an unanswering ledger.
+	stall map[string]bool
+	// censused records when each tenant's census was answered.
+	censused map[string]time.Time
 }
 
 func (f *fakeLedger) record(ctx context.Context, c call) error {
@@ -32,8 +37,21 @@ func (f *fakeLedger) record(ctx context.Context, c call) error {
 		return rc.ErrNoDeadline
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, c)
+	stall := f.stall[c.tenant]
+	f.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return fmt.Errorf("%w: %w", rc.ErrUnavailable, ctx.Err())
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.op == "census" && f.fail[c.tenant] == nil {
+		if f.censused == nil {
+			f.censused = map[string]time.Time{}
+		}
+		f.censused[c.tenant] = time.Now()
+	}
 	return f.fail[c.tenant]
 }
 
@@ -63,6 +81,7 @@ func (f *fakeLedger) tenants(op string) []string {
 			out = append(out, c.tenant)
 		}
 	}
+	slices.Sort(out) // a pass censuses tenants concurrently: compare what was called, not the order
 	return out
 }
 
@@ -130,7 +149,7 @@ func TestTheRenewalCensusesEveryTenant(t *testing.T) {
 	require.Equal(t, []string{"acme", "globex"}, ledger.tenants("census"), "a fresh census was retaken, or a new tenant missed")
 	c.t = c.t.Add(rc.RenewEvery)
 	require.NoError(t, h.Census(context.Background(), rc.RenewEvery))
-	require.Equal(t, []string{"acme", "globex", "acme", "globex"}, ledger.tenants("census"), "an aging census was not renewed")
+	require.Equal(t, []string{"acme", "acme", "globex", "globex"}, ledger.tenants("census"), "an aging census was not renewed")
 }
 
 // A FAILED CENSUS NEVER STOPS INGEST; IT BLOCKS COVERAGE. The tenant is reported blocked on this
@@ -162,18 +181,80 @@ func TestAFailedCensusBlocksTheTenantAndIsRetried(t *testing.T) {
 	require.True(t, h.Blocked("acme"), "a census older than the lease still counted")
 }
 
-// A census the ledger answers with ErrInvalidRoute (this replica superseded), ErrDeparted (this
-// replica already withdrew from the tenant) or ErrTenantGone is final: the tenant is not censused
-// again and stays blocked on this replica. An ordinary failure is the control: it is retried.
-func TestAFinalCensusAnswerIsNotRetried(t *testing.T) {
+// ErrDeparted is final: this replica withdrew from the tenant. ErrInvalidRoute is not: the client
+// reports every rejection that way (a listener of another version during a roll among them), so the
+// tenant is tried again, at the renewal cadence rather than the failure cadence. ErrTenantGone is
+// not remembered at all: a released token can name a new tenant. An ordinary failure is retried
+// on the next pass. Every one of them leaves the tenant blocked meanwhile.
+func TestCensusAnswersAndTheirRetries(t *testing.T) {
 	ledger := &fakeLedger{fail: map[string]error{"acme": rc.ErrInvalidRoute, "left": rc.ErrDeparted,
 		"gone": rc.ErrTenantGone, "flaky": errors.New("ledger busy")}}
 	h := newHooks(ledger, &fakeTenants{list: []string{"acme", "left", "gone", "flaky"}}, testRoutes())
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	h.now = c.now
 	require.Error(t, h.Census(context.Background(), 0))
 	require.Error(t, h.Census(context.Background(), 0))
-	require.Equal(t, []string{"acme", "left", "gone", "flaky", "flaky"}, ledger.tenants("census"))
-	require.True(t, h.Blocked("acme"))
+	require.Equal(t, []string{"acme", "flaky", "flaky", "gone", "gone", "left"}, ledger.tenants("census"))
+	for _, tenant := range []string{"acme", "left", "gone", "flaky"} {
+		require.True(t, h.Blocked(tenant), tenant)
+	}
+
+	// The listener is upgraded and the token is reused by a new tenant: both recover.
+	ledger.mu.Lock()
+	ledger.fail = map[string]error{"left": rc.ErrDeparted}
+	ledger.mu.Unlock()
+	c.t = c.t.Add(rc.RenewEvery)
+	require.NoError(t, h.Census(context.Background(), 0))
+	require.False(t, h.Blocked("acme"), "a refused tenant never recovered")
+	require.False(t, h.Blocked("gone"), "a reused tenant token was never censused")
 	require.True(t, h.Blocked("left"))
+	require.Equal(t, 1, countOf(ledger.tenants("census"), "left"), "a departed tenant was censused again")
+}
+
+func countOf(list []string, s string) int {
+	n := 0
+	for _, x := range list {
+		if x == s {
+			n++
+		}
+	}
+	return n
+}
+
+// SLOW TENANTS DO NOT STARVE THE OTHERS. A ledger that holds some tenants' census until the call
+// times out must not hold back a healthy tenant behind them: one at a time, thirty such tenants
+// ahead of it would spend thirty call timeouts, its whole lease at the real timeout.
+func TestRunReachesAHealthyTenantBehindSlowOnes(t *testing.T) {
+	saved := callTimeout
+	t.Cleanup(func() { callTimeout = saved })
+	callTimeout = 100 * time.Millisecond
+
+	var list []string
+	stall := map[string]bool{}
+	for i := range 30 {
+		tenant := fmt.Sprintf("slow%02d", i)
+		list = append(list, tenant)
+		stall[tenant] = true
+	}
+	list = append(list, "healthy")
+	ledger := &fakeLedger{stall: stall}
+	h := newHooks(ledger, &fakeTenants{list: list}, testRoutes())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := time.Now()
+	go h.Run(ctx, time.Hour, 10*time.Millisecond)
+	require.Eventually(t, func() bool {
+		ledger.mu.Lock()
+		defer ledger.mu.Unlock()
+		_, ok := ledger.censused["healthy"]
+		return ok
+	}, 5*time.Second, 5*time.Millisecond)
+	ledger.mu.Lock()
+	took := ledger.censused["healthy"].Sub(start)
+	ledger.mu.Unlock()
+	// Thirty timeouts one after another is 3 s; in parallel it is a few rounds of one.
+	require.Less(t, took, 1500*time.Millisecond, "the healthy tenant waited behind the slow ones (%s)", took)
 }
 
 func TestAFailedTenantListingIsReported(t *testing.T) {
@@ -221,7 +302,7 @@ func TestARecreatedStreamIsInvalidatedForEveryTenantFirst(t *testing.T) {
 	// stream, so a ledger that cannot be reached must not hold back (and so stop) the migration.
 	ledger.fail = map[string]error{"acme": errors.New("ledger refused")}
 	require.NoError(t, hook(context.Background(), "inst-device-events-capture"))
-	require.Equal(t, []string{"acme", "globex", "acme", "globex"}, ledger.tenants("stream"), "a failure stopped the other tenants' invalidation")
+	require.Equal(t, []string{"acme", "acme", "globex", "globex"}, ledger.tenants("stream"), "a failure stopped the other tenants' invalidation")
 }
 
 // CLASSIFICATION. Every event-sources route comes from mounted configuration, which a rollout

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-event-sources/coverage"
@@ -107,7 +108,9 @@ func TestEventSourcesStartOnlyAfterTheCensus(t *testing.T) {
 	EventSources = []core.LifecycleComponent{startRecorder{id: "http1", log: &log}, startRecorder{id: "mqtt1", log: &log}}
 
 	require.NoError(t, startEventSources(context.Background()))
-	require.Equal(t, []string{"census:acme", "census:globex", "start:http1", "start:mqtt1"}, log)
+	// The tenants are censused concurrently; every census comes before any start.
+	require.ElementsMatch(t, []string{"census:acme", "census:globex"}, log[:2])
+	require.Equal(t, []string{"start:http1", "start:mqtt1"}, log[2:])
 
 	// The capture stream's migration invalidates the stream for every tenant before it recreates it.
 	require.NotNil(t, installed, "no recreate hook was installed")
@@ -299,4 +302,40 @@ func functionSource(t *testing.T, file, name string) string {
 	}
 	t.Fatalf("function %s not found in %s", name, file)
 	return ""
+}
+
+type stalledDeparture struct{ orderLedger }
+
+func (l *stalledDeparture) Depart(ctx context.Context, _ string) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// THE DEPARTURE LEAVES THE BROKER TEARDOWN ITS SHARE. A ledger that does not answer holds the
+// departure for at most half of what the shutdown has left, so the broker manager still stops
+// before the teardown's deadline; a replica that could not depart is only held until its lease
+// runs out. The answering ledger above (TestServiceStopClosesTheExternalWritersBeforeTheBrokerStops)
+// is the control.
+func TestAStalledDepartureLeavesTheShutdownItsBudget(t *testing.T) {
+	saved := CoverageHooks
+	t.Cleanup(func() { CoverageHooks = saved })
+	var log []string
+	ledger := &stalledDeparture{orderLedger{log: &log}}
+	CoverageHooks = coverage.NewWithLedger(ledger, listTenants{"acme", "globex"}, nil)
+	require.NoError(t, CoverageHooks.Census(context.Background(), 0))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	departReplayCoverage(ctx)
+	took := time.Since(start)
+	require.Less(t, took, 300*time.Millisecond, "the departure took %s of a 400ms shutdown", took)
+	require.NoError(t, ctx.Err(), "the departure spent the whole shutdown budget")
+
+	// Without a deadline it is bounded by coverageDepartBound; an already-ended shutdown skips it.
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	start = time.Now()
+	departReplayCoverage(done)
+	require.Less(t, time.Since(start), 50*time.Millisecond)
 }
