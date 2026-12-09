@@ -3,7 +3,10 @@
 
 package bootstrap
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // The values an upgrade takes from the release it is replacing.
 //
@@ -153,7 +156,10 @@ func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) err
 			ref, _ := from["secretKeyRef"].(map[string]interface{})
 			name, _ := ref["name"].(string)
 			key, _ := ref["key"].(string)
-			if name == rootKeySecretName(instance) || name == instanceConfigSecretName(instance) && key == "instance" {
+			// Every versioned mount copy holds the `instance` entry too, the root key in it:
+			// the current one and each earlier one kept for an older ReplicaSet.
+			holdsDocuments := name == instanceConfigSecretName(instance) || strings.HasPrefix(name, instanceConfigSecretName(instance)+"-mount-")
+			if name == rootKeySecretName(instance) || holdsDocuments && key == "instance" {
 				return fmt.Errorf("functionalAreas.%s.extraEnv references Secret %s entry %s, which can expose the instance root key. Remove the reference before upgrading", area, name, key)
 			}
 		}

@@ -163,7 +163,9 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 }
 
 func TestRootKeySecretsAreReserved(t *testing.T) {
-	for _, secret := range []string{rootKeySecret, configSecret} {
+	// Every staged mount copy (dci-<id>-config-mount-*) holds the instance document with the
+	// root key in it, the earlier ones too: none may be written by a second writer.
+	for _, secret := range []string{rootKeySecret, configSecret, "dci-devicechain-config-mount-0123456789abcdef"} {
 		t.Run(secret, func(t *testing.T) {
 			_, err := renderWithRootKeyLookup(t, `
 instance:
@@ -188,6 +190,8 @@ func TestRootKeyExtraEnv(t *testing.T) {
 	}{
 		{"dedicated", "dci-devicechain-root-key", "rootKey", true},
 		{"legacy", "dci-devicechain-config", "instance", true},
+		{"earlier mount copy", "dci-devicechain-config-mount-0123456789abcdef", "instance", true},
+		{"mount copy runtime entry", "dci-devicechain-config-mount-0123456789abcdef", "instance-runtime", false},
 		{"ordinary credential", "operator-credential", "password", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

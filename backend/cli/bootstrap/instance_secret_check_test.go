@@ -456,3 +456,25 @@ func TestStageInstanceConfigMountRefusesAMutableCopy(t *testing.T) {
 		t.Fatalf("an immutable copy with the right content was refused: %v", err)
 	}
 }
+
+// The runtime entry may leave out a secrets block that removing the root key leaves empty in
+// the instance entry: the services load the two the same, so they are one configuration.
+func TestInstanceSecretCheckAcceptsAnOmittedEmptySecretsBlock(t *testing.T) {
+	// The instance entry's secrets block holds the root key and nothing else, so removing the
+	// key leaves it empty; the runtime entry has no secrets block at all.
+	instance := editDocument(t, gitopsInstanceDocument(t), func(d map[string]any) {
+		d["infrastructure"].(map[string]any)["secrets"] = map[string]any{"rootKey": testRootKey}
+	})
+	config, rootKey, _ := gitopsSecrets(t, instance)
+	runtimeDoc := editDocument(t, config.Data[instanceRuntimeConfigKey], func(d map[string]any) {
+		infra := d["infrastructure"].(map[string]any)
+		if secrets, ok := infra["secrets"].(map[string]any); !ok || len(secrets) != 0 {
+			t.Fatalf("fixture: the derived runtime secrets block is not an empty object: %v", infra["secrets"])
+		}
+		delete(infra, "secrets")
+	})
+	config.Data[instanceRuntimeConfigKey] = runtimeDoc
+	if _, err := checkInstanceConfigSecret(gitopsInstance, config, rootKey, instanceConfigChecksum(runtimeDoc)); err != nil {
+		t.Fatalf("a runtime entry without the empty secrets block was refused: %v", err)
+	}
+}
