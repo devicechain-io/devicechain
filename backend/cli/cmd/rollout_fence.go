@@ -146,6 +146,8 @@ func newRolloutFenceCommand(
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Instance %s area %s has committed protocol floor %d.\n", instance, area, level)
 			return err
 		}
+		var stranded *bootstrap.LeaseNotReturnedError
+		errors.As(err, &stranded)
 		if errors.Is(err, rolloutfence.ErrWritersBusy) {
 			err = fmt.Errorf("instance %q area %q: %w after active write transactions finish", instance, area, rolloutfence.ErrWritersBusy)
 		} else if errors.Is(err, rolloutfence.ErrBlocked) {
@@ -159,6 +161,10 @@ func newRolloutFenceCommand(
 				_, writeErr := io.WriteString(cmd.ErrOrStderr(), log.String())
 				err = errors.Join(err, writeErr)
 			}
+		}
+		// The outcome is reshaped above; a lease the session could not give back is not.
+		if stranded != nil && !errors.As(err, new(*bootstrap.LeaseNotReturnedError)) {
+			err = errors.Join(err, stranded)
 		}
 		failure, code, outcome := classifyFenceFailure(err)
 		result.Instance, result.Area, result.Level = instance, area, level
