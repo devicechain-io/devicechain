@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -71,20 +72,53 @@ type instanceSecretCheck struct {
 	Sanitise bool
 	// MountSecret names the versioned copy when Sanitise is set; empty otherwise.
 	MountSecret string
+	// contentMount is the name a versioned copy of the CURRENT content has, set whether or
+	// not one is needed: a workload that mounts any other copy reads stale configuration.
+	contentMount string
 	// mountData is the versioned copy's content: both entries with the replay key removed
-	// and everything else, the root key included, as the canonical Secret holds it.
+	// and everything else, the root key included, byte for byte as the canonical Secret
+	// holds it.
 	mountData map[string][]byte
 }
 
-// checkInstanceConfigSecret judges the instance config Secret and the dedicated root-key
+// instanceSecretRefusal is a verdict that the Secret as written must not be applied: the
+// supplier has something to fix. Anything else from readInstanceConfigSecret is a failure
+// to read it, which says nothing about the Secret.
+type instanceSecretRefusal struct{ err error }
+
+func (r *instanceSecretRefusal) Error() string { return r.err.Error() }
+func (r *instanceSecretRefusal) Unwrap() error { return r.err }
+
+// checkInstanceConfigSecret judges the instance config Secret; every error it returns is an
+// *instanceSecretRefusal.
+func checkInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, declared string) (instanceSecretCheck, error) {
+	check, err := judgeInstanceConfigSecret(instance, secret, rootKey, declared)
+	if err != nil {
+		return instanceSecretCheck{}, &instanceSecretRefusal{err}
+	}
+	return check, nil
+}
+
+// loadInstanceDocument decodes a document exactly as the services do and returns the
+// configuration they would run.
+func loadInstanceDocument(raw []byte) (*config.InstanceConfiguration, error) {
+	cfg := &config.InstanceConfiguration{}
+	if err := core.LoadConfiguration(raw, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// judgeInstanceConfigSecret judges the instance config Secret and the dedicated root-key
 // Secret against the digest the release states. rootKey may be nil, which is refused: under
 // an external Secret the dedicated root-key Secret is required.
-func checkInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, declared string) (instanceSecretCheck, error) {
+func judgeInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, declared string) (instanceSecretCheck, error) {
 	where := fmt.Sprintf("Secret %s/%s", secret.Namespace, secret.Name)
 	if !instanceConfigChecksumPattern.MatchString(declared) {
 		return instanceSecretCheck{}, fmt.Errorf("the release states instance.existingSecretChecksum %q for %s, which is not a sha256 digest (64 lowercase hex characters)", declared, where)
 	}
 	sanitised := map[string][]byte{}
+	effective := map[string]*config.InstanceConfiguration{}
 	needs := false
 	for _, entry := range []string{"instance", instanceRuntimeConfigKey} {
 		raw := secret.Data[entry]
@@ -95,14 +129,26 @@ func checkInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, 
 		if err != nil {
 			return instanceSecretCheck{}, fmt.Errorf("%s entry %s: %w", where, entry, err)
 		}
-		if err := core.LoadConfiguration(raw, &config.InstanceConfiguration{}); err != nil {
+		supplied, err := loadInstanceDocument(raw)
+		if err != nil {
 			return instanceSecretCheck{}, fmt.Errorf("%s entry %s is a document the services will refuse to start on: %w", where, entry, err)
 		}
 		clean, err := checkedFailedReplayDocument(raw, true)
 		if err != nil {
 			return instanceSecretCheck{}, fmt.Errorf("%s entry %s: %w", where, entry, err)
 		}
+		// The bytes a pod will mount are judged, not only the bytes supplied: what is
+		// staged must load, and load as the same configuration, the replay setting aside
+		// (it is false or absent, and false is its zero value).
+		staged, err := loadInstanceDocument(clean)
+		if err != nil {
+			return instanceSecretCheck{}, fmt.Errorf("%s entry %s without infrastructure.messaging.failedEventReplay is a document the services will refuse to start on: %w", where, entry, err)
+		}
+		if !reflect.DeepEqual(supplied, staged) {
+			return instanceSecretCheck{}, fmt.Errorf("%s entry %s loads as different configuration once infrastructure.messaging.failedEventReplay is removed. Remove the setting from the entry yourself", where, entry)
+		}
 		sanitised[entry] = clean
+		effective[entry] = staged
 		needs = needs || scan.occurrences > 0
 	}
 
@@ -131,16 +177,14 @@ func checkInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, 
 	// The two entries must be ONE configuration. The chart's rollout digest covers
 	// instance-runtime only, on the premise that the documents differ by the root key
 	// alone; when they differ elsewhere, the two groups of areas run different
-	// configuration and a change to `instance` rolls nothing.
-	derived, err := instanceRuntimeDocument(secret.Data["instance"])
-	if err != nil {
-		return instanceSecretCheck{}, fmt.Errorf("%s entry instance: %w", where, err)
-	}
-	same, err := sameJSONDocument(derived, sanitised[instanceRuntimeConfigKey])
-	if err != nil {
-		return instanceSecretCheck{}, fmt.Errorf("%s: %w", where, err)
-	}
-	if !same {
+	// configuration and a change to `instance` rolls nothing. They are compared as the
+	// services load them, not as JSON values: the services fold the case of keys and apply
+	// case variants of one key in document order, so two documents equal as maps can load
+	// differently ({"level":"warn","Level":"info"} and the same pair reversed), and two
+	// that differ as maps can load the same ({"level":"info"} and {"Level":"info"}).
+	derived := *effective["instance"]
+	derived.Infrastructure.Secrets.RootKey = ""
+	if !reflect.DeepEqual(&derived, effective[instanceRuntimeConfigKey]) {
 		return instanceSecretCheck{}, fmt.Errorf("%s entry instance-runtime is not entry instance without its root key. The two must differ in infrastructure.secrets.rootKey alone: otherwise the areas reading each run different configuration, and instance.existingSecretChecksum, which covers instance-runtime only, does not roll the areas that mount instance when it changes. Write instance-runtime as instance with that one field removed", where)
 	}
 
@@ -148,15 +192,15 @@ func checkInstanceConfigSecret(instance string, secret, rootKey *corev1.Secret, 
 		return instanceSecretCheck{}, fmt.Errorf("%s entry instance-runtime has sha256 %s and the release states instance.existingSecretChecksum %s. The digest is what rolls the pods onto a changed document, so a stale one applies cleanly and restarts nothing. Set instance.existingSecretChecksum to the entry's sha256", where, got, declared)
 	}
 
-	check := instanceSecretCheck{Checksum: declared, Sanitise: needs}
+	sum := sha256.New()
+	for _, entry := range []string{"instance", instanceRuntimeConfigKey} {
+		fmt.Fprintf(sum, "%s\x00%d\x00", entry, len(sanitised[entry]))
+		sum.Write(sanitised[entry])
+	}
+	check := instanceSecretCheck{Checksum: declared, Sanitise: needs,
+		contentMount: instanceConfigMountSecretName(instance, fmt.Sprintf("%x", sum.Sum(nil))), mountData: sanitised}
 	if needs {
-		sum := sha256.New()
-		for _, entry := range []string{"instance", instanceRuntimeConfigKey} {
-			fmt.Fprintf(sum, "%s\x00%d\x00", entry, len(sanitised[entry]))
-			sum.Write(sanitised[entry])
-		}
-		check.MountSecret = instanceConfigMountSecretName(instance, fmt.Sprintf("%x", sum.Sum(nil)))
-		check.mountData = sanitised
+		check.MountSecret = check.contentMount
 	}
 	return check, nil
 }
@@ -185,43 +229,10 @@ func documentRootKeys(raw []byte) ([]string, error) {
 	return keys, nil
 }
 
-// sameJSONDocument compares two documents as values, not as bytes: the supplier's
-// formatting and key order are theirs. An infrastructure.messaging object with nothing in it
-// is the same as none, which is what removing the replay key from one that held only that
-// key leaves behind.
-func sameJSONDocument(a, b []byte) (bool, error) {
-	canon := func(raw []byte) ([]byte, error) {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		var v any
-		if err := dec.Decode(&v); err != nil {
-			return nil, err
-		}
-		if doc, ok := v.(map[string]any); ok {
-			for _, infra := range foldedConfigMaps(doc, "infrastructure") {
-				for key, value := range infra {
-					if m, ok := value.(map[string]any); ok && len(m) == 0 && strings.EqualFold(key, "messaging") {
-						delete(infra, key)
-					}
-				}
-			}
-		}
-		return json.Marshal(v)
-	}
-	x, err := canon(a)
-	if err != nil {
-		return false, err
-	}
-	y, err := canon(b)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(x, y), nil
-}
-
 // readInstanceConfigSecret reads the instance config Secret and the dedicated root-key
 // Secret and judges them. A missing config Secret is refused; a missing root-key Secret is
-// judged (and refused) by checkInstanceConfigSecret.
+// judged (and refused) by checkInstanceConfigSecret. A judgement against the Secret is an
+// *instanceSecretRefusal; a failure to read either Secret is returned as the API gave it.
 func readInstanceConfigSecret(ctx context.Context, typed kubernetes.Interface, instance, declared string) (instanceSecretCheck, error) {
 	ns := InstanceNamespace(instance)
 	name := instanceConfigSecretName(instance)
@@ -264,6 +275,12 @@ func stageInstanceConfigMount(ctx context.Context, typed kubernetes.Interface, i
 		existing, getErr := api.Get(ctx, check.MountSecret, metav1.GetOptions{})
 		if getErr != nil {
 			return fmt.Errorf("reading Secret %s/%s: %w", ns, check.MountSecret, getErr)
+		}
+		// Immutability is what makes the content-derived name a promise: a mutable Secret
+		// under the name can be changed later, under a pod of an older ReplicaSet that
+		// restarts on it.
+		if existing.Immutable == nil || !*existing.Immutable {
+			return fmt.Errorf("Secret %s/%s exists but is not immutable. It is named by its content, which only an immutable Secret can promise, so it was not written by dcctl: remove it and retry", ns, check.MountSecret)
 		}
 		if len(existing.Data) != len(want.Data) {
 			return fmt.Errorf("Secret %s/%s exists with different content from the copy this run would stage. It is named by its content, so it was not written by dcctl: remove it and retry", ns, check.MountSecret)

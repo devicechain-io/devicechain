@@ -199,3 +199,22 @@ func TestValuesOverlayRefusesRepeatedReplayKey(t *testing.T) {
 		require.Error(t, err, body)
 	}
 }
+
+// Stripping the replay key cuts exactly that member, wherever it sits in its object, and leaves
+// every other token as written (only whitespace beside the cut may stay): the rest of the
+// document is not re-encoded.
+func TestStripFailedReplayMemberCutsOnlyTheMember(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"infrastructure":{"messaging":{"failedEventReplay":false}}}`:                           `{"infrastructure":{"messaging":{}}}`,
+		`{"infrastructure":{"messaging":{ "failedEventReplay" : false , "b":1, "B":2}}}`:         `{"infrastructure":{"messaging":{  "b":1, "B":2}}}`,
+		`{"infrastructure":{"messaging":{"z":1,"FailedEventReplay":false,"a":[1,","]}}}`:         `{"infrastructure":{"messaging":{"z":1,"a":[1,","]}}}`,
+		`{"infrastructure":{"messaging":{"z":"x","a":2 ,"failedeventreplay":false}},"q":1}`:      `{"infrastructure":{"messaging":{"z":"x","a":2 }},"q":1}`,
+		`{"Infrastructure":{"Messaging":{"failedEventReplay":false}},"failedEventReplay":false}`: `{"Infrastructure":{"Messaging":{}},"failedEventReplay":false}`,
+		`{"infrastructure":{"level":"bogus","Level":"info"}}`:                                    `{"infrastructure":{"level":"bogus","Level":"info"}}`,
+	} {
+		got, err := checkedFailedReplayDocument([]byte(doc), true)
+		require.NoError(t, err, doc)
+		require.Equal(t, want, string(got), doc)
+		require.True(t, json.Valid(got), doc)
+	}
+}

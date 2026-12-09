@@ -6,6 +6,8 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -195,3 +197,130 @@ var (
 	schemeDeployments = appsv1.SchemeGroupVersion.WithResource("deployments")
 	errForbidden      = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "dci-replay-run-config", errors.New("denied"))
 )
+
+// A transport failure reading the Secret carries no Kubernetes status. It is still an error:
+// read as a verdict it would tell the operator to fix a Secret that is fine.
+func TestReplayPreflightRunConfigSecretTransportFailureIsAnError(t *testing.T) {
+	c := newReplayRunCase()
+	c.probes = passingReplayProbes()
+	c.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, io.ErrUnexpectedEOF
+	})
+	got, err := c.run(t)
+	if err == nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("want the transport failure as an error, got %v with blockers %+v", err, got.Blockers)
+	}
+}
+
+// mountInstanceConfig points every required area's pods at name, as the chart does under
+// instance.configMountSecret.
+func (c *replayRunCase) mountInstanceConfig(t *testing.T, name string) {
+	t.Helper()
+	for _, area := range replayRunAreas {
+		d, err := c.kube.AppsV1().Deployments(InstanceNamespace(replayRunInstance)).Get(t.Context(), area, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		volumes := []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: name}}}}
+		d.Spec.Template.Spec.Volumes = volumes
+		if err := c.kube.Tracker().Update(schemeDeployments, d, d.Namespace); err != nil {
+			t.Fatal(err)
+		}
+		// The rollout is complete: the current ReplicaSet and its Pod carry the same template.
+		rs, err := c.kube.AppsV1().ReplicaSets(d.Namespace).Get(t.Context(), area+"-current", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs.Spec.Template.Spec.Volumes = volumes
+		if err := c.kube.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("replicasets"), rs, rs.Namespace); err != nil {
+			t.Fatal(err)
+		}
+		pod, err := c.kube.CoreV1().Pods(d.Namespace).Get(t.Context(), area+"-0", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod.Spec.Volumes = volumes
+		if err := c.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, pod.Namespace); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The digest the workloads state is the canonical Secret's, but a workload under
+// instance.configMountSecret reads the copy. The preflight judges the copy the pods actually
+// mount: it must be the copy of the canonical content as it is now, immutable, holding exactly
+// that content. Mounting the current copy, or the canonical Secret itself, is the control.
+func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
+	config, rootKey := replayRunConfigSecrets()
+	config.Data["instance"] = editDocument(t, config.Data["instance"], withReplayFalse)
+	current, err := checkInstanceConfigSecret(replayRunInstance, config, rootKey, replayRunConfigSum())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := InstanceNamespace(replayRunInstance)
+	immutable, mutable := true, false
+	copyOf := func(name string, data map[string][]byte, imm *bool) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Immutable: imm, Data: data}
+	}
+	// A stale copy: an older document, with another log level, under its own content name.
+	stale, staleKey := replayRunConfigSecrets()
+	stale.Data["instance"] = editDocument(t, stale.Data["instance"], func(d map[string]any) {
+		withReplayFalse(d)
+		d["infrastructure"].(map[string]any)["logging"] = map[string]any{"level": "warn"}
+	})
+	staleRuntime, err := instanceRuntimeDocument(stale.Data["instance"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.Data[instanceRuntimeConfigKey] = staleRuntime
+	old, err := checkInstanceConfigSecret(replayRunInstance, stale, staleKey, instanceConfigChecksum(staleRuntime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.MountSecret == current.MountSecret {
+		t.Fatal("fixture: the stale copy has the current copy's name")
+	}
+	tampered := maps.Clone(current.mountData)
+	tampered[instanceRuntimeConfigKey] = old.mountData[instanceRuntimeConfigKey]
+
+	for _, tc := range []struct {
+		name  string
+		mount string
+		plant []*corev1.Secret
+		want  string // "" is a pass
+	}{
+		{"canonical Secret mounted", instanceConfigSecretName(replayRunInstance), nil, ""},
+		{"current copy mounted", current.MountSecret, []*corev1.Secret{copyOf(current.MountSecret, current.mountData, &immutable)}, ""},
+		{"stale copy mounted", old.MountSecret, []*corev1.Secret{copyOf(old.MountSecret, old.mountData, &immutable)}, "is not the copy of the instance config Secret as it is now"},
+		{"current copy missing", current.MountSecret, nil, "does not exist"},
+		{"current copy mutable", current.MountSecret, []*corev1.Secret{copyOf(current.MountSecret, current.mountData, &mutable)}, "is not immutable"},
+		{"current name, other content", current.MountSecret, []*corev1.Secret{copyOf(current.MountSecret, tampered, &immutable)}, "does not hold the instance config Secret's current content"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReplayRunCase()
+			c.probes = passingReplayProbes()
+			c.replaceSecret(t, config)
+			for _, s := range tc.plant {
+				if err := c.kube.Tracker().Add(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.mountInstanceConfig(t, tc.mount)
+			c.kube.ClearActions()
+			got, err := c.run(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockers := configSecretBlockers(got)
+			if tc.want == "" {
+				if !got.Ready || len(blockers) != 0 {
+					t.Fatalf("a correctly mounted instance blocked: %+v", got.Blockers)
+				}
+			} else if got.Ready || len(blockers) != 1 || !strings.Contains(blockers[0].Detail, tc.want) {
+				t.Fatalf("want one %s blocker containing %q, got %+v", ReplayConfigSecretInvalid, tc.want, got.Blockers)
+			}
+			c.assertReadOnly(t)
+		})
+	}
+}
