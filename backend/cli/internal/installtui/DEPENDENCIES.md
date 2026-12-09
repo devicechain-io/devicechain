@@ -3,9 +3,9 @@
 
 # Terminal dependency audit
 
-The inventory covers 41 module paths, 43 selected versions and 56 license/notice
-files. Standalone and workspace builds select different versions of x/exp and
-x/tools/go/expect; all selected versions are retained below.
+The inventory covers 41 module paths, 45 selected versions and 60 license/notice
+files. Standalone and workspace builds select different versions of x/exp,
+x/telemetry and x/tools/go/expect; all selected versions are retained below.
 
 Audited on 2026-11-30 against standalone CLI and workspace selected versions, using
 module-cache sources (fetched and verified against go.sum when a fresh cache lacks
@@ -79,6 +79,7 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | `golang.org/x/net` | `v0.63.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/sync` | `v0.25.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/sys` | `v0.50.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/telemetry` | `v0.0.0-20261009151841-97e8ea77aa2a` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/telemetry` | `v0.0.0-20261116191925-e77a43154acb` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/term` | `v0.48.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/text` | `v0.44.0` | BSD-3-Clause, Go-patent-grant |

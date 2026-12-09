@@ -46,6 +46,8 @@ golang.org/x/sync	v0.25.0	BSD-3-Clause	LICENSE	911f8f5782931320f5b8d1160a76365b8
 golang.org/x/sync	v0.25.0	Go-patent-grant	PATENTS	96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
 golang.org/x/sys	v0.50.0	BSD-3-Clause	LICENSE	911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
 golang.org/x/sys	v0.50.0	Go-patent-grant	PATENTS	96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/telemetry	v0.0.0-20261009151841-97e8ea77aa2a	BSD-3-Clause	LICENSE	911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/telemetry	v0.0.0-20261009151841-97e8ea77aa2a	Go-patent-grant	PATENTS	96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
 golang.org/x/telemetry	v0.0.0-20261116191925-e77a43154acb	BSD-3-Clause	LICENSE	911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
 golang.org/x/telemetry	v0.0.0-20261116191925-e77a43154acb	Go-patent-grant	PATENTS	96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
 golang.org/x/term	v0.48.0	BSD-3-Clause	LICENSE	911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
