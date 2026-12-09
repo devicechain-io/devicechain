@@ -472,6 +472,16 @@ shell_selftest() {
     if out="$(observer_grant "$(jwt "${c%|*}")")"; then fail "observer: ${c##*|} was accepted"; fi
     red "${c##*|} -> $out"
   done
+  local hs
+  for hs in "held|" "SUCCESSFUL|left QUEUED" "SENT|left QUEUED"; do
+    out="$(hold_floor_state "${hs%%|*}")" || fail "hold floor: state '${hs%%|*}' did not end the wait"
+    [[ "$out" == *"${hs#*|}"* ]] || fail "hold floor: state '${hs%%|*}' ended the wait without saying why: '$out'"
+  done
+  pass "hold floor: a CONTROL_HOLD verdict ends the wait, and so does a command the lamp already pulled"
+  for hs in "" QUEUED "QUEUED,SENT"; do
+    if out="$(hold_floor_state "$hs")"; then fail "hold floor: state '$hs' (still waiting) ended the wait"; fi
+    red "hold floor: '$hs' keeps waiting"
+  done
   if out="$(observer_grant "not-a-token")"; then fail "observer: a string that is no JWT was accepted"; fi
   red "a string that is no JWT -> $out"
 
@@ -1001,18 +1011,45 @@ hold_run() {
   case "$1" in ""|east-quay-hold|intent-no-effect) printf '1' ;; *) printf '0' ;; esac
 }
 
+# hold_floor_state <state>: the pure judge of one wait_hold_floor sample. <state> is `held` when the
+# pre-queued command is QUEUED with a WOULD_REFUSE / CONTROL_HOLD verdict, else the status(es) of
+# the hp-claim-prequeued commands ("" while none exists yet). Exit 0: the wait is over (a note on
+# stdout says why, if it is not `held`); 1: keep waiting.
+#
+# 🔴 A PULLED COMMAND CANNOT ACQUIRE THE VERDICT THIS WAITS FOR, SO IT ENDS THE WAIT. The sim starts
+# its own tick loop as soon as it bootstraps, and hp-light-pull-1 claims the command within seconds
+# (17:50:02 queued, 17:50:09 SUCCESSFUL on a rc.2 clean day), whether or not the verdict has been
+# written by then, and sims are waited on one at a time. Once the lamp has pulled, the old wait
+# demanded `status = 'QUEUED'` of a command that would never be QUEUED again, and aborted the whole
+# batch unjudged (v1.14.0-rc.2: claim-stage-missing, eleven controls). What the pull recorded is the
+# verifier's to judge: east-quay-hold requires the pre-hold batch's PULL_CLAIM row to be
+# WOULD_REFUSE / CONTROL_HOLD, so a pull that beat the verdict still turns the day red there.
+hold_floor_state() {
+  case "$1" in
+    held) return 0 ;;
+    "" | *QUEUED*) return 1 ;;
+    *) printf 'the pre-queued command left QUEUED (%s) before a CONTROL_HOLD verdict was seen; east-quay-hold judges its PULL_CLAIM decision\n' "$1" ;;
+  esac
+}
+
 wait_hold_floor() {
-  local tenant attempt
+  local tenant attempt state why
   tenant="$(jq -er '.tenant | select(test("^[a-zA-Z0-9_-]+$"))' "$1")" || return 1
   for attempt in $(seq 1 45); do
-    if [[ "$(shadow_psql "$shadow_cd_db" "
-      SELECT EXISTS (
+    state="$(shadow_psql "$shadow_cd_db" "
+      SELECT CASE WHEN EXISTS (
         SELECT 1 FROM \"command-delivery\".command_control_verdicts v
         JOIN \"command-delivery\".commands c ON c.tenant_id = v.tenant_id AND c.id = v.command_id
         JOIN \"command-delivery\".command_batches b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id
         WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.status = 'QUEUED'
           AND v.status = c.status AND v.decision::jsonb->>'Result' = 'WOULD_REFUSE'
-          AND v.decision::jsonb->>'Reason' = 'CONTROL_HOLD')")" == t ]]; then
+          AND v.decision::jsonb->>'Reason' = 'CONTROL_HOLD')
+      THEN 'held' ELSE coalesce((SELECT string_agg(DISTINCT c.status, ',' ORDER BY c.status)
+        FROM \"command-delivery\".commands c
+        JOIN \"command-delivery\".command_batches b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id
+        WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.deleted_at IS NULL), '') END")" || return 1
+    if why="$(hold_floor_state "$state")"; then
+      [[ -z "$why" ]] || note "$why"
       return 0
     fi
     ((attempt == 45)) || sleep 1
