@@ -4,6 +4,7 @@
 // Typed GraphQL operations against the user-management service (ADR-008 RBAC).
 import { gql, resolveAuthToken } from '@devicechain/client';
 import { graphql } from '@/gql/user-management';
+import { refusedAsUnserved, unservedArgument } from './rolling-upgrade';
 import type {
   LoginMutation,
   SelectTenantMutation,
@@ -157,6 +158,12 @@ const BEGIN_SSO_LINK_STEP_UP = graphql(`
   }
 `);
 
+// An older server's refusal of the step-up arguments.
+const STEP_UP_ARGUMENTS = [
+  unservedArgument('Mutation', 'beginSsoLink', 'password'),
+  unservedArgument('Mutation', 'beginSsoLink', 'mfaCode'),
+];
+
 export interface BeginSsoLinkRequest {
   identityToken: string;
   returnTo: string;
@@ -172,18 +179,25 @@ export interface BeginSsoLinkRequest {
  */
 export async function beginSsoLink(req: BeginSsoLinkRequest): Promise<string> {
   if (req.password) {
-    const data = await gql(
-      'user-management',
-      BEGIN_SSO_LINK_STEP_UP,
-      {
-        identityToken: req.identityToken,
-        returnTo: req.returnTo,
-        password: req.password,
-        mfaCode: req.mfaCode || null,
-      },
-      { anonymous: true },
-    );
-    return data.beginSsoLink.authorizationUrl;
+    try {
+      const data = await gql(
+        'user-management',
+        BEGIN_SSO_LINK_STEP_UP,
+        {
+          identityToken: req.identityToken,
+          returnTo: req.returnTo,
+          password: req.password,
+          mfaCode: req.mfaCode || null,
+        },
+        { anonymous: true },
+      );
+      return data.beginSsoLink.authorizationUrl;
+    } catch (err) {
+      // A pod of the previous release, during an upgrade, takes no step-up and asks for none:
+      // begin as it knows how. Where the step-up was required, the return refuses the link
+      // (link_step_up_required) and the person begins again on an upgraded pod.
+      if (!refusedAsUnserved(err, STEP_UP_ARGUMENTS)) throw err;
+    }
   }
   const data = await gql(
     'user-management',

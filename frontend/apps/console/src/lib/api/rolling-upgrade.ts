@@ -34,6 +34,14 @@ export function unservedInputField(type: string, field: string): RegExp {
   );
 }
 
+/**
+ * The validator's wording for an argument the field does not take: graphql-go's and graphql-js's
+ * agree on it.
+ */
+export function unservedArgument(type: string, field: string, arg: string): RegExp {
+  return new RegExp(`Unknown argument "${arg}" on field "${type}\\.${field}"`);
+}
+
 /** True when err is an older server's refusal matching one of refusals. */
 export function refusedAsUnserved(err: unknown, refusals: RegExp[]): boolean {
   const matches = (message: string) => refusals.some((refusal) => refusal.test(message));
