@@ -29,7 +29,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'event-processing': { path: 'published-sdl/event-processing.graphql?v=a0d8b9bb6e57', plane: 'tenant' },
   'notification-management': { path: 'published-sdl/notification-management.graphql?v=3572e1656813', plane: 'tenant' },
   'outbound-connectors': { path: 'published-sdl/outbound-connectors.graphql?v=ad62d73fc723', plane: 'tenant' },
-  'user-management': { path: 'published-sdl/user-management.graphql?v=ee9738cc7b45', plane: 'tenant' },
+  'user-management': { path: 'published-sdl/user-management.graphql?v=55dbde172b6f', plane: 'tenant' },
   'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=f627c2ca8938', plane: 'identity' },
   'user-management/settings': { path: 'published-sdl/user-management-settings.graphql?v=7e63c21edc1d', plane: 'identity' },
 };
