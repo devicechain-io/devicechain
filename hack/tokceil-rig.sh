@@ -991,11 +991,9 @@ share_links_ready() {
      select(.name == "DC_DASHBOARD_SHARE_LINK_TENANTS") | .value][0] // ""')"
   [[ ",$tenants," == *",tokceil,"* ]] ||
     fail "dashboard-management does not name tokceil in DC_DASHBOARD_SHARE_LINK_TENANTS ('$tenants'): the share-link driver would reach no mint site"
-  proxies="$(ns get secret -o json | jq -r '[.items[] | .data // {} | to_entries[] |
-    select(.key == "instance" or .key == "instance-runtime") | .value | @base64d | fromjson? |
-    (.infrastructure.http.trustedProxies // []) | length] | if length == 0 then 0 else min end')"
+  proxies="$(ns get secret -o json | instance_trusted_proxies "$namespace-config")"
   [[ "$proxies" =~ ^[1-9][0-9]*$ ]] ||
-    fail "the instance document has no infrastructure.http.trustedProxies ($proxies): enabled share links need them"
+    fail "Secret $namespace-config has no infrastructure.http.trustedProxies ($proxies): enabled share links need them"
   green "share links on for tokceil ($tenants), $proxies trusted proxy range(s)"
 }
 

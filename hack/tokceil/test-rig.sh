@@ -169,4 +169,26 @@ for defect in \
     exit 1
   fi
 done
+# Share links need trusted proxies in the instance Secret itself. The automation area's migrate
+# Secret also has an `instance` key and no http block; it must not count, while the same gap in
+# the instance Secret must still be refused.
+b64() { printf '%s' "$1" | base64 | tr -d '\r\n'; }
+with_http="$(b64 '{"infrastructure":{"http":{"trustedProxies":["10.244.0.0/24","10.244.1.0/24"]}}}')"
+without_http="$(b64 '{"persistence":{"rdb":{"type":"postgres"}}}')"
+printf '%s\n' "{\"items\":[
+  {\"metadata\":{\"name\":\"dci-t-config\"},\"data\":{\"instance\":\"$with_http\",\"instance-runtime\":\"$with_http\"}},
+  {\"metadata\":{\"name\":\"dci-t-config-automation-migrate\"},\"data\":{\"instance\":\"$without_http\"}},
+  {\"metadata\":{\"name\":\"dci-t-root-key\"},\"data\":{\"rootKey\":\"$(b64 x)\"}}
+]}" >"$tmp/secrets.json"
+got="$(instance_trusted_proxies dci-t-config <"$tmp/secrets.json")"
+[[ "$got" == 2 ]] || { echo "trusted proxies: want 2 from the instance Secret, got $got" >&2; exit 1; }
+for defect in \
+  '.items[0].data["instance-runtime"] = $bare' \
+  '.items[0].data.instance = $bare' \
+  '.items[0].data = {}' \
+  '.items[0].data.instance = "bm90IGpzb24="' \
+  'del(.items[0])'; do
+  got="$(jq --arg bare "$without_http" "$defect" "$tmp/secrets.json" | instance_trusted_proxies dci-t-config)"
+  [[ "$got" == 0 ]] || { echo "trusted proxies accepted planted defect ($got): $defect" >&2; exit 1; }
+done
 echo 'TOKCEIL OFFLINE CONTROLS PASS'
