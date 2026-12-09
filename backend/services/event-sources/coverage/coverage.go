@@ -202,6 +202,11 @@ func NewWithLedger(ledger Ledger, tenants Tenants, routes []rc.Route) *Hooks {
 	return newHooks(ledger, tenants, routes)
 }
 
+// clock is the wall clock with its monotonic reading stripped. The lease is the ledger's, counted
+// by the database's wall clock; a monotonic reading does not advance while the host is suspended,
+// so a lease that ran out during a suspend would still look live by it.
+func (h *Hooks) clock() time.Time { return h.now().Round(0) }
+
 func newHooks(ledger Ledger, tenants Tenants, routes []rc.Route) *Hooks {
 	return &Hooks{ledger: ledger, tenants: tenants, routes: slices.Clone(routes), now: time.Now,
 		state: map[string]*tenantState{}}
@@ -235,8 +240,9 @@ var callTimeout = CallTimeout
 
 // Census restates this replica's route set for every tenant whose last confirmed census is older
 // than renewAfter (zero: every tenant), CensusParallel at a time, the oldest census first. It
-// returns the first error after trying every tenant; a failed tenant is tried again on the next
-// call (one the ledger refused, at the renewal cadence). Nothing is censused once Depart has run.
+// returns every tenant's error, joined, after trying them all; a failed tenant is tried again on
+// the next call (one the ledger refused, at the renewal cadence). Nothing is censused once Depart
+// has run.
 func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	if h == nil {
 		return nil
@@ -253,7 +259,7 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	}
 	var queue []due
 	h.mu.Lock()
-	now := h.now()
+	now := h.clock()
 	for _, tenant := range tenants {
 		st := h.tenant(tenant)
 		switch {
@@ -272,7 +278,7 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	var (
 		wg    sync.WaitGroup
 		errMu sync.Mutex
-		first error
+		errs  []error
 		next  = make(chan string)
 	)
 	for range min(CensusParallel, len(queue)) {
@@ -282,9 +288,7 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 			for tenant := range next {
 				if err := h.censusOne(ctx, tenant); err != nil {
 					errMu.Lock()
-					if first == nil {
-						first = err
-					}
+					errs = append(errs, err)
 					errMu.Unlock()
 				}
 			}
@@ -296,11 +300,14 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 	close(next)
 	wg.Wait()
 	h.report()
-	return first
+	return errors.Join(errs...)
 }
 
-// censusOne censuses one tenant and records the answer.
+// censusOne censuses one tenant and records the answer. A confirmed census counts from when the
+// call BEGAN, not when it returned: the ledger takes it somewhere in between, so the call's own
+// duration must not lengthen the lease this replica believes it holds.
 func (h *Hooks) censusOne(ctx context.Context, tenant string) error {
+	started := h.clock()
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	_, err := h.ledger.Census(cctx, tenant, h.routes)
 	cancel()
@@ -309,7 +316,7 @@ func (h *Hooks) censusOne(ctx context.Context, tenant string) error {
 	st := h.tenant(tenant)
 	switch {
 	case err == nil:
-		st.censusAt = h.now()
+		st.censusAt = started
 		st.refusedAt = time.Time{}
 	case errors.Is(err, rc.ErrDeparted):
 		// This replica withdrew from the tenant: no census of it counts again.
@@ -318,7 +325,7 @@ func (h *Hooks) censusOne(ctx context.Context, tenant string) error {
 		// Nothing to cover now. Not remembered: a token can be released and reused by a new
 		// tenant, which the next listing names and the next pass censuses.
 	case errors.Is(err, rc.ErrInvalidRoute):
-		st.refusedAt = h.now()
+		st.refusedAt = h.clock()
 		log.Warn().Err(err).Str("tenant", tenant).Msg("The replay coverage ledger refused this replica's census " +
 			"for a tenant; it is tried again at the renewal cadence and the tenant stays blocked for replay meanwhile")
 		return fmt.Errorf("replay coverage: census of tenant %s: %w", tenant, err)
@@ -342,7 +349,7 @@ func (h *Hooks) Blocked(tenant string) bool {
 }
 
 func (h *Hooks) blockedLocked(st *tenantState) bool {
-	return st == nil || st.final || st.censusAt.IsZero() || h.now().Sub(st.censusAt) >= rc.ReplicaLease
+	return st == nil || st.final || st.censusAt.IsZero() || h.clock().Sub(st.censusAt) >= rc.ReplicaLease
 }
 
 // report logs each tenant whose blocked state changed since the last pass.
