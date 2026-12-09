@@ -247,6 +247,13 @@ const usage = `apiprobe — write one of every creatable entity, then prove it r
         (v1.9): require the declaration to be REFUSED. --control read-value plants the defect of a
         probe that reads value, and the phase must then fail.
 
+  apiprobe reviewroll seed|bind|approve|publish --receipt <file> --state <file> [--profile legacy|bound]
+        The upgrade drill's review-roll phase. seed (on the baseline; needs the superuser
+        password): a second person with an authenticator, two protected profiles with a draft,
+        and one review approved by the previous release. bind (after the upgrade): a review of
+        the other profile approved by the upgraded release and a second one left pending.
+        approve and publish send one request and print {"http":N,"body":...}; the rig judges it.
+
   apiprobe intentspec publishable|mismatched
         Print an intent spec aimed at the target the seed leaves publishable: the seeded
         dynamic group's version 1 and the configuration key the seeded profile declares.
@@ -306,6 +313,8 @@ func main() {
 		err = runTamper(ctx, os.Args[2:])
 	case "stringmetric":
 		err = runStringMetric(ctx, os.Args[2:])
+	case "reviewroll":
+		err = runReviewRoll(ctx, os.Args[2:])
 	case "attrwrite":
 		err = runAttrWrite(ctx, os.Args[2:])
 	case "purgetenant":

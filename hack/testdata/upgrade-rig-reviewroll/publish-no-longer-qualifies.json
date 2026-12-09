@@ -1,0 +1,1 @@
+{"http":200,"body":{"errors":[{"message":"an approver no longer qualifies","path":["publishDeviceProfile"],"extensions":{"code":"APPROVER_NO_LONGER_QUALIFIES","retryable":false}}],"data":null}}

@@ -1,0 +1,1 @@
+APPROVED|[{"at": "2026-12-09T10:00:00Z", "amr": ["pwd", "otp", "mfa"], "sid": "c2lkLTE", "sub": "rvroll-1@apiprobe.invalid", "mfaTime": "2026-12-09T09:59:30Z", "policyRevision": 1, "incarnation": ""}]

@@ -1,0 +1,1 @@
+{"http":200,"body":{"errors":[{"message":"automation reviews require a person's own session","path":["approveAutomationReview"],"extensions":{"code":"NOT_A_PERSON","retryable":false}}],"data":{"approveAutomationReview":null}}}

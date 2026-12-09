@@ -84,6 +84,17 @@
 #                                 redacted by the repair pass; the repair, baseline and trigger controls each
 #                                 fail their check. Skips BY NAME on a build that serves no bulk change and is
 #                                 not expected to; FAILS when DC_EXPECT_BULK_CHANGES=1 or the tree serves them
+#   hack/upgrade-rig.sh reviewroll-seed
+#                                 BETWEEN 'up' and 'upgrade': the baseline records an automation-review
+#                                 approval (a second person with an authenticator approves a review of a
+#                                 protected profile's draft), for 'reviewroll' to carry across
+#   hack/upgrade-rig.sh reviewroll while only a BASELINE user-management serves an upgraded device-management,
+#                                 approving a review and a protected publish on an approval bound to the
+#                                 approver's identity are refused REVIEW_UNAVAILABLE (HTTP 200) and record
+#                                 nothing; after the roll both go through; the baseline's approval (no
+#                                 incarnation) is still honoured by email. Eight controls (N1-N8) each turn
+#                                 a judge red; `selftest reviewroll` proves the judges on fixtures with no
+#                                 cluster. Skips BY NAME on a tree that does not bind approvals
 #   hack/upgrade-rig.sh evidence-qualification
 #                                 after 'up' and 'upgrade' with DC_BASELINE_TAG=v1.13.0, export and verify all
 #                                 10,000 targets while posting and settlement advance, with a baseline pod
@@ -1416,6 +1427,7 @@ cmd_up() {
     # The marker from a previous session must not certify this one. See ran_file. The
     # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
     rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
+    rm -rf "${work:?}/reviewroll"
     build_apiprobe
     extract_baseline
     build_baseline_dcctl
@@ -7715,6 +7727,515 @@ ROLLBACK')" ]] ||
 }
 
 # ---------------------------------------------------------------------------
+# reviewroll — review approval and protected publish across the user-management roll
+# ---------------------------------------------------------------------------
+#
+# THE CLAIM: from v1.15 an automation-review approval is bound to the approver's identity INCARNATION,
+# which only an upgraded user-management can name. So while an upgraded device-management can still
+# reach only a previous-release user-management, the two things that need that name fail CLOSED:
+#
+#   E1  approving a review is refused REVIEW_UNAVAILABLE (an HTTP 200 GraphQL refusal, never a success
+#       and never a 500), and the review ledger records no approval;
+#   E2  publishing a protected profile on an approval that recorded an incarnation is refused
+#       REVIEW_UNAVAILABLE, and no version is written and the review is not consumed;
+#   E3  once user-management has rolled, the same approval goes through and records an incarnation,
+#       and the same publish goes through, writes one version and consumes the review;
+#   E4  an approval the PREVIOUS release recorded (no incarnation: it is checked by email) is still
+#       honoured after the upgrade: it reads back unbound, and the publish it protects goes through.
+#
+# HOW: `reviewroll-seed` runs on the baseline, between `up` and `upgrade`: apiprobe enrols a second
+# person with an authenticator (approving needs a recent second factor and someone other than the
+# draft's author), protects two fresh profiles, edits their drafts, and has the baseline approve a
+# review of the "legacy" one. After the upgrade, `reviewroll` has the upgraded release approve a review
+# of the "bound" profile and leave a second one pending, then opens the window: a copy of the
+# baseline's user-management serves and the upgraded user-management is scaled to zero, while the
+# upgraded device-management serves. That is the half of the roll the documentation warns about
+# (user-management older than device-management). The window then closes and the same requests are
+# sent again.
+#
+# EVERY EXPECTATION HAS A CONTROL THAT MUST TURN ITS JUDGE RED, and the phase fails if one stays green:
+#   N1 (E1)  the answer an approval got AFTER the roll (it went through), read as a mixed-window answer;
+#   N2 (E1)  an approval PLANTED in the ledger behind a REVIEW_UNAVAILABLE answer (a path that lets an
+#            approval through during the window), read in a transaction that is rolled back;
+#   N3 (E2)  the answer the publish got after the roll, read as a mixed-window answer;
+#   N4 (E2)  the review PLANTED as consumed behind the refusal, in a rolled-back transaction;
+#   N5 (E3)  the mixed-window approval refusal, read as an approval that went through;
+#   N6 (E3, E4) the mixed-window publish refusal, read as a publish that went through;
+#   N7 (E3)  the legacy approval, read as one that recorded an incarnation;
+#   N8 (E4)  the bound approval, read as a legacy one.
+# The judges are pure, and `selftest reviewroll` feeds each one recorded good and bad evidence
+# (hack/testdata/upgrade-rig-reviewroll) with no cluster.
+#
+# GATED ON THE TREE: the phase runs when the working tree's user-management serves
+# principalIncarnationStanding (the binding exists), and skips BY NAME before that.
+#
+# WHAT IT DOES NOT COVER: the other half of the roll (a previous-release device-management beside an
+# upgraded user-management) re-marshals approvals without the incarnation, which degrades to the email
+# check by design and is not judged here; and a relinked single sign-on reviving a session needs an
+# identity provider this phase does not stand up.
+
+rr_dir="$work/reviewroll"
+rr_state="$rr_dir/state.json"
+rr_copy="rr-um-baseline"
+rr_fixtures="$repo_root/hack/testdata/upgrade-rig-reviewroll"
+rr_reds=""
+
+# rr_expected <source tree> prints `run` when that tree binds approvals to an incarnation and `skip`
+# when it does not. Exit 2 when the tree cannot be read. Read from the served schema, not a test file.
+rr_expected() {
+  local schema="$1/backend/services/user-management/graphql/schema.graphql"
+  [[ -f "$schema" ]] || { echo "no user-management schema under $1"; return 2; }
+  if grep -Eq '^[[:space:]]*principalIncarnationStanding[[:space:]]*\(' "$schema"; then
+    echo run
+  else
+    echo skip
+  fi
+}
+
+# ---- the judges. Pure: each reads only its arguments, prints one line, and returns 1 when red. ----
+
+rr_is_num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+
+# rr_answer <evidence> <field> classifies one answer apiprobe printed ({"http":N,"body":...}):
+# HTTP:<n> for anything but 200, NOTGRAPHQL for a body that is not a GraphQL response,
+# REFUSED:<codes> (sorted, unique) for errors with no result, PARTIAL:<codes> for errors beside a
+# result, EMPTY for neither, ANSWERED for a result. Nothing when it is not evidence at all.
+rr_answer() {
+  jq -r --arg f "$2" 'if type != "object" then error("not an object")
+    elif (.http | type) != "number" then error("no status")
+    elif .http != 200 then "HTTP:\(.http)"
+    elif (.body | type) != "object" or ((.body.data // {}) | type) != "object" then "NOTGRAPHQL"
+    elif ((.body.errors // []) | length) > 0 then
+      (if (.body.data[$f] // null) != null then "PARTIAL:" else "REFUSED:" end)
+        + ([.body.errors[] | .extensions.code // "none"] | unique | join(","))
+    elif (.body.data[$f] // null) == null then "EMPTY"
+    else "ANSWERED" end' <<<"${1:-}" 2>/dev/null | tr -d '\r'
+}
+
+# rr_j_unavailable <label> <evidence> <field>: E1 and E2's answer. REVIEW_UNAVAILABLE and nothing else,
+# over HTTP 200, with no result.
+rr_j_unavailable() {
+  local got
+  got="$(rr_answer "${2:-}" "${3:-}")" || got=""
+  case "$got" in
+  REFUSED:REVIEW_UNAVAILABLE) echo "$1: refused REVIEW_UNAVAILABLE (HTTP 200), and $3 returned nothing" ;;
+  ANSWERED)
+    echo "$1: $3 went through, where REVIEW_UNAVAILABLE was wanted"
+    return 1
+    ;;
+  PARTIAL:*)
+    echo "$1: $3 returned a result beside the errors [${got#PARTIAL:}]"
+    return 1
+    ;;
+  REFUSED:*)
+    echo "$1: refused [${got#REFUSED:}], wanted exactly REVIEW_UNAVAILABLE"
+    return 1
+    ;;
+  HTTP:*)
+    echo "$1: HTTP ${got#HTTP:}, not a GraphQL refusal"
+    return 1
+    ;;
+  EMPTY)
+    echo "$1: no error and no result"
+    return 1
+    ;;
+  *)
+    echo "$1: the answer is not a GraphQL response"
+    return 1
+    ;;
+  esac
+}
+
+# rr_j_approved <label> <evidence>: E3's approval went through and the review reads APPROVED.
+rr_j_approved() {
+  local got state
+  got="$(rr_answer "${2:-}" approveAutomationReview)" || got=""
+  [[ "$got" == ANSWERED ]] || { echo "$1: the approval did not go through (${got:-not a GraphQL response})"; return 1; }
+  state="$(jq -r '.body.data.approveAutomationReview.state // ""' <<<"$2" 2>/dev/null | tr -d '\r')" || state=""
+  [[ "$state" == APPROVED ]] || { echo "$1: the review answered state '$state', wanted APPROVED"; return 1; }
+  echo "$1: approved (HTTP 200, state APPROVED)"
+}
+
+# rr_row_parts <row> splits a ledger row `<state>|<approvals JSON>` into two lines.
+rr_row_parts() {
+  [[ "${1:-}" == *"|"* ]] || return 1
+  printf '%s\n%s\n' "${1%%|*}" "${1#*|}"
+}
+
+# rr_approvals <approvals JSON> <email> prints `<count> <matches> <incarnation or ->` for the list, where
+# matches is how many approvals name that person. Nothing when the list is not a JSON array.
+rr_approvals() {
+  jq -r --arg e "$2" 'if type != "array" then error("not a list") else
+      "\(length) \([.[] | select((.sub // "" | ascii_downcase) == ($e | ascii_downcase))] | length) \(.[0].incarnation // "-" | if . == "" then "-" else . end)"
+    end' <<<"${1:-}" 2>/dev/null | tr -d '\r'
+}
+
+# rr_j_nothing_recorded <label> <row>: E1's ledger. Still RAN, with no approval.
+rr_j_nothing_recorded() {
+  local parts state n
+  parts="$(rr_row_parts "${2:-}")" || { echo "$1: the review was not read from the ledger"; return 1; }
+  state="$(sed -n 1p <<<"$parts")"
+  n="$(jq -r 'if type == "array" then length else error("x") end' <<<"$(sed -n '2,$p' <<<"$parts")" 2>/dev/null | tr -d '\r')" || n=""
+  rr_is_num "$n" || { echo "$1: the review's approvals are not a list"; return 1; }
+  [[ "$state" == RAN && "$n" == 0 ]] || { echo "$1: the ledger reads $state with $n approval(s), wanted RAN with none"; return 1; }
+  echo "$1: the review is still RAN with no approval recorded"
+}
+
+# rr_j_nothing_published <label> <versions before> <versions after> <row>: E2's ledger. No version
+# written, and the review still APPROVED (not consumed).
+rr_j_nothing_published() {
+  local state
+  rr_is_num "${2:-}" && rr_is_num "${3:-}" || { echo "$1: a version count is not a number (before '${2:-}', after '${3:-}')"; return 1; }
+  ((${2} >= 1)) || { echo "$1: the profile had no version before the publish, so it was never protected"; return 1; }
+  [[ "$2" == "$3" ]] || { echo "$1: the profile went from $2 to $3 version(s)"; return 1; }
+  state="$(rr_row_parts "${4:-}" | sed -n 1p)"
+  [[ "$state" == APPROVED ]] || { echo "$1: the review reads '${state:-unread}', wanted APPROVED (not consumed)"; return 1; }
+  echo "$1: still $3 version(s), and the review is still APPROVED"
+}
+
+# rr_j_published <label> <evidence> <versions before> <versions after> <row>: E3 and E4's publish went
+# through, wrote exactly one version, and consumed the review.
+rr_j_published() {
+  local got version state
+  got="$(rr_answer "${2:-}" publishDeviceProfile)" || got=""
+  [[ "$got" == ANSWERED ]] || { echo "$1: the publish did not go through (${got:-not a GraphQL response})"; return 1; }
+  version="$(jq -r '.body.data.publishDeviceProfile.version // ""' <<<"$2" 2>/dev/null | tr -d '\r')" || version=""
+  rr_is_num "$version" || { echo "$1: the publish returned no version number"; return 1; }
+  rr_is_num "${3:-}" && rr_is_num "${4:-}" || { echo "$1: a version count is not a number (before '${3:-}', after '${4:-}')"; return 1; }
+  ((${4} == ${3} + 1)) || { echo "$1: the profile went from $3 to $4 version(s), wanted exactly one more"; return 1; }
+  state="$(rr_row_parts "${5:-}" | sed -n 1p)"
+  [[ "$state" == CONSUMED ]] || { echo "$1: the review reads '${state:-unread}', wanted CONSUMED"; return 1; }
+  echo "$1: published version $version ($3 -> $4 versions), and the review is CONSUMED"
+}
+
+# rr_j_bound <label> <row> <approver>: an approval recorded by the upgraded release. APPROVED, one
+# approval, by that person, carrying an incarnation in user-management's shape (inc1.<base64url>).
+rr_j_bound() {
+  local parts state a n m inc
+  parts="$(rr_row_parts "${2:-}")" || { echo "$1: the review was not read from the ledger"; return 1; }
+  state="$(sed -n 1p <<<"$parts")"
+  a="$(rr_approvals "$(sed -n '2,$p' <<<"$parts")" "${3:-}")" || a=""
+  [[ -n "$a" ]] || { echo "$1: the review's approvals are not a list"; return 1; }
+  read -r n m inc <<<"$a"
+  [[ "$state" == APPROVED ]] || { echo "$1: the review reads $state, wanted APPROVED"; return 1; }
+  [[ "$n" == 1 && "$m" == 1 ]] || { echo "$1: $n approval(s), $m by ${3:-the approver}; wanted exactly one, by them"; return 1; }
+  [[ "$inc" =~ ^inc1\.[A-Za-z0-9_-]{16,}$ ]] || { echo "$1: the approval records no incarnation ('$inc'), so it would be checked by email"; return 1; }
+  echo "$1: APPROVED by ${3}, bound to incarnation ${inc:0:12}..."
+}
+
+# rr_j_legacy <label> <row> <approver>: an approval the previous release recorded. APPROVED, one
+# approval, by that person, and NO incarnation: it is the email-checked kind.
+rr_j_legacy() {
+  local parts state a n m inc
+  parts="$(rr_row_parts "${2:-}")" || { echo "$1: the review was not read from the ledger"; return 1; }
+  state="$(sed -n 1p <<<"$parts")"
+  a="$(rr_approvals "$(sed -n '2,$p' <<<"$parts")" "${3:-}")" || a=""
+  [[ -n "$a" ]] || { echo "$1: the review's approvals are not a list"; return 1; }
+  read -r n m inc <<<"$a"
+  [[ "$state" == APPROVED ]] || { echo "$1: the review reads $state, wanted APPROVED"; return 1; }
+  [[ "$n" == 1 && "$m" == 1 ]] || { echo "$1: $n approval(s), $m by ${3:-the approver}; wanted exactly one, by them"; return 1; }
+  [[ "$inc" == - ]] || { echo "$1: the approval records incarnation ${inc:0:12}..., so it is not a legacy approval"; return 1; }
+  echo "$1: APPROVED by ${3}, with no incarnation (checked by email)"
+}
+
+# ---- the SQL the phase reads its verdicts from. Pure. ----
+
+rr_row_sql() {
+  printf "SELECT state || '|' || approvals::text FROM \"device-management\".automation_reviews WHERE tenant_id = '%s' AND token = '%s'" "$1" "$2"
+}
+rr_versions_sql() {
+  printf "SELECT count(*) FROM \"device-management\".device_profile_versions v JOIN \"device-management\".device_profiles p ON p.id = v.device_profile_id AND p.tenant_id = v.tenant_id WHERE p.tenant_id = '%s' AND p.token = '%s' AND p.deleted_at IS NULL" "$1" "$2"
+}
+# rr_plant_approval_sql <tenant> <review> <approver>: the N2 defect, an approval written to the ledger.
+rr_plant_approval_sql() {
+  au_planted_sql "UPDATE \"device-management\".automation_reviews SET state = 'APPROVED', approvals = '[{\"sub\":\"$3\",\"at\":\"2026-01-01T00:00:00Z\"}]'::jsonb WHERE tenant_id = '$1' AND token = '$2'" \
+    "$(rr_row_sql "$1" "$2")"
+}
+# rr_plant_consumed_sql <tenant> <review>: the N4 defect, the review consumed.
+rr_plant_consumed_sql() {
+  au_planted_sql "UPDATE \"device-management\".automation_reviews SET state = 'CONSUMED' WHERE tenant_id = '$1' AND token = '$2'" \
+    "$(rr_row_sql "$1" "$2")"
+}
+
+# ---- everything below reads or changes the cluster. ----
+
+rr_green() {
+  local stage="$1" line
+  shift
+  line="$("$@")" || fail "REVIEW ROLL $stage FAILED — $line"
+  note "$stage: $line ✓"
+}
+
+rr_red() {
+  local control="$1" line
+  shift
+  if line="$("$@")"; then
+    fail "THE CONTROL $control DID NOT FAIL: $line
+The judge read a planted defect as a pass, so its green in this run says nothing."
+  fi
+  [[ -n "$line" ]] || fail "the control $control went red without saying why"
+  note "control $control: red, as designed — $line"
+  rr_reds+="${rr_reds:+,}$control"
+}
+
+# rr_probe <step> [args...] runs one apiprobe reviewroll step and prints what it printed.
+rr_probe() {
+  local step="$1" out rc=0
+  shift
+  out="$("$apiprobe" reviewroll "$step" --server "$api_server" --scheme "$api_scheme" --receipt "$receipt" \
+    --state "$rr_state" "$@")" || rc=$?
+  [[ "$rc" == 0 ]] || fail "apiprobe reviewroll $step failed (exit $rc): this is the phase failing to RUN, not a finding"
+  printf '%s' "$out"
+}
+
+rr_row() { au_sql "$(rr_row_sql "$1" "$2")"; }
+rr_versions() { au_sql "$(rr_versions_sql "$1" "$2")"; }
+
+# rr_close_window removes the baseline copy, waits until none of its pods is left, and brings the
+# upgraded user-management back. Called by au_cleanup's restore on a failure as well.
+rr_close_window() {
+  local deadline left
+  au_restore_um
+  oldpod_cleanup "$rr_copy"
+  deadline=$((SECONDS + 180))
+  while :; do
+    left="$(au_k get pods -l "$oldpod_label=$rr_copy" -o name 2>/dev/null)" || left="unreadable"
+    [[ -z "$left" || $SECONDS -ge $deadline ]] && break
+    sleep 3
+  done
+  [[ -z "$left" ]] || fail "the $baseline_tag user-management copy did not stop ($left), so who answers after the roll cannot be said"
+  au_names=()
+}
+
+cmd_reviewroll_seed() {
+  need jq
+  resolve_baseline_tag
+  local gate rc admin_pw
+  rc=0
+  gate="$(rr_expected "$repo_root")" || rc=$?
+  [[ "$rc" == 0 ]] || fail "cannot tell whether this tree binds review approvals: $gate"
+  if [[ "$gate" == skip ]]; then
+    say "REVIEW ROLL SEED — SKIPPED BY NAME: this tree's user-management serves no principalIncarnationStanding, so
+approvals are not bound and there is no roll window to judge"
+    return 0
+  fi
+  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' first"
+  [[ ! -s "$ran_file" ]] || fail "this instance was already upgraded in this session ($(cat "$ran_file")): the legacy approval
+must be recorded by $baseline_tag, so run 'reviewroll-seed' between 'up' and 'upgrade'"
+  grep -q 'approveAutomationReview(' "$baseline_src/backend/services/device-management/graphql/schema.graphql" 2>/dev/null ||
+    fail "$baseline_tag serves no approveAutomationReview, so it cannot record the approval the phase carries across"
+  [[ -x "$apiprobe" ]] || build_apiprobe
+  say "REVIEW ROLL SEED — $baseline_tag records an automation-review approval before the upgrade"
+  mkdir -p "$rr_dir"
+  chmod 700 "$rr_dir"
+  rm -f "${rr_dir:?}"/*
+  admin_pw="$(superuser_password)" || fail "could not settle the superuser password the baseline seeded"
+  DC_ADMIN_PASSWORD="$admin_pw" rr_probe seed
+  printf '\n'
+  [[ -s "$rr_state" ]] || fail "the seed reported success but wrote no state at $rr_state"
+  say "REVIEW ROLL SEEDED — an approval recorded by $baseline_tag waits on a protected profile"
+}
+
+cmd_reviewroll() {
+  need kubectl
+  need jq
+  resolve_baseline_tag
+  local gate rc tenant approver legacy_p legacy_r bound_p bound_r pending
+  local row_a row_b row_c ev v_before v_mixed v_after planted
+  local ev_mixed_approve ev_mixed_publish ev_after_approve ev_after_publish row_b_mixed
+  rc=0
+  gate="$(rr_expected "$repo_root")" || rc=$?
+  [[ "$rc" == 0 ]] || fail "cannot tell whether this tree binds review approvals: $gate"
+  if [[ "$gate" == skip ]]; then
+    say "REVIEW ROLL — SKIPPED BY NAME: this tree does not bind approvals to an incarnation"
+    return 0
+  fi
+  say "REVIEW ROLL — review approval and protected publish while a $baseline_tag user-management serves an upgraded device-management"
+  [[ -s "$rr_state" ]] || fail "no review-roll state at $rr_state: run 'reviewroll-seed' between 'up' and 'upgrade' ('all' does)"
+  [[ -s "$ran_file" && "$(cat "$ran_file")" == "data $baseline_tag" ]] ||
+    fail "the data drill has not upgraded this instance from $baseline_tag in this session; run 'upgrade' first"
+  load_cluster_target
+  [[ -x "$apiprobe" ]] || build_apiprobe
+  tenant="$(jq -r '.tenant' "$receipt" | tr -d '\r')"
+  approver="$(jq -r '.approver.email' "$rr_state" | tr -d '\r')"
+  legacy_p="$(jq -r '.legacy.profile' "$rr_state" | tr -d '\r')"
+  legacy_r="$(jq -r '.legacy.review' "$rr_state" | tr -d '\r')"
+  bound_p="$(jq -r '.bound.profile' "$rr_state" | tr -d '\r')"
+  au_um_deploy="$(au_live_deploy user-management)"
+  [[ -n "$au_um_deploy" ]] || fail "this instance runs no user-management Deployment"
+  au_pg="$(pg_pod)"
+  rdb_db="$(rdb_database "$au_pg" automation_reviews)"
+  rr_reds=""
+  trap au_cleanup EXIT
+
+  # E4, first half: the approval the baseline recorded is still there, unbound.
+  row_a="$(rr_row "$tenant" "$legacy_r")"
+  rr_green E4 rr_j_legacy "the $baseline_tag approval after the upgrade" "$row_a" "$approver"
+
+  # The bound approval, made with every pod upgraded.
+  rr_probe bind
+  printf '\n'
+  bound_r="$(jq -r '.bound.review' "$rr_state" | tr -d '\r')"
+  pending="$(jq -r '.bound.pending' "$rr_state" | tr -d '\r')"
+  row_b="$(rr_row "$tenant" "$bound_r")"
+  rr_green E3 rr_j_bound "an approval made after the upgrade" "$row_b" "$approver"
+  rr_red N7 rr_j_bound "N7: the $baseline_tag approval read as a bound one" "$row_a" "$approver"
+  rr_red N8 rr_j_legacy "N8: the bound approval read as a legacy one" "$row_b" "$approver"
+
+  # The window: the baseline's user-management only, the upgraded device-management.
+  au_copy user-management "$rr_copy"
+  au_scale_um_to_zero
+  note "window open: only the $baseline_tag user-management copy serves; device-management is upgraded"
+
+  ev_mixed_approve="$(rr_probe approve)"
+  printf '%s\n' "$ev_mixed_approve" >"$rr_dir/mixed-approve.json"
+  row_c="$(rr_row "$tenant" "$pending")"
+  rr_green E1 rr_j_unavailable "approve while mixed" "$ev_mixed_approve" approveAutomationReview
+  rr_green E1 rr_j_nothing_recorded "the ledger while mixed" "$row_c"
+  planted="$(au_sql "$(rr_plant_approval_sql "$tenant" "$pending" "$approver")")"
+  rr_red N2 rr_j_nothing_recorded "N2: an approval planted behind the refusal" "$planted"
+
+  v_before="$(rr_versions "$tenant" "$bound_p")"
+  ev_mixed_publish="$(rr_probe publish --profile bound)"
+  printf '%s\n' "$ev_mixed_publish" >"$rr_dir/mixed-publish.json"
+  v_mixed="$(rr_versions "$tenant" "$bound_p")"
+  row_b_mixed="$(rr_row "$tenant" "$bound_r")"
+  rr_green E2 rr_j_unavailable "protected publish while mixed" "$ev_mixed_publish" publishDeviceProfile
+  rr_green E2 rr_j_nothing_published "the profile while mixed" "$v_before" "$v_mixed" "$row_b_mixed"
+  planted="$(au_sql "$(rr_plant_consumed_sql "$tenant" "$bound_r")")"
+  rr_red N4 rr_j_nothing_published "N4: the review planted as consumed" "$v_before" "$v_mixed" "$planted"
+
+  rr_close_window
+  note "window closed: the upgraded user-management serves again, and no $baseline_tag copy is left"
+
+  # E3: the same requests after the roll.
+  ev_after_approve="$(rr_probe approve)"
+  printf '%s\n' "$ev_after_approve" >"$rr_dir/after-approve.json"
+  rr_green E3 rr_j_approved "approve after the roll" "$ev_after_approve"
+  rr_green E3 rr_j_bound "the approval made after the roll" "$(rr_row "$tenant" "$pending")" "$approver"
+  rr_red N1 rr_j_unavailable "N1: the after-roll approval read as a mixed-window answer" "$ev_after_approve" approveAutomationReview
+  rr_red N5 rr_j_approved "N5: the mixed-window refusal read as an approval" "$ev_mixed_approve"
+
+  ev_after_publish="$(rr_probe publish --profile bound)"
+  printf '%s\n' "$ev_after_publish" >"$rr_dir/after-publish.json"
+  v_after="$(rr_versions "$tenant" "$bound_p")"
+  rr_green E3 rr_j_published "protected publish after the roll" "$ev_after_publish" "$v_mixed" "$v_after" "$(rr_row "$tenant" "$bound_r")"
+  rr_red N3 rr_j_unavailable "N3: the after-roll publish read as a mixed-window answer" "$ev_after_publish" publishDeviceProfile
+  rr_red N6 rr_j_published "N6: the mixed-window publish refusal read as a publish" "$ev_mixed_publish" "$v_before" "$v_mixed" "$row_b_mixed"
+
+  # E4, second half: the legacy approval still protects its publish.
+  v_before="$(rr_versions "$tenant" "$legacy_p")"
+  ev="$(rr_probe publish --profile legacy)"
+  printf '%s\n' "$ev" >"$rr_dir/legacy-publish.json"
+  rr_green E4 rr_j_published "publish on the $baseline_tag approval" "$ev" "$v_before" "$(rr_versions "$tenant" "$legacy_p")" "$(rr_row "$tenant" "$legacy_r")"
+
+  au_cleanup
+  trap - EXIT
+  [[ "$rr_reds" == "N7,N8,N2,N4,N1,N5,N3,N6" ]] || fail "the controls that went red were [$rr_reds]; every one of N1-N8 must"
+  say "REVIEW ROLL — approving and a protected publish were refused REVIEW_UNAVAILABLE while only a $baseline_tag
+user-management served, recorded nothing, and went through once it rolled; an approval $baseline_tag recorded
+was still honoured by email afterwards; and every judge was shown red against its control (N1-N8)"
+}
+
+# selftest_reviewroll feeds every judge recorded good and bad evidence, with no cluster.
+selftest_reviewroll() {
+  say "SELF-TEST: the reviewroll phase"
+  local f="$rr_fixtures" d e good_c row_ran row_bound row_legacy row_two row_other row_consumed
+  [[ -d "$f" ]] || fail "SELF-TEST FAILED: no review-roll fixtures at $f"
+
+  # The gate, from planted trees and this one.
+  d="$(mktemp -d)"
+  mkdir -p "$d/on/backend/services/user-management/graphql" "$d/off/backend/services/user-management/graphql"
+  printf 'type Query {\n    principalIncarnationStanding(\n        x: String\n    ): Boolean\n}\n' \
+    >"$d/on/backend/services/user-management/graphql/schema.graphql"
+  printf 'type Query {\n    principalStanding(x: String): Boolean\n    # principalIncarnationStanding(\n}\n' \
+    >"$d/off/backend/services/user-management/graphql/schema.graphql"
+  [[ "$(rr_expected "$d/on")" == run ]] || fail "SELF-TEST FAILED: a tree serving principalIncarnationStanding did not run the phase"
+  [[ "$(rr_expected "$d/off")" == skip ]] || fail "SELF-TEST FAILED: a tree that only mentions it in a comment ran the phase"
+  e=0; rr_expected "$d/none" >/dev/null || e=$?
+  [[ "$e" == 2 ]] || fail "SELF-TEST FAILED: a missing tree was given a gate (rc=$e)"
+  [[ "$(rr_expected "$repo_root")" == run ]] || fail "SELF-TEST FAILED: this tree, which binds approvals, does not run the phase"
+  rm -rf "$d"
+  note "the gate runs on a tree serving principalIncarnationStanding, skips one that does not, and refuses no tree ✓"
+
+  # E1/E2's answer judge.
+  rr_j_unavailable t "$(cat "$f/approve-unavailable.json")" approveAutomationReview >/dev/null ||
+    fail "SELF-TEST FAILED: a REVIEW_UNAVAILABLE approval answer was not green"
+  rr_j_unavailable t "$(cat "$f/publish-unavailable.json")" publishDeviceProfile >/dev/null ||
+    fail "SELF-TEST FAILED: a REVIEW_UNAVAILABLE publish answer was not green"
+  for e in approve-approved approve-http500 approve-internal approve-not-a-person approve-empty approve-partial approve-unavailable-with-another approve-not-graphql; do
+    rr_j_unavailable t "$(cat "$f/$e.json")" approveAutomationReview >/dev/null &&
+      fail "SELF-TEST FAILED: rr_j_unavailable read $e.json as REVIEW_UNAVAILABLE"
+  done
+  for e in publish-published publish-no-longer-qualifies; do
+    rr_j_unavailable t "$(cat "$f/$e.json")" publishDeviceProfile >/dev/null &&
+      fail "SELF-TEST FAILED: rr_j_unavailable read $e.json as REVIEW_UNAVAILABLE"
+  done
+  rr_j_unavailable t "$(cat "$f/approve-unavailable.json")" publishDeviceProfile >/dev/null ||
+    fail "SELF-TEST FAILED: the refusal judge depends on the field name for a refusal with no result"
+  rr_j_unavailable t "" approveAutomationReview >/dev/null && fail "SELF-TEST FAILED: no evidence read as REVIEW_UNAVAILABLE"
+  rr_j_unavailable t "not json" approveAutomationReview >/dev/null && fail "SELF-TEST FAILED: non-JSON read as REVIEW_UNAVAILABLE"
+  note "E1/E2: only an HTTP 200 REVIEW_UNAVAILABLE with no result is green; a success, a 500, another code, a partial result or none are red ✓"
+
+  # E3's approval judge.
+  rr_j_approved t "$(cat "$f/approve-approved.json")" >/dev/null || fail "SELF-TEST FAILED: an approval that went through was not green"
+  for e in approve-unavailable approve-http500 approve-not-a-person approve-empty approve-ran approve-partial; do
+    rr_j_approved t "$(cat "$f/$e.json")" >/dev/null && fail "SELF-TEST FAILED: rr_j_approved read $e.json as an approval"
+  done
+  note "E3: only a result in state APPROVED reads as an approval ✓"
+
+  # The ledger rows.
+  row_ran="$(cat "$f/row-ran.txt")"
+  row_bound="$(cat "$f/row-bound.txt")"
+  row_legacy="$(cat "$f/row-legacy.txt")"
+  row_two="$(cat "$f/row-two-approvals.txt")"
+  row_other="$(cat "$f/row-other-approver.txt")"
+  row_consumed="$(cat "$f/row-consumed.txt")"
+  good_c="rvroll-1@apiprobe.invalid"
+  rr_j_nothing_recorded t "$row_ran" >/dev/null || fail "SELF-TEST FAILED: a pending review with no approval was not green"
+  for e in "$row_bound" "$row_legacy" "$(cat "$f/row-ran-with-approval.txt")" "" "RAN|not json" "RAN|{}"; do
+    rr_j_nothing_recorded t "$e" >/dev/null && fail "SELF-TEST FAILED: rr_j_nothing_recorded read '$e' as nothing recorded"
+  done
+  note "E1: the ledger is green only while the review is RAN with an empty approval list ✓"
+
+  rr_j_nothing_published t 1 1 "$row_bound" >/dev/null || fail "SELF-TEST FAILED: an unpublished, unconsumed review was not green"
+  rr_j_nothing_published t 1 2 "$row_bound" >/dev/null && fail "SELF-TEST FAILED: a written version read as nothing published"
+  rr_j_nothing_published t 1 1 "$row_consumed" >/dev/null && fail "SELF-TEST FAILED: a consumed review read as nothing published"
+  rr_j_nothing_published t 0 0 "$row_bound" >/dev/null && fail "SELF-TEST FAILED: a profile with no version read as protected and unpublished"
+  rr_j_nothing_published t "" 1 "$row_bound" >/dev/null && fail "SELF-TEST FAILED: an unread count read as nothing published"
+  rr_j_nothing_published t 1 1 "" >/dev/null && fail "SELF-TEST FAILED: an unread review read as unconsumed"
+  note "E2: the ledger is green only with the version count unchanged and the review still APPROVED ✓"
+
+  rr_j_published t "$(cat "$f/publish-published.json")" 1 2 "$row_consumed" >/dev/null ||
+    fail "SELF-TEST FAILED: a publish that wrote one version and consumed the review was not green"
+  rr_j_published t "$(cat "$f/publish-unavailable.json")" 1 2 "$row_consumed" >/dev/null && fail "SELF-TEST FAILED: a refusal read as published"
+  rr_j_published t "$(cat "$f/publish-no-longer-qualifies.json")" 1 2 "$row_consumed" >/dev/null && fail "SELF-TEST FAILED: APPROVER_NO_LONGER_QUALIFIES read as published"
+  rr_j_published t "$(cat "$f/publish-published.json")" 1 1 "$row_consumed" >/dev/null && fail "SELF-TEST FAILED: a publish that wrote no version read as published"
+  rr_j_published t "$(cat "$f/publish-published.json")" 1 3 "$row_consumed" >/dev/null && fail "SELF-TEST FAILED: a publish that wrote two versions read as one"
+  rr_j_published t "$(cat "$f/publish-published.json")" 1 2 "$row_bound" >/dev/null && fail "SELF-TEST FAILED: a publish that left the review APPROVED read as consuming it"
+  note "E3/E4: a publish is green only with a version returned, exactly one more version, and the review CONSUMED ✓"
+
+  rr_j_bound t "$row_bound" "$good_c" >/dev/null || fail "SELF-TEST FAILED: an approval with an incarnation was not read as bound"
+  rr_j_bound t "$row_bound" "RVROLL-1@APIPROBE.INVALID" >/dev/null || fail "SELF-TEST FAILED: the approver's email was compared case-sensitively"
+  for e in "$row_legacy" "$row_two" "$row_other" "$(cat "$f/row-bad-incarnation.txt")" "$(cat "$f/row-empty-incarnation.txt")" "$row_ran" "$row_consumed" ""; do
+    rr_j_bound t "$e" "$good_c" >/dev/null && fail "SELF-TEST FAILED: rr_j_bound read '$e' as a bound approval"
+  done
+  rr_j_legacy t "$row_legacy" "$good_c" >/dev/null || fail "SELF-TEST FAILED: an approval with no incarnation was not read as legacy"
+  rr_j_legacy t "$(cat "$f/row-empty-incarnation.txt")" "$good_c" >/dev/null || fail "SELF-TEST FAILED: an empty incarnation was not read as legacy"
+  for e in "$row_bound" "$row_two" "$row_other" "$row_ran" "$row_consumed" "" "APPROVED|null"; do
+    rr_j_legacy t "$e" "$good_c" >/dev/null && fail "SELF-TEST FAILED: rr_j_legacy read '$e' as a legacy approval"
+  done
+  note "E3/E4: bound and legacy are told apart by the incarnation alone, and both need exactly one approval by the approver ✓"
+
+  # The planted SQL names the review and tenant it is given, and rolls back.
+  [[ "$(rr_plant_approval_sql T acr_c a@b)" == *"token = 'acr_c'"*"ROLLBACK;" ]] || fail "SELF-TEST FAILED: the N2 plant does not name its review or does not roll back"
+  [[ "$(rr_plant_consumed_sql T acr_b)" == *"SET state = 'CONSUMED' WHERE tenant_id = 'T' AND token = 'acr_b'"*"ROLLBACK;" ]] ||
+    fail "SELF-TEST FAILED: the N4 plant does not name its review or does not roll back"
+  [[ "$(rr_versions_sql T p)" == *"p.token = 'p'"* ]] || fail "SELF-TEST FAILED: the version count names no profile"
+  note "the N2 and N4 plants are rolled back, and every read names its tenant and token ✓"
+}
+
+# ---------------------------------------------------------------------------
 # logins — the shared broker login (`dc_service`) is retired by the SECOND upgrade
 # ---------------------------------------------------------------------------
 #
@@ -8445,6 +8966,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_v19
   selftest_bulkchange
   selftest_automation
+  selftest_reviewroll
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -8920,6 +9442,8 @@ attrlock) cmd_attrlock ;;
 attrguard) cmd_attrguard ;;
 stringmetric) cmd_stringmetric ;;
 bulkchange) cmd_bulkchange ;;
+reviewroll-seed) cmd_reviewroll_seed ;;
+reviewroll) cmd_reviewroll ;;
 evidence-qualification) cmd_evidence_qualification ;;
 automation) cmd_automation ;;
 selftest)
@@ -8930,7 +9454,11 @@ selftest)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
     ;;
-  *) fail "unknown selftest part '${2}'; try 'selftest' or 'selftest automation'" ;;
+  reviewroll)
+    selftest_reviewroll
+    say "SELF-TEST PASSED (the reviewroll phase only)"
+    ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation' or 'selftest reviewroll'" ;;
   esac
   ;;
 down) cmd_down ;;
@@ -8964,6 +9492,13 @@ happened. That claim resumes for the first baseline above
 $(recreate_ceiling), and hack/upgrade-baseline-policy is where the boundary is
 written down."
     exit 0
+  fi
+  # BEFORE the upgrade: the approval the reviewroll phase carries across must be recorded by the baseline.
+  # A failure here must not stand between the drill and its primary result, so it is carried to the
+  # reviewroll phase, which then fails loudly for want of its state, after everything above it ran.
+  if ! (cmd_reviewroll_seed); then
+    rm -f "$rr_state"
+    warn "the review-roll seed failed on $baseline_tag (above); the reviewroll phase will fail after the data drill"
   fi
   cmd_upgrade
   cmd_logins
@@ -9000,6 +9535,7 @@ and event history belongs to the DR drill, not this one."
   cmd_attrguard
   cmd_stringmetric
   cmd_bulkchange
+  cmd_reviewroll
   # LAST of all: it changes what the instance runs (a new area, a new Helm revision), which every phase
   # above measured without. Its record is then judged, so a run told to expect it cannot end green
   # having skipped it.
@@ -9007,5 +9543,5 @@ and event history belongs to the DR drill, not this one."
   cmd_automation_ranwhat
   say "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | evidence-qualification | automation | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
 esac
