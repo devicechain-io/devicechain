@@ -43,6 +43,7 @@ func TestAHotTenantTakesEveryPodSlotButOne(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.askers = 1 // every check is all the resolvers: each starts a read alone
 		podCap := reads.maxReads
 		require.Equal(t, 10, podCap, "the default pools")
 		require.Equal(t, podCap-1, reads.maxPerTenant, "derived from the pod's cap")
@@ -50,7 +51,6 @@ func TestAHotTenantTakesEveryPodSlotButOne(t *testing.T) {
 		var hot []<-chan checkResult
 		for id := uint(1); id <= uint(podCap); id++ {
 			hot = append(hot, reads.asyncCheck(t.Context(), tenantDevice("hot", id, "tok")))
-			time.Sleep(reads.coalesceWait) // a further read starts alone once its hold ends
 			synctest.Wait()
 		}
 		running := source.startedReads(t)
@@ -98,12 +98,12 @@ func TestAFreedSlotGoesToTheTenantWithTheFewestReads(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.askers = 1 // every check is all the resolvers: each starts a read alone
 		podCap := reads.maxReads
 
 		var checks []<-chan checkResult
 		for id := uint(1); id < uint(podCap); id++ {
 			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("hot", id, "tok")))
-			time.Sleep(reads.coalesceWait) // a further read starts alone once its hold ends
 			synctest.Wait()
 		}
 		checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice("busy", 50, "tok")))
@@ -235,18 +235,18 @@ func TestAWaitingTenantIsNotPassedOverForever(t *testing.T) {
 // Between two waiting tenants that both run reads, a freed slot goes to the one running fewer,
 // even though the busier one asked first; between tenants running equally many, it goes to the
 // one whose oldest check asked first. The pod's cap is 7 (6 a tenant): x runs 3, y 2, z and w 1.
-// Each check is asked a hold apart, so a tenant's third read starts for it alone.
+// Every check counts as all the resolvers, so a tenant's third read starts for it alone.
 func TestAFreedSlotGoesToTheBusyTenantWithFewerReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
 		reads.setReadCap(7)
+		reads.askers = 1 // every check is all the resolvers: each starts a read alone
 
 		var checks []<-chan checkResult
 		ask := func(tenant string, id uint) {
 			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, id, "tok")))
-			time.Sleep(reads.coalesceWait)
 			synctest.Wait()
 		}
 		running := map[string]heldTokenRead{}
@@ -327,6 +327,66 @@ func TestBeingPassedOverIsForgottenOnceATenantReads(t *testing.T) {
 			ask(tenant, next[tenant])
 		}
 
+		for _, r := range live {
+			close(r.finish)
+		}
+		for started := source.startedReads(t); len(started) > 0; started = source.startedReads(t) {
+			for _, r := range started {
+				close(r.finish)
+			}
+		}
+		for _, ch := range checks {
+			require.Equal(t, checkResult{current: true}, settledCheck(t, ch))
+		}
+	})
+}
+
+// Two tenants passed over deviceCurrentMaxBypass times together cannot both take the next slot:
+// one goes, and the other is passed over once more and takes the slot after. So the bound is
+// deviceCurrentMaxBypass plus one for each other tenant passed over as often at the same time.
+// The pod's cap is 3: a, b and c each run one read and queue a check (a's asked first). c's read
+// returns four times, and c, running none, takes each slot, passing a and b over four times
+// each. At the fifth return a takes the slot; when a's read returns, b, passed over five times,
+// takes it ahead of c.
+func TestTenantsPassedOverTogetherAreServedInTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := newHeldTokenReads()
+		defer close(source.stop)
+		reads := newDeviceCurrentReads(source.read)
+		reads.setReadCap(3)
+
+		var checks []<-chan checkResult
+		ask := func(tenant string, id uint) {
+			checks = append(checks, reads.asyncCheck(t.Context(), tenantDevice(tenant, id, "tok")))
+			synctest.Wait()
+		}
+		live := map[string]heldTokenRead{}
+		for _, d := range []struct {
+			tenant string
+			id     uint
+		}{{"a", 1}, {"b", 10}, {"c", 20}} {
+			ask(d.tenant, d.id)
+			live[d.tenant] = source.next(t, d.tenant, d.id)
+		}
+		ask("a", 2)
+		ask("b", 11)
+		nextC := uint(21)
+		ask("c", nextC)
+		require.Empty(t, source.started, "the pod is full")
+
+		for range deviceCurrentMaxBypass {
+			close(live["c"].finish)
+			live["c"] = source.next(t, "c", nextC)
+			nextC++
+			ask("c", nextC)
+		}
+		close(live["c"].finish)
+		delete(live, "c")
+		a2 := source.next(t, "a", 2)
+		close(a2.finish)
+		b11 := source.next(t, "b", 11)
+
+		close(b11.finish)
 		for _, r := range live {
 			close(r.finish)
 		}

@@ -620,6 +620,7 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 		width := config.ResolutionConfiguration{Workers: iproc.resolverCount}
 		width.ApplyDefaults()
 		iproc.deviceCurrentReads.setReadCap(deviceCurrentReadCap(width.Workers, rdb.EffectiveMaxOpenConnections(iproc.pool)))
+		iproc.deviceCurrentReads.askers = width.Workers
 		iproc.deviceCurrentReads.metrics = iproc.metrics.tokenReads
 	}
 
@@ -1392,11 +1393,6 @@ func (iproc *InboundEventsProcessor) ExecuteStop(context.Context) error {
 		iproc.procCancel()
 	}
 	iproc.readerWG.Wait() // every reader stopped: no more sends to messages
-	// What the resolvers still hold is read as soon as a slot allows: no token-currency read
-	// is held back to gather more devices while the pod drains.
-	if iproc.deviceCurrentReads != nil {
-		iproc.deviceCurrentReads.drain()
-	}
 	// 🔴 The walk-cancel grace is armed HERE, before the resolver and outbound waits below, not
 	// after them. A full walk pool blocks a writer's settle callback in startWalk, which backs up
 	// the submitters and the resolvers behind it; armed after those waits, the timer that frees

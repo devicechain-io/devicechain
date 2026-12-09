@@ -225,20 +225,21 @@ func TestDeviceCurrentReadCap(t *testing.T) {
 }
 
 // The processor applies the cap of the resolver pool and the database pool it was configured
-// with to its token-current reads, defaulting either when it was not given one.
+// with to its token-current reads, defaulting either when it was not given one, and counts every
+// resolver as a caller that can wait on a check.
 func TestTheProcessorCapsItsTokenReadsByItsPools(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		opts []InboundOption
-		want int
+		name         string
+		opts         []InboundOption
+		want, askers int
 	}{
-		{"defaults", nil, 10},
+		{"defaults", nil, 10, 10},
 		{"more resolvers and a pool to match", []InboundOption{WithResolvers(16),
-			WithConnectionPool(dcconfig.MicroserviceDatastoreConfiguration{MaxOpenConnections: 40})}, 16},
+			WithConnectionPool(dcconfig.MicroserviceDatastoreConfiguration{MaxOpenConnections: 40})}, 16, 16},
 		{"a small pool", []InboundOption{WithResolvers(10),
-			WithConnectionPool(dcconfig.MicroserviceDatastoreConfiguration{MaxOpenConnections: 11})}, 7},
-		{"the default pool binds", []InboundOption{WithResolvers(19)}, 16},
-		{"few resolvers", []InboundOption{WithResolvers(3)}, 3},
+			WithConnectionPool(dcconfig.MicroserviceDatastoreConfiguration{MaxOpenConnections: 11})}, 7, 10},
+		{"the default pool binds", []InboundOption{WithResolvers(19)}, 16, 19},
+		{"few resolvers", []InboundOption{WithResolvers(3)}, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
@@ -247,6 +248,7 @@ func TestTheProcessorCapsItsTokenReadsByItsPools(t *testing.T) {
 			iproc := NewInboundEventsProcessor(ms, nil, nil, nil, core.NewNoOpLifecycleCallbacks(), nil,
 				config.AuthModeOptional, time.Minute, NewResolveMetrics(ms), opts...)
 			require.Equal(t, tc.want, iproc.DeviceCurrentReadCap())
+			require.Equal(t, tc.askers, iproc.deviceCurrentReads.askers)
 		})
 	}
 }

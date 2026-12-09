@@ -29,26 +29,12 @@ const (
 	maxDeviceCurrentBatch = 64
 	// A batch shares a deadline independent of its callers. A stalled driver can outlive it.
 	deviceCurrentReadTimeout = 15 * time.Second
-	// A tenant running fewer reads than this starts one for whatever it has queued, even a
-	// single check. Two is the per-tenant limit v1.14 ran, so no tenant waits longer for its
-	// first reads than it did there.
+	// A tenant running fewer live reads than this starts one at once for whatever it has
+	// queued, even a single check. Two is the per-tenant limit v1.14 ran, so no tenant waits
+	// longer for its first reads than it did there.
 	deviceCurrentImmediateReads = 2
-	// A tenant's further reads start only once their batch names this many distinct devices,
-	// or its oldest check has waited deviceCurrentCoalesceWait. More reads at once must not
-	// mean fewer devices a statement: one statement for every event is what saturated the
-	// database when every slot started a read for whatever was queued.
-	deviceCurrentCoalesceDevices = 3
-	deviceCurrentCoalesceWait    = 2 * time.Millisecond
-	// Further reads start only while the recent read latency (an average over about the last
-	// deviceCurrentLatencySmoothing reads) is at most this many times the lowest that average
-	// reached over the last one to two windows: past it the database is queueing, and more
-	// statements at once would only make every read slower.
-	deviceCurrentLatencyHeadroom  = 1.25
-	deviceCurrentLatencyWindow    = 10 * time.Second
-	deviceCurrentLatencySmoothing = 16
-	deviceCurrentLatencyStraggler = 4
 	// The most times a pod slot goes to another tenant while a tenant could have started a
-	// read in it. The next slot is that tenant's.
+	// read in it, before that tenant goes ahead of every tenant not passed over as often.
 	deviceCurrentMaxBypass = 4
 )
 
@@ -61,18 +47,17 @@ var (
 type deviceCurrentReadStart int
 
 const (
-	// One of the tenant's first immediateReads reads.
+	// One of the tenant's first immediateReads live reads.
 	deviceCurrentReadFirst deviceCurrentReadStart = iota
-	// A further read whose batch names coalesceDevices distinct devices.
-	deviceCurrentReadDevices
-	// A further read whose oldest check waited coalesceWait.
-	deviceCurrentReadWaited
-	// The pod is stopping, and holds nothing back.
-	deviceCurrentReadDraining
+	// A further read: every resolver was waiting on the tenant, so nothing more could be
+	// queued before one of its reads returned.
+	deviceCurrentReadAllWaiting
+	// A further read for a full batch.
+	deviceCurrentReadFullBatch
 	deviceCurrentReadStarts
 )
 
-var deviceCurrentReadStartNames = [deviceCurrentReadStarts]string{"first", "devices", "waited", "draining"}
+var deviceCurrentReadStartNames = [deviceCurrentReadStarts]string{"first", "all_waiting", "full_batch"}
 
 // deviceCurrentReads answers whether a device still holds its token, using one statement per
 // batch.
@@ -91,19 +76,18 @@ var deviceCurrentReadStartNames = [deviceCurrentReadStarts]string{"first", "devi
 // reads, including reads whose batches have already timed out: only a return from the
 // underlying read frees its slots.
 //
-// 🔴 MORE READS AT ONCE, NOT FEWER DEVICES A STATEMENT. A tenant's first immediateReads reads
-// start at once for whatever is queued. A further read starts only when its batch names
-// coalesceDevices distinct devices, or when its oldest check has waited coalesceWait, so the
-// hold is bounded by the clock, and a check asked later never pushes it out. A held check takes
-// no slot, its tenant's returning read ends the hold at once (the tenant is back below its first
-// reads), and a draining pod holds nothing. Without the hold, every slot a tenant could take
-// started a read for the one or two checks queued, and nearly every statement named one device.
-//
-// 🔴 NO FURTHER READS WHILE THE DATABASE QUEUES. Further reads start only while reads return
-// about as fast as they have recently been seen to (latencyHeadroom). Once the database slows,
-// each tenant runs only its first reads, each taking everything queued when it starts, which is
-// what v1.14 did: the slower the reads, the more devices each names, so the statements a second
-// stop growing with the load.
+// 🔴 A FURTHER READ NEVER MAKES A BATCH SMALLER THAN TWO READS A TENANT WOULD. A tenant's first
+// immediateReads live reads start at once, whatever is queued, as v1.14's two reads a tenant
+// did. With those running, v1.14 sealed everything queued into one statement when either
+// returned. A further read starts only when it takes exactly what that statement would have
+// taken: when every resolver (askers) is waiting on this tenant, so that no check can join the
+// queue before one of its reads returns, or when the queue fills a batch, which v1.14 would have
+// split there too. Nothing waits on a clock, and how slow the database is changes nothing: a
+// further read moves a statement earlier and never splits one. Every check queued while a
+// resolver is still free, however long it has waited, waits for a return as it did in v1.14.
+// A resolver waiting on another tenant is not counted, since that tenant's return can free it
+// to ask for this one. A check whose context has ended is neither counted nor read for once its
+// queue is next looked at; one already sealed is counted until its caller leaves.
 //
 // 🔴 ONE HOT TENANT CANNOT STARVE THE REST. A tenant may take every pod slot but one, so while
 // a single tenant saturates its limit another tenant's check starts its read at once. When the
@@ -115,22 +99,24 @@ var deviceCurrentReadStartNames = [deviceCurrentReadStarts]string{"first", "devi
 // keep finishing their reads (and so keep dropping to none) take every freed slot ahead of a
 // tenant whose read is stuck, and that tenant's queued check would not even start its deadline.
 // A tenant that could start a read but sees the slot go to another tenant deviceCurrentMaxBypass
-// times takes the next one; among such tenants, and between tenants running equally many reads,
-// the one whose oldest check asked first goes first. A tenant still holding its checks to gather
-// more devices could not have started, so it is not passed over.
+// times goes ahead of every tenant passed over fewer times; among those passed over that often,
+// the one whose oldest check asked first goes first. A tenant that starts a read takes all it has
+// queued, so its next oldest check is newer than any check still waiting from before, and it
+// cannot go first again. So a tenant is passed over at most deviceCurrentMaxBypass times, plus
+// once for each other tenant passed over that often at the same time. Every scheduling decision runs under mu at the moment a
+// tenant could start (its own check, or a return freeing a slot), so no tenant that can start is
+// ever left waiting while a slot is free.
 type deviceCurrentReads struct {
 	read         currentTokensRead
 	timeout      time.Duration
 	now          func() time.Time
 	maxPerTenant int
 	maxReads     int
-
-	// The coalescing rule: see deviceCurrentImmediateReads and deviceCurrentCoalesceDevices.
-	// Fields so a test can set them; nothing configures them.
-	immediateReads  int
-	coalesceDevices int
-	coalesceWait    time.Duration
-	latencyHeadroom float64
+	// askers is how many callers can wait on a check at once: one per resolver, since each
+	// resolver asks one check at a time. Too high only means fewer further reads.
+	askers int
+	// immediateReads is deviceCurrentImmediateReads, a field so a test can set it.
+	immediateReads int
 
 	metrics *deviceCurrentReadMetrics
 
@@ -143,26 +129,15 @@ type deviceCurrentReads struct {
 	running   int
 	abandoned int
 	asked     uint64 // numbers the checks in the order they were asked
-	draining  bool
-	// wake reruns the scheduler when the earliest held batch's wait ends. wakeGen discards a
-	// timer that was replaced after it had already fired.
-	wake    *time.Timer
-	dueAt   time.Time
-	wakeGen uint64
-	// recent is the read latency averaged over about the last deviceCurrentLatencySmoothing
-	// reads; floorNow and floorPrev are the lowest it reached in this deviceCurrentLatencyWindow
-	// and the one before (see extrasOpen).
-	floorNow, floorPrev time.Duration
-	floorSince          time.Time
-	recent              time.Duration
 }
 
 type deviceCurrentQueue struct {
 	waiting   []*deviceCurrentCheck
 	running   int
 	abandoned int
-	// devices is the distinct devices the tenant's running reads name, together.
-	devices int
+	// asking counts the tenant's checks whose callers are still waiting for an answer, queued
+	// or sealed into a live read.
+	asking int
 	// bypassed counts the slots given to other tenants while this one could have started a
 	// read. It resets when the tenant starts a read or has nothing waiting.
 	bypassed int
@@ -171,9 +146,11 @@ type deviceCurrentQueue struct {
 type deviceCurrentCheck struct {
 	ctx   context.Context
 	seq   uint64
-	asked time.Time
 	id    uint
 	token string
+	// left is set, under mu, once the check no longer counts in asking: its answer is decided,
+	// or its caller has gone.
+	left bool
 	// done is closed once current and err are set.
 	done    chan struct{}
 	current bool
@@ -189,7 +166,7 @@ type deviceCurrentReadMetrics struct {
 
 func newDeviceCurrentReadMetrics(ms *core.Microservice) *deviceCurrentReadMetrics {
 	vec := ms.NewCounterVec("resolve_token_reads_started_total",
-		"Device token-currency reads started, by what started them: first (one of a tenant's first reads), devices (enough distinct devices were waiting), waited (the oldest waiting check reached the coalescing wait), draining (the pod is stopping)",
+		"Device token-currency reads started, by what started them: first (one of a tenant's first reads), all_waiting (every resolver was waiting on the tenant), full_batch (a full batch was waiting)",
 		[]string{"reason"})
 	m := &deviceCurrentReadMetrics{
 		devices: ms.NewHistogramVec("resolve_token_read_devices",
@@ -221,8 +198,8 @@ func deviceCurrentReadCap(resolvers, poolConnections int) int {
 // cap less one slot kept for every other tenant, and at least 1. The reserved slot is what keeps
 // a quiet tenant from queuing behind a hot one, at any pod cap above 1. It is derived, not
 // configured, and it never raises the pod's total, so the reads stay within the database pool
-// the pod cap was derived from. How many of those reads a tenant starts for few devices is
-// bounded separately (deviceCurrentCoalesceDevices).
+// the pod cap was derived from. When a tenant starts more than its first reads is decided
+// separately (see deviceCurrentReads).
 func deviceCurrentTenantReadCap(podCap int) int {
 	return max(1, podCap-1)
 }
@@ -233,16 +210,14 @@ func (r *deviceCurrentReads) setReadCap(podCap int) {
 	r.maxPerTenant = deviceCurrentTenantReadCap(podCap)
 }
 
-// newDeviceCurrentReads starts with the cap of the default resolver pool and database pool.
-// NewInboundEventsProcessor replaces it with the cap of the pools it was configured with.
+// newDeviceCurrentReads starts with the default resolver pool and the cap of it and the default
+// database pool. NewInboundEventsProcessor replaces both with the pools it was configured with.
 func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
 	r := &deviceCurrentReads{
 		read: read, timeout: deviceCurrentReadTimeout, now: time.Now,
-		immediateReads:  deviceCurrentImmediateReads,
-		coalesceDevices: deviceCurrentCoalesceDevices,
-		coalesceWait:    deviceCurrentCoalesceWait,
-		latencyHeadroom: deviceCurrentLatencyHeadroom,
-		tenants:         make(map[string]*deviceCurrentQueue),
+		askers:         config.DefaultResolutionWorkers,
+		immediateReads: deviceCurrentImmediateReads,
+		tenants:        make(map[string]*deviceCurrentQueue),
 	}
 	r.setReadCap(deviceCurrentReadCap(config.DefaultResolutionWorkers, rdb.EffectiveMaxOpenConnections(dcconfig.MicroserviceDatastoreConfiguration{})))
 	return r
@@ -259,8 +234,8 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 	}
 	r.asked++
 	c.seq = r.asked
-	c.asked = r.now()
 	q.waiting = append(q.waiting, c)
+	q.asking++
 	r.dispatch(tenant, q)
 	r.mu.Unlock()
 
@@ -269,9 +244,9 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 		return c.current, c.err
 	case <-ctx.Done():
 		// A check already sealed into a batch stays there. A queued check whose caller
-		// has gone away does not have to wait for a slot to be removed. A wake set for its
-		// hold finds nothing due and sets the next one.
+		// has gone away does not have to wait for a slot to be removed.
 		r.mu.Lock()
+		leave(q, c)
 		if i := slices.Index(q.waiting, c); i >= 0 {
 			q.waiting = slices.Delete(q.waiting, i, i+1)
 			if len(q.waiting) == 0 {
@@ -285,28 +260,42 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 	}
 }
 
-// drain stops holding checks back: the pod is stopping, and what its resolvers still hold is
-// read as soon as a slot allows.
-func (r *deviceCurrentReads) drain() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.draining = true
-	if r.wake != nil {
-		r.wake.Stop()
-		r.wake = nil
-		r.wakeGen++
+// leave requires mu. The check stops counting as a caller waiting on its tenant.
+func leave(q *deviceCurrentQueue, c *deviceCurrentCheck) {
+	if !c.left {
+		c.left = true
+		q.asking--
 	}
-	r.schedule()
 }
 
-// dispatch requires mu. It starts the tenant's reads that may start now, and sets a wake for a
-// batch it holds, if a slot is free to start it in. Only this tenant's queue changed, so another
-// tenant could start a read in a free slot only if its hold has ended and its wake has not run
-// yet; it is not counted as passed over then, and the next schedule orders it as usual. It fails queued checks if
-// all slots at either limit are abandoned and there is no live read at that limit to wait on.
+// prune requires mu. It drops the queued checks whose context has ended before their callers
+// have taken mu to leave: they are not read for, and their resolvers are not waiting.
+func (r *deviceCurrentReads) prune(tenant string, q *deviceCurrentQueue) {
+	live := q.waiting[:0]
+	for _, c := range q.waiting {
+		if c.ctx.Err() != nil {
+			leave(q, c)
+			continue
+		}
+		live = append(live, c)
+	}
+	clear(q.waiting[len(live):])
+	q.waiting = live
+	if len(q.waiting) == 0 {
+		q.waiting = nil
+		q.bypassed = 0
+	}
+	r.dropIdle(tenant, q)
+}
+
+// dispatch requires mu. It starts the tenant's reads that may start now. Only this tenant's
+// queue changed, and no other tenant could start a read in a free slot before it did (see
+// deviceCurrentReads), so this one passes nobody over. It fails queued checks if all slots at
+// either limit are abandoned and there is no live read at that limit to wait on.
 func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 	if q.abandoned >= r.maxPerTenant || r.abandoned >= r.maxReads {
 		for _, c := range q.waiting {
+			leave(q, c)
 			c.err = errDeviceCurrentReadsStalled
 			close(c.done)
 		}
@@ -315,33 +304,30 @@ func (r *deviceCurrentReads) dispatch(tenant string, q *deviceCurrentQueue) {
 		r.dropIdle(tenant, q)
 		return
 	}
-	now := r.now()
+	r.prune(tenant, q)
 	for r.running < r.maxReads {
-		why, ok := r.canStart(q, now)
+		why, ok := r.canStart(q)
 		if !ok {
 			break
 		}
 		r.startBatch(tenant, q, why)
 	}
-	if at, held := r.heldUntil(q); held && r.running < r.maxReads {
-		r.wakeBy(at)
-	}
 }
 
 // schedule requires mu. It hands free pod slots out one batch at a time. Each goes to a tenant
-// that can start a read: first one passed over deviceCurrentMaxBypass times, then the one with
-// the fewest reads running, and between equals the one whose oldest check asked first. Every
-// other such tenant counts the slot as passing it over. A tenant whose slots are all abandoned
-// holds no waiting checks (dispatch fails them as it stalls), so none is skipped here. With a
-// slot still free, it wakes when the earliest held batch's wait ends.
+// that can start a read, in the order goesBefore gives. Every other such tenant counts the slot
+// as passing it over. A tenant whose slots are all abandoned holds no waiting checks (dispatch
+// fails them as it stalls), so none is skipped here.
 func (r *deviceCurrentReads) schedule() {
-	now := r.now()
+	for name, q := range r.tenants {
+		r.prune(name, q)
+	}
 	for r.running < r.maxReads {
 		var tenant string
 		var next *deviceCurrentQueue
 		var why deviceCurrentReadStart
 		for name, q := range r.tenants {
-			w, ok := r.canStart(q, now)
+			w, ok := r.canStart(q)
 			if ok && (next == nil || r.goesBefore(q, next)) {
 				tenant, next, why = name, q, w
 			}
@@ -350,134 +336,30 @@ func (r *deviceCurrentReads) schedule() {
 			break
 		}
 		for _, q := range r.tenants {
-			if _, ok := r.canStart(q, now); ok && q != next {
+			if _, ok := r.canStart(q); ok && q != next {
 				q.bypassed++
 			}
 		}
 		r.startBatch(tenant, next, why)
 	}
-	if r.running >= r.maxReads {
-		return
-	}
-	var earliest time.Time
-	for _, q := range r.tenants {
-		if at, held := r.heldUntil(q); held && (earliest.IsZero() || at.Before(earliest)) {
-			earliest = at
-		}
-	}
-	if !earliest.IsZero() {
-		r.wakeBy(earliest)
-	}
 }
 
 // canStart requires mu. It reports whether the tenant can start a read now, and what lets it:
 // a check waiting, a slot of its own, and either fewer than immediateReads live reads running
-// (an abandoned read still holds its slot, but is no read to wait on), a
-// draining pod, a batch naming coalesceDevices distinct devices, or an oldest check that has
-// waited coalesceWait. The pod's limit is the caller's.
-func (r *deviceCurrentReads) canStart(q *deviceCurrentQueue, now time.Time) (deviceCurrentReadStart, bool) {
+// (an abandoned read still holds its slot, but is no read to wait on), a full batch waiting, or
+// every resolver waiting on the tenant. The pod's limit is the caller's.
+func (r *deviceCurrentReads) canStart(q *deviceCurrentQueue) (deviceCurrentReadStart, bool) {
 	switch {
 	case len(q.waiting) == 0 || q.running >= r.maxPerTenant:
 		return 0, false
 	case q.running-q.abandoned < r.immediateReads:
 		return deviceCurrentReadFirst, true
-	case r.draining:
-		return deviceCurrentReadDraining, true
-	case !r.extrasOpen():
-		return 0, false
-	case r.namesDevices(q.waiting, r.coalesceDevices):
-		return deviceCurrentReadDevices, true
-	case !now.Before(q.waiting[0].asked.Add(r.coalesceWait)):
-		return deviceCurrentReadWaited, true
+	case len(q.waiting) >= maxDeviceCurrentBatch:
+		return deviceCurrentReadFullBatch, true
+	case q.asking >= r.askers:
+		return deviceCurrentReadAllWaiting, true
 	}
 	return 0, false
-}
-
-// heldUntil requires mu. A tenant with checks waiting and a slot of its own that cannot start a
-// read only because its batch is still gathering devices is held until its oldest check has
-// waited coalesceWait; that check is first in the queue, so later checks never move it.
-func (r *deviceCurrentReads) heldUntil(q *deviceCurrentQueue) (time.Time, bool) {
-	if r.draining || len(q.waiting) == 0 || q.running >= r.maxPerTenant || q.running-q.abandoned < r.immediateReads || !r.extrasOpen() {
-		return time.Time{}, false
-	}
-	return q.waiting[0].asked.Add(r.coalesceWait), true
-}
-
-// extrasOpen requires mu. It reports whether reads past a tenant's first may start: while the
-// recent read latency is within latencyHeadroom of the lowest it reached over the last one to two
-// windows. Before any read has returned there is nothing to compare, and they may.
-func (r *deviceCurrentReads) extrasOpen() bool {
-	floor := r.latencyFloor()
-	return floor == 0 || float64(r.recent) <= float64(floor)*r.latencyHeadroom
-}
-
-func (r *deviceCurrentReads) latencyFloor() time.Duration {
-	switch {
-	case r.floorPrev == 0:
-		return r.floorNow
-	case r.floorNow == 0:
-		return r.floorPrev
-	}
-	return min(r.floorNow, r.floorPrev)
-}
-
-// observeLatency requires mu. It records how long a read took, from its start to its return.
-// The floor follows the average, not single reads, so one fast read does not close the gate.
-func (r *deviceCurrentReads) observeLatency(now time.Time, took time.Duration) {
-	took = max(took, time.Nanosecond)
-	if r.recent > 0 {
-		// One straggler (an abandoned read returning after its deadline) moves the average by
-		// at most a few reads' worth, rather than closing the gate for a hundred returns.
-		took = min(took, deviceCurrentLatencyStraggler*r.recent)
-	}
-	if r.recent == 0 {
-		r.recent = took
-	} else {
-		r.recent += (took - r.recent) / deviceCurrentLatencySmoothing
-	}
-	if r.floorSince.IsZero() || now.Sub(r.floorSince) >= deviceCurrentLatencyWindow {
-		r.floorPrev, r.floorNow, r.floorSince = r.floorNow, r.recent, now
-	} else {
-		r.floorNow = min(r.floorNow, r.recent)
-	}
-}
-
-// namesDevices reports whether the checks one batch would take name at least n distinct devices.
-func (r *deviceCurrentReads) namesDevices(waiting []*deviceCurrentCheck, n int) bool {
-	var buf [maxDeviceCurrentBatch]uint
-	seen := buf[:0]
-	for _, c := range waiting[:min(len(waiting), maxDeviceCurrentBatch)] {
-		if !slices.Contains(seen, c.id) {
-			seen = append(seen, c.id)
-			if len(seen) >= n {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// wakeBy requires mu. It makes sure the scheduler runs by at: a wake already due no later is
-// kept, and a later one is replaced. A wake that runs early finds nothing due and sets the next.
-func (r *deviceCurrentReads) wakeBy(at time.Time) {
-	if r.wake != nil && !r.dueAt.After(at) {
-		return
-	}
-	if r.wake != nil {
-		r.wake.Stop()
-	}
-	r.wakeGen++
-	gen := r.wakeGen
-	r.dueAt = at
-	r.wake = time.AfterFunc(at.Sub(r.now()), func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if gen != r.wakeGen {
-			return
-		}
-		r.wake = nil
-		r.schedule()
-	})
 }
 
 // goesBefore requires mu and two tenants that can start a read. It orders them for a free slot.
@@ -507,7 +389,6 @@ func (r *deviceCurrentReads) startBatch(tenant string, q *deviceCurrentQueue, wh
 	}
 	q.bypassed = 0
 	q.running++
-	q.devices += len(ids)
 	r.running++
 	go r.answer(tenant, q, batch, ids, why)
 }
@@ -531,7 +412,7 @@ type deviceCurrentRead struct {
 
 // readBounded fails the batch at the deadline even if the driver's context cancellation is
 // ignored. The clock also rejects an answer received after the deadline if the timer fires late.
-func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *deviceCurrentQueue, ids []uint) (map[uint]string, error) {
+func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *deviceCurrentQueue, batch []*deviceCurrentCheck, ids []uint) (map[uint]string, error) {
 	started := r.now()
 	deadline := started.Add(r.timeout)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
@@ -544,16 +425,18 @@ func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *
 		r.mu.Lock()
 		inFlight.returned = true
 		q.running--
-		q.devices -= len(ids)
 		r.running--
 		wasAbandoned := inFlight.abandoned
 		if wasAbandoned {
 			q.abandoned--
 			r.abandoned--
+		} else {
+			// Its callers are answered next: none of them is waiting any more.
+			for _, c := range batch {
+				leave(q, c)
+			}
 		}
 		r.dropIdle(tenant, q)
-		now := r.now()
-		r.observeLatency(now, now.Sub(started))
 		r.schedule()
 		r.mu.Unlock()
 
@@ -585,6 +468,9 @@ func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *
 		inFlight.abandoned = true
 		q.abandoned++
 		r.abandoned++
+		for _, c := range batch {
+			leave(q, c)
+		}
 		if r.abandoned == r.maxReads {
 			for name, waiting := range r.tenants {
 				r.dispatch(name, waiting)
@@ -610,7 +496,7 @@ func (r *deviceCurrentReads) answer(tenant string, q *deviceCurrentQueue, batch 
 		r.metrics.devices.Observe(float64(len(ids)))
 	}
 	ctx := core.WithTenant(context.WithoutCancel(batch[0].ctx), tenant)
-	tokens, err := r.readBounded(ctx, tenant, q, ids)
+	tokens, err := r.readBounded(ctx, tenant, q, batch, ids)
 	for _, c := range batch {
 		if err != nil {
 			c.err = err

@@ -592,6 +592,7 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, tenants, workers int,
 	}
 	reads := newDeviceCurrentReads(read)
 	reads.setReadCap(deviceCurrentReadCap(workers, poolSize))
+	reads.askers = workers
 	arm(reads)
 	names := make([]string, tenants)
 	for i := range names {
