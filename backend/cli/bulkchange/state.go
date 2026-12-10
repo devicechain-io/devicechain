@@ -99,8 +99,9 @@ type StateSummary struct {
 	TruncatedBuckets bool          `json:"truncatedBuckets"`
 }
 
-// State reads a fleet state summary. A server refusal keeps its code: the error starts with the
-// code exactly as served, so a script can match on it.
+// State reads a fleet state summary. A server refusal keeps its codes: the error starts with
+// them, in the order served, deduplicated and comma-joined, so a script can match on it. Only
+// codes a DeviceChain server emits are printed; userclient withholds any other.
 func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, error) {
 	vars, err := request.Variables()
 	if err != nil {
@@ -121,23 +122,23 @@ func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, er
 	return out.Summary, nil
 }
 
-// withRefusalCodes puts the codes a GraphQL refusal carried in front of its text, verbatim, in
-// the order served. An error without a code is returned unchanged.
+// withRefusalCodes puts the printable codes a GraphQL refusal carried in front of its text, in
+// the order served, deduplicated. An error that already starts that way is returned unchanged.
 func withRefusalCodes(err error) error {
-	var gql *userclient.GraphQLError
-	if !errors.As(err, &gql) {
-		return err
-	}
-	codes := make([]string, 0, len(gql.Codes))
-	for _, code := range gql.Codes {
-		if code != "" && !slices.Contains(codes, code) {
+	codes := []string{}
+	for _, code := range userclient.ShownCodes(err) {
+		if !slices.Contains(codes, code) {
 			codes = append(codes, code)
 		}
 	}
 	if len(codes) == 0 {
 		return err
 	}
-	return fmt.Errorf("%s: %w", strings.Join(codes, ","), err)
+	prefix := strings.Join(codes, ",") + ": "
+	if strings.HasPrefix(err.Error(), prefix) {
+		return err
+	}
+	return fmt.Errorf("%s%w", prefix, err)
 }
 
 // PrintState writes a summary as JSON (the served object) or as a table. The table always

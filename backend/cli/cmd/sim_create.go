@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
@@ -217,7 +219,10 @@ func runSimCreate(cmd *cobra.Command, args []string) (retErr error) {
 		}
 	}
 	if err := admin.CreateTenant(ctx, tenant, sim.TenantDisplayName(name, manifestId, tenantName), tier, shedPriority); err != nil {
-		if tierConfig == "" && strings.Contains(err.Error(), "tier not found") {
+		var refusal *userclient.GraphQLError
+		if tierConfig == "" && errors.As(err, &refusal) && slices.ContainsFunc(refusal.Messages, func(message string) bool {
+			return strings.Contains(message, "tier not found")
+		}) {
 			return fmt.Errorf("%w\ntier %q does not exist: dcctl bootstrap seeds only the platform tiers. "+
 				"Re-run with --tier-config '{\"ingestReadingsPerSecond\":100000}' (the limits the tier should hold) "+
 				"to have create make it, or name a tier that exists", err, tier)

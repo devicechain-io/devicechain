@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
 	graphql "github.com/graph-gophers/graphql-go"
 )
 
@@ -182,9 +183,11 @@ func TestStateReadsASummaryAndPrintsEveryDevice(t *testing.T) {
 	}
 }
 
-// A refusal's code is the first thing in the error, exactly as the server sent it.
+// Served codes are displayed, a code no server emits gets the generic refusal, and
+// every code remains available for matching.
 func TestStateRefusalKeepsTheServedCode(t *testing.T) {
-	for _, code := range []string{"SNAPSHOT_NOT_FOUND", "SNAPSHOT_INCOMPLETE", "GROUP_NOT_FOUND", "TARGET_TOO_LARGE", "INVALID_REQUEST", "FORBIDDEN"} {
+	const reflected = "synthetic-bearer-in-code"
+	for _, code := range []string{"SNAPSHOT_NOT_FOUND", "SNAPSHOT_INCOMPLETE", "GROUP_NOT_FOUND", "TARGET_TOO_LARGE", "INVALID_REQUEST", "FORBIDDEN", "A_CODE_THIS_BUILD_HAS_NEVER_SEEN", reflected} {
 		a := testAPI(t, servedSDL(t), func(string, map[string]any) any {
 			return map[string]any{"errors": []any{map[string]any{"message": "refused because of reasons", "extensions": map[string]any{"code": code}}}}
 		}, func() string {
@@ -192,16 +195,21 @@ func TestStateRefusalKeepsTheServedCode(t *testing.T) {
 			return servedSDL(t)
 		})
 		_, err := a.State(t.Context(), StateRequest{Snapshot: "s", By: "config-sync", First: 50})
-		if err == nil || !strings.HasPrefix(err.Error(), code+": ") || !strings.Contains(err.Error(), "refused because of reasons") {
+		want := code + ": "
+		if code == reflected || code == "A_CODE_THIS_BUILD_HAS_NEVER_SEEN" {
+			want = "userclient: GraphQL request refused"
+		}
+		if !userclient.AllHaveCode(err, code) || !strings.HasPrefix(err.Error(), want) ||
+			strings.Contains(err.Error(), "refused because of reasons") || strings.Contains(err.Error(), reflected) {
 			t.Fatalf("%s: %v", code, err)
 		}
 	}
-	// An uncoded failure is passed on as it is.
+	// An uncoded failure gets the generic refusal.
 	a := testAPI(t, servedSDL(t), func(string, map[string]any) any {
 		return map[string]any{"errors": []any{map[string]any{"message": "database is down"}}}
 	})
 	_, err := a.State(t.Context(), StateRequest{Snapshot: "s", By: "config-sync", First: 50})
-	if err == nil || !strings.HasPrefix(err.Error(), "userclient: ") || !strings.Contains(err.Error(), "database is down") {
+	if err == nil || !strings.HasPrefix(err.Error(), "userclient: GraphQL request refused (http") || strings.Contains(err.Error(), "database is down") {
 		t.Fatalf("uncoded: %v", err)
 	}
 }
@@ -235,5 +243,21 @@ func TestStateUnservedAndUpgrading(t *testing.T) {
 		if err == nil || err.Error() != want || probes != 1 || operations != map[bool]int{false: 0, true: 1}[served] {
 			t.Fatalf("served=%v err=%v probes=%d operations=%d", served, err, probes, operations)
 		}
+	}
+}
+
+// The fleet state promise scripts rely on: a refusal's error STARTS with the served codes,
+// in served order, deduplicated and comma-joined, and repeats no server text.
+func TestStateRefusalStartsWithEveryServedCodeInOrder(t *testing.T) {
+	a := testAPI(t, servedSDL(t), func(string, map[string]any) any {
+		return map[string]any{"errors": []any{
+			map[string]any{"message": "server words one", "extensions": map[string]any{"code": "SNAPSHOT_NOT_FOUND"}},
+			map[string]any{"message": "server words two", "extensions": map[string]any{"code": "GROUP_NOT_FOUND"}},
+			map[string]any{"message": "server words three", "extensions": map[string]any{"code": "SNAPSHOT_NOT_FOUND"}},
+		}}
+	})
+	_, err := a.State(t.Context(), StateRequest{Snapshot: "s", By: "config-sync", First: 50})
+	if err == nil || !strings.HasPrefix(err.Error(), "SNAPSHOT_NOT_FOUND,GROUP_NOT_FOUND: ") || strings.Contains(err.Error(), "server words") {
+		t.Fatalf("got %v", err)
 	}
 }

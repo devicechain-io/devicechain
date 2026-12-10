@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/internal/apitest"
 )
 
@@ -82,7 +83,7 @@ func TestOnlyAnAllConflictRefusalIsTolerated(t *testing.T) {
 		"a unique violation in prose only": `[{"message":"duplicate key value violates unique constraint \"x\""}]`,
 		"another code":                     `[{"message":"slow down","extensions":{"code":"THROTTLED"}}]`,
 		// One CONFLICT beside an uncoded real failure is not benign.
-		"a conflict beside a real failure": `[{"message":"m","extensions":{"code":"CONFLICT"}},{"message":"permission denied"}]`,
+		"a conflict beside a real failure": `[{"message":"peer-conflict-detail","extensions":{"code":"CONFLICT"}},{"message":"permission denied"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := addTenantAdmin(t, errs)
@@ -98,8 +99,12 @@ func TestOnlyAnAllConflictRefusalIsTolerated(t *testing.T) {
 			if jerr := json.Unmarshal([]byte(errs), &refusal); jerr != nil || len(refusal) == 0 {
 				t.Fatalf("bad fixture %s: %v", errs, jerr)
 			}
-			if !strings.Contains(err.Error(), refusal[0].Message) {
-				t.Fatalf("the returned error dropped the server's refusal %q: %v", refusal[0].Message, err)
+			var gql *userclient.GraphQLError
+			if !errors.As(err, &gql) || len(gql.Messages) == 0 || gql.Messages[0] != refusal[0].Message {
+				t.Fatalf("the returned error dropped the structured refusal: %v", err)
+			}
+			if strings.Contains(err.Error(), refusal[0].Message) {
+				t.Fatalf("the display text repeated the server's refusal: %v", err)
 			}
 		})
 	}

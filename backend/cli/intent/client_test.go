@@ -6,6 +6,7 @@ package intent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -120,12 +121,18 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 			case "field":
 				want = "this instance does not serve intents (intent field absent)"
 			case "forbidden":
-				want = "returned 403: OVER_CEILING"
+				want = "returned 403"
 			case "unconfigured":
-				want = "returned 503: mint unconfigured"
+				want = "returned 503"
 			}
 			if err == nil || !strings.Contains(err.Error(), want) || item != nil {
 				t.Fatalf("want %s, got %v / %v", want, item, err)
+			}
+			if mode == "forbidden" || mode == "unconfigured" {
+				var status *userclient.StatusError
+				if !errors.As(err, &status) || status.Body != "" || strings.Contains(err.Error(), "OVER_CEILING") || strings.Contains(err.Error(), "mint unconfigured") {
+					t.Fatalf("discovery response body reached the refusal: %v", err)
+				}
 			}
 			if mode != "dispatched-old" && operations != 0 {
 				t.Fatal("unsupported/unknown operation dispatched")
@@ -137,8 +144,25 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 	}
 }
 
+func TestIntentProbePreservesAnMFAChallenge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Error("discovery was sent before authentication")
+		}
+		_, _ = fmt.Fprint(w, `{"errors":[{"message":"reflected-private-text","extensions":{"code":"MFA_CHALLENGE","challenge":"test-challenge"}}]}`)
+	}))
+	defer srv.Close()
+
+	client := NewClient(userclient.NewTenantSession(nil, srv.URL, "u@x", "pw", "tenant"))
+	_, err := client.Probe(t.Context(), srv.URL, statusQuery, nil)
+	var mfa *userclient.MfaRequiredError
+	if !errors.As(err, &mfa) || mfa.Challenge != "test-challenge" || strings.Contains(err.Error(), "reflected-private-text") {
+		t.Fatalf("expected a safe typed MFA challenge, got %v", err)
+	}
+}
+
 // A listing must survive the largest records the platform can hold. The session
-// truncates a response at its cap before decoding it, so a page that could
+// rejects a response past its cap before decoding it, so a page that could
 // outgrow the cap would fail the command on every run, with no retry that helps.
 // "valid" serves specs the platform's own parser accepts at their largest;
 // "limit" serves the worst case the size limits allow: a spec of MaxSpecBytes

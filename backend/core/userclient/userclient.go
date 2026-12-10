@@ -29,7 +29,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,7 +217,7 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("userclient: build request: %w", err)
+		return errors.New("userclient: invalid request endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -223,16 +226,20 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 
 	resp, err := defaultHTTP(httpc).Do(req)
 	if err != nil {
-		return fmt.Errorf("userclient: call %s: %w", url, err)
+		return fmt.Errorf("userclient: call %s: %w", endpointLabel(url), safeHTTPError(err))
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return fmt.Errorf("userclient: read response: %w", err)
-	}
+	// A refusal is answered from its status alone: its body is never read into an error,
+	// so an oversized or broken one cannot turn a 401 or a 503 into a size or read error.
 	if resp.StatusCode != http.StatusOK {
-		return &StatusError{URL: url, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw)), RetryAfter: resp.Header.Get("Retry-After")}
+		// Drain a little so the connection can be reused; the bytes are discarded.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return &StatusError{URL: url, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
+	}
+	raw, err := readResponse(resp.Body, "response")
+	if err != nil {
+		return fmt.Errorf("userclient: %w", err)
 	}
 
 	var envelope struct {
@@ -248,7 +255,7 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return fmt.Errorf("userclient: decode response: %w", err)
+		return errors.New("userclient: could not decode the GraphQL response")
 	}
 	// The password was right and the account has a second factor: a typed answer carrying the
 	// challenge, not a refusal to be read from a message. Only a lone, well-formed one counts.
@@ -271,10 +278,95 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 	}
 	if out != nil && len(envelope.Data) > 0 {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {
-			return fmt.Errorf("userclient: decode data: %w", err)
+			return errors.New("userclient: could not decode the GraphQL response data")
 		}
 	}
 	return nil
+}
+
+// Read one byte past the cap to distinguish a full response from a truncated one.
+func readResponse(body io.Reader, description string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", description, safeHTTPError(err))
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, fmt.Errorf("%s exceeded %d bytes", description, maxResponseBytes)
+	}
+	return raw, nil
+}
+
+// Use only the configured origin. Paths, queries, fragments and userinfo can
+// carry credentials. A transport error can also include the peer's Location.
+func endpointLabel(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "endpoint"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// ShownCodes returns the codes of err's GraphQL refusal that are safe to print, in the
+// order served, duplicates kept: the ones a DeviceChain server emits (knownRefusalCodes).
+// A command that promises its error starts with the served codes builds that prefix from
+// these, never from Codes, which is untrusted on the wire.
+func ShownCodes(err error) []string {
+	var gql *GraphQLError
+	if !errors.As(err, &gql) {
+		return nil
+	}
+	var shown []string
+	for _, code := range gql.Codes {
+		if knownRefusalCodes[code] {
+			shown = append(shown, code)
+		}
+	}
+	return shown
+}
+
+// RedactHTTPError is for a caller that sends its own request on a session's HTTPClient
+// and prints what failed. net/http's error names the URL, a redirect's Location among
+// them, and wraps text the peer chose; this keeps the error identities a caller acts on
+// (this package's refusals, cancellation, timeouts, a refused redirect) and replaces
+// everything else with fixed text.
+func RedactHTTPError(err error) error {
+	var status *StatusError
+	var gql *GraphQLError
+	var mfa *MfaRequiredError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &status):
+		return status
+	case errors.As(err, &gql):
+		return gql
+	case errors.As(err, &mfa):
+		return mfa
+	}
+	return safeHTTPError(err)
+}
+
+type redirectRefusal string
+
+func (e redirectRefusal) Error() string { return string(e) }
+
+// Keep the error identities callers use for cancellation and retries. Use our
+// own redirect diagnostics and omit untrusted text from all other errors.
+func safeHTTPError(err error) error {
+	var redirect redirectRefusal
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.As(err, &redirect):
+		return redirect
+	case errors.As(err, &network) && network.Timeout():
+		return context.DeadlineExceeded
+	default:
+		return errors.New("HTTP exchange failed")
+	}
 }
 
 // GraphQLError is graphqlPost's answer when the server returned a GraphQL response
@@ -284,29 +376,97 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 // carried a code.
 type GraphQLError struct {
 	URL      string
-	Messages []string
+	Messages []string // untrusted; retained for protocol compatibility checks
 	Codes    []string
 }
 
-// Error is "userclient: <url>: <m1>; <m2>", the text this client has always produced.
+const graphQLRefused = "userclient: GraphQL request refused"
+
+// Only fixed text belongs in diagnostics: a server's messages are untrusted on the wire,
+// and so is a code. A code is printed only when it is one DeviceChain serves
+// (knownRefusalCodes), with fixed text where there is some; any other code gets the
+// generic refusal. The codes come first, so a script can still match them; the
+// endpoint's origin, when known, closes the line.
 func (e *GraphQLError) Error() string {
-	return fmt.Sprintf("userclient: %s: %s", e.URL, strings.Join(e.Messages, "; "))
+	var messages []string
+	for _, code := range e.Codes {
+		message := graphQLRefused
+		if fixed, ok := graphQLRefusalText[code]; ok {
+			message = fixed
+		} else if knownRefusalCodes[code] {
+			message = code + ": request refused"
+		}
+		if !slices.Contains(messages, message) {
+			messages = append(messages, message)
+		}
+	}
+	if len(messages) == 0 {
+		messages = append(messages, graphQLRefused)
+	}
+	text := strings.Join(messages, "; ")
+	if label := endpointLabel(e.URL); label != "endpoint" {
+		text += " (" + label + ")"
+	}
+	return text
 }
 
-// StatusError is graphqlPost's answer when the server replied with a status other than
-// 200: the request reached something, and it refused before any GraphQL ran. Its text is
-// the one this client has always produced, so a reader of the message sees no change; a
-// caller that must act on the STATUS asks for it here instead of parsing the text.
+// graphQLRefusalText supplies fixed descriptions for codes used by sign-in and
+// by dcctl. Keep the recognized code visible for callers that read CLI output.
+var graphQLRefusalText = map[string]string{
+	"AGENT_NOT_PERMITTED":       "AGENT_NOT_PERMITTED: agent access is not permitted",
+	"BOUNDARY_NOT_HELD":         "BOUNDARY_NOT_HELD: the instance could not verify the security boundary",
+	"CANDIDATE_TARGET_REJECTED": "CANDIDATE_TARGET_REJECTED: another intent's target could not be observed",
+	"CEILING_EXCEEDED":          "CEILING_EXCEEDED: the request exceeds the configured ceiling",
+	"CONFLICT":                  "CONFLICT: the request conflicts with existing state",
+	"CURSOR_EXPIRED":            "CURSOR_EXPIRED: the cursor has expired",
+	"DECLARED_TYPE_MISMATCH":    "DECLARED_TYPE_MISMATCH: a declared type does not match",
+	"DEPENDENCY_UNAVAILABLE":    "DEPENDENCY_UNAVAILABLE: a required service is unavailable",
+	"FORBIDDEN":                 "FORBIDDEN: permission denied",
+	"GROUP_NOT_A_DEVICE_GROUP":  "GROUP_NOT_A_DEVICE_GROUP: the group contains resources other than devices",
+	"GROUP_NOT_FOUND":           "GROUP_NOT_FOUND: the requested group was not found",
+	"GROUP_NOT_PUBLISHED":       "GROUP_NOT_PUBLISHED: the requested group has not been published",
+	"GROUP_NOT_VERSIONED":       "GROUP_NOT_VERSIONED: the group does not have versions",
+	"GROUP_VERSION_NOT_FOUND":   "GROUP_VERSION_NOT_FOUND: the requested group version was not found",
+	"INVALID_REQUEST":           "INVALID_REQUEST: the request is invalid",
+	"INVALID_SPEC":              "INVALID_SPEC: the specification is invalid",
+	"INVALID_WINDOW":            "INVALID_WINDOW: the requested time window is invalid",
+	"KEY_UNDECLARED":            "KEY_UNDECLARED: the key is not declared",
+	codeMfaChallenge:            "MFA_CHALLENGE: a second-factor challenge is required",
+	"MFA_CHALLENGE_EXPIRED":     "MFA_CHALLENGE_EXPIRED: sign in again for a new second-factor challenge",
+	"MFA_ENROLLMENT_REQUIRED":   "MFA_ENROLLMENT_REQUIRED: enroll a second factor",
+	"MFA_REQUIRED":              "MFA_REQUIRED: a second factor is required",
+	"NOT_FOUND":                 "NOT_FOUND: the requested resource was not found",
+	"NOT_IN_STATE":              "NOT_IN_STATE: the resource is in the wrong state for this operation",
+	"OVERLAPPING_INTENT":        "OVERLAPPING_INTENT: another intent overlaps this target",
+	"QUOTA_EXCEEDED":            "QUOTA_EXCEEDED: the request exceeds the quota",
+	"REFERENCE_VIOLATION":       "REFERENCE_VIOLATION: the resource is still referenced",
+	"SCOPED_MEMBER_REFUSED":     "SCOPED_MEMBER_REFUSED: tenant-wide authority is required",
+	"SECOND_FACTOR_REQUIRED":    "SECOND_FACTOR_REQUIRED: a second factor is required",
+	"SECRET_RESUPPLY_REQUIRED":  "SECRET_RESUPPLY_REQUIRED: supply the credential again",
+	"SNAPSHOT_INCOMPLETE":       "SNAPSHOT_INCOMPLETE: the requested snapshot is incomplete",
+	"SNAPSHOT_NOT_FOUND":        "SNAPSHOT_NOT_FOUND: the requested snapshot was not found",
+	"STEP_UP_REQUIRED":          "STEP_UP_REQUIRED: sign in with a fresh second factor",
+	"STORED_SPEC_INVALID":       "STORED_SPEC_INVALID: a stored specification is invalid",
+	"TARGET_REJECTED":           "TARGET_REJECTED: the target could not be observed",
+	"TARGET_TOO_LARGE":          "TARGET_TOO_LARGE: the target contains too many devices",
+	"TENANT_DELETED":            "TENANT_DELETED: the tenant was deleted",
+	"THROTTLED":                 "THROTTLED: retry later",
+	"TOKEN_QUARANTINED":         "TOKEN_QUARANTINED: the device token is quarantined",
+	"UNAUTHENTICATED":           "UNAUTHENTICATED: sign-in is required",
+	"WINDOW_TOO_LARGE":          "WINDOW_TOO_LARGE: the requested time window is too large",
+}
+
+// StatusError carries the HTTP status and optional retry metadata when a request
+// receives a non-200 response.
 type StatusError struct {
 	URL        string
 	StatusCode int
-	Body       string // the response body, trimmed
+	Body       string // retained for source compatibility; client errors leave it empty
 	RetryAfter string // the optional Retry-After response header
 }
 
-// Error is "userclient: <url> returned <code>: <body>".
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("userclient: %s returned %d: %s", e.URL, e.StatusCode, e.Body)
+	return fmt.Sprintf("userclient: %s returned %d", endpointLabel(e.URL), e.StatusCode)
 }
 
 // IsUnauthorized reports whether err's chain holds a *StatusError whose status is 401:
@@ -366,7 +526,7 @@ var sharedTransport = httptransport.New()
 // ever be reused and every request would open a connection.
 var defaultClient = &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: sameHostRedirect}
 
-// sameHostRedirect is the redirect policy filled in on any client that states none. It
+// sameHostRedirect is the shared redirect policy. It
 // follows a redirect only while it stays on the hostname the request was first sent to,
 // and caps the chain as net/http's default would.
 //
@@ -388,13 +548,13 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 		return nil
 	}
 	if origin := via[0].URL.Hostname(); !strings.EqualFold(req.URL.Hostname(), origin) {
-		return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s", origin, req.URL.Host)
+		return redirectRefusal("refusing to follow a redirect to a different hostname")
 	}
 	if err := refuseTLSDowngrade(req, via); err != nil {
 		return err
 	}
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)
+		return redirectRefusal(fmt.Sprintf("stopped after %d redirects", maxRedirects))
 	}
 	return nil
 }
@@ -410,30 +570,18 @@ func refuseTLSDowngrade(req *http.Request, via []*http.Request) error {
 	}
 	for _, prev := range via {
 		if strings.EqualFold(prev.URL.Scheme, "https") {
-			return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s: it leaves TLS",
-				prev.URL.Redacted(), req.URL.Redacted())
+			return redirectRefusal("refusing to follow a redirect because it leaves TLS")
 		}
 	}
 	return nil
 }
 
-// defaultHTTP returns the client a call should run on: the package default when httpc
-// is nil, otherwise httpc — with a copy taken to fill in anything it left unstated.
-//
-// All three fill-ins close the same kind of hole, where an unset field does not mean "no
-// policy" but "inherit a policy nobody chose". A nil Transport means
-// http.DefaultTransport, with the process-wide proxy and pool above. A zero Timeout
-// means no deadline at all, which the sessions make worse: they renew tokens on a
-// detached context, so a caller that passes a client with Timeout 0 gets a login with
-// neither a deadline nor a cancellation path. A nil CheckRedirect means net/http's
-// follow-anywhere policy; see sameHostRedirect. A caller's own policy, whatever it is, is
-// kept. The caller's own client is never mutated.
+// defaultHTTP supplies the shared transport and timeout when unset. CheckRedirect
+// always enforces the shared checks before applying a caller's policy. Copy the
+// caller's client so its settings and policy are left intact.
 func defaultHTTP(httpc *http.Client) *http.Client {
 	if httpc == nil {
 		return defaultClient
-	}
-	if httpc.Transport != nil && httpc.Timeout != 0 && httpc.CheckRedirect != nil {
-		return httpc
 	}
 	c := *httpc
 	if c.Transport == nil {
@@ -442,8 +590,19 @@ func defaultHTTP(httpc *http.Client) *http.Client {
 	if c.Timeout == 0 {
 		c.Timeout = requestTimeout
 	}
-	if c.CheckRedirect == nil {
-		c.CheckRedirect = sameHostRedirect
+	policy := c.CheckRedirect
+	c.CheckRedirect = sameHostRedirect
+	if policy != nil {
+		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if err := sameHostRedirect(req, via); err != nil {
+				return err
+			}
+			err := policy(req, via)
+			if err != nil && err != http.ErrUseLastResponse {
+				return redirectRefusal("refusing to follow a redirect under the client's policy")
+			}
+			return err
+		}
 	}
 	return &c
 }

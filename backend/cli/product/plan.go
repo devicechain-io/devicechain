@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -229,7 +230,7 @@ const ruleDoor = "PRODUCT_AS_CODE"
 func (pl *planner) sendRule(ctx context.Context, doc string, vars map[string]any) error {
 	err := pl.send(ctx, pl.ep.DeviceManagement, doc, vars)
 	var unsupported *userclient.UnsupportedFeatureError
-	if err == nil || !errors.As(err, &unsupported) || !strings.Contains(unsupported.Detail, "authoredVia") {
+	if err == nil || !errors.As(err, &unsupported) || !slices.ContainsFunc(unsupported.Messages, func(m string) bool { return strings.Contains(m, "authoredVia") }) {
 		return err
 	}
 	request, ok := vars["request"].(map[string]any)

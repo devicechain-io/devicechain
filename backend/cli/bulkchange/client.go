@@ -59,15 +59,16 @@ func (c *sessionClient) StepUp(ctx context.Context) error {
 func (c *sessionClient) ServesType(ctx context.Context, endpoint, typeName string) (bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodOptions, endpoint, nil)
 	if err != nil {
-		return false, err
+		return false, errors.New("invalid schema capability probe endpoint")
 	}
 	request.Header.Set("Accept", "application/vnd.devicechain.schema+json")
 	httpc := c.HTTPClient(endpoint)
 	// Probe this exact endpoint. A redirect cannot establish its capabilities.
 	httpc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// Every failure below is printed, so none repeats what the peer sent.
 	response, err := httpc.Do(request)
 	if err != nil {
-		return false, err
+		return false, userclient.RedactHTTPError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -76,7 +77,7 @@ func (c *sessionClient) ServesType(ctx context.Context, endpoint, typeName strin
 	const maxSchemaBytes = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxSchemaBytes+1))
 	if err != nil {
-		return false, err
+		return false, userclient.RedactHTTPError(err)
 	}
 	if len(raw) > maxSchemaBytes {
 		return false, fmt.Errorf("schema capability probe exceeded %d bytes", maxSchemaBytes)
@@ -86,14 +87,14 @@ func (c *sessionClient) ServesType(ctx context.Context, endpoint, typeName strin
 		Schema string `json:"schema"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return false, err
+		return false, errors.New("could not decode the schema capability manifest")
 	}
 	if manifest.Format != 1 || strings.TrimSpace(manifest.Schema) == "" {
 		return false, fmt.Errorf("unsupported or empty schema capability format %d", manifest.Format)
 	}
 	schema, err := graphql.ParseSchema(manifest.Schema, nil, graphql.UseStringDescriptions())
 	if err != nil {
-		return false, err
+		return false, errors.New("the instance served an invalid schema contract")
 	}
 	return schema.AST().Types[typeName] != nil, nil
 }

@@ -457,7 +457,7 @@ func TestIntentWriteRefusesBeforeSession(t *testing.T) {
 	}
 }
 
-// A refusal is the command's whole answer: the server's code and words as the error,
+// A refusal is the command's whole answer: the recognized code and fixed text as the error,
 // nothing on stdout, and for a CONFLICT no second attempt.
 func TestIntentWriteRefusalIsPrintedOnce(t *testing.T) {
 	old := intentSession
@@ -486,8 +486,8 @@ func TestIntentWriteRefusalIsPrintedOnce(t *testing.T) {
 				}}, "automation", nil
 			}
 			out, err := executeIntent(t, tc.args...)
-			if out != "" || err == nil || !strings.HasPrefix(err.Error(), tc.code+": ") || !strings.Contains(err.Error(), "the server's own words") {
-				t.Fatalf("refusal not printed verbatim: %q / %v", out, err)
+			if out != "" || err == nil || !strings.HasPrefix(err.Error(), tc.code+": ") || strings.Contains(err.Error(), "the server's own words") {
+				t.Fatalf("expected a safe coded refusal: %q / %v", out, err)
 			}
 			if mutations != 1 {
 				t.Fatalf("%d mutations sent for one refusal", mutations)

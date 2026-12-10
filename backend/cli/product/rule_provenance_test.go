@@ -76,7 +76,8 @@ func (o *olderInstance) Query(ctx context.Context, endpoint, query string, vars 
 			for _, e := range errs {
 				messages = append(messages, e.Message)
 			}
-			return &userclient.UnsupportedFeatureError{Detail: strings.Join(messages, "; ")}
+			// userclient keeps the validator text out of Detail (it can quote a variable).
+			return &userclient.UnsupportedFeatureError{Detail: "this GraphQL operation", Messages: messages}
 		}
 	}
 	return o.fakeTenant.Query(ctx, endpoint, query, vars, out)
@@ -134,7 +135,7 @@ func TestProductApplyRuleDoorRetryIsNarrow(t *testing.T) {
 	calls := 0
 	pl := &planner{c: clientFunc(func(vars map[string]any) error {
 		calls++
-		return &userclient.UnsupportedFeatureError{Detail: `In field "scope": Unknown field.`}
+		return &userclient.UnsupportedFeatureError{Detail: "this GraphQL operation", Messages: []string{`In field "scope": Unknown field.`}}
 	}), ep: ep()}
 	err := pl.sendRule(context.Background(), mCreateRule, map[string]any{"request": map[string]any{"authoredVia": ruleDoor}})
 	var unsupported *userclient.UnsupportedFeatureError

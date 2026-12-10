@@ -308,7 +308,7 @@ func TestConflictIsPrintedNotRetried(t *testing.T) {
 			f.refuse = &userclient.GraphQLError{Messages: []string{"the draft of intent harbor-mode changed since it was read; re-read it and edit again"}, Codes: []string{"CONFLICT"}}
 			reads := map[string]int{"replaceIntentDraft": 1, "publishIntent": 1}[field]
 			got, err := run(&API{Client: f})
-			if got != nil || err == nil || !strings.HasPrefix(err.Error(), "CONFLICT: ") || !strings.Contains(err.Error(), "changed since it was read") {
+			if got != nil || err == nil || !strings.HasPrefix(err.Error(), "CONFLICT: ") || strings.Contains(err.Error(), "changed since it was read") {
 				t.Fatalf("conflict not printed: %+v %v", got, err)
 			}
 			if len(f.mutations) != 1 || f.reads != reads {
@@ -318,9 +318,8 @@ func TestConflictIsPrintedNotRetried(t *testing.T) {
 	}
 }
 
-// Every code the area refuses with reaches the caller as the server wrote it, with
-// its message, on every write.
-func TestEveryRefusalCodePassesThroughVerbatim(t *testing.T) {
+// Known codes select fixed diagnostics. Unknown codes remain available for matching.
+func TestEveryRefusalCodeRemainsAvailable(t *testing.T) {
 	codes := []string{"INVALID_SPEC", "CONFLICT", "OVERLAPPING_INTENT", "TARGET_REJECTED", "CANDIDATE_TARGET_REJECTED", "KEY_UNDECLARED", "DECLARED_TYPE_MISMATCH",
 		"CEILING_EXCEEDED", "QUOTA_EXCEEDED", "DEPENDENCY_UNAVAILABLE", "AGENT_NOT_PERMITTED", "NOT_IN_STATE", "BOUNDARY_NOT_HELD", "STORED_SPEC_INVALID",
 		"TENANT_DELETED", "NOT_FOUND", "A_CODE_THIS_BUILD_HAS_NEVER_SEEN"}
@@ -332,8 +331,13 @@ func TestEveryRefusalCodePassesThroughVerbatim(t *testing.T) {
 			f.refuse = refused
 			got, err := run(&API{Client: f})
 			var gql *userclient.GraphQLError
-			if got != nil || err == nil || !strings.HasPrefix(err.Error(), code+": ") || !strings.Contains(err.Error(), "the server's own words for "+code) {
-				t.Fatalf("%s %s: refusal rewritten: %+v %v", field, code, got, err)
+			want := code + ": "
+			if code == "A_CODE_THIS_BUILD_HAS_NEVER_SEEN" {
+				want = "userclient: GraphQL request refused"
+			}
+			if got != nil || err == nil || !strings.HasPrefix(err.Error(), want) ||
+				strings.Contains(err.Error(), refused.Messages[0]) || !userclient.AllHaveCode(err, code) {
+				t.Fatalf("%s %s: expected a safe refusal: %+v %v", field, code, got, err)
 			}
 			if !asGraphQL(err, &gql) || gql != refused {
 				t.Fatalf("%s %s: the server's error is no longer in the chain", field, code)
@@ -453,6 +457,19 @@ func TestWritesHonourSupport(t *testing.T) {
 		_, err := (&API{Client: f, Endpoint: "automation"}).Create(t.Context(), mustFile(t))
 		if err == nil || err.Error() != tc.want || f.queries != 0 {
 			t.Fatalf("want %q with nothing dispatched, got %v (%d dispatched)", tc.want, err, f.queries)
+		}
+	}
+}
+
+// The intent commands' promise: a refusal's error STARTS with the served codes, in served
+// order, joined by "; " as before, and repeats no server text.
+func TestRefusalStartsWithEveryServedCodeInOrder(t *testing.T) {
+	for field, run := range verbs(mustFile(t)) {
+		f := newWriteFake(t)
+		f.refuse = &userclient.GraphQLError{Messages: []string{"server words one", "server words two"}, Codes: []string{"OVERLAPPING_INTENT", "CONFLICT"}}
+		_, err := run(&API{Client: f})
+		if err == nil || !strings.HasPrefix(err.Error(), "OVERLAPPING_INTENT; CONFLICT: ") || strings.Contains(err.Error(), "server words") {
+			t.Fatalf("%s: got %v", field, err)
 		}
 	}
 }

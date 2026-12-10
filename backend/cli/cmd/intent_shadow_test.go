@@ -177,7 +177,7 @@ func TestIntentShadowReportOpenEndAndRefusals(t *testing.T) {
 			}, "shadow-report", "lamps", "--from", tc.from, "--to", tc.to)
 			require.ErrorContains(t, err, tc.want)
 			require.ErrorContains(t, err, tc.code)
-			require.ErrorContains(t, err, "server detail")
+			require.NotContains(t, err.Error(), "server detail")
 			require.Empty(t, out)
 		})
 	}

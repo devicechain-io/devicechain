@@ -19,9 +19,11 @@ import (
 )
 
 func TestProductRotateIntegrationToken(t *testing.T) {
-	for _, serverError := range []string{"", "unknown integration", "forbidden", "connection refused", "empty issued token"} {
+	for _, serverError := range []string{"", "unknown integration", "forbidden", "connection refused", "empty issued token", "identity token in HTTP error", "identity token in GraphQL error"} {
 		t.Run("server="+serverError, func(t *testing.T) {
 			const issued = "one-time-bearer-secret"
+			const identity = "synthetic-select-tenant-identity"
+			echoIdentity := strings.HasPrefix(serverError, "identity token in ")
 			calls := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if apitest.ServeCapabilities(t, w, r) {
@@ -37,8 +39,20 @@ func TestProductRotateIntegrationToken(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.Contains(body.Query, "login("):
-					fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q}}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+					fmt.Fprintf(w, `{"data":{"login":{"identityToken":%q,"expiresAt":%q}}}`, identity, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 				case strings.Contains(body.Query, "selectTenant("):
+					if echoIdentity {
+						echo, _ := body.Variables["identityToken"].(string)
+						if echo != identity {
+							t.Error("selectTenant did not send the identity token")
+						}
+						if serverError == "identity token in HTTP error" {
+							http.Error(w, echo, http.StatusBadGateway)
+						} else {
+							fmt.Fprintf(w, `{"errors":[{"message":%q}]}`, echo)
+						}
+						return
+					}
 					fmt.Fprintf(w, `{"data":{"selectTenant":{"accessToken":"tenant-access","expiresAt":%q}}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 				default:
 					calls++
@@ -61,6 +75,9 @@ func TestProductRotateIntegrationToken(t *testing.T) {
 			}))
 			defer srv.Close()
 			wantCalls := 1
+			if echoIdentity {
+				wantCalls = 0
+			}
 			if serverError == "connection refused" {
 				srv.Close()
 				wantCalls = 0
@@ -87,10 +104,23 @@ func TestProductRotateIntegrationToken(t *testing.T) {
 			root.SetArgs([]string{"product", "rotate-integration-token", "lorawan", "--server", strings.TrimPrefix(srv.URL, "http://"), "--tenant", "tenant", "--email", "operator@example.com", "--password", "pw"})
 			err := root.Execute()
 			if serverError != "" {
-				// The dial error's wording is the OS's ("connection refused" on Linux,
-				// "actively refused" on Windows), so that case asserts only the failure.
-				if err == nil || (serverError != "connection refused" && !strings.Contains(err.Error(), serverError)) || stdout.Len() != 0 {
-					t.Fatalf("want server error and empty stdout: err=%v stdout=%q", err, stdout.String())
+				want := "GraphQL request refused"
+				switch serverError {
+				case "connection refused":
+					want = "HTTP exchange failed"
+				case "empty issued token":
+					want = "empty issued token"
+				case "identity token in HTTP error":
+					want = "returned 502"
+				}
+				if err == nil || !strings.Contains(err.Error(), want) || stdout.Len() != 0 {
+					t.Fatalf("want %q and empty stdout: err=%v stdout=%q", want, err, stdout.String())
+				}
+				if want == "GraphQL request refused" && strings.Contains(err.Error(), serverError) {
+					t.Fatalf("error repeated response text: %v", err)
+				}
+				if echoIdentity && (strings.Contains(err.Error(), identity) || strings.Contains(stderr.String(), identity) || !strings.Contains(stderr.String(), want)) {
+					t.Fatalf("expected a safe identity exchange refusal on stderr, got %v / %q", err, stderr.String())
 				}
 			} else {
 				if err != nil || stdout.String() != issued+"\n" {

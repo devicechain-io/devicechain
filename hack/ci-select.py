@@ -222,6 +222,8 @@ READERS = [
         "backend/**/*.go",
         "backend/**/genqlient-*.graphql",
     ], NONTEST, "graphql/client_documents_cost_test.go, client_documents_previous_release_test.go, cost_test.go:421"),
+    # refusal_codes_test.go: every extensions.code the services emit must be in knownRefusalCodes.
+    ("backend/core", "userclient", ["backend/services/**/*.go"], NONTEST, "userclient/refusal_codes_test.go:23"),
     ("backend/core", "rdb/partialupdatetest", ["backend/services/*/model/*.go", "backend/services/*/model/*/*.go"], NONTEST, "rdb/partialupdatetest/savescan_test.go:133"),
     ("backend/core", "config", [
         "deploy/opentofu/modules/traefik/main.tf",
