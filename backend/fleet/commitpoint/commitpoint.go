@@ -125,6 +125,9 @@ func (c *Committer) Approve(ctx context.Context, project, operation string, a Ap
 	if c.issuer == "" || a.Approver.Issuer != c.issuer {
 		return fmt.Errorf("%w: the approver is not signed in with the provider's issuer", ErrInvalid)
 	}
+	if c.standing == nil {
+		return fmt.Errorf("%w: no standing client is configured, so no approval is taken", ErrInvalid)
+	}
 	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		op, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
@@ -211,21 +214,27 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 		return Result{}, err
 	}
 
-	// Standing is asked before any lock is taken.
+	// Standing is asked before any lock is taken, unless the request's own wait has already
+	// ended: an operation past its deadline is ended inside the transaction without an answer,
+	// so a standing outage never keeps it occupying its instance.
 	asked := c.now()
-	var approvers []Session
-	for _, a := range approvals {
-		approvers = append(approvers, a.session())
+	approverStanding, requesterStanding, lease := map[Session]bool{}, map[Session]bool{}, asked
+	if !overdue(op, asked) {
+		var approvers []Session
+		for _, a := range approvals {
+			approvers = append(approvers, a.session())
+		}
+		var detail string
+		approverStanding, detail = c.ask(ctx, approvers, terms.Approvers.Authorities)
+		if detail != "" {
+			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
+		}
+		requesterStanding, detail = c.ask(ctx, []Session{op.Requester}, nil)
+		if detail != "" {
+			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
+		}
+		lease = asked.Add(c.answerLife)
 	}
-	approverStanding, detail := c.ask(ctx, approvers, terms.Approvers.Authorities)
-	if detail != "" {
-		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
-	}
-	requesterStanding, detail := c.ask(ctx, []Session{op.Requester}, nil)
-	if detail != "" {
-		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
-	}
-	lease := asked.Add(c.answerLife)
 	if c.asked != nil {
 		c.asked()
 	}
@@ -245,14 +254,12 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 		if err != nil {
 			return err
 		}
-		grants, err := readGrants(tx, project, terms.Approvers.Authorities[0])
+		grants, err := readGrants(tx, project, c.issuer, terms.Approvers.Authorities[0])
 		if err != nil {
 			return err
 		}
 		now := c.now()
-		// Terms nobody approved never end the operation: the caller supplies them.
-		approvedTerms := len(approvals) > 0
-		if locked.ExpiresAt != nil && !now.Before(*locked.ExpiresAt) {
+		if overdue(locked, now) {
 			d := approval.Decision{Outcome: approval.Refuse, Code: approval.CodeEnvelopeExpired,
 				Detail: "the request's wait for approval ended"}
 			result.Decision = d
@@ -267,6 +274,9 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			Grantee: truth(requesterStanding[op.Requester]), LeaseDeadline: lease}
 		env := approval.Envelope{Terms: terms, State: approval.StateApproved}
 		rows := map[approval.ApproverKey]approvalRow{}
+		// Terms the caller supplies end the operation only when an approver who stands and holds
+		// the authority approved them: terms nobody eligible approved never end a request.
+		approvedTerms := false
 		for _, a := range approvals {
 			s := a.session()
 			stands, asked := approverStanding[s]
@@ -285,7 +295,9 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 				return nil
 			}
 			rows[key] = a
-			ans.Approvers[key] = truth(stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}])
+			holds := stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}]
+			approvedTerms = approvedTerms || holds
+			ans.Approvers[key] = truth(holds)
 			env.Approvals = append(env.Approvals, a.approval())
 		}
 		d := stepapproval.Evaluate(env, locked.Instance, ans, eff, now)
@@ -305,7 +317,7 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			}
 			// Checked again once written, on a fresh clock: a decision whose deadline passed while
 			// it was written is not committed.
-			if !c.now().Before(d.Deadline) {
+			if later := c.now(); !later.Before(d.Deadline) || overdue(locked, later) {
 				return errLapsed
 			}
 			result.Dispatch = dispatch
@@ -542,12 +554,12 @@ type identity struct{ Issuer, Subject, Incarnation string }
 
 // readGrants returns the identities of the project holding authority, sharing their grant rows
 // until the commit ends.
-func readGrants(tx *gorm.DB, project, authority string) (map[identity]bool, error) {
+func readGrants(tx *gorm.DB, project, issuer, authority string) (map[identity]bool, error) {
 	// The rows counted are the rows locked: a revocation either commits before the lock is
 	// granted, and its row is not returned, or waits for this commit to end.
 	var rows []identity
 	err := tx.Raw(`SELECT issuer, subject, incarnation FROM provider_project_grants
-		WHERE project_id = ? AND permission = ? FOR SHARE`, project, authority).Scan(&rows).Error
+		WHERE project_id = ? AND issuer = ? AND permission = ? FOR SHARE`, project, issuer, authority).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -567,6 +579,11 @@ func truth(b bool) approval.Truth {
 		return approval.Yes
 	}
 	return approval.No
+}
+
+// overdue reports whether op's journalled wait in its state has ended at now.
+func overdue(op opjournal.Operation, now time.Time) bool {
+	return op.ExpiresAt != nil && !now.Before(*op.ExpiresAt)
 }
 
 // notWaiting is the refusal for an operation no longer waiting for approval, by why it is not.

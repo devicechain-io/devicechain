@@ -265,13 +265,23 @@ func TestFleetPGCommitTwoReplicasAdmitOne(t *testing.T) {
 	var wg sync.WaitGroup
 	// Every replica has its answers before any begins its transaction, so all of them pass the
 	// unlocked state check and contend for the operation's lock.
+	// A replica that never reaches the barrier fails the test instead of hanging it.
 	var answered sync.WaitGroup
 	answered.Add(replicas)
+	all := make(chan struct{})
+	go func() { answered.Wait(); close(all) }()
 	for i := range replicas {
 		db := f.env.ConnectArea(t, "fleet")
 		require.NoError(t, db.Exec(`SELECT 1`).Error)
 		c := f.committer(db)
-		c.asked = func() { answered.Done(); answered.Wait() }
+		c.asked = func() {
+			answered.Done()
+			select {
+			case <-all:
+			case <-time.After(20 * time.Second):
+				t.Error("a replica never reached the barrier")
+			}
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -431,17 +441,56 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 		f.clock = t0.Add(time.Minute)
 		f.approve(t, bob)
 		f.clock = deadline
+		// Ended without asking standing, so an outage cannot keep it occupying its instance.
+		f.standing.err = errors.New("connection refused")
 		expectDecision(t, f.commit(t), approval.Refuse, approval.CodeEnvelopeExpired)
 		require.Equal(t, opjournal.StateExpired, f.state(t))
+		require.Empty(t, f.standing.asked)
 		require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_dispatches`))
 		expectDecision(t, f.commit(t), approval.Refuse, approval.CodeEnvelopeExpired)
 
-		// Control: just before the deadline it admits.
+		// A commit that reaches the deadline while it writes its dispatch is rolled back.
 		g := setupExpiring(t, "Upgrade", &deadline)
 		g.clock = t0.Add(time.Minute)
 		g.approve(t, bob)
 		g.clock = deadline.Add(-time.Microsecond)
+		g.c.written = func() { g.clock = deadline }
+		expectDecision(t, g.commit(t), approval.Refuse, approval.CodeAuthorityUnavailable)
+		g.requireNothingDispatched(t)
+
+		// Control: just before the deadline it admits.
+		g.c.written = nil
+		g.clock = deadline.Add(-time.Microsecond)
 		expectDecision(t, g.commit(t), approval.Admit, "")
+	})
+
+	// Terms approved only by a sign-in without the authority are not terms anyone eligible
+	// approved: they never end the request, while the same terms approved by an eligible
+	// approver do.
+	t.Run("terms approved only by the ineligible do not end the operation", func(t *testing.T) {
+		f := setup(t, "Upgrade")
+		other := f.terms
+		other.Version = 2
+		digest, err := approval.Digest(other)
+		require.NoError(t, err)
+		f.clock = t0.Add(time.Minute)
+		stepUp := f.clock.Add(-30 * time.Second)
+		require.NoError(t, f.c.Approve(context.Background(), "project-a", f.op.ID,
+			Approval{Approver: cy, TermsDigest: digest, StepUpAt: &stepUp}))
+		f.clock = other.Expiry.ExpiresAt.Add(time.Second)
+		r, err := f.c.Commit(context.Background(), "project-a", f.op.ID, other, eff)
+		require.NoError(t, err)
+		expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+		f.requireNothingDispatched(t)
+
+		f.clock = t0.Add(time.Minute)
+		require.NoError(t, f.c.Approve(context.Background(), "project-a", f.op.ID,
+			Approval{Approver: bob, TermsDigest: digest, StepUpAt: &stepUp}))
+		f.clock = other.Expiry.ExpiresAt.Add(time.Second)
+		r, err = f.c.Commit(context.Background(), "project-a", f.op.ID, other, eff)
+		require.NoError(t, err)
+		expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+		require.Equal(t, opjournal.StateExpired, f.state(t))
 	})
 }
 
@@ -460,6 +509,9 @@ func TestFleetPGCommitSoleAdmin(t *testing.T) {
 	f := setup(t, "Upgrade")
 	require.NoError(t, f.db.Exec(`DELETE FROM provider_project_grants`).Error)
 	grant(t, f.db, ada, stepapproval.AuthorityApprove)
+	// A grant under another issuer is not an eligible approver of this provider's.
+	grant(t, f.db, Session{Issuer: "https://other.example", Subject: "eve", Incarnation: "inc-5", Sid: "sid-5"},
+		stepapproval.AuthorityApprove)
 	selfApprove(t, f)
 	expectDecision(t, f.commit(t), approval.Admit, "")
 
@@ -511,7 +563,17 @@ func TestFleetPGCommitDestructiveNeedsTwo(t *testing.T) {
 	expectDecision(t, f.commit(t), approval.Refuse, approval.CodeNotApproved)
 	f.requireNothingDispatched(t)
 
-	// bob's approval grant is the routine one only: two destructive approvers are bob and cy.
+	// The routine authority is not the destructive one: bob holds only the routine grant here.
+	f = setup(t, "Teardown")
+	f.clock = t0.Add(time.Minute)
+	grant(t, f.db, cy, stepapproval.AuthorityApproveDestructive)
+	f.approve(t, bob)
+	f.approve(t, cy)
+	f.clock = f.clock.Add(time.Minute)
+	expectDecision(t, f.commit(t), approval.Refuse, approval.CodeAuthorityRevoked)
+	f.requireNothingDispatched(t)
+
+	// Two approvers holding the destructive authority, bob and cy, admit.
 	f = setup(t, "Teardown")
 	f.clock = t0.Add(time.Minute)
 	approveAll(t, f, bob, cy)
@@ -552,6 +614,7 @@ func TestFleetPGApproveRefusals(t *testing.T) {
 	foreign := Session{Issuer: "https://other.example", Subject: "bob", Incarnation: "inc-7", Sid: "sid-9"}
 	require.ErrorIs(t, f.c.Approve(ctx, "project-a", f.op.ID, Approval{Approver: foreign, TermsDigest: f.digest}), ErrInvalid)
 	require.ErrorIs(t, New(f.db, "", f.standing).Approve(ctx, "project-a", f.op.ID, Approval{Approver: bob, TermsDigest: f.digest}), ErrInvalid)
+	require.ErrorIs(t, New(f.db, issuer, nil).Approve(ctx, "project-a", f.op.ID, Approval{Approver: bob, TermsDigest: f.digest}), ErrInvalid)
 	// Idempotent per approver session and terms.
 	f.approve(t, bob)
 	f.approve(t, bob)

@@ -6,11 +6,16 @@
 package schema
 
 import (
+	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-fleet/opjournal"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 )
@@ -61,7 +66,28 @@ func TestFleetPGInstanceDispatchReplaysAfterPartialFailure(t *testing.T) {
 	for _, o := range objects {
 		require.True(t, present(o), "%s %s after the replay", o.kind, o.name)
 	}
-	// The restored guards guard: a statement trigger refuses even when no row is touched.
+	// The restored guards guard: a statement trigger refuses even when no row is touched, and an
+	// operation entering DISPATCHED without its record does not commit.
 	refuse(t, db, "not permitted", `TRUNCATE provider_instance_operation_approvals`)
 	refuse(t, db, "not permitted", `TRUNCATE provider_instance_operation_dispatches`)
+	mustExec(t, db, `INSERT INTO provider_projects (id) VALUES ('project-a')`)
+	mustExec(t, db, `INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid) VALUES ('c1', 'project-a', 'e1')`)
+	mustExec(t, db, `INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name)
+		VALUES ('i1', 'project-a', 'c1', 'e1', 'one')`)
+	journal := opjournal.New(db)
+	op, err := journal.Request(context.Background(), opjournal.NewOperation{Project: "project-a", Instance: "i1",
+		Action: "Upgrade", Request: json.RawMessage(`{}`), RequestID: "req-1",
+		Requester: opjournal.Actor{Issuer: "i", Subject: "s", Incarnation: "n", Sid: "d"}})
+	require.NoError(t, err)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		j := opjournal.New(tx)
+		if _, err := j.TransitionIn(tx, opjournal.Change{Project: "project-a", Operation: op.ID,
+			From: opjournal.StateRequested, To: opjournal.StateApproved}); err != nil {
+			return err
+		}
+		_, err := j.TransitionIn(tx, opjournal.Change{Project: "project-a", Operation: op.ID,
+			From: opjournal.StateApproved, To: opjournal.StateDispatched})
+		return err
+	})
+	require.ErrorContains(t, err, "no dispatch record")
 }
