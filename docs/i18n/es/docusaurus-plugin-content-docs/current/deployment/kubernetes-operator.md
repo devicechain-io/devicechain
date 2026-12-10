@@ -214,8 +214,8 @@ eliminar: aprobar de nuevo la misma versión con los mismos digests no cambia na
 digests distintos se rechaza. Para empezar de cero, cancela el registro y vuelve a registrar.
 Volver a registrar conserva las aprobaciones.
 
-Los ejecutores anteriores a 1.16 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
-Un registro hecho con un `dcctl` 1.16 declara el protocolo 2, así que una imagen de ejecutor
+Los ejecutores anteriores a 1.15 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
+Un registro hecho con un `dcctl` 1.15 declara el protocolo 2, así que una imagen de ejecutor
 anterior lo marca `ProtocolUnsupported` y no decide nada; registra la imagen de ejecutor de la
 misma versión. El protocolo de un registro nunca baja, y una aprobación requiere el protocolo 2:
 el clúster rechaza un protocolo menor. El `dcctl executor enroll` de una versión anterior es
