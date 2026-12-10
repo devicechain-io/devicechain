@@ -89,7 +89,7 @@ func (*usageSnapshotPool) QueryContext(context.Context, string, ...any) (*sql.Ro
 }
 
 func TestTenantEventUsageSnapshot(t *testing.T) {
-	for _, stage := range []string{"success", "begin", "totals", "ledger", "commit"} {
+	for _, stage := range []string{"success", "begin", "totals", "ledger", "dimensions", "fenced", "commit"} {
 		t.Run(stage, func(t *testing.T) {
 			sqldb, mock, err := sqlmock.New()
 			require.NoError(t, err)
@@ -122,6 +122,23 @@ func TestTenantEventUsageSnapshot(t *testing.T) {
 					break
 				}
 				ledger.WillReturnRows(sqlmock.NewRows([]string{"day", "hours"}).AddRow(day, usageFullDay))
+				fence := mock.ExpectQuery(`FROM "purged_tenants".*token = \$1`).WithArgs("acme", 1)
+				fenceRows := sqlmock.NewRows([]string{"token", "epoch", "completed_at"})
+				if stage == "fenced" {
+					fenceRows.AddRow("acme", day, nil)
+				}
+				fence.WillReturnRows(fenceRows)
+				if stage != "fenced" {
+					dimensions := mock.ExpectQuery(`FROM "tenant_usage_dimensions".*"tenant_id" = \$4`).
+						WithArgs(date, date, time.Time{}, "acme")
+					if stage == "dimensions" {
+						dimensions.WillReturnError(readErr)
+						mock.ExpectRollback()
+						break
+					}
+					dimensions.WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "day", "kind", "count"}).
+						AddRow("acme", day, "commands_accepted", int64(0)).AddRow("acme", day, "registered_devices", int64(19)))
+				}
 				commit := mock.ExpectCommit()
 				if stage == "commit" {
 					commit.WillReturnError(readErr)
@@ -129,9 +146,14 @@ func TestTenantEventUsageSnapshot(t *testing.T) {
 			}
 
 			got, err := api.TenantEventUsage(t.Context(), "acme", day, day)
-			if stage == "success" {
+			if stage == "success" || stage == "fenced" {
 				require.NoError(t, err)
-				require.Equal(t, []TenantEventUsageDay{{TenantId: "acme", Day: day, EventsIngested: 3, Complete: true}}, got)
+				want := TenantEventUsageDay{TenantId: "acme", Day: day, EventsIngested: 3, Complete: true}
+				if stage == "success" {
+					zero, count := int64(0), int64(19)
+					want.RegisteredDevices, want.CommandsAccepted = &count, &zero
+				}
+				require.Equal(t, []TenantEventUsageDay{want}, got)
 			} else {
 				require.ErrorIs(t, err, readErr)
 				require.Nil(t, got)

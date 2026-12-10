@@ -1,0 +1,138 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func commandUsageDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	sqldb, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqldb.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqldb}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	return db, mock
+}
+
+func TestCommandUsageCaptureInstallsWithCoverageInOneTransaction(t *testing.T) {
+	db, mock := commandUsageDB(t)
+	mock.ExpectBegin()
+	for _, pattern := range []string{
+		`CREATE TABLE IF NOT EXISTS "command-delivery"\.usage_command_coverage`,
+		`CREATE TABLE IF NOT EXISTS "command-delivery"\.tenant_usage_commands.*PRIMARY KEY \(tenant_id, day\)`,
+		`CREATE OR REPLACE FUNCTION .*admission_day date := \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)::date;.*SELECT tenant_id, admission_day, count\(\*\) FROM usage_admitted_commands.*count = totals.count \+ EXCLUDED.count`,
+		`CREATE OR REPLACE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery"\.commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT`,
+		`INSERT INTO "command-delivery"\.usage_command_coverage .*AT TIME ZONE 'UTC'\)::date \+ 1\) ON CONFLICT DO NOTHING`,
+	} {
+		mock.ExpectExec(pattern).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock.ExpectCommit()
+	for _, m := range Migrations {
+		if m.ID == "20270201120000" {
+			require.NoError(t, m.Migrate(db))
+		}
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// expectCommandUsageRead is the lock-free read of sealed history that every request ends in.
+func expectCommandUsageRead(mock sqlmock.Sqlmock, coverage time.Time, sealed any, from, to string, counts *sqlmock.Rows) {
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM "purged_tenants".*token = \$1`).WithArgs("acme", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"token", "epoch", "completed_at"}))
+	mock.ExpectQuery(`FROM "usage_command_coverage"`).WithArgs(1).
+		WillReturnRows(sqlmock.NewRows([]string{"first_day", "sealed_through"}).AddRow(coverage, sealed))
+	if counts != nil {
+		mock.ExpectQuery(`FROM "tenant_usage_commands".*"tenant_id" = \$3`).WithArgs(from, to, "acme").WillReturnRows(counts)
+	}
+	mock.ExpectCommit()
+}
+
+func TestReadUsageCommandsDrainsWritersOnlyToAdvanceTheSeal(t *testing.T) {
+	cutover := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	sealed := cutover.AddDate(0, 0, 1)
+	four, zero := int64(4), int64(0)
+	want := []usagefeed.Day{{Day: "2026-11-02", Count: &four}, {Day: "2026-11-03", Count: &zero}}
+
+	t.Run("first read after a cutoff drains writers, then advances", func(t *testing.T) {
+		db, mock := commandUsageDB(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT sealed_through IS NULL OR sealed_through < \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)::date - 1`).
+			WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(true))
+		mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`LOCK TABLE "command-delivery"\.commands IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE "command-delivery"\.usage_command_coverage\s+SET sealed_through = GREATEST\(.*clock_timestamp\(\) AT TIME ZONE 'UTC'\)::date - 1\)`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		expectCommandUsageRead(mock, cutover, sealed, "2026-11-02", "2026-11-03",
+			sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", cutover, 4))
+		report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", cutover.AddDate(0, 0, -1), sealed.AddDate(0, 0, 5))
+		require.NoError(t, err)
+		require.Equal(t, want, report.Days)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("sealed history is read without the lock", func(t *testing.T) {
+		db, mock := commandUsageDB(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT sealed_through IS NULL`).WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(false))
+		mock.ExpectCommit()
+		expectCommandUsageRead(mock, cutover, sealed, "2026-11-02", "2026-11-03",
+			sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", cutover, 4))
+		report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", cutover, sealed.AddDate(0, 0, 5))
+		require.NoError(t, err)
+		require.Equal(t, want, report.Days)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a seal that cannot take the lock serves what is already sealed", func(t *testing.T) {
+		db, mock := commandUsageDB(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT sealed_through IS NULL`).WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(true))
+		mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`LOCK TABLE`).WillReturnError(errors.New("canceling statement due to lock timeout"))
+		mock.ExpectRollback()
+		expectCommandUsageRead(mock, cutover, sealed, "2026-11-02", "2026-11-03",
+			sqlmock.NewRows([]string{"tenant_id", "day", "count"}).AddRow("acme", cutover, 4))
+		report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", cutover, sealed.AddDate(0, 0, 5))
+		require.NoError(t, err)
+		require.Equal(t, want, report.Days)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("nothing is served before the first seal", func(t *testing.T) {
+		db, mock := commandUsageDB(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT sealed_through IS NULL`).WillReturnRows(sqlmock.NewRows([]string{"due"}).AddRow(true))
+		mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`LOCK TABLE`).WillReturnError(errors.New("canceling statement due to lock timeout"))
+		mock.ExpectRollback()
+		expectCommandUsageRead(mock, cutover, nil, "", "", nil)
+		report, err := ReadUsageCommands(t.Context(), &rdb.RdbManager{Database: db}, "acme", cutover, sealed)
+		require.NoError(t, err)
+		require.Empty(t, report.Days)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// A flow shares the day its predecessor's purge completed, so that day is never served.
+func TestUsageCommandBoundsStartAfterTheCompletionDay(t *testing.T) {
+	coverage := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	completed := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	first, last := usageCommandBounds(coverage, coverage.AddDate(0, 0, 9), &completed, coverage, coverage.AddDate(0, 0, 5))
+	require.Equal(t, time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC), first)
+	require.Equal(t, coverage.AddDate(0, 0, 5), last)
+}

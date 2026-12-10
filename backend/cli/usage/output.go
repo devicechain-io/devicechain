@@ -22,21 +22,35 @@ type row struct {
 	DevicesPeak    int32   `json:"devicesPeak"`
 	DevicesAvg     float64 `json:"devicesAvg"`
 	Complete       bool    `json:"complete"`
+	dimensions     dimensionValues
 }
 
-func writeRows(w io.Writer, format string, collect func(func(row) error) error) error {
+type dimensionValues struct {
+	RegisteredDevices *int64 `json:"registeredDevices"`
+	CommandsAccepted  *int64 `json:"commandsAccepted"`
+}
+
+func writeRows(w io.Writer, format string, dimensions bool, collect func(func(row) error) error) error {
 	switch format {
 	case "csv":
 		cw := csv.NewWriter(w)
-		if err := cw.Write([]string{"tenant", "tier", "day", "eventsIngested", "devicesActive", "devicesPeak", "devicesAvg", "complete"}); err != nil {
+		header := []string{"tenant", "tier", "day", "eventsIngested", "devicesActive", "devicesPeak", "devicesAvg", "complete"}
+		if dimensions {
+			header = append(header, "registeredDevices", "commandsAccepted")
+		}
+		if err := cw.Write(header); err != nil {
 			return err
 		}
 		if err := collect(func(r row) error {
-			return cw.Write([]string{
+			fields := []string{
 				r.Tenant, r.Tier, r.Day, strconv.FormatInt(r.EventsIngested, 10),
 				strconv.FormatInt(int64(r.DevicesActive), 10), strconv.FormatInt(int64(r.DevicesPeak), 10),
 				strconv.FormatFloat(r.DevicesAvg, 'g', -1, 64), strconv.FormatBool(r.Complete),
-			})
+			}
+			if dimensions {
+				fields = append(fields, formatCount(r.dimensions.RegisteredDevices), formatCount(r.dimensions.CommandsAccepted))
+			}
+			return cw.Write(fields)
 		}); err != nil {
 			return err
 		}
@@ -45,7 +59,14 @@ func writeRows(w io.Writer, format string, collect func(func(row) error) error) 
 	case "json":
 		separator := "["
 		if err := collect(func(r row) error {
-			data, err := json.Marshal(r)
+			var value any = r
+			if dimensions {
+				value = struct {
+					row
+					dimensionValues
+				}{r, r.dimensions}
+			}
+			data, err := json.Marshal(value)
 			if err != nil {
 				return err
 			}
@@ -66,6 +87,13 @@ func writeRows(w io.Writer, format string, collect func(func(row) error) error) 
 	default:
 		return fmt.Errorf("unsupported usage export format %q", format)
 	}
+}
+
+func formatCount(n *int64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func publish(output string, stdout io.Writer, stage func(io.Writer) error) error {

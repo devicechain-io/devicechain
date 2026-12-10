@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
 	"gorm.io/gorm"
 )
 
 // MaxUsageRangeDays bounds one tenantEventUsage read. A daily record is a few dozen bytes, so the
 // bound is about keeping one request's answer (and its zero-filled days) a sensible size.
-const MaxUsageRangeDays = 366
+const MaxUsageRangeDays = usagefeed.MaxDays
 
 // ErrUsageRange is returned for a usage range that is empty, inverted or longer than
 // MaxUsageRangeDays.
@@ -55,10 +56,8 @@ const usageStateName = "hourly"
 //   - DevicesAvg is the mean of the 24 hourly distinct-device counts; an hour with no events counts
 //     as zero, and so does an hour not yet final (Complete says whether all of them are).
 //
-// Devices that are registered but silent are NOT counted: this record measures what a tenant used,
-// from the event store, and the registry of devices lives in another area. A tenant the instance
-// has never heard of reads as zeros, exactly like one that sent nothing: the record does not
-// consult the tenant catalogue.
+// RegisteredDevices and CommandsAccepted are independent sealed totals from the registry and
+// command admission store. Nil means the source has no proven value for this day.
 type TenantEventUsageDay struct {
 	TenantId       string
 	Day            time.Time // midnight UTC
@@ -69,7 +68,9 @@ type TenantEventUsageDay struct {
 	// Complete is true once every hour of the day is FINAL: computed after it closed and its
 	// settle window passed, never to be rewritten. A day not (or never) fully final is not
 	// complete, so a zero on it means "not measured yet", never "measured nothing".
-	Complete bool
+	Complete          bool
+	RegisteredDevices *int64
+	CommandsAccepted  *int64
 	// RolledUpAt is when the row was last computed; zero for a day that has no row.
 	RolledUpAt time.Time
 }
@@ -456,6 +457,7 @@ func (a *Api) TenantEventUsage(ctx context.Context, tenantId string, from, to ti
 	f, e := usageDayStart(from), usageDayStart(to)
 	var rows []tenantUsageRow
 	var ledger map[string]int64
+	var dimensions []tenantUsageDimension
 	db := a.RDB.DB(core.WithTenant(ctx, tenantId))
 	// The last-hour rollup commits totals and the final bit together. Both reads need the
 	// same snapshot so that a commit between them cannot mark older totals complete.
@@ -467,12 +469,26 @@ func (a *Api) TenantEventUsage(ctx context.Context, tenantId string, from, to ti
 		}
 		var err error
 		ledger, err = usageLedger(tx, f, e)
+		if err != nil {
+			return err
+		}
+		dimensions, err = readUsageDimensions(tx, tenantId, f, e)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("reading usage of tenant %q: %w", tenantId, err)
 	}
-	return fillUsageDays(tenantId, f, e, rows, ledger), nil
+	days := fillUsageDays(tenantId, f, e, rows, ledger)
+	for _, dimension := range dimensions {
+		day := int(usageDayStart(dimension.Day).Sub(f) / (24 * time.Hour))
+		switch dimension.Kind {
+		case registeredDevices:
+			days[day].RegisteredDevices = &dimension.Count
+		case commandsAccepted:
+			days[day].CommandsAccepted = &dimension.Count
+		}
+	}
+	return days, nil
 }
 
 // fillUsageDays lays the stored rows over every day of [f, e], zero where a day has none, and marks

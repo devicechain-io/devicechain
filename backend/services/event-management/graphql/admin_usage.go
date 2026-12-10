@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 )
 
 //go:embed admin_schema.graphql
@@ -29,7 +30,9 @@ type UsageReader interface {
 // The endpoint is the boundary that matters; the usage:read check below is defence in depth.
 // usage:read is a system-tier authority, so a tenant access token cannot satisfy it even
 // carrying "*".
-type AdminResolver struct{}
+type AdminResolver struct {
+	RefreshUsage func(context.Context, string, time.Time, time.Time, bool, bool)
+}
 
 func adminUsageFrom(ctx context.Context) UsageReader {
 	return ctx.Value(gqlcore.ContextApiKey).(UsageReader)
@@ -63,6 +66,13 @@ func (r *AdminResolver) TenantEventUsage(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	if r.RefreshUsage != nil {
+		inventory := gql.HasSelectedField(ctx, "registeredDevices")
+		commands := gql.HasSelectedField(ctx, "commandsAccepted")
+		if inventory || commands {
+			r.RefreshUsage(ctx, args.Tenant, from, to, inventory, commands)
+		}
+	}
 	days, err := adminUsageFrom(ctx).TenantEventUsage(ctx, args.Tenant, from, to)
 	if err != nil {
 		return nil, err
@@ -84,3 +94,19 @@ func (t *TenantEventUsageDayResolver) DevicesActive() int32    { return int32(t.
 func (t *TenantEventUsageDayResolver) DevicesPeak() int32      { return int32(t.d.DevicesPeak) }
 func (t *TenantEventUsageDayResolver) DevicesAvg() float64     { return t.d.DevicesAvg() }
 func (t *TenantEventUsageDayResolver) Complete() bool          { return t.d.Complete }
+
+func (t *TenantEventUsageDayResolver) RegisteredDevices() *float64 {
+	return usageCount(t.d.RegisteredDevices)
+}
+
+func (t *TenantEventUsageDayResolver) CommandsAccepted() *float64 {
+	return usageCount(t.d.CommandsAccepted)
+}
+
+func usageCount(n *int64) *float64 {
+	if n == nil {
+		return nil
+	}
+	value := float64(*n)
+	return &value
+}

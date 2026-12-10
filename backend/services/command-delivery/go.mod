@@ -3,6 +3,7 @@ module github.com/devicechain-io/dc-command-delivery
 go 1.26.0
 
 require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/glebarez/sqlite v1.11.0

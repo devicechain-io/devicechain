@@ -12,12 +12,16 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type Api struct {
 	RDB *rdb.RdbManager
+
+	UsageInventory usagefeed.Reader
+	UsageCommands  usagefeed.Reader
 
 	// RollupReadsDisabled, when true, forces every bucketed measurement read onto the
 	// raw hypertable instead of the measurement_rollups continuous aggregate (ADR-026

@@ -115,6 +115,14 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
+	mustExec(t, db, `INSERT INTO "device-management".tenant_usage_inventory (tenant_id, day, count)
+		VALUES (?, '2026-11-01', 7)`, tenant)
+	mustExec(t, db, `INSERT INTO "command-delivery".tenant_usage_commands (tenant_id, day, count)
+		VALUES (?, '2026-11-01', 11)`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
+		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
+		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
+
 	mustExec(t, db, `INSERT INTO "device-management".area_types (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+1, tenant, tenant+"-at")
 	mustExec(t, db, `INSERT INTO "device-management".areas (id, tenant_id, token, area_type_id)

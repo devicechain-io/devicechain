@@ -29,6 +29,7 @@ type fixture struct {
 	days           map[string]string
 	fetched        []string
 	refuse         string
+	dimensions     bool
 }
 
 func (f *fixture) Query(_ context.Context, endpoint, query string, vars map[string]any, out any) error {
@@ -49,7 +50,11 @@ func (f *fixture) Query(_ context.Context, endpoint, query string, vars map[stri
 	case "events":
 		tenant, _ := vars["tenant"].(string)
 		f.fetched = append(f.fetched, tenant)
-		if query != usageQuery || vars["from"] != "2024-01-01" || vars["to"] != "2024-01-02" {
+		want := usageQuery
+		if f.dimensions {
+			want = usageQueryWithDimensions
+		}
+		if query != want || vars["from"] != "2024-01-01" || vars["to"] != "2024-01-02" {
 			return fmt.Errorf("unexpected usage operation")
 		}
 		if f.refuse == tenant {
@@ -118,6 +123,39 @@ func TestExportStableOutput(t *testing.T) {
 				t.Fatalf("fetched %v, registry reads %d", fixture.fetched, fixture.registryReads)
 			}
 		})
+	}
+}
+
+func TestExportAppendsDimensionsAndDistinguishesZeroFromUnavailable(t *testing.T) {
+	roster := registry(activeAlpha)
+	first := strings.TrimSuffix(firstDay, "}") + `,"registeredDevices":0,"commandsAccepted":null}`
+	second := strings.TrimSuffix(secondDay, "}") + `,"registeredDevices":null,"commandsAccepted":12}`
+	for _, tc := range []struct{ format, want string }{
+		{"csv", strings.TrimSuffix(csvHeader, "\n") + ",registeredDevices,commandsAccepted\n" +
+			"alpha,partner,2024-01-01,4294967297,2,1,0.5,true,0,\nalpha,partner,2024-01-02,0,0,0,0,false,,12\n"},
+		{"json", `[{"tenant":"alpha","tier":"partner","day":"2024-01-01","eventsIngested":4294967297,"devicesActive":2,"devicesPeak":1,"devicesAvg":0.5,"complete":true,"registeredDevices":0,"commandsAccepted":null},
+{"tenant":"alpha","tier":"partner","day":"2024-01-02","eventsIngested":0,"devicesActive":0,"devicesPeak":0,"devicesAvg":0,"complete":false,"registeredDevices":null,"commandsAccepted":12}]
+`},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			f := &fixture{initial: roster, final: roster, dimensions: true, days: map[string]string{"alpha": report(second, first)}}
+			var out bytes.Buffer
+			if err := exportFixture(t, f, "", tc.format, "-", &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("got %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestExportDimensionsRefusesMissingOrInvalidCountWithoutPublishing(t *testing.T) {
+	for _, invalid := range []string{"", `,"commandsAccepted":-1`, `,"commandsAccepted":1.5`} {
+		roster := registry(activeAlpha)
+		days := report(strings.TrimSuffix(firstDay, "}")+`,"registeredDevices":1`+invalid+"}", secondDay)
+		f := &fixture{initial: roster, final: roster, dimensions: true, days: map[string]string{"alpha": days}}
+		assertNoExport(t, f, "", "missing or has an invalid")
 	}
 }
 
@@ -276,5 +314,5 @@ func exportFixture(t *testing.T, f *fixture, tenant, format, path string, out *b
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Export(context.Background(), f, "registry", "events", tenant, days, format, path, out)
+	return Export(context.Background(), f, "registry", "events", tenant, days, format, path, out, f.dimensions)
 }

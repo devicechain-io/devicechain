@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
 	"github.com/rs/zerolog/log"
 )
 
@@ -413,13 +414,22 @@ func wireRollupTail(ctx context.Context) error {
 // The admin handler is the instance-scoped /admin/graphql endpoint: it validates IDENTITY-tier
 // tokens only, so a tenant access token cannot reach it. It sets no tenant and no system context;
 // the usage read puts the requested tenant in its own context (model.Api.TenantEventUsage).
-func wireUsage(ctx context.Context) error {
+func wireUsage(ctx context.Context, peers *svcclient.Peers) error {
 	UsageRollup = processor.NewUsageRollupSweep(Microservice, RdbManager, Api, processor.UsageRollupInterval,
 		core.NewNoOpLifecycleCallbacks())
 	if err := UsageRollup.Initialize(ctx); err != nil {
 		return err
 	}
-	adminSchema := gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{})
+	infra := Microservice.InstanceConfiguration.Infrastructure
+	if peer, err := peers.Seam(infra.DeviceManagement.Endpoint(), auth.UsageRead); err == nil {
+		Api.UsageInventory = usagefeed.Pull(peer, usagefeed.InventoryPath)
+	}
+	if peer, err := peers.Seam(infra.CommandDelivery.Endpoint(), auth.UsageRead); err == nil {
+		Api.UsageCommands = usagefeed.Pull(peer, usagefeed.CommandsPath)
+	}
+	adminSchema := gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{
+		RefreshUsage: Api.RefreshUsageDimensions,
+	})
 	admin := gqlcore.NewAdminHttpHandler(adminSchema, map[gqlcore.ContextKey]interface{}{
 		gqlcore.ContextRdbKey: RdbManager,
 		gqlcore.ContextApiKey: Api,
@@ -646,7 +656,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					replayResolverProbeState = newReplayResolverProbeState()
 				}
 			}
-			return wireUsage(ctx)
+			return wireUsage(ctx, peers)
 		},
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{

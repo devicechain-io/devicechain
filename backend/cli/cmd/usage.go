@@ -31,9 +31,11 @@ func newUsageCommand() *cobra.Command {
 		Long: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
-event stored after its hour was finalized is not counted, so complete=true is not a guarantee
-that every stored event is included.
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized.
+The event figures exclude events stored after their hour was finalized.
+Use --include-dimensions after upgrading all serving pods
+to append registeredDevices and commandsAccepted. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -51,6 +53,7 @@ the registry.`,
 	export.Flags().String("tenant", "", "exact tenant token (omit to export all tenants)")
 	export.Flags().String("format", "csv", "output format (csv or json)")
 	export.Flags().StringP("output", "o", "-", "output file path, or - for stdout")
+	export.Flags().Bool("include-dimensions", false, "append registered devices and commands accepted")
 	parent.AddCommand(export)
 	return parent
 }
@@ -93,5 +96,6 @@ func runUsageExport(cmd *cobra.Command, _ []string) error {
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
 	session := apiclient.NewAdminSession(nil, endpoints.UserGraphQL, email, password,
 		recordedEndpointVersions(cmd, adminURL, eventURL)...).WithOTP(otpFunc(otpFlag(cmd)))
-	return usage.Export(cmd.Context(), session, adminURL, eventURL, tenant, days, format, output, cmd.OutOrStdout())
+	dimensions, _ := flags.GetBool("include-dimensions")
+	return usage.Export(cmd.Context(), session, adminURL, eventURL, tenant, days, format, output, cmd.OutOrStdout(), dimensions)
 }

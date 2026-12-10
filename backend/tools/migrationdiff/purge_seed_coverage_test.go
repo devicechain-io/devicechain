@@ -28,6 +28,9 @@ type seededLocation struct {
 // assertion written for a single one.
 func tenantRowCounts() []seededLocation {
 	return []seededLocation{
+		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
+		{"command-delivery.tenant_usage_commands", `"command-delivery".tenant_usage_commands`, "tenant_id = ?", 1},
+		{"event-management.tenant_usage_dimensions", `"event-management".tenant_usage_dimensions`, "tenant_id = ?", 2},
 		{"device-management.asset_types", `"device-management".asset_types`, "tenant_id = ?", 1},
 		{"device-management.asset_type_versions", `"device-management".asset_type_versions`, "tenant_id = ?", 1},
 		{"device-management.entity_groups", `"device-management".entity_groups`, "tenant_id = ?", 1},
@@ -234,6 +237,8 @@ var purgeSeedExemptions = map[string]string{
 	"event-management.rollup_levels":                             indirectTable,
 	"event-management.state_change_events":                       representedTenantPredicate,
 	"event-management.tenant_usage_daily":                        representedTenantPredicate,
+	"command-delivery.usage_command_coverage":                    indirectTable,
+	"device-management.usage_inventory_seals":                    indirectTable,
 	"event-management.tenant_usage_devices":                      representedTenantPredicate,
 	"event-management.tenant_usage_hourly":                       representedTenantPredicate,
 	"event-management.tenant_usage_ledger":                       indirectTable,
