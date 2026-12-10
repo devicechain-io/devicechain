@@ -91,9 +91,8 @@ instance:
   # when the config is supplied inline below.
   existingSecretChecksum: ""
   # Optional, only beside existingSecret: a versioned copy of that Secret, named
-  # dci-<id>-config-mount-<16 hex>, for the pods to mount instead. dcctl stages it when the
-  # supplied documents still carry a key a restarting pod of an older release would refuse,
-  # and prints the name to set. The canonical Secret keeps its name, both entries and the
+  # dci-<id>-config-mount-<16 hex>, for the pods to mount instead. you create the copy and set
+  # the value yourself; dcctl upgrade does not stage it in this release. The canonical Secret keeps its name, both entries and the
   # original root key, and stays the one dcctl reads; only the mounts move. Empty mounts
   # existingSecret itself.
   configMountSecret: ""

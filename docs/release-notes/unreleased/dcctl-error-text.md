@@ -1,5 +1,5 @@
 ---
-section: whats-new
+section: before-upgrade
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 ---
