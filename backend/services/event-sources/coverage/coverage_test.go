@@ -36,6 +36,11 @@ func (f *fakeLedger) record(ctx context.Context, c call) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return rc.ErrNoDeadline
 	}
+	// As the real client does, a context already over refuses before anything is sent: a call
+	// given no time (a zero timeout) must not look like a confirmed census.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", rc.ErrUnavailable, err)
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
 	stall := f.stall[c.tenant]
