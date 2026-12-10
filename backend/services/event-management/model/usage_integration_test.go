@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -197,4 +198,76 @@ func TestIntegrationUsageScanFloorBoundsTheRead(t *testing.T) {
 	n, ok := hourlyEvents(t, db, "acme", h)
 	require.True(t, ok)
 	assert.Equal(t, int64(1), n, "the event dated below the floor is left out; the one above is counted")
+}
+
+func TestIntegrationUsageReadKeepsTheTotalsAndLedgerInOneSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		priorEvents int64
+	}{
+		{name: "existing daily row", priorEvents: 1},
+		{name: "missing daily row", priorEvents: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newPostgresManager(t, freshInstance(t, "usagesnapshot"))
+			api := NewApi(mgr)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			db := mgr.DB(core.WithSystemContext(ctx))
+			pool, err := db.DB()
+			require.NoError(t, err)
+			pool.SetMaxOpenConns(2)
+			day := utc(2026, 10, 16, 0)
+			next := day.AddDate(0, 0, 1)
+			last := day.Add(23 * time.Hour)
+			now := next.Add(UsageSettle)
+			if tc.priorEvents > 0 {
+				usageEvent(t, db, "acme", "early", day.Add(time.Minute))
+			}
+			usageEvent(t, db, "globex", "other", day.Add(time.Minute))
+			usageEvent(t, db, "globex", "other", day.Add(2*time.Minute))
+			_, err = api.RollupUsageHours(ctx, day, last.Add(-time.Hour), now)
+			require.NoError(t, err)
+
+			require.NoError(t, db.Connection(func(writer *gorm.DB) error {
+				writer = writer.Session(&gorm.Session{})
+				committed := false
+				// Hold a separate connection for the writer. This callback runs after the
+				// totals have been scanned and their cursor closed, before the ledger read.
+				queries := db.Callback().Query()
+				const callback = "test:finalize_usage_after_totals"
+				require.NoError(t, queries.After("gorm:after_query").Register(callback, func(read *gorm.DB) {
+					if _, daily := read.Statement.Model.(*tenantUsageRow); !daily || committed || read.Error != nil {
+						return
+					}
+					usageEvent(t, writer, "acme", "late", last.Add(time.Minute))
+					_, err := rollupHour(writer, last, nil, now, false)
+					require.NoError(t, err)
+					committed = true
+				}))
+				defer func() { assert.NoError(t, queries.Remove(callback)) }()
+
+				first, err := api.TenantEventUsage(ctx, "acme", day, day)
+				require.NoError(t, err)
+				require.True(t, committed, "the final-hour rollup committed between reads")
+				require.Len(t, first, 1)
+				assert.Equal(t, tc.priorEvents, first[0].EventsIngested)
+				assert.False(t, first[0].Complete, "the reader must see the ledger mask that matches its totals")
+				return nil
+			}))
+
+			fresh, err := api.TenantEventUsage(ctx, "acme", day, day)
+			require.NoError(t, err)
+			require.Len(t, fresh, 1)
+			assert.Equal(t, tc.priorEvents+1, fresh[0].EventsIngested)
+			assert.True(t, fresh[0].Complete)
+
+			idle, err := api.TenantEventUsage(ctx, "idle", day, next)
+			require.NoError(t, err)
+			assert.Equal(t, []TenantEventUsageDay{
+				{TenantId: "idle", Day: day, Complete: true},
+				{TenantId: "idle", Day: next},
+			}, idle)
+		})
+	}
 }

@@ -4,12 +4,18 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func utc(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, time.UTC) }
@@ -64,4 +70,74 @@ func TestAnHourIsSettledOnlyAfterItsWindow(t *testing.T) {
 	assert.False(t, usageHourSettled(h, h.Add(time.Hour)), "just closed")
 	assert.False(t, usageHourSettled(h, h.Add(time.Hour+UsageSettle-time.Second)))
 	assert.True(t, usageHourSettled(h, h.Add(time.Hour+UsageSettle)))
+}
+
+// sqlmock matches queries across the entire pool. Reject reads on the pool itself so
+// the test also catches either query escaping the transaction.
+type usageSnapshotPool struct {
+	*sql.DB
+	options *sql.TxOptions
+}
+
+func (p *usageSnapshotPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	p.options = opts
+	return p.DB.BeginTx(ctx, opts)
+}
+
+func (*usageSnapshotPool) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, errors.New("usage query ran outside the snapshot transaction")
+}
+
+func TestTenantEventUsageSnapshot(t *testing.T) {
+	for _, stage := range []string{"success", "begin", "totals", "ledger", "commit"} {
+		t.Run(stage, func(t *testing.T) {
+			sqldb, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sqldb.Close() })
+			pool := &usageSnapshotPool{DB: sqldb}
+			db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+			require.NoError(t, err)
+			require.NoError(t, rdb.RegisterTenantScoping(db))
+			api := NewApi(&rdb.RdbManager{Database: db})
+			day := utc(2026, 11, 1, 0)
+			date := day.Format("2006-01-02")
+			readErr := errors.New("database error at " + stage)
+
+			begin := mock.ExpectBegin()
+			switch stage {
+			case "begin":
+				begin.WillReturnError(readErr)
+			default:
+				totals := mock.ExpectQuery(`FROM "tenant_usage_daily".*"tenant_id" = \$3`).WithArgs(date, date, "acme")
+				if stage == "totals" {
+					totals.WillReturnError(readErr)
+					mock.ExpectRollback()
+					break
+				}
+				totals.WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "day", "events_ingested"}).AddRow("acme", day, 3))
+				ledger := mock.ExpectQuery(`FROM "event-management"\.tenant_usage_ledger`).WithArgs(date, date)
+				if stage == "ledger" {
+					ledger.WillReturnError(readErr)
+					mock.ExpectRollback()
+					break
+				}
+				ledger.WillReturnRows(sqlmock.NewRows([]string{"day", "hours"}).AddRow(day, usageFullDay))
+				commit := mock.ExpectCommit()
+				if stage == "commit" {
+					commit.WillReturnError(readErr)
+				}
+			}
+
+			got, err := api.TenantEventUsage(t.Context(), "acme", day, day)
+			if stage == "success" {
+				require.NoError(t, err)
+				require.Equal(t, []TenantEventUsageDay{{TenantId: "acme", Day: day, EventsIngested: 3, Complete: true}}, got)
+			} else {
+				require.ErrorIs(t, err, readErr)
+				require.Nil(t, got)
+			}
+			require.Equal(t, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, pool.options)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
