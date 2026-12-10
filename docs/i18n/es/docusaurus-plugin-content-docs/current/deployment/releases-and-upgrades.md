@@ -809,9 +809,7 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
-### v1.15.0 — en desarrollo {#v1150-upgrade}
-
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+### v1.15.0 — las comprobaciones de permisos siguen al inicio de sesión y las bases de la API de Instance llegan como Preview {#v1150-upgrade}
 
 #### Antes de actualizar a v1.15.0 {#v1150-before-upgrade}
 

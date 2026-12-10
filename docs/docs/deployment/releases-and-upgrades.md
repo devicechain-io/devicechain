@@ -764,9 +764,7 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v1.15.0 — in development {#v1150-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v1.15.0 — permission checks follow the sign-in, and the Instance API groundwork arrives as a Preview {#v1150-upgrade}
 
 #### Before you upgrade to v1.15.0 {#v1150-before-upgrade}
 
