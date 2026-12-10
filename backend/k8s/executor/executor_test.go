@@ -7,21 +7,44 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// approval is a well-formed approval of release.
+// approval is a well-formed approval of release that, like a released dcctl's, names an image for
+// the operator, the console and every functional area of the full profile.
 func approval(release string) api.ApprovedRelease {
 	d := "sha256:" + strings.Repeat("a", 64)
-	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: []api.ApprovedImage{{Name: "operator", Digest: d}, {Name: "user-management", Digest: d}}}
+	images := []api.ApprovedImage{{Name: "operator", Digest: d}, {Name: "frontend", Digest: d}}
+	areas, err := functionalarea.ResolveProfileAreas("full", nil)
+	if err != nil {
+		panic(err)
+	}
+	for _, area := range areas {
+		images = append(images, api.ApprovedImage{Name: area, Digest: d})
+	}
+	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: images}
 }
+
+// withoutImage removes the named image from input's v1.16.0 approval.
+func withoutImage(name string) func(*DecideInput) {
+	return func(i *DecideInput) {
+		a := &i.Enrollment.Spec.ApprovedReleases[1]
+		a.Images = slices.DeleteFunc(a.Images, func(image api.ApprovedImage) bool { return image.Name == name })
+	}
+}
+
+// bootstrapRunner is a registry that would execute a Bootstrap.
+var bootstrapRunner = Registry{api.ActionBootstrap: func(context.Context, *api.InstanceOperation) error { return nil }}
 
 // bootstrapping turns input's request into a Bootstrap of a new instance with a valid block
 // (default profile, base size), then applies edit to its spec.
@@ -119,6 +142,68 @@ func TestDecide(t *testing.T) {
 		{"runner", func(i *DecideInput) {
 			i.Registry = Registry{api.ActionUpgrade: func(context.Context, *api.InstanceOperation) error { return nil }}
 		}, api.OperationRunning, "Executable", ""},
+		// A Bootstrap reaches a runner only with a block it accepted, and records its digest.
+		{"bootstrap runner", func(i *DecideInput) {
+			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp"} })(i)
+			i.Registry = bootstrapRunner
+		}, api.OperationRunning, "Executable", ""},
+		{"bootstrap digest mismatch before the runner", func(i *DecideInput) {
+			bootstrapping(func(o *api.InstanceOperationSpec) {
+				o.BootstrapDigest = api.BootstrapInput{Profile: "full", Size: "base"}.Digest()
+			})(i)
+			i.Registry = bootstrapRunner
+		}, api.OperationRefused, "BootstrapDigestMismatch", ""},
+		{"bootstrap unmet hard dependency", bootstrapping(func(o *api.InstanceOperationSpec) {
+			o.Bootstrap.Profile = "telemetry"
+			o.Bootstrap.ExtraAreas = []api.AreaName{"outbound-connectors"}
+		}), api.OperationRefused, "BootstrapInputInvalid", ""},
+		// The areas a block deploys are the approved release's: an extra area, or one its
+		// profile brings, that the release published no image for is refused, also with a runner.
+		{"bootstrap extra area the release did not publish", func(i *DecideInput) {
+			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp"} })(i)
+			withoutImage("mcp")(i)
+			i.Registry = bootstrapRunner
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap profile area the release did not publish", func(i *DecideInput) {
+			bootstrapping(nil)(i)
+			withoutImage("device-state")(i)
+			i.Registry = bootstrapRunner
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap area another release published", func(i *DecideInput) {
+			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp"} })(i)
+			withoutImage("mcp")(i)
+			i.Operation.Spec.Release = "v1.15.0"
+		}, api.OperationRefused, "NotExecutableInThisBuild", ""},
+		// Extra areas exactly as the definition admits them, whatever the definition in the cluster.
+		{"bootstrap empty area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{""} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap blank area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"   "} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap padded area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{" mcp "} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap upper-case area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"MCP"} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap area too long", bootstrapping(func(o *api.InstanceOperationSpec) {
+			o.Bootstrap.ExtraAreas = []api.AreaName{api.AreaName(strings.Repeat("a", 64))}
+		}), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap area twice", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp", "mcp"} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap too many areas", bootstrapping(func(o *api.InstanceOperationSpec) {
+			for range 33 {
+				o.Bootstrap.ExtraAreas = append(o.Bootstrap.ExtraAreas, "mcp")
+			}
+		}), api.OperationRefused, "BootstrapInputInvalid", ""},
+		// A block or its digest on another action is refused rather than ignored.
+		{"upgrade with a block", func(i *DecideInput) {
+			i.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+		},
+			api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"upgrade with a block digest", func(i *DecideInput) { i.Operation.Spec.BootstrapDigest = "sha256:" + strings.Repeat("a", 64) },
+			api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"teardown with a block", func(i *DecideInput) {
+			i.Operation.Spec.Action = api.ActionTeardown
+			i.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"install with a block", func(i *DecideInput) {
+			i.Operation.Spec.Action = api.ActionInstall
+			i.Instance = nil
+			i.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 	}
 	for _, terminal := range []api.OperationPhase{api.OperationRefused, api.OperationSucceeded, api.OperationFailed} {
 		phase := terminal
@@ -176,8 +261,31 @@ func TestDecide(t *testing.T) {
 			t.Fatalf("%s without a release: %+v", action, got)
 		}
 	}
-	// A missing release is refused as missing, not as an unapproved empty release.
+	// The extra areas are refused for what is wrong with them, before the catalogue is asked: a
+	// name it would trim or does not admit, and a list longer than the definition allows, even
+	// one of distinct well-formed names.
+	for areas, want := range map[string]string{"MCP": "is not an area name", " mcp ": "is not an area name", "": "is not an area name", strings.Repeat("a", 64): "is not an area name", "mcp,mcp": "twice"} {
+		in := input()
+		bootstrapping(func(o *api.InstanceOperationSpec) {
+			for _, a := range strings.Split(areas, ",") {
+				o.Bootstrap.ExtraAreas = append(o.Bootstrap.ExtraAreas, api.AreaName(a))
+			}
+		})(&in)
+		if got := Decide(in); got.Reason != "BootstrapInputInvalid" || !strings.Contains(got.Message, want) {
+			t.Fatalf("extraAreas %q: %+v", areas, got)
+		}
+	}
 	in := input()
+	bootstrapping(func(o *api.InstanceOperationSpec) {
+		for i := range 33 {
+			o.Bootstrap.ExtraAreas = append(o.Bootstrap.ExtraAreas, api.AreaName("area-"+strconv.Itoa(i)))
+		}
+	})(&in)
+	if got := Decide(in); got.Reason != "BootstrapInputInvalid" || !strings.Contains(got.Message, "more than 32") {
+		t.Fatalf("33 extra areas: %+v", got)
+	}
+	// A missing release is refused as missing, not as an unapproved empty release.
+	in = input()
 	in.Operation.Spec.Release = ""
 	if got := Decide(in); !strings.Contains(got.Message, "spec.release") {
 		t.Fatalf("missing-release message: %q", got.Message)
