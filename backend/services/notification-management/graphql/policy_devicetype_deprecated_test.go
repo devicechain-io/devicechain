@@ -11,6 +11,7 @@ import (
 
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/graph-gophers/graphql-go/ast"
+	"github.com/stretchr/testify/require"
 )
 
 // Keep all three served coordinates, including the search input, deprecated from
@@ -124,6 +125,37 @@ func TestDeprecatedPolicyDeviceTypeKeepsWireBehavior(t *testing.T) {
 			}
 		} else if len(data.Policies.Results) != 0 {
 			t.Fatalf("filter %q must still match no tenant-wide policy: %s", scope, res.Data)
+		}
+	}
+}
+
+func TestDeprecatedPolicyDeviceTypeReadsAndFiltersStoredV2Values(t *testing.T) {
+	ctx := newWireCtx(t)
+	api := apiOf(t, ctx)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`ALTER TABLE notification_policies ADD COLUMN device_type_token text`).Error)
+	seedPolicyWithOneRule(t, ctx)
+	require.NoError(t, db.Exec(`UPDATE notification_policies SET device_type_token = 'legacy' WHERE token = 'ops-policy'`).Error)
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for _, stored := range []string{"thermostat", "", "  "} {
+		require.NoError(t, db.Exec(`UPDATE notification_policies SET device_type_token_v2 = ? WHERE token = 'ops-policy'`, stored).Error)
+		for _, query := range []struct {
+			filter string
+			want   string
+		}{
+			{stored, `{"notificationPolicies":{"pagination":{"totalRecords":1},"results":[{"token":"ops-policy","deviceTypeToken":` + strconv.Quote(stored) + `}]}}`},
+			{"legacy", `{"notificationPolicies":{"pagination":{"totalRecords":0},"results":[]}}`},
+		} {
+			res := schema.Exec(ctx, `query($criteria: NotificationPolicySearchCriteria!) {
+				notificationPolicies(criteria: $criteria) {
+					pagination { totalRecords }
+					results { token deviceTypeToken }
+				}
+			}`, "", map[string]any{"criteria": map[string]any{
+				"pageNumber": 1, "pageSize": 10, "deviceTypeToken": query.filter,
+			}})
+			require.Empty(t, res.Errors)
+			require.JSONEq(t, query.want, string(res.Data))
 		}
 	}
 }

@@ -64,6 +64,7 @@ func normalizeDump(raw string) string {
 func splitNormalized(body string) []string {
 	var stmts []string
 	var cur strings.Builder
+	var quote dollarQuote
 	for _, line := range strings.Split(body, "\n") {
 		if strings.TrimSpace(line) == "" && cur.Len() == 0 {
 			continue
@@ -72,7 +73,8 @@ func splitNormalized(body string) []string {
 			cur.WriteByte('\n')
 		}
 		cur.WriteString(line)
-		if strings.HasSuffix(strings.TrimSpace(line), ";") {
+		quote.scan(line)
+		if !quote.open() && strings.HasSuffix(strings.TrimSpace(line), ";") {
 			stmts = append(stmts, cur.String())
 			cur.Reset()
 		}
@@ -87,21 +89,33 @@ func splitNormalized(body string) []string {
 }
 
 // splitStatements breaks a dump into statements, dropping line noise first. A
-// statement is accumulated until a line ends with ';' (adequate for DDL; DeviceChain
-// migrations do not define pl/pgsql bodies with embedded semicolons).
+// statement is accumulated until a line ends with ';' OUTSIDE a dollar-quoted body.
+//
+// 🔴 A function body is ONE statement, whatever semicolons it holds. Splitting a pl/pgsql
+// body at its own semicolons and sorting the pieces made the harness blind to a change of
+// ORDER inside the body: moving an assignment past a RAISE produced the same sorted
+// pieces, so a trigger whose behaviour changed compared equal to its golden. Inside a
+// body only blank lines are dropped; a line that merely looks like noise there (a `--`
+// comment, a `SET` statement) is part of the function's source.
 func splitStatements(raw string) []string {
 	var stmts []string
 	var cur strings.Builder
+	var quote dollarQuote
 	for _, line := range strings.Split(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if isNoiseLine(trimmed) {
+		if quote.open() {
+			if trimmed == "" {
+				continue
+			}
+		} else if isNoiseLine(trimmed) {
 			continue
 		}
 		if cur.Len() > 0 {
 			cur.WriteByte('\n')
 		}
 		cur.WriteString(line)
-		if strings.HasSuffix(trimmed, ";") {
+		quote.scan(line)
+		if !quote.open() && strings.HasSuffix(trimmed, ";") {
 			stmts = append(stmts, cur.String())
 			cur.Reset()
 		}
@@ -110,6 +124,27 @@ func splitStatements(raw string) []string {
 		stmts = append(stmts, cur.String())
 	}
 	return stmts
+}
+
+// reDollarTag matches a PostgreSQL dollar-quote delimiter: $$ or $tag$. A positional
+// parameter ($1) does not match, because a tag cannot start with a digit.
+var reDollarTag = regexp.MustCompile(`\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+
+// dollarQuote tracks whether the lines scanned so far leave a dollar-quoted body open. A
+// body closes only at the delimiter that opened it, so $_$ inside a $$ body is body text.
+type dollarQuote struct{ tag string }
+
+func (q *dollarQuote) open() bool { return q.tag != "" }
+
+func (q *dollarQuote) scan(line string) {
+	for _, tag := range reDollarTag.FindAllString(line, -1) {
+		switch {
+		case q.tag == "":
+			q.tag = tag
+		case q.tag == tag:
+			q.tag = ""
+		}
+	}
 }
 
 // isNoiseLine reports whether a line carries no schema structure and must be dropped

@@ -38,13 +38,16 @@ var parityClock = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // last_activity_time and updated_at guards; bindings, acks, outcomes and rows are
 // unchanged. It was re-recorded a second time when the control-claim-heads stream was
 // added: the broker's stream list gained that one stream, and with it left out the
-// transcript reproduces the previous digest.
+// transcript reproduces the previous digest. It was re-recorded a third time when the
+// projection moved to the inactivity_alarm_time_v2 column: the folded insert and upsert
+// name that column in place of inactivity_alarm_time, and nothing else in the transcript
+// moved.
 func TestDeviceAffinityOffParity(t *testing.T) {
 	var baseline []byte
 	t.Run("legacy", func(t *testing.T) {
 		baseline = replayProjection(t, `{}`, newParitySQLite, legacyProjectionComponents)
 	})
-	const legacyDigest = "cd056ba92f1a0aeadc090d2d84e63467c56c0faea7a6328a044ccd73e9928487"
+	const legacyDigest = "23117a8d2c221c8810e88de7b38d30243bf3ecc3c7be405473dfa029041d485f"
 	require.Equal(t, legacyDigest, fmt.Sprintf("%x", sha256.Sum256(baseline)), "legacy transcript changed")
 	assertProjectionOffParity(t, baseline, newParitySQLite)
 }

@@ -223,7 +223,7 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 	// write can't regress LastActivityTime or clobber a reconnect.
 	found := &DeviceState{}
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		result := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("device_token = ?", deviceToken).First(found)
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -437,10 +437,15 @@ func (api *Api) LatestMeasurementsByDeviceToken(ctx context.Context, deviceToken
 	return found, nil
 }
 
+// deviceStateQuery projects only mapped columns, even while the legacy columns are present.
+func deviceStateQuery(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{QueryFields: true})
+}
+
 // Get device states by originating device token.
 func (api *Api) DeviceStatesByDeviceToken(ctx context.Context, deviceTokens []string) ([]*DeviceState, error) {
 	found := make([]*DeviceState, 0)
-	if err := rdb.FindByKeys(api.RDB.DB(ctx), &found, "device_token", deviceTokens); err != nil {
+	if err := rdb.FindByKeys(deviceStateQuery(api.RDB.DB(ctx)), &found, "device_token", deviceTokens); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -449,7 +454,7 @@ func (api *Api) DeviceStatesByDeviceToken(ctx context.Context, deviceTokens []st
 // DeviceStatesByExternalId returns the device states for the given external ids.
 func (api *Api) DeviceStatesByExternalId(ctx context.Context, externalIds []string) ([]*DeviceState, error) {
 	found := make([]*DeviceState, 0)
-	if err := rdb.FindByKeys(api.RDB.DB(ctx), &found, "external_id", externalIds); err != nil {
+	if err := rdb.FindByKeys(deviceStateQuery(api.RDB.DB(ctx)), &found, "external_id", externalIds); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -494,7 +499,7 @@ func (api *Api) AssertedDeviceStates(ctx context.Context, source string, activeO
 		return nil, fmt.Errorf("pageSize must be between 1 and %d, got %d", MaxAssertedPageSize, pageSize)
 	}
 	found := make([]*DeviceState, 0, pageSize)
-	db := api.RDB.DB(ctx).
+	db := deviceStateQuery(api.RDB.DB(ctx)).
 		Where("presence_source = ? AND source = ?", PresenceSourceAsserted, source).
 		Where("id > ?", afterId).
 		Order("id ASC").
@@ -563,7 +568,7 @@ func (api *Api) AssertedStatesForDemotion(ctx context.Context, source string, to
 		return nil, dclimit.Exceeded("device tokens", len(*tokens), rdb.MaxLookupKeys)
 	}
 	found := make([]*DeviceState, 0, limit)
-	db := api.RDB.DB(ctx).
+	db := deviceStateQuery(api.RDB.DB(ctx)).
 		Where("presence_source = ? AND source = ?", PresenceSourceAsserted, source).
 		Where("id > ?", afterId).
 		Order("id ASC").
@@ -580,15 +585,14 @@ func (api *Api) AssertedStatesForDemotion(ctx context.Context, source string, to
 // Search for device states that meet criteria.
 func (api *Api) DeviceStates(ctx context.Context, criteria DeviceStateSearchCriteria) (*DeviceStateSearchResults, error) {
 	results := make([]DeviceState, 0)
-	db, pag := api.RDB.ListOf(ctx, &DeviceState{}, func(result *gorm.DB) *gorm.DB {
+	db, pag := api.RDB.ListOfDB(deviceStateQuery(api.RDB.DB(ctx)), &DeviceState{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.Active != nil {
 			result = result.Where("active = ?", *criteria.Active)
 		}
 		return result
 	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+	if err := db.Find(&results).Error; err != nil {
+		return nil, err
 	}
 
 	// Wrap as search results.
@@ -717,9 +721,9 @@ func (api *Api) SweepInactive(ctx context.Context, now time.Time) (int64, error)
 	res := db.Model(&DeviceState{}).
 		Where(idMatch, candidates).
 		Updates(map[string]any{
-			"active":                false,
-			"last_disconnect_time":  sql.NullTime{Time: now, Valid: true},
-			"inactivity_alarm_time": sql.NullTime{Time: now, Valid: true},
+			"active":                   false,
+			"last_disconnect_time":     sql.NullTime{Time: now, Valid: true},
+			"inactivity_alarm_time_v2": sql.NullTime{Time: now, Valid: true},
 		})
 	if res.Error != nil {
 		return 0, res.Error
