@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -436,7 +437,7 @@ func AdvisoryLockKey(name string) int64 {
 // advisorySweepInterval; when the lock is gone it cancels fn's context, and the call
 // returns ErrAdvisoryLockLost whatever fn returned. Work fn does on any other context is
 // not stopped.
-func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(ctx context.Context) error) error {
+func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(ctx context.Context) error) (err error) {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
 		return err
@@ -464,25 +465,40 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// connection does not carry a stale lock. The unlock runs on its own short context — not
 	// ctx — so it still runs when ctx was cancelled during fn (e.g. a SIGTERM mid-migration).
 	// When the server does not confirm the release, the connection is discarded instead: a
-	// pooled session that may still hold the lock would block every later caller.
+	// pooled session that may still hold the lock would block every later caller. And an
+	// unconfirmed release means fn may have finished WITHOUT the lock (the session ended
+	// between two guard checks), so a call that would otherwise succeed fails instead.
 	defer func() {
-		if released, err := releaseAdvisoryLock(conn, key); err != nil || !released {
-			log.Warn().Err(err).Bool("released", released).Int64("key", key).
-				Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
-			discardConn(conn)
+		released, uerr := releaseAdvisoryLock(conn, key)
+		if uerr == nil && released {
+			return
+		}
+		log.Warn().Err(uerr).Bool("released", released).Int64("key", key).
+			Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
+		discardConn(conn)
+		if err == nil {
+			cause := uerr
+			if cause == nil {
+				cause = errors.New("the session no longer held the lock at release")
+			}
+			err = fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, cause)
 		}
 	}()
 
 	// fn runs on a context the guard cancels if this session loses the lock while fn runs.
 	guarded, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	// Deferred after the unlock, so it runs BEFORE it: the guard shares the connection.
+	// The guard shares the lock's connection, so it must be stopped before the unlock above
+	// runs. Deferred after it, this runs first — on a panic in fn as well as on a return.
 	stop := guardAdvisoryLock(guarded, conn, key, cancel)
-	err = fn(guarded)
-	if stop() {
-		return fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, context.Cause(guarded))
-	}
-	return err
+	defer func() {
+		if stop() && err == nil {
+			err = fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, context.Cause(guarded))
+		} else if err != nil && errors.Is(context.Cause(guarded), ErrAdvisoryLockLost) {
+			err = fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, err)
+		}
+	}()
+	return fn(guarded)
 }
 
 // TryAdvisoryLock runs fn while holding a Postgres advisory lock, and reports

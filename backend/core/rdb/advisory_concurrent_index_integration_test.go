@@ -428,7 +428,8 @@ func TestWithAdvisoryLockDiscardsAConnectionWhoseUnlockFailed(t *testing.T) {
 	t.Cleanup(func() { releaseAdvisoryLock = saved })
 	releaseAdvisoryLock = func(*sql.Conn, int64) (bool, error) { return false, errors.New("planted: unlock refused") }
 
-	require.NoError(t, a.WithAdvisoryLock(ctx, key, func(context.Context) error { return nil }))
+	// Unconfirmed, the release cannot show fn ran under the lock, so the call fails too.
+	require.ErrorIs(t, a.WithAdvisoryLock(ctx, key, func(context.Context) error { return nil }), ErrAdvisoryLockLost)
 	// The pool keeps idle connections, so a kept connection would still hold the lock here.
 	require.Eventually(t, func() bool { return advisoryRows(t, observer, key, true) == 0 },
 		5*time.Second, 10*time.Millisecond, "the session whose unlock failed went back to the pool holding the lock")
@@ -446,6 +447,14 @@ func TestMigrationChainStopsWhenItsLockIsLost(t *testing.T) {
 	})
 	first := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
 	advisoryEntered(t, entered)
+	sleeping := func() int64 {
+		var n int64
+		require.NoError(t, observer.Raw(`SELECT count(*) FROM pg_stat_activity
+ WHERE datname = current_database() AND state = 'active' AND query = 'SELECT pg_sleep(60)'`).Scan(&n).Error)
+		return n
+	}
+	require.Eventually(t, func() bool { return sleeping() == 1 }, 5*time.Second, 10*time.Millisecond,
+		"premise: the chain's statement is running on the server")
 	var terminated bool
 	require.NoError(t, observer.Raw(`SELECT pg_terminate_backend(pid) FROM pg_locks
  WHERE locktype = 'advisory' AND granted AND objsubid = 1
@@ -457,4 +466,34 @@ func TestMigrationChainStopsWhenItsLockIsLost(t *testing.T) {
 	require.ErrorIs(t, err, ErrAdvisoryLockLost)
 	require.Less(t, time.Since(start), 3*advisorySweepInterval+2*time.Second,
 		"the chain's statement must be cancelled when the lock is lost, not run to its end")
+	// Returning is not enough: the server must have stopped running it too.
+	require.Eventually(t, func() bool { return sleeping() == 0 }, 5*time.Second, 10*time.Millisecond,
+		"the chain's statement still runs on the server after the call returned")
+}
+
+// The lock's session ends and fn returns before the guard's next check: the loss is then found
+// only at release, and the call must still fail rather than report work done without the lock
+// as done.
+func TestWithAdvisoryLockFailsWhenTheLockWasLostBeforeTheNextCheck(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	a := &RdbManager{Database: advisoryPool(t)}
+	observer := advisoryPool(t)
+	key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
+	err := a.WithAdvisoryLock(ctx, key, func(context.Context) error {
+		var terminated bool
+		if err := observer.Raw(`SELECT pg_terminate_backend(pid) FROM pg_locks
+ WHERE locktype = 'advisory' AND granted AND objsubid = 1
+ AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295)`,
+			key, key).Scan(&terminated).Error; err != nil {
+			return err
+		}
+		if !terminated {
+			return errors.New("premise: the lock's session was not terminated")
+		}
+		// Let the backend finish exiting, well inside one guard interval.
+		require.Eventually(t, func() bool { return advisoryRows(t, observer, key, true) == 0 },
+			advisorySweepInterval/2, 5*time.Millisecond)
+		return nil
+	})
+	require.ErrorIs(t, err, ErrAdvisoryLockLost, "work that finished after the lock was lost must not succeed")
 }

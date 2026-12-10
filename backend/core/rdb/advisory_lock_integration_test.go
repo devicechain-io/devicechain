@@ -28,7 +28,9 @@ func advisoryPool(t *testing.T) *gorm.DB {
 	t.Helper()
 	host, port := itServer(t)
 	dsn := postgresKeywordDSN("postgres", "postgres", host, int32(port), "postgres", "disable",
-		map[string]string{"connect_timeout": "5"})
+		// The server bounds every statement too, so a stalled database fails a test (and its
+		// cleanup) instead of holding the package until its timeout.
+		map[string]string{"connect_timeout": "5", "statement_timeout": "30s"})
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	pool, err := db.DB()

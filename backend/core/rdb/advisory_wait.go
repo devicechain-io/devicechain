@@ -31,8 +31,9 @@ const advisorySweepInterval = time.Second
 
 // advisorySweepTimeout bounds one sweep or ownership check. A statement on the lock's connection
 // that outlives it may make the driver close that connection, which ends the lock, so running out
-// is treated exactly as losing the lock: the guarded work is cancelled and the call fails.
-const advisorySweepTimeout = 10 * time.Second
+// is treated exactly as losing the lock: the guarded work is cancelled and the call fails. A lost
+// lock is therefore noticed within advisorySweepInterval plus this bound.
+const advisorySweepTimeout = 5 * time.Second
 
 // ErrAdvisoryLockLost is matched (errors.Is) by the error WithAdvisoryLock returns when the
 // session holding its lock ended, or could no longer be shown to hold it, while fn ran. The
@@ -111,7 +112,15 @@ func acquireAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64) error {
 // objsubid 1.
 //
 // Both conditions are required. A waiter that holds up no one is left to wait: cancelling it
-// would only restart an older pod for nothing. And this release's own waiters never match,
+// would only restart an older pod for nothing. Any blocking waiter on the key qualifies, not only
+// an earlier release's pg_advisory_lock: a transaction waiting in pg_advisory_xact_lock on the
+// same key that holds up a build is in the same cycle (it waits for the key's holder, and the
+// build cannot finish until it does), and leaving it would leave that cycle hanging.
+//
+// One race is left, and it is harmless. The rows are read and the signal sent in one statement,
+// but not atomically: a waiter granted the lock in between receives the cancel in its next
+// statement. That session was waiting for a migration lock that a build was stuck behind: an
+// earlier release's migrator, which fails its start and retries. And this release's own waiters never match,
 // because they never wait in pg_advisory_lock at all — only a pod from an earlier release, which
 // still takes the lock the blocking way, can.
 //
@@ -179,8 +188,22 @@ func guardAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, cancel co
 				cancel(fmt.Errorf("%w: %v", ErrAdvisoryLockLost, err))
 				return
 			}
+			select {
+			case <-done:
+				return // stop was asked for during the check: start nothing more on the connection
+			default:
+			}
 			if err := cancelBlockingAdvisoryWaiters(ctx, conn, key); err != nil && ctx.Err() == nil {
 				log.Warn().Err(err).Int64("key", key).Msg("Could not look for sessions blocking on this advisory lock.")
+				// A failed sweep (a timeout above all, on which the driver may close the
+				// connection) can have cost the lock: check ownership now, not a tick later.
+				if lerr := checkAdvisoryLockHeld(ctx, conn, key); lerr != nil && ctx.Err() == nil {
+					log.Error().Err(lerr).Int64("key", key).
+						Msg("This session no longer holds its advisory lock; cancelling the work it guarded.")
+					lostLock.Store(true)
+					cancel(fmt.Errorf("%w: %v", ErrAdvisoryLockLost, lerr))
+					return
+				}
 			}
 		}
 	}()
