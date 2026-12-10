@@ -41,4 +41,19 @@ func TestMintedLoginHashesPassTheModuleValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Regexp(t, hashRe, string(old))
 	require.Regexp(t, hashRe, c.ServicePasswordBcrypt)
+
+	// dcctl mints the Preview logins separately and passes them to a different
+	// module rule. Check the actual output of that minting path against its rule.
+	m = regexp.MustCompile(`values\(var\.mqtt5_preview\.passwords\) : can\(regex\(("[^"]*"), hash\)\)`).FindSubmatch(src)
+	require.NotNil(t, m, "the MQTT 5 Preview hash pattern was not found in main.tf")
+	expr, err = strconv.Unquote(string(m[1]))
+	require.NoError(t, err)
+	previewHashRe := regexp.MustCompile(expr)
+
+	previewLogins, err := MQTT5PreviewLogins(nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, previewLogins, 3)
+	for user, login := range previewLogins {
+		require.Regexp(t, previewHashRe, login.PasswordBcrypt, "minted MQTT 5 Preview login hash for %s", user)
+	}
 }

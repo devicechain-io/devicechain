@@ -68,8 +68,8 @@ run "preview_uses_separate_accounts" {
     mqtt_capable_users = []
     mqtt5_preview = {
       passwords = {
-        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
-        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-listener-g1" = "$2a$04$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$31$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
         "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
       }
       admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
@@ -271,6 +271,54 @@ run "x_variant_preview_hash_is_refused" {
       passwords = {
         "dc-mqtt5-preview-listener-g1" = "$2x$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
         "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+run "preview_hash_cost_03_is_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$03$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$10$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+      }
+      admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]
+    }
+    service_users = <<-EOT
+      {"APP":{"dc-broker-admin-g1":{"publish":{"allow":["$JS.API.>"]}}},
+       "MQTT5_PREVIEW":{
+        "dc-mqtt5-preview-listener-g1":{"publish":{"allow":["$DC.inst.mqtt5q.events.*.devices.*.events"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-listener.>"]}},
+        "dc-mqtt5-preview-worker-g1":{"publish":{"allow":["$JS.API.CONSUMER.MSG.NEXT.inst_mqtt5q-events-g1.d"]},"subscribe":{"allow":["_INBOX_mqtt5-preview-worker.>"]}}},
+       "MQTT5_OPS":{"dc-mqtt5-ops-g1":{"publish":{"allow":["$MQTT5.API.STREAM.INFO.inst_mqtt5q-events-g1"]},"subscribe":{"allow":["_INBOX_mqtt5-ops.>"]}}}}
+    EOT
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
+run "preview_hash_cost_32_is_refused" {
+  command = plan
+
+  variables {
+    mqtt5_preview = {
+      passwords = {
+        "dc-mqtt5-preview-listener-g1" = "$2a$10$listenerlistenerlistenABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+        "dc-mqtt5-preview-worker-g1"   = "$2a$32$workerworkerworkerworkABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
         "dc-mqtt5-ops-g1"              = "$2a$10$opsopsopsopsopsopsopsoABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
       }
       admin_subjects = ["$JS.API.STREAM.INFO.inst_mqtt5q-events-g1"]

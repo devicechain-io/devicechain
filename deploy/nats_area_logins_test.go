@@ -28,7 +28,26 @@ func TestNATSAreaLoginBcryptValidation(t *testing.T) {
 	if pattern == nil {
 		t.Fatal("login_password_bcrypts must validate the username and hash for every login")
 	}
-	expression, err := strconv.Unquote(pattern[1])
+	testLoginHashPattern(t, pattern[1])
+}
+
+func TestMQTT5PreviewLoginBcryptValidation(t *testing.T) {
+	src, err := fs.ReadFile(OpenTofu(), "modules/nats/main.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	condition := regexp.MustCompile(`alltrue\(\[for hash in values\(var\.mqtt5_preview\.passwords\) : can\(regex\(("(?:\\.|[^"\\])*"), hash\)\)\]\)`)
+	pattern := condition.FindSubmatch(src)
+	if pattern == nil {
+		t.Fatal("mqtt5_preview must validate the hash for every login")
+	}
+	testLoginHashPattern(t, string(pattern[1]))
+}
+
+func testLoginHashPattern(t *testing.T, quoted string) {
+	t.Helper()
+	expression, err := strconv.Unquote(quoted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +84,7 @@ func TestNATSAreaLoginBcryptValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := hashPattern.MatchString(tc.hash); got != tc.want {
-				t.Errorf("area login validation accepted = %t, want %t", got, tc.want)
+				t.Errorf("login validation accepted = %t, want %t", got, tc.want)
 			}
 		})
 	}
