@@ -332,6 +332,64 @@ func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
 	}
 }
 
+// The live Pods judged are the ones that may still run the area: those its selector matches and
+// those one of its ReplicaSets still controls (a Pod relabelled out of the selector keeps running
+// until the ReplicaSet releases it). A Pod that has finished runs nothing; a Pod neither selected
+// nor controlled is not the area's. Each case plants a second event-management Pod that mounts
+// another Secret.
+func TestReplayPreflightRunJudgesEveryLivePodOfTheArea(t *testing.T) {
+	config, _ := replayRunConfigSecrets()
+	ns := InstanceNamespace(replayRunInstance)
+	for _, tc := range []struct {
+		name  string
+		plant func(*corev1.Pod)
+		want  string // "" is a pass
+	}{
+		{"selected and running", func(*corev1.Pod) {}, "has Pod event-management-planted, which mounts Secret operator-config"},
+		{"relabelled out of the selector, still controlled", func(p *corev1.Pod) { p.Labels = map[string]string{"quarantined": "true"} },
+			"has Pod event-management-planted, which mounts Secret operator-config"},
+		{"neither selected nor controlled", func(p *corev1.Pod) { p.Labels, p.OwnerReferences = nil, nil }, ""},
+		{"controlled by a ReplicaSet that is not the Deployment's", func(p *corev1.Pod) {
+			p.Labels = nil
+			p.OwnerReferences[0].Name, p.OwnerReferences[0].UID = "stray", "stray-rs"
+		}, ""},
+		{"failed", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }, ""},
+		{"succeeded", func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }, ""},
+		{"pending", func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending }, "has Pod event-management-planted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReplayRunCase()
+			c.probes = passingReplayProbes()
+			c.replaceSecret(t, config)
+			pod, err := c.kube.CoreV1().Pods(ns).Get(t.Context(), "event-management-0", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod = pod.DeepCopy()
+			pod.Name, pod.UID = "event-management-planted", "event-management-planted-pod"
+			pod.Spec.Volumes[0].Secret.SecretName = "operator-config"
+			tc.plant(pod)
+			if err := c.kube.Tracker().Add(pod); err != nil {
+				t.Fatal(err)
+			}
+			c.kube.ClearActions()
+			got, err := c.run(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockers := configSecretBlockers(got)
+			if tc.want == "" {
+				if len(blockers) != 0 {
+					t.Fatalf("a Pod that is not the area's running Pod blocked: %+v", got.Blockers)
+				}
+			} else if got.Ready || len(blockers) != 1 || !strings.Contains(blockers[0].Detail, tc.want) {
+				t.Fatalf("want one %s blocker containing %q, got %+v", ReplayConfigSecretInvalid, tc.want, got.Blockers)
+			}
+			c.assertReadOnly(t)
+		})
+	}
+}
+
 // editPodSpecs applies edit to the pod template of each of areas (every required area when nil)
 // and its rolled-out ReplicaSet and Pod, so the rollout stays complete. With podOnly, only the live
 // Pod is edited, as an admission webhook would.
@@ -401,6 +459,12 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 		{"whole Secret where the key is used", keyAreas, false, func(s *corev1.PodSpec) { s.Volumes[0].Secret.Items = nil }, ""},
 		{"key-bearing entry where the key is not used", keyFree, false, items("instance", "instance"), "does not use the root key"},
 		{"whole Secret where the key is not used", keyFree, false, func(s *corev1.PodSpec) { s.Volumes[0].Secret.Items = nil }, "mounts every entry"},
+		{"the key-bearing entry at a second path where the key is not used", keyFree, true, func(s *corev1.PodSpec) {
+			s.Volumes[0].Secret.Items = append(s.Volumes[0].Secret.Items, corev1.KeyToPath{Key: "instance", Path: "full-config"})
+		}, "projects entry instance of Secret dci-replay-run-config, which holds the root key, at path full-config"},
+		{"the key-bearing entry at a second path where the key is used", keyAreas, false, func(s *corev1.PodSpec) {
+			s.Volumes[0].Secret.Items = append(s.Volumes[0].Secret.Items, corev1.KeyToPath{Key: "instance", Path: "full-config"})
+		}, ""},
 		{"a live Pod changed after its template", keyFree, true, items("planted", "instance"), `has Pod event-management-0, which projects entry "planted"`},
 		{"a live Pod mounting another Secret", keyFree, true, func(s *corev1.PodSpec) { s.Volumes[0].Secret.SecretName = "operator-config" },
 			"has Pod event-management-0, which mounts Secret operator-config"},
