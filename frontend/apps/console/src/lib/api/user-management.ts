@@ -164,6 +164,14 @@ const STEP_UP_ARGUMENTS = [
   unservedArgument('Mutation', 'beginSsoLink', 'mfaCode'),
 ];
 
+/** A step-up that reached a service still on the previous release, during an upgrade. */
+export class SsoLinkUpgradeInProgressError extends Error {
+  constructor() {
+    super('The service is being upgraded; try linking again in a moment.');
+    this.name = 'SsoLinkUpgradeInProgressError';
+  }
+}
+
 export interface BeginSsoLinkRequest {
   identityToken: string;
   returnTo: string;
@@ -193,10 +201,11 @@ export async function beginSsoLink(req: BeginSsoLinkRequest): Promise<string> {
       );
       return data.beginSsoLink.authorizationUrl;
     } catch (err) {
-      // A pod of the previous release, during an upgrade, takes no step-up and asks for none:
-      // begin as it knows how. Where the step-up was required, the return refuses the link
-      // (link_step_up_required) and the person begins again on an upgraded pod.
-      if (!refusedAsUnserved(err, STEP_UP_ARGUMENTS)) throw err;
+      // A pod of the previous release, during an upgrade, takes no step-up at all. Beginning
+      // there without it would link an account the step-up exists for without one, so the
+      // console does not: it asks the person to try again, which an upgraded pod will take.
+      if (refusedAsUnserved(err, STEP_UP_ARGUMENTS)) throw new SsoLinkUpgradeInProgressError();
+      throw err;
     }
   }
   const data = await gql(

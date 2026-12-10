@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // A self-service link is completed only in the browser that began it, and an account whose
@@ -83,8 +86,105 @@ func (e *ssoEnv) rewriteState(t *testing.T, b *linkBegin, edit func(map[string]a
 // asPreviousRelease makes a begun link's state what the previous release writes: no browser
 // binding and no step-up.
 func asPreviousRelease(fields map[string]any) {
+	fields["kind"] = ssoKindLink
 	delete(fields, "code_challenge")
 	delete(fields, "step_up")
+}
+
+// stateKeys lists the state bucket's keys; an empty bucket is the store's ErrNoKeysFound, and
+// any other error fails the test rather than reading as "nothing written".
+func stateKeys(t *testing.T, kv nats.KeyValue) []string {
+	t.Helper()
+	keys, err := kv.Keys()
+	if errors.Is(err, nats.ErrNoKeysFound) {
+		return nil
+	}
+	require.NoError(t, err)
+	return keys
+}
+
+// previousReleaseCompletes is the previous release's callback dispatch (v1.14.0,
+// identity/sso_flow.go, HandleSsoCallback's final switch): the state kinds it carries on to a
+// finalizer. Any other kind it refuses as an invalid state.
+func previousReleaseCompletes(kind string) bool {
+	switch kind {
+	case "login", "authorize", "link":
+		return true
+	}
+	return false
+}
+
+// 🔴 Both directions of the rolling upgrade, on the previous release's state shapes. A link this
+// release begins is of a kind the previous release refuses, so its return to an older pod fails
+// closed instead of completing with neither the browser check nor the step-up (that release's
+// finalizer has neither). A "link" state an older pod wrote completes here unbound (the shim),
+// except for an invitation password (TestInvitationPasswordLinkWithoutAStepUpIsRefusedAtTheReturn).
+func TestABoundLinkIsOfAKindThePreviousReleaseRefuses(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+	require.NoError(t, err)
+	u, err := url.Parse(b.AuthorizationURL)
+	require.NoError(t, err)
+	entry, err := e.m.ssoStateKV.Get(u.Query().Get("state"))
+	require.NoError(t, err)
+	var stored struct{ Kind string }
+	require.NoError(t, json.Unmarshal(entry.Value(), &stored))
+	require.Equal(t, ssoKindBoundLink, stored.Kind)
+	require.False(t, previousReleaseCompletes(stored.Kind), "a pod of the previous release would complete this link unbound")
+	require.True(t, previousReleaseCompletes(ssoKindLink), "control: the previous release completes its own links")
+
+	// A bound state is never taken for the previous release's: without its challenge it binds
+	// nothing, and completes in no browser.
+	e.rewriteState(t, b, func(f map[string]any) { delete(f, "code_challenge") })
+	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
+	require.Nil(t, e.linkOf(t, linkedEmail))
+}
+
+// A return in the wrong browser redeems nothing at the provider and leaves the link for the
+// browser that began it: the address alone cannot void someone else's link.
+func TestAWrongBrowserReturnLeavesTheLinkForTheRightOne(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+	require.NoError(t, err)
+	l := e.linkReturn(t, b, nil, "sub-pat", linkedEmail)
+	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
+	require.Zero(t, e.op.tokenHits.Load(), "a wrong-browser return redeemed the provider's code")
+	l = e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+	require.True(t, l.Linked, "the beginning browser still links after a stranger's attempt: %+v", l)
+}
+
+// A begin that cannot finish spends no recovery code: with no response to carry the cookie,
+// or a state store that refuses the write, the code is still good afterwards.
+func TestAFailedLinkBeginSpendsNoRecoveryCode(t *testing.T) {
+	for name, breakIt := range map[string]func(e *ssoEnv) context.Context{
+		"no response to bind": func(e *ssoEnv) context.Context { return context.Background() },
+		"state write refused": func(e *ssoEnv) context.Context {
+			e.m.ssoStateKV = refusingCreateKV{e.m.ssoStateKV}
+			return dcgraphql.WithResponseCookies(context.Background(), http.Header{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			e.withMfa(t)
+			e.invitedMember(t, linkedEmail, "pw-inv")
+			recovery, token := e.enrollTotp(t, linkedEmail, "pw-inv")
+			state := e.m.ssoStateKV
+			_, err := e.m.BeginSsoLink(breakIt(e), token, ssoTestReturnTo, SsoLinkReauth{Password: "pw-inv", MfaCode: recovery[0]}, e.source())
+			require.ErrorIs(t, err, ErrSsoUnavailable)
+			e.m.ssoStateKV = state
+			b, err := e.beginLink(context.Background(), token, SsoLinkReauth{Password: "pw-inv", MfaCode: recovery[0]})
+			require.NoError(t, err, "the failed begin spent the recovery code")
+			l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+			require.True(t, l.Linked, "%+v", l)
+		})
+	}
 }
 
 func TestLinkCompletesOnlyInTheBrowserThatBeganIt(t *testing.T) {
@@ -139,8 +239,7 @@ func TestLinkBeginWithNoResponseToBindIsRefused(t *testing.T) {
 	token := e.passwordSignIn(t, linkedEmail, "pw-1")
 	_, err := e.m.BeginSsoLink(ctx, token, ssoTestReturnTo, SsoLinkReauth{}, e.source())
 	require.ErrorIs(t, err, ErrSsoUnavailable)
-	keys, _ := e.m.ssoStateKV.Keys()
-	require.Empty(t, keys, "a refused begin wrote a state record")
+	require.Empty(t, stateKeys(t, e.m.ssoStateKV), "a refused begin wrote a state record")
 }
 
 // The cookie's flavour follows the issuer: a __Host- cookie needs Secure, which a browser
@@ -210,8 +309,7 @@ func TestInvitationPasswordLinksOnlyAfterSigningInAgain(t *testing.T) {
 	// A wrong password is refused, without saying which secret was wrong.
 	_, err = e.beginLink(ctx, token, SsoLinkReauth{Password: "nope"})
 	require.ErrorIs(t, err, ErrSsoLinkStepUpFailed)
-	keys, _ := e.m.ssoStateKV.Keys()
-	require.Empty(t, keys, "a refused step-up wrote a state record")
+	require.Empty(t, stateKeys(t, e.m.ssoStateKV), "a refused step-up left a state record")
 
 	// The password again: the link proceeds and completes.
 	b, err := e.beginLink(ctx, token, SsoLinkReauth{Password: "pw-inv"})
@@ -241,11 +339,11 @@ func TestInvitationPasswordWithASecondFactorNeedsTheCodeToo(t *testing.T) {
 	require.ErrorIs(t, err, ErrSsoLinkStepUpFailed)
 	_, err = e.beginLink(ctx, token, SsoLinkReauth{Password: "nope", MfaCode: recovery[0]})
 	require.ErrorIs(t, err, ErrSsoLinkStepUpFailed)
-	keys, _ := e.m.ssoStateKV.Keys()
-	require.Empty(t, keys, "a refused step-up wrote a state record")
+	require.Empty(t, stateKeys(t, e.m.ssoStateKV), "a refused step-up left a state record")
 
-	// Control: the password and a code.
-	b, err := e.beginLink(ctx, token, SsoLinkReauth{Password: "pw-inv", MfaCode: recovery[1]})
+	// Control: the password and a code -- the same code the wrong password came with, which
+	// that refusal did not spend.
+	b, err := e.beginLink(ctx, token, SsoLinkReauth{Password: "pw-inv", MfaCode: recovery[0]})
 	require.NoError(t, err)
 	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
 	require.True(t, l.Linked, "%+v", l)
@@ -340,4 +438,36 @@ func TestAnEmptyPasswordGivenIsChecked(t *testing.T) {
 	token := e.passwordSignIn(t, linkedEmail, "pw-1")
 	_, err := e.beginLink(ctx, token, SsoLinkReauth{PasswordGiven: true})
 	require.ErrorIs(t, err, ErrSsoLinkStepUpFailed)
+}
+
+// A password reset (or a revoke) that lands after the return's checks and before the link is
+// written ends the sign-in that began it: the link is written under that sign-in's epoch, in a
+// transaction that holds the identity row, so it is refused rather than outliving the reset.
+func TestALinkIsNotWrittenAfterItsSignInEnded(t *testing.T) {
+	for name, rotate := range map[string]bool{"control": false, "reset meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			ctx := context.Background()
+			e.createMember(t, linkedEmail, "pw-1")
+			token := e.passwordSignIn(t, linkedEmail, "pw-1")
+			b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+			require.NoError(t, err)
+			id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+			require.NoError(t, err)
+			var fired *atomic.Bool
+			if rotate {
+				fired = inTxOnLockedRead(t, e.db(), "test:reset-before-link", "iam_identities", func(tx *gorm.DB) {
+					require.NoError(t, tx.Exec("UPDATE iam_identities SET session_epoch = ? WHERE id = ?", "reset-meanwhile", id.ID).Error)
+				})
+			}
+			l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+			if !rotate {
+				require.True(t, l.Linked, "control: %+v", l)
+				return
+			}
+			require.True(t, fired.Load(), "the reset was never staged")
+			e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkSession)
+			require.Nil(t, e.linkOf(t, linkedEmail), "a link was written after its sign-in ended")
+		})
+	}
 }

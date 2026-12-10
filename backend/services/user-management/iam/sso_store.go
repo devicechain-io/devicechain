@@ -328,23 +328,64 @@ func (s *Store) LinksForIdentity(ctx context.Context, identityID uint) ([]Identi
 // connection under a different subject (ErrIdentityAlreadyLinked).
 func (s *Store) CreateIdentityLink(ctx context.Context, l *IdentityLink) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var n int64
-		if err := tx.Model(&IdentityLink{}).
-			Where("connection_id = ? AND subject = ?", l.ConnectionID, l.Subject).Count(&n).Error; err != nil {
-			return err
-		}
-		if n > 0 {
-			return ErrSubjectLinked
-		}
-		if err := tx.Model(&IdentityLink{}).
-			Where("connection_id = ? AND identity_id = ?", l.ConnectionID, l.IdentityID).Count(&n).Error; err != nil {
-			return err
-		}
-		if n > 0 {
-			return ErrIdentityAlreadyLinked
-		}
-		return tx.Create(l).Error
+		return createIdentityLinkIn(tx, l)
 	})
+}
+
+// ErrLinkSessionEnded refuses a self-service link whose sign-in ended (a password reset,
+// "sign out everywhere", a disable or a delete) before the link was written.
+var ErrLinkSessionEnded = errors.New("the sign-in that began the link has ended")
+
+// ErrLinkStepUpMissing refuses a self-service link for an identity whose password came from an
+// invitation, begun without the fresh sign-in such a link needs.
+var ErrLinkStepUpMissing = errors.New("the link was begun without the fresh sign-in it needs")
+
+// CreateSelfServiceLink writes the link a person completed for their own identity, under the
+// sign-in that began it: in the same transaction, the identity row is held FOR SHARE and must
+// still be enabled at epoch, and an identity whose password came from an invitation must have
+// stepped up. A reset, revoke or disable writes that row, so it either commits first and this
+// refuses (ErrLinkSessionEnded), or waits for the link and then ends it with the rest.
+func (s *Store) CreateSelfServiceLink(ctx context.Context, l *IdentityLink, epoch string, steppedUp bool) error {
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		return createSelfServiceLinkIn(tx, l, epoch, steppedUp)
+	})
+}
+
+// createSelfServiceLinkIn is CreateSelfServiceLink inside its transaction.
+func createSelfServiceLinkIn(tx *gorm.DB, l *IdentityLink, epoch string, steppedUp bool) error {
+	var ids []Identity
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("id", "enabled", "session_epoch", "password_from_invitation").
+		Where("id = ?", l.IdentityID).Find(&ids).Error; err != nil {
+		return err
+	}
+	if epoch == "" || len(ids) == 0 || !ids[0].Enabled || ids[0].SessionEpoch != epoch {
+		return ErrLinkSessionEnded
+	}
+	if ids[0].PasswordFromInvitation && !steppedUp {
+		return ErrLinkStepUpMissing
+	}
+	return createIdentityLinkIn(tx, l)
+}
+
+// createIdentityLinkIn is CreateIdentityLink inside its transaction.
+func createIdentityLinkIn(tx *gorm.DB, l *IdentityLink) error {
+	var n int64
+	if err := tx.Model(&IdentityLink{}).
+		Where("connection_id = ? AND subject = ?", l.ConnectionID, l.Subject).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrSubjectLinked
+	}
+	if err := tx.Model(&IdentityLink{}).
+		Where("connection_id = ? AND identity_id = ?", l.ConnectionID, l.IdentityID).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrIdentityAlreadyLinked
+	}
+	return tx.Create(l).Error
 }
 
 // DeleteIdentityLink removes an identity's link on a connection, reporting whether there

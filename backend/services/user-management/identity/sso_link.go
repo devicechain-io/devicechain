@@ -162,18 +162,19 @@ func (m *Manager) ssoLinkCookieSecure() bool {
 	return err == nil && strings.EqualFold(u.Scheme, "https")
 }
 
-// linkBrowserBound is whether a link-kind state's return arrived in the browser that began it.
+// linkBrowserBound is whether a link state's return arrived in the browser that began it.
 //
-// 🔴 COEXISTENCE SHIM -- REMOVE IN v1.16. A state with no challenge was written by a release
-// that did not bind links (v1.14 and earlier), whose pods share the state bucket during a
-// rolling upgrade; it is completed as that release would have completed it. Every state this
-// release writes carries a challenge, so the window closes SsoStateTTL after the last older pod
-// stops serving beginSsoLink. v1.16 refuses a state without one.
+// 🔴 COEXISTENCE SHIM -- REMOVE IN v1.16. A "link" state was written by a release that did not
+// bind links (v1.14 and earlier), whose pods share the state bucket during a rolling upgrade;
+// it is completed as that release would have completed it (finishLink still refuses it for an
+// invitation password, which was never stepped up). This release writes only ssoKindBoundLink,
+// so the window closes SsoStateTTL after the last older pod stops serving beginSsoLink. v1.16
+// refuses a "link" state.
 func linkBrowserBound(st ssoState, browserSecret string) bool {
-	if st.CodeChallenge == "" {
+	if st.Kind == ssoKindLink {
 		return true
 	}
-	return verifyPKCE(browserSecret, st.CodeChallenge)
+	return st.CodeChallenge != "" && browserSecret != "" && verifyPKCE(browserSecret, st.CodeChallenge)
 }
 
 // linkErrorClass is the `error` a link's provider return carries for a refusal outcome, or
@@ -375,16 +376,8 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 			return nil, ErrSsoAlreadyLinked
 		}
 	}
-	// Last of the checks, so a request refused for another reason spends no password compare.
-	stepUp := false
-	if id.PasswordFromInvitation || reauth.PasswordGiven || reauth.Password != "" {
-		if err := m.linkStepUp(ctx, id, reauth, source); err != nil {
-			return nil, err
-		}
-		stepUp = true
-	}
 	// A request with no response to carry the cookie (a websocket, a call outside a handler)
-	// is refused before anything is written: a link it began could never complete.
+	// is refused before anything is spent or written: a link it began could never complete.
 	if !gqlcore.CanSetResponseCookie(ctx) {
 		log.Error().Msg("beginSsoLink has no response to bind the browser with; refusing.")
 		return nil, ErrSsoUnavailable
@@ -394,8 +387,12 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 		return nil, ErrSsoUnavailable
 	}
 	sum := sha256.Sum256([]byte(secret))
-	begun, err := m.beginWithState(ctx, conn, ssoState{
-		Kind: ssoKindLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
+	stepUp := id.PasswordFromInvitation || reauth.PasswordGiven || reauth.Password != ""
+	// The state is written BEFORE the step-up, so a begin the store refuses spends no password
+	// attempt and no recovery code. Until the step-up passes it is inert: it is bound to the
+	// secret above, which leaves this function only in the cookie, set only after the step-up.
+	begun, key, err := m.beginWithState(ctx, conn, ssoState{
+		Kind: ssoKindBoundLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), StepUp: stepUp,
 	})
 	if err != nil {
@@ -403,8 +400,17 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 		// this browser already has under way.
 		return nil, err
 	}
-	// The cookie only once its state is written. Should it still be refused, the state is
-	// left to expire: no return can complete it.
+	// Last of the checks, so a request refused for another reason spends no password compare.
+	if stepUp {
+		if err := m.linkStepUp(ctx, id, reauth, source); err != nil {
+			if derr := m.ssoStateKV.Delete(key); derr != nil {
+				log.Warn().Err(derr).Msg("beginSsoLink could not remove the state of a refused step-up; it expires unused.")
+			}
+			return nil, err
+		}
+	}
+	// The cookie only once the state is written and the step-up passed. Should it still be
+	// refused, the state is left to expire: no return can complete it.
 	if !gqlcore.SetResponseCookie(ctx, &http.Cookie{
 		Name: m.SsoLinkCookieName(), Value: secret, Path: "/", MaxAge: int(SsoStateTTL.Seconds()),
 		HttpOnly: true, Secure: m.ssoLinkCookieSecure(), SameSite: http.SameSiteLaxMode,
@@ -498,10 +504,17 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 	if c.Email != id.Email {
 		return finish(SsoOutcomeRefusedLinkMismatch, c.Email, nil)
 	}
-	err = m.iam.CreateIdentityLink(ctx, &iam.IdentityLink{
+	// Written under the sign-in that began it: the epoch and the step-up are judged again in
+	// the link's own transaction, with the identity row held, so a password reset or a revoke
+	// that lands after the checks above either refuses the link or ends it with the rest.
+	err = m.iam.CreateSelfServiceLink(ctx, &iam.IdentityLink{
 		IdentityID: id.ID, ConnectionID: conn.ID, Subject: c.Subject, CreatedBy: id.Email,
-	})
+	}, rec.Epoch, st.StepUp)
 	switch {
+	case errors.Is(err, iam.ErrLinkSessionEnded):
+		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)
+	case errors.Is(err, iam.ErrLinkStepUpMissing):
+		return finish(SsoOutcomeRefusedLinkStepUp, c.Email, nil)
 	case errors.Is(err, iam.ErrSubjectLinked), errors.Is(err, iam.ErrIdentityAlreadyLinked):
 		return finish(SsoOutcomeRefusedAlreadyLinked, c.Email, nil)
 	case err != nil:

@@ -476,19 +476,19 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 	}
 	var result, verifierErr error
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		// A sign-in that ended before this confirmation is not charged for its code: a wrong one
-		// would otherwise spend the pending enrolment's budget, and the last one void it, for a
-		// request the rotation already refused. The compare-and-set below still decides a
-		// rotation that lands after this read.
-		if rotateEpoch != "" {
-			var live []Identity
-			if err := tx.Select("id").Where("id = ? AND session_epoch = ? AND enabled = ?", identityID, expectEpoch, true).
-				Find(&live).Error; err != nil {
-				return err
-			}
-			if expectEpoch == "" || len(live) == 0 {
-				return ErrMfaSessionEnded
-			}
+		// The identity row first, then the factor: the order an identity delete and an
+		// enrolment take them in, so a confirmation and either serialize instead of deadlocking.
+		// Held to the end, it also means a reset, revoke or disable either commits before this
+		// reads the epoch here or waits for this to commit. A sign-in that ended before then is
+		// not charged for its code: a wrong one would otherwise spend the pending enrolment's
+		// budget, and the last one void it, for a request the rotation already refused.
+		var live []Identity
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "session_epoch", "enabled").
+			Where("id = ?", identityID).Find(&live).Error; err != nil {
+			return err
+		}
+		if rotateEpoch != "" && (expectEpoch == "" || len(live) == 0 || !live[0].Enabled || live[0].SessionEpoch != expectEpoch) {
+			return ErrMfaSessionEnded
 		}
 		var pending []MfaFactor
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -514,21 +514,6 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 			seed[i] = 0
 		}
 		if verr != nil || !ok {
-			// The epoch again, now under a shared lock, after the factor's (the order the
-			// compare-and-set below takes them in): a reset or revoke that committed while this
-			// waited on the factor ended the sign-in, which is then not charged; one that comes
-			// after waits for this to commit.
-			if rotateEpoch != "" {
-				var live []Identity
-				if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
-					Where("id = ? AND session_epoch = ? AND enabled = ?", identityID, expectEpoch, true).
-					Find(&live).Error; err != nil {
-					return err
-				}
-				if len(live) == 0 {
-					return ErrMfaSessionEnded
-				}
-			}
 			// Charged either way. The budget is spent before the answer is given, so the
 			// last wrong code and the void are the same transaction.
 			if f.FailedCount+1 >= MfaConfirmBudget {

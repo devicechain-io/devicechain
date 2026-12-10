@@ -105,12 +105,21 @@ func TestDeletingAConnectionAnotherDeleteRemovedIsIdempotent(t *testing.T) {
 	require.False(t, deleted)
 }
 
-// A confirmation whose sign-in a rotation ended WHILE it waited on the pending factor is
-// neither charged for a wrong code nor able to activate with a right one: the epoch is
-// judged again after the factor's lock (wrong code) and by the compare-and-set (right code).
+// A confirmation whose sign-in a rotation ended is neither charged for a wrong code nor able to
+// activate with a right one. A rotation that commits before the confirmation takes the identity
+// row (which it holds from first to last, ahead of the factor) is seen there; the
+// compare-and-set is the second line, staged here by a rotation inside the transaction once
+// that row was read, which the row lock rules out between real transactions.
 func TestEnrollmentConfirmationRotatedWhileWaitingOnTheFactor(t *testing.T) {
-	for name, right := range map[string]bool{"wrong code": false, "right code": true} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name, table string
+		right       bool
+	}{
+		{"wrong code, rotated before the identity lock", "iam_identities", false},
+		{"right code, rotated before the identity lock", "iam_identities", true},
+		{"right code, rotated after it (compare-and-set)", "iam_mfa_factors", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			e := newMfaEnv(t)
 			e.createMember(t, "pat@example.com", "pw-1")
 			ctx := context.Background()
@@ -120,10 +129,10 @@ func TestEnrollmentConfirmationRotatedWhileWaitingOnTheFactor(t *testing.T) {
 			require.NoError(t, err)
 			checked, err := e.store.IdentityByEmail(ctx, "pat@example.com")
 			require.NoError(t, err)
-			fired := inTxOnLockedRead(t, e.m.db.Database, "test:rotate-on-factor", "iam_mfa_factors", func(tx *gorm.DB) {
+			fired := inTxOnLockedRead(t, e.m.db.Database, "test:rotate-in-confirmation", c.table, func(tx *gorm.DB) {
 				require.NoError(t, tx.Exec("UPDATE iam_identities SET session_epoch = ? WHERE id = ?", "rotated-meanwhile", checked.ID).Error)
 			})
-			verify := func([]byte) (int64, bool, error) { return 1, right, nil }
+			verify := func([]byte) (int64, bool, error) { return 1, c.right, nil }
 			err = e.store.ConfirmMfaEnrollmentRotating(ctx, e.m.secrets, checked, verify, nil, time.Now())
 			require.True(t, fired.Load(), "the rotation was never staged")
 			require.ErrorIs(t, err, iam.ErrMfaSessionEnded)

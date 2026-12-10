@@ -115,7 +115,7 @@ func (m *Manager) BeginAuthorizeSso(ctx context.Context, email string, p Authori
 	}
 	sum := sha256.Sum256([]byte(secret))
 	pending := p
-	begin, err := m.beginWithState(ctx, conn, ssoState{
+	begin, _, err := m.beginWithState(ctx, conn, ssoState{
 		Kind: ssoKindAuthorize, ReturnTo: returnTo,
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), Authorize: &pending,
 	})
