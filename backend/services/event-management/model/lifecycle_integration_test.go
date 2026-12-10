@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -168,10 +169,16 @@ func TestIntegrationRetentionConcurrentApplies(t *testing.T) {
 	db := second.DB(core.WithSystemContext(ctx))
 	// A start barrier alone can pass on a serial schedule. Observe the second
 	// session waiting while the first is inside the remove/add critical section.
+	// The second replica polls pg_try_advisory_lock rather than queueing in pg_locks: the
+	// evidence is a session other than the holder's whose last statement was that poll.
+	key := uint64(rdb.AdvisoryLockKey(lifecycleLockName))
 	require.Eventually(t, func() bool {
 		var count int64
-		err := db.Raw(`SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-			WHERE a.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`).Scan(&count).Error
+		err := db.Raw(`SELECT count(*) FROM pg_stat_activity a
+			WHERE a.datname = current_database() AND a.query = 'SELECT pg_try_advisory_lock($1)'
+			AND a.pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+				AND classid = ? AND objid = ? AND objsubid = 1 AND granted)`,
+			int64(key>>32), int64(key&0xffffffff)).Scan(&count).Error
 		return err == nil && count == 1
 	}, 5*time.Second, 10*time.Millisecond, "second replica must wait on the lifecycle lock")
 	unblock.Do(func() { close(release) })

@@ -21,8 +21,8 @@ import (
 func TestRetentionReconcileHoldsLockAndPropagatesDisableFailure(t *testing.T) {
 	db, mock := analyticsOwnershipDB(t)
 	key := rdb.AdvisoryLockKey("event-management-lifecycle")
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_lock($1)")).
-		WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_try_advisory_lock($1)")).
+		WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
 	mock.ExpectExec(regexp.QuoteMeta(strings.ReplaceAll(setChunkIntervalStmt("events"), "?", "$1"))).
 		WithArgs(24).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta(removeCompressionPolicyStmt("events"))).

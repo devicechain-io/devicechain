@@ -409,6 +409,22 @@ func AdvisoryLockKey(name string) int64 {
 // connection that took it) and always releases it, even though fn's own statements
 // run on other pooled connections — advisory locks are instance-global, so they
 // still serialize.
+//
+// 🔴 THE WAIT HOLDS NO STATEMENT OPEN. A pod waiting for the lock polls
+// pg_try_advisory_lock and sleeps between attempts (acquireAdvisoryLock); it never
+// sits in a blocking pg_advisory_lock. That is what keeps a CONCURRENTLY migration
+// (CREATE/DROP/REINDEX INDEX CONCURRENTLY) from deadlocking: the holder runs it on
+// another pooled connection, and it waits for every transaction in the database with
+// an older snapshot, which a blocked pg_advisory_lock is — a running statement. The
+// waiter waits for the holder, the holder's index build waits for the waiter, and
+// the cycle closes in the application, where Postgres's deadlock detector cannot see
+// it. Both pods then hang until their startup probes kill them, and they start
+// together again.
+//
+// A pod from a release before this one still waits the blocking way. While fn runs,
+// the holder breaks that cycle from its own side (sweepBlockingAdvisoryWaiters): a
+// session waiting for THIS key that is holding up a snapshot wait is cancelled, so the
+// older pod fails its start and restarts rather than the pair hanging.
 func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func() error) error {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
@@ -420,13 +436,20 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	}
 	defer conn.Close()
 
-	// The acquire blocks until the lock is free, but on ctx (the startup context),
+	// The acquire waits until the lock is free, but on ctx (the startup context),
 	// so a SIGTERM mid-wait cancels it and unwinds startup rather than hanging — a
 	// peer that crashes while holding the lock drops its session, which Postgres
 	// releases automatically. The wait is intentionally not time-bounded: a hard
 	// timeout would spuriously fail this pod while a peer runs a legitimately slow
 	// migration.
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+	if err := acquireAdvisoryLock(ctx, conn, key); err != nil {
+		// A cancel can land after the server granted the lock and before the answer was
+		// read, so this session may hold it. Release it before the connection returns to the
+		// pool; on a session that does not hold it the unlock is a harmless no-op, and on a
+		// broken one the driver discards the connection, which ends the session and its lock.
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
 		return fmt.Errorf("acquire advisory lock: %w", err)
 	}
 	// Release on the same session before the connection returns to the pool, so a
@@ -441,6 +464,9 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
 		}
 	}()
+	// Deferred after the unlock, so it runs BEFORE it: the sweep shares the connection.
+	stop := sweepBlockingAdvisoryWaiters(conn, key)
+	defer stop()
 
 	return fn()
 }
