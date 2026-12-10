@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -362,13 +363,13 @@ func rollupHour(db *gorm.DB, h time.Time, floor *time.Time, now time.Time, advan
 }
 
 // usageLedger reads the ledger masks of the days [f, e], keyed by YYYY-MM-DD. The ledger is
-// instance-wide bookkeeping that names no tenant, so it needs no tenant in context.
-func (a *Api) usageLedger(ctx context.Context, f, e time.Time) (map[string]int64, error) {
+// instance-wide bookkeeping that names no tenant. It uses the same snapshot as the daily rows.
+func usageLedger(tx *gorm.DB, f, e time.Time) (map[string]int64, error) {
 	var rows []struct {
 		Day   time.Time
 		Hours int64
 	}
-	err := a.RDB.DB(ctx).Raw(`
+	err := tx.Raw(`
 		SELECT day, hours FROM "event-management".tenant_usage_ledger
 		WHERE day >= ?::date AND day <= ?::date`, f.Format("2006-01-02"), e.Format("2006-01-02")).Scan(&rows).Error
 	if err != nil {
@@ -454,15 +455,22 @@ func (a *Api) TenantEventUsage(ctx context.Context, tenantId string, from, to ti
 	}
 	f, e := usageDayStart(from), usageDayStart(to)
 	var rows []tenantUsageRow
-	err := a.RDB.DB(core.WithTenant(ctx, tenantId)).Model(&tenantUsageRow{}).
-		Where("day >= ? AND day <= ?", f.Format("2006-01-02"), e.Format("2006-01-02")).
-		Order("day").Find(&rows).Error
+	var ledger map[string]int64
+	db := a.RDB.DB(core.WithTenant(ctx, tenantId))
+	// The last-hour rollup commits totals and the final bit together. Both reads need the
+	// same snapshot so that a commit between them cannot mark older totals complete.
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&tenantUsageRow{}).
+			Where("day >= ? AND day <= ?", f.Format("2006-01-02"), e.Format("2006-01-02")).
+			Order("day").Find(&rows).Error; err != nil {
+			return err
+		}
+		var err error
+		ledger, err = usageLedger(tx, f, e)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("reading usage of tenant %q: %w", tenantId, err)
-	}
-	ledger, err := a.usageLedger(ctx, f, e)
-	if err != nil {
-		return nil, err
 	}
 	return fillUsageDays(tenantId, f, e, rows, ledger), nil
 }
