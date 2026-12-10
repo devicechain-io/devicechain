@@ -29,3 +29,34 @@ func TestMQTT5FrontendPermissionsAreScopedToTransport(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, append(expectedPublish, messaging.DeviceUplinkWildcard(instance)), withRaw.Publish.Allow)
 }
+
+func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
+	const instance = "inst-1"
+	regular, err := AreaPermissions(instance, "device-management")
+	require.NoError(t, err)
+	staged, err := MQTT5ResponderPermissions(instance)
+	require.NoError(t, err)
+	for _, subject := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance)} {
+		require.False(t, regular.subscribes(subject))
+		require.True(t, staged.subscribes(subject))
+		require.False(t, staged.publishes(subject))
+	}
+	replay := messaging.MQTT5ReplayStream(instance)
+	for _, subject := range []string{messaging.MQTT5NonceSubject(instance, "nonce"), jsAPI + "STREAM.INFO." + replay} {
+		require.False(t, regular.publishes(subject))
+		require.True(t, staged.publishes(subject))
+	}
+	for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE"} {
+		require.False(t, staged.publishes(jsAPI+"STREAM."+verb+"."+replay))
+	}
+	// The Preview session kicks and evictions: ask each listener replica, read its answer.
+	require.False(t, regular.publishes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.publishes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.subscribes(messaging.MQTT5ControlReply(instance, "reply")))
+	require.False(t, staged.publishes(messaging.MQTT5ControlReply(instance, "reply")))
+	require.False(t, staged.subscribes(messaging.MQTT5ControlSubject(instance, "member")))
+	require.True(t, staged.publishes(jsAPI+"STREAM.INFO."+messaging.KvStreamName(messaging.LockBucketName(instance))))
+	require.False(t, staged.publishes(messaging.MQTT5ControlSubject("other", "member")))
+	require.False(t, staged.publishes(messaging.MQTT5NonceSubject("other", "nonce")))
+	require.True(t, staged.AllowResponses)
+}

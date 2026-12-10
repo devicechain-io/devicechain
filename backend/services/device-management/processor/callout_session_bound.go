@@ -286,6 +286,7 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 		}
 		err = b.write(ctx, key, set, rev)
 		if err == nil {
+			noteRecordedSlot(ctx, key, id)
 			return ""
 		}
 		if isRevisionConflict(err) {

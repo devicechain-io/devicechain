@@ -65,6 +65,13 @@ func MQTT5SubscribeSubjects(instance string) []string {
 // MQTT5DoorWindow bounds the life of a sealed authorization request.
 const MQTT5DoorWindow = 4 * time.Second
 
+// MQTT5DoorClockSkew is how far a listener's clock may run ahead of a responder's before the
+// responder refuses its requests as too far in the future. The listener stamps its deadline at
+// exactly its own now + MQTT5DoorWindow, so without an allowance any listener ahead of the
+// responder by more than the transit time would have every CONNECT and probe dropped. The replay
+// store must keep an entry for at least MQTT5DoorWindow + 2*MQTT5DoorClockSkew.
+const MQTT5DoorClockSkew = time.Second
+
 // MQTT5DoorRequest binds the sealed credentials to a particular requester and inbox.
 type MQTT5DoorRequest struct {
 	Instance string    `json:"instance"`
@@ -77,12 +84,14 @@ type MQTT5DoorRequest struct {
 	UserNkey string    `json:"userNkey"` // fresh user key also serves as the nonce
 }
 
+// Valid reports whether r is a current request for this instance and inbox, judged by the
+// responder's clock now. A deadline up to MQTT5DoorClockSkew beyond the window is accepted.
 func (r MQTT5DoorRequest) Valid(instance, reply string, now time.Time) bool {
 	prefix := InboxPrefix(MQTT5FrontendPrincipal) + "."
 	token, ok := strings.CutPrefix(reply, prefix)
 	return r.Instance == instance && r.Reply == reply && ok && token != "" &&
 		!strings.ContainsAny(token, ".*> \r\n\t") && nkeys.IsValidPublicUserKey(r.UserNkey) &&
-		r.Deadline.After(now) && !r.Deadline.After(now.Add(MQTT5DoorWindow))
+		r.Deadline.After(now) && !r.Deadline.After(now.Add(MQTT5DoorWindow+MQTT5DoorClockSkew))
 }
 
 func MQTT5NonceSubject(instance, nonce string) string {

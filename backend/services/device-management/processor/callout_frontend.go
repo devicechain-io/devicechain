@@ -1,0 +1,461 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package processor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/rs/zerolog/log"
+)
+
+const (
+	frontendAuthQueue           = "dc-device-mqtt5-frontend"
+	frontendAuthMaxInFlight     = 16
+	maxFrontendAuthRequestBytes = 1 << 20
+	maxFrontendAuthReplyBytes   = 64 << 10
+)
+
+type frontendAuthReply struct {
+	SuffixLimit int    `json:"suffixLimit,omitempty"`
+	Probe       string `json:"probe,omitempty"`
+	JWT         string `json:"jwt,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type frontendTokenStatus interface {
+	DeviceTokenQuarantineStatus(context.Context, string) (*model.DeviceTokenTombstone, *model.TokenQuarantinedError, error)
+}
+
+// ServeFrontend starts the staged MQTT 5 authorization and health subscriptions.
+// The APP broker administrator must already have provisioned the replay stream and
+// scoped NATS grant. The responder never creates the stream or handles plaintext.
+func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) error {
+	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
+		return errors.New("invalid MQTT 5 listener curve public key")
+	}
+	codec, err := natsauth.NewXKeyCodec(seed)
+	if err != nil {
+		return err
+	}
+	tokenStatus, ok := c.api.(frontendTokenStatus)
+	if !ok {
+		return errors.New("MQTT 5 authorization requires device token quarantine status")
+	}
+	// A bound that evicts only broker sessions would admit past a device's Preview sessions.
+	if c.sessions != nil {
+		if _, ok := c.sessions.evictor.(PreviewSessionEvictor); !ok {
+			return errors.New("MQTT 5 authorization requires the session bound to evict Preview sessions")
+		}
+	}
+	// frontendMu, not mu, is held across the broker round trips below: mu is the lock the
+	// broker callout's dispatch takes for every device connect, which a slow replay-stream read
+	// must not stall. A Stop meanwhile waits on frontendMu and then ends what this started.
+	c.frontendMu.Lock()
+	defer c.frontendMu.Unlock()
+	c.mu.Lock()
+	stopped := c.stopped
+	c.mu.Unlock()
+	if stopped || len(c.frontendSubs) != 0 {
+		return errors.New("MQTT 5 authorization responder cannot start in its current state")
+	}
+
+	js, err := c.conn.JetStream()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.base, messaging.MQTT5DoorWindow)
+	defer cancel()
+	nonces := messaging.MQTT5ReplayStream(c.instanceId)
+	info, err := js.StreamInfo(nonces, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("read MQTT 5 authorization replay stream: %w", err)
+	}
+	if err := checkFrontendReplayStore(info.Config, c.instanceId); err != nil {
+		return err
+	}
+
+	subscribe := func(subject string, probe bool, slots, pending, pendingBytes int) (*nats.Subscription, error) {
+		budget := make(chan struct{}, slots)
+		sub, err := messaging.QueueSubscribeSynced(c.conn, subject, frontendAuthQueue, func(msg *nats.Msg) {
+			c.dispatchFrontend(msg, probe, budget, codec, frontendPublic, js, nonces, tokenStatus)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := sub.SetPendingLimits(pending, pendingBytes); err != nil {
+			return nil, errors.Join(err, sub.Unsubscribe())
+		}
+		return sub, nil
+	}
+	auth, err := subscribe(messaging.MQTT5AuthorizeSubject(c.instanceId), false, frontendAuthMaxInFlight, 64, 2<<20)
+	if err != nil {
+		return err
+	}
+	// Health has independent capacity and can answer only after CONNECT interest exists.
+	health, err := subscribe(messaging.MQTT5HealthSubject(c.instanceId), true, 1, 4, 16<<10)
+	if err != nil {
+		return errors.Join(err, auth.Unsubscribe())
+	}
+	c.frontendSubs = []*nats.Subscription{auth, health}
+	return nil
+}
+
+func checkFrontendReplayStore(cfg nats.StreamConfig, instance string) error {
+	want := FrontendReplayStoreConfig(instance)
+	if !slices.Equal(cfg.Subjects, want.Subjects) ||
+		cfg.Storage != want.Storage || cfg.Retention != want.Retention || cfg.Discard != want.Discard ||
+		cfg.MaxAge != want.MaxAge || cfg.MaxBytes != want.MaxBytes || cfg.MaxMsgsPerSubject != want.MaxMsgsPerSubject ||
+		!cfg.DenyDelete || !cfg.DenyPurge || !cfg.DiscardNewPerSubject ||
+		cfg.AllowRollup || cfg.AllowMsgTTL || cfg.SubjectDeleteMarkerTTL != 0 || cfg.Sealed || cfg.NoAck ||
+		cfg.SubjectTransform != nil || cfg.RePublish != nil || cfg.Mirror != nil || len(cfg.Sources) != 0 {
+		return errors.New("MQTT 5 authorization needs a bounded discard-new replay stream")
+	}
+	return nil
+}
+
+func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget chan struct{}, codec *natsauth.XKeyCodec,
+	frontendPublic string, js nats.JetStreamContext, nonces string, tokenStatus frontendTokenStatus) {
+	if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
+		c.dropFrontend(frontendDropMalformed)
+		return
+	}
+	// A callback can arrive while the subscriptions are being confirmed; it waits for
+	// ServeFrontend to finish, and is dropped if the start did not complete.
+	c.frontendMu.Lock()
+	ready := len(c.frontendSubs) != 0
+	c.frontendMu.Unlock()
+	if !ready {
+		return
+	}
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	select {
+	case budget <- struct{}{}:
+		c.wg.Add(1)
+		c.mu.Unlock()
+	default:
+		c.mu.Unlock()
+		c.dropFrontend(frontendDropBusy)
+		return
+	}
+	go func() {
+		defer func() {
+			<-budget
+			c.wg.Done()
+		}()
+		plain, err := codec.Open(msg.Data, frontendPublic)
+		if err != nil {
+			c.dropFrontend(frontendDropMalformed)
+			return
+		}
+		defer clear(plain)
+		var req messaging.MQTT5DoorRequest
+		defer func() { clear(req.Password) }()
+		decoder := json.NewDecoder(bytes.NewReader(plain))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&req) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			c.dropFrontend(frontendDropMalformed)
+			return
+		}
+		now := c.frontendClock()
+		if !req.Valid(c.instanceId, msg.Reply, now) || req.Probe != probe {
+			c.dropFrontend(frontendDropMalformed)
+			return
+		}
+		if probe && (req.Username != "" || req.ClientID != "" || len(req.Password) != 0) {
+			c.dropFrontend(frontendDropMalformed)
+			return
+		}
+
+		// The work ends MQTT5DoorClockSkew before the request's own deadline, read on this clock:
+		// a listener whose clock runs behind this one by up to the allowance gives up later than
+		// the deadline says, so a reply sent by then still reaches it, and a grant it will never
+		// receive is not issued.
+		remaining := req.Deadline.Sub(now) - messaging.MQTT5DoorClockSkew
+		if remaining <= 0 {
+			c.dropFrontend(frontendDropExpired)
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.base, remaining)
+		defer cancel()
+		respond := func(reply frontendAuthReply) bool {
+			body, err := json.Marshal(reply)
+			if err != nil {
+				c.dropFrontend(frontendDropReply)
+				return false
+			}
+			defer clear(body)
+			sealed, err := codec.Seal(body, frontendPublic)
+			switch {
+			case ctx.Err() != nil:
+				c.dropFrontend(frontendDropDeadline)
+				return false
+			case err != nil || len(sealed) > maxFrontendAuthReplyBytes:
+				c.dropFrontend(frontendDropReply)
+				return false
+			}
+			return msg.Respond(sealed) == nil
+		}
+		// The checks that need no credential store run before the request claims a replay
+		// entry, so a malformed username or a deleted tenant's reconnect storm spends none of
+		// the shared store. Their answer is the generic refusal and carries no grant, so a
+		// replayed copy of one learns nothing the first did not.
+		if !probe && !c.frontendPrecheck(req) {
+			respond(frontendAuthReply{Error: genericAuthFailure})
+			return
+		}
+		// The nonce CAS is shared across all responder replicas. A duplicate gets no answer.
+		// Missing replay infrastructure, a full store and an ambiguous write withhold a grant
+		// but are answered with the generic refusal, so the listener fails the CONNECT at once
+		// instead of waiting out its deadline.
+		ack, err := js.Publish(messaging.MQTT5NonceSubject(c.instanceId, req.UserNkey), []byte("1"),
+			nats.Context(ctx), nats.ExpectStream(nonces), nats.ExpectLastSequencePerSubject(0))
+		switch {
+		case isReplayClaimConflict(err) || (err == nil && ack.Duplicate):
+			c.dropFrontend(frontendDropReplayed)
+			return
+		case err != nil || ack.Stream != nonces || ack.Sequence == 0:
+			if ctx.Err() == nil {
+				c.dropFrontend(frontendDropReplayStore)
+			}
+			respond(frontendAuthReply{Error: genericAuthFailure})
+			return
+		}
+		if probe {
+			respond(frontendAuthReply{Probe: req.UserNkey})
+			return
+		}
+		grantCtx, slot := withSlotRecorder(ctx)
+		if !respond(c.authorizeFrontend(grantCtx, req, tokenStatus)) && slot.id != "" && c.sessions != nil {
+			// A grant the listener never receives opens no session, so the client-id slot it
+			// recorded is released. A broker session evicted to make room for it stays evicted.
+			releaseCtx, stop := context.WithTimeout(c.base, messaging.MQTT5DoorWindow)
+			defer stop()
+			if err := c.sessions.release(releaseCtx, slot.key, slot.id); err != nil {
+				log.Warn().Err(err).Msg("MQTT 5 Preview could not release the session slot of a grant it never delivered.")
+			}
+		}
+	}()
+}
+
+func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.MQTT5DoorRequest,
+	tokenStatus frontendTokenStatus) frontendAuthReply {
+	if strings.HasSuffix(in.Username, ":"+X509Username) {
+		return frontendAuthReply{Error: genericAuthFailure}
+	}
+	var req jwt.AuthorizationRequest
+	req.UserNkey = in.UserNkey
+	req.ConnectOptions.Username = in.Username
+	req.ConnectOptions.Password = string(in.Password)
+	req.ClientInformation.MQTT = in.ClientID
+	checkToken := func(ctx context.Context, token string) error {
+		_, refusal, err := tokenStatus.DeviceTokenQuarantineStatus(ctx, token)
+		if err != nil {
+			return err
+		}
+		// An approved recovery can have a new live device and a settled tombstone.
+		// A token still draining cannot open a Preview session.
+		if refusal != nil && refusal.Draining {
+			return refusal
+		}
+		return nil
+	}
+	token, denial := c.authorizeWithin(ctx, req, true, "", &calloutObs{}, checkToken)
+	if denial != "" {
+		return frontendAuthReply{Error: denial}
+	}
+	limit := DefaultMaxSessionsPerDevice
+	if c.sessions != nil {
+		limit = c.sessions.max
+	}
+	return frontendAuthReply{JWT: token, SuffixLimit: limit}
+}
+
+// The reasons a Preview door request is answered without a credential decision. Each is
+// counted (WithFrontendDropCounter) so a full replay store, a responder out of time and a
+// listener sending garbage can be told apart from a responder that is simply not there.
+const (
+	frontendDropMalformed   = "malformed"    // oversized, unopenable, undecodable or not current
+	frontendDropBusy        = "busy"         // every in-flight slot was taken
+	frontendDropExpired     = "expired"      // no working time left before the deadline
+	frontendDropReplayed    = "replayed"     // the nonce was already claimed
+	frontendDropReplayStore = "replay-store" // the replay store refused the claim; answered with a refusal
+	frontendDropDeadline    = "deadline"     // the decision was ready after the deadline; withheld
+	frontendDropReply       = "reply"        // the reply could not be built or sealed
+)
+
+var frontendDropReasons = []string{frontendDropMalformed, frontendDropBusy, frontendDropExpired,
+	frontendDropReplayed, frontendDropReplayStore, frontendDropDeadline, frontendDropReply}
+
+// frontendDropLogEvery throttles the log of the drops an operator has to act on.
+const frontendDropLogEvery = 10 * time.Second
+
+// frontendDropLog logs each operator-relevant drop reason at most once per frontendDropLogEvery,
+// with the number seen since the previous line.
+type frontendDropLog struct {
+	mu     sync.Mutex
+	last   map[string]time.Time
+	unseen map[string]int
+}
+
+func (l *frontendDropLog) note(reason string, now time.Time) (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last, l.unseen = map[string]time.Time{}, map[string]int{}
+	}
+	l.unseen[reason]++
+	if now.Sub(l.last[reason]) < frontendDropLogEvery {
+		return 0, false
+	}
+	n := l.unseen[reason]
+	l.last[reason], l.unseen[reason] = now, 0
+	return n, true
+}
+
+// WithFrontendDropCounter counts the Preview door's unanswered and refused-undecided requests by
+// reason; every reason exists at zero from the call. Call it before ServeFrontend.
+func (c *CalloutResponder) WithFrontendDropCounter(drops *prometheus.CounterVec) *CalloutResponder {
+	for _, reason := range frontendDropReasons {
+		drops.WithLabelValues(reason)
+	}
+	c.frontendDrops = drops
+	return c
+}
+
+func (c *CalloutResponder) dropFrontend(reason string) {
+	if c.frontendDrops != nil {
+		c.frontendDrops.WithLabelValues(reason).Inc()
+	}
+	var msg string
+	switch reason {
+	case frontendDropReplayStore:
+		msg = "MQTT 5 Preview refused device connects because the authorization replay store did not accept their claims; it may be full."
+	case frontendDropDeadline, frontendDropExpired:
+		msg = "MQTT 5 Preview dropped device connects that ran out of time before a decision was sent."
+	case frontendDropBusy:
+		msg = "MQTT 5 Preview dropped device connects because every authorization slot was in use."
+	default:
+		return
+	}
+	if n, ok := c.frontendDropLog.note(reason, time.Now()); ok {
+		log.Warn().Str("reason", reason).Int("count", n).Msg(msg)
+	}
+}
+
+func (c *CalloutResponder) frontendClock() time.Time {
+	if c.frontendNow != nil {
+		return c.frontendNow()
+	}
+	return time.Now()
+}
+
+// frontendPrecheck runs the refusals that need no credential store: the username grammar, the
+// certificate path (never reachable through the Preview), and the deleted-tenant gate.
+// authorizeWithin runs each of them again; this only decides whether the request may spend a
+// replay entry.
+func (c *CalloutResponder) frontendPrecheck(in messaging.MQTT5DoorRequest) bool {
+	if strings.HasSuffix(in.Username, ":"+X509Username) {
+		return false
+	}
+	// The password does not decide whether the username parses, and is not copied here.
+	tenant, _, ok := parseDeviceCredential(in.Username, "")
+	return ok && !c.tenantDeleted(tenant)
+}
+
+func isReplayClaimConflict(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence ||
+		apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// FrontendReplayStoreMaxBytes sizes the replay store for 5,000 Preview CONNECT decisions a second,
+// instance-wide, sustained across its whole retention. An entry costs about 128 bytes (the
+// subject $DC.<instance>.mqtt5-nonce.<56-character nkey> plus the store's framing), and each is
+// kept for 3 x MQTT5DoorWindow = 12 s, so 8 MiB holds about 65k entries: about 5.4k a second.
+// A reconnect storm above that is answered with the generic refusal, counted as replay-store,
+// and retried by the devices on their own backoff; it does not stall every CONNECT for 4 s.
+const FrontendReplayStoreMaxBytes = 8 << 20
+
+// FrontendReplayStoreConfig is the replay stream the responder requires, for whoever provisions
+// it. ServeFrontend refuses any other.
+func FrontendReplayStoreConfig(instance string) nats.StreamConfig {
+	return nats.StreamConfig{
+		Name:                 messaging.MQTT5ReplayStream(instance),
+		Subjects:             []string{messaging.MQTT5NonceSubject(instance, "*")},
+		Storage:              nats.FileStorage,
+		Retention:            nats.LimitsPolicy,
+		Discard:              nats.DiscardNew,
+		MaxAge:               3 * messaging.MQTT5DoorWindow,
+		MaxBytes:             FrontendReplayStoreMaxBytes,
+		MaxMsgsPerSubject:    1,
+		DenyDelete:           true,
+		DenyPurge:            true,
+		DiscardNewPerSubject: true,
+	}
+}
+
+// recordedSlot is the client-id slot a Preview grant recorded, so a grant that is never
+// delivered can give it back. The broker callout records none: it never sets the recorder.
+type recordedSlot struct{ key, id string }
+
+type recordedSlotKey struct{}
+
+func withSlotRecorder(ctx context.Context) (context.Context, *recordedSlot) {
+	slot := &recordedSlot{}
+	return context.WithValue(ctx, recordedSlotKey{}, slot), slot
+}
+
+// noteRecordedSlot is called by sessionBound.admit when it records a NEW slot. A slot that was
+// already known belongs to a session that may still be live, and is never noted.
+func noteRecordedSlot(ctx context.Context, key, id string) {
+	if slot, ok := ctx.Value(recordedSlotKey{}).(*recordedSlot); ok {
+		slot.key, slot.id = key, id
+	}
+}
+
+// release removes one slot from a device's entry, if it is still there.
+func (b *sessionBound) release(ctx context.Context, key, id string) error {
+	for attempt := 0; attempt < sessionDiscriminatorWriteAttempts; attempt++ {
+		entry, err := b.store.Get(ctx, key)
+		if errors.Is(err, jetstream.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var set sessionDiscriminators
+		if err := json.Unmarshal(entry.Value(), &set); err != nil || set.Slots == nil {
+			return errors.New("unreadable MQTT session record")
+		}
+		if _, ok := set.Slots[id]; !ok {
+			return nil
+		}
+		delete(set.Slots, id)
+		if err := b.write(ctx, key, set, entry.Revision()); err == nil || !isRevisionConflict(err) {
+			return err
+		}
+	}
+	return errors.New("lost every race to release an MQTT session slot")
+}

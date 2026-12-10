@@ -140,6 +140,10 @@ var (
 	// OcspMetrics are the OCSP check's series, built once on the initialize path: the start path
 	// may run again after a failed start, and a second registration would panic.
 	OcspMetrics *processor.OcspMetrics
+	// MQTT5DoorDropped counts the MQTT 5 Preview's authorization requests answered without a
+	// credential decision, by reason. Built once on the initialize path like the rest; with the
+	// Preview off it is never handed to the responder and holds no series.
+	MQTT5DoorDropped *prometheus.CounterVec
 
 	// AlarmEventDrain relays committed alarm transitions from their outbox until the broker
 	// acknowledges them, one replica at a time (model/alarm_event_outbox.go); the gauges
@@ -333,6 +337,8 @@ func buildMetrics() {
 	CalloutMetrics = processor.NewCalloutMetrics(Microservice)
 	IssuerPinMetrics = processor.NewIssuerPinMetrics(Microservice)
 	OcspMetrics = processor.NewOcspMetrics(Microservice)
+	MQTT5DoorDropped = Microservice.NewCounterVec("callout_mqtt5_door_dropped_total",
+		"MQTT 5 Preview authorization requests answered without a credential decision, by reason.", []string{"reason"})
 	buildTrustAnchorExpiryGauge()
 	GeoFencePublishFails = Microservice.NewCounter(
 		"geofence_set_publish_failures_total",
@@ -576,6 +582,17 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		requests.WithLabelValues(messaging.SessionKickCertificateRetired)
 		requests.WithLabelValues(messaging.SessionKickCertificateRevoked)
 		api.SessionKicker = natsSessionKicker{nmgr: nmgr, instanceId: nmgr.Microservice.InstanceId, requests: requests}
+		// With the MQTT 5 Preview on, a device's sessions are also on the listener, and every kick
+		// (the quarantine's included) must reach them too. serveMQTT5Preview refuses to start the
+		// responder without this.
+		preview, err := mqtt5PreviewEnabled(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
+		if preview {
+			api.SessionKicker = processor.PreviewSessionKicker{Broker: api.SessionKicker, Conn: nmgr.Conn,
+				Instance: nmgr.Microservice.InstanceId}
+		}
 		// A certificate revocation sweeps a device's sessions twice; the second must outlast an
 		// admission that was in flight at the first (the callout lookup timeout plus the broker's
 		// own authorization timeout). Refused at startup rather than run with no real re-sweep.
@@ -1664,7 +1681,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 		// The per-device session bounds: a cap on the distinct MQTT client ids one device may
 		// connect with, and a per-device connect rate.
-		evictor, err := messaging.NewMqttSessionEvictor(NatsManager.Conn())
+		brokerEvictor, err := messaging.NewMqttSessionEvictor(NatsManager.Conn())
+		if err != nil {
+			return err
+		}
+		evictor, err := previewSessionEvictor(os.Getenv, brokerEvictor, NatsManager.Conn, Microservice.InstanceId)
 		if err != nil {
 			return err
 		}
@@ -1687,6 +1708,18 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err = CalloutResponder.Start(); err != nil {
 			return err
 		}
+	}
+	if err = serveMQTT5Preview(os.Getenv, seeds.XKeySeed, Api.SessionKicker, func(seed, frontendPublic string) error {
+		if CalloutResponder == nil {
+			return errors.New("MQTT 5 Preview requires the device auth callout")
+		}
+		CalloutResponder.WithFrontendDropCounter(MQTT5DoorDropped)
+		return CalloutResponder.ServeFrontend(seed, frontendPublic)
+	}); err != nil {
+		if CalloutResponder != nil {
+			err = errors.Join(err, CalloutResponder.Stop())
+		}
+		return err
 	}
 
 	// Both kick transports must be installed before the first pass can run.

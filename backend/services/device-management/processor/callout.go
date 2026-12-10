@@ -76,6 +76,17 @@ type CalloutResponder struct {
 	ttl        time.Duration
 	now        func() time.Time
 	sub        *nats.Subscription
+	// frontendMu guards frontendSubs and serialises ServeFrontend. It is NOT mu: mu is taken by
+	// every broker callout dispatch, and the Preview start makes broker round trips.
+	frontendMu   sync.Mutex
+	frontendSubs []*nats.Subscription
+	// frontendDrops counts the Preview door requests answered without a credential decision, by
+	// reason (WithFrontendDropCounter); nil counts nothing. frontendDropLog throttles their log.
+	frontendDrops   *prometheus.CounterVec
+	frontendDropLog frontendDropLog
+	// frontendNow is the Preview door's clock, for its deadline checks; nil is time.Now. It is not
+	// now, which tests move to put a credential past its expiry.
+	frontendNow func() time.Time
 	// tenantDeleted reports whether a tenant has been through the ADR-077 delete door.
 	// A closure rather than the resolver type so this package does not take a
 	// dependency on core/governance for one boolean, and so a test can drive the gate
@@ -585,9 +596,15 @@ func (c *CalloutResponder) Stop() error {
 	c.mu.Lock()
 	c.stopped = true
 	c.mu.Unlock()
+	c.frontendMu.Lock()
+	frontendSubs := c.frontendSubs
+	c.frontendMu.Unlock()
 	var err error
 	if c.sub != nil {
 		err = c.sub.Unsubscribe()
+	}
+	for _, sub := range frontendSubs {
+		err = errors.Join(err, sub.Unsubscribe())
 	}
 	done := make(chan struct{})
 	go func() {
@@ -667,6 +684,11 @@ func (c *CalloutResponder) authorizeRequest(req jwt.AuthorizationRequest, truste
 // a certificate connect (which needs no secret from the device) is refused for one. issuer is the
 // request JWT's signer (its "iss"), which a certificate connect is pinned to when a pin is set.
 func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trusted bool, issuer string, obs *calloutObs) (userJWT string, errMsg string) {
+	return c.authorizeWithin(c.base, req, trusted, issuer, obs, nil)
+}
+
+func (c *CalloutResponder) authorizeWithin(parent context.Context, req jwt.AuthorizationRequest, trusted bool, issuer string,
+	obs *calloutObs, checkToken func(context.Context, string) error) (userJWT string, errMsg string) {
 	obs.path = calloutPathUnparsed
 	tenant, presented, ok := parseDeviceCredential(req.ConnectOptions.Username, req.ConnectOptions.Password)
 	if !ok {
@@ -710,7 +732,7 @@ func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trust
 
 	// The credential lookup is tenant-scoped via the context tenant (the fail-closed
 	// DB callback), so a credential is only ever resolved within its own tenant.
-	ctx, cancel := context.WithTimeout(core.WithTenant(c.base, tenant), c.lookupTimeout)
+	ctx, cancel := context.WithTimeout(core.WithTenant(parent, tenant), c.lookupTimeout)
 	defer cancel()
 	// The authenticated DEVICE — not just "some device in this tenant" — decides the
 	// grant, so the JWT can confine this connection to its own command subject and its
@@ -744,6 +766,12 @@ func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trust
 		// tenant-wide one, which is exactly what this change removes.
 		log.Error().Str("tenant", tenant).Msg("Auth-callout resolved a credential to no device token.")
 		return "", genericAuthFailure
+	}
+	if checkToken != nil {
+		if err := checkToken(ctx, device.Token); err != nil {
+			c.logAuthFailure(tenant, err)
+			return "", genericAuthFailure
+		}
 	}
 
 	userJWT, why := c.grantSession(ctx, req, tenant, device)
