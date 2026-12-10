@@ -408,14 +408,21 @@ func TestMfaPgLinkStepUpTakesATotpCode(t *testing.T) {
 	seed, _ := e.enroll(t, "pat@example.com", "pw-1")
 	id, err := e.store.IdentityByEmail(ctx, "pat@example.com")
 	require.NoError(t, err)
+	// Pinned after enrolment, as TestMfaPgAUsedCodeAndAnOlderCodeAreRefused is: read from the
+	// wall clock twice, the "replayed" code would be a newer one whenever a step boundary fell
+	// between the two reads, and it would be accepted.
+	now := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	e.m.now = func() time.Time { return now }
+	e.resetSteps(t)
+	step := func(n int) string { return credential.GenerateTOTP(seed, now.Add(time.Duration(n)*30*time.Second)) }
 
 	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1"}, "203.0.113.5"), ErrSsoLinkMfaRequired)
-	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(5))}, "203.0.113.5"),
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: step(5)}, "203.0.113.5"),
 		ErrSsoLinkStepUpFailed, "a code outside the window")
 	e.resetSteps(t)
-	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "wrong", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"),
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "wrong", MfaCode: step(1)}, "203.0.113.5"),
 		ErrSsoLinkStepUpFailed, "the wrong password")
-	require.NoError(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"))
-	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"),
+	require.NoError(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: step(1)}, "203.0.113.5"))
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: step(1)}, "203.0.113.5"),
 		ErrSsoLinkStepUpFailed, "a replayed code")
 }

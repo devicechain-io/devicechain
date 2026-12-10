@@ -570,6 +570,13 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 // way in that the factor's removal could not close.
 func (s *Store) ReplaceMfaRecoveryCodes(ctx context.Context, identityID uint, digests []string) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// The identity row first, then the factor: the order a reset, a disable and an identity
+		// delete take them in. The codes' insert below checks their foreign key to the identity
+		// (KEY SHARE on its row), so holding the factor and only then reaching for the identity
+		// would deadlock against any of those holding the identity and waiting for the factor.
+		if err := lockIdentityRow(tx, identityID); err != nil {
+			return err
+		}
 		// Lock the active factor row rather than counting it: a count is a snapshot, and a
 		// removal committing between the count and the insert would leave codes with no factor.
 		// Removal takes the same lock first, so the two serialize.

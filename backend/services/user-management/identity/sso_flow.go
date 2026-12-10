@@ -4,6 +4,7 @@
 package identity
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -473,6 +474,79 @@ func consumeEntry(kv nats.KeyValue, entry nats.KeyValueEntry) (bool, error) {
 	return true, nil
 }
 
+// consumeState consumes a state read by peekKV, as consumeEntry does, with one allowance for a
+// link: a return of its address in the wrong browser may have marked it (BrowserRefused, see
+// refuseLinkBrowser) between that read and this delete. The mark moves the revision without
+// making the state any less this return's, so the marked record is consumed in its place. Any
+// other change means another return got there first.
+func consumeState(kv nats.KeyValue, entry nats.KeyValueEntry, st ssoState) (bool, error) {
+	ok, err := consumeEntry(kv, entry)
+	if err != nil || ok || !isLinkKind(st.Kind) || st.BrowserRefused {
+		return ok, err
+	}
+	again, found, err := peekKV(kv, entry.Key())
+	if err != nil || !found {
+		return false, err
+	}
+	var marked ssoState
+	if err := json.Unmarshal(again.Value(), &marked); err != nil || !marked.BrowserRefused {
+		return false, nil
+	}
+	marked.BrowserRefused = false
+	was, werr := json.Marshal(st)
+	now, nerr := json.Marshal(marked)
+	if werr != nil || nerr != nil || !bytes.Equal(was, now) {
+		return false, nil
+	}
+	return consumeEntry(kv, again)
+}
+
+// refuseLinkBrowser answers a link's return that arrived in a browser that did not begin it
+// (linkBrowserBound), before the provider's code is redeemed: a begun link's address followed in
+// another browser (sent to a victim, say, who is signed in at the provider) has nothing to bind.
+// NOTHING here spends the state, which stays for the browser that began it; a stranger holding
+// its address cannot void it, whichever path it is delivered at.
+//
+// At a path that is not the state's own connection it is an invalid state, as in any browser.
+// At its own path the refusal is counted every time, but journalled once per state: the first
+// refusal marks the state (a compare-and-set, so of racing refusals one journals). A store that
+// fails the mark for another reason is logged and journalled anyway, rather than dropped.
+func (m *Manager) refuseLinkBrowser(ctx context.Context, entry nats.KeyValueEntry, st ssoState,
+	conn *iam.IdpConnection, known bool) SsoCallbackResult {
+	if !known || st.ConnectionID != conn.ID {
+		label := "unknown"
+		if known {
+			label = conn.Token
+		}
+		m.countSso(label, SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
+	}
+	returnTo, err := m.checkReturnTo(st.ReturnTo)
+	if err != nil {
+		m.countSso(conn.Token, SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
+	}
+	params := url.Values{"error": {linkErrorBrowser}}
+	if !st.BrowserRefused {
+		marked := st
+		marked.BrowserRefused = true
+		b, err := json.Marshal(marked)
+		if err == nil {
+			_, err = m.ssoStateKV.Update(entry.Key(), b, entry.Revision())
+		}
+		if err != nil && !errors.Is(err, nats.ErrKeyRevisionMismatch) {
+			log.Warn().Err(err).Msg("A link's return in the wrong browser could not be marked on its state; journalling it unmarked.")
+		}
+		if err == nil || !errors.Is(err, nats.ErrKeyRevisionMismatch) {
+			// The actor is the identity the link was begun for: who followed its address here is
+			// not known, and no provider has asserted anything.
+			return m.ssoRefusal(ctx, conn, SsoOutcomeRefusedLinkBrowser, st.LinkEmail, returnTo, params)
+		}
+	}
+	m.countSso(conn.Token, SsoOutcomeRefusedLinkBrowser)
+	return SsoCallbackResult{Location: withQuery(returnTo, params), Outcome: SsoOutcomeRefusedLinkBrowser}
+}
+
 // jetStreamStoreFull reports whether err is JetStream refusing a write because the bucket
 // is at its byte ceiling: a generic "store failed" API error whose description is the
 // store's own "maximum bytes exceeded". Mirrors the credential store's check.
@@ -499,8 +573,9 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// The state is read FIRST, before anything about the connection is looked at: a replayed
 	// callback, a guessed one, or one for the wrong connection finds nothing, and nothing it
 	// carried is acted on. Every refusal consumes it, as does going on to redeem the provider's
-	// code, with ONE exception: a link's return in the wrong browser leaves the state for the
-	// browser that began it, which a stranger holding its address could otherwise void.
+	// code, with two exceptions: a store failure, which judges nothing, and a link's return in
+	// the wrong browser, which leaves the state for the browser that began it (refuseLinkBrowser)
+	// because a stranger holding its address could otherwise void it.
 	entry, ok, err := peekKV(m.ssoStateKV, query.Get("state"))
 	if err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be read.")
@@ -523,10 +598,21 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
 	conn, err := m.iam.IdpConnectionByToken(ctx, connectionToken)
-	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			log.Error().Err(err).Msg("The single sign-on callback could not load its connection.")
-		}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		// A store failure judges nothing, so it spends nothing: the same return can be tried
+		// again once the store is back.
+		log.Error().Err(err).Msg("The single sign-on callback could not load its connection.")
+		m.countSso("unknown", SsoOutcomeServerError)
+		return SsoCallbackResult{Outcome: SsoOutcomeServerError}
+	}
+	known := err == nil
+	// A link's return in a browser that did not begin it is refused before ANYTHING spends the
+	// state, the checks of the path included: otherwise a stranger holding the state's address
+	// could void the link by delivering it at an unknown or another connection's path.
+	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
+		return m.refuseLinkBrowser(ctx, entry, st, conn, known)
+	}
+	if !known {
 		spend()
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
@@ -555,29 +641,8 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	finish := func(outcome string, email string, params url.Values) SsoCallbackResult {
 		return m.ssoRefusal(ctx, conn, outcome, email, returnTo, params)
 	}
-	// A link is completed only in the browser that began it, and that is checked before the
-	// provider's code is redeemed: a begun link's address followed in another browser (sent to
-	// a victim, say, who is signed in at the provider) has nothing to bind.
-	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
-		// The state stays, so its address could be replayed in the wrong browser until it
-		// expires: the refusal is counted every time but journalled once per state, marked on
-		// the state itself (a compare-and-set, so of racing refusals one journals).
-		if !st.BrowserRefused {
-			st.BrowserRefused = true
-			if b, err := json.Marshal(st); err == nil {
-				if _, err := m.ssoStateKV.Update(entry.Key(), b, entry.Revision()); err == nil {
-					return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
-				}
-			}
-		}
-		m.countSso(conn.Token, SsoOutcomeRefusedLinkBrowser)
-		return SsoCallbackResult{
-			Location: withQuery(returnTo, url.Values{"error": {linkErrorBrowser}}),
-			Outcome:  SsoOutcomeRefusedLinkBrowser,
-		}
-	}
 	// Single use from here: of two returns racing with the same state, one consumes it.
-	if consumed, err := consumeEntry(m.ssoStateKV, entry); err != nil {
+	if consumed, err := consumeState(m.ssoStateKV, entry, st); err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be written.")
 		return finish(SsoOutcomeServerError, "", nil)
 	} else if !consumed {
@@ -681,7 +746,8 @@ func (m *Manager) ssoRefusal(ctx context.Context, conn *iam.IdpConnection, outco
 	m.countSso(conn.Token, outcome)
 	if strings.HasPrefix(outcome, "refused_") {
 		// The actor is the address the provider asserted, which is exactly why it is worth
-		// recording; nothing else about the token is.
+		// recording; nothing else about the token is. (A link's return in the wrong browser has
+		// no assertion: its actor is the identity the link was begun for.)
 		m.recordAuth(ctx, rdb.AuditOpSsoRefused, email, "")
 	}
 	class := "refused"

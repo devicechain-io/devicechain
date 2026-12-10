@@ -32,7 +32,7 @@ func WithResponseCookies(ctx context.Context, header http.Header) context.Contex
 // a call outside a handler) or c is not a valid cookie, so a resolver whose result is useless
 // without its cookie can refuse instead of answering without one.
 func SetResponseCookie(ctx context.Context, c *http.Cookie) bool {
-	s, _ := ctx.Value(contextResponseCookiesKey).(*responseCookies)
+	s := responseCookieSink(ctx)
 	if s == nil || c == nil || c.Valid() != nil {
 		return false
 	}
@@ -49,6 +49,15 @@ func SetResponseCookie(ctx context.Context, c *http.Cookie) bool {
 // CanSetResponseCookie reports whether ctx's request has an HTTP response a cookie can be set
 // on, for a resolver that must know before it does anything the cookie would be needed for.
 func CanSetResponseCookie(ctx context.Context) bool {
+	return responseCookieSink(ctx) != nil
+}
+
+// responseCookieSink is ctx's cookie sink, or nil when it has none it could add a cookie to: a
+// sink installed over a nil header has no response behind it, and adding to it would panic.
+func responseCookieSink(ctx context.Context) *responseCookies {
 	s, _ := ctx.Value(contextResponseCookiesKey).(*responseCookies)
-	return s != nil
+	if s == nil || s.header == nil {
+		return nil
+	}
+	return s
 }

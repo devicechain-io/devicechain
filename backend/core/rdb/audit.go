@@ -97,7 +97,8 @@ const (
 	// someone failing the second factor.
 	AuditOpMfaFailed = "mfa_failed"
 	AuditOpMfaLocked = "mfa_locked"
-	// AuditOpMfaRecoveryCodeUsed records a sign-in completed with a recovery code.
+	// AuditOpMfaRecoveryCodeUsed records a recovery code spent: a sign-in completed with one
+	// (no label), or a re-authentication inside a session that accepted one ("reauth").
 	// AuditOpMfaRecoveryCodesRegenerated records the person replacing their codes.
 	AuditOpMfaRecoveryCodeUsed         = "mfa_recovery_code_used"
 	AuditOpMfaRecoveryCodesRegenerated = "mfa_recovery_codes_regenerated"

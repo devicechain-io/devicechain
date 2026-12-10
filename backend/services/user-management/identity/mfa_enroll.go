@@ -279,7 +279,9 @@ func (m *Manager) DisableTotp(ctx context.Context, identityToken, password, code
 }
 
 // reauthenticateWithCode checks the password and then a TOTP or recovery code against the
-// identity's ACTIVE factor, through the same locks a sign-in is checked through.
+// identity's ACTIVE factor, through the same locks a sign-in is checked through. A recovery code
+// it accepts is spent, and journalled as a sign-in's is (labelled mfaReauthLabelRecovery): what
+// the re-authentication was for may never happen, and the code is gone either way.
 func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, password, code, source string) error {
 	code = compactCode(code)
 	if len(code) == 0 || len(code) > maxMfaCodeLen {
@@ -297,10 +299,9 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 		}
 		return err
 	}
-	var result string
+	var method, result string
 	var attemptErr error
 	err = m.reauthenticate(ctx, id, password, func(ctx context.Context, ot credential.OneTime) error {
-		var method string
 		method, result, attemptErr = m.checkSecondFactor(ctx, ot, id, factor, code, source)
 		m.countMfa(method, result)
 		if attemptErr != nil || result != "ok" {
@@ -316,6 +317,9 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 	}
 	if result != "ok" {
 		return ErrMfaInvalidCode
+	}
+	if method == "recovery" {
+		m.recordAuthLabeled(ctx, rdb.AuditOpMfaRecoveryCodeUsed, id.Email, "", mfaReauthLabelRecovery)
 	}
 	return nil
 }

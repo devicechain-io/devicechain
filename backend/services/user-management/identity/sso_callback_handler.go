@@ -37,6 +37,11 @@ func SsoCallbackHandler(m *Manager) http.Handler {
 			linkSecret = c.Value
 		}
 		res := m.HandleSsoCallback(r.Context(), r.PathValue("connectionToken"), cappedQuery(r.URL.Query()), linkSecret)
+		if res.Location == "" && res.Outcome == SsoOutcomeServerError {
+			// A store failure judged nothing and spent nothing: the same return can be retried.
+			http.Error(w, "Sign-in is unavailable right now. Go back and try again in a moment.", http.StatusServiceUnavailable)
+			return
+		}
 		if res.Location == "" {
 			http.Error(w, "This sign-in link is not valid or has already been used. Start the sign-in again.", http.StatusBadRequest)
 			return

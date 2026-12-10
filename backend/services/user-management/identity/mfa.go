@@ -66,6 +66,11 @@ const (
 	mfaLoginLabelRecovery = "pwd+recovery"
 )
 
+// mfaReauthLabelRecovery labels the `mfa_recovery_code_used` row of a recovery code spent to
+// re-authenticate inside a session (a link's step-up, replacing the codes, removing the factor),
+// which a sign-in's row leaves unlabelled.
+const mfaReauthLabelRecovery = "reauth"
+
 // The wire codes of the second-factor refusals. The set is closed (and pinned by a test): a wrong
 // code, a lock and a replay are all the uniform ErrMfaInvalidCode, with no code of their own.
 const (
