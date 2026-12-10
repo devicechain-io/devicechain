@@ -56,6 +56,8 @@ ALTER TABLE ONLY "event-management".tenant_usage_daily
  ADD CONSTRAINT tenant_usage_daily_pkey PRIMARY KEY (tenant_id, day);
 ALTER TABLE ONLY "event-management".tenant_usage_devices
  ADD CONSTRAINT tenant_usage_devices_pkey PRIMARY KEY (tenant_id, day, device_token);
+ALTER TABLE ONLY "event-management".tenant_usage_dimensions
+ ADD CONSTRAINT tenant_usage_dimensions_pkey PRIMARY KEY (tenant_id, day, kind);
 ALTER TABLE ONLY "event-management".tenant_usage_hourly
  ADD CONSTRAINT tenant_usage_hourly_pkey PRIMARY KEY (tenant_id, hour);
 ALTER TABLE ONLY "event-management".tenant_usage_ledger
@@ -433,6 +435,15 @@ CREATE TABLE "event-management".tenant_usage_devices (
  tenant_id character varying(128) NOT NULL,
  day date NOT NULL,
  device_token character varying(128) NOT NULL
+);
+CREATE TABLE "event-management".tenant_usage_dimensions (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ kind text NOT NULL,
+ epoch timestamp with time zone NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_dimensions_count_check CHECK ((count >= 0)),
+ CONSTRAINT tenant_usage_dimensions_kind_check CHECK ((kind = ANY (ARRAY['registered_devices'::text, 'commands_accepted'::text])))
 );
 CREATE TABLE "event-management".tenant_usage_hourly (
  tenant_id character varying(128) NOT NULL,

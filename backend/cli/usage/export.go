@@ -6,6 +6,7 @@ package usage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -17,11 +18,12 @@ const registryQuery = `query {
   tenants { id token purgeState tier { token } }
 }`
 
-const usageQuery = `query($tenant: String!, $from: String!, $to: String!) {
+const usageQueryFields = `query($tenant: String!, $from: String!, $to: String!) {
   tenantEventUsage(tenant: $tenant, from: $from, to: $to) {
     tenant day eventsIngested devicesActive devicesPeak devicesAvg complete
-  }
-}`
+`
+const usageQuery = usageQueryFields + "  }\n}"
+const usageQueryWithDimensions = usageQueryFields + "    registeredDevices commandsAccepted\n  }\n}"
 
 const dayLayout = "2006-01-02"
 
@@ -64,17 +66,19 @@ type tenantEntry struct {
 
 // Nullable wire fields distinguish missing and null values from measured zeroes and false.
 type usageDay struct {
-	Tenant         string
-	Day            string
-	EventsIngested *int64
-	DevicesActive  *int32
-	DevicesPeak    *int32
-	DevicesAvg     *float64
-	Complete       *bool
+	Tenant            string
+	Day               string
+	EventsIngested    *int64
+	DevicesActive     *int32
+	DevicesPeak       *int32
+	DevicesAvg        *float64
+	Complete          *bool
+	RegisteredDevices json.RawMessage
+	CommandsAccepted  json.RawMessage
 }
 
 // Export stages a validated export. An empty tenant filter selects the initial registry.
-func Export(ctx context.Context, c Client, adminURL, eventURL, tenant string, days Range, format, output string, stdout io.Writer) error {
+func Export(ctx context.Context, c Client, adminURL, eventURL, tenant string, days Range, format, output string, stdout io.Writer, dimensions bool) error {
 	roster, err := readRegistry(ctx, c, adminURL)
 	if err != nil {
 		return err
@@ -99,9 +103,9 @@ func Export(ctx context.Context, c Client, adminURL, eventURL, tenant string, da
 	}
 
 	return publish(output, stdout, func(w io.Writer) error {
-		if err := writeRows(w, format, func(write func(row) error) error {
+		if err := writeRows(w, format, dimensions, func(write func(row) error) error {
 			for _, entry := range selected {
-				if err := collectDays(ctx, c, eventURL, entry, days, write); err != nil {
+				if err := collectDays(ctx, c, eventURL, entry, days, dimensions, write); err != nil {
 					return fmt.Errorf("tenant %q: %w", entry.Token, err)
 				}
 			}
@@ -164,14 +168,18 @@ func verifyRegistry(ctx context.Context, c Client, url string, selected []tenant
 	return nil
 }
 
-func collectDays(ctx context.Context, c Client, url string, entry tenantEntry, days Range, write func(row) error) error {
+func collectDays(ctx context.Context, c Client, url string, entry tenantEntry, days Range, dimensions bool, write func(row) error) error {
 	variables := map[string]any{
 		"tenant": entry.Token,
 		"from":   days.from.Format(dayLayout),
 		"to":     days.to.Format(dayLayout),
 	}
 	var result struct{ TenantEventUsage []usageDay }
-	if err := c.Query(ctx, url, usageQuery, variables, &result); err != nil {
+	query := usageQuery
+	if dimensions {
+		query = usageQueryWithDimensions
+	}
+	if err := c.Query(ctx, url, query, variables, &result); err != nil {
 		return fmt.Errorf("read daily event usage (requires usage:read): %w", err)
 	}
 	wantDays := int(days.to.Sub(days.from)/(24*time.Hour)) + 1
@@ -193,13 +201,24 @@ func collectDays(ctx context.Context, c Client, url string, entry tenantEntry, d
 		if day.EventsIngested == nil || day.DevicesActive == nil || day.DevicesPeak == nil || day.DevicesAvg == nil {
 			return fmt.Errorf("usage row for %s is missing one or more usage figures", wantDay)
 		}
-		if err := write(row{
+		r := row{
 			Tenant: day.Tenant, Tier: entry.Tier.Token, Day: day.Day,
 			EventsIngested: *day.EventsIngested, DevicesActive: *day.DevicesActive,
 			DevicesPeak: *day.DevicesPeak, DevicesAvg: *day.DevicesAvg, Complete: *day.Complete,
-		}); err != nil {
+		}
+		if dimensions {
+			if !readCount(day.RegisteredDevices, &r.dimensions.RegisteredDevices) ||
+				!readCount(day.CommandsAccepted, &r.dimensions.CommandsAccepted) {
+				return fmt.Errorf("usage row for %s is missing or has an invalid registeredDevices or commandsAccepted figure", day.Day)
+			}
+		}
+		if err := write(r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func readCount(value json.RawMessage, out **int64) bool {
+	return json.Unmarshal(value, out) == nil && (*out == nil || **out >= 0)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/graphql"
+	"github.com/devicechain-io/dc-device-management/internal/usageinventory"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
 	"github.com/devicechain-io/dc-device-management/ruleverify"
@@ -35,12 +36,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
 	nats "github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
 
 var (
+	usageInventory           *core.PeriodicTask
 	membershipEnrollmentOnce sync.Once
 	stopStreamSharding       context.CancelFunc
 	replayBroker             *messaging.NatsManager
@@ -1342,6 +1345,17 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		},
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			RdbManager = m.Rdb
+			Microservice.Mux().Handle(usagefeed.InventoryPath, usagefeed.Handler(Microservice.Readiness,
+				func(ctx context.Context, tenant string, from, to time.Time) (usagefeed.Report, error) {
+					return usageinventory.ReadUsageInventory(ctx, m.Rdb, tenant, from, to)
+				}))
+			usageInventory = core.NewPeriodicTask(Microservice.FunctionalArea, "usage_inventory", 500*time.Millisecond,
+				func(ctx context.Context) error { return usageinventory.SealUsageInventory(ctx, m.Rdb, time.Now()) },
+				core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("usage_inventory"),
+				core.WithoutJitter(), core.WithSuccessInterval(24*time.Hour))
+			if err := usageInventory.Initialize(ctx); err != nil {
+				return err
+			}
 
 			// Device credential secrets are stored as digests under a key derived from the
 			// instance root key, so this service cannot store or check an MQTT password
@@ -1505,6 +1519,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// races the write nor leaves its queued event awaiting startup.
 	if err := Svc.Start(ctx); err != nil {
 		return err
+	}
+	if usageInventory != nil {
+		if err := usageInventory.Start(ctx); err != nil {
+			return err
+		}
 	}
 	if err := startShareReader(); err != nil {
 		return err
@@ -1729,6 +1748,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if usageInventory != nil {
+		if err := usageInventory.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if shareReaderServer != nil {
 		if err := shareReaderServer.Shutdown(ctx); err != nil {
 			return err
@@ -1892,6 +1916,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 
 // Called before microservice has been terminated.
 func beforeMicroserviceTerminated(ctx context.Context) error {
+	if usageInventory != nil {
+		if err := usageInventory.Terminate(ctx); err != nil {
+			return err
+		}
+	}
 	if err := AgentEffectsDrain.Terminate(ctx); err != nil {
 		return err
 	}

@@ -49,6 +49,11 @@ var sanctionedSystemContexts = map[string][]string{
 	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
 	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
 	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},
+	// One fenced registry snapshot groups balances by tenant and records the UTC cutoff.
+	"backend/services/device-management/internal/usageinventory/usage_inventory.go": {"SealUsageInventory"},
+	// Advances the single instance-wide accepted-command seal row; it reads and writes no tenant
+	// row, and the counts are read afterwards under the requesting tenant's own context.
+	"backend/services/command-delivery/model/usage_commands.go": {"sealUsageCommands"},
 	// The reconciler's candidate read lists (tenant, intent) hints across tenants, one statement,
 	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
 	// under that tenant's own core.WithTenant.

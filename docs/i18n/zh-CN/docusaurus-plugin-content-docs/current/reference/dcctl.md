@@ -5297,9 +5297,11 @@ Export daily tenant event usage as CSV or JSON
 Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
-event stored after its hour was finalized is not counted, so complete=true is not a guarantee
-that every stored event is included.
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized.
+The event figures exclude events stored after their hour was finalized.
+Use --include-dimensions after upgrading all serving pods
+to append registeredDevices and commandsAccepted. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -5321,12 +5323,13 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string   output format (csv or json) (default "csv")
-      --from string     first day, YYYY-MM-DD UTC (required)
-  -h, --help            help for export
-  -o, --output string   output file path, or - for stdout (default "-")
-      --tenant string   exact tenant token (omit to export all tenants)
-      --to string       last day, YYYY-MM-DD UTC (required)
+      --format string        output format (csv or json) (default "csv")
+      --from string          first day, YYYY-MM-DD UTC (required)
+  -h, --help                 help for export
+      --include-dimensions   append registered devices and commands accepted
+  -o, --output string        output file path, or - for stdout (default "-")
+      --tenant string        exact tenant token (omit to export all tenants)
+      --to string            last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands

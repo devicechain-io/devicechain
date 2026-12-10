@@ -1,4 +1,5 @@
 $$;
+$$;
 ALTER SEQUENCE "command-delivery".agent_proposals_id_seq OWNED BY "command-delivery".agent_proposals.id;
 ALTER SEQUENCE "command-delivery".audit_events_id_seq OWNED BY "command-delivery".audit_events.id;
 ALTER SEQUENCE "command-delivery".campaign_cycles_id_seq OWNED BY "command-delivery".campaign_cycles.id;
@@ -50,9 +51,23 @@ ALTER TABLE ONLY "command-delivery".device_gates
 ALTER TABLE ONLY "command-delivery".device_gates ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gates_id_seq'::regclass);
 ALTER TABLE ONLY "command-delivery".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "command-delivery".tenant_usage_commands
+ ADD CONSTRAINT tenant_usage_commands_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "command-delivery".usage_command_coverage
+ ADD CONSTRAINT usage_command_coverage_pkey PRIMARY KEY (singleton);
 BEGIN
  IF NEW.status IS DISTINCT FROM 'SENT' THEN
  RETURN NEW;
+BEGIN
+ INSERT INTO "command-delivery".tenant_usage_commands AS totals (tenant_id, day, count)
+ SELECT tenant_id, admission_day, count(*) FROM usage_admitted_commands
+ GROUP BY tenant_id ORDER BY tenant_id
+ ON CONFLICT (tenant_id, day) DO UPDATE SET count = totals.count + EXCLUDED.count;
+CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ DECLARE
+ admission_day date := (clock_timestamp() AT TIME ZONE 'UTC')::date;
 CREATE FUNCTION "command-delivery".dc_require_dispatch_control() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -429,6 +444,19 @@ CREATE TABLE "command-delivery".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "command-delivery".tenant_usage_commands (
+ tenant_id character varying(128) NOT NULL,
+ day date NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT tenant_usage_commands_count_check CHECK ((count >= 0))
+);
+CREATE TABLE "command-delivery".usage_command_coverage (
+ singleton boolean NOT NULL,
+ first_day date NOT NULL,
+ sealed_through date,
+ CONSTRAINT usage_command_coverage_singleton_check CHECK (singleton)
+);
+CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".count_usage_commands();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON "command-delivery".agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
@@ -447,6 +475,7 @@ END IF;
 END IF;
 END IF;
 END IF;
+END;
 END;
 IF NEW.dispatch_nonce IS NOT NULL AND NEW.dispatch_nonce <> ''
  AND NEW.dispatch_nonce IS DISTINCT FROM OLD.dispatch_nonce
@@ -476,6 +505,7 @@ IF TG_OP = 'INSERT' THEN
 IF TG_OP = 'UPDATE' THEN
  IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce THEN
  RETURN NEW;
+RETURN NULL;
 RETURN NULL;
 SELECT p.activation_epoch, p.revision INTO active_epoch, active_revision
  FROM "command-delivery".control_admission_policies p
