@@ -202,8 +202,8 @@ such list and refuses to approve anything. An approval cannot be edited or remov
 the same release again with the same digests changes nothing, with different digests it is
 refused. To start over, unenroll and enroll again. Re-enrolling keeps the approvals.
 
-Executors before 1.16 speak executor protocol 1, which has no approvals. An enrollment made by
-a 1.16 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
+Executors before 1.15 speak executor protocol 1, which has no approvals. An enrollment made by
+a 1.15 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
 and decides nothing; enroll the executor image of the same release. An enrollment's protocol
 never goes down, and an approval needs protocol 2: the cluster refuses a lower protocol. An
 earlier release's `dcctl executor enroll` is refused at the enrollment, but it may already have
