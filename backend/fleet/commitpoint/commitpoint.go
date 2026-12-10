@@ -17,7 +17,17 @@
 //
 // One step is dispatched at most once: the commit locks the instance and the operation in the
 // journal's lock order, and the dispatch record's primary key is the operation, so two replicas
-// committing the same step admit exactly one.
+// committing the same step admit exactly one. Inside the commit the lock order is: instance,
+// operation, the operation's approvals (FOR UPDATE, in primary-key order), the project's grants of
+// the authority (FOR SHARE), then the dispatch record and the journal's appends.
+//
+// A Committer serves one identity issuer, the provider's own: an approval or a request made under
+// another issuer is refused, so every approval it decides on is known by subject and session
+// within that one issuer.
+//
+// The terms are the caller's, checked against the journalled operation and the step rule. A
+// refusal the terms cause ends the operation only when an approver approved those exact terms, so
+// terms that nobody approved cannot end a request that is still waiting for approval.
 //
 // Unserved: nothing calls this yet, and no production Standing client exists.
 package commitpoint
@@ -28,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -62,19 +73,23 @@ type Standing interface {
 type Committer struct {
 	db       *gorm.DB
 	journal  *opjournal.Store
+	issuer   string
 	standing Standing
 	now      func() time.Time
 	// answerTimeout bounds each standing call; answerLife is how long after it is asked an
 	// answer may still be acted on.
 	answerTimeout, answerLife time.Duration
 	// written, when set, runs once a dispatch is written and before its deadline is checked
-	// again. Only tests set it.
-	written func()
+	// again; asked, when set, runs once standing is answered and before the commit's transaction
+	// begins. Only tests set them.
+	written, asked func()
 }
 
-// New returns a Committer over db, the fleet area's connection.
-func New(db *gorm.DB, standing Standing) *Committer {
-	c := &Committer{db: db, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
+// New returns a Committer over db, the fleet area's connection, for the identity issuer the
+// provider admits (the configured one provider.ActorFromIdentity checks). A Committer with no
+// issuer or no standing client refuses every approval and commit rather than guess.
+func New(db *gorm.DB, issuer string, standing Standing) *Committer {
+	c := &Committer{db: db, issuer: issuer, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
 		answerLife: 30 * time.Second}
 	// The journal stamps from the committer's clock, so a commit's events and record agree.
 	c.journal = opjournal.New(db).WithClock(func() time.Time { return c.now() })
@@ -83,6 +98,10 @@ func New(db *gorm.DB, standing Standing) *Committer {
 
 // ErrInvalid is returned for an approval or commit request that is not well formed.
 var ErrInvalid = errors.New("commitpoint: invalid input")
+
+// ErrAlreadyApproved is returned for a second approval of the same terms by the same sign-in that
+// differs from the first: the first is what stands, and a fresh approval needs a fresh sign-in.
+var ErrAlreadyApproved = errors.New("commitpoint: this sign-in already approved these terms")
 
 var digestShape = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -96,12 +115,19 @@ type Approval struct {
 }
 
 // Approve records an approval of the operation's terms while the operation waits for approval.
-// It is idempotent per approver session and terms.
+// It is idempotent per approver session and terms: the same approval again is a no-op, and a
+// different one (another second factor, self-approval or confirmation) is refused with
+// ErrAlreadyApproved rather than dropped, since the first is the one that stands.
 func (c *Committer) Approve(ctx context.Context, project, operation string, a Approval) error {
 	if project == "" || operation == "" || !person(a.Approver) || !digestShape.MatchString(a.TermsDigest) {
 		return fmt.Errorf("%w: an approval needs a project, an operation, a whole approver and a terms digest", ErrInvalid)
 	}
-	at := c.stamp()
+	if c.issuer == "" || a.Approver.Issuer != c.issuer {
+		return fmt.Errorf("%w: the approver is not signed in with the provider's issuer", ErrInvalid)
+	}
+	if c.standing == nil {
+		return fmt.Errorf("%w: no standing client is configured, so no approval is taken", ErrInvalid)
+	}
 	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		op, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
@@ -110,12 +136,32 @@ func (c *Committer) Approve(ctx context.Context, project, operation string, a Ap
 		if op.State != opjournal.StateRequested {
 			return fmt.Errorf("%w: %s, not %s", opjournal.ErrStale, op.State, opjournal.StateRequested)
 		}
+		// Stamped under the operation's lock, so it is never earlier than the state it was given in.
+		at := c.stamp()
 		r := a.Approver
-		return tx.Exec(`INSERT INTO provider_instance_operation_approvals (operation_id, terms_digest, approver_issuer,
+		res := tx.Exec(`INSERT INTO provider_instance_operation_approvals (operation_id, terms_digest, approver_issuer,
 			approver_subject, approver_incarnation, approver_sid, step_up_at, at, self_approved, confirmation)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			operation, a.TermsDigest, r.Issuer, r.Subject, r.Incarnation, r.Sid, utc(a.StepUpAt), at, a.SelfApproved,
-			a.Confirmation).Error
+			a.Confirmation)
+		if res.Error != nil || res.RowsAffected == 1 {
+			return res.Error
+		}
+		var prior []approvalRow
+		if err := tx.Raw(`SELECT step_up_at, self_approved, confirmation FROM provider_instance_operation_approvals
+			WHERE operation_id = ? AND terms_digest = ? AND approver_issuer = ? AND approver_subject = ?
+			AND approver_incarnation = ? AND approver_sid = ?`, operation, a.TermsDigest, r.Issuer, r.Subject, r.Incarnation,
+			r.Sid).Scan(&prior).Error; err != nil {
+			return err
+		}
+		if len(prior) != 1 {
+			return fmt.Errorf("commitpoint: an approval conflicted but %d were found", len(prior))
+		}
+		p := prior[0]
+		if !sameInstant(p.StepUpAt, utc(a.StepUpAt)) || p.SelfApproved != a.SelfApproved || p.Confirmation != a.Confirmation {
+			return ErrAlreadyApproved
+		}
+		return nil
 	})
 }
 
@@ -144,38 +190,54 @@ type Dispatch struct {
 func (c *Committer) Commit(ctx context.Context, project, operation string, terms approval.Terms, eff settings.Effective) (Result, error) {
 	digest, err := approval.Digest(terms)
 	if err != nil {
-		return refused(approval.CodeInvalidEnvelope, "the terms do not digest: %v", err), nil
+		code := approval.CodeOf(err)
+		if code == "" {
+			code = approval.CodeInvalidEnvelope
+		}
+		return refused(code, "the terms do not digest: %v", err), nil
 	}
 	op, err := c.journal.Get(ctx, project, operation)
 	if err != nil {
 		return Result{}, err
 	}
+	if c.issuer == "" || op.Requester.Issuer != c.issuer {
+		return refused(approval.CodeAuthorityUnavailable, "the request was not made under the provider's issuer"), nil
+	}
 	if detail := bound(op, terms); detail != "" {
 		return refused(approval.CodeInvalidEnvelope, "%s", detail), nil
 	}
 	if op.State != opjournal.StateRequested {
-		return refused(approval.CodeAlreadyConsumed, "the operation is %s", op.State), nil
+		return notWaiting(op.State), nil
 	}
-	approvals, err := readApprovals(c.db.WithContext(ctx), operation, digest, false)
+	approvals, err := readApprovals(c.db.WithContext(ctx), operation, digest, c.issuer, false)
 	if err != nil {
 		return Result{}, err
 	}
 
-	// Standing is asked before any lock is taken.
+	// Standing is asked before any lock is taken, unless the request's own wait has already
+	// ended: an operation past its deadline is ended inside the transaction without an answer,
+	// so a standing outage never keeps it occupying its instance.
 	asked := c.now()
-	var approvers []Session
-	for _, a := range approvals {
-		approvers = append(approvers, a.session())
+	approverStanding, requesterStanding, lease := map[Session]bool{}, map[Session]bool{}, asked
+	if !overdue(op, asked) {
+		var approvers []Session
+		for _, a := range approvals {
+			approvers = append(approvers, a.session())
+		}
+		var detail string
+		approverStanding, detail = c.ask(ctx, approvers, terms.Approvers.Authorities)
+		if detail != "" {
+			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
+		}
+		requesterStanding, detail = c.ask(ctx, []Session{op.Requester}, nil)
+		if detail != "" {
+			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
+		}
+		lease = asked.Add(c.answerLife)
 	}
-	approverStanding, detail := c.ask(ctx, approvers, terms.Approvers.Authorities)
-	if detail != "" {
-		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
+	if c.asked != nil {
+		c.asked()
 	}
-	requesterStanding, detail := c.ask(ctx, []Session{op.Requester}, nil)
-	if detail != "" {
-		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
-	}
-	lease := asked.Add(c.answerLife)
 
 	var result Result
 	err = c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -185,18 +247,24 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			return err
 		}
 		if locked.State != opjournal.StateRequested {
-			result = refused(approval.CodeAlreadyConsumed, "the operation is %s", locked.State)
+			result = notWaiting(locked.State)
 			return nil
 		}
-		approvals, err := readApprovals(tx, operation, digest, true)
+		approvals, err := readApprovals(tx, operation, digest, c.issuer, true)
 		if err != nil {
 			return err
 		}
-		grants, err := readGrants(tx, project, terms.Approvers.Authorities[0])
+		grants, err := readGrants(tx, project, c.issuer, terms.Approvers.Authorities[0])
 		if err != nil {
 			return err
 		}
 		now := c.now()
+		if overdue(locked, now) {
+			d := approval.Decision{Outcome: approval.Refuse, Code: approval.CodeEnvelopeExpired,
+				Detail: "the request's wait for approval ended"}
+			result.Decision = d
+			return c.end(tx, locked, opjournal.StateExpired, d)
+		}
 		if !now.Before(lease) {
 			result = refused(approval.CodeAuthorityUnavailable, "the standing answers are stale")
 			return nil
@@ -206,6 +274,9 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			Grantee: truth(requesterStanding[op.Requester]), LeaseDeadline: lease}
 		env := approval.Envelope{Terms: terms, State: approval.StateApproved}
 		rows := map[approval.ApproverKey]approvalRow{}
+		// Terms the caller supplies end the operation only when an approver who stands and holds
+		// the authority approved them: terms nobody eligible approved never end a request.
+		approvedTerms := false
 		for _, a := range approvals {
 			s := a.session()
 			stands, asked := approverStanding[s]
@@ -224,7 +295,9 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 				return nil
 			}
 			rows[key] = a
-			ans.Approvers[key] = truth(stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}])
+			holds := stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}]
+			approvedTerms = approvedTerms || holds
+			ans.Approvers[key] = truth(holds)
 			env.Approvals = append(env.Approvals, a.approval())
 		}
 		d := stepapproval.Evaluate(env, locked.Instance, ans, eff, now)
@@ -232,7 +305,7 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 		switch {
 		case d.Outcome == approval.Admit:
 			var counted []approvalRow
-			for _, a := range approval.Counted(env, ans, now) {
+			for _, a := range stepapproval.Counted(env, ans, eff, now) {
 				counted = append(counted, rows[approval.ApproverKey{Principal: a.Principal, Sid: a.Sid}])
 			}
 			dispatch, err := c.dispatch(tx, locked, digest, counted, now)
@@ -244,11 +317,13 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			}
 			// Checked again once written, on a fresh clock: a decision whose deadline passed while
 			// it was written is not committed.
-			if !c.now().Before(d.Deadline) {
+			if later := c.now(); !later.Before(d.Deadline) || overdue(locked, later) {
 				return errLapsed
 			}
 			result.Dispatch = dispatch
 			return nil
+		case !approvedTerms:
+			// Refused or held, but on terms no approver approved: the operation waits on.
 		case d.Outcome == approval.Refuse && d.Code == approval.CodeEnvelopeExpired:
 			return c.end(tx, locked, opjournal.StateExpired, d)
 		case d.Outcome == approval.Refuse && terminal[d.Code]:
@@ -317,6 +392,10 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 	case !t.Expiry.RequestedAt.Equal(op.CreatedAt):
 		// The cooling-off and the approval window both run from the request's journalled time.
 		return "the terms date the request at another time"
+	case !strings.HasPrefix(t.Subject.Ref, op.ID+"/"):
+		return "the terms approve a step of another operation"
+	case !digestShape.MatchString(t.Evidence.ShownDigest):
+		return "the terms do not name what their approvers were shown"
 	}
 	return ""
 }
@@ -328,6 +407,9 @@ func (c *Committer) ask(ctx context.Context, sessions []Session, authorities []s
 	out := map[Session]bool{}
 	if len(sessions) == 0 {
 		return out, ""
+	}
+	if c.standing == nil {
+		return nil, "no standing client is configured"
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
@@ -402,11 +484,16 @@ func (c *Committer) dispatch(tx *gorm.DB, op opjournal.Operation, digest string,
 		return nil, err
 	}
 	for _, a := range counted {
-		if err := tx.Exec(`UPDATE provider_instance_operation_approvals SET consumed_at = ?
+		res := tx.Exec(`UPDATE provider_instance_operation_approvals SET consumed_at = ?
 			WHERE operation_id = ? AND terms_digest = ? AND approver_issuer = ? AND approver_subject = ?
-			AND approver_incarnation = ? AND approver_sid = ?`, at, op.ID, digest, a.ApproverIssuer, a.ApproverSubject,
-			a.ApproverIncarnation, a.ApproverSid).Error; err != nil {
-			return nil, err
+			AND approver_incarnation = ? AND approver_sid = ? AND consumed_at IS NULL`, at, op.ID, digest, a.ApproverIssuer,
+			a.ApproverSubject, a.ApproverIncarnation, a.ApproverSid)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected != 1 {
+			return nil, fmt.Errorf("commitpoint: consuming the approval by %s/%s touched %d rows", a.ApproverSubject,
+				a.ApproverSid, res.RowsAffected)
 		}
 	}
 	detail, err := json.Marshal(map[string]string{"recordDigest": recordDigest, "termsDigest": digest})
@@ -448,18 +535,18 @@ func (a approvalRow) approval() approval.Approval {
 		SelfApproved: a.SelfApproved, Confirmation: a.Confirmation}
 }
 
-// readApprovals reads the operation's unconsumed approvals of digest, in primary-key order,
-// locking them when lock is set.
-func readApprovals(tx *gorm.DB, operation, digest string, lock bool) ([]approvalRow, error) {
+// readApprovals reads the operation's unconsumed approvals of digest given under issuer, in
+// primary-key order, locking them when lock is set.
+func readApprovals(tx *gorm.DB, operation, digest, issuer string, lock bool) ([]approvalRow, error) {
 	query := `SELECT approver_issuer, approver_subject, approver_incarnation, approver_sid, terms_digest, confirmation,
 		step_up_at, at, self_approved FROM provider_instance_operation_approvals
-		WHERE operation_id = ? AND terms_digest = ? AND consumed_at IS NULL
+		WHERE operation_id = ? AND terms_digest = ? AND approver_issuer = ? AND consumed_at IS NULL
 		ORDER BY operation_id, terms_digest, approver_issuer, approver_subject, approver_incarnation, approver_sid`
 	if lock {
 		query += ` FOR UPDATE`
 	}
 	var rows []approvalRow
-	err := tx.Raw(query, operation, digest).Scan(&rows).Error
+	err := tx.Raw(query, operation, digest, issuer).Scan(&rows).Error
 	return rows, err
 }
 
@@ -467,12 +554,12 @@ type identity struct{ Issuer, Subject, Incarnation string }
 
 // readGrants returns the identities of the project holding authority, sharing their grant rows
 // until the commit ends.
-func readGrants(tx *gorm.DB, project, authority string) (map[identity]bool, error) {
+func readGrants(tx *gorm.DB, project, issuer, authority string) (map[identity]bool, error) {
 	// The rows counted are the rows locked: a revocation either commits before the lock is
 	// granted, and its row is not returned, or waits for this commit to end.
 	var rows []identity
 	err := tx.Raw(`SELECT issuer, subject, incarnation FROM provider_project_grants
-		WHERE project_id = ? AND permission = ? FOR SHARE`, project, authority).Scan(&rows).Error
+		WHERE project_id = ? AND issuer = ? AND permission = ? FOR SHARE`, project, issuer, authority).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +579,30 @@ func truth(b bool) approval.Truth {
 		return approval.Yes
 	}
 	return approval.No
+}
+
+// overdue reports whether op's journalled wait in its state has ended at now.
+func overdue(op opjournal.Operation, now time.Time) bool {
+	return op.ExpiresAt != nil && !now.Before(*op.ExpiresAt)
+}
+
+// notWaiting is the refusal for an operation no longer waiting for approval, by why it is not.
+func notWaiting(state opjournal.State) Result {
+	switch state {
+	case opjournal.StateExpired:
+		return refused(approval.CodeEnvelopeExpired, "the operation is %s", state)
+	case opjournal.StateCancelled:
+		return refused(approval.CodeEnvelopeRevoked, "the operation is %s", state)
+	}
+	return refused(approval.CodeAlreadyConsumed, "the operation is %s", state)
+}
+
+// sameInstant reports whether two optional times are both absent or the same instant.
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 func refused(code approval.Code, format string, args ...any) Result {

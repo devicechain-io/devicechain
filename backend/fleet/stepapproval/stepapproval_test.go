@@ -291,3 +291,74 @@ func TestRelaxedExpiryDoesNotReviveAnApproval(t *testing.T) {
 		t.Fatalf("deadline %s, want the recorded life's end %s", d.Deadline, want)
 	}
 }
+
+// Terms carry the settings they were built under, and the caller supplies them; the effective
+// settings now are applied as well, so terms cannot loosen what a project has tightened since.
+func TestTermsCannotLoosenTheEffectiveSettings(t *testing.T) {
+	def := settings.Resolve(nil, nil)
+	tight := settings.Resolve(nil, map[string]string{"stepUpMaxAge": "1m"})
+	// A second factor two minutes old, under terms built with the default five-minute age.
+	old := by("bob@example.com", 3*time.Minute)
+	stepUp := old.At.Add(-2 * time.Minute)
+	old.StepUpAt = &stepUp
+	env := approved(t, step(ActionUpgrade), def, old)
+	now := t0.Add(4 * time.Minute)
+	expect(t, Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Hour)), def, now), approval.Admit, "")
+	expect(t, Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Hour)), tight, now), approval.Refuse, approval.CodeNotApproved)
+	if got := Counted(env, answers(env, 2, now.Add(time.Hour)), tight, now); len(got) != 0 {
+		t.Fatalf("counted %v under the tightened step-up age", got)
+	}
+
+	// Terms that stretch the approval wait past the effective one: an approval given after the
+	// effective wait does not stand, whatever the terms say.
+	terms, err := Terms(step(ActionUpgrade), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.Expiry.ApproveBy = terms.Expiry.RequestedAt.Add(48 * time.Hour)
+	terms.Expiry.ExpiresAt = terms.Expiry.ApproveBy.Add(30 * time.Minute)
+	digest, err := approval.Digest(terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		after time.Duration
+		want  approval.Outcome
+	}{{2 * time.Minute, approval.Admit}, {30 * time.Hour, approval.Refuse}} {
+		a := by("bob@example.com", tc.after)
+		a.TermsDigest = digest
+		env := approval.Envelope{Terms: terms, State: approval.StateApproved, Approvals: []approval.Approval{a}}
+		now := a.At.Add(time.Minute)
+		d := Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Hour)), def, now)
+		if d.Outcome != tc.want {
+			t.Fatalf("approval %s after the request: %s/%s %s", tc.after, d.Outcome, d.Code, d.Detail)
+		}
+		if counted := Counted(env, answers(env, 2, now.Add(time.Hour)), def, now); (len(counted) == 1) != (tc.want == approval.Admit) {
+			t.Fatalf("approval %s after the request: counted %v", tc.after, counted)
+		}
+	}
+}
+
+// Counted is what an admission rests on: an approval Evaluate does not let stand is not counted,
+// and terms the rule would not build count nothing.
+func TestCountedIsWhatEvaluateCounts(t *testing.T) {
+	eff := settings.Resolve(nil, map[string]string{"approvalExpiry": "10m"})
+	env := approved(t, step(ActionUpgrade), settings.Resolve(nil, nil), by("bob@example.com", 2*time.Minute),
+		by("cy@example.com", 20*time.Minute))
+	now := t0.Add(21 * time.Minute)
+	ans := answers(env, 3, now.Add(time.Hour))
+	expect(t, Evaluate(env, "instance/uid-1", ans, eff, now), approval.Admit, "")
+	got := Counted(env, ans, eff, now)
+	if len(got) != 1 || got[0].Principal != "cy@example.com" {
+		t.Fatalf("counted %v, want only the approval still within the effective life", got)
+	}
+	// Core's own Counted, given the whole envelope, would count the lapsed approval too.
+	if len(approval.Counted(env, ans, now)) != 2 {
+		t.Fatal("the control no longer distinguishes the two")
+	}
+	weak := env
+	weak.Terms.Approvers.Required = 2
+	if got := Counted(weak, ans, eff, now); got != nil {
+		t.Fatalf("counted %v under terms the rule does not build", got)
+	}
+}
