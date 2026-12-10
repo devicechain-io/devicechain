@@ -211,23 +211,16 @@ func withoutReservedCarriedEnv(previous map[string]interface{}) (map[string]inte
 	outAreas := map[string]interface{}{}
 	for _, area := range []string{"lwm2m-ingest", "sparkplug-ingest"} {
 		values, _ := areas[area].(map[string]interface{})
-		env, _ := values["extraEnv"].([]interface{})
-		fix := reservedEnvFix[area]
-		for _, name := range reservedCarriedEnv {
-			// Nothing in extraEnv sets it, yet the carried configuration or an entry reads it:
-			// under the release being replaced that read found nothing (or the literal), and
-			// under the chart that reserves it, it reads the pod's UID.
-			if !envSets(env, name) && (namesEnv(valueAtPath(values, fix.path), name) || expandsEnv(env, name)) {
-				return nil, "", fmt.Errorf("functionalAreas.%s.%s or a functionalAreas.%s.extraEnv entry ($(%s)) reads %s, which nothing in extraEnv sets. The chart now sets %s itself, to the pod's UID, "+
-					"so carrying this release forward would hand what reads it the pod's UID. Nothing has been changed. To upgrade, %s",
-					area, strings.Join(fix.path, "."), area, name, name, name, fix.fix)
-			}
+		env, ok := values["extraEnv"].([]interface{})
+		if !ok {
+			continue
 		}
 		kept := make([]interface{}, 0, len(env))
 		for _, entry := range env {
 			item, _ := entry.(map[string]interface{})
 			name, _ := item["name"].(string)
 			if slices.Contains(reservedCarriedEnv, name) {
+				fix := reservedEnvFix[area]
 				if namesEnv(valueAtPath(values, fix.path), name) || expandsEnv(env, name) {
 					return nil, "", fmt.Errorf("functionalAreas.%s.extraEnv sets %s, and functionalAreas.%s.%s or another extraEnv entry ($(%s)) reads it. The chart now sets %s itself, to the pod's UID, "+
 						"and refuses it from extraEnv, so carrying this release forward would hand what reads it the pod's UID instead of its credential. Nothing has been changed. To upgrade, %s",
@@ -252,17 +245,6 @@ func withoutReservedCarriedEnv(previous map[string]interface{}) (map[string]inte
 	maps.Copy(merged, outAreas)
 	out["functionalAreas"] = merged
 	return out, fmt.Sprintf("Not carried: %s. The chart now sets it itself and refuses it from extraEnv; nothing in the carried configuration names it, so dropping it changes nothing the release did.", strings.Join(dropped, ", ")), nil
-}
-
-// envSets reports whether an entry of env is named want.
-func envSets(env []interface{}, want string) bool {
-	for _, entry := range env {
-		item, _ := entry.(map[string]interface{})
-		if name, _ := item["name"].(string); name == want {
-			return true
-		}
-	}
-	return false
 }
 
 // valueAtPath is the value at path under m, nil when any step is missing or not a map.

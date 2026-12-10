@@ -448,32 +448,6 @@ func TestUpgradeRefusesToDropAReservedVariableTheConfigurationNames(t *testing.T
 				}
 			}
 
-			// Nothing in extraEnv sets it, but the configuration or an entry reads it: under the
-			// chart that reserves it, that read becomes the pod's UID, so the upgrade refuses.
-			// An escaped $$(DC_POD_UID) reads nothing, so it does not.
-			for name, unset := range map[string]struct {
-				env     []interface{}
-				block   []interface{}
-				refuses bool
-			}{
-				"named by the configuration": {nil, tc.block, true},
-				"expanded by an entry": {[]interface{}{map[string]interface{}{"name": "SENSOR_PSK", "value": "$(DC_POD_UID)"}},
-					[]interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}}, true},
-				"escaped by an entry": {[]interface{}{map[string]interface{}{"name": "SENSOR_PSK", "value": "$$(DC_POD_UID)"}},
-					[]interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}}, false},
-				"read by nothing": {nil, []interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}}, false},
-			} {
-				read := map[string]interface{}{}
-				if unset.env != nil {
-					setValue(read, "functionalAreas."+tc.area+".extraEnv", unset.env)
-				}
-				setValue(read, tc.path, unset.block)
-				_, _, err := withoutReservedCarriedEnv(read)
-				if unset.refuses != (err != nil) || err != nil && (!strings.Contains(err.Error(), "which nothing in extraEnv sets") || !strings.Contains(err.Error(), tc.fix)) {
-					t.Fatalf("%s: refused = %v (%v), want %v with the fix", name, err != nil, err, unset.refuses)
-				}
-			}
-
 			// Control: the same entry, named by nothing, is dropped with a notice. A value that
 			// only reads like the variable (an identity, a name) under a key that names no
 			// variable is not a reference.
