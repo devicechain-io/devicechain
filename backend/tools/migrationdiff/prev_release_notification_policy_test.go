@@ -15,10 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: 937e94a0f1acb3b27b034864fdea25aa7ab89a91 (v1.14.0).
-// SNAPSHOT v1.14.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
+// Source commit: de93b613fc905f6acda33d75a3f1ad93e0df227f (v1.15.0).
+// SNAPSHOT v1.15.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
 // without its Rules association. The embedded gorm.Model (gorm v1.31.2) and TenantScoped,
-// TokenReference, NamedEntity and MetadataEntity from v1.14.0:backend/core/rdb/model.go are
+// TokenReference, NamedEntity and MetadataEntity from v1.15.0:backend/core/rdb/model.go are
 // expanded by hand. Never replace this with a live service model or a live embedded base.
 type notificationPolicyPrev struct {
 	ID                       uint `gorm:"primarykey"`
@@ -63,7 +63,7 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 		return v
 	}
 
-	// v1.14 api_policies.go CreateNotificationPolicy: tx.Create(policy).
+	// v1.15 api_policies.go CreateNotificationPolicy: tx.Create(policy).
 	policy := &notificationPolicyPrev{
 		TenantId: tenant, Token: "scoped", Name: sql.NullString{String: "Scoped", Valid: true},
 		DeviceTypeToken: sql.NullString{String: "thermostat", Valid: true}, Enabled: true,
@@ -93,7 +93,7 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	require.NoError(t, tx.Omit("Rules").Save(&got[0]).Error)
 	require.False(t, bridge("scoped").Valid)
 
-	// v1.14 DeleteNotificationPolicy: a hard delete by token.
+	// v1.15 DeleteNotificationPolicy: a hard delete by token.
 	require.NoError(t, tx.Unscoped().Where("tenant_id = ? AND token = ?", tenant, "scoped").
 		Delete(&notificationPolicyPrev{}).Error)
 	var left int64
