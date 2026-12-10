@@ -129,7 +129,7 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
 	now := metav1.Now()
-	operation.Status = api.InstanceOperationStatus{Phase: verdict.Phase, Reason: verdict.Reason, Message: verdict.Message, DecidedAt: &now, ObservedGeneration: operation.Generation, ExecutorProtocolVersion: CompiledProtocolVersion}
+	operation.Status = api.InstanceOperationStatus{Phase: verdict.Phase, Reason: verdict.Reason, Message: verdict.Message, DecidedAt: &now, ObservedGeneration: operation.Generation, ExecutorProtocolVersion: CompiledProtocolVersion, InputDigest: verdict.InputDigest}
 	if Terminal(verdict.Phase) {
 		meta.SetStatusCondition(&operation.Status.Conditions, metav1.Condition{
 			Type: api.OperationConditionDecided, Status: metav1.ConditionTrue,

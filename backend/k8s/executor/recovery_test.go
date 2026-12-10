@@ -50,6 +50,9 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 			in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
 			in.Operation.Spec.Action = action
 			in.Operation.Generation = 3
+			if action == api.ActionBootstrap {
+				in.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+			}
 			if action == api.ActionInstall {
 				in.Operation.Spec.Instance, in.Operation.Spec.InstanceUID = "", ""
 			}
@@ -80,6 +83,14 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 			}
 			if got.Status.Reason != "NotExecutableInThisBuild" {
 				t.Fatalf("verdict: %+v", got.Status)
+			}
+			// Only a Bootstrap carries a block; its digest is recorded beside the verdict.
+			if want := ""; action == api.ActionBootstrap {
+				if got.Status.InputDigest != in.Operation.Spec.Bootstrap.Digest() {
+					t.Fatalf("inputDigest = %q", got.Status.InputDigest)
+				}
+			} else if got.Status.InputDigest != want {
+				t.Fatalf("inputDigest on %s: %q", action, got.Status.InputDigest)
 			}
 			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&got)
 			if err != nil {

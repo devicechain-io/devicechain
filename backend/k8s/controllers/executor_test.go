@@ -89,6 +89,31 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			}
 		}
 	})
+	It("admits a bootstrap block only on a Bootstrap and refuses a repeated area", func(ctx SpecContext) {
+		for name, tc := range map[string]struct {
+			action api.OperationAction
+			areas  []api.AreaName
+			valid  bool
+		}{
+			"block-ok":         {api.ActionBootstrap, []api.AreaName{"mcp", "automation"}, true},
+			"block-repeated":   {api.ActionBootstrap, []api.AreaName{"mcp", "mcp"}, false},
+			"block-on-upgrade": {api.ActionUpgrade, nil, false},
+		} {
+			op := operationFixture(name)
+			op.Spec.Action, op.Spec.Release = tc.action, ""
+			if tc.action == api.ActionBootstrap {
+				op.Spec.InstanceUID = ""
+			}
+			op.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: tc.areas}
+			err := k8sClient.Create(ctx, op)
+			if tc.valid {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Delete(ctx, op)).To(Succeed())
+			} else {
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%s: %v", name, err)
+			}
+		}
+	})
 	It("bounds UIDs, image and verdict strings and validates capability items", func(ctx SpecContext) {
 		for _, field := range []string{"instanceUID", "enrollmentUID"} {
 			for _, size := range []int{36, 37} {
@@ -331,6 +356,34 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: unapproved.Name}, unapproved)).To(Succeed())
 			return unapproved.Status.Reason
 		}, 10*time.Second).Should(Equal("ReleaseNotAllowed"))
+		// A Bootstrap carries its closed block: accepted and recorded by digest, or refused when
+		// the digest it states is of other choices.
+		bootstrap := func(name, digest string) *api.InstanceOperation {
+			op := operationFixture(name)
+			op.Spec.Action, op.Spec.Instance, op.Spec.InstanceUID = api.ActionBootstrap, "bootstrap-target", ""
+			op.Spec.EnrollmentUID = string(enrollment.UID)
+			op.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []api.AreaName{"mcp"}}
+			op.Spec.BootstrapDigest = digest
+			Expect(k8sClient.Create(ctx, op)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), op)).To(Succeed()) })
+			return op
+		}
+		chosen := api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []api.AreaName{"mcp"}}.Digest()
+		for name, want := range map[string]string{"bootstrap-operation": "NotExecutableInThisBuild", "bootstrap-mismatch-operation": "BootstrapDigestMismatch"} {
+			digest := chosen
+			if want == "BootstrapDigestMismatch" {
+				digest = api.BootstrapInput{Profile: "full", Size: "base"}.Digest()
+			}
+			op := bootstrap(name, digest)
+			Eventually(func() string {
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Name: op.Name}, op)).To(Succeed())
+				return op.Status.Reason
+			}, 10*time.Second).Should(Equal(want))
+			Expect(op.Status.InputDigest).To(Equal(chosen))
+			// The recorded digest cannot be rewritten.
+			op.Status.InputDigest = digest + "x"
+			Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, op))).To(BeTrue())
+		}
 		stale := makeOp("stale-target-operation", "old-target")
 		Eventually(func() string {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: stale.Name}, stale)).To(Succeed())

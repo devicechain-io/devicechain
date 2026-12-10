@@ -27,7 +27,7 @@ func TestOperationSpecFieldSet(t *testing.T) {
 		got = append(got, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
 	}
 	sort.Strings(got)
-	want := []string{"action", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion", "release"}
+	want := []string{"action", "bootstrap", "bootstrapDigest", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion", "release"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("public request field set moved: %v", got)
 	}
@@ -434,4 +434,108 @@ func TestApprovalsNeedProtocolTwoAndTheProtocolNeverDecreasesCEL(t *testing.T) {
 	checkCEL(t, &s, enrollment(2, false), enrollment(1, false), true)
 	checkCEL(t, &s, enrollment(2, true), enrollment(2, false), true)
 	checkCEL(t, &s, enrollment(3, true), enrollment(2, true), true)
+}
+
+// The bootstrap block belongs to a Bootstrap request of protocol 2 or later, its digest needs the
+// block it is the digest of, and like the rest of the spec it never changes.
+func TestBootstrapBlockCEL(t *testing.T) {
+	s := executorSchema(t, "instanceoperations").Properties["spec"]
+	block := map[string]interface{}{"profile": "default", "size": "base", "extraAreas": []interface{}{"mcp"}}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	op := func(action string, protocol int64, withBlock, withDigest bool) map[string]interface{} {
+		o := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": action, "protocolVersion": protocol}
+		if action == "Install" {
+			delete(o, "instance")
+			delete(o, "instanceUID")
+		}
+		if withBlock {
+			o["bootstrap"] = runtime.DeepCopyJSONValue(block)
+		}
+		if withDigest {
+			o["bootstrapDigest"] = digest
+		}
+		return o
+	}
+	checkCEL(t, &s, op("Bootstrap", 2, true, false), nil, true)
+	checkCEL(t, &s, op("Bootstrap", 2, true, true), nil, true)
+	checkCEL(t, &s, op("Bootstrap", 3, true, true), nil, true)
+	checkCEL(t, &s, op("Bootstrap", 2, false, false), nil, true)
+	checkCEL(t, &s, op("Bootstrap", 1, false, false), nil, true)
+	checkCEL(t, &s, op("Bootstrap", 1, true, false), nil, false)
+	checkCEL(t, &s, op("Bootstrap", 2, false, true), nil, false)
+	for _, action := range []string{"Install", "Upgrade", "Teardown"} {
+		checkCEL(t, &s, op(action, 2, true, false), nil, false)
+		checkCEL(t, &s, op(action, 2, false, false), nil, true)
+	}
+	// Immutable: the block added, removed or changed, and the digest added or changed.
+	with := op("Bootstrap", 2, true, true)
+	checkCEL(t, &s, with, with, true)
+	checkCEL(t, &s, op("Bootstrap", 2, true, false), with, false)
+	checkCEL(t, &s, with, op("Bootstrap", 2, true, false), false)
+	changed := cloneJSON(with)
+	changed["bootstrap"].(map[string]interface{})["size"] = "compact"
+	checkCEL(t, &s, changed, with, false)
+	changed = cloneJSON(with)
+	changed["bootstrapDigest"] = "sha256:" + strings.Repeat("b", 64)
+	checkCEL(t, &s, changed, with, false)
+}
+
+// The block's vocabulary is closed in the schema: an unknown profile or size, a malformed or
+// repeated area name, too many areas, and a malformed digest are refused at admission.
+func TestBootstrapBlockSchema(t *testing.T) {
+	object := func(edit func(spec, block map[string]interface{})) map[string]interface{} {
+		block := map[string]interface{}{"profile": "default", "size": "base", "extraAreas": []interface{}{"mcp"}}
+		spec := map[string]interface{}{"instance": "prod", "enrollmentUID": "enrollment", "action": "Bootstrap", "protocolVersion": int64(2), "bootstrap": block, "bootstrapDigest": "sha256:" + strings.Repeat("a", 64)}
+		if edit != nil {
+			edit(spec, block)
+		}
+		return map[string]interface{}{"spec": spec}
+	}
+	validateExecutorObject(t, "instanceoperations", object(nil), true)
+	for _, profile := range []string{"default", "full", "telemetry", "ingest-only"} {
+		validateExecutorObject(t, "instanceoperations", object(func(_, b map[string]interface{}) { b["profile"] = profile }), true)
+	}
+	for _, size := range []string{"base", "compact", "perf-12k", "perf-16k", "perf-20k"} {
+		validateExecutorObject(t, "instanceoperations", object(func(_, b map[string]interface{}) { b["size"] = size }), true)
+	}
+	tooMany := make([]interface{}, 33)
+	for i := range tooMany {
+		tooMany[i] = "area-" + strings.Repeat("x", i+1)
+	}
+	for name, edit := range map[string]func(spec, block map[string]interface{}){
+		"unknown profile":   func(_, b map[string]interface{}) { b["profile"] = "everything" },
+		"no profile":        func(_, b map[string]interface{}) { delete(b, "profile") },
+		"unknown size":      func(_, b map[string]interface{}) { b["size"] = "huge" },
+		"no size":           func(_, b map[string]interface{}) { delete(b, "size") },
+		"area uppercase":    func(_, b map[string]interface{}) { b["extraAreas"] = []interface{}{"MCP"} },
+		"area too long":     func(_, b map[string]interface{}) { b["extraAreas"] = []interface{}{strings.Repeat("a", 64)} },
+		"too many areas":    func(_, b map[string]interface{}) { b["extraAreas"] = tooMany },
+		"digest malformed":  func(s, _ map[string]interface{}) { s["bootstrapDigest"] = "sha256:" + strings.Repeat("A", 64) },
+		"digest short":      func(s, _ map[string]interface{}) { s["bootstrapDigest"] = "sha256:" + strings.Repeat("a", 63) },
+		"digest other algo": func(s, _ map[string]interface{}) { s["bootstrapDigest"] = "sha512:" + strings.Repeat("a", 64) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			obj := object(edit)
+			validateExecutorObject(t, "instanceoperations", obj, false)
+		})
+	}
+	// The largest accepted list: 32 distinct areas.
+	validateExecutorObject(t, "instanceoperations", object(func(_, b map[string]interface{}) { b["extraAreas"] = tooMany[:32] }), true)
+}
+
+// A recorded input digest is kept: it can be written once and never changed or removed.
+func TestInputDigestIsImmutableCEL(t *testing.T) {
+	s := executorSchema(t, "instanceoperations")
+	status := func(digest string) map[string]interface{} {
+		st := map[string]interface{}{"phase": "Running"}
+		if digest != "" {
+			st["inputDigest"] = digest
+		}
+		return map[string]interface{}{"status": st}
+	}
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	checkCEL(t, s, status(a), status(""), true)
+	checkCEL(t, s, status(a), status(a), true)
+	checkCEL(t, s, status(b), status(a), false)
+	checkCEL(t, s, status(""), status(a), false)
 }

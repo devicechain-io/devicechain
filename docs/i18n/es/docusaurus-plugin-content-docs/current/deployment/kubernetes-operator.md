@@ -230,6 +230,24 @@ ejecutor registrado. El rechazo indica `kubectl delete instanceoperation <name>`
 como otra solución. Es detección, no un bloqueo. AB6 no cubre `dcctl install`: prepara un clúster,
 y esta Preview rechaza las solicitudes Install de todos modos.
 
+### Solicitudes Bootstrap {#executor-bootstrap-requests}
+
+Una solicitud Bootstrap declara lo que instalaría en un bloque cerrado, `spec.bootstrap`: un
+`profile` (`default`, `full`, `telemetry` o `ingest-only`), un `size` (`base`, `compact`,
+`perf-12k`, `perf-16k` o `perf-20k`, los nombres que admite `dcctl bootstrap --size`) y
+`extraAreas` opcionales, áreas funcionales añadidas al perfil, como máximo 32 y cada una nombrada
+una sola vez. No se puede declarar nada más: ni valores de Helm ni configuración de la instancia.
+El bloque requiere el protocolo de ejecutor 2, pertenece solo a un Bootstrap y, como el resto de
+la solicitud, no se puede cambiar una vez creado.
+
+El ejecutor rechaza como `BootstrapInputInvalid` un Bootstrap sin bloque, o con un perfil, un
+tamaño o un área que no conoce, o una combinación de áreas que el catálogo rechaza. Registra el
+digest de las opciones aceptadas en `status.inputDigest`, que no cambia una vez escrito. Una
+solicitud puede declarar el digest que espera en `spec.bootstrapDigest`; cuando es el digest de
+otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`. El orden de `extraAreas`
+no cambia el digest. Como con toda acción en esta Preview, una solicitud cuyo bloque se acepta
+sigue terminando `NotExecutableInThisBuild`.
+
 ### Métricas del ejecutor {#executor-metrics}
 
 El ejecutor exporta tres contadores en el endpoint de métricas de su propio pod en `dc-executor-system`.
@@ -238,7 +256,7 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción), `ReleaseNotAllowed` (un Bootstrap o Upgrade cuya versión falta o no está aprobada; consulta [versiones aprobadas](#executor-approved-releases)) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de `ReleaseNotAllowed` significa que las solicitudes nombran una versión no aprobada, o cuyo `imageVersion` nombra otra versión; aprueba la versión o corrige la solicitud. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
+| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción), `ReleaseNotAllowed` (un Bootstrap o Upgrade cuya versión falta o no está aprobada; consulta [versiones aprobadas](#executor-approved-releases)), `BootstrapInputInvalid` o `BootstrapDigestMismatch` (un Bootstrap cuyo bloque falta, nombra algo que el ejecutor no conoce o no es el que nombra su digest declarado; consulta [solicitudes Bootstrap](#executor-bootstrap-requests)) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de `ReleaseNotAllowed` significa que las solicitudes nombran una versión no aprobada, o cuyo `imageVersion` nombra otra versión; aprueba la versión o corrige la solicitud. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
 | `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque debe atenderlas un ejecutor más nuevo: `protocol` (la solicitud exige un protocolo más reciente que el de este ejecutor) o `action` (una acción que este ejecutor no conoce). Cero en un clúster con la imagen del ejecutor al día. Un aumento significa que solicitudes de un `dcctl` más reciente esperan a que se actualice el ejecutor: vuelve a ejecutar `dcctl executor enroll` con la imagen nueva. |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 

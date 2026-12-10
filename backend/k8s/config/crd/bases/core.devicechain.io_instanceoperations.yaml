@@ -62,6 +62,49 @@ spec:
                 - Upgrade
                 - Teardown
                 type: string
+              bootstrap:
+                description: |-
+                  Bootstrap is the closed set of choices a Bootstrap request makes. A Bootstrap without it is
+                  refused (BootstrapInputInvalid): the executor never fills in a choice the request did not
+                  make. Nothing in it is free-form.
+                properties:
+                  extraAreas:
+                    items:
+                      description: AreaName names one functional area.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                  profile:
+                    enum:
+                    - default
+                    - full
+                    - telemetry
+                    - ingest-only
+                    type: string
+                  size:
+                    enum:
+                    - base
+                    - compact
+                    - perf-12k
+                    - perf-16k
+                    - perf-20k
+                    type: string
+                required:
+                - profile
+                - size
+                type: object
+              bootstrapDigest:
+                description: |-
+                  BootstrapDigest is the digest the requester computed over spec.bootstrap
+                  (BootstrapInput.Digest). When set, the executor refuses a request whose block it computes
+                  another digest for (BootstrapDigestMismatch). It echoes its own in status.inputDigest either
+                  way.
+                maxLength: 71
+                pattern: ^sha256:[a-f0-9]{64}$
+                type: string
               enrollmentUID:
                 maxLength: 36
                 minLength: 1
@@ -96,6 +139,13 @@ spec:
             x-kubernetes-validations:
             - message: operation spec is immutable
               rule: self == oldSelf
+            - message: bootstrap is for a Bootstrap request only
+              rule: '!has(self.bootstrap) || self.action == ''Bootstrap'''
+            - message: bootstrap requires protocolVersion 2 or later
+              rule: '!has(self.bootstrap) || self.protocolVersion >= 2'
+            - message: bootstrapDigest names the digest of spec.bootstrap, so it needs
+                one
+              rule: '!has(self.bootstrapDigest) || has(self.bootstrap)'
             - message: 'release requires protocolVersion 2 or later: an executor of
                 protocol 1 would decide the request without the release allowlist'
               rule: '!has(self.release) || self.protocolVersion >= 2'
@@ -177,6 +227,13 @@ spec:
               executorProtocolVersion:
                 format: int32
                 type: integer
+              inputDigest:
+                description: |-
+                  InputDigest is the digest the executor computed over spec.bootstrap
+                  (BootstrapInput.Digest), recorded when it decides a Bootstrap whose block it accepted.
+                maxLength: 71
+                pattern: ^sha256:[a-f0-9]{64}$
+                type: string
               message:
                 maxLength: 32768
                 type: string
@@ -208,6 +265,9 @@ spec:
                 && has(self.message) == has(oldSelf.message) && (!has(oldSelf.message)
                 || self.message == oldSelf.message) && has(self.decidedAt) == has(oldSelf.decidedAt)
                 && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt))'
+            - message: inputDigest is immutable once recorded
+              rule: '!has(oldSelf.inputDigest) || (has(self.inputDigest) && self.inputDigest
+                == oldSelf.inputDigest)'
         required:
         - spec
         type: object
