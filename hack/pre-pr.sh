@@ -71,6 +71,7 @@ core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|depl
 mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
 tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
+f6s-build|migrations: bulk-change tagged build and vet|go python3|^backend/(core|services/device-management)/|^hack/(f6s-pg-controls\.py|migration-diff\.sh)$|^go\.work$
 docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
 published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
 ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
@@ -306,6 +307,18 @@ run_apiprobe() { (cd backend/tools/apiprobe && go test -count=1 ./...); }
 run_tenant_purge() {
   (cd backend/core && go test -count=1 ./tenantpurge/...)
   (cd backend/tools/migrationdiff && go test -count=1 ./...)
+}
+
+run_f6s_build() {
+  python3 hack/f6s-pg-controls.py --self-test
+  (
+    cd backend/services/device-management
+    local binary
+    binary="$(mktemp)"
+    trap 'rm -f "$binary"' EXIT
+    go test -tags fleetpg -c -o "$binary" ./model
+    go vet -tags fleetpg ./model
+  )
 }
 
 run_docsgql() {
