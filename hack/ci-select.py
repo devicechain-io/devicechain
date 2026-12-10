@@ -588,7 +588,7 @@ def load_workspace(dirs=None):
 # ---------------------------------------------------------------------------------------------
 # The package import graph, for the jobs that run a FEW packages rather than whole modules.
 # ---------------------------------------------------------------------------------------------
-# The `migrations` jobs build and run three roots (MIGRATION_ROOTS below) and nothing else of
+# The `migrations` jobs build and run the roots in MIGRATION_ROOTS below and nothing else of
 # Go. Which files can change their result is therefore the set of workspace PACKAGES those roots
 # import, transitively, plus everything those packages embed. A module-level answer would be
 # far too wide here: migrationdiff requires most of the workspace's modules but imports a few
@@ -888,6 +888,7 @@ def tui_windows_verdict(s, files, graph):
 #   - backend/core ./rdb/...: the guest-connection integration suite;
 #   - backend/cli ./bootstrap: dcctl's per-instance database suite (`-run` filtered, but the whole
 #     package's test binary is compiled, so the whole package is an input).
+#   - backend/services/device-management ./model: the tagged bulk-change Postgres controls.
 # (dir, recursive, readers). A change runs the jobs when it reaches a package these roots compile,
 # or when it matches a READERS row of a package whose tests they RUN (readers=True): those tests
 # read files no import edge shows (core/rdb/partialupdatetest parses every service's model source).
@@ -895,10 +896,12 @@ def tui_windows_verdict(s, files, graph):
 # ADropBlockedByASuperuserSession', and the files holding those tests (instancedb*_test.go,
 # objectstore_storage_class_test.go) read nothing outside the module (none is in
 # hack/ci-select-escapes.txt); its READERS row is for the package's OTHER tests.
+F6S_MIGRATION_ROOT = "backend/services/device-management/model"
 MIGRATION_ROOTS = [
     ("backend/tools/migrationdiff", True, True),
     ("backend/core/rdb", True, True),
     ("backend/cli/bootstrap", False, False),
+    (F6S_MIGRATION_ROOT, False, False),
 ]
 # Non-Go inputs the jobs read directly: the operand image they build and launch
 # (deploy/images/timescaledb/build.sh, standalone.sh) and the fleet module, whose tagged
@@ -1343,8 +1346,9 @@ def cmd_migration_deps():
         pattern = ("./" + rel + "/...") if recursive else ("./" + rel)
         if rel == "." and recursive:
             pattern = "./..."
+        tags = "fleetpg" if d == F6S_MIGRATION_ROOT else "integration"
         out = subprocess.check_output(
-            ["go", "list", "-deps", "-test", "-tags", "integration", "-f", "{{if not .Standard}}{{.Dir}}{{end}}", pattern],
+            ["go", "list", "-deps", "-test", "-tags", tags, "-f", "{{if not .Standard}}{{.Dir}}{{end}}", pattern],
             cwd=os.path.join(ROOT, owner), text=True)
         for line in out.splitlines():
             line = line.strip()

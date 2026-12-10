@@ -1,0 +1,448 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build fleetpg
+
+package model
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Each control uses the deployed migrations and tenant callbacks in a private database.
+func newF6SPostgres(t *testing.T) (*Api, context.Context) {
+	t.Helper()
+	dsn := os.Getenv("DC_FLEET_PG_DSN")
+	require.NotEmpty(t, dsn, "DC_FLEET_PG_DSN is required with -tags fleetpg")
+	u, err := url.Parse(dsn)
+	require.True(t, err == nil && u != nil && (u.Scheme == "postgres" || u.Scheme == "postgresql"),
+		"DC_FLEET_PG_DSN must be a PostgreSQL URL")
+	pg, err := pgx.ParseConfig(dsn)
+	require.True(t, err == nil, "invalid DC_FLEET_PG_DSN")
+	ctx, cancel := context.WithTimeout(attributeTestTenant("f6s"), 2*time.Minute)
+	t.Cleanup(cancel)
+	admin, err := pgx.ConnectConfig(ctx, pg)
+	require.NoError(t, err, "connect to DC_FLEET_PG_DSN")
+	t.Cleanup(func() { require.NoError(t, admin.Close(context.Background())) })
+	var version int
+	require.NoError(t, admin.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version))
+	t.Logf("F6S server_version_num=%d", version)
+
+	name := "f6s_" + uuid.NewString()
+	safeName := pgx.Identifier{name}.Sanitize()
+	_, err = admin.Exec(ctx, "CREATE DATABASE "+safeName)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		dropCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, err := admin.Exec(dropCtx, "DROP DATABASE "+safeName+" WITH (FORCE)")
+		require.NoError(t, err)
+	})
+	mgr := &rdb.RdbManager{
+		Microservice: &core.Microservice{InstanceId: name, FunctionalArea: "device-management"},
+		Migrations:   schema.Migrations,
+		InstanceConfig: config.DatastoreConfiguration{
+			Type: "postgres",
+			Configuration: map[string]any{
+				"hostname": pg.Host, "port": int(pg.Port), "username": pg.User,
+				"password": pg.Password, "sslMode": u.Query().Get("sslmode"),
+			},
+		},
+	}
+	require.NoError(t, mgr.ExecuteInitialize(ctx))
+	pool, err := mgr.Database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		checkFleetTestDispatching(t, mgr.Database)
+		require.NoError(t, pool.Close())
+	})
+	return NewApi(mgr), ctx
+}
+
+// The mutation runner requires this observation and the named test result from both runs.
+// Setup failures, missing tests, and timeouts cannot stand in for an assertion failure.
+func f6sResult(t *testing.T, assertion string, expected, observed any) {
+	t.Helper()
+	data, err := json.Marshal(struct {
+		Assertion string `json:"assertion"`
+		Expected  any    `json:"expected"`
+		Observed  any    `json:"observed"`
+	}{assertion, expected, observed})
+	require.NoError(t, err)
+	t.Logf("F6S evidence %s", data)
+	if !reflect.DeepEqual(expected, observed) {
+		t.Errorf("F6S assertion %s", assertion)
+	}
+}
+
+func f6sGroup(t *testing.T, api *Api, ctx context.Context, group string, tokens ...string) *EntityGroup {
+	t.Helper()
+	g, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: group, MemberType: "device"})
+	require.NoError(t, err)
+	_, err = api.EnsureMembershipType(ctx)
+	require.NoError(t, err)
+	for i, token := range tokens {
+		_, err := api.CreateEntityRelationships(ctx, []*EntityRelationshipCreateRequest{{
+			Token: fmt.Sprintf("%s-%d", group, i), RelationshipType: MembershipRelationshipType,
+			SourceType: string(entity.TypeGroup), Source: group, TargetType: string(entity.TypeDevice), Target: token,
+		}})
+		require.NoError(t, err)
+	}
+	return g
+}
+
+func TestFleetPGBulkChangeGroupPage(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	seedConfiguredDevice(t, api, ctx, nil)
+	for _, token := range []string{"second", "outsider", "last"} {
+		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
+		require.NoError(t, err)
+	}
+	f6sGroup(t, api, ctx, "fleet", "last", "dev", "second")
+	f6sGroup(t, api, ctx, "other", "outsider")
+	f6sResult(t, "group target pages", []string{"dev", "second", "last"}, walkAll(t, api, ctx, "fleet", 2))
+}
+
+func TestFleetPGBulkChangeGroupLock(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	seedConfiguredDevice(t, api, ctx, nil)
+	group := f6sGroup(t, api, ctx, "fleet", "dev")
+	db := api.RDB.DB(ctx)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	_, err := api.fleetSnapshotPage(ctx, tx, &FleetTargetSnapshot{GroupId: int64(group.ID)}, fleetSnapshotLimits{chunk: 10})
+	require.NoError(t, err)
+
+	// A different session tries the same row lock as delete, while the chunk still owns tx.
+	var got EntityGroup
+	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&got, group.ID).Error
+	state := attributeSQLState(err)
+	if state != "55P03" {
+		require.NoError(t, err)
+	}
+	f6sResult(t, "snapshot conflicts with group deletion", "55P03", state)
+}
+
+func TestFleetPGBulkChangeOrphanOwners(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	dev := seedConfiguredDevice(t, api, ctx, nil)
+	other := core.WithTenant(ctx, "other")
+	foreign := seedConfiguredDevice(t, api, other, nil)
+	db := api.RDB.DB(ctx)
+	head := AttributeGeneration{DeviceId: dev.ID, Scope: "SERVER", AttrKey: "live", Generation: 1}
+	require.NoError(t, db.Create(&head).Error)
+	found, err := api.HasOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	// One ID exists only in another tenant. Cover both physical attribute halves.
+	var keep []uint
+	for _, id := range []uint{dev.ID, foreign.ID} {
+		for _, deleted := range []bool{false, true} {
+			row := EntityAttribute{EntityType: "device", EntityId: id, Scope: "SERVER",
+				AttrKey: fmt.Sprintf("deleted-%t", deleted), ValueType: "STRING", LastUpdated: time.Now()}
+			row.DeletedAt = gorm.DeletedAt{Time: time.Now(), Valid: deleted}
+			require.NoError(t, db.Create(&row).Error)
+			if id == dev.ID {
+				keep = append(keep, row.ID)
+			}
+		}
+	}
+	found, err = api.HasOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+	count, err := api.CountOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+	require.NoError(t, api.SweepDeviceAttributeOrphans(ctx))
+	var survivors []uint
+	require.NoError(t, db.Unscoped().Model(&EntityAttribute{}).Order("id").Pluck("id", &survivors).Error)
+	type result struct {
+		Found     bool
+		Count     int64
+		Survivors []uint
+	}
+	f6sResult(t, "orphan owners and physical attribute halves", result{true, 2, keep}, result{found, count, survivors})
+}
+
+func TestFleetPGBulkChangeOrphanHeads(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	dev := seedConfiguredDevice(t, api, ctx, nil)
+	headOnly := core.WithTenant(ctx, "head-only")
+	db := api.RDB.DB(headOnly)
+	// Even with this ID in devices, a tenant that holds only this head has an orphan.
+	require.NoError(t, db.Create(&AttributeGeneration{DeviceId: dev.ID, Scope: "SERVER", AttrKey: "old", Generation: 1}).Error)
+	found, err := api.HasOrphanedDeviceAttributes(headOnly)
+	require.NoError(t, err)
+	count, err := api.CountOrphanedDeviceAttributes(headOnly)
+	require.NoError(t, err)
+	require.NoError(t, api.SweepAllDeviceAttributeOrphans(ctx))
+	var remaining int64
+	require.NoError(t, db.Model(&AttributeGeneration{}).Count(&remaining).Error)
+	f6sResult(t, "head-only tenant probe and sweep", "true/1/0", fmt.Sprintf("%t/%d/%d", found, count, remaining))
+}
+
+func f6sOperation(t *testing.T, api *Api, ctx context.Context, token string, devices []string) (*FleetOperation, []FleetOperationLine) {
+	t.Helper()
+	value := "v1"
+	op, err := api.CreateFleetOperation(ctx, &FleetOperationCreateRequest{
+		Token: token, Name: token, Kind: FleetKindConfigSet, DeviceTokens: devices,
+		ConfigSet: &FleetConfigSetIntent{Key: "k", ValueType: "STRING", Value: &value},
+	}, "creator")
+	require.NoError(t, err)
+	var lines []FleetOperationLine
+	require.NoError(t, api.RDB.DB(ctx).Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+	require.Len(t, lines, len(devices))
+	return op, lines
+}
+
+func f6sPostingFixture(t *testing.T) (*Api, context.Context, *FleetOperation, []FleetOperationLine, FleetLease) {
+	t.Helper()
+	api, ctx := newF6SPostgres(t)
+	openTheEngine(t)
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+	for _, token := range []string{"dev2", "dev3"} {
+		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
+		require.NoError(t, err)
+	}
+	op, lines := f6sOperation(t, api, ctx, "bulk-change", []string{"dev", "dev2", "dev3"})
+	cleanupFleetTestOperation(t, api, ctx, op.Token)
+	op, err := api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	return api, ctx, op, lines, FleetLease{Epoch: op.ExecutionEpoch, Grantee: alice.Name, Deadline: time.Now().Add(time.Minute)}
+}
+
+func TestFleetPGBulkChangePostingSelection(t *testing.T) {
+	api, ctx, op, lines, _ := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	now := time.Now()
+	require.NoError(t, db.Model(&lines[0]).Updates(map[string]any{
+		"next_attempt_at": now.Add(time.Hour), "attempts": 1, "last_error_code": "LOCK_TIMEOUT",
+	}).Error)
+	require.NoError(t, db.Model(&lines[1]).Update("next_attempt_at", now.Add(-time.Hour)).Error)
+	due, err := fleetDueLines(db, op.ID, 2)
+	require.NoError(t, err)
+	var dependencies []uint
+	require.NoError(t, fleetDependencyLines(db, op.ID).Pluck("id", &dependencies).Error)
+	unposted, err := fleetUnpostedLines(db)
+	require.NoError(t, err)
+	admission, err := fleetEvidenceOpenCount(db, op)
+	require.NoError(t, err)
+	remaining, err := fleetPlannedRemains(db, op.ID)
+	require.NoError(t, err)
+	got := make([]uint, 0, len(due)+len(dependencies))
+	for _, line := range due {
+		got = append(got, line.ID)
+	}
+	type result struct {
+		Due          []uint
+		Dependencies []uint
+		Unposted     int64
+		Admission    int64
+		Remaining    bool
+	}
+	f6sResult(t, "posting due order, dependencies and admission count",
+		result{[]uint{lines[1].ID, lines[2].ID}, []uint{lines[0].ID}, 3, 3, true},
+		result{got, dependencies, unposted, admission, remaining})
+}
+
+func TestFleetPGBulkChangePostingFence(t *testing.T) {
+	api, ctx, op, lines, lease := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	// Hold the exclusive fence a pause takes. The poster must exit before writing.
+	require.NoError(t, tx.Exec("SELECT pg_advisory_xact_lock(?)", fleetOpKey(op.TenantId, op.ID)).Error)
+	post, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	require.Contains(t, []FleetPostOutcome{FleetPostFenceBusy, FleetPosted}, post.Outcome)
+	var line FleetOperationLine
+	require.NoError(t, db.First(&line, lines[0].ID).Error)
+	f6sResult(t, "exclusive operation fence excludes posts", "FENCE_BUSY/PLANNED", fmt.Sprintf("%s/%s", post.Outcome, line.Posting))
+}
+
+func TestFleetPGBulkChangePlannedLineLock(t *testing.T) {
+	api, ctx, op, lines, _ := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	ids, err := fleetLockPlannedLines(tx, op.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uint{lines[0].ID, lines[1].ID, lines[2].ID}, ids)
+	var line FleetOperationLine
+	err = db.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&line, lines[0].ID).Error
+	state := attributeSQLState(err)
+	if state != "55P03" {
+		require.NoError(t, err)
+	}
+	f6sResult(t, "planned line selection holds its row locks", "55P03", state)
+}
+
+func TestFleetPGBulkChangePostingReversals(t *testing.T) {
+	api, ctx, _, lines, _ := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	original, posted, planned := lines[0].ID, lines[1].ID, lines[2].ID
+	require.NoError(t, db.Model(&lines[1]).Updates(map[string]any{
+		"reverses_line_id": original, "posting": FleetPostingPosted,
+	}).Error)
+	require.NoError(t, db.Model(&lines[2]).Update("reverses_line_id", original).Error)
+
+	reversed, err := fleetReversedLines(db, lines[:1])
+	require.NoError(t, err)
+	contra, err := fleetReversingLine(db, original)
+	require.NoError(t, err)
+	var reversingID uint
+	if contra != nil {
+		reversingID = contra.ID
+	}
+	winner, err := fleetCompetingReversal(db, original, planned)
+	require.NoError(t, err)
+	self, err := fleetCompetingReversal(db, original, posted)
+	require.NoError(t, err)
+	var winnerID uint
+	if len(winner) == 1 {
+		winnerID = winner[0].ID
+	}
+	type result struct {
+		Reversed    bool
+		ReversingID uint
+		WinnerID    uint
+		SelfCount   int
+	}
+	f6sResult(t, "only a different posted reversal wins", result{true, posted, posted, 0},
+		result{reversed[original], reversingID, winnerID, len(self)})
+}
+
+func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
+	api, ctx, op, lines, lease := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	for _, line := range lines {
+		got, err := api.PostFleetLine(ctx, op.ID, line.ID, lease)
+		require.NoError(t, err)
+		require.Equal(t, FleetPosted, got.Outcome)
+	}
+	require.NoError(t, db.Model(&lines[1]).Update("redacted_at", time.Now()).Error)
+	future, futureLines := f6sOperation(t, api, ctx, "future", []string{"dev"})
+	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+1).Error)
+	require.NoError(t, db.Model(&futureLines[0]).Update("posting", FleetPostingPosted).Error)
+
+	var ids []uint
+	for _, after := range []uint{0, lines[0].ID, lines[2].ID} {
+		rows, err := fleetSettlementRead(db, op.TenantId, after, 1, false, false)
+		require.NoError(t, err)
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+	}
+	f6sResult(t, "settlement keyset excludes redacted and future-protocol lines",
+		[]uint{lines[0].ID, lines[2].ID}, ids)
+}
+
+func TestFleetPGBulkChangeSettlementReport(t *testing.T) {
+	api, ctx, op, lines, lease := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	line := &lines[0]
+	post, err := api.PostFleetLine(ctx, op.ID, line.ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPosted, post.Outcome)
+	require.NoError(t, db.First(line, line.ID).Error)
+	var rev DeviceConfigurationRevision
+	require.NoError(t, db.Where("device_id = ? AND revision = ?", line.TargetId.Int64, line.PostedRevision.Int64).First(&rev).Error)
+	require.NoError(t, api.ApplyDeviceConfigurationReport(ctx, "dev", rev.Revision, rev.Digest, ConfigurationApplied, nil))
+	require.NoError(t, api.ApplyDeviceConfigurationReport(ctx, "dev", rev.Revision, rev.Digest, ConfigurationRejected, nil))
+	setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v2")
+	later := readConfig(t, api, ctx).Desired
+	require.NoError(t, api.ApplyDeviceConfigurationReport(ctx, "dev", later.Revision, later.Digest, ConfigurationApplied, nil))
+	_, err = api.ReconcileFleetLines(ctx, true)
+	require.NoError(t, err)
+	require.NoError(t, db.First(line, line.ID).Error)
+	f6sResult(t, "first deciding report at the posted revision",
+		fmt.Sprintf("CONFIRMED/REPORT_LOG/%d", rev.Revision),
+		fmt.Sprintf("%s/%s/%d", line.Settlement.String, line.EvidenceBasis.String, line.EvidenceRevision.Int64))
+}
+
+func TestFleetPGBulkChangeSettlementDeadline(t *testing.T) {
+	api, ctx, op, lines, lease := f6sPostingFixture(t)
+	db := api.RDB.DB(ctx)
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, line := range lines[:2] {
+		post, err := api.PostFleetLine(ctx, op.ID, line.ID, lease)
+		require.NoError(t, err)
+		require.Equal(t, FleetPosted, post.Outcome)
+		require.NoError(t, db.Model(&line).Update("settle_by", now.Add(time.Duration(2*i-1)*time.Hour)).Error)
+	}
+	overdue, err := fleetOverdueSettleBy(db, now)
+	require.NoError(t, err)
+	system := api.RDB.DB(core.WithSystemContext(ctx))
+	dueTenants, err := fleetDueTenants(system, "", "", 10)
+	require.NoError(t, err)
+	_, err = api.DeadlineFleetLines(ctx)
+	require.NoError(t, err)
+	stillDue, err := fleetDueTenants(system, "", "", 10)
+	require.NoError(t, err)
+	var dispositions []sql.NullString
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Order("ordinal").Pluck("settlement", &dispositions).Error)
+	var seconds []int64
+	for _, deadline := range overdue {
+		seconds = append(seconds, deadline.Unix())
+	}
+	type result struct {
+		Overdue     []int64
+		Settlements []sql.NullString
+		DueTenants  []string
+		StillDue    int
+	}
+	f6sResult(t, "only elapsed posted lines enter the deadline path",
+		result{[]int64{now.Add(-time.Hour).Unix()}, []sql.NullString{{String: "AMBIGUOUS", Valid: true}, {}, {}}, []string{op.TenantId}, 0},
+		result{seconds, dispositions, dueTenants, len(stillDue)})
+}
+
+func TestFleetPGBulkChangeEvidenceClose(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	openTheEngine(t)
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+	db := api.RDB.DB(ctx)
+	for _, tc := range []struct {
+		token, code string
+		settlement  any
+	}{
+		{"resolved", "", "CONFIRMED"},
+		{"erased", "TARGET_ERASED", "AMBIGUOUS"},
+		{"ambiguous", "NO_EVIDENCE", "AMBIGUOUS"},
+		{"unsettled", "TARGET_ERASED", nil},
+	} {
+		op, lines := f6sOperation(t, api, ctx, tc.token, []string{"dev"})
+		require.NoError(t, db.Model(op).Update("dispatch", "DISPATCHED").Error)
+		require.NoError(t, db.Model(&lines[0]).Updates(map[string]any{
+			"posting": FleetPostingPosted, "settlement": tc.settlement, "code": tc.code, "redacted_at": time.Now(),
+		}).Error)
+	}
+	_, err := api.ReconcileFleetLines(ctx, true)
+	require.NoError(t, err)
+	var closed []string
+	require.NoError(t, db.Model(&FleetOperation{}).Where("evidence = 'CLOSED'").Pluck("token", &closed).Error)
+	slices.Sort(closed)
+	f6sResult(t, "evidence closes only when every posted line permits it", []string{"erased", "resolved"}, closed)
+}
