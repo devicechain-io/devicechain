@@ -53,7 +53,12 @@ func TestTheReleaseStampsTheReleaseManifest(t *testing.T) {
 		`./releasemanifest/cmd/releasemanifest`,
 		`>> "$GITHUB_ENV"`,
 		`manifest="$("$binary" version | awk '$1 == "manifest:" { print $2 }')"`,
-		`"$manifest" != "$DC_RELEASE_MANIFEST_DIGEST"`,
+		// The comparison and its exit together: a mismatch that is only logged would publish.
+		"if [ \"$manifest\" != \"$DC_RELEASE_MANIFEST_DIGEST\" ]; then\n" +
+			"            echo \"::error::the released dcctl carries release manifest '$manifest', but this release generated $DC_RELEASE_MANIFEST_DIGEST\"\n" +
+			"            \"$binary\" version\n" +
+			"            exit 1\n" +
+			"          fi",
 	} {
 		if !strings.Contains(wf, want) {
 			t.Errorf("release.yml lacks %q: the release manifest no longer reaches, or is no longer checked in, the released dcctl", want)

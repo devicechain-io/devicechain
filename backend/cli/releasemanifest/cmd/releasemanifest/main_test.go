@@ -62,8 +62,10 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 		!strings.Contains(err.Error(), "--registry") {
 		t.Errorf("missing --registry: err = %v", err)
 	}
-	if err := run([]string{"generate", "--release", "v1.16.0", "--registry", "r", "--sign", `[{"artifact":"x","path":"x","kind":"image","extra":1}]`,
-		"--refs", dir}, &out, &errOut); err == nil {
-		t.Error("a sign matrix entry with an unknown field was not refused")
+	// An unknown field on an otherwise valid matrix entry is refused by the matrix parse itself.
+	unknown := strings.Replace(sign, `"kind":"image"}`, `"kind":"image","extra":1}`, 1)
+	if err := run([]string{"generate", "--release", "v1.16.0", "--registry", "ghcr.io/devicechain-io", "--sign", unknown,
+		"--refs", dir}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Errorf("a sign matrix entry with an unknown field: err = %v", err)
 	}
 }

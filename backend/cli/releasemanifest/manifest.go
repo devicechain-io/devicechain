@@ -14,7 +14,6 @@
 package releasemanifest
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -57,8 +56,11 @@ type Manifest struct {
 var ErrNotStamped = errors.New("this dcctl carries no release manifest (not a release build)")
 
 var (
-	digestRE  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	releaseRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$`)
+	digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// releaseRE is the release workflow's own tag rule (release.yml, the guard job's "Validate tag
+	// is strict semver" step), so a tag the guard lets through can never fail here, after its
+	// images and chart are already pushed.
+	releaseRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 	nameRE    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	pathRE    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 	hostRE    = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*$`)
@@ -72,7 +74,7 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("manifest schema %d, this build reads %d", m.Schema, Schema)
 	}
 	if !releaseRE.MatchString(m.Release) {
-		return fmt.Errorf("manifest release %q is not vX.Y.Z or vX.Y.Z-rc.N", m.Release)
+		return fmt.Errorf("manifest release %q is not vX.Y.Z[-prerelease]", m.Release)
 	}
 	if !hostRE.MatchString(m.Registry) {
 		return fmt.Errorf("manifest registry %q is not a registry path", m.Registry)
@@ -175,14 +177,15 @@ func Decode(stamped, wantRelease string) (Manifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return Manifest{}, fmt.Errorf("release manifest is not a manifest: %w", err)
 	}
-	// The stamp must be byte-for-byte the canonical encoding of what it decodes to. That one
-	// comparison refuses unknown fields, trailing data, reordering and any other spelling of the
-	// same manifest, so a digest computed from the decoded value is the digest of the stamp.
-	want, err := canonical(m)
+	// The stamp must be character-for-character the canonical encoding of what it decodes to.
+	// That one comparison refuses unknown fields, trailing data, reordering, and another base64
+	// spelling of the same bytes (unpadded base64 decodes a last character whose unused bits
+	// differ to the same bytes), so the digest computed from the decoded value is the stamp's.
+	want, err := Encode(m)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if !bytes.Equal(want, raw) {
+	if want != stamped {
 		return Manifest{}, errors.New("release manifest is not in canonical form")
 	}
 	if m.Release != wantRelease {

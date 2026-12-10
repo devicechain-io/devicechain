@@ -18,6 +18,8 @@ const (
 	testRelease  = "v1.16.0"
 )
 
+const b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 func dg(c byte) string { return "sha256:" + strings.Repeat(string(c), 64) }
 
 var testSign = []SignItem{
@@ -150,13 +152,16 @@ func TestGenerateRefuses(t *testing.T) {
 }
 
 func TestGenerateRefusesABadRelease(t *testing.T) {
-	for _, rel := range []string{"v1.16", "1.16.0", "v1.16.0-beta.1", "latest", ""} {
+	for _, rel := range []string{"v1.16", "1.16.0", "v1.16.0-", "v1.16.0+build", "latest", ""} {
 		if _, err := Generate(rel, testRegistry, testSign, writeRefs(t, goodRefs())); err == nil {
 			t.Errorf("release %q accepted", rel)
 		}
 	}
-	if _, err := Generate("v1.16.0-rc.2", testRegistry, testSign, writeRefs(t, goodRefs())); err != nil {
-		t.Errorf("a release candidate refused: %v", err)
+	// Every tag the release guard admits is accepted, or a release would fail after its pushes.
+	for _, rel := range []string{"v1.16.0-rc.2", "v1.16.0-beta.1", "v2.0.0-alpha"} {
+		if _, err := Generate(rel, testRegistry, testSign, writeRefs(t, goodRefs())); err != nil {
+			t.Errorf("guard-admitted tag %q refused: %v", rel, err)
+		}
 	}
 }
 
@@ -250,5 +255,47 @@ func TestValidateRefuses(t *testing.T) {
 	m.Artifacts = []Artifact{chart, op}
 	if err := m.Validate(); err != nil {
 		t.Errorf("control: one chart and one image refused: %v", err)
+	}
+}
+
+// Unpadded base64 decodes a last character whose unused low bits differ to the same bytes, so
+// one manifest has several stamp spellings. Only the canonical one is accepted.
+func TestDecodeRefusesAnotherBase64Spelling(t *testing.T) {
+	tested := 0
+	// Three registries of consecutive lengths: at least two give JSON whose length leaves
+	// unused bits in the last base64 character.
+	for _, registry := range []string{"ghcr.io/a", "ghcr.io/ab", "ghcr.io/abc"} {
+		m := Manifest{Schema: Schema, Release: testRelease, Registry: registry, Artifacts: []Artifact{
+			{Name: "chart", Kind: KindChart, Repository: "charts/devicechain", Digest: dg('d')},
+			{Name: "operator", Kind: KindImage, Repository: "operator", Digest: dg('b')},
+		}}
+		good, err := Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(good)
+		n := len(raw) % 3
+		if n == 0 {
+			continue
+		}
+		mask := 0x0f // one trailing byte leaves 4 unused bits
+		if n == 2 {
+			mask = 0x03 // two trailing bytes leave 2
+		}
+		last := strings.IndexByte(b64Alphabet, good[len(good)-1])
+		alt := good[:len(good)-1] + string(b64Alphabet[last^mask])
+		if b, err := base64.RawURLEncoding.DecodeString(alt); err != nil || string(b) != string(raw) {
+			t.Fatalf("test premise: %q does not decode to the same bytes (%v)", alt, err)
+		}
+		if _, err := Decode(alt, testRelease); err == nil {
+			t.Errorf("registry %s: a non-canonical base64 spelling of the stamp was accepted", registry)
+		}
+		if _, err := Decode(good, testRelease); err != nil {
+			t.Errorf("registry %s: control: the canonical stamp refused: %v", registry, err)
+		}
+		tested++
+	}
+	if tested < 2 {
+		t.Fatalf("only %d fixtures left unused bits", tested)
 	}
 }
