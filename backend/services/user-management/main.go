@@ -621,7 +621,10 @@ func registerAdminHandler() {
 		graphql.ContextAdminSsoKey: IdentityManager,
 	}
 	adminSchema := gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{})
-	Microservice.Mux().Handle("/admin/graphql", gqlcore.NewAdminHttpHandler(adminSchema, adminProviders, Microservice.Readiness))
+	// The fleet manager's service token is admitted here for its one document and nothing
+	// else; every other admin operation still takes an identity token only.
+	Microservice.Mux().Handle("/admin/graphql", gqlcore.NewAdminHttpHandler(adminSchema, adminProviders, Microservice.Readiness,
+		gqlcore.WithServiceDocument(auth.FleetManagerCaller, auth.IdentitySessionStandingDocument)))
 }
 
 // registerSettingsHandler parses the settings schema and registers its

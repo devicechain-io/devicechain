@@ -178,6 +178,9 @@ type HttpHandler struct {
 	ExecTimeout time.Duration
 
 	policy authPolicy
+	// serviceDocuments admits named service callers on the admin plane's HTTP path, each for
+	// one document (WithServiceDocument). Nil admits none.
+	serviceDocuments map[string]string
 	// plane labels this handler's token-audience observations (see auth.Plane).
 	plane            auth.Plane
 	mutationAttempts prometheus.Counter
@@ -265,7 +268,11 @@ func (h *HttpHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// token is required, which tier it is validated as, and whether its tenant is
 	// stamped into context (see authPolicy). A *present* token is always verified
 	// — an invalid one is rejected with 401, never silently ignored.
-	result, err := bearerAuth(h.policy, h.Gate, h.plane).Authenticate(r)
+	policy := h.policy
+	if len(h.serviceDocuments) > 0 {
+		policy = admitServiceDocuments(h.policy, h.serviceDocuments)
+	}
+	result, err := bearerAuth(policy, h.Gate, h.plane).Authenticate(r)
 	if err != nil {
 		msg := "invalid or expired token"
 		switch err.(*auth.BearerError).Reason {
@@ -295,6 +302,7 @@ func (h *HttpHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// The token the claims were verified from, for a call made under the caller's own authority
 	// (auth.WithBearer). Never a credential this process uses for itself.
 	ctx = auth.WithBearer(ctx, token)
+	ctx = h.withServiceDocument(ctx, claims)
 	h.serveExec(w, r.WithContext(ctx))
 }
 
@@ -315,7 +323,12 @@ type execRequest struct {
 // that decodes gets HTTP 200 with a JSON GraphQL response, errors included — a GraphQL
 // request error is a 200 with an `errors` array, never an HTTP status.
 func (h *HttpHandler) serveExec(w http.ResponseWriter, r *http.Request) {
+	document, restricted := serviceDocument(r.Context())
 	if isSchemaCapabilityRequest(r) {
+		if restricted {
+			refuseServiceDocument(w)
+			return
+		}
 		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			w.Header().Set("Connection", "close")
 			http.Error(w, "schema discovery does not accept a request body", http.StatusBadRequest)
@@ -344,6 +357,10 @@ func (h *HttpHandler) serveExec(w http.ResponseWriter, r *http.Request) {
 		// waiting on the rest of it (with the deadline cleared) before answering.
 		w.Header().Set("Connection", "close")
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if restricted && params.Query != document {
+		refuseServiceDocument(w)
 		return
 	}
 	// The execution bound: the context ends at the deadline, and pgx cancels the

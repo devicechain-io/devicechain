@@ -108,6 +108,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"event-management":        {"device:read", "tenant:read"},
 		"event-processing":        {"ai:infer", "command:write", "device:read", "tenant:read"},
 		"event-sources":           {"command:claim", "command:wake", "device:read", "state:read", "tenant:read"},
+		"fleet-manager":           {"identity:session-standing"},
 		"lwm2m-ingest":            {"command:claim", "command:park", "command:read", "device:read", "device:write", "state:read", "tenant:read"},
 		"notification-management": {"alarm:read", "tenant:read"},
 		"outbound-connectors":     {"command:claim", "device:read", "tenant:read"},
