@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -443,6 +444,10 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// timeout would spuriously fail this pod while a peer runs a legitimately slow
 	// migration.
 	if err := acquireAdvisoryLock(ctx, conn, key); err != nil {
+		// A cancel can land after the server granted the lock and before the answer was
+		// read, so this session may hold it. Discard the connection rather than return it
+		// to the pool: its session ends, and so does any lock it holds.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return fmt.Errorf("acquire advisory lock: %w", err)
 	}
 	// Release on the same session before the connection returns to the pool, so a

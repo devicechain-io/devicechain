@@ -90,6 +90,26 @@ func pinnedConn(t *testing.T) *sql.Conn {
 	return conn
 }
 
+// awaitLockAttempt waits until a session other than the lock's holder is trying to take key:
+// queued in pg_locks (a blocking pg_advisory_lock) or polling (its last statement was
+// pg_try_advisory_lock). Either shape counts, so the same test reproduces the hang on the
+// pre-fix code and passes on the fix, and never starts a build before the waiter exists.
+func awaitLockAttempt(t *testing.T, observer *gorm.DB, key int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int64
+		err := observer.Raw(`SELECT count(*) FROM pg_stat_activity a
+ WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
+ AND a.pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted
+   AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295))
+ AND (a.query = 'SELECT pg_try_advisory_lock($1)' OR a.pid IN (SELECT pid FROM pg_locks
+   WHERE locktype = 'advisory' AND objsubid = 1 AND NOT granted
+   AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295)))`,
+			key, key, key, key).Scan(&n).Error
+		return err == nil && n > 0
+	}, 10*time.Second, 10*time.Millisecond, "the second migrator never tried to take the lock")
+}
+
 // Two migrators of this release start together and the chain builds an index concurrently: the
 // production startup path end to end (ExecuteInitialize, the migration lock, gormigrate).
 func TestMigrationStartupConcurrentIndexBuildWithWaitingPeer(t *testing.T) {
@@ -106,8 +126,8 @@ func TestMigrationStartupConcurrentIndexBuildWithWaitingPeer(t *testing.T) {
 	first := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
 	advisoryEntered(t, entered)
 	second := advisoryRun(t, func() advisoryResult { return advisoryResult{err: b.ExecuteInitialize(ctx)} })
-	// Long enough for the second migrator to be waiting for the lock; it cannot pass it.
-	time.Sleep(1500 * time.Millisecond)
+	awaitLockAttempt(t, observer, key)
+	time.Sleep(advisoryPollMax / 2)
 	select {
 	case r := <-second:
 		t.Fatalf("the second migrator finished while the first held the lock: %v", r.err)
@@ -139,12 +159,14 @@ func TestConcurrentIndexBuildByEarlierHolderWithThisReleaseWaiting(t *testing.T)
 	unlocked := false
 	defer func() {
 		if !unlocked {
-			_, _ = holder.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", key)
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = holder.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
 		}
 	}()
 
 	waiter := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
-	time.Sleep(1500 * time.Millisecond)
+	awaitLockAttempt(t, observer, key)
 
 	buildCtx, cancel := context.WithTimeout(ctx, concurrentIndexBound/2)
 	defer cancel()

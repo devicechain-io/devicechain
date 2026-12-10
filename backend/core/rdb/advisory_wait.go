@@ -76,6 +76,14 @@ func acquireAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64) error {
 // would only restart an older pod for nothing. And this release's own waiters never match,
 // because they never wait in pg_advisory_lock at all — only a pod from an earlier release, which
 // still takes the lock the blocking way, can.
+//
+// The snapshot wait it holds up may be ANY backend's in the database, not only this holder's
+// own build. That is deliberate. A cycle can run through two services: one service's build
+// waits for an old waiter of a second service's lock, whose holder builds and waits for an old
+// waiter of the first. Neither holder's own build is held up by its own waiter there, so a
+// sweep that cancelled only those would leave that cycle hanging. The price of the wider test
+// is that an old pod blocking someone else's build is restarted even when no cycle exists; it
+// is in its startup anyway, and it starts normally once the builds are done.
 const cancelBlockingWaitersStmt = `SELECT w.pid, pg_cancel_backend(w.pid)
  FROM pg_locks w
  WHERE w.locktype = 'advisory' AND NOT w.granted AND w.objsubid = 1
@@ -123,11 +131,12 @@ func sweepBlockingAdvisoryWaiters(conn *sql.Conn, key int64) (stop func()) {
 }
 
 func cancelBlockingAdvisoryWaiters(conn *sql.Conn, key int64) {
-	// Its own short bound, never the caller's context: cancelling a statement in flight on the
-	// lock's connection could leave the connection unusable for the unlock that follows.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	rows, err := conn.QueryContext(ctx, cancelBlockingWaitersStmt, key)
+	// No deadline, on purpose. A client-side timeout on a statement in flight can make the
+	// driver close the connection, and this is the connection holding the lock: the lock would
+	// end while fn still runs, and a peer could enter beside it. The statement reads two
+	// catalog views and signals backends; it waits on no lock, so it does not hang unless the
+	// connection itself does, and then the lock is lost regardless.
+	rows, err := conn.QueryContext(context.Background(), cancelBlockingWaitersStmt, key)
 	if err != nil {
 		log.Warn().Err(err).Int64("key", key).Msg("Could not look for sessions blocking on this advisory lock.")
 		return
