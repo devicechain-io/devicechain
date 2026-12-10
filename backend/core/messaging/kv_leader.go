@@ -36,9 +36,24 @@ type LeaderReadKV struct {
 // NewLeaderReadKV wraps kv, a handle on a bucket reachable through js, with a leader read.
 // js must be the context the bucket was opened through: a bucket in another account is
 // not visible through any other.
+//
+// The bucket must be its own stream, neither a mirror nor sourced from another: those keep
+// their origin's subjects, which LeaderGet does not name, so every key would read as
+// missing. Such a bucket is refused here rather than answered wrongly later.
 func NewLeaderReadKV(js nats.JetStreamContext, kv nats.KeyValue) (*LeaderReadKV, error) {
 	if js == nil || kv == nil {
 		return nil, errors.New("messaging: a leader-read bucket needs both a JetStream context and a bucket")
+	}
+	st, err := kv.Status()
+	if err != nil {
+		return nil, fmt.Errorf("messaging: read the configuration of bucket %q: %w", kv.Bucket(), err)
+	}
+	bs, ok := st.(*nats.KeyValueBucketStatus)
+	if !ok || bs.StreamInfo() == nil {
+		return nil, fmt.Errorf("messaging: bucket %q does not report its stream, so a leader read cannot be checked against it", kv.Bucket())
+	}
+	if cfg := bs.StreamInfo().Config; cfg.Mirror != nil || len(cfg.Sources) > 0 {
+		return nil, fmt.Errorf("messaging: bucket %q is a mirror or sourced bucket, which a leader read does not support", kv.Bucket())
 	}
 	return &LeaderReadKV{KeyValue: kv, js: js}, nil
 }

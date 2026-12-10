@@ -52,6 +52,15 @@ func (h *hookKV) Get(key string) (nats.KeyValueEntry, error) {
 	return h.KeyValue.Get(key)
 }
 
+// LeaderGet is Get through the wrapped store's leader read, so a hookKV installed as the
+// session store fails a sign-in read the same way.
+func (h *hookKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	if h.failGet != nil {
+		return nil, h.failGet
+	}
+	return leaderGetOf(h.KeyValue, key)
+}
+
 func (h *hookKV) Update(key string, value []byte, last uint64) (uint64, error) {
 	if h.beforeUpdate != nil {
 		hook := h.beforeUpdate

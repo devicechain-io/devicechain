@@ -220,3 +220,21 @@ func TestLeaderGetOnAReplicatedBucket(t *testing.T) {
 		require.ErrorIs(t, err, nats.ErrKeyNotFound, "round %d: a delete the leader acknowledged must read as gone", i)
 	}
 }
+
+// A mirror keeps its origin's subjects, so a leader read of it would name subjects it does
+// not hold and answer every key as missing. It is refused when the handle is made.
+func TestNewLeaderReadKVRefusesAMirror(t *testing.T) {
+	r := newLeaderRig(t)
+	js, err := r.nc.JetStream(nats.MaxWait(2 * time.Second))
+	require.NoError(t, err)
+	mirror, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "leader-read-mirror", Mirror: &nats.StreamSource{Name: "leader-read"}})
+	require.NoError(t, err)
+	_, err = NewLeaderReadKV(js, mirror)
+	require.ErrorContains(t, err, "mirror or sourced")
+
+	// Control: the origin bucket, opened the same way, is accepted.
+	origin, err := js.KeyValue("leader-read")
+	require.NoError(t, err)
+	_, err = NewLeaderReadKV(js, origin)
+	require.NoError(t, err)
+}
