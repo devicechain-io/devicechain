@@ -1671,12 +1671,12 @@ resource "helm_release" "nats" {
     precondition {
       condition = !local.mqtt5_preview_enabled || try(
         toset(keys(var.mqtt5_preview.passwords)) == toset(local.mqtt5_static_users) &&
-        alltrue([for hash in values(var.mqtt5_preview.passwords) : can(regex("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$", hash))]) &&
+        alltrue([for hash in values(var.mqtt5_preview.passwords) : can(regex("^\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}$", hash))]) &&
         length(local.mqtt5_admin_subjects) > 0 &&
         alltrue([for s in local.mqtt5_admin_subjects : startswith(s, "$JS.API.") && !strcontains(s, "*") && !strcontains(s, ">")]),
         false,
       )
-      error_message = "MQTT 5 broker activation requires its three complete bcrypt credential hashes ($2a$NN$ plus 53 characters; nats-server compares any other value as plaintext) and exact JetStream service subjects."
+      error_message = "MQTT 5 broker activation requires its three complete bcrypt credential hashes ($2a$, $2b$, or $2y$ with a cost of 04 to 31 and a 53-character body) and exact JetStream service subjects."
     }
 
     precondition {
