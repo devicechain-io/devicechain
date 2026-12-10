@@ -65,6 +65,7 @@ func testRequiredContextLoad(t *testing.T, selected string) {
 				}
 				var starts, advisoryStarts atomic.Int32
 				started, release := make(chan struct{}, 16), make(chan struct{})
+				advisoryStarted := make(chan struct{})
 				var once sync.Once
 				unblock := func() { once.Do(func() { close(release) }) }
 				block := func() { starts.Add(1); started <- struct{}{}; <-release }
@@ -77,7 +78,9 @@ func testRequiredContextLoad(t *testing.T, selected string) {
 					kubeFileStat = func(p string) (os.FileInfo, error) { block(); return oldStat(p) }
 				}
 				loadRestConfig = func(string) (*rest.Config, error) {
-					advisoryStarts.Add(1)
+					if advisoryStarts.Add(1) == 1 {
+						close(advisoryStarted)
+					}
 					return nil, errors.New("deterministic advisory load error")
 				}
 				required := doctorRunner("local", doctorOptsFor(selected, "lab", false))
@@ -171,11 +174,31 @@ func testRequiredContextLoad(t *testing.T, selected string) {
 					t.Fatalf("stuck work accumulated: required=%d advisory=%d", starts.Load(), advisoryStarts.Load())
 				}
 				unblock()
+				workers.Wait()
 				waitKubeLoadIdle(t)
+				kubeFileStat, cloudAPITimeout, probeJoinDelay = oldStat, oldAPI, oldJoin
 				// Return to a real list load; a later Recheck must read again and reach advisory.
 				var reloaded atomic.Int32
 				loadKubeContexts = func() (kubeContexts, error) { reloaded.Add(1); return oldLoad() }
-				later := receive(launch(context.Background()), 500*time.Millisecond)
+				// The required and advisory loads each have a deadline and a join budget.
+				recheckCtx, cancelRecheck := context.WithTimeout(context.Background(), 2*(oldAPI+oldJoin))
+				defer cancelRecheck()
+				recheck := launch(recheckCtx)
+				var later answer
+				select {
+				case later = <-recheck:
+				case <-recheckCtx.Done():
+					t.Fatalf("Recheck exceeded the restored load budgets: %v", recheckCtx.Err())
+				}
+				// The synchronous chain must signal the advisory load before returning.
+				select {
+				case <-advisoryStarted:
+				default:
+					t.Fatalf("Recheck returned before the advisory load started: %+v", later)
+				}
+				if later.err != nil {
+					t.Fatal(later.err)
+				}
 				passed := false
 				for _, o := range later.rows {
 					passed = passed || o.Verdict == installflow.CheckPass && o.Text.String() == "--kube-context prod exists"
