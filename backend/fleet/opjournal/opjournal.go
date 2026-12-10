@@ -17,12 +17,16 @@
 package opjournal
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -86,6 +90,7 @@ var (
 	ErrActiveOperation   = errors.New("opjournal: the instance already has an active operation")
 	ErrIllegalTransition = errors.New("opjournal: illegal transition")
 	ErrStale             = errors.New("opjournal: the operation is not in the expected state")
+	ErrRequestReused     = errors.New("opjournal: the request id already names another request")
 )
 
 // Operation is one journalled operation.
@@ -164,16 +169,40 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 	if err != nil {
 		return Operation{}, err
 	}
-	at := s.stamp()
 	op := Operation{ID: id, Project: in.Project, Instance: in.Instance, Action: in.Action, Request: canonical,
 		RequestDigest: digest, State: StateRequested, Requester: in.Requester, RequestID: in.RequestID,
-		CreatedAt: at, LastProgressAt: at, ExpiresAt: utc(in.ExpiresAt)}
+		ExpiresAt: utc(in.ExpiresAt)}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		cluster, err := lockInstance(tx, in.Project, in.Instance, true)
+		cluster, deleting, err := lockInstance(tx, in.Project, in.Instance)
 		if err != nil {
 			return err
 		}
-		op.Cluster = cluster
+		// A request id names one request in its project. A retry of the same request returns the
+		// operation it already journalled; the id reused for anything else is refused.
+		var prior []operationRow
+		if err := tx.Raw(`SELECT id FROM provider_instance_operations WHERE project_id = ? AND request_id = ?`,
+			in.Project, in.RequestID).Scan(&prior).Error; err != nil {
+			return err
+		}
+		if len(prior) == 1 {
+			existing, err := get(tx, in.Project, prior[0].ID, false)
+			if err != nil {
+				return err
+			}
+			if existing.Instance != in.Instance || existing.Action != in.Action || existing.RequestDigest != digest ||
+				existing.Requester != in.Requester {
+				return ErrRequestReused
+			}
+			op = existing
+			return nil
+		}
+		// Checked after the retry: a request journalled before the delete began is still answered.
+		if deleting {
+			return ErrInstanceDeleting
+		}
+		// Stamped under the instance lock, so the instance's events are in time order.
+		at := s.stamp()
+		op.Cluster, op.CreatedAt, op.LastProgressAt = cluster, at, at
 		r := in.Requester
 		if err := tx.Exec(`INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id, action,
 			request, request_digest, state, requester_issuer, requester_subject, requester_incarnation, requester_sid,
@@ -183,6 +212,9 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 			r.Issuer, r.Subject, r.Incarnation, r.Sid, op.RequestID, at, at, op.ExpiresAt).Error; err != nil {
 			if isUniqueViolation(err, "uix_provider_instance_operations_one_active") {
 				return ErrActiveOperation
+			}
+			if isUniqueViolation(err, "uix_provider_instance_operations_request_id") {
+				return ErrRequestReused
 			}
 			return err
 		}
@@ -210,50 +242,14 @@ type Change struct {
 
 // Transition applies c and appends its event, in one transaction.
 func (s *Store) Transition(ctx context.Context, c Change) (Operation, error) {
-	if !legal(c.From, c.To) {
-		return Operation{}, fmt.Errorf("%w: %s to %s", ErrIllegalTransition, c.From, c.To)
-	}
-	if c.Project == "" || c.Operation == "" || !c.Actor.valid() {
-		return Operation{}, fmt.Errorf("%w: a change needs a project, an operation and a whole actor", ErrInvalid)
-	}
-	detail, err := detailObject(c.Detail)
+	detail, err := checkChange(c)
 	if err != nil {
 		return Operation{}, err
 	}
 	var op Operation
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// The instance is read unlocked only to find the row to lock first.
-		var instance string
-		if err := tx.Raw(`SELECT instance_id FROM provider_instance_operations WHERE project_id = ? AND id = ?`,
-			c.Project, c.Operation).Scan(&instance).Error; err != nil {
-			return err
-		}
-		if instance == "" {
-			return ErrNotFound
-		}
-		if _, err := lockInstance(tx, c.Project, instance, false); err != nil {
-			return err
-		}
-		current, err := get(tx, c.Project, c.Operation, true)
-		if err != nil {
-			return err
-		}
-		if current.State != c.From {
-			return fmt.Errorf("%w: %s, not %s", ErrStale, current.State, c.From)
-		}
-		at := s.stamp()
-		expires := utc(c.ExpiresAt)
-		if err := tx.Exec(`UPDATE provider_instance_operations
-			SET state = ?, state_reason = ?, last_progress_at = ?, expires_at = ? WHERE id = ?`,
-			string(c.To), c.Reason, at, expires, c.Operation).Error; err != nil {
-			return err
-		}
-		if err := appendEvent(tx, instance, c.Operation, c.To, detail, c.Actor, c.RequestID, at); err != nil {
-			return err
-		}
-		current.State, current.StateReason, current.LastProgressAt, current.ExpiresAt = c.To, c.Reason, at, expires
-		op = current
-		return nil
+		op, err = s.transition(tx, c, detail)
+		return err
 	})
 	if err != nil {
 		return Operation{}, err
@@ -261,15 +257,94 @@ func (s *Store) Transition(ctx context.Context, c Change) (Operation, error) {
 	return op, nil
 }
 
+// TransitionIn applies c and appends its event inside tx, a transaction the caller owns and
+// commits. The caller follows the lock order: if it holds any row of these tables, it took the
+// instance first.
+func (s *Store) TransitionIn(tx *gorm.DB, c Change) (Operation, error) {
+	detail, err := checkChange(c)
+	if err != nil {
+		return Operation{}, err
+	}
+	return s.transition(tx, c, detail)
+}
+
+func checkChange(c Change) (string, error) {
+	if !legal(c.From, c.To) {
+		return "", fmt.Errorf("%w: %s to %s", ErrIllegalTransition, c.From, c.To)
+	}
+	if c.Project == "" || c.Operation == "" || !c.Actor.valid() {
+		return "", fmt.Errorf("%w: a change needs a project, an operation and a whole actor", ErrInvalid)
+	}
+	return detailObject(c.Detail)
+}
+
+func (s *Store) transition(tx *gorm.DB, c Change, detail string) (Operation, error) {
+	// The instance is read unlocked only to find the row to lock first.
+	var instance string
+	if err := tx.Raw(`SELECT instance_id FROM provider_instance_operations WHERE project_id = ? AND id = ?`,
+		c.Project, c.Operation).Scan(&instance).Error; err != nil {
+		return Operation{}, err
+	}
+	if instance == "" {
+		return Operation{}, ErrNotFound
+	}
+	if _, _, err := lockInstance(tx, c.Project, instance); err != nil {
+		return Operation{}, err
+	}
+	current, err := get(tx, c.Project, c.Operation, true)
+	if err != nil {
+		return Operation{}, err
+	}
+	if current.State != c.From {
+		return Operation{}, fmt.Errorf("%w: %s, not %s", ErrStale, current.State, c.From)
+	}
+	at := s.stamp()
+	expires := utc(c.ExpiresAt)
+	update := tx.Exec(`UPDATE provider_instance_operations
+		SET state = ?, state_reason = ?, last_progress_at = ?, expires_at = ? WHERE project_id = ? AND id = ?`,
+		string(c.To), c.Reason, at, expires, c.Project, c.Operation)
+	if update.Error != nil {
+		return Operation{}, update.Error
+	}
+	if update.RowsAffected != 1 {
+		return Operation{}, fmt.Errorf("opjournal: the change wrote %d rows, not 1", update.RowsAffected)
+	}
+	if err := appendEvent(tx, instance, c.Operation, c.To, detail, c.Actor, c.RequestID, at); err != nil {
+		return Operation{}, err
+	}
+	current.State, current.StateReason, current.LastProgressAt, current.ExpiresAt = c.To, c.Reason, at, expires
+	return current, nil
+}
+
 // Get returns one operation of the project.
 func (s *Store) Get(ctx context.Context, project, id string) (Operation, error) {
+	if project == "" || id == "" {
+		return Operation{}, fmt.Errorf("%w: a lookup needs a project and an operation", ErrInvalid)
+	}
 	return get(s.db.WithContext(ctx), project, id, false)
+}
+
+// LockIn takes, inside tx, the operation's instance row and then the operation row, in the lock
+// order, and returns the operation as locked.
+func (s *Store) LockIn(tx *gorm.DB, project, id string) (Operation, error) {
+	var instance string
+	if err := tx.Raw(`SELECT instance_id FROM provider_instance_operations WHERE project_id = ? AND id = ?`,
+		project, id).Scan(&instance).Error; err != nil {
+		return Operation{}, err
+	}
+	if instance == "" {
+		return Operation{}, ErrNotFound
+	}
+	if _, _, err := lockInstance(tx, project, instance); err != nil {
+		return Operation{}, err
+	}
+	return get(tx, project, id, true)
 }
 
 // Events returns up to limit of the instance's events after seq after, in order.
 func (s *Store) Events(ctx context.Context, project, instance string, after int64, limit int) ([]Event, error) {
-	if limit < 1 || limit > 1000 {
-		return nil, fmt.Errorf("%w: limit %d", ErrInvalid, limit)
+	if project == "" || instance == "" || after < 0 || limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("%w: events need a project, an instance, a cursor of at least 0 and a limit of 1 to 1000", ErrInvalid)
 	}
 	var rows []eventRow
 	err := s.db.WithContext(ctx).Raw(`SELECT e.instance_id, e.seq, e.operation_id, e.type, e.detail, e.actor_issuer,
@@ -330,22 +405,19 @@ func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
 // lockInstance takes the instance row FOR UPDATE and returns its cluster. A new request also
 // refuses an instance being deleted; a change to an existing operation does not, so that it can
 // still reach a terminal state.
-func lockInstance(tx *gorm.DB, project, instance string, refuseDeleting bool) (string, error) {
+func lockInstance(tx *gorm.DB, project, instance string) (cluster string, deleting bool, err error) {
 	var rows []struct {
 		ClusterID string
 		Deleting  bool
 	}
 	if err := tx.Raw(`SELECT cluster_id, deleting FROM provider_instances WHERE project_id = ? AND id = ? FOR UPDATE`,
 		project, instance).Scan(&rows).Error; err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(rows) != 1 {
-		return "", ErrNotFound
+		return "", false, ErrNotFound
 	}
-	if refuseDeleting && rows[0].Deleting {
-		return "", ErrInstanceDeleting
-	}
-	return rows[0].ClusterID, nil
+	return rows[0].ClusterID, rows[0].Deleting, nil
 }
 
 // appendEvent appends the instance's next event. The caller holds the instance row lock, so the
@@ -373,11 +445,11 @@ func canonicalObject(raw json.RawMessage) (json.RawMessage, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	digest, err := ledger.Digest(json.RawMessage(raw))
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
+	if holdsNUL(canonical) {
+		return nil, "", fmt.Errorf("%w: the request holds a NUL character, which the store cannot keep", ErrInvalid)
 	}
-	return canonical, digest, nil
+	sum := sha256.Sum256(canonical)
+	return canonical, "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // detailObject returns an event detail as text: a JSON object, or {} when absent.
@@ -389,7 +461,37 @@ func detailObject(raw json.RawMessage) (string, error) {
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return "", fmt.Errorf("%w: an event detail must be a JSON object", ErrInvalid)
 	}
+	if holdsNUL(raw) {
+		return "", fmt.Errorf("%w: an event detail holds a NUL character, which the store cannot keep", ErrInvalid)
+	}
 	return string(raw), nil
+}
+
+// holdsNUL reports whether any key or string in the JSON document raw, once decoded, holds a NUL
+// character, which Postgres text cannot keep; an escaped backslash followed by u0000 is not one. A
+// document that does not decode is reported as holding one, so it is refused either way.
+func holdsNUL(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // a number beyond float64 is still a number, not a decode failure
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		if str, ok := tok.(string); ok && strings.ContainsRune(str, 0) {
+			return true
+		}
+	}
+}
+
+// WithClock returns a store over the same database that stamps times from now.
+func (s *Store) WithClock(now func() time.Time) *Store {
+	c := *s
+	c.now = now
+	return &c
 }
 
 func (s *Store) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }

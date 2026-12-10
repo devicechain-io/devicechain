@@ -356,21 +356,11 @@ func yesToAll(env Envelope) map[ApproverKey]Truth {
 func tally(env Envelope, digest string, ans Answers, now time.Time) (standing, unknown int, selfUnknown bool) {
 	best := map[string]Truth{}
 	for _, a := range env.Approvals {
-		if a.TermsDigest != digest || !locallyValid(env.Terms, a, now) {
+		answer, counts, self := countable(env.Terms, digest, a, ans, now)
+		selfUnknown = selfUnknown || self
+		if !counts {
 			continue
 		}
-		if a.Principal == env.Terms.Proposer.Principal {
-			switch selfAdmitted(env.Terms, a, ans) {
-			case No:
-				continue
-			case Unknown:
-				selfUnknown = true
-				continue
-			}
-		} else if a.SelfApproved {
-			continue // only the proposer approves their own request
-		}
-		answer := ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm()
 		switch prev, seen := best[a.Principal]; {
 		case !seen, answer == Yes, answer == Unknown && prev == No:
 			best[a.Principal] = answer
@@ -385,6 +375,45 @@ func tally(env Envelope, digest string, ans Answers, now time.Time) (standing, u
 		}
 	}
 	return standing, unknown, selfUnknown
+}
+
+// countable reports whether approval a can count toward t (digest is t's digest) and, when it
+// can, the answer for its sign-in. selfUnknown reports the proposer's own approval held back only
+// by an unanswered eligible-approver count.
+func countable(t Terms, digest string, a Approval, ans Answers, now time.Time) (answer Truth, counts, selfUnknown bool) {
+	if a.TermsDigest != digest || !locallyValid(t, a, now) {
+		return Unknown, false, false
+	}
+	if a.Principal == t.Proposer.Principal {
+		switch selfAdmitted(t, a, ans) {
+		case No:
+			return Unknown, false, false
+		case Unknown:
+			return Unknown, false, true
+		}
+	} else if a.SelfApproved {
+		return Unknown, false, false // only the proposer approves their own request
+	}
+	return ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm(), true, false
+}
+
+// Counted returns, in their order, the approvals in env that stand under ans at now: locally
+// valid approvals of these exact terms, let through by the self-approval rule where the proposer
+// gave them, whose sign-in is answered Yes. It is what an admission rests on, so a caller that
+// records or consumes approvals when it admits records and consumes these. Terms that do not
+// digest count nothing.
+func Counted(env Envelope, ans Answers, now time.Time) []Approval {
+	digest, err := Digest(env.Terms)
+	if err != nil {
+		return nil
+	}
+	var out []Approval
+	for _, a := range env.Approvals {
+		if answer, counts, _ := countable(env.Terms, digest, a, ans, now); counts && answer == Yes {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func locallyValid(t Terms, a Approval, now time.Time) bool {
