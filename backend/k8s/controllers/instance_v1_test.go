@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
@@ -112,6 +113,10 @@ func instanceFixtures() map[string]dcv1beta1.InstanceSpec {
 			Host: "dc.example.com", TLS: true,
 			ImageRegistry: "registry.example.com/dc", ImageVersion: "v1.9.0",
 			Restored: true, RestoredAt: &at,
+			Recovery: &dcv1beta1.RecoverySpec{
+				BackupPolicyRef: &dcv1beta1.RecoveryPolicyReference{Name: "daily", Version: "v2"},
+				EscrowPolicyRef: &dcv1beta1.RecoveryPolicyReference{Name: "offline", Version: "v1"},
+			},
 			MQTTDeviceUplinks: &yes, MQTTFailClosed: &no,
 			MQTTExposure: "gateway", MQTTHost: "mqtt.example.com",
 			BrokerMaxConnections:   5000,
@@ -469,5 +474,116 @@ func TestTheCELRulesRefuseAnInvalidCreateThroughEitherVersion(t *testing.T) {
 				t.Errorf("%s through %s was refused, but not as a validation error: %v", what, v, err)
 			}
 		}
+	}
+}
+
+func TestOldProfileDeclarationsWatchAndApplyAcrossVersions(t *testing.T) {
+	c := withAPIServer(t)
+	for _, profile := range []string{"default", "full", "telemetry", "ingest-only"} {
+		t.Run(profile, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			name := "old-" + profile
+			for _, version := range []string{versionV1, versionV1beta1} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(gvkOf(version))
+				list.SetKind("InstanceList")
+				stream, err := c.Watch(ctx, list, client.MatchingFields{"metadata.name": name})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Stop()
+				if version == versionV1 {
+					old := &dcv1beta1.Instance{
+						ObjectMeta: metav1.ObjectMeta{Name: name},
+						Spec:       dcv1beta1.InstanceSpec{Provider: "local", Profile: profile},
+					}
+					if err := c.Create(ctx, old); err != nil {
+						t.Fatalf("creating old %s declaration: %v", profile, err)
+					}
+					got := waitForInstanceEvent(t, ctx, stream, watch.Added)
+					if got.GetUID() != old.UID || got.GetAPIVersion() != gvkOf(version).GroupVersion().String() {
+						t.Fatalf("v1 watch returned %s with UID %s for instance %s", got.GetAPIVersion(), got.GetUID(), old.UID)
+					}
+				}
+
+				apply := &unstructured.Unstructured{Object: map[string]interface{}{
+					"spec": map[string]interface{}{
+						"recovery": map[string]interface{}{
+							"backupPolicyRef": map[string]interface{}{"name": "daily", "version": "v1"},
+						},
+					},
+				}}
+				apply.SetGroupVersionKind(gvkOf(version))
+				apply.SetName(name)
+				if version == versionV1beta1 {
+					// A separate manager through beta owns an unrelated field.
+					apply.Object["spec"] = map[string]interface{}{"imageVersion": "v1.14.0"}
+				}
+				if err := c.Patch(ctx, apply, client.Apply, client.FieldOwner("preview-"+version)); err != nil {
+					t.Fatalf("apply through %s: %v", version, err)
+				}
+				got := waitForInstanceEvent(t, ctx, stream, watch.Modified)
+				if got.GetAPIVersion() != gvkOf(version).GroupVersion().String() {
+					t.Fatalf("%s watch returned %s", version, got.GetAPIVersion())
+				}
+				checkProfileAndRecovery(t, got, profile)
+			}
+			for _, version := range []string{versionV1, versionV1beta1} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(gvkOf(version))
+				list.SetKind("InstanceList")
+				if err := c.List(ctx, list, client.MatchingFields{"metadata.name": name}); err != nil {
+					t.Fatalf("list through %s: %v", version, err)
+				}
+				if len(list.Items) != 1 || list.Items[0].GetName() != name {
+					t.Fatalf("list through %s did not return %s", version, name)
+				}
+				checkProfileAndRecovery(t, &list.Items[0], profile)
+
+				got, err := getThrough(ctx, c, version, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkProfileAndRecovery(t, got, profile)
+				declared, _, err := unstructured.NestedString(got.Object, "spec", "imageVersion")
+				if err != nil || declared != "v1.14.0" {
+					t.Fatalf("%s read lost the version applied through beta: %q, %v", version, declared, err)
+				}
+			}
+		})
+	}
+}
+
+func waitForInstanceEvent(t *testing.T, ctx context.Context, stream watch.Interface, eventType watch.EventType) *unstructured.Unstructured {
+	t.Helper()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for Instance %s: %v", eventType, ctx.Err())
+		case event, ok := <-stream.ResultChan():
+			if !ok || event.Type == watch.Error {
+				t.Fatalf("Instance watch ended while waiting for %s: %v", eventType, event.Object)
+			}
+			if event.Type == eventType {
+				got, ok := event.Object.(*unstructured.Unstructured)
+				if !ok {
+					t.Fatalf("Instance watch returned %T", event.Object)
+				}
+				return got
+			}
+		}
+	}
+}
+
+func checkProfileAndRecovery(t *testing.T, got *unstructured.Unstructured, profile string) {
+	t.Helper()
+	value, _, err := unstructured.NestedString(got.Object, "spec", "profile")
+	if err != nil || value != profile {
+		t.Errorf("profile = %q, %v, want %q", value, err, profile)
+	}
+	version, _, err := unstructured.NestedString(got.Object, "spec", "recovery", "backupPolicyRef", "version")
+	if err != nil || version != "v1" {
+		t.Errorf("backup policy version = %q, %v, want v1", version, err)
 	}
 }

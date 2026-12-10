@@ -165,7 +165,7 @@ func TestTheCRDServesBothVersionsAndStoresV1beta1(t *testing.T) {
 	}
 	for name, v := range vs {
 		if v["deprecated"] == true {
-			t.Errorf("%s is marked deprecated; deprecating v1beta1 belongs to the storage flip, not this slice", name)
+			t.Errorf("%s is marked deprecated before the v2.0 promotion", name)
 		}
 	}
 }
@@ -175,6 +175,34 @@ func TestV1AndV1beta1SchemasAreIdentical(t *testing.T) {
 	if d := versionDiff(vs["v1beta1"], vs["v1"]); len(d) != 0 {
 		t.Fatalf("v1 and v1beta1 differ, so a write through one would prune data the other holds:\n  %s\n"+
 			"A field is added to BOTH versions in the same release, or to neither.", strings.Join(d, "\n  "))
+	}
+}
+
+func TestRecoveryPolicyReferencesAreOptionalInBothVersions(t *testing.T) {
+	for name, version := range versionsOf(t, loadCRD(t)) {
+		t.Run(name, func(t *testing.T) {
+			root := version["schema"].(map[string]interface{})["openAPIV3Schema"].(map[string]interface{})
+			spec := root["properties"].(map[string]interface{})["spec"].(map[string]interface{})
+			recovery, ok := spec["properties"].(map[string]interface{})["recovery"].(map[string]interface{})
+			if !ok || recovery["type"] != "object" {
+				t.Fatal("spec.recovery must be a typed object")
+			}
+			for _, field := range spec["required"].([]interface{}) {
+				if field == "recovery" {
+					t.Fatal("old declarations must still be accepted without spec.recovery")
+				}
+			}
+			if recovery["required"] != nil || recovery["default"] != nil {
+				t.Fatal("recovery must allow either policy to be omitted and must have no default")
+			}
+			props := recovery["properties"].(map[string]interface{})
+			for _, name := range []string{"backupPolicyRef", "escrowPolicyRef"} {
+				ref, ok := props[name].(map[string]interface{})
+				if !ok || ref["type"] != "object" || !reflect.DeepEqual(ref["required"], []interface{}{"name", "version"}) {
+					t.Errorf("%s must require a policy name and version when supplied: %v", name, ref)
+				}
+			}
+		})
 	}
 }
 
@@ -205,6 +233,9 @@ func TestTheIdentityCheckSeesEachDefectItGuards(t *testing.T) {
 		{"a CEL rule missing from v1", func(v map[string]interface{}) {
 			rules := spec(v)["x-kubernetes-validations"].([]interface{})
 			spec(v)["x-kubernetes-validations"] = rules[1:]
+		}},
+		{"a profile default present only in v1", func(v map[string]interface{}) {
+			spec(v)["properties"].(map[string]interface{})["profile"].(map[string]interface{})["default"] = "full"
 		}},
 		{"a CEL message edited in v1", func(v map[string]interface{}) {
 			rules := spec(v)["x-kubernetes-validations"].([]interface{})

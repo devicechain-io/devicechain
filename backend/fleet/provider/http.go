@@ -1,0 +1,413 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/auth"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+//go:embed openapi.yaml
+var openAPI []byte
+
+const (
+	PermissionRead = "inventory:read"
+	PermissionPlan = "adoption:plan"
+	defaultPage    = 50
+	maxPage        = 100
+	planLifetime   = 15 * time.Minute
+)
+
+type Actor struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+	// Incarnation is the identity incarnation the token was minted under
+	// (auth.IdentityIncarnation of its signed "sep" claim). A grant names it beside
+	// the subject, because the subject is a sign-in name that a deleted identity
+	// gives up and a re-created one takes over. It is a lookup key, not part of the
+	// served plan document.
+	Incarnation string `json:"-"`
+}
+
+// ActorFromIdentity admits a verified identity token as a provider actor. The isolation
+// boundary is the verification key: only the provider's own user-management signs what it
+// admits. The issuer must be the configured one exactly, and the token must be a person's
+// console sign-in, so an agent-origin token (one carrying an audience, an OAuth client, a
+// scope or a proposal authority) is refused; a user-management identity token carries none
+// of those. It must also carry a subject and a session epoch: a token without an epoch
+// names no incarnation and is refused rather than matched by subject alone.
+//
+// Like the admin plane, this verifies the signature only. A token already issued keeps
+// its incarnation until it expires (the access-token lifetime), even if the identity is
+// deleted, disabled or has its epoch rotated in the meantime.
+func ActorFromIdentity(claims *auth.Claims, issuer string) (Actor, error) {
+	if claims == nil || claims.Issuer != issuer || auth.IsAgentOrigin(claims) {
+		return Actor{}, errors.New("token is not a console identity token of the provider's issuer")
+	}
+	incarnation := auth.IdentityIncarnation(claims.SessionEpoch)
+	if claims.Subject == "" || incarnation == "" {
+		return Actor{}, errors.New("token names no identity incarnation")
+	}
+	return Actor{Issuer: claims.Issuer, Subject: claims.Subject, Incarnation: incarnation}, nil
+}
+
+// VerifyToken validates a bearer token for the configured provider audience.
+type VerifyToken func(ctx context.Context, token string) (Actor, error)
+
+// Store reads provider-owned data. Every lookup is scoped to the requested project.
+type Store interface {
+	Authorized(context.Context, string, Actor, string) (bool, error)
+	List(context.Context, string, string, string, int) ([]InventoryRecord, error)
+	Get(context.Context, string, string) (InventoryRecord, error)
+	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
+}
+
+// ResolveAreas resolves a declaration against the trusted catalog for a particular release.
+type ResolveAreas func(release, profile string, extra []string) ([]string, error)
+
+var ErrUnknownRelease = errors.New("release catalog unavailable")
+
+// BuildCatalog exposes the area catalog shipped with this build under its release.
+func BuildCatalog(buildRelease string) ResolveAreas {
+	return func(release, profile string, extra []string) ([]string, error) {
+		if release == "" || release != buildRelease {
+			return nil, ErrUnknownRelease
+		}
+		return functionalarea.ResolveProfileAreas(profile, extra)
+	}
+}
+
+type handler struct {
+	store  Store
+	verify VerifyToken
+	areas  ResolveAreas
+	maxAge time.Duration
+	now    func() time.Time
+}
+
+// NewStockHandler is the handler the stock fleet-provider command serves: identity tokens
+// verified by validate are admitted through ActorFromIdentity, and declarations resolve
+// against StockCatalog for the build's release.
+func NewStockHandler(store Store, validate func(token string) (*auth.Claims, error),
+	issuer, release string, maxAge time.Duration) (http.Handler, error) {
+	if validate == nil || issuer == "" {
+		return nil, errors.New("provider requires a token validator and issuer")
+	}
+	areas, err := StockCatalog(release)
+	if err != nil {
+		return nil, err
+	}
+	verify := func(_ context.Context, token string) (Actor, error) {
+		claims, err := validate(token)
+		if err != nil {
+			return Actor{}, errors.New("token is invalid")
+		}
+		return ActorFromIdentity(claims, issuer)
+	}
+	return NewHandler(store, verify, areas, maxAge)
+}
+
+func NewHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time.Duration) (http.Handler, error) {
+	if store == nil || verify == nil || areas == nil || maxAge <= 0 {
+		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
+	}
+	return (&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).routes(), nil
+}
+
+func (h *handler) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /provider/v1/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(openAPI)
+	})
+	const project = "/provider/v1/projects/{project}"
+	mux.HandleFunc("GET "+project+"/instances", h.require(PermissionRead, h.list))
+	mux.HandleFunc("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
+	mux.HandleFunc("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
+	mux.HandleFunc("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
+	mux.HandleFunc("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
+	mux.HandleFunc("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
+	mux.HandleFunc("POST "+project+"/instances/{id}/operations", h.require(PermissionPlan, unavailable))
+	return mux
+}
+
+type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)
+
+func (h *handler) require(permission string, next projectHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		token, ok := auth.BearerToken(r.Header)
+		if !ok {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			fail(w, http.StatusUnauthorized, "Unauthorized")
+			return
+		}
+		actor, err := h.verify(r.Context(), token)
+		if err != nil || actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			fail(w, http.StatusUnauthorized, "Unauthorized")
+			return
+		}
+		project := r.PathValue("project")
+		allowed, err := h.store.Authorized(r.Context(), project, actor, permission)
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "InventoryUnavailable")
+			return
+		}
+		if !allowed {
+			fail(w, http.StatusNotFound, "NotFound")
+			return
+		}
+		next(w, r, project, actor)
+	}
+}
+
+type instancePage struct {
+	Items     []Instance `json:"items"`
+	NextAfter string     `json:"nextAfter,omitempty"`
+}
+
+func (h *handler) list(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
+	query := r.URL.Query()
+	limit := defaultPage
+	if s := query.Get("limit"); s != "" {
+		var err error
+		limit, err = strconv.Atoi(s)
+		if err != nil || limit < 1 || limit > maxPage {
+			fail(w, http.StatusBadRequest, "InvalidLimit")
+			return
+		}
+	}
+	health := metav1.ConditionStatus(query.Get("ready"))
+	switch health {
+	case "", metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionUnknown:
+	default:
+		fail(w, http.StatusBadRequest, "InvalidReadyFilter")
+		return
+	}
+	// Sized by the constant ceiling, not the request: limit is already refused above maxPage.
+	page := instancePage{Items: make([]Instance, 0, maxPage)}
+	now := h.now()
+	after, cluster := query.Get("after"), query.Get("cluster")
+	// A full page of matching verdicts may span several pages of stored observations.
+	for {
+		records, err := h.store.List(r.Context(), project, cluster, after, maxPage)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		for _, record := range records {
+			after = record.ID
+			view, err := inventoryFor(project, record, now, h.maxAge)
+			if err != nil || (health != "" && view.Ready != health) {
+				continue
+			}
+			if len(page.Items) == limit {
+				page.NextAfter = page.Items[limit-1].ID
+				writeJSON(w, http.StatusOK, page)
+				return
+			}
+			page.Items = append(page.Items, view)
+		}
+		if len(records) < maxPage {
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+	}
+}
+
+func (h *handler) lookup(r *http.Request, project string) (Instance, error) {
+	record, err := h.store.Get(r.Context(), project, r.PathValue("id"))
+	if err != nil {
+		return Instance{}, err
+	}
+	return inventoryFor(project, record, h.now(), h.maxAge)
+}
+
+func (h *handler) get(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
+	view, err := h.lookup(r, project)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+type capabilities struct {
+	Mode              string   `json:"mode"`
+	ExecutableActions []string `json:"executableActions"`
+	Reason            string   `json:"reason"`
+}
+
+func (h *handler) capabilities(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
+	view, err := h.lookup(r, project)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, capabilities{
+		Mode: view.Mode, ExecutableActions: []string{}, Reason: "NotExecutableInThisBuild",
+	})
+}
+
+func (h *handler) profiles(w http.ResponseWriter, r *http.Request, _ string, _ Actor) {
+	profiles := make(map[string][]string, 4)
+	for _, name := range []string{"default", "full", "telemetry", "ingest-only"} {
+		areas, err := h.areas(r.PathValue("release"), name, nil)
+		if err != nil {
+			if errors.Is(err, ErrUnknownRelease) {
+				fail(w, http.StatusNotFound, "ReleaseCatalogUnavailable")
+			} else {
+				fail(w, http.StatusServiceUnavailable, "ReleaseCatalogUnavailable")
+			}
+			return
+		}
+		profiles[name] = areas
+	}
+	writeJSON(w, http.StatusOK, profiles)
+}
+
+type planRequest struct {
+	Action  string  `json:"action"`
+	Binding Binding `json:"binding"`
+}
+
+type adoptionPlan struct {
+	Action             string    `json:"action"`
+	Project            string    `json:"project"`
+	Actor              Actor     `json:"actor"`
+	Binding            Binding   `json:"binding"`
+	ExpectedGeneration int64     `json:"expectedGeneration"`
+	Release            string    `json:"release"`
+	ResolvedAreas      []string  `json:"resolvedAreas"`
+	AreaDiff           *areaDiff `json:"areaDiff,omitempty"`
+	Mode               string    `json:"mode"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+	Digest             string    `json:"digest,omitempty"`
+}
+
+type areaDiff struct {
+	Missing    []string `json:"missing"`
+	Additional []string `json:"additional"`
+}
+
+type releaseCatalogRefusal struct {
+	Code    string `json:"code"`
+	Release string `json:"release"`
+}
+
+func diffObservedAreas(record InventoryRecord, resolved []string) *areaDiff {
+	if record.Status.ObservedGeneration != record.Generation || len(record.Status.Areas) == 0 {
+		return nil
+	}
+	diff := &areaDiff{Missing: []string{}, Additional: []string{}}
+	visible := make(map[string]bool, len(record.Status.Areas))
+	for _, area := range record.Status.Areas {
+		if area.Present != nil {
+			visible[area.Name] = *area.Present
+		}
+	}
+	for _, area := range resolved {
+		if present, observed := visible[area]; observed && !present {
+			diff.Missing = append(diff.Missing, area)
+		}
+	}
+	for area, present := range visible {
+		if present && !slices.Contains(resolved, area) {
+			diff.Additional = append(diff.Additional, area)
+		}
+	}
+	slices.Sort(diff.Additional)
+	return diff
+}
+
+func (h *handler) plan(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request planRequest
+	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF ||
+		request.Binding.ClusterID == "" || request.Binding.InstanceName == "" ||
+		request.Binding.InstanceUID == "" || request.Binding.EnrollmentUID == "" {
+		fail(w, http.StatusBadRequest, "InvalidPlanRequest")
+		return
+	}
+	if request.Action != "adopt" {
+		unavailable(w, r, project, actor)
+		return
+	}
+	record, err := h.store.AdoptionTarget(r.Context(), project, request.Binding.ClusterID, request.Binding.InstanceName)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	now := h.now().UTC()
+	if err := checkAdoption(project, request.Binding, record, now, h.maxAge); err != nil {
+		storeError(w, err)
+		return
+	}
+	release := record.Spec.ImageVersion
+	resolved, err := h.areas(release, record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
+	if errors.Is(err, ErrUnknownRelease) {
+		writeJSON(w, http.StatusUnprocessableEntity, releaseCatalogRefusal{
+			Code: "ReleaseCatalogUnavailable", Release: release,
+		})
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, "DeclarationCannotBeResolved")
+		return
+	}
+	plan := adoptionPlan{
+		Action: "adopt", Project: project, Actor: actor, Binding: record.Binding,
+		ExpectedGeneration: record.Generation, Release: release, ResolvedAreas: resolved,
+		AreaDiff: diffObservedAreas(record, resolved), Mode: "observeOnly", ExpiresAt: now.Add(planLifetime),
+	}
+	body, err := json.Marshal(plan)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "PlanUnavailable")
+		return
+	}
+	digest := sha256.Sum256(body)
+	plan.Digest = hex.EncodeToString(digest[:])
+	writeJSON(w, http.StatusOK, plan)
+}
+
+func unavailable(w http.ResponseWriter, _ *http.Request, _ string, _ Actor) {
+	fail(w, http.StatusNotImplemented, "NotExecutableInThisBuild")
+}
+
+func storeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		fail(w, http.StatusNotFound, "NotFound")
+	case errors.Is(err, ErrStaleBinding):
+		fail(w, http.StatusConflict, "StaleBinding")
+	default:
+		fail(w, http.StatusServiceUnavailable, "InventoryUnavailable")
+	}
+}
+
+func fail(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"code": code})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}

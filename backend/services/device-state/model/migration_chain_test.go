@@ -5,9 +5,14 @@ package model
 
 import (
 	"os"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/glebarez/sqlite"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The chain this area runs starts with its frozen legacy prefix, byte-for-byte: the same IDs in
@@ -19,4 +24,27 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/frozen-migration-ids.txt")
 	require.NoError(t, err)
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
+}
+
+func TestInactivityAlarmBridgeReplaysWithLegacyWrites(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	require.NoError(t, db.Exec(`CREATE TABLE device_states (id integer PRIMARY KEY, inactivity_alarm_time timestamptz)`).Error)
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Exec(`INSERT INTO device_states (id, inactivity_alarm_time) VALUES (1, ?)`, at).Error)
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20261205120000" })
+	require.NotEqual(t, -1, i)
+	bridge := Migrations[i]
+	require.NoError(t, bridge.Migrate(db))
+	require.NoError(t, bridge.Migrate(db))
+	require.NoError(t, db.Exec(`INSERT INTO device_states (id, inactivity_alarm_time) VALUES (2, ?)`, at).Error)
+	var n int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM device_states WHERE inactivity_alarm_time IS NOT NULL
+		AND inactivity_alarm_time_v2 IS NULL`).Scan(&n).Error)
+	require.Equal(t, 2, n)
 }

@@ -5,8 +5,6 @@ package identity
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"slices"
 
@@ -185,13 +183,10 @@ func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s Princip
 // reset, a second factor enrolled, reset or removed, a disable and an administrator's "sign out
 // everywhere" each start a new incarnation; a person signing out does not. It is derived from
 // the epoch rather than being the epoch, so the value a caller stores is not one a token
-// carries ("sep"), and only this service compares it. An empty epoch names no incarnation.
+// carries ("sep"). The derivation is auth.IdentityIncarnation, shared with the services that
+// bind to an incarnation (the fleet provider's grants). An empty epoch names no incarnation.
 func identityIncarnation(epoch string) string {
-	if epoch == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("devicechain identity incarnation v1|" + epoch))
-	return "inc1." + base64.RawURLEncoding.EncodeToString(sum[:])
+	return auth.IdentityIncarnation(auth.SessionEpoch(epoch))
 }
 
 // PrincipalIncarnation names a person by sign-in name and the identity incarnation recorded
