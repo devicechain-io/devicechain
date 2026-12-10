@@ -60,7 +60,7 @@ func TestSessionCapEvictsARealBrokerSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &sessionBound{store: store, key: testIndexKey(t), evictor: evictor, max: 2}
+	b := &sessionBound{store: store, key: testIndexKey(t), evictor: BrokerSessionEvictor{Store: evictor}, max: 2}
 
 	const required = "inst-1:acme-corp:sensor-001"
 	now := time.Unix(1_780_000_000, 0)

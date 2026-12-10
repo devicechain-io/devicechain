@@ -22,7 +22,8 @@ func TestMQTT5FrontendPermissionsAreScopedToTransport(t *testing.T) {
 		"$JS.API.STREAM.INFO."+locks, "$JS.API.DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(instance))
 	require.ElementsMatch(t, expectedPublish, grant.Publish.Allow)
 	require.ElementsMatch(t, append(messaging.MQTT5SubscribeSubjects(instance),
-		messaging.MQTT5ControlSubject(instance, "*"), messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)+".>"),
+		messaging.MQTT5ControlSubject(instance, "*"), messaging.SessionKickSubject(instance),
+		messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)+".>"),
 		grant.Subscribe.Allow)
 	require.NotContains(t, grant.Publish.Allow, messaging.DeviceUplinkWildcard(instance))
 	withRaw, err := MQTT5FrontendPermissions(instance, true)

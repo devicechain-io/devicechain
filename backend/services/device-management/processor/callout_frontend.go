@@ -229,8 +229,13 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 		// Missing replay infrastructure, a full store and an ambiguous write withhold a grant
 		// but are answered with the generic refusal, so the listener fails the CONNECT at once
 		// instead of waiting out its deadline.
+		//
+		// The claim gets half of what is left. A claim the store never acknowledges would
+		// otherwise spend all of it, and the refusal that follows would find no time to be sent.
+		claimCtx, claimed := context.WithTimeout(ctx, remaining/2)
 		ack, err := js.Publish(messaging.MQTT5NonceSubject(c.instanceId, req.UserNkey), []byte("1"),
-			nats.Context(ctx), nats.ExpectStream(nonces), nats.ExpectLastSequencePerSubject(0))
+			nats.Context(claimCtx), nats.ExpectStream(nonces), nats.ExpectLastSequencePerSubject(0))
+		claimed()
 		switch {
 		case isReplayClaimConflict(err) || (err == nil && ack.Duplicate):
 			c.dropFrontend(frontendDropReplayed)
@@ -427,6 +432,13 @@ func withSlotRecorder(ctx context.Context) (context.Context, *recordedSlot) {
 	return context.WithValue(ctx, recordedSlotKey{}, slot), slot
 }
 
+// recordsSlot reports whether ctx belongs to a Preview grant, whose new slot is recorded
+// pending until a CONNECT claims it.
+func recordsSlot(ctx context.Context) bool {
+	_, ok := ctx.Value(recordedSlotKey{}).(*recordedSlot)
+	return ok
+}
+
 // noteRecordedSlot is called by sessionBound.admit when it records a NEW slot. A slot that was
 // already known belongs to a session that may still be live, and is never noted.
 func noteRecordedSlot(ctx context.Context, key, id string) {
@@ -435,7 +447,9 @@ func noteRecordedSlot(ctx context.Context, key, id string) {
 	}
 }
 
-// release removes one slot from a device's entry, if it is still there.
+// release removes one slot from a device's entry, if it is still there and still pending: a slot
+// a CONNECT has claimed counts that CONNECT's session. The compare-and-set write makes a claim
+// that lands between the read and the write a conflict, and the retry then sees it.
 func (b *sessionBound) release(ctx context.Context, key, id string) error {
 	for attempt := 0; attempt < sessionDiscriminatorWriteAttempts; attempt++ {
 		entry, err := b.store.Get(ctx, key)
@@ -449,7 +463,7 @@ func (b *sessionBound) release(ctx context.Context, key, id string) error {
 		if err := json.Unmarshal(entry.Value(), &set); err != nil || set.Slots == nil {
 			return errors.New("unreadable MQTT session record")
 		}
-		if _, ok := set.Slots[id]; !ok {
+		if slot, ok := set.Slots[id]; !ok || !slot.Pending {
 			return nil
 		}
 		delete(set.Slots, id)

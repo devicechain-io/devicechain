@@ -19,9 +19,19 @@ import (
 // every kick would wait for it. The serving lease holder's answer is what confirms the kick.
 const PreviewKickTimeout = 3 * time.Second
 
-// SessionEvictor removes one persistent session by the broker's digest of its client id.
+// SessionEvictor removes one persistent session by the broker's digest of its client id. The
+// digest is short enough for two devices' ids to share, so owner, the plain client id of the
+// device the session bound is admitting, travels with it: a session is ended only when its full
+// client id is one of owner's discriminated ids (messaging.DiscriminatedSessionOf).
 type SessionEvictor interface {
-	Evict(ctx context.Context, idHash string, owned func(clientID string) bool) (bool, error)
+	Evict(ctx context.Context, idHash string, owner string) (bool, error)
+}
+
+// BrokerSessionEvictor evicts from the broker's persistent session store.
+type BrokerSessionEvictor struct{ Store *messaging.MqttSessionEvictor }
+
+func (b BrokerSessionEvictor) Evict(ctx context.Context, idHash string, owner string) (bool, error) {
+	return b.Store.Evict(ctx, idHash, messaging.DiscriminatedSessionOf(owner))
 }
 
 type quarantineKicker interface {
@@ -86,13 +96,13 @@ type PreviewSessionEvictor struct {
 	Instance string
 }
 
-func (e PreviewSessionEvictor) Evict(ctx context.Context, idHash string, owned func(string) bool) (bool, error) {
-	removed, err := e.Broker.Evict(ctx, idHash, owned)
+func (e PreviewSessionEvictor) Evict(ctx context.Context, idHash string, owner string) (bool, error) {
+	removed, err := e.Broker.Evict(ctx, idHash, owner)
 	if err != nil {
 		return false, err
 	}
 	kicked := 0
-	if err := visitPreviewReplicas(ctx, e.Conn, e.Instance, messaging.MQTT5ReplicaControl{Evict: idHash},
+	if err := visitPreviewReplicas(ctx, e.Conn, e.Instance, messaging.MQTT5ReplicaControl{Evict: idHash, Owner: owner},
 		func(reply messaging.MQTT5ReplicaSessions) { kicked += reply.Kicked }); err != nil {
 		return removed, fmt.Errorf("MQTT 5 Preview session eviction could not be confirmed: %w", err)
 	}

@@ -83,6 +83,7 @@ type Server struct {
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
+	brokerKicks     *nats.Subscription
 	routeHealthy    atomic.Bool
 	publishSubjects []string
 	mu              sync.Mutex
@@ -231,6 +232,23 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 	return err
 }
 
+// RouteCheckTimeout bounds one route check: the serving-lease renewal and the responder probe.
+//
+// 🔴 IT MUST EXCEED messaging.MQTT5DoorClockSkew BY THE PROBE'S OWN WORKING TIME. The probe's
+// door request carries this check's deadline, and the responder works only until that deadline
+// LESS the skew allowance, so a budget at or under the allowance leaves the responder no time:
+// every probe is dropped as expired, the route never turns healthy, and every CONNECT is refused,
+// with the clocks in perfect agreement.
+const RouteCheckTimeout = messaging.MQTT5DoorClockSkew + 2*time.Second
+
+// CheckRouteOnce runs one route check under RouteCheckTimeout. It is the check the listener runs
+// at start and on every tick.
+func (s *Server) CheckRouteOnce(parent context.Context, probe func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, RouteCheckTimeout)
+	defer cancel()
+	return s.CheckRoute(ctx, probe)
+}
+
 func (s *Server) RouteReady() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -316,6 +334,9 @@ func (s *Server) Close() {
 	}
 	s.closed = true
 	s.stop()
+	if s.brokerKicks != nil {
+		_ = s.brokerKicks.Unsubscribe()
+	}
 	if s.leaseTimer != nil {
 		s.leaseTimer.Stop()
 	}

@@ -23,9 +23,73 @@ type observedOwner struct {
 }
 
 // ServeSessionControl confirms the directed subscription before publishing any membership.
+//
+// It also hears every broker session kick and ends the sessions each one names, and it ends
+// every session when the listener's connection to the broker drops. A device-management pod
+// that predates the Preview sends only the broker kick, and during a rolling upgrade such a pod
+// can revoke a credential whose Preview session a newer pod admitted: without the first, that
+// session would keep publishing until its grant expired. The second covers a kick sent while
+// this listener was not connected to hear it. The listener never answers a broker kick, so the
+// broker responder's reply is still the one the requester reads.
 func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
 	s.member = rand.Text()
+	if s.cfg.Instance != "" {
+		kicks, err := messaging.SubscribeSynced(s.nc, messaging.SessionKickSubject(s.cfg.Instance), s.observeBrokerKick)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.brokerKicks = kicks
+		s.mu.Unlock()
+		s.watchBrokerConnection()
+	}
 	return messaging.SubscribeSynced(s.nc, messaging.MQTT5ControlSubject(s.cfg.Instance, s.member), s.answerSessionControl)
+}
+
+// observeBrokerKick applies a broker session kick to this listener's sessions. It never replies.
+func (s *Server) observeBrokerKick(msg *nats.Msg) {
+	if len(msg.Data) > 16<<10 {
+		return
+	}
+	var req messaging.SessionKickRequest
+	if json.Unmarshal(msg.Data, &req) != nil || messaging.ValidateSessionKick(req) != nil {
+		return
+	}
+	s.KickDevices(s.cfg.Instance, req)
+}
+
+// watchBrokerConnection ends every session, and gives up the serving lease, as soon as the
+// listener's broker connection is lost. A session admitted afterwards is checked afresh.
+func (s *Server) watchBrokerConnection() {
+	events := s.nc.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED)
+	go func() {
+		defer s.nc.RemoveStatusListener(events)
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case _, ok := <-events:
+				if !ok {
+					return
+				}
+				s.dropServingLease()
+			}
+		}
+	}()
+}
+
+// dropServingLease ends the serving lease now and closes every socket.
+func (s *Server) dropServingLease() {
+	s.mu.Lock()
+	s.leaseUntil.Store(nil)
+	if s.leaseTimer != nil {
+		s.leaseTimer.Stop()
+	}
+	sockets := s.cancelSocketsLocked()
+	s.mu.Unlock()
+	for _, socket := range sockets {
+		socket.close()
+	}
 }
 
 func (s *Server) renewMembership(ctx context.Context) error {
@@ -87,10 +151,14 @@ func (s *Server) answerSessionControl(msg *nats.Msg) {
 	result := messaging.MQTT5ReplicaSessions{OK: true}
 	switch {
 	case in.Kick != nil:
+		// An expired quarantine kick is refused, as the broker responder refuses it: the token
+		// may already belong to another device.
+		result.OK = !kickExpired(*in.Kick)
 		result.Kicked = s.KickDevices(s.cfg.Instance, *in.Kick)
 	case in.Evict != "":
+		owned := messaging.DiscriminatedSessionOf(in.Owner)
 		result.Kicked = s.endSessions(func(id string) bool {
-			return id != "" && messaging.MqttSessionClientIDHash(id) == in.Evict
+			return messaging.MqttSessionClientIDHash(id) == in.Evict && owned(id)
 		})
 	default:
 		result.Live = s.inventory()
@@ -105,11 +173,22 @@ func (s *Server) answerSessionControl(msg *nats.Msg) {
 // KickDevices ends authenticated and in-progress sessions for the revoked devices.
 // A socket becomes a candidate before credential lookup, under the same lock as
 // this sweep. A candidate arriving afterwards must ask device-management afresh.
+//
+// A kick past its ExpiresAt ends nothing. A quarantine kick names a deleted device's token only
+// until the token may be reused, and one delayed past that (buffered through a reconnect, say)
+// would otherwise end the session of the device that now holds it.
 func (s *Server) KickDevices(instance string, req messaging.SessionKickRequest) int {
+	if kickExpired(req) {
+		return 0
+	}
 	return s.endSessions(func(id string) bool {
 		parts, err := messaging.ParseDeviceClientIDFor(instance, id)
 		return err == nil && parts.Tenant == req.Tenant && slices.Contains(req.Tokens, parts.DeviceToken)
 	})
+}
+
+func kickExpired(req messaging.SessionKickRequest) bool {
+	return req.ExpiresAt != nil && !time.Now().Before(*req.ExpiresAt)
 }
 
 func (s *Server) endSessions(matches func(string) bool) int {

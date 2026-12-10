@@ -40,6 +40,6 @@ func TestMQTT5DoorRequestToleratesBoundedClockSkew(t *testing.T) {
 			require.Equal(t, tc.want, req.Valid("inst-1", reply, responderNow))
 		})
 	}
-	// I1: a replay entry must outlive any deadline a skewed replica can still accept.
-	require.GreaterOrEqual(t, 3*MQTT5DoorWindow, MQTT5DoorWindow+2*MQTT5DoorClockSkew)
+	// I1, that a replay entry outlives any deadline a skewed replica can still accept, is checked
+	// against the store's configured retention in device-management, which owns that store.
 }

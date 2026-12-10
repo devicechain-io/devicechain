@@ -212,7 +212,7 @@ func TestMQTT5PreviewEvictionReachesTheListener(t *testing.T) {
 	socket := connectPreview(t, addr, "acme:"+previewBearer, clientID)
 	broker := newFakeEvictor()
 	evictor := PreviewSessionEvictor{Broker: broker, Conn: func() *nats.Conn { return rig.service }, Instance: previewInstance}
-	removed, err := evictor.Evict(t.Context(), messaging.MqttSessionClientIDHash(clientID), func(string) bool { return true })
+	removed, err := evictor.Evict(t.Context(), messaging.MqttSessionClientIDHash(clientID), previewClientID)
 	require.NoError(t, err)
 	require.True(t, removed, "the Preview session was the one evicted")
 	require.Empty(t, broker.evictedIDs())

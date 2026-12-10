@@ -20,7 +20,7 @@ func (brokerOnlyKicker) KickDeviceSessions(context.Context, string, string, []st
 
 type brokerOnlyEvictor struct{}
 
-func (brokerOnlyEvictor) Evict(context.Context, string, func(string) bool) (bool, error) {
+func (brokerOnlyEvictor) Evict(context.Context, string, string) (bool, error) {
 	return false, nil
 }
 
