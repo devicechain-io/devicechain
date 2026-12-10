@@ -21,6 +21,7 @@ package stepapproval
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
@@ -65,6 +66,14 @@ func (a Action) impact() (approval.Impact, bool) {
 	return "", false
 }
 
+// approvers is how many approvers an impact needs, the authority they hold and the self rule.
+func approvers(impact approval.Impact) (int, string, approval.SelfRule) {
+	if impact == approval.ImpactDestructive {
+		return 2, AuthorityApproveDestructive, approval.SelfNever
+	}
+	return 1, AuthorityApprove, approval.SelfSoleAdminCoolingOff
+}
+
 // effectKind is the approved effect kind for the action, for example "instance.upgrade".
 func (a Action) effectKind() string { return "instance." + string(a) }
 
@@ -100,10 +109,7 @@ func Terms(s Step, eff settings.Effective) (approval.Terms, error) {
 	if s.Operation == "" || s.Ordinal < 1 {
 		return approval.Terms{}, fmt.Errorf("stepapproval: a step needs an operation and a positive ordinal")
 	}
-	required, authority, self := 1, AuthorityApprove, approval.SelfSoleAdminCoolingOff
-	if impact == approval.ImpactDestructive {
-		required, authority, self = 2, AuthorityApproveDestructive, approval.SelfNever
-	}
+	required, authority, self := approvers(impact)
 	approveBy := s.RequestedAt.Add(eff.Get(settings.ApprovalWaitMax))
 	t := approval.Terms{
 		Token:          s.Token,
@@ -147,13 +153,23 @@ func Terms(s Step, eff settings.Effective) (approval.Terms, error) {
 }
 
 // Evaluate decides whether the step env approves may start now against instance, the instance the
-// step is about to act on; anything but the approved instance is refused. It is core/approval's Evaluate,
-// with each approval standing only for the effective approval expiry after it is given (core's
-// own executor-step life is the ceiling), and the admission's deadline no later than the end of
-// any live approval on the envelope. That bound may be earlier than the approvals actually counted
-// need, never later.
+// step is about to act on; anything but the approved instance is refused. The envelope must be one
+// this rule would have built: one known action, that action's impact and approvers, and exactly one
+// instance. A digest-valid envelope that claims a weaker rule is refused, not trusted.
+//
+// It is then core/approval's Evaluate, with each approval standing only for the approval expiry
+// after it is given: the shorter of the expiry recorded in the terms and the effective one now, so
+// relaxing the setting never revives an approval (core's executor-step life is the ceiling). The
+// admission's deadline is no later than the end of any live approval on the envelope. That bound
+// may be earlier than the approvals actually counted need, never later.
 func Evaluate(env approval.Envelope, instance string, ans approval.Answers, eff settings.Effective, now time.Time) approval.Decision {
+	if detail := ruleMismatch(env.Terms); detail != "" {
+		return approval.Decision{Outcome: approval.Refuse, Code: approval.CodeInvalidEnvelope, Detail: detail}
+	}
 	life := eff.Get(settings.ApprovalExpiry)
+	if recorded := env.Terms.Expiry.ExpiresAt.Sub(env.Terms.Expiry.ApproveBy); recorded < life {
+		life = recorded
+	}
 	live := env
 	live.Approvals = nil
 	var ends []time.Time
@@ -162,10 +178,6 @@ func Evaluate(env approval.Envelope, instance string, ans approval.Answers, eff 
 			live.Approvals = append(live.Approvals, a)
 			ends = append(ends, end)
 		}
-	}
-	if env.Terms.Kind != approval.KindExecutorStep || env.Terms.Area != Area || len(env.Terms.Bounds.Kinds) != 1 {
-		return approval.Decision{Outcome: approval.Refuse, Code: approval.CodeInvalidEnvelope,
-			Detail: "not an executor-step approval of exactly one action"}
 	}
 	req := approval.Request{
 		EffectKind:     env.Terms.Bounds.Kinds[0],
@@ -184,4 +196,36 @@ func Evaluate(env approval.Envelope, instance string, ans approval.Answers, eff 
 		}
 	}
 	return d
+}
+
+// ruleMismatch names the first way t differs from the terms this rule builds, or returns "" when
+// it is one. The settings-derived fields (expiry, step-up age) are bounded by core's floors and
+// by the approval life above; everything the rule fixes is checked here.
+func ruleMismatch(t approval.Terms) string {
+	if t.Kind != approval.KindExecutorStep || t.Area != Area || len(t.Bounds.Kinds) != 1 {
+		return "not an executor-step approval of exactly one action"
+	}
+	action := Action(strings.TrimPrefix(t.Bounds.Kinds[0], "instance."))
+	impact, ok := action.impact()
+	if !ok || action.effectKind() != t.Bounds.Kinds[0] {
+		return fmt.Sprintf("effect kind %q is not a known step action", t.Bounds.Kinds[0])
+	}
+	required, authority, self := approvers(impact)
+	a := t.Approvers
+	switch {
+	case t.Impact != impact:
+		return fmt.Sprintf("impact %s is not %s's %s", t.Impact, action, impact)
+	case a.Required != required || a.SelfRule != self || len(a.Authorities) != 1 || a.Authorities[0] != authority:
+		return fmt.Sprintf("approvers are not the rule's for %s", action)
+	case t.OriginClassMax != control.ClassManual:
+		// The proposer class is not checked: core lets only a person hold the sole-admin rule, and a
+		// destructive step's two independent approvers stand whoever proposed it.
+		return fmt.Sprintf("origin class %s is not the rule's", t.OriginClassMax)
+	case t.Scope.Target.Kind != approval.TargetSingle || t.Scope.Target.Ref == "" ||
+		len(t.Scope.Target.Members) != 0 || t.Scope.Count != 1:
+		return "the scope is not exactly one instance"
+	case t.Bounds.MaxLinesPerOperation != 1 || t.Bounds.MaxOperationsOpen != 1:
+		return "the bounds are not one step"
+	}
+	return ""
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/control"
 
 	"github.com/devicechain-io/dc-fleet/settings"
 )
@@ -200,4 +201,93 @@ func TestEvaluateRefusesOtherEnvelopes(t *testing.T) {
 	other = env
 	other.Terms.Bounds.Kinds = []string{"instance.Upgrade", "instance.Teardown"}
 	expect(t, Evaluate(other, "instance/uid-1", answers(env, 2, now.Add(time.Minute)), eff, now), approval.Refuse, approval.CodeInvalidEnvelope)
+}
+
+// A digest-valid envelope that claims a weaker rule than its action's is refused: the rule, not
+// the envelope, decides impact, approvers and scope.
+func TestEvaluateRefusesAWeakerRuleThanTheAction(t *testing.T) {
+	eff := settings.Resolve(nil, nil)
+	now := t0.Add(approval.CoolingOff + 5*time.Minute)
+	own := by("ada@example.com", approval.CoolingOff)
+	own.SelfApproved, own.Confirmation = true, "1 instance.Teardown"
+	restamp := func(env approval.Envelope) approval.Envelope {
+		d, err := approval.Digest(env.Terms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range env.Approvals {
+			env.Approvals[i].TermsDigest = d
+		}
+		return env
+	}
+	// Teardown terms rewritten as routine, sole-admin self-approvable: core alone would admit.
+	routine := approved(t, step(ActionUpgrade), eff, own)
+	routine.Terms.Bounds.Kinds = []string{"instance.Teardown"}
+	routine = restamp(routine)
+	if d := approval.Evaluate(routine, approval.Request{EffectKind: "instance.Teardown", OriginClass: "MANUAL",
+		Lines: 1, Targets: []string{"instance/uid-1"}, OpenOperations: 1}, answers(routine, 1, now.Add(time.Minute)), now); d.Outcome != approval.Admit {
+		t.Fatalf("precondition: core should admit the forged terms, got %s/%s (%s)", d.Outcome, d.Code, d.Detail)
+	}
+	expect(t, Evaluate(routine, "instance/uid-1", answers(routine, 1, now.Add(time.Minute)), eff, now), approval.Refuse, approval.CodeInvalidEnvelope)
+
+	for name, edit := range map[string]func(*approval.Terms){
+		"unknown action":  func(tm *approval.Terms) { tm.Bounds.Kinds = []string{"instance.Scale"} },
+		"lower-case kind": func(tm *approval.Terms) { tm.Bounds.Kinds = []string{"instance.upgrade"} },
+		"wrong authority": func(tm *approval.Terms) { tm.Approvers.Authorities = []string{"operations:read"} },
+		"never self":      func(tm *approval.Terms) { tm.Approvers.SelfRule = approval.SelfNever },
+		"two required": func(tm *approval.Terms) {
+			tm.Approvers.Required, tm.Approvers.SelfRule = 2, approval.SelfNever
+		},
+		"destructive": func(tm *approval.Terms) {
+			tm.Impact, tm.Approvers.Required, tm.Approvers.SelfRule = approval.ImpactDestructive, 2, approval.SelfNever
+		},
+		"schedule origin": func(tm *approval.Terms) { tm.OriginClassMax = control.ClassSchedule },
+		"two members": func(tm *approval.Terms) {
+			tm.Scope.Target = approval.Target{Kind: approval.TargetList, Ref: "list-1", Members: []string{"instance/uid-1", "instance/uid-2"}}
+			tm.Scope.Count = 2
+		},
+		"list of one": func(tm *approval.Terms) {
+			tm.Scope.Target = approval.Target{Kind: approval.TargetList, Ref: "list-1", Members: []string{"instance/uid-1"}}
+		},
+		"no kind prefix": func(tm *approval.Terms) { tm.Bounds.Kinds = []string{"Upgrade"} },
+		"group of one": func(tm *approval.Terms) {
+			tm.Scope.Target = approval.Target{Kind: approval.TargetGroup, Ref: "instance/uid-1"}
+		},
+		"single with members": func(tm *approval.Terms) {
+			tm.Scope.Target.Members = []string{"instance/uid-2"}
+		},
+		"teardown called routine": func(tm *approval.Terms) {
+			tm.Bounds.Kinds = []string{"instance.Teardown"}
+			tm.Approvers.Required, tm.Approvers.SelfRule = 2, approval.SelfNever
+			tm.Approvers.Authorities = []string{AuthorityApproveDestructive}
+		},
+		"two lines": func(tm *approval.Terms) { tm.Bounds.MaxLinesPerOperation = 2 },
+		"two open":  func(tm *approval.Terms) { tm.Bounds.MaxOperationsOpen = 2 },
+	} {
+		env := approved(t, step(ActionUpgrade), eff, by("bob@example.com", approval.CoolingOff))
+		edit(&env.Terms)
+		env = restamp(env)
+		if d := Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Minute)), eff, now); d.Outcome != approval.Refuse || d.Code != approval.CodeInvalidEnvelope {
+			t.Errorf("%s: got %s/%s (%s)", name, d.Outcome, d.Code, d.Detail)
+		}
+	}
+	// The unedited envelope is admitted, so each refusal above is the edit's.
+	env := approved(t, step(ActionUpgrade), eff, by("bob@example.com", approval.CoolingOff))
+	expect(t, Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Minute)), eff, now), approval.Admit, "")
+}
+
+// Relaxing approvalExpiry after the request never revives an approval: the life recorded in the
+// terms still bounds it.
+func TestRelaxedExpiryDoesNotReviveAnApproval(t *testing.T) {
+	tight := settings.Resolve(nil, map[string]string{"approvalExpiry": "10m"})
+	env := approved(t, step(ActionUpgrade), tight, by("bob@example.com", 2*time.Minute))
+	loose := settings.Resolve(nil, nil)
+	late := t0.Add(15 * time.Minute)
+	expect(t, Evaluate(env, "instance/uid-1", answers(env, 2, late.Add(time.Hour)), loose, late), approval.Refuse, approval.CodeNotApproved)
+	now := t0.Add(5 * time.Minute)
+	d := Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Hour)), loose, now)
+	expect(t, d, approval.Admit, "")
+	if want := t0.Add(12 * time.Minute); !d.Deadline.Equal(want) {
+		t.Fatalf("deadline %s, want the recorded life's end %s", d.Deadline, want)
+	}
 }
