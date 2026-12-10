@@ -7,7 +7,7 @@ go 1.26.0
 // The image is built from this file alone (GOWORK=off, see build_paths_test.go), so go.work's
 // toolchain line does not reach it: this one does, and must equal it. It is what carries the
 // standard library's security fixes into the broker.
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
@@ -24,8 +24,8 @@ require (
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

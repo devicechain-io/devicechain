@@ -259,8 +259,27 @@ describe('beginning an SSO link with a step-up', () => {
     expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
   });
 
-  it('does not begin without them on a pod of the previous release, which takes no step-up', async () => {
+  it('sends the password and code to the previous release, which takes the step-up', async () => {
     serve({ 'user-management': buildASTSchema(parse(previous())) });
+    await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not begin without them on a pod that takes no step-up', async () => {
+    // A pod older than the step-up: the previous release with beginSsoLink's password and
+    // mfaCode removed. The removals are counted, so a renamed argument fails here instead of
+    // testing nothing.
+    let removed = 0;
+    const older = visit(parse(previous()), {
+      InputValueDefinition(node, _k, _p, _path, ancestors) {
+        if (ownerName(ancestors, Kind.FIELD_DEFINITION) !== 'beginSsoLink') return undefined;
+        if (node.name.value !== 'password' && node.name.value !== 'mfaCode') return undefined;
+        removed++;
+        return null;
+      },
+    });
+    expect(removed).toBe(2);
+    serve({ 'user-management': buildASTSchema(older) });
     await expect(beginSsoLink(link)).rejects.toBeInstanceOf(SsoLinkUpgradeInProgressError);
     // Never a second request without the step-up: that pod would link without one.
     expect(gqlMock).toHaveBeenCalledTimes(1);
