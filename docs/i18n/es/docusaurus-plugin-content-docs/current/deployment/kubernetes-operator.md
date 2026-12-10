@@ -243,10 +243,11 @@ la solicitud, no se puede cambiar una vez creado.
 El ejecutor comprueba el bloque después de la versión: un Bootstrap cuya versión falta o no está
 aprobada se rechaza primero como `ReleaseNotAllowed`. Después rechaza como `BootstrapInputInvalid`
 un Bootstrap sin bloque, o con un perfil, un tamaño o un área que no conoce, o una combinación de
-áreas que el catálogo rechaza. Registra el
+áreas que el catálogo rechaza. También rechaza como `BootstrapInputInvalid` la solicitud en la que algún área
+resuelta a partir del perfil y de `extraAreas` no tenga imagen en la versión aprobada. Registra el
 digest de las opciones aceptadas en `status.inputDigest`, que no cambia una vez escrito. Una
 solicitud puede declarar el digest que espera en `spec.bootstrapDigest`; cuando es el digest de
-otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`. El orden de `extraAreas`
+otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`; entonces `status.inputDigest` contiene el digest que el ejecutor calculó para las opciones enviadas. El orden de `extraAreas`
 no cambia el digest. Como con toda acción en esta Preview, una solicitud cuyo bloque se acepta
 sigue terminando `NotExecutableInThisBuild`.
 

@@ -168,9 +168,9 @@ Bootstrap 请求在一个封闭的块 `spec.bootstrap` 中声明它将安装的�
 
 执行器在检查版本之后才检查该块：版本缺失或未获批准的 Bootstrap 会先以 `ReleaseNotAllowed` 被拒绝。
 随后，对于没有该块，或包含执行器不认识的 profile、size 或区域，或包含目录拒绝的区域组合的 Bootstrap，
-执行器会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
+执行器会以 `BootstrapInputInvalid` 拒绝。如果根据 profile 和 `extraAreas` 解析出的任一区域在已批准的版本中没有镜像，同样会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
 一经写入便不再更改。请求可以在 `spec.bootstrapDigest` 中声明其期望的摘要；当该摘要对应的是其他选项时，
-执行器会以 `BootstrapDigestMismatch` 拒绝。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
+执行器会以 `BootstrapDigestMismatch` 拒绝，此时 `status.inputDigest` 给出执行器针对所提交选项计算出的摘要。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
 块被接受的请求仍以 `NotExecutableInThisBuild` 结束。
 
 ### 执行器指标 {#executor-metrics}

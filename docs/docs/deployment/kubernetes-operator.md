@@ -230,10 +230,11 @@ once created.
 The executor checks the block after the release: a Bootstrap whose release is missing or not
 approved is refused as `ReleaseNotAllowed` first. It then refuses a Bootstrap with no block, or
 with a profile, size or area it does not know or a combination of areas the catalogue refuses, as
-`BootstrapInputInvalid`. It records the
+`BootstrapInputInvalid`. Every area resolved from the profile and `extraAreas` must also have an
+image in the approved release, or the request is refused as `BootstrapInputInvalid` too. It records the
 digest of the accepted choices in `status.inputDigest`, which never changes once written. A
 request may state the digest it expects in `spec.bootstrapDigest`; when that is the digest of
-other choices, the executor refuses it as `BootstrapDigestMismatch`. The order of `extraAreas`
+other choices, the executor refuses it as `BootstrapDigestMismatch`; `status.inputDigest` then gives the digest the executor computed for the submitted choices. The order of `extraAreas`
 does not change the digest. As with every action in this Preview, a request whose block is
 accepted still ends `NotExecutableInThisBuild`.
 
