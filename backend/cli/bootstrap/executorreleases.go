@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
 
 	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dcctl/releasemanifest"
@@ -69,6 +68,15 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	if err != nil {
 		return fmt.Errorf("reading ExecutorEnrollment/cluster: %w", err)
 	}
+	// An enrollment below this release's protocol is still decided by an executor that has no
+	// allowlist: an approval written there would be recorded and never consulted.
+	protocol, _, err := unstructured.NestedInt64(enrollment.Object, "spec", "protocolVersion")
+	if err != nil {
+		return fmt.Errorf("reading ExecutorEnrollment/cluster spec.protocolVersion: %w", err)
+	}
+	if protocol < int64(dcapi.ExecutorProtocolVersion) {
+		return fmt.Errorf("refusing to approve release %s: the enrollment is at executor protocol %d, which has no release allowlist; enroll this release's executor first (dcctl executor enroll)", entry.Release, protocol)
+	}
 	current, err := enrollmentApprovedReleases(enrollment)
 	if err != nil {
 		return err
@@ -77,7 +85,7 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 		if approved.Release != entry.Release {
 			continue
 		}
-		if reflect.DeepEqual(approved, entry) {
+		if sameApproval(approved, entry) {
 			fmt.Fprintf(out, "Release %s is already approved on this enrollment.\n", entry.Release)
 			return nil
 		}
@@ -97,8 +105,24 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	}
 	// Update, not apply: the resourceVersion read above makes a concurrent approval a conflict
 	// rather than a lost write.
-	if _, err := dyn.Resource(enrollmentGVR).Update(ctx, enrollment, metav1.UpdateOptions{FieldManager: executorReleasesFieldManager}); err != nil {
-		return fmt.Errorf("approving release %s: %w", entry.Release, err)
+	// Strict field validation: a cluster whose ExecutorEnrollment definition predates approvals
+	// would otherwise prune spec.approvedReleases and accept the update without it. The read-back
+	// below catches the same thing on a server that ignores the option.
+	updated, err := dyn.Resource(enrollmentGVR).Update(ctx, enrollment, metav1.UpdateOptions{
+		FieldManager: executorReleasesFieldManager, FieldValidation: metav1.FieldValidationStrict})
+	if err != nil {
+		return fmt.Errorf("approving release %s: %w (if the cluster's ExecutorEnrollment definition predates approved releases, run this release's dcctl install first)", entry.Release, err)
+	}
+	stored, err := enrollmentApprovedReleases(updated)
+	if err != nil {
+		return err
+	}
+	recorded := false
+	for _, approved := range stored {
+		recorded = recorded || (approved.Release == entry.Release && sameApproval(approved, entry))
+	}
+	if !recorded {
+		return fmt.Errorf("approving release %s: the cluster accepted the update but did not store the approval; its ExecutorEnrollment definition predates approved releases, so run this release's dcctl install first", entry.Release)
 	}
 	fmt.Fprintf(out, "Approved release %s (chart %s, %d images).\n", entry.Release, entry.ChartDigest, len(entry.Images))
 	return nil
@@ -127,4 +151,22 @@ func toUnstructuredList(releases []dcapi.ApprovedRelease) ([]interface{}, error)
 	}
 	var out []interface{}
 	return out, json.Unmarshal(b, &out)
+}
+
+// sameApproval compares two approvals of one release as the API server does: images are a map
+// keyed by name, so their order is not part of the approval.
+func sameApproval(a, b dcapi.ApprovedRelease) bool {
+	if a.Release != b.Release || a.ChartDigest != b.ChartDigest || len(a.Images) != len(b.Images) {
+		return false
+	}
+	digests := make(map[string]string, len(a.Images))
+	for _, image := range a.Images {
+		digests[image.Name] = image.Digest
+	}
+	for _, image := range b.Images {
+		if d, ok := digests[image.Name]; !ok || d != image.Digest {
+			return false
+		}
+	}
+	return true
 }

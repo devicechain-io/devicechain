@@ -371,7 +371,24 @@ func TestApprovedReleaseSchema(t *testing.T) {
 			"action": "Upgrade", "protocolVersion": int64(2), "release": release}}
 	}
 	validateExecutorObject(t, "instanceoperations", op("v1.16.0"), true)
-	for _, bad := range []string{"latest", "1.16.0", "v1.16", "v1.16.0+build", "v1.16.0-", ""} {
+	for _, bad := range []string{"latest", "1.16.0", "v1.16", "v1.16.0+build", "v1.16.0-", "", "v1.16.0-rc." + strings.Repeat("1", 54)} {
 		validateExecutorObject(t, "instanceoperations", op(bad), false)
 	}
+}
+
+// A request that names a release must be of protocol 2 or later, so an executor of protocol 1
+// skips it instead of deciding it without the allowlist.
+func TestReleaseRequiresProtocolTwoCEL(t *testing.T) {
+	s := executorSchema(t, "instanceoperations").Properties["spec"]
+	op := func(protocol int64, release string) map[string]interface{} {
+		o := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": protocol}
+		if release != "" {
+			o["release"] = release
+		}
+		return o
+	}
+	checkCEL(t, &s, op(1, "v1.16.0"), nil, false)
+	checkCEL(t, &s, op(2, "v1.16.0"), nil, true)
+	checkCEL(t, &s, op(1, ""), nil, true)
+	checkCEL(t, &s, op(3, "v1.16.0"), nil, true)
 }

@@ -96,6 +96,9 @@ spec:
             x-kubernetes-validations:
             - message: operation spec is immutable
               rule: self == oldSelf
+            - message: 'release requires protocolVersion 2 or later: an executor of
+                protocol 1 would decide the request without the release allowlist'
+              rule: '!has(self.release) || self.protocolVersion >= 2'
             - message: instance is required except for cluster-level Install, which
                 forbids instance and instanceUID
               rule: 'self.action == ''Install'' ? (!has(self.instance) && !has(self.instanceUID))

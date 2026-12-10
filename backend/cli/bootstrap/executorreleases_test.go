@@ -62,6 +62,12 @@ func executorEnrollmentObject(approved ...interface{}) *unstructured.Unstructure
 		"metadata": map[string]interface{}{"name": "cluster", "resourceVersion": "7"}, "spec": spec}}
 }
 
+func protocolOneEnrollment() *unstructured.Unstructured {
+	e := executorEnrollmentObject()
+	_ = unstructured.SetNestedField(e.Object, int64(1), "spec", "protocolVersion")
+	return e
+}
+
 func useExecutorDynamic(t *testing.T, dyn dynamic.Interface) {
 	t.Helper()
 	saved := executorClients
@@ -115,6 +121,9 @@ func TestAllowExecutorReleaseApprovesThisRelease(t *testing.T) {
 			if fm := u.UpdateOptions.FieldManager; fm != executorReleasesFieldManager {
 				t.Errorf("update under field manager %q", fm)
 			}
+			if fv := u.UpdateOptions.FieldValidation; fv != "Strict" {
+				t.Errorf("update with field validation %q, want Strict", fv)
+			}
 		}
 	}
 	if !strings.Contains(out.String(), "Approved release v1.16.0") {
@@ -160,6 +169,7 @@ func TestAllowExecutorReleaseRefuses(t *testing.T) {
 		"namespace without enrollment": {stamp: true, objects: []runtime.Object{executorNamespaceObject(true)}, want: "no executor is enrolled"},
 		"namespace not dcctl's":        {stamp: true, objects: []runtime.Object{executorNamespaceObject(false), executorEnrollmentObject()}, want: "not owned by dcctl"},
 		"approved with other digests":  {stamp: true, objects: []runtime.Object{executorNamespaceObject(true), executorEnrollmentObject(existing('c'))}, want: "different digests"},
+		"protocol 1 enrollment":        {stamp: true, objects: []runtime.Object{executorNamespaceObject(true), protocolOneEnrollment()}, want: "executor protocol 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.stamp {
@@ -226,5 +236,50 @@ func TestAllowExecutorReleaseConflictIsAnError(t *testing.T) {
 func TestEnrollmentDeclaresThisReleasesProtocol(t *testing.T) {
 	if got := executorEnrollmentInput("ops").ProtocolVersion; got != dcapi.ExecutorProtocolVersion || dcapi.ExecutorProtocolVersion != 2 {
 		t.Fatalf("enrollment protocol = %d", got)
+	}
+}
+
+// The API server stores images as a map keyed by name, so an approval whose images come back in
+// another order is the same approval: a re-approval is a no-op, not "different digests".
+func TestAllowExecutorReleaseIgnoresImageOrder(t *testing.T) {
+	m := testReleaseManifest("v1.16.0", 'a')
+	stampRelease(t, m)
+	entry := approvedReleaseFrom(m)
+	entry.Images[0], entry.Images[1] = entry.Images[1], entry.Images[0]
+	raw, err := toUnstructuredList([]dcapi.ApprovedRelease{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn := executorTestDynamic(executorNamespaceObject(true), executorEnrollmentObject(raw[0]))
+	useExecutorDynamic(t, dyn)
+	var out bytes.Buffer
+	if err := AllowExecutorRelease(context.Background(), "", false, &out); err != nil || !strings.Contains(out.String(), "already approved") {
+		t.Fatalf("reordered approval: err = %v, out %q", err, out.String())
+	}
+	// Control: one changed digest in the same reordered list is refused.
+	entry.Images[0].Digest = "sha256:" + strings.Repeat("e", 64)
+	raw, _ = toUnstructuredList([]dcapi.ApprovedRelease{entry})
+	dyn = executorTestDynamic(executorNamespaceObject(true), executorEnrollmentObject(raw[0]))
+	useExecutorDynamic(t, dyn)
+	if err := AllowExecutorRelease(context.Background(), "", false, nil); err == nil || !strings.Contains(err.Error(), "different digests") {
+		t.Fatalf("changed digest: err = %v", err)
+	}
+}
+
+// A cluster whose ExecutorEnrollment definition predates approvals prunes the field and accepts
+// the update. The command must not report an approval the cluster did not store.
+func TestAllowExecutorReleaseRefusesAPrunedWrite(t *testing.T) {
+	stampRelease(t, testReleaseManifest("v1.16.0", 'a'))
+	dyn := executorTestDynamic(executorNamespaceObject(true), executorEnrollmentObject())
+	dyn.PrependReactor("update", "executorenrollments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		obj := a.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+		unstructured.RemoveNestedField(obj.Object, "spec", "approvedReleases")
+		return true, obj, nil
+	})
+	useExecutorDynamic(t, dyn)
+	var out bytes.Buffer
+	err := AllowExecutorRelease(context.Background(), "", false, &out)
+	if err == nil || !strings.Contains(err.Error(), "did not store the approval") || strings.Contains(out.String(), "Approved release") {
+		t.Fatalf("pruned write: err = %v, out %q", err, out.String())
 	}
 }

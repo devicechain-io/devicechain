@@ -27,6 +27,7 @@ const (
 )
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="operation spec is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.release) || self.protocolVersion >= 2",message="release requires protocolVersion 2 or later: an executor of protocol 1 would decide the request without the release allowlist"
 // +kubebuilder:validation:XValidation:rule="self.action == 'Install' ? (!has(self.instance) && !has(self.instanceUID)) : has(self.instance)",message="instance is required except for cluster-level Install, which forbids instance and instanceUID"
 // +kubebuilder:validation:XValidation:rule="self.action in ['Bootstrap', 'Install'] || (has(self.instanceUID) && size(self.instanceUID) > 0)",message="instanceUID is required except for Bootstrap and Install"
 type InstanceOperationSpec struct {

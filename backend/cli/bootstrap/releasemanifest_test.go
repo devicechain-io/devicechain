@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,6 +50,9 @@ func TestTheReleaseStampsTheReleaseManifest(t *testing.T) {
 	wf := read(".github/workflows/release.yml")
 	for _, want := range []string{
 		"pattern: ref-*",
+		// The guard refuses a tag the manifest and the executor's fields could not hold, before
+		// anything is pushed.
+		`if [ "${#version}" -gt ` + strconv.Itoa(releasemanifest.MaxReleaseLength) + ` ]; then`,
 		`SIGN: ${{ needs.guard.outputs.sign }}`,
 		`./releasemanifest/cmd/releasemanifest`,
 		`>> "$GITHUB_ENV"`,

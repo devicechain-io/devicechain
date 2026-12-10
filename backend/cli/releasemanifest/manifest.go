@@ -28,6 +28,10 @@ import (
 // Schema is the manifest format this build writes and the only one it reads.
 const Schema = 1
 
+// MaxReleaseLength bounds a release name, as the executor's API fields do (the release guard
+// in release.yml refuses a longer tag before anything is pushed).
+const MaxReleaseLength = 64
+
 // Artifact kinds.
 const (
 	KindImage = "image"
@@ -73,7 +77,7 @@ func (m Manifest) Validate() error {
 	if m.Schema != Schema {
 		return fmt.Errorf("manifest schema %d, this build reads %d", m.Schema, Schema)
 	}
-	if !releaseRE.MatchString(m.Release) {
+	if !releaseRE.MatchString(m.Release) || len(m.Release) > MaxReleaseLength {
 		return fmt.Errorf("manifest release %q is not vX.Y.Z[-prerelease]", m.Release)
 	}
 	if !hostRE.MatchString(m.Registry) {
