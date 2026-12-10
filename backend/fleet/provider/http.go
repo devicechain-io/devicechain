@@ -41,6 +41,11 @@ type Actor struct {
 	// gives up and a re-created one takes over. It is a lookup key, not part of the
 	// served plan document.
 	Incarnation string `json:"-"`
+	// Sid names the sign-in the token belongs to (its signed "sid" claim). An approval
+	// records it, so the sign-in can be asked about later: one that has since been
+	// signed out no longer stands, even while its token has not expired. Like the
+	// incarnation it is not part of the served plan document.
+	Sid string `json:"-"`
 }
 
 // ActorFromIdentity admits a verified identity token as a provider actor. The isolation
@@ -48,8 +53,9 @@ type Actor struct {
 // admits. The issuer must be the configured one exactly, and the token must be a person's
 // console sign-in, so an agent-origin token (one carrying an audience, an OAuth client, a
 // scope or a proposal authority) is refused; a user-management identity token carries none
-// of those. It must also carry a subject and a session epoch: a token without an epoch
-// names no incarnation and is refused rather than matched by subject alone.
+// of those. It must also carry a subject, a session epoch and a sign-in id: a token without
+// an epoch names no incarnation and is refused rather than matched by subject alone, and a
+// token without a sign-in id names no sign-in an approval could later be checked against.
 //
 // Like the admin plane, this verifies the signature only. A token already issued keeps
 // its incarnation until it expires (the access-token lifetime), even if the identity is
@@ -62,7 +68,10 @@ func ActorFromIdentity(claims *auth.Claims, issuer string) (Actor, error) {
 	if claims.Subject == "" || incarnation == "" {
 		return Actor{}, errors.New("token names no identity incarnation")
 	}
-	return Actor{Issuer: claims.Issuer, Subject: claims.Subject, Incarnation: incarnation}, nil
+	if claims.SessionID == "" {
+		return Actor{}, errors.New("token names no sign-in")
+	}
+	return Actor{Issuer: claims.Issuer, Subject: claims.Subject, Incarnation: incarnation, Sid: string(claims.SessionID)}, nil
 }
 
 // VerifyToken validates a bearer token for the configured provider audience.
@@ -157,7 +166,7 @@ func (h *handler) require(permission string, next projectHandler) http.HandlerFu
 			return
 		}
 		actor, err := h.verify(r.Context(), token)
-		if err != nil || actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" {
+		if err != nil || actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" || actor.Sid == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			fail(w, http.StatusUnauthorized, "Unauthorized")
 			return

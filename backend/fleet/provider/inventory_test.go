@@ -228,5 +228,5 @@ func TestPreviewUsesSharedBearerParsing(t *testing.T) {
 }
 
 func previewActor(context.Context, string) (Actor, error) {
-	return Actor{Issuer: "issuer", Subject: "actor", Incarnation: "inc1.test"}, nil
+	return Actor{Issuer: "issuer", Subject: "actor", Incarnation: "inc1.test", Sid: "sid-1"}, nil
 }

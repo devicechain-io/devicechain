@@ -20,7 +20,7 @@ import (
 )
 
 func identityClaims(issuer, subject string, epoch auth.SessionEpoch) *auth.Claims {
-	c := &auth.Claims{SessionEpoch: epoch}
+	c := &auth.Claims{SessionEpoch: epoch, SessionID: "sid-1"}
 	c.Issuer, c.Subject = issuer, subject
 	return c
 }
@@ -32,7 +32,7 @@ func TestActorFromIdentityBindsTheIncarnation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actor.Issuer != "iss" || actor.Subject != "pat" || actor.Incarnation != auth.IdentityIncarnation("epoch-1") {
+	if actor.Issuer != "iss" || actor.Subject != "pat" || actor.Incarnation != auth.IdentityIncarnation("epoch-1") || actor.Sid != "sid-1" {
 		t.Fatalf("actor = %+v", actor)
 	}
 	recreated, err := ActorFromIdentity(identityClaims("iss", "pat", "epoch-2"), "iss")
@@ -46,6 +46,7 @@ func TestActorFromIdentityBindsTheIncarnation(t *testing.T) {
 	}
 	for name, claims := range map[string]*auth.Claims{
 		"no epoch":           identityClaims("iss", "pat", ""),
+		"no sign-in":         agent(func(c *auth.Claims) { c.SessionID = "" }),
 		"no subject":         identityClaims("iss", "", "epoch-1"),
 		"foreign issuer":     identityClaims("other", "pat", "epoch-1"),
 		"no claims":          nil,
@@ -86,7 +87,7 @@ func TestStockHandlerAdmitsAnIssuedIdentityToken(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", w.Code, w.Body)
 	}
-	if store.actor.Subject != "pat@example.com" || store.actor.Incarnation != auth.IdentityIncarnation("epoch-1") {
+	if store.actor.Subject != "pat@example.com" || store.actor.Incarnation != auth.IdentityIncarnation("epoch-1") || store.actor.Sid != "sid-1" {
 		t.Fatalf("grant lookup actor = %+v", store.actor)
 	}
 }
@@ -106,6 +107,22 @@ func TestProviderRefusesAnActorWithoutIncarnation(t *testing.T) {
 	}
 }
 
+// A verifier that yields no sign-in is refused before any grant lookup, as one with no
+// incarnation is.
+func TestProviderRefusesAnActorWithoutSid(t *testing.T) {
+	store := &recordingStore{oneInstanceStore: oneInstanceStore{observedInstance(time.Now())}}
+	h, err := NewHandler(store, func(_ context.Context, _ string) (Actor, error) {
+		return Actor{Issuer: "issuer", Subject: "actor", Incarnation: "inc1.test"}, nil
+	}, BuildCatalog("v1.14.0"), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewRequest(t, h, http.MethodGet, "/instances/instance-1", nil, http.StatusUnauthorized)
+	if store.asked {
+		t.Fatal("the grant store was asked about an actor with no sign-in")
+	}
+}
+
 // The stock handler admits through ActorFromIdentity and plans with StockCatalog.
 func TestStockHandlerWiring(t *testing.T) {
 	record := observedInstance(time.Now())
@@ -117,6 +134,10 @@ func TestStockHandlerWiring(t *testing.T) {
 			return identityClaims("iss", "pat", "epoch-1"), nil
 		case "no-epoch":
 			return identityClaims("iss", "pat", ""), nil
+		case "no-sid":
+			c := identityClaims("iss", "pat", "epoch-1")
+			c.SessionID = ""
+			return c, nil
 		}
 		return nil, errors.New("bad token")
 	}
@@ -124,7 +145,7 @@ func TestStockHandlerWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for token, status := range map[string]int{"good": http.StatusOK, "no-epoch": http.StatusUnauthorized, "bad": http.StatusUnauthorized} {
+	for token, status := range map[string]int{"good": http.StatusOK, "no-epoch": http.StatusUnauthorized, "no-sid": http.StatusUnauthorized, "bad": http.StatusUnauthorized} {
 		r := httptest.NewRequest(http.MethodPost, "/provider/v1/projects/project-a/instance-plans",
 			jsonBody(t, planRequest{Action: "adopt", Binding: record.Binding}))
 		r.Header.Set("Authorization", "Bearer "+token)
