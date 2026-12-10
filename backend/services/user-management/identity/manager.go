@@ -338,6 +338,11 @@ func resolveIssuerName(issuerUrl, instanceId string) string {
 // codesKV is the OAuth authorization-code store (ADR-047); nil disables the OAuth
 // token endpoint's code path (OAuth off).
 func (m *Manager) Initialize(ctx context.Context, refreshKV, codesKV nats.KeyValue) error {
+	// Every sign-in check reads from the bucket's leader (loadSession), so a store that
+	// cannot is refused here, at startup, rather than refusing every sign-in later.
+	if _, ok := refreshKV.(leaderReader); !ok {
+		return errNoLeaderRead
+	}
 	m.issuerName = resolveIssuerName(m.issuerUrl, m.ms.InstanceId)
 	set, err := m.loadSigningKeys(ctx)
 	if err != nil {

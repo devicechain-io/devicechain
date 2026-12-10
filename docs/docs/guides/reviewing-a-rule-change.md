@@ -155,6 +155,8 @@ Supply the review's `token` and the exact `reviewDigest` the person inspected. O
 
 Approval lasts 24 hours by default. Check `expiresAt`; an expired approved review reads as `EXPIRED` and cannot satisfy publish. Signing out does not end approval, but every approver's enabled membership and permissions are checked again at publish.
 
+Approving requires a current sign-in, and the approval records the account that gave it. At protected publish, DeviceChain checks that the same account still qualifies. Signing out leaves the approval in place. It stops counting when the account's sessions are all ended: the email is deleted and created again, the password or second factor is set or reset, the account is disabled, or an administrator signs it out everywhere. If that happens while the review is still awaiting other approvals, approve again to replace the earlier approval. Approvals recorded before v1.15 keep their earlier membership and permission check. During the v1.15 rollout, approving can be refused as unavailable, and publishing a protected profile on a v1.15 approval can return `REVIEW_UNAVAILABLE`, until every user-management pod runs v1.15. A refused publish publishes nothing and does not consume the review, so retry once the rollout has finished.
+
 ## Protect the profile {#protect-the-profile}
 
 In **Change review** → **Publish protection** → **Edit protection**, enable **Require an approved review to publish**. Set **Required approvals**, **Allow self-approval**, **Approval lifetime (hours)** and **Second-factor maximum age (minutes)**, then choose **Save protection**. Defaults are one approval, no self-approval, 24 hours and 15 minutes. Protection requires a published profile and eligible enabled active rules.
@@ -233,7 +235,7 @@ Run-time refusals store no review. An `INCONCLUSIVE` review is stored evidence t
 | Refusal | What to do |
 | --- | --- |
 | `REVIEW_REFUSED` | Read the refusal and correct the inputs, such as an invalid rule. |
-| `REVIEW_UNAVAILABLE` | Restore the comparison service or complete the upgrade; protected publishing also needs approver standing to be checked. |
+| `REVIEW_UNAVAILABLE` | Restore the comparison service or complete the upgrade; protected publishing also needs approver standing to be checked. During a rollout, retry after every user-management pod runs v1.15; see [Approve the review](#approve-the-review). |
 | `NO_BASELINE`, `PROFILE_NOT_PUBLISHED` | Publish the profile before reviewing or enabling protection. |
 | `RATE_LIMITED` | Wait until fewer than 60 reviews fall within the past hour. |
 | `CONFLICT` | Use a new `requestId` for different inputs. |

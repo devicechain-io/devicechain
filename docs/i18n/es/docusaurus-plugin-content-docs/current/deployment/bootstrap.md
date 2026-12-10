@@ -1739,6 +1739,8 @@ La métrica que muestra un servicio frenado por su límite es
 
 #### El intermediario de mensajes {#broker-sizing}
 
+Si proporcionas `nats_login_password_bcrypts`, o hashes de los inicios de sesión del broker de la Preview de MQTT 5 preparados, indica cadenas bcrypt completas: `$2a$`, `$2b$` o `$2y$`, un coste de `04` a `31` y 53 caracteres del alfabeto bcrypt después del último `$`. Los hashes que genera `dcctl` ya cumplen. Si un hash proporcionado no supera la validación, vuelve a calcular el hash de la contraseña de inicio de sesión existente antes de reintentar la instalación o la actualización.
+
 Cada servidor NATS solicita 500m de CPU y 768Mi de memoria, y tiene un límite de 4Gi de memoria. Su
 runtime de Go recibe un límite de memoria blando del 80% de ese valor (`GOMEMLIMIT`), así que
 recolecta con más intensidad antes de que el kernel lo detenga. Antes, los servidores no

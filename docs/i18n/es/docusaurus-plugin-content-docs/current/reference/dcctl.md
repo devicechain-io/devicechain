@@ -5295,7 +5295,7 @@ Export daily tenant event usage as CSV or JSON
 ### Synopsis
 
 Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. The default roster includes every registered tenant, including disabled
+range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
 when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
@@ -5355,6 +5355,9 @@ and the container image tag this binary deploys by default.
 
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
+
+The manifest: line of a released build shows the release artifact-list digest and the
+image count. An unstamped build reports none (not a release build).
 
 ```
 dcctl version [flags]

@@ -235,7 +235,14 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// and the CONCRETE bucket name separately. They differ for the caches and the
 	// lock, which are prefixed per instance and functional area; these two are
 	// already instance-global, so the two names coincide.
-	refreshKV, err := NatsManager.KeyValueStore(identity.RefreshBucket, identity.RefreshBucket, refreshTTL)
+	refreshBucket, err := NatsManager.KeyValueStore(identity.RefreshBucket, identity.RefreshBucket, refreshTTL)
+	if err != nil {
+		return err
+	}
+	// Sign-in records are read from the bucket's stream leader, so a sign-out holds on the
+	// next check even on replicated messaging, where a follower may not have applied it yet.
+	// Writes, and every other read, are the bucket's own.
+	refreshKV, err := NatsManager.KeyValueLeaderReads(identity.RefreshBucket, refreshBucket)
 	if err != nil {
 		return err
 	}

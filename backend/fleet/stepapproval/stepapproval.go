@@ -157,28 +157,17 @@ func Terms(s Step, eff settings.Effective) (approval.Terms, error) {
 // this rule would have built: one known action, that action's impact and approvers, and exactly one
 // instance. A digest-valid envelope that claims a weaker rule is refused, not trusted.
 //
-// It is then core/approval's Evaluate, with each approval standing only for the approval expiry
-// after it is given: the shorter of the expiry recorded in the terms and the effective one now, so
-// relaxing the setting never revives an approval (core's executor-step life is the ceiling). The
-// admission's deadline is no later than the end of any live approval on the envelope. That bound
-// may be earlier than the approvals actually counted need, never later.
+// It is then core/approval's Evaluate over the approvals that stand under the effective settings
+// now (see live): the terms carry settings-derived values, and the stricter of those and the
+// effective settings is what applies, so neither terms written under looser settings nor settings
+// relaxed since revive an approval. The admission's deadline is no later than the end of any live
+// approval on the envelope. That bound may be earlier than the approvals actually counted need,
+// never later.
 func Evaluate(env approval.Envelope, instance string, ans approval.Answers, eff settings.Effective, now time.Time) approval.Decision {
 	if detail := ruleMismatch(env.Terms); detail != "" {
 		return approval.Decision{Outcome: approval.Refuse, Code: approval.CodeInvalidEnvelope, Detail: detail}
 	}
-	life := eff.Get(settings.ApprovalExpiry)
-	if recorded := env.Terms.Expiry.ExpiresAt.Sub(env.Terms.Expiry.ApproveBy); recorded < life {
-		life = recorded
-	}
-	live := env
-	live.Approvals = nil
-	var ends []time.Time
-	for _, a := range env.Approvals {
-		if end := a.At.Add(life); now.Before(end) {
-			live.Approvals = append(live.Approvals, a)
-			ends = append(ends, end)
-		}
-	}
+	live, ends := live(env, eff, now)
 	req := approval.Request{
 		EffectKind:     env.Terms.Bounds.Kinds[0],
 		OriginClass:    control.ClassManual,
@@ -196,6 +185,45 @@ func Evaluate(env approval.Envelope, instance string, ans approval.Answers, eff 
 		}
 	}
 	return d
+}
+
+// Counted returns the approvals an admission by Evaluate rests on, the same envelope, answers,
+// settings and time given: core/approval's Counted over the approvals that stand under the
+// effective settings. A caller that records or consumes approvals records and consumes these.
+func Counted(env approval.Envelope, ans approval.Answers, eff settings.Effective, now time.Time) []approval.Approval {
+	if ruleMismatch(env.Terms) != "" {
+		return nil
+	}
+	live, _ := live(env, eff, now)
+	return approval.Counted(live, ans, now)
+}
+
+// live is env with only the approvals that stand under the effective settings at now, and when
+// each one ends. An approval stands for the shorter of the approval life recorded in the terms and
+// the effective one, was given within the effective approval wait of the request, and rests on a
+// second factor no older than the effective step-up age when it was given. Core checks the same
+// against the values the terms record; these are the effective settings, which a project may
+// have tightened since, and which a caller's terms cannot loosen.
+func live(env approval.Envelope, eff settings.Effective, now time.Time) (approval.Envelope, []time.Time) {
+	life := eff.Get(settings.ApprovalExpiry)
+	if recorded := env.Terms.Expiry.ExpiresAt.Sub(env.Terms.Expiry.ApproveBy); recorded < life {
+		life = recorded
+	}
+	approveBy := env.Terms.Expiry.RequestedAt.Add(eff.Get(settings.ApprovalWaitMax))
+	stepUpAge := eff.Get(settings.StepUpMaxAge)
+	out := env
+	out.Approvals = nil
+	var ends []time.Time
+	for _, a := range env.Approvals {
+		if a.At.After(approveBy) || (a.StepUpAt != nil && a.At.Sub(*a.StepUpAt) > stepUpAge) {
+			continue
+		}
+		if end := a.At.Add(life); now.Before(end) {
+			out.Approvals = append(out.Approvals, a)
+			ends = append(ends, end)
+		}
+	}
+	return out, ends
 }
 
 // ruleMismatch names the first way t differs from the terms this rule builds, or returns "" when

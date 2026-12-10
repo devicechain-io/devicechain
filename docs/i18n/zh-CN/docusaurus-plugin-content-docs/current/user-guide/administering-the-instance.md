@@ -102,6 +102,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 层级是租户所购买的套餐：该层级的每个租户所遵循的默认限额，以及这些租户可使用哪些 AI 模型。**Tenants → Tiers**（租户 → 层级）列出它们，每个层级包括彩色标签、名称、描述和所含租户的数量。
 
+使用 `dcctl usage export` 可导出每日事件用量及各租户的当前层级；参见[命令参考](../reference/dcctl.md#dcctl-usage-export)。清除租户之前请先导出计费历史，因为清除会删除其用量。
+
 <GuideShot id="admin-tiers" alt="Tiers 列表，共四行，每行都有拖动手柄：bronze（Bronze，入门套餐：争用时最先被卸载，AI 模型集合较少等，0 个租户）、gold（Gold，高级套餐：争用时最后被卸载，AI 模型集合最广等，0 个租户）、pilot（Pilot，限时评估：摄取上限较小，负载下最先被卸载，0 个租户）和 silver（Silver，标准套餐：平台的默认上限和授权，2 个租户）。每个层级标签有各自的颜色。右上角有“New tier”按钮。" />
 
 拖动某行的手柄可更改层级的列出顺序。该顺序仅用于展示：它不是排名，也不据此计算任何内容。**New tier**（新建层级）创建层级。定义层级本身不会改变任何东西；只有在租户以该层级创建或迁移到该层级之后才会生效。

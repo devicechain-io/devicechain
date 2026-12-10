@@ -77,6 +77,8 @@ A tenant connection refuses an identity that holds any system role, even if the 
 
 The email address on an identity is never updated from a provider's claims.
 
+Call `beginSsoLink` from the browser that will open the address it returns. The call sets an HttpOnly cookie that lasts ten minutes, and the provider's return links the account only in the browser holding it. A browser holds one link under way at a time: starting another replaces the binding, and the first link then returns with `link_browser_mismatch`. Opening the address in a different browser returns `link_browser_mismatch` without using the link up, so the browser that holds the binding can still complete it until it expires. Keep the password sign-in open until the link completes. If the callback answers HTTP 503 because it could not read the connection, retry the same return.
+
 ## Group-to-role mapping {#role-mapping}
 
 For a tenant connection, each sign-in recomputes the person's **managed** memberships in the connection's tenants: the connection's default roles, plus the role of every mapping whose group appears in the token's groups claim. No roles at all disables the managed membership; a missing one is created. Memberships an administrator made by hand are never touched, and neither are memberships managed by a different connection.
@@ -107,6 +109,8 @@ Each connection has a **session ceiling**: how long a sign-in through it may las
 - **Revoking** (`revokeSessions` in the admin API; the console has no button for it yet) ends every sign-in an identity has on every device, password and SSO, including MCP grants.
 - **Disabling or deleting a connection**, or unlinking an identity, ends the sessions that depended on it at their next exchange.
 
+An SSO sign-in and its login code belong to the specific external-account link they were made through. Unlinking ends the sign-ins made through that link, including sign-ins made before v1.15, and relinking the same or a different external account requires a new sign-in. A revoke before redemption invalidates a login code issued by an upgraded pod. APIs that check sign-in standing can refuse an ended sign-in before its token expires.
+
 ### Residual windows {#residual-windows}
 
 Ending a session stops *renewal*; it cannot recall a token already issued. After a sign-out, a revoke, an unlink or a connection disable, the **access token and the identity token already issued keep working until they expire: 15 minutes by default**, on the admin API as well. Deprovisioning someone at the provider without any DeviceChain action reaches DeviceChain only at their next sign-in or when the session ceiling ends the session, so the bound is the ceiling (12 hours by default) plus up to 15 minutes. There is no SCIM provisioning and no back-channel logout in this release. If that window is too long for a population, shorten the connection's ceiling, and use `revokeSessions` for an urgent departure.
@@ -124,6 +128,8 @@ Every part of the sign-in flow returns to this instance's public address, which 
 The public sign-in start is rate limited **per source address**, and that address is the last entry of `X-Forwarded-For`, or the connection's peer when there is none. If your load balancer or ingress replaces every client's address with its own (a cloud load balancer in its default mode source-NATs traffic), all your users share one allowance of five starts and then one every two seconds, and legitimate users are refused during a rush. Preserve the client address: `externalTrafficPolicy: Local` on the ingress controller's Service, or the load balancer's proxy protocol with the ingress configured to read it. A global limit and a bound on the sign-in state store hold regardless of the source, and when the store fills, starting a sign-in fails closed (see the `SsoStateStoreFull` alert in [Configure single sign-on](../guides/configuring-sso.md#alerts)) while password sign-in carries on.
 
 ## What is audited {#audit}
+
+A single sign-on link refused because it returned in the wrong browser records `sso_refused` against the account that started the link.
 
 The audit journal records connection create, update and delete, secret changes, domain add and remove, discovery approval, link and unlink, link approvals, each time a superuser bypasses a tenant's single-sign-on requirement, an instance connection's tenant entries, and each refusal with the address the provider asserted. Raw tokens and codes are never logged.
 

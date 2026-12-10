@@ -65,6 +65,8 @@ How devices reach the platform, and how the platform reaches back.
 | [LwM2M](../concepts/lwm2m.md) | ◐ | ◐ | ◐ |
 | [Inbound integrations](../guides/inbound-integrations.md) (LoRaWAN network server, webhook) | ○ | ◐ | ◐ |
 
+The MQTT 5 QoS 0 listener is Preview code and is not deployed in this release. Devices keep using the platform broker endpoint in the table. Leave the chart value `brokerAdmin.mqtt5Preview` at its default, `false`; it only sets up the broker-admin job's topology and does not deploy a listener.
+
 ### MQTT — the platform broker
 
 The default path, and the most complete one. The broker is the MQTT server built into NATS, so

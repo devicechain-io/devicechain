@@ -202,8 +202,8 @@ such list and refuses to approve anything. An approval cannot be edited or remov
 the same release again with the same digests changes nothing, with different digests it is
 refused. To start over, unenroll and enroll again. Re-enrolling keeps the approvals.
 
-Executors before 1.16 speak executor protocol 1, which has no approvals. An enrollment made by
-a 1.16 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
+Executors before 1.15 speak executor protocol 1, which has no approvals. An enrollment made by
+a 1.15 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
 and decides nothing; enroll the executor image of the same release. An enrollment's protocol
 never goes down, and an approval needs protocol 2: the cluster refuses a lower protocol. An
 earlier release's `dcctl executor enroll` is refused at the enrollment, but it may already have
@@ -230,10 +230,11 @@ once created.
 The executor checks the block after the release: a Bootstrap whose release is missing or not
 approved is refused as `ReleaseNotAllowed` first. It then refuses a Bootstrap with no block, or
 with a profile, size or area it does not know or a combination of areas the catalogue refuses, as
-`BootstrapInputInvalid`. It records the
+`BootstrapInputInvalid`. Every area resolved from the profile and `extraAreas` must also have an
+image in the approved release, or the request is refused as `BootstrapInputInvalid` too. It records the
 digest of the accepted choices in `status.inputDigest`, which never changes once written. A
 request may state the digest it expects in `spec.bootstrapDigest`; when that is the digest of
-other choices, the executor refuses it as `BootstrapDigestMismatch`. The order of `extraAreas`
+other choices, the executor refuses it as `BootstrapDigestMismatch`; `status.inputDigest` then gives the digest the executor computed for the submitted choices. The order of `extraAreas`
 does not change the digest. As with every action in this Preview, a request whose block is
 accepted still ends `NotExecutableInThisBuild`.
 
@@ -446,6 +447,16 @@ edit:
   made with `kubectl`.
 - `dcctl` compares the same fields against the declaration already in the cluster before it
   writes.
+
+### Recovery policy references {#recovery-references}
+
+`core.devicechain.io/v1` is served in Preview alongside `v1beta1`, which remains the storage version. Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery.escrowPolicyRef`. Each reference has a `name` and a `version` that identify a policy revision. The fields record references only. Install the updated Instance CRD and use the `dcctl` from this release before setting them: `dcctl` preserves the block when it rewrites the declaration, but the `dcctl` of the previous release refuses declaration writes, including those made during bootstrap and upgrade, when the declaration contains `spec.recovery`.
+
+### Provider inventory and adoption planning (Preview) {#provider-inventory}
+
+The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. Adoption planning understands the Instance's recorded release when it is the release the provider was built from, and the previous release's catalog (`v1.14.0`). The Preview exposes no executable actions.
+
+A request carries an identity token from the provider's configured issuer, and the identity needs a project grant such as `inventory:read` or `adoption:plan`. A token without a `sid` claim is refused with HTTP 401, including when a custom verifier's actor omits it. A grant names the identity's current incarnation, so grant access again after the account is deleted and re-created, disabled and re-enabled, signed out everywhere, or has its password or second factor set or reset. A token issued before the change keeps its earlier incarnation and works until it expires.
 
 ### Reading the OPERATION column {#phase}
 

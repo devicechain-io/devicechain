@@ -144,7 +144,7 @@ dcctl executor releases allow --kube-context prod
 批准不可编辑或删除：以相同摘要再次批准同一版本不会有任何变化，摘要不同则会被拒绝。
 如需重新开始，请先注销再重新注册。重新注册会保留已有的批准。
 
-1.16 之前的执行器使用执行器协议 1，该协议没有批准机制。由 1.16 `dcctl` 创建的注册声明协议 2，
+1.15 之前的执行器使用执行器协议 1，该协议没有批准机制。由 1.15 `dcctl` 创建的注册声明协议 2，
 因此较旧的执行器镜像会将其报告为 `ProtocolUnsupported`，且不作任何裁决；请注册同一版本的执行器镜像。
 注册的协议版本只升不降，且批准要求协议 2：集群会拒绝更低的协议。较早版本的 `dcctl executor enroll`
 会在注册处被拒绝，但它可能已经把执行器指向了自己的镜像，该镜像随后会报告 `ProtocolUnsupported`；
@@ -168,9 +168,9 @@ Bootstrap 请求在一个封闭的块 `spec.bootstrap` 中声明它将安装的�
 
 执行器在检查版本之后才检查该块：版本缺失或未获批准的 Bootstrap 会先以 `ReleaseNotAllowed` 被拒绝。
 随后，对于没有该块，或包含执行器不认识的 profile、size 或区域，或包含目录拒绝的区域组合的 Bootstrap，
-执行器会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
+执行器会以 `BootstrapInputInvalid` 拒绝。如果根据 profile 和 `extraAreas` 解析出的任一区域在已批准的版本中没有镜像，同样会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
 一经写入便不再更改。请求可以在 `spec.bootstrapDigest` 中声明其期望的摘要；当该摘要对应的是其他选项时，
-执行器会以 `BootstrapDigestMismatch` 拒绝。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
+执行器会以 `BootstrapDigestMismatch` 拒绝，此时 `status.inputDigest` 给出执行器针对所提交选项计算出的摘要。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
 块被接受的请求仍以 `NotExecutableInThisBuild` 结束。
 
 ### 执行器指标 {#executor-metrics}
@@ -329,6 +329,16 @@ kubectl --context <kube-context> get instance <id> -o yaml
 
 - CRD 通过验证表达式携带规则，因此 API 服务器会拒绝用 `kubectl` 进行的手动编辑。
 - `dcctl` 写入前，会将同样的字段与集群内已有声明比较。
+
+### 恢复策略引用 {#recovery-references}
+
+`core.devicechain.io/v1` 以预览形式与 `v1beta1` 一同提供服务，`v1beta1` 仍是存储版本。两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
+
+### 提供方清单与纳管规划（预览）{#provider-inventory}
+
+项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。纳管规划能够理解 Instance 所记录的版本（当它是该提供方构建所基于的版本时）以及上一版本的目录（`v1.14.0`）。该预览不提供可执行的操作。
+
+请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 
 ### 读取 OPERATION 列 {#phase}
 

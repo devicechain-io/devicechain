@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
 	dctest "github.com/devicechain-io/dc-microservice/test"
@@ -49,6 +50,15 @@ func (h *hookKV) Get(key string) (nats.KeyValueEntry, error) {
 		return nil, h.failGet
 	}
 	return h.KeyValue.Get(key)
+}
+
+// LeaderGet is Get through the wrapped store's leader read, so a hookKV installed as the
+// session store fails a sign-in read the same way.
+func (h *hookKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	if h.failGet != nil {
+		return nil, h.failGet
+	}
+	return leaderGetOf(h.KeyValue, key)
 }
 
 func (h *hookKV) Update(key string, value []byte, last uint64) (uint64, error) {
@@ -87,7 +97,11 @@ func jetStreamBucket(t *testing.T, name string) nats.KeyValue {
 	require.NoError(t, err)
 	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: name, TTL: MfaChallengeTTL})
 	require.NoError(t, err)
-	return bucket
+	// Wrapped as the service wraps its session bucket, so one used as that store reads its
+	// sign-ins from the leader; for any other bucket the wrapper changes nothing.
+	lr, err := messaging.NewLeaderReadKV(js, bucket)
+	require.NoError(t, err)
+	return lr
 }
 
 // recordingMfaMetrics counts what the flow reports.

@@ -94,7 +94,7 @@ type AreaName string
 // Conditions may change independently of the terminal verdict so their observation
 // and transition timestamps can be maintained without rewriting the decision.
 // +kubebuilder:validation:XValidation:rule="has(self.phase)",message="status requires phase"
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.phase) || !(oldSelf.phase in ['Refused', 'Succeeded', 'Failed']) || (self.phase == oldSelf.phase && has(self.reason) == has(oldSelf.reason) && (!has(oldSelf.reason) || self.reason == oldSelf.reason) && has(self.message) == has(oldSelf.message) && (!has(oldSelf.message) || self.message == oldSelf.message) && has(self.decidedAt) == has(oldSelf.decidedAt) && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt))",message="terminal verdict is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.phase) || !(oldSelf.phase in ['Refused', 'Succeeded', 'Failed']) || (self.phase == oldSelf.phase && has(self.reason) == has(oldSelf.reason) && (!has(oldSelf.reason) || self.reason == oldSelf.reason) && has(self.message) == has(oldSelf.message) && (!has(oldSelf.message) || self.message == oldSelf.message) && has(self.decidedAt) == has(oldSelf.decidedAt) && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt) && has(self.inputDigest) == has(oldSelf.inputDigest) && (!has(oldSelf.inputDigest) || self.inputDigest == oldSelf.inputDigest))",message="terminal verdict is immutable"
 type InstanceOperationStatus struct {
 	// +kubebuilder:validation:Required
 	Phase OperationPhase `json:"phase"`
@@ -130,8 +130,15 @@ const OperationConditionDecided = "Decided"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.phase) || !(oldSelf.status.phase in ['Refused', 'Succeeded', 'Failed']) || (has(self.status) && has(self.status.phase))",message="terminal status cannot be removed"
-// Checked on the whole object, not on status, so replacing or removing status cannot drop it.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.inputDigest) || (has(self.status) && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)",message="status.inputDigest is immutable once recorded"
+// A transition rule: it refuses recording a digest on a request without a block, and leaves one
+// that an earlier definition admitted to the immutability rule above rather than trap its request.
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap) || (has(oldSelf.status) && has(oldSelf.status.inputDigest))",message="status.inputDigest is the digest of spec.bootstrap, so it needs one"
+
+// InstanceOperation is one request to the enrolled executor (install, bootstrap, upgrade or
+// teardown of an instance) and, in status, the executor's decision on it. The input digest rules
+// are checked on the whole object rather than on status, so replacing or removing status cannot
+// drop a recorded digest, and a digest is never recorded on a request that has no Bootstrap block.
 type InstanceOperation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

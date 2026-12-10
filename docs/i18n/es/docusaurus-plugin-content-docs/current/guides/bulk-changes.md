@@ -132,6 +132,8 @@ dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT
 
 El archivo se escribe en `--out` solo cuando ha llegado completo y nombra su tenant y ese cambio; una descarga fallida o interrumpida deja `--out` como estaba. `EVIDENCE_BUSY` significa que la instancia ya está preparando otras exportaciones; vuelva a intentarlo en breve. **still upgrading; retry** significa que la solicitud llegó a una réplica que todavía no sirve evidencia.
 
+La comprobación de la exportación y la descarga exigen que el inicio de sesión del que procede tu token siga abierto, y la descarga lo comprueba de nuevo antes de enviar el archivo. En cuanto cierras la sesión, o se terminan las sesiones de tu cuenta, se rechaza toda comprobación o descarga hecha con un token de ese inicio de sesión, aunque el token aún no haya caducado. Vuelve a iniciar sesión con una membresía y unos permisos que cumplan los requisitos.
+
 **Un auditor verifica**, con el documento de confianza y el ID del emisor del operador y el tenant al que debe pertenecer el archivo:
 
 ```bash

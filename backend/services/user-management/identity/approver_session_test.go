@@ -270,12 +270,12 @@ type countingApproverKV struct {
 	cancel   context.CancelFunc
 }
 
-func (kv *countingApproverKV) Get(key string) (nats.KeyValueEntry, error) {
+func (kv *countingApproverKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
 	kv.gets++
 	if kv.cancel != nil && kv.gets == kv.cancelAt {
 		kv.cancel()
 	}
-	return kv.KeyValue.Get(key)
+	return leaderGetOf(kv.KeyValue, key)
 }
 
 func TestApproverSessionReadsStopOnCancellation(t *testing.T) {

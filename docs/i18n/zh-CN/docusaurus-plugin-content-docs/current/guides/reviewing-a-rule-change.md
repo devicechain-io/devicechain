@@ -155,6 +155,8 @@ mutation ApproveReview($token: String!, $digest: String!) {
 
 批准有效期默认为 24 小时。请检查 `expiresAt`；过期的已批准审查在读取时显示为 `EXPIRED`，不能满足发布要求。退出登录不会终止批准，但发布时会再次检查每位批准者已启用的成员资格和权限。
 
+批准需要当前有效的登录会话，批准会记录给出批准的账户。受保护发布时，DeviceChain 会检查同一账户是否仍然符合条件。退出登录不会使批准失效。当该账户的所有会话被终止时，批准不再有效：邮箱被删除后重新创建、密码或第二因素被设置或重置、账户被禁用，或管理员将其从所有位置注销。如果在审查仍等待其他批准时发生这种情况，请再次批准以取代之前的批准。v1.15 之前记录的批准仍按以前的成员资格和权限方式检查。在升级到 v1.15 期间，在所有 user-management Pod 都运行 v1.15 之前，批准可能被拒绝并提示不可用，使用 v1.15 批准发布受保护的配置文件也可能返回 `REVIEW_UNAVAILABLE`。被拒绝的发布不会发布任何内容，也不会消耗审查，因此请在部署完成后重试。
+
 ## 保护配置文件 {#protect-the-profile}
 
 在 **Change review** → **Publish protection** → **Edit protection** 中启用 **Require an approved review to publish**。设置 **Required approvals**、**Allow self-approval**、**Approval lifetime (hours)** 和 **Second-factor maximum age (minutes)**，然后选择 **Save protection**。默认值为一次批准、不允许自行批准、24 小时和 15 分钟。保护要求配置文件已发布，且活动版本中已启用的规则符合条件。
@@ -233,7 +235,7 @@ mutation RollBackProtectedProfile($token: String!, $version: Int!, $reason: Stri
 | 拒绝代码 | 处理方法 |
 | --- | --- |
 | `REVIEW_REFUSED` | 阅读拒绝原因并修正输入，例如无效规则。 |
-| `REVIEW_UNAVAILABLE` | 恢复对比服务或完成升级；受保护发布还要求能够检查批准者资格。 |
+| `REVIEW_UNAVAILABLE` | 恢复对比服务或完成升级；受保护发布还要求能够检查批准者资格。升级期间，请在所有 user-management Pod 都运行 v1.15 后重试；参见[批准审查](#approve-the-review)。 |
 | `NO_BASELINE`、`PROFILE_NOT_PUBLISHED` | 先发布配置文件，再审查或启用保护。 |
 | `RATE_LIMITED` | 等待过去一小时的审查数少于 60。 |
 | `CONFLICT` | 为不同输入使用新的 `requestId`。 |

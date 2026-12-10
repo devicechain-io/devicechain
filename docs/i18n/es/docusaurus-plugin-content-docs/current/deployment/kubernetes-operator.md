@@ -214,8 +214,8 @@ eliminar: aprobar de nuevo la misma versión con los mismos digests no cambia na
 digests distintos se rechaza. Para empezar de cero, cancela el registro y vuelve a registrar.
 Volver a registrar conserva las aprobaciones.
 
-Los ejecutores anteriores a 1.16 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
-Un registro hecho con un `dcctl` 1.16 declara el protocolo 2, así que una imagen de ejecutor
+Los ejecutores anteriores a 1.15 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
+Un registro hecho con un `dcctl` 1.15 declara el protocolo 2, así que una imagen de ejecutor
 anterior lo marca `ProtocolUnsupported` y no decide nada; registra la imagen de ejecutor de la
 misma versión. El protocolo de un registro nunca baja, y una aprobación requiere el protocolo 2:
 el clúster rechaza un protocolo menor. El `dcctl executor enroll` de una versión anterior es
@@ -243,10 +243,11 @@ la solicitud, no se puede cambiar una vez creado.
 El ejecutor comprueba el bloque después de la versión: un Bootstrap cuya versión falta o no está
 aprobada se rechaza primero como `ReleaseNotAllowed`. Después rechaza como `BootstrapInputInvalid`
 un Bootstrap sin bloque, o con un perfil, un tamaño o un área que no conoce, o una combinación de
-áreas que el catálogo rechaza. Registra el
+áreas que el catálogo rechaza. También rechaza como `BootstrapInputInvalid` la solicitud en la que algún área
+resuelta a partir del perfil y de `extraAreas` no tenga imagen en la versión aprobada. Registra el
 digest de las opciones aceptadas en `status.inputDigest`, que no cambia una vez escrito. Una
 solicitud puede declarar el digest que espera en `spec.bootstrapDigest`; cuando es el digest de
-otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`. El orden de `extraAreas`
+otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`; entonces `status.inputDigest` contiene el digest que el ejecutor calculó para las opciones enviadas. El orden de `extraAreas`
 no cambia el digest. Como con toda acción en esta Preview, una solicitud cuyo bloque se acepta
 sigue terminando `NotExecutableInThisBuild`.
 
@@ -468,6 +469,16 @@ capas rechazan esa edición:
   rechaza una edición a mano hecha con `kubectl`.
 - `dcctl` compara esos mismos campos con la declaración que ya está en el clúster antes de
   escribir.
+
+### Referencias de políticas de recuperación {#recovery-references}
+
+`core.devicechain.io/v1` se sirve en Preview junto con `v1beta1`, que sigue siendo la versión de almacenamiento. Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
+
+### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
+
+El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción de solo observación. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos. La planificación de adopción entiende la versión registrada de la Instance cuando es la versión con la que se compiló el proveedor, y el catálogo de la versión anterior (`v1.14.0`). La Preview no expone acciones ejecutables.
+
+Una solicitud lleva un token de identidad del emisor configurado del proveedor, y la identidad necesita un permiso de proyecto como `inventory:read` o `adoption:plan`. Un token sin la reclamación `sid` se rechaza con HTTP 401, también cuando el actor de un verificador personalizado la omite. Un permiso indica la encarnación actual de la identidad, así que vuelve a conceder el acceso después de que la cuenta se elimine y se vuelva a crear, se deshabilite y se rehabilite, se cierren todas sus sesiones o se establezca o restablezca su contraseña o su segundo factor. Un token emitido antes del cambio conserva su encarnación anterior y funciona hasta que caduca.
 
 ### Leer la columna OPERATION {#phase}
 

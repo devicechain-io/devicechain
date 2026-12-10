@@ -1534,8 +1534,8 @@ jobs:
   # ---------------------------------------------------------------------------
   #
   # 🔴 SKIPPED ON A PULL REQUEST THAT CANNOT REACH THEM, and only then. Both migrations jobs run
-  # hack/migration-diff.sh verify, which compiles three Go roots (migrationdiff, core ./rdb/...,
-  # cli ./bootstrap) and builds the operand image. discover's `migrations` output is false only
+  # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
+  # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
   # (hack/ci-select.py MIGRATION_ROOTS). Anything that runs everything — push, a go.mod, hack/,
   # .github/, an unknown path, a selection error — runs them. ci-complete accepts the skip only

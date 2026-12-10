@@ -155,6 +155,8 @@ Proporciona el `token` de la revisión y el `reviewDigest` exacto que esa person
 
 La aprobación dura 24 horas por defecto. Comprueba `expiresAt`; una revisión aprobada caducada se muestra como `EXPIRED` al consultar y no cumple el requisito para publicar. Cerrar sesión no termina la aprobación, pero al publicar se comprueban de nuevo la membresía habilitada y los permisos de cada aprobador.
 
+Aprobar exige un inicio de sesión vigente, y la aprobación registra la cuenta que la dio. Al publicar con protección, DeviceChain comprueba que esa misma cuenta sigue cumpliendo los requisitos. Cerrar la sesión no anula la aprobación. Deja de contar cuando se terminan todas las sesiones de la cuenta: se elimina el correo y se vuelve a crear, se establece o restablece la contraseña o el segundo factor, se deshabilita la cuenta o un administrador cierra todas sus sesiones. Si eso ocurre mientras la revisión aún espera otras aprobaciones, aprueba de nuevo para sustituir la aprobación anterior. Las aprobaciones registradas antes de v1.15 conservan su comprobación anterior de membresía y permisos. Durante la actualización a v1.15, aprobar puede rechazarse como no disponible, y publicar un perfil protegido con una aprobación de v1.15 puede devolver `REVIEW_UNAVAILABLE`, hasta que todos los pods de user-management ejecuten v1.15. Una publicación rechazada no publica nada y no consume la revisión, así que repítela cuando termine el despliegue.
+
 ## Protege el perfil {#protect-the-profile}
 
 En **Change review** → **Publish protection** → **Edit protection**, activa **Require an approved review to publish**. Configura **Required approvals**, **Allow self-approval**, **Approval lifetime (hours)** y **Second-factor maximum age (minutes)**, y elige **Save protection**. Los valores predeterminados son una aprobación, sin autoaprobación, 24 horas y 15 minutos. La protección exige un perfil publicado y reglas activas habilitadas elegibles.
@@ -233,7 +235,7 @@ Los rechazos en tiempo de ejecución no almacenan una revisión. Una revisión `
 | Rechazo | Qué hacer |
 | --- | --- |
 | `REVIEW_REFUSED` | Lee el rechazo y corrige la entrada, como una regla no válida. |
-| `REVIEW_UNAVAILABLE` | Restablece el servicio de comparación o completa la actualización; publicar con protección también exige poder comprobar los requisitos de los aprobadores. |
+| `REVIEW_UNAVAILABLE` | Restablece el servicio de comparación o completa la actualización; publicar con protección también exige poder comprobar los requisitos de los aprobadores. Durante una actualización, reintenta cuando todos los pods de user-management ejecuten v1.15; consulta [Aprobar la revisión](#approve-the-review). |
 | `NO_BASELINE`, `PROFILE_NOT_PUBLISHED` | Publica el perfil antes de revisar o activar la protección. |
 | `RATE_LIMITED` | Espera a que haya menos de 60 revisiones en la última hora. |
 | `CONFLICT` | Usa un `requestId` nuevo para entradas distintas. |

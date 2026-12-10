@@ -277,6 +277,13 @@ func (f *faultyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return f.KeyValue.Get(key)
 }
 
+func (f *faultyKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	if f.failGet && strings.HasPrefix(key, f.prefix) {
+		return nil, errStoreDown
+	}
+	return leaderGetOf(f.KeyValue, key)
+}
+
 func (f *faultyKV) Delete(key string, opts ...nats.DeleteOpt) error {
 	if f.failDelete && strings.HasPrefix(key, f.prefix) {
 		return errStoreDown
