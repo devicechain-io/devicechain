@@ -86,11 +86,15 @@ func TestIntegrationAnalyticsGenerationConcurrentReconcilers(t *testing.T) {
 			}
 			// Observe real contention, rather than assuming that starting a
 			// goroutine means it reached the lock before the first was released.
+			// The waiter polls pg_try_advisory_lock rather than queueing in pg_locks, so the
+			// evidence is a session other than the holder's whose last statement was that poll.
 			key := uint64(rdb.AdvisoryLockKey(analyticsLockName))
 			require.Eventually(t, func() bool {
 				var waiting int64
-				err := db.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
-					AND classid = ? AND objid = ? AND objsubid = 1 AND NOT granted`,
+				err := db.Raw(`SELECT count(*) FROM pg_stat_activity a
+					WHERE a.datname = current_database() AND a.query = 'SELECT pg_try_advisory_lock($1)'
+					AND a.pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+						AND classid = ? AND objid = ? AND objsubid = 1 AND granted)`,
 					int64(key>>32), int64(key&0xffffffff)).Scan(&waiting).Error
 				return err == nil && waiting > 0
 			}, 5*time.Second, 10*time.Millisecond, "the competing reconciler must wait on the production lock")

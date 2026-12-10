@@ -427,6 +427,18 @@ func (f *grantFixture) advisory(granted bool) int64 {
 	return n
 }
 
+// advisoryPolling counts the instance role's sessions waiting for an advisory lock. A waiter
+// polls pg_try_advisory_lock instead of queueing in pg_locks, so a waiter is a session whose last
+// statement was that poll and that holds no advisory lock.
+func (f *grantFixture) advisoryPolling() int64 {
+	var n int64
+	require.NoError(f.t, f.super.Raw(`SELECT count(*) FROM pg_stat_activity a
+		WHERE a.usename = ? AND a.datname = ? AND a.query = 'SELECT pg_try_advisory_lock($1)'
+		AND a.pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted)`,
+		f.instance, f.instance).Scan(&n).Error)
+	return n
+}
+
 func (f *grantFixture) eventually(what string, cond func() bool) {
 	f.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -485,7 +497,7 @@ func TestAnOwnerModePodAlongsideTheJobAndAVerifyOnlyPod(t *testing.T) {
 			releaseJob, job = f.pausedUpgrade(newer)
 			require.EqualValues(t, 1, f.advisory(true), "premise: the job holds the migration lock")
 			go func() { oldDone <- old.ExecuteInitialize(context.Background()) }()
-			f.eventually("the old pod waits on the migration lock", func() bool { return f.advisory(false) == 1 })
+			f.eventually("the old pod waits on the migration lock", func() bool { return f.advisoryPolling() == 1 })
 		} else {
 			// Hold the migration table so the old pod, once inside the lock, stops at the chain.
 			holder := fxOpen(t, f.host, f.port, "postgres", "postgres", f.instance).Begin()
@@ -500,7 +512,7 @@ func TestAnOwnerModePodAlongsideTheJobAndAVerifyOnlyPod(t *testing.T) {
 			jobDone := make(chan error, 1)
 			go func() { jobDone <- m.RunMigrate(context.Background()) }()
 			job = jobDone
-			f.eventually("the job waits on the migration lock", func() bool { return f.advisory(false) == 1 })
+			f.eventually("the job waits on the migration lock", func() bool { return f.advisoryPolling() == 1 })
 		}
 
 		// The new verify-only pod starts while both are in flight, and waits.

@@ -77,6 +77,21 @@ func advisoryWait(t *testing.T, db *gorm.DB, key int64, granted bool, want int64
 	}, 5*time.Second, 10*time.Millisecond, "unexpected pg_locks rows for key %d, granted=%v", key, granted)
 }
 
+// advisoryStillWaiting asserts a migrator is waiting for a lock its peer holds. A waiter polls
+// pg_try_advisory_lock and never queues in pg_locks, so the evidence is that it has not finished
+// after several polls, while the holder still holds the lock and no session queues for it.
+func advisoryStillWaiting(t *testing.T, observer *gorm.DB, key int64, done <-chan advisoryResult) {
+	t.Helper()
+	time.Sleep(3 * advisoryPollMax / 2)
+	select {
+	case r := <-done:
+		t.Fatalf("the waiter finished while its peer held the lock: %v", r.err)
+	default:
+	}
+	require.EqualValues(t, 1, advisoryRows(t, observer, key, true))
+	require.Zero(t, advisoryRows(t, observer, key, false), "a waiter queued in a blocking pg_advisory_lock")
+}
+
 type advisoryResult struct {
 	ran bool
 	err error
@@ -281,7 +296,7 @@ func TestMigrationStartupAdvisoryLockPostgresContention(t *testing.T) {
 	first := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
 	advisoryEntered(t, entered)
 	second := advisoryRun(t, func() advisoryResult { return advisoryResult{err: b.ExecuteInitialize(ctx)} })
-	advisoryWait(t, observer, key, false, 1)
+	advisoryStillWaiting(t, observer, key, second)
 	require.EqualValues(t, 1, advisoryRows(t, observer, key, true))
 	releaseOnce.Do(func() { close(release) })
 	require.NoError(t, advisoryDone(t, first).err)
@@ -311,7 +326,7 @@ func TestMigrationStartupAdvisoryLockPostgresCancelledWaiter(t *testing.T) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	second := advisoryRun(t, func() advisoryResult { return advisoryResult{err: b.ExecuteInitialize(waitCtx)} })
-	advisoryWait(t, observer, key, false, 1)
+	advisoryStillWaiting(t, observer, key, second)
 	cancel()
 	start := time.Now()
 	require.Error(t, advisoryDone(t, second).err)

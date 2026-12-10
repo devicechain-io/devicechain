@@ -103,8 +103,8 @@ func TestAnalyticsOwnershipStopsReconciliation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db, mock := analyticsOwnershipDB(t)
 			key := rdb.AdvisoryLockKey(analyticsLockName)
-			mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_lock($1)")).
-				WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_try_advisory_lock($1)")).
+				WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
 			mock.ExpectQuery(`SELECT generation FROM "event-management".analytics_surface_generation WHERE id = 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"generation"}).AddRow(0))
 			// The existing identity-function refresh precedes view inspection.
