@@ -89,6 +89,20 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 			http.Error(w, "subject "+req.Subject+" is an area-bound caller and mints only through the area-bound endpoint", http.StatusForbidden)
 			return
 		}
+		// Nor does it mint the fleet manager's question about a sign-in, under that caller's name or
+		// any other: the admin plane answers identitySessionStanding to the fleet manager's token,
+		// so one minted from the secret every peer service holds would let any of them ask it. The
+		// fleet manager is issued its token by no shared-secret path.
+		if strings.EqualFold(req.Subject, auth.FleetManagerCaller) {
+			http.Error(w, "subject "+req.Subject+" is not minted through the shared secret", http.StatusForbidden)
+			return
+		}
+		for _, a := range req.Authorities {
+			if strings.EqualFold(a, string(auth.IdentitySessionStanding)) {
+				http.Error(w, "authority "+a+" is not minted through the shared secret", http.StatusForbidden)
+				return
+			}
+		}
 		// Reject unknown authorities up front so a typo (e.g. "device:raed") fails
 		// fast here rather than opaquely at the callee's gate. AuthorityAll ("*")
 		// passes this shape check and is judged by the ceiling below.

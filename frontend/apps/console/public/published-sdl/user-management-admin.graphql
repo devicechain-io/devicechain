@@ -1694,6 +1694,26 @@ type SsoLinkRequest {
     manualMemberships: [String!]!
 }
 
+"""(Preview: may change in a minor release.) A person named by a sign-in name and the sign-in an identity token belongs to."""
+input IdentitySessionInput {
+    """(Preview: may change in a minor release.) The person's sign-in name, as the identity token's subject carries it."""
+    principal: String!
+    """(Preview: may change in a minor release.) The sign-in the identity token belongs to (its "sid" claim). Empty or malformed never qualifies."""
+    sid: String!
+}
+
+"""(Preview: may change in a minor release.) A sign-in's current standing on this instance."""
+type IdentitySessionStanding {
+    """(Preview: may change in a minor release.) The requested person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The requested sign-in, as it was asked."""
+    sid: String!
+    """(Preview: may change in a minor release.) Whether the sign-in is still open for the enabled identity that holds this sign-in name now, and was started since that identity's sessions were last all ended."""
+    qualifies: Boolean!
+    """(Preview: may change in a minor release.) An opaque value naming the identity that holds this sign-in, as it stands now; null unless the sign-in qualifies. It changes when the identity's sessions are all ended (its email deleted and re-created, its password or second factor set or reset, a disable, or an administrator signing it out everywhere), and not when the person signs out."""
+    incarnation: String
+}
+
 """
 Read operations of the instance administration API. This API takes an identity token, not
 a tenant access token, and each operation additionally requires the authority named in its
@@ -1704,6 +1724,20 @@ type Query {
     """Liveness check. Always returns the string "pong"."""
     # Liveness placeholder.
     ping: String!
+    """
+    (Preview: may change in a minor release.) Service-only: whether each sign-in is still one
+    its identity token could be used under. A pair qualifies only while the sign-in is open
+    (not signed out or expired, and a single sign-on still stands on its connection), and the
+    identity holding the sign-in name now is enabled and is the one the sign-in was started
+    for: its sessions have not all been ended since. It checks no tenant, membership or
+    authority. Each pair is answered once, in the order first asked. Answers only the fleet
+    manager's own service token, sending exactly the document it was given; every other
+    caller is refused.
+    """
+    identitySessionStanding(
+        """(Preview: may change in a minor release.) The sign-ins to check, 1 to 10."""
+        sessions: [IdentitySessionInput!]!
+    ): [IdentitySessionStanding!]!
     """
     The names of the functional areas deployed on this instance, so a client can tell a
     feature that was never deployed from a server that is failing. It reports what the

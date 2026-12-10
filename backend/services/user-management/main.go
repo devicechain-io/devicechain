@@ -620,8 +620,7 @@ func registerAdminHandler() {
 		graphql.ContextAdminKey:    AdminService,
 		graphql.ContextAdminSsoKey: IdentityManager,
 	}
-	adminSchema := gqlcore.MustParseSchema(graphql.AdminSchemaContent, &graphql.AdminResolver{})
-	Microservice.Mux().Handle("/admin/graphql", gqlcore.NewAdminHttpHandler(adminSchema, adminProviders, Microservice.Readiness))
+	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
 
 // registerSettingsHandler parses the settings schema and registers its

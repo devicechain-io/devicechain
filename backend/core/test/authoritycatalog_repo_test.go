@@ -27,6 +27,12 @@ var authorityExemptions = []authorityExemption{
 		Reason: "derived under act:rules; the rule-changeset proposal mutation is not in this release"},
 	{Authority: string(auth.RolloutPropose), Kind: "future",
 		Reason: "derived under act:updates; the rollout proposal mutation is not in this release"},
+	// The share-link pair is reserved to dashboard-management's service token and read by
+	// sharelink.Peer, which compares the token's authorities itself.
+	{Authority: string(auth.MemberVerify), Kind: "issued-only",
+		Reason: "reserved to dashboard-management's service token; sharelink.Peer reads it"},
+	{Authority: string(auth.ShareLinkRead), Kind: "issued-only",
+		Reason: "reserved to dashboard-management's service token; sharelink.Peer reads it"},
 	{Authority: string(auth.AnnotationPropose), Kind: "future",
 		Reason: "derived under act:annotate; the assistant-annotation proposal mutation is not in this release"},
 }
@@ -50,7 +56,8 @@ func scanWorkspaceAuthorityChecks(t *testing.T) *authorityCatalogScan {
 }
 
 // declaredAuthorities is the vocabulary as core/auth serves it (the grantable authorities,
-// without the super-authority) plus the proposal authorities, which are known but derived.
+// without the super-authority) plus the proposal authorities, which are known but derived,
+// and the authorities reserved to service tokens.
 func declaredAuthorities(t *testing.T, constants map[string]string) []string {
 	t.Helper()
 	var out []string
@@ -59,6 +66,7 @@ func declaredAuthorities(t *testing.T, constants map[string]string) []string {
 			out = append(out, a)
 		}
 	}
+	out = append(out, auth.ReservedServiceAuthorities()...)
 	for _, v := range constants {
 		if auth.IsProposalAuthority(v) {
 			out = append(out, v)

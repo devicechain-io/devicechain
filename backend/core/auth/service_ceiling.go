@@ -42,6 +42,11 @@ const UnknownCallerLabel = "other"
 // guard in core/test requires exact agreement in both directions. It is unexported so
 // no code can widen a ceiling at run time; read it through ServiceCallerNames,
 // ServiceCeiling and CheckServiceCeiling.
+//
+// "fleet-manager" (FleetManagerCaller) is staged one release ahead of its first mint site, so
+// a user-management one release older than the fleet manager that mints it already admits
+// the grant. That mint site is not the shared-secret endpoint, which refuses this subject and
+// its authority outright: every peer service holds that secret.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
@@ -52,6 +57,7 @@ var serviceCallers = map[string][]Authority{
 	"event-management":        {DeviceRead, TenantRead},
 	"event-processing":        {CommandWrite, TenantRead, DeviceRead, AIInfer},
 	"event-sources":           {DeviceRead, TenantRead, StateRead, CommandWake, CommandClaim},
+	"fleet-manager":           {IdentitySessionStanding},
 	"lwm2m-ingest":            {DeviceRead, DeviceWrite, StateRead, TenantRead, CommandRead, CommandClaim, CommandPark},
 	"notification-management": {TenantRead, AlarmRead},
 	"outbound-connectors":     {TenantRead, CommandClaim, DeviceRead},
