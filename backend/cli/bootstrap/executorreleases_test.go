@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
@@ -239,18 +240,20 @@ func TestAllowExecutorReleaseConflictIsAnError(t *testing.T) {
 	}
 }
 
-// The old-definition hint follows only a refusal of the field itself, never a conflict or a
-// permission error.
+// The old-definition hint follows only strict validation refusing the field itself, never a
+// conflict, a permission error or a rule of the current definition such as the approval cap.
 func TestAllowExecutorReleaseHintsAnOldDefinitionOnlyWhenTheFieldIsRefused(t *testing.T) {
 	gr := schema.GroupResource{Group: "core.devicechain.io", Resource: "executorenrollments"}
 	for name, tc := range map[string]struct {
 		err  error
 		hint bool
 	}{
-		"conflict":  {apierrors.NewConflict(gr, "cluster", errors.New("modified")), false},
-		"forbidden": {apierrors.NewForbidden(gr, "cluster", errors.New("no")), false},
-		"unknown":   {apierrors.NewBadRequest(`unknown field "spec.approvedReleases"`), true},
-		"invalid":   {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", nil), true},
+		"conflict":    {apierrors.NewConflict(gr, "cluster", errors.New("modified")), false},
+		"forbidden":   {apierrors.NewForbidden(gr, "cluster", errors.New("no")), false},
+		"unknown":     {apierrors.NewBadRequest(`unknown field "spec.approvedReleases"`), true},
+		"invalid":     {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", nil), false},
+		"too many":    {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", field.ErrorList{field.TooMany(field.NewPath("spec", "approvedReleases"), 33, 32)}), false},
+		"bad request": {apierrors.NewBadRequest("the body could not be decoded"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stampRelease(t, testReleaseManifest("v1.16.0", 'a'))

@@ -114,8 +114,20 @@ func TestReEnrollKeepsApprovalsAndTheProtocolNeverGoesDownOnAnAPIServer(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A cluster an earlier release enrolled at protocol 1 is re-enrolled in place at protocol 2...
+	old := operatorconfig.EnrollmentInput{Owner: "ops", ProtocolVersion: 1}
+	if err := enrollOnAPIServer(t, dyn, mapper, executorTestImage(), old); err != nil {
+		t.Fatalf("enroll at protocol 1: %v", err)
+	}
 	if err := enrollOnAPIServer(t, dyn, mapper, executorTestImage(), executorEnrollmentInput("ops")); err != nil {
-		t.Fatal(err)
+		t.Fatalf("re-enroll at protocol 2: %v", err)
+	}
+	// ...and from there the protocol alone cannot go down, before any approval exists.
+	enrollment := getEnrollment(t, dyn)
+	_ = unstructured.SetNestedField(enrollment.Object, int64(1), "spec", "protocolVersion")
+	if _, err := dyn.Resource(enrollmentGVR).Update(context.Background(), enrollment, metav1.UpdateOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "protocolVersion cannot decrease") {
+		t.Fatalf("protocol lowered with no approval: %v", err)
 	}
 	stampRelease(t, testReleaseManifest("v1.16.0", 'a'))
 	useExecutorDynamic(t, dyn)
@@ -127,7 +139,7 @@ func TestReEnrollKeepsApprovalsAndTheProtocolNeverGoesDownOnAnAPIServer(t *testi
 	if err := enrollOnAPIServer(t, dyn, mapper, newImage, executorEnrollmentInput("ops")); err != nil {
 		t.Fatalf("re-enroll: %v", err)
 	}
-	enrollment := getEnrollment(t, dyn)
+	enrollment = getEnrollment(t, dyn)
 	if image, _, _ := unstructured.NestedString(enrollment.Object, "spec", "executorImage"); image != newImage {
 		t.Fatalf("re-enroll did not move the image: %s", image)
 	}
@@ -136,7 +148,6 @@ func TestReEnrollKeepsApprovalsAndTheProtocolNeverGoesDownOnAnAPIServer(t *testi
 	}
 
 	// An earlier release's enroll, at protocol 1: dcctl refuses it before writing...
-	old := operatorconfig.EnrollmentInput{Owner: "ops", ProtocolVersion: 1}
 	if err := enrollOnAPIServer(t, dyn, mapper, executorTestImage(), old); err == nil || !strings.Contains(err.Error(), "executor protocol 2") {
 		t.Fatalf("protocol downgrade by dcctl: %v", err)
 	}
