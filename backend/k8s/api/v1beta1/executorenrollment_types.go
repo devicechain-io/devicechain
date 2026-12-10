@@ -7,7 +7,8 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 // ExecutorProtocolVersion is the executor protocol this build's executor speaks and its dcctl
 // enrolls at. 2 added the release allowlist (spec.approvedReleases here, spec.release on an
-// InstanceOperation).
+// InstanceOperation) and the Bootstrap block (spec.bootstrap and spec.bootstrapDigest on an
+// InstanceOperation, status.inputDigest beside its verdict).
 const ExecutorProtocolVersion int32 = 2
 
 // ApprovedRelease is one DeviceChain release the enrollment's owner approved for the executor to

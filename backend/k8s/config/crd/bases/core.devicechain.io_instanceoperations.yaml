@@ -35,8 +35,11 @@ spec:
     name: v1beta1
     schema:
       openAPIV3Schema:
-        description: Checked on the whole object, not on status, so replacing or removing
-          status cannot drop it.
+        description: |-
+          InstanceOperation is one request to the enrolled executor (install, bootstrap, upgrade or
+          teardown of an instance) and, in status, the executor's decision on it. The input digest rules
+          are checked on the whole object rather than on status, so replacing or removing status cannot
+          drop a recorded digest, and a digest is never recorded on a request that has no Bootstrap block.
         properties:
           apiVersion:
             description: |-
@@ -266,7 +269,9 @@ spec:
                 has(oldSelf.reason) && (!has(oldSelf.reason) || self.reason == oldSelf.reason)
                 && has(self.message) == has(oldSelf.message) && (!has(oldSelf.message)
                 || self.message == oldSelf.message) && has(self.decidedAt) == has(oldSelf.decidedAt)
-                && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt))'
+                && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt)
+                && has(self.inputDigest) == has(oldSelf.inputDigest) && (!has(oldSelf.inputDigest)
+                || self.inputDigest == oldSelf.inputDigest))'
         required:
         - spec
         type: object
@@ -277,6 +282,9 @@ spec:
         - message: status.inputDigest is immutable once recorded
           rule: '!has(oldSelf.status) || !has(oldSelf.status.inputDigest) || (has(self.status)
             && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)'
+        - message: status.inputDigest is the digest of spec.bootstrap, so it needs
+            one
+          rule: '!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap)'
     served: true
     storage: true
     subresources:

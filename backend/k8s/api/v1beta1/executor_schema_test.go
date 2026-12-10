@@ -208,7 +208,7 @@ func TestExecutorSchemaBoundsAndActionItems(t *testing.T) {
 			validateExecutorObject(t, "instanceoperations", obj, false)
 		})
 	}
-	for _, reason := range []string{"StaleEnrollment", "InstanceExists", "InstanceNotFound", "StaleTarget", "NotExecutableInThisBuild", "Executable", "Unenrolled", "ReleaseNotAllowed"} {
+	for _, reason := range []string{"StaleEnrollment", "InstanceExists", "InstanceNotFound", "StaleTarget", "NotExecutableInThisBuild", "Executable", "Unenrolled", "ReleaseNotAllowed", "BootstrapInputInvalid", "BootstrapDigestMismatch"} {
 		obj := cloneJSON(base)
 		obj["status"].(map[string]interface{})["reason"] = reason
 		validateExecutorObject(t, "instanceoperations", obj, true)
@@ -469,10 +469,13 @@ func TestBootstrapBlockCEL(t *testing.T) {
 	}
 	// Immutable: the block added, removed or changed, and the digest added or changed. The block
 	// alone first, with no digest on either side.
-	bare, block := op("Bootstrap", 2, false, false), op("Bootstrap", 2, true, false)
-	checkCEL(t, &s, block, bare, false)
-	checkCEL(t, &s, bare, block, false)
+	bare, withBlock := op("Bootstrap", 2, false, false), op("Bootstrap", 2, true, false)
+	checkCEL(t, &s, withBlock, bare, false)
+	checkCEL(t, &s, bare, withBlock, false)
 	with := op("Bootstrap", 2, true, true)
+	if size := with["bootstrap"].(map[string]interface{})["size"]; size != "base" {
+		t.Fatalf("the block under test is not the block: size %v", size)
+	}
 	checkCEL(t, &s, with, with, true)
 	checkCEL(t, &s, op("Bootstrap", 2, true, false), with, false)
 	checkCEL(t, &s, with, op("Bootstrap", 2, true, false), false)
@@ -484,8 +487,10 @@ func TestBootstrapBlockCEL(t *testing.T) {
 	checkCEL(t, &s, changed, with, false)
 }
 
-// The block's vocabulary is closed in the schema: an unknown profile or size, a malformed or
-// repeated area name, too many areas, and a malformed digest are refused at admission.
+// The block's vocabulary is closed in the schema: an unknown profile or size, a malformed area
+// name, too many areas, and a malformed digest are refused here; a repeated area name is refused
+// by the set list type, asserted below and exercised against an API server by the controllers'
+// envtest suite.
 func TestBootstrapBlockSchema(t *testing.T) {
 	object := func(edit func(spec, block map[string]interface{})) map[string]interface{} {
 		block := map[string]interface{}{"profile": "default", "size": "base", "extraAreas": []interface{}{"mcp"}}
@@ -525,32 +530,74 @@ func TestBootstrapBlockSchema(t *testing.T) {
 	}
 	// The largest accepted list: 32 distinct areas.
 	validateExecutorObject(t, "instanceoperations", object(func(_, b map[string]interface{}) { b["extraAreas"] = tooMany[:32] }), true)
+	areas := executorSchema(t, "instanceoperations").Properties["spec"].Properties["bootstrap"].Properties["extraAreas"]
+	if areas.XListType == nil || *areas.XListType != "set" {
+		t.Fatal("spec.bootstrap.extraAreas must be a set, so a repeated area is refused")
+	}
+	// The recorded digest has the same form as the stated one.
+	status := func(digest string) map[string]interface{} {
+		o := object(nil)
+		o["status"] = map[string]interface{}{"phase": "Refused", "inputDigest": digest}
+		return o
+	}
+	validateExecutorObject(t, "instanceoperations", status("sha256:"+strings.Repeat("a", 64)), true)
+	for _, digest := range []string{"sha256:" + strings.Repeat("A", 64), "sha256:" + strings.Repeat("a", 63), "sha512:" + strings.Repeat("a", 64), ""} {
+		validateExecutorObject(t, "instanceoperations", status(digest), false)
+	}
 }
 
 // A recorded input digest is kept: it can be written once and never changed or removed, also by
 // replacing or removing the whole status of a request that is not yet terminal.
 func TestInputDigestIsImmutableCEL(t *testing.T) {
 	s := executorSchema(t, "instanceoperations")
+	spec := map[string]interface{}{"instance": "prod", "enrollmentUID": "enrollment", "action": "Bootstrap", "protocolVersion": int64(2),
+		"bootstrap": map[string]interface{}{"profile": "default", "size": "base"}}
 	status := func(digest string) map[string]interface{} {
 		st := map[string]interface{}{"phase": "Running"}
 		if digest != "" {
 			st["inputDigest"] = digest
 		}
-		return map[string]interface{}{"status": st}
+		return map[string]interface{}{"spec": runtime.DeepCopyJSONValue(spec), "status": st}
 	}
 	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	checkCEL(t, s, status(a), status(""), true)
 	checkCEL(t, s, status(a), status(a), true)
 	checkCEL(t, s, status(b), status(a), false)
 	checkCEL(t, s, status(""), status(a), false)
-	checkCEL(t, s, map[string]interface{}{}, status(a), false)
-	checkCEL(t, s, map[string]interface{}{}, status(""), true)
+	noStatus := map[string]interface{}{"spec": runtime.DeepCopyJSONValue(spec)}
+	checkCEL(t, s, noStatus, status(a), false)
+	checkCEL(t, s, noStatus, status(""), true)
 	// Replaced by a later non-terminal status: kept only if carried.
-	refused := func(digest string) map[string]interface{} {
+	pending := func(digest string) map[string]interface{} {
 		o := status(digest)
 		o["status"].(map[string]interface{})["phase"] = "Pending"
 		return o
 	}
-	checkCEL(t, s, refused(a), status(a), true)
-	checkCEL(t, s, refused(""), status(a), false)
+	checkCEL(t, s, pending(a), status(a), true)
+	checkCEL(t, s, pending(""), status(a), false)
+	// A digest is the digest of a Bootstrap block, so a request without one never records it.
+	upgrade := func(digest string) map[string]interface{} {
+		o := status(digest)
+		o["spec"] = map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": int64(2)}
+		return o
+	}
+	checkCEL(t, s, upgrade(a), nil, false)
+	checkCEL(t, s, upgrade(a), upgrade(""), false)
+	checkCEL(t, s, upgrade(""), nil, true)
+	// A terminal verdict recorded without a digest never gains one, and one recorded with a
+	// digest keeps it, whatever the phase it was decided with.
+	for _, phase := range []string{"Refused", "Succeeded", "Failed"} {
+		terminal := func(digest string) map[string]interface{} {
+			o := status(digest)
+			o["status"].(map[string]interface{})["phase"] = phase
+			return o
+		}
+		checkCEL(t, s, terminal(a), terminal(""), false)
+		checkCEL(t, s, terminal(b), terminal(a), false)
+		checkCEL(t, s, terminal(""), terminal(a), false)
+		checkCEL(t, s, terminal(a), terminal(a), true)
+		checkCEL(t, s, terminal(""), terminal(""), true)
+	}
+	// While not terminal, the executor may still record it beside its verdict.
+	checkCEL(t, s, status(a), pending(""), true)
 }

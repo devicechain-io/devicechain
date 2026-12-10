@@ -6,6 +6,7 @@ package executor
 import (
 	"regexp"
 	"slices"
+	"strconv"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -69,17 +70,24 @@ func Decide(in DecideInput) Verdict {
 	}
 	// Checked before the registry, so the refusal is reachable (and its control provable) while
 	// this build executes nothing, and an approval is never consulted after the fact.
+	var approved *api.ApprovedRelease
 	if op.Spec.Action == api.ActionBootstrap || op.Spec.Action == api.ActionUpgrade {
-		if message := releaseRefusal(op, in.Enrollment); message != "" {
+		var message string
+		if approved, message = releaseRefusal(op, in.Enrollment); message != "" {
 			return refuse("ReleaseNotAllowed", message)
 		}
+	}
+	// A block or its digest on another action is refused, not ignored: the definition admits
+	// neither, so one that arrives says the definition in the cluster is not this executor's.
+	if op.Spec.Action != api.ActionBootstrap && (op.Spec.Bootstrap != nil || op.Spec.BootstrapDigest != "") {
+		return refuse("BootstrapInputInvalid", "spec.bootstrap and spec.bootstrapDigest are for a Bootstrap request only.")
 	}
 	// The Bootstrap block, after the release (it is the release's areas a block may name) and
 	// before the registry, so it is refused while this build executes nothing.
 	var digest string
 	if op.Spec.Action == api.ActionBootstrap {
 		var reason, message string
-		digest, reason, message = bootstrapRefusal(op)
+		digest, reason, message = bootstrapRefusal(op, approved)
 		if reason != "" {
 			v := refuse(reason, message)
 			v.InputDigest = digest
@@ -94,28 +102,29 @@ func Decide(in DecideInput) Verdict {
 	return Verdict{Write: true, Phase: api.OperationRunning, Reason: "Executable", InputDigest: digest}
 }
 
-// releaseRefusal is why a Bootstrap or Upgrade may not deploy its release, or "" when the release
-// is approved on the enrollment. A missing release is refused, never defaulted: an operation that
+// releaseRefusal returns the enrollment's approval of the release a Bootstrap or Upgrade deploys,
+// or why it may not deploy it. A missing release is refused, never defaulted: an operation that
 // names no release has not said what it would deploy.
-func releaseRefusal(op *api.InstanceOperation, enrollment *api.ExecutorEnrollment) string {
+func releaseRefusal(op *api.InstanceOperation, enrollment *api.ExecutorEnrollment) (*api.ApprovedRelease, string) {
 	release := op.Spec.Release
 	if release == "" {
-		return "Bootstrap and Upgrade must name the release they deploy (spec.release)."
+		return nil, "Bootstrap and Upgrade must name the release they deploy (spec.release)."
 	}
 	if op.Spec.ImageVersion != "" && op.Spec.ImageVersion != release {
-		return "spec.imageVersion " + op.Spec.ImageVersion + " is not spec.release " + release + "."
+		return nil, "spec.imageVersion " + op.Spec.ImageVersion + " is not spec.release " + release + "."
 	}
-	for _, approved := range enrollment.Spec.ApprovedReleases {
+	for i := range enrollment.Spec.ApprovedReleases {
+		approved := &enrollment.Spec.ApprovedReleases[i]
 		if approved.Release == release {
 			// The definition admits nothing else; checked here too, so an approval that names no
 			// chart or image by digest is never one this executor deploys from.
-			if !wellFormedApproval(approved) {
-				return "The approval of release " + release + " does not name its chart and every image by digest; unenroll and enroll again, then approve it with dcctl executor releases allow."
+			if !wellFormedApproval(*approved) {
+				return nil, "The approval of release " + release + " does not name its chart and every image by digest; unenroll and enroll again, then approve it with dcctl executor releases allow."
 			}
-			return ""
+			return approved, ""
 		}
 	}
-	return "Release " + release + " is not approved on this enrollment; approve it with dcctl executor releases allow, run from a dcctl of that release."
+	return nil, "Release " + release + " is not approved on this enrollment; approve it with dcctl executor releases allow, run from a dcctl of that release."
 }
 
 // wellFormedApproval reports whether an approval names its chart and at least one image, each by
@@ -144,10 +153,19 @@ var (
 	bootstrapSizes    = []string{"base", "compact", "perf-12k", "perf-16k", "perf-20k"}
 )
 
-// bootstrapRefusal checks a Bootstrap's block. It returns the block's digest whenever the block
-// is well formed (so a digest mismatch still records what the executor computed), and the reason
-// and message of a refusal, or "" when the block is accepted.
-func bootstrapRefusal(op *api.InstanceOperation) (digest, reason, message string) {
+// The definition's bounds on spec.bootstrap.extraAreas, checked here for the same reason.
+var areaName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+const (
+	maxAreaNameLength = 63
+	maxExtraAreas     = 32
+)
+
+// bootstrapRefusal checks a Bootstrap's block against the closed vocabularies and against the
+// approved release it deploys. It returns the block's digest whenever the block is well formed (so
+// a digest mismatch still records what the executor computed), and the reason and message of a
+// refusal, or "" when the block is accepted.
+func bootstrapRefusal(op *api.InstanceOperation, approved *api.ApprovedRelease) (digest, reason, message string) {
 	b := op.Spec.Bootstrap
 	if b == nil {
 		return "", "BootstrapInputInvalid", "A Bootstrap must state its choices in spec.bootstrap (profile, size and any extra areas); the executor fills in none."
@@ -158,14 +176,41 @@ func bootstrapRefusal(op *api.InstanceOperation) (digest, reason, message string
 	if !slices.Contains(bootstrapSizes, b.Size) {
 		return "", "BootstrapInputInvalid", "spec.bootstrap.size " + b.Size + " is not a size this executor knows."
 	}
+	// Each name exactly as the definition admits it: the catalogue's resolution trims and skips
+	// repeats, which the digest does not, so a name it would quietly correct is refused instead.
+	if len(b.ExtraAreas) > maxExtraAreas {
+		return "", "BootstrapInputInvalid", "spec.bootstrap.extraAreas names more than 32 areas."
+	}
 	extra := make([]string, len(b.ExtraAreas))
+	seen := make(map[api.AreaName]bool, len(b.ExtraAreas))
 	for i, a := range b.ExtraAreas {
+		if len(a) > maxAreaNameLength || !areaName.MatchString(string(a)) {
+			return "", "BootstrapInputInvalid", "spec.bootstrap.extraAreas: " + strconv.Quote(string(a)) + " is not an area name."
+		}
+		if seen[a] {
+			return "", "BootstrapInputInvalid", "spec.bootstrap.extraAreas names " + string(a) + " twice."
+		}
+		seen[a] = true
 		extra[i] = string(a)
 	}
-	// An area this release does not know, or one whose hard dependencies the profile and the
+	// An area this executor does not know, or one whose hard dependencies the profile and the
 	// other extras do not bring, is refused here.
-	if _, err := functionalarea.ResolveProfileAreas(b.Profile, extra); err != nil {
+	areas, err := functionalarea.ResolveProfileAreas(b.Profile, extra)
+	if err != nil {
 		return "", "BootstrapInputInvalid", "spec.bootstrap.extraAreas: " + err.Error()
+	}
+	// Every area the block deploys is one the approved release published an image for. The
+	// executor resolves the block with its own catalogue, so an area added after the release it
+	// deploys (by name, or by a profile that grew) is refused rather than deployed without an
+	// approved image.
+	published := make(map[string]bool, len(approved.Images))
+	for _, image := range approved.Images {
+		published[image.Name] = true
+	}
+	for _, area := range areas {
+		if !published[area] {
+			return "", "BootstrapInputInvalid", "Area " + area + " is not an image of release " + approved.Release + " as approved on this enrollment, so this block cannot deploy that release."
+		}
 	}
 	digest = b.Digest()
 	if op.Spec.BootstrapDigest != "" && op.Spec.BootstrapDigest != digest {
