@@ -74,6 +74,12 @@ builds:
       # DC_AUTOMATION_IMAGE_DIGEST, and checked against the built binary. Absent outside a release,
       # where it stamps nothing and doctor reports that it cannot recognise the image.
       - -X github.com/devicechain-io/dcctl/bootstrap.DefaultAutomationImageDigest={{ index .Env "DC_AUTOMATION_IMAGE_DIGEST" }}
+      # The release manifest: every image and the chart this release pushed, by digest
+      # (backend/cli/releasemanifest). The release's cli job generates it from the push jobs'
+      # digest records and the guard job's sign matrix into DC_RELEASE_MANIFEST, and checks the
+      # built binary reports its digest. Absent outside a release: dcctl then has no manifest and
+      # says so, and anything that needs one (the executor release allowlist) refuses.
+      - -X github.com/devicechain-io/dcctl/bootstrap.DefaultReleaseManifest={{ index .Env "DC_RELEASE_MANIFEST" }}
 
 archives:
   - id: dcctl

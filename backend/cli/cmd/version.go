@@ -4,12 +4,14 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 	"github.com/spf13/cobra"
 )
 
@@ -60,6 +62,7 @@ func versionFields(now time.Time) []versionField {
 		{"images", bootstrap.DefaultImageVersion},
 		{"broker", describeBrokerDigest(bootstrap.DefaultBrokerImageDigest)},
 		{"automation", describeAutomationDigest(bootstrap.DefaultAutomationImageDigest)},
+		{"manifest", describeReleaseManifest(bootstrap.StampedReleaseManifest())},
 		{"go", runtime.Version()},
 		{"platform", runtime.GOOS + "/" + runtime.GOARCH},
 	}
@@ -82,6 +85,23 @@ func describeAutomationDigest(digest string) string {
 		return "not recognised (no digest stamped; not a release build)"
 	}
 	return digest
+}
+
+// describeReleaseManifest renders the release manifest this binary carries: its digest and how
+// many artifacts it names. The release verifies the digest (the first field) against the one it
+// generated. A stamp that does not decode is reported as such, not hidden as "no manifest".
+func describeReleaseManifest(m releasemanifest.Manifest, err error) string {
+	if errors.Is(err, releasemanifest.ErrNotStamped) {
+		return "none (not a release build)"
+	}
+	if err != nil {
+		return "INVALID: " + err.Error()
+	}
+	d, err := releasemanifest.Digest(m)
+	if err != nil {
+		return "INVALID: " + err.Error()
+	}
+	return fmt.Sprintf("%s (%d images + chart)", d, len(m.Images()))
 }
 
 // describeCommit renders the source commit and whether the tree was clean. The

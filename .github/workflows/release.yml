@@ -1148,6 +1148,28 @@ jobs:
           echo "DC_AUTOMATION_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
           echo "dcctl will recognise the automation image at $WANT@$digest"
 
+      # The release manifest dcctl carries (bootstrap.DefaultReleaseManifest): every artifact the
+      # sign matrix names, by the digest its push job recorded. The generator refuses a matrix item
+      # with no record, a record the matrix does not name and any reference not by digest, so a
+      # manifest short of an image fails the release here. Every push job has uploaded its record
+      # by now: this job needs verify-signatures, which needs sign, which needs them all.
+      - name: Fetch every pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ref-*
+          path: ${{ runner.temp }}/release-refs
+
+      - name: The release manifest dcctl carries
+        working-directory: backend/cli
+        env:
+          SIGN: ${{ needs.guard.outputs.sign }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
+          "$RUNNER_TEMP/releasemanifest" generate --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
+          cat "$RUNNER_TEMP/release-manifest.env" >> "$GITHUB_ENV"
+
       # Build ONE target first, with the same ldflags the release will use, so the
       # verification below can gate publication. Verifying after `release` would
       # only tell us the broken release is already public.
@@ -1241,6 +1263,17 @@ jobs:
             exit 1
           fi
           echo "OK: dcctl recognises the automation image at ${REGISTRY}/automation@${automation}."
+
+          # And the release manifest it carries is the one generated above from this release's
+          # pushes. A dcctl with none could not name its release's artifacts by digest; one with
+          # another would vouch for artifacts this release did not publish.
+          manifest="$("$binary" version | awk '$1 == "manifest:" { print $2 }')"
+          if [ "$manifest" != "$DC_RELEASE_MANIFEST_DIGEST" ]; then
+            echo "::error::the released dcctl carries release manifest '$manifest', but this release generated $DC_RELEASE_MANIFEST_DIGEST"
+            "$binary" version
+            exit 1
+          fi
+          echo "OK: dcctl carries release manifest ${manifest}."
 
       # THE RELEASE BODY IS THIS HEADER PLUS GORELEASER'S CHANGELOG. goreleaser
       # generates the changelog from commit subjects, which answers "what changed"
