@@ -38,6 +38,14 @@ ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_project_id_id_key UNIQUE (project_id, id);
+ALTER TABLE ONLY fleet.provider_instance_operation_approvals
+ ADD CONSTRAINT fk_provider_instance_operation_approvals_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
+ALTER TABLE ONLY fleet.provider_instance_operation_approvals
+ ADD CONSTRAINT provider_instance_operation_approvals_pkey PRIMARY KEY (operation_id, terms_digest, approver_issuer, approver_subject, approver_incarnation, approver_sid);
+ALTER TABLE ONLY fleet.provider_instance_operation_dispatches
+ ADD CONSTRAINT fk_provider_instance_operation_dispatches_operation FOREIGN KEY (operation_id) REFERENCES fleet.provider_instance_operations(id);
+ALTER TABLE ONLY fleet.provider_instance_operation_dispatches
+ ADD CONSTRAINT provider_instance_operation_dispatches_pkey PRIMARY KEY (operation_id);
 ALTER TABLE ONLY fleet.provider_instance_operation_events
  ADD CONSTRAINT fk_provider_instance_operation_events_operation FOREIGN KEY (instance_id, operation_id) REFERENCES fleet.provider_instance_operations(instance_id, id);
 ALTER TABLE ONLY fleet.provider_instance_operation_events
@@ -87,8 +95,19 @@ BEGIN
  WHERE operation_id = $1 AND type = $2 AND at = $3)', TG_TABLE_SCHEMA)
  INTO found USING NEW.id, NEW.state, NEW.last_progress_at;
 BEGIN
+ IF NEW.state <> 'DISPATCHED' OR OLD.state = 'DISPATCHED' THEN
+ RETURN NULL;
+BEGIN
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'provider_instance_operation_dispatches: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+BEGIN
  IF TG_OP <> 'INSERT' THEN
  RAISE EXCEPTION 'provider_instance_operation_events: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+ EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+ INTO op_state USING NEW.operation_id;
+CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
 CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
  LANGUAGE plpgsql
@@ -96,11 +115,26 @@ CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
 BEGIN
  IF NEW.cluster_uid IS DISTINCT FROM OLD.cluster_uid THEN
  RAISE EXCEPTION 'cloud_identities.cluster_uid is immutable' USING ERRCODE = 'integrity_constraint_violation';
+CREATE FUNCTION fleet.provider_instance_operation_approvals_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+ DECLARE
+ op_state text;
+CREATE FUNCTION fleet.provider_instance_operation_dispatches_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+ DECLARE
+ op_state text;
 CREATE FUNCTION fleet.provider_instance_operation_events_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  head bigint;
+CREATE FUNCTION fleet.provider_instance_operations_dispatched() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+ DECLARE
+ found boolean;
 CREATE FUNCTION fleet.provider_instance_operations_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -278,6 +312,31 @@ CREATE TABLE fleet.provider_clusters (
  connected boolean DEFAULT false NOT NULL,
  checked_at timestamp with time zone
 );
+CREATE TABLE fleet.provider_instance_operation_approvals (
+ operation_id text NOT NULL,
+ terms_digest text NOT NULL,
+ approver_issuer text NOT NULL,
+ approver_subject text NOT NULL,
+ approver_incarnation text NOT NULL,
+ approver_sid text NOT NULL,
+ step_up_at timestamp with time zone,
+ at timestamp with time zone NOT NULL,
+ self_approved boolean DEFAULT false NOT NULL,
+ confirmation text DEFAULT ''::text NOT NULL,
+ consumed_at timestamp with time zone,
+ CONSTRAINT ck_provider_instance_operation_approvals_approver_v1 CHECK (((approver_issuer <> ''::text) AND (approver_subject <> ''::text) AND (approver_incarnation <> ''::text) AND (approver_sid <> ''::text))),
+ CONSTRAINT ck_provider_instance_operation_approvals_terms_digest_v1 CHECK ((terms_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+CREATE TABLE fleet.provider_instance_operation_dispatches (
+ operation_id text NOT NULL,
+ terms_digest text NOT NULL,
+ record text NOT NULL,
+ record_digest text NOT NULL,
+ dispatched_at timestamp with time zone NOT NULL,
+ CONSTRAINT ck_provider_instance_operation_dispatches_record_digest_v1 CHECK ((record_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+ CONSTRAINT ck_provider_instance_operation_dispatches_record_v1 CHECK ((jsonb_typeof((record)::jsonb) = 'object'::text)),
+ CONSTRAINT ck_provider_instance_operation_dispatches_terms_digest_v1 CHECK ((terms_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
 CREATE TABLE fleet.provider_instance_operation_events (
  instance_id text NOT NULL,
  seq bigint NOT NULL,
@@ -316,6 +375,7 @@ CREATE TABLE fleet.provider_instance_operations (
  CONSTRAINT ck_provider_instance_operations_action_v1 CHECK ((action = ANY (ARRAY['Bootstrap'::text, 'Upgrade'::text, 'AreaChange'::text, 'Restore'::text, 'Teardown'::text]))),
  CONSTRAINT ck_provider_instance_operations_id_v1 CHECK ((id <> ''::text)),
  CONSTRAINT ck_provider_instance_operations_request_digest_v1 CHECK ((request_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+ CONSTRAINT ck_provider_instance_operations_request_id_v1 CHECK ((request_id <> ''::text)),
  CONSTRAINT ck_provider_instance_operations_request_v1 CHECK ((jsonb_typeof((request)::jsonb) = 'object'::text)),
  CONSTRAINT ck_provider_instance_operations_requester_v1 CHECK (((requester_issuer <> ''::text) AND (requester_subject <> ''::text) AND (requester_incarnation <> ''::text) AND (requester_sid <> ''::text))),
  CONSTRAINT ck_provider_instance_operations_state_v1 CHECK ((state = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'DISPATCHED'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'REFUSED'::text, 'EXPIRED'::text, 'CANCELLED'::text])))
@@ -444,6 +504,10 @@ CREATE TABLE fleet.writer_slots (
  CONSTRAINT ck_writer_slots_uncertain_v1 CHECK (((state <> 'UNCERTAIN'::text) OR (doubted_from IS NOT NULL)))
 );
 CREATE TRIGGER tr_cloud_identities_immutable BEFORE UPDATE ON fleet.cloud_identities FOR EACH ROW EXECUTE FUNCTION fleet.cloud_identities_immutable();
+CREATE TRIGGER tr_provider_instance_operation_approvals_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operation_approvals FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operation_approvals_guard();
+CREATE TRIGGER tr_provider_instance_operation_approvals_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_approvals FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_approvals_guard();
+CREATE TRIGGER tr_provider_instance_operation_dispatches_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operation_dispatches FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operation_dispatches_guard();
+CREATE TRIGGER tr_provider_instance_operation_dispatches_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_dispatches FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_dispatches_guard();
 CREATE TRIGGER tr_provider_instance_operation_events_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operation_events FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operation_events_guard();
 CREATE TRIGGER tr_provider_instance_operation_events_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operation_events FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operation_events_guard();
 CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR UPDATE ON fleet.provider_instance_operations FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_guard();
@@ -452,6 +516,7 @@ CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE UNIQUE INDEX uix_provider_instance_operation_events_operation_type ON fleet.provider_instance_operation_events USING btree (operation_id, type);
 CREATE UNIQUE INDEX uix_provider_instance_operations_one_active ON fleet.provider_instance_operations USING btree (instance_id) WHERE (state = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'DISPATCHED'::text]));
+CREATE UNIQUE INDEX uix_provider_instance_operations_request_id ON fleet.provider_instance_operations USING btree (project_id, request_id);
 CREATE UNIQUE INDEX ux_cloud_identities_cluster_uid ON fleet.cloud_identities USING btree (cluster_uid);
 CREATE UNIQUE INDEX ux_cloud_identities_live_cloud_name ON fleet.cloud_identities USING btree (cloud, project_id, location, cloud_name) WHERE (lifecycle <> 'DESTROYED'::text);
 CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identities USING btree (ownership_nonce) WHERE (ownership_nonce IS NOT NULL);
@@ -466,6 +531,12 @@ END
 END
  $_$;
 END
+ $_$;
+END
+ $_$;
+END
+ $_$;
+END
 $$;
 END
 $$;
@@ -484,12 +555,28 @@ END IF;
 END IF;
 END IF;
 END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_dispatches WHERE operation_id = $1)',
+ TG_TABLE_SCHEMA) INTO found USING NEW.id;
 EXECUTE format('SELECT coalesce(max(seq), 0) FROM %I.provider_instance_operation_events WHERE instance_id = $1',
  TG_TABLE_SCHEMA) INTO head USING NEW.instance_id;
+EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+ INTO op_state USING NEW.operation_id;
 EXECUTE format('SELECT state, last_progress_at FROM %I.provider_instance_operations WHERE id = $1 AND instance_id = $2',
  TG_TABLE_SCHEMA) INTO op_state, op_progress USING NEW.operation_id, NEW.instance_id;
 IF (OLD.state, NEW.state) NOT IN (('REQUESTED','APPROVED'),('REQUESTED','REFUSED'),('REQUESTED','EXPIRED'),('REQUESTED','CANCELLED'),('APPROVED','DISPATCHED'),('APPROVED','EXPIRED'),('APPROVED','CANCELLED'),('DISPATCHED','SUCCEEDED'),('DISPATCHED','FAILED')) THEN
  RAISE EXCEPTION 'provider_instance_operations: % to % is illegal', OLD.state, NEW.state
+ USING ERRCODE = 'restrict_violation';
+IF NEW.consumed_at IS NOT NULL THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: an approval is given unconsumed'
  USING ERRCODE = 'restrict_violation';
 IF NEW.data_class IS DISTINCT FROM OLD.data_class THEN
  RAISE EXCEPTION 'cloud_identities.data_class is immutable' USING ERRCODE = 'integrity_constraint_violation';
@@ -511,14 +598,29 @@ IF NEW.seq <> head + 1 THEN
 IF NOT found THEN
  RAISE EXCEPTION 'provider_instance_operations: % entered % with no event', NEW.id, NEW.state
  USING ERRCODE = 'restrict_violation';
+IF NOT found THEN
+ RAISE EXCEPTION 'provider_instance_operations: % was dispatched with no dispatch record', NEW.id
+ USING ERRCODE = 'restrict_violation';
 IF OLD.cloud_resource_id IS NOT NULL AND NEW.cloud_resource_id IS DISTINCT FROM OLD.cloud_resource_id THEN
  RAISE EXCEPTION 'cloud_identities.cloud_resource_id is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
+IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL
+ OR (to_jsonb(NEW) - 'consumed_at') IS DISTINCT FROM (to_jsonb(OLD) - 'consumed_at') THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: only consumption is written, once'
+ USING ERRCODE = 'restrict_violation';
 IF OLD.ownership_nonce IS NOT NULL AND NEW.ownership_nonce IS DISTINCT FROM OLD.ownership_nonce THEN
  RAISE EXCEPTION 'cloud_identities.ownership_nonce is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
 IF OLD.state NOT IN ('REQUESTED','APPROVED','DISPATCHED') THEN
  RAISE EXCEPTION 'provider_instance_operations: % is terminal', OLD.state USING ERRCODE = 'restrict_violation';
 IF TG_OP <> 'UPDATE' THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+IF TG_OP <> 'UPDATE' THEN
  RAISE EXCEPTION 'provider_instance_operations: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+IF op_state IS DISTINCT FROM 'APPROVED' THEN
+ RAISE EXCEPTION 'provider_instance_operation_dispatches: the operation is %, not APPROVED', op_state
+ USING ERRCODE = 'restrict_violation';
+IF op_state IS DISTINCT FROM 'REQUESTED' THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: the operation is %, not REQUESTED', op_state
+ USING ERRCODE = 'restrict_violation';
 IF op_state IS DISTINCT FROM NEW.type OR op_progress IS DISTINCT FROM NEW.at THEN
  RAISE EXCEPTION 'provider_instance_operation_events: % at % does not match the operation (% at %)',
  NEW.type, NEW.at, op_state, op_progress USING ERRCODE = 'restrict_violation';
@@ -526,6 +628,10 @@ RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
+RETURN NEW;
+RETURN NEW;
+RETURN NEW;
+RETURN NULL;
 RETURN NULL;
 op_progress timestamptz;
 op_state text;
