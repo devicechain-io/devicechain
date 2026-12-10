@@ -53,7 +53,16 @@ const (
 	ssoKindLogin     = "login"
 	ssoKindLink      = "link"
 	ssoKindAuthorize = "authorize" // the MCP authorize page's sign-in; resumed only by ResumeAuthorizeSso
+	// ssoKindBoundLink is a link bound to the browser that began it, the only link state this
+	// release writes. A kind of its own, not "link", because pods of the previous release share
+	// the state bucket during a rolling upgrade: they complete a "link" state with neither the
+	// browser check nor the step-up, and refuse a kind they do not know. A bound link that
+	// returns to one of them therefore fails closed instead of completing unbound.
+	ssoKindBoundLink = "link_bound"
 )
+
+// isLinkKind is whether a state is a link's: bound, or the previous release's.
+func isLinkKind(kind string) bool { return kind == ssoKindBoundLink || kind == ssoKindLink }
 
 // Outcomes, as counted on devicechain_usermanagement_sso_logins_total and written to the
 // audit journal. Every refusal has a name of its own.
@@ -127,6 +136,9 @@ type ssoState struct {
 	// StepUp records that the begin of a link re-checked the password (and the second factor,
 	// when enrolled). An identity whose password came from an invitation links only with it.
 	StepUp bool `json:"step_up,omitempty"`
+	// BrowserRefused records that a return of this link in the wrong browser was journalled,
+	// so a replay of its address is counted but not journalled again.
+	BrowserRefused bool `json:"browser_refused,omitempty"`
 	// Authorize is the pending OAuth authorization request (authorize kind), held HERE so it
 	// never travels through the provider or comes back from the browser.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
@@ -281,9 +293,10 @@ func (m *Manager) BeginSso(ctx context.Context, in BeginSsoInput, source string)
 		log.Error().Err(err).Msg("beginSso could not resolve its connection.")
 		return nil, ErrSsoUnavailable
 	}
-	return m.beginWithState(ctx, conn, ssoState{
+	begun, _, err := m.beginWithState(ctx, conn, ssoState{
 		Kind: ssoKindLogin, ReturnTo: returnTo, CodeChallenge: in.CodeChallenge,
 	})
+	return begun, err
 }
 
 // connectionForEmail is THE lookup of the connection that speaks for an address: the one a
@@ -317,24 +330,24 @@ func usableConnection(conn *iam.IdpConnection) bool {
 }
 
 // beginWithState writes st (completed with the connection, nonce, verifier and time) and
-// returns the provider's URL.
-func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, st ssoState) (*SsoBegin, error) {
+// returns the provider's URL and the state's key.
+func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, st ssoState) (*SsoBegin, string, error) {
 	if !usableConnection(conn) {
 		m.countSso(conn.Token, SsoOutcomeRefusedConnectionUnusable)
-		return nil, ErrSsoUnavailable
+		return nil, "", ErrSsoUnavailable
 	}
 	key, err := randomKey()
 	if err != nil {
-		return nil, ErrSsoUnavailable
+		return nil, "", ErrSsoUnavailable
 	}
 	nonce, err := randomKey()
 	if err != nil {
-		return nil, ErrSsoUnavailable
+		return nil, "", ErrSsoUnavailable
 	}
 	st.ConnectionID, st.Nonce, st.Verifier, st.BeganAt = conn.ID, nonce, oauth2.GenerateVerifier(), time.Now().UTC()
 	b, err := json.Marshal(st)
 	if err != nil {
-		return nil, ErrSsoUnavailable
+		return nil, "", ErrSsoUnavailable
 	}
 	if _, err := m.ssoStateKV.Create(key, b); err != nil {
 		if jetStreamStoreFull(err) {
@@ -346,12 +359,12 @@ func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, s
 		} else {
 			log.Error().Err(err).Msg("beginSso could not write its state record.")
 		}
-		return nil, ErrSsoUnavailable
+		return nil, "", ErrSsoUnavailable
 	}
 
 	cfg := m.oauthConfig(conn, "")
 	url := cfg.AuthCodeURL(key, oauth2.S256ChallengeOption(st.Verifier), oidc.Nonce(nonce))
-	return &SsoBegin{AuthorizationURL: url}, nil
+	return &SsoBegin{AuthorizationURL: url}, key, nil
 }
 
 // oauthConfig is the OAuth client for a connection, built from its SNAPSHOT.
@@ -422,6 +435,19 @@ func (m *Manager) checkReturnTo(raw string) (string, error) {
 // consumeKV reads a record and deletes it with a revision check, so exactly one caller of N
 // holds it. (nil, false, nil) is "no such record, or somebody else just took it".
 func consumeKV(kv nats.KeyValue, key string) ([]byte, bool, error) {
+	entry, ok, err := peekKV(kv, key)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	if ok, err := consumeEntry(kv, entry); err != nil || !ok {
+		return nil, false, err
+	}
+	return entry.Value(), true, nil
+}
+
+// peekKV reads a single-use record without consuming it: ok is false for a key of the wrong
+// shape or one there is no record for.
+func peekKV(kv nats.KeyValue, key string) (nats.KeyValueEntry, bool, error) {
 	if !ssoKeyShape.MatchString(key) {
 		return nil, false, nil
 	}
@@ -432,13 +458,19 @@ func consumeKV(kv nats.KeyValue, key string) ([]byte, bool, error) {
 		}
 		return nil, false, err
 	}
-	if err := kv.Delete(key, nats.LastRevision(entry.Revision())); err != nil {
+	return entry, true, nil
+}
+
+// consumeEntry deletes a record read by peekKV, at the revision it was read at: ok is false
+// when another reader consumed it (or it changed) first.
+func consumeEntry(kv nats.KeyValue, entry nats.KeyValueEntry) (bool, error) {
+	if err := kv.Delete(entry.Key(), nats.LastRevision(entry.Revision())); err != nil {
 		if errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, nats.ErrKeyNotFound) {
-			return nil, false, nil
+			return false, nil
 		}
-		return nil, false, err
+		return false, err
 	}
-	return entry.Value(), true, nil
+	return true, nil
 }
 
 // jetStreamStoreFull reports whether err is JetStream refusing a write because the bucket
@@ -464,10 +496,12 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	if !m.SsoReady() {
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
-	// The state is consumed FIRST, before anything about the connection is looked at: a
-	// replayed callback, a guessed one, or one for the wrong connection finds nothing, and
-	// nothing it carried is acted on.
-	raw, ok, err := consumeKV(m.ssoStateKV, query.Get("state"))
+	// The state is read FIRST, before anything about the connection is looked at: a replayed
+	// callback, a guessed one, or one for the wrong connection finds nothing, and nothing it
+	// carried is acted on. Every refusal consumes it, as does going on to redeem the provider's
+	// code, with ONE exception: a link's return in the wrong browser leaves the state for the
+	// browser that began it, which a stranger holding its address could otherwise void.
+	entry, ok, err := peekKV(m.ssoStateKV, query.Get("state"))
 	if err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be read.")
 		m.countSso("unknown", SsoOutcomeServerError)
@@ -477,8 +511,14 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
+	spend := func() {
+		if _, err := consumeEntry(m.ssoStateKV, entry); err != nil {
+			log.Warn().Err(err).Msg("A refused single sign-on state could not be removed; it expires unused.")
+		}
+	}
 	var st ssoState
-	if err := json.Unmarshal(raw, &st); err != nil || time.Since(st.BeganAt) > SsoStateTTL {
+	if err := json.Unmarshal(entry.Value(), &st); err != nil || time.Since(st.BeganAt) > SsoStateTTL {
+		spend()
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
@@ -487,6 +527,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Error().Err(err).Msg("The single sign-on callback could not load its connection.")
 		}
+		spend()
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
@@ -494,6 +535,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// state record was created for must be the connection the provider's redirect arrived
 	// at. A state begun for X and delivered at Y's path is refused even though it is valid.
 	if st.ConnectionID != conn.ID {
+		spend()
 		m.countSso(conn.Token, SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
@@ -506,6 +548,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		returnTo, err = m.checkReturnTo(st.ReturnTo)
 	}
 	if err != nil {
+		spend()
 		m.countSso(conn.Token, SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
@@ -515,8 +558,31 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// A link is completed only in the browser that began it, and that is checked before the
 	// provider's code is redeemed: a begun link's address followed in another browser (sent to
 	// a victim, say, who is signed in at the provider) has nothing to bind.
-	if st.Kind == ssoKindLink && !linkBrowserBound(st, linkSecret) {
-		return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
+	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
+		// The state stays, so its address could be replayed in the wrong browser until it
+		// expires: the refusal is counted every time but journalled once per state, marked on
+		// the state itself (a compare-and-set, so of racing refusals one journals).
+		if !st.BrowserRefused {
+			st.BrowserRefused = true
+			if b, err := json.Marshal(st); err == nil {
+				if _, err := m.ssoStateKV.Update(entry.Key(), b, entry.Revision()); err == nil {
+					return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
+				}
+			}
+		}
+		m.countSso(conn.Token, SsoOutcomeRefusedLinkBrowser)
+		return SsoCallbackResult{
+			Location: withQuery(returnTo, url.Values{"error": {linkErrorBrowser}}),
+			Outcome:  SsoOutcomeRefusedLinkBrowser,
+		}
+	}
+	// Single use from here: of two returns racing with the same state, one consumes it.
+	if consumed, err := consumeEntry(m.ssoStateKV, entry); err != nil {
+		log.Error().Err(err).Msg("The single sign-on state store could not be written.")
+		return finish(SsoOutcomeServerError, "", nil)
+	} else if !consumed {
+		m.countSso(conn.Token, SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
 	if !usableConnection(conn) {
 		return finish(SsoOutcomeRefusedConnectionUnusable, "", nil)
@@ -578,7 +644,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		// Same identity resolution; they differ in the record written (its kind, and for
 		// authorize the pending request) and in who may redeem it.
 		return m.finishLogin(ctx, conn, st, claims, returnTo, finish)
-	case ssoKindLink:
+	case ssoKindLink, ssoKindBoundLink:
 		return m.finishLink(ctx, conn, st, claims, returnTo, finish)
 	}
 	// An unknown-kind state is not completable.

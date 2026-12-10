@@ -32,7 +32,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
-import { beginSsoLink } from './user-management';
+import { beginSsoLink, SsoLinkUpgradeInProgressError } from './user-management';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
 function sdl(area: string): string {
@@ -259,11 +259,11 @@ describe('beginning an SSO link with a step-up', () => {
     expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
   });
 
-  it('begins without them on a pod of the previous release, which takes no step-up', async () => {
+  it('does not begin without them on a pod of the previous release, which takes no step-up', async () => {
     serve({ 'user-management': buildASTSchema(parse(previous())) });
-    await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
-    expect(gqlMock).toHaveBeenCalledTimes(2);
-    expect(gqlMock.mock.calls[1][2]).toEqual({ identityToken: 'id', returnTo: '/' });
+    await expect(beginSsoLink(link)).rejects.toBeInstanceOf(SsoLinkUpgradeInProgressError);
+    // Never a second request without the step-up: that pod would link without one.
+    expect(gqlMock).toHaveBeenCalledTimes(1);
   });
 
   it('propagates any other refusal of the step-up', async () => {

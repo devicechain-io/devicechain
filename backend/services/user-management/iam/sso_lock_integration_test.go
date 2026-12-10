@@ -106,6 +106,7 @@ func TestSsoPgSyncWaitsForAnUnlinkInFlight(t *testing.T) {
 		return err
 	})
 	requireWaiting(t, done, "the sync")
+	requireLockWaiter(t, f.db)
 	require.NoError(t, x.Commit().Error)
 	require.ErrorIs(t, receive(t, done), ErrIdentityLinkGone)
 	require.Zero(t, f.enabledManaged(t), "a sync through a removed link granted a membership")
@@ -127,6 +128,7 @@ func TestSsoPgSyncWaitsForAConnectionDeleteInFlight(t *testing.T) {
 		return err
 	})
 	requireWaiting(t, done, "the sync")
+	requireLockWaiter(t, f.db)
 	for _, model := range []any{&IdpConnectionTenant{}, &IdentityLink{}} {
 		require.NoError(t, x.Where("connection_id = ?", f.conn.ID).Delete(model).Error)
 	}
@@ -158,6 +160,7 @@ func TestSsoPgConnectionWritersWaitForASyncInFlight(t *testing.T) {
 
 			done := async(func() error { return write(f) })
 			requireWaiting(t, done, "the connection writer")
+			requireLockWaiter(t, f.db)
 			require.NoError(t, y.Commit().Error)
 			require.NoError(t, receive(t, done))
 			require.Zero(t, f.enabledManaged(t), "the sync's grant outlived the connection change")
