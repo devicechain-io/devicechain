@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Source commit: 87fb2ee62f123d812927664836258f7a4b529fc8 (v1.15.0).
+// Source commit: de93b613fc905f6acda33d75a3f1ad93e0df227f (v1.15.0).
 // SNAPSHOT v1.15.0:backend/services/device-management/model/api_attribute_generation.go
 // AttributeGeneration, as the v1.15 bump writes it: with the origin columns (class, writer and the
 // generation they were written for). Never replace this with the live model.

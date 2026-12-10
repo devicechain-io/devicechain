@@ -17,7 +17,7 @@ import (
 
 const prevRelease = "v1.15.0"
 
-// Source commit: 87fb2ee62f123d812927664836258f7a4b529fc8 (all v1.15.0 citations below).
+// Source commit: de93b613fc905f6acda33d75a3f1ad93e0df227f (all v1.15.0 citations below).
 // Frozen from v1.15.0:backend/core/cmddownlink/wire.go:ResponseEnvelope.
 // Field order and tags are verbatim; PublishResponseContext marshals this struct.
 type responseEnvelopePrev struct {

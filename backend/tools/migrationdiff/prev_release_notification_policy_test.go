@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: 87fb2ee62f123d812927664836258f7a4b529fc8 (v1.15.0).
+// Source commit: de93b613fc905f6acda33d75a3f1ad93e0df227f (v1.15.0).
 // SNAPSHOT v1.15.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
 // without its Rules association. The embedded gorm.Model (gorm v1.31.2) and TenantScoped,
 // TokenReference, NamedEntity and MetadataEntity from v1.15.0:backend/core/rdb/model.go are
