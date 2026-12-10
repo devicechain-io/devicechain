@@ -82,6 +82,11 @@ func refuseOperationOnUnenroll(ctx context.Context, dyn dynamic.Interface, name 
 				"observedGeneration": op.GetGeneration(), "lastTransitionTime": now,
 			}},
 		}
+		// An input digest the executor recorded stays: the definition refuses a status that
+		// drops it.
+		if digest, ok, _ := unstructured.NestedString(op.Object, "status", "inputDigest"); ok && digest != "" {
+			status["inputDigest"] = digest
+		}
 		if err := unstructured.SetNestedMap(op.Object, status, "status"); err != nil {
 			return err
 		}

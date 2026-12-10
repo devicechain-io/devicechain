@@ -129,7 +129,13 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
 	now := metav1.Now()
-	operation.Status = api.InstanceOperationStatus{Phase: verdict.Phase, Reason: verdict.Reason, Message: verdict.Message, DecidedAt: &now, ObservedGeneration: operation.Generation, ExecutorProtocolVersion: CompiledProtocolVersion, InputDigest: verdict.InputDigest}
+	// A recorded input digest is kept whatever this verdict computed: the definition refuses a
+	// status that drops or changes it, and the spec it was computed from cannot change.
+	digest := verdict.InputDigest
+	if operation.Status.InputDigest != "" {
+		digest = operation.Status.InputDigest
+	}
+	operation.Status = api.InstanceOperationStatus{Phase: verdict.Phase, Reason: verdict.Reason, Message: verdict.Message, DecidedAt: &now, ObservedGeneration: operation.Generation, ExecutorProtocolVersion: CompiledProtocolVersion, InputDigest: digest}
 	if Terminal(verdict.Phase) {
 		meta.SetStatusCondition(&operation.Status.Conditions, metav1.Condition{
 			Type: api.OperationConditionDecided, Status: metav1.ConditionTrue,

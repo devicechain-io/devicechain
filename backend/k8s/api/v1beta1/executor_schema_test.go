@@ -467,7 +467,11 @@ func TestBootstrapBlockCEL(t *testing.T) {
 		checkCEL(t, &s, op(action, 2, true, false), nil, false)
 		checkCEL(t, &s, op(action, 2, false, false), nil, true)
 	}
-	// Immutable: the block added, removed or changed, and the digest added or changed.
+	// Immutable: the block added, removed or changed, and the digest added or changed. The block
+	// alone first, with no digest on either side.
+	bare, block := op("Bootstrap", 2, false, false), op("Bootstrap", 2, true, false)
+	checkCEL(t, &s, block, bare, false)
+	checkCEL(t, &s, bare, block, false)
 	with := op("Bootstrap", 2, true, true)
 	checkCEL(t, &s, with, with, true)
 	checkCEL(t, &s, op("Bootstrap", 2, true, false), with, false)
@@ -523,7 +527,8 @@ func TestBootstrapBlockSchema(t *testing.T) {
 	validateExecutorObject(t, "instanceoperations", object(func(_, b map[string]interface{}) { b["extraAreas"] = tooMany[:32] }), true)
 }
 
-// A recorded input digest is kept: it can be written once and never changed or removed.
+// A recorded input digest is kept: it can be written once and never changed or removed, also by
+// replacing or removing the whole status of a request that is not yet terminal.
 func TestInputDigestIsImmutableCEL(t *testing.T) {
 	s := executorSchema(t, "instanceoperations")
 	status := func(digest string) map[string]interface{} {
@@ -538,4 +543,14 @@ func TestInputDigestIsImmutableCEL(t *testing.T) {
 	checkCEL(t, s, status(a), status(a), true)
 	checkCEL(t, s, status(b), status(a), false)
 	checkCEL(t, s, status(""), status(a), false)
+	checkCEL(t, s, map[string]interface{}{}, status(a), false)
+	checkCEL(t, s, map[string]interface{}{}, status(""), true)
+	// Replaced by a later non-terminal status: kept only if carried.
+	refused := func(digest string) map[string]interface{} {
+		o := status(digest)
+		o["status"].(map[string]interface{})["phase"] = "Pending"
+		return o
+	}
+	checkCEL(t, s, refused(a), status(a), true)
+	checkCEL(t, s, refused(""), status(a), false)
 }

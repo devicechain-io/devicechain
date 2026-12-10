@@ -49,9 +49,16 @@ func TestBootstrapDigestIsCanonical(t *testing.T) {
 // The canonical form is pinned: a release that changed it would change every recorded digest,
 // so the change must come with a new prefix, not slip in.
 func TestBootstrapDigestIsPinned(t *testing.T) {
-	got := BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []AreaName{"mcp"}}.Digest()
-	const want = "sha256:3c413c1585e21132071d7da2d58bb159b32206e7d6ef1f491fbad2c1e70ac38d"
-	if got != want {
-		t.Fatalf("canonical form moved: %s", got)
+	for _, tc := range []struct {
+		in   BootstrapInput
+		want string
+	}{
+		{BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []AreaName{"mcp"}}, "sha256:3c413c1585e21132071d7da2d58bb159b32206e7d6ef1f491fbad2c1e70ac38d"},
+		// Several areas, given out of order: pins their sorted order in the form.
+		{BootstrapInput{Profile: "telemetry", Size: "compact", ExtraAreas: []AreaName{"mcp", "automation", "ai-inference"}}, "sha256:600c7136b5ef538cd0a12640d2037d20bd046aedf7527552a2452173e768dd25"},
+	} {
+		if got := tc.in.Digest(); got != tc.want {
+			t.Errorf("canonical form moved for %+v: %s", tc.in, got)
+		}
 	}
 }

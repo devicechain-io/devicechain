@@ -35,6 +35,8 @@ spec:
     name: v1beta1
     schema:
       openAPIV3Schema:
+        description: Checked on the whole object, not on status, so replacing or removing
+          status cannot drop it.
         properties:
           apiVersion:
             description: |-
@@ -265,9 +267,6 @@ spec:
                 && has(self.message) == has(oldSelf.message) && (!has(oldSelf.message)
                 || self.message == oldSelf.message) && has(self.decidedAt) == has(oldSelf.decidedAt)
                 && (!has(oldSelf.decidedAt) || self.decidedAt == oldSelf.decidedAt))'
-            - message: inputDigest is immutable once recorded
-              rule: '!has(oldSelf.inputDigest) || (has(self.inputDigest) && self.inputDigest
-                == oldSelf.inputDigest)'
         required:
         - spec
         type: object
@@ -275,6 +274,9 @@ spec:
         - message: terminal status cannot be removed
           rule: '!has(oldSelf.status) || !has(oldSelf.status.phase) || !(oldSelf.status.phase
             in [''Refused'', ''Succeeded'', ''Failed'']) || (has(self.status) && has(self.status.phase))'
+        - message: status.inputDigest is immutable once recorded
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.inputDigest) || (has(self.status)
+            && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)'
     served: true
     storage: true
     subresources:

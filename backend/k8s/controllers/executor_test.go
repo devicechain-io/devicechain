@@ -381,7 +381,8 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			}, 10*time.Second).Should(Equal(want))
 			Expect(op.Status.InputDigest).To(Equal(chosen))
 			// The recorded digest cannot be rewritten.
-			op.Status.InputDigest = digest + "x"
+			// Another well-formed digest, so only the immutability rule can refuse it.
+			op.Status.InputDigest = "sha256:" + strings.Repeat("d", 64)
 			Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, op))).To(BeTrue())
 		}
 		stale := makeOp("stale-target-operation", "old-target")
