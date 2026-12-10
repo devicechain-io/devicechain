@@ -34,8 +34,8 @@ run "every_block_is_rendered_verbatim_and_in_order" {
   variables {
     sys_password_bcrypt = "$2a$11$sysplaceholdersysplaceholdersysplaceholdersysplac"
     login_password_bcrypts = {
-      "dc-event-management-g1" = "$2a$10$eventmanagementeventmanaUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
-      "dc-broker-admin-g1"     = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+      "dc-event-management-g1" = "$2a$10$eventmanagementeventmanaUABCDEFGHIJKLMNOPQRSTUVWXYZ01"
+      "dc-broker-admin-g1"     = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
     }
     # Deliberately not alphabetical, and with characters a renderer might mangle.
     service_users = <<-EOT

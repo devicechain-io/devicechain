@@ -227,7 +227,7 @@ READERS = [
         "deploy/opentofu/modules/traefik/main.tf",
         "docs/**/releases-and-upgrades.md",
     ], [], "config/edge_timeout_lockstep_test.go:24, config/nats_shard_docs_test.go:20"),
-    ("backend/core", "natsauth", ["deploy/opentofu/modules/nats/main.tf"], [], "natsauth/identity_account_test.go:241"),
+    ("backend/core", "natsauth", ["deploy/opentofu/modules/nats/main.tf"], [], "natsauth/identity_account_test.go:241; natsauth/logins_hcl_compat_test.go:24"),
     ("backend/core", "messaging", [
         "deploy/helm/devicechain/templates/prometheusrule-broker.yaml",
         "deploy/opentofu/instance/variables.tf",

@@ -28,7 +28,7 @@ variables {
   identity_password_bcrypt = "$2a$10$identityidentityidentiuABCDEFGHIJKLMNOPQRSTUVWXYZ0"
 
   login_password_bcrypts = {
-    "dc-event-sources-g1"     = "$2a$10$eventsourceseventsourcUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+    "dc-event-sources-g1"     = "$2a$10$eventsourceseventsourcUABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
     "dc-device-management-g1" = "$2a$10$devicemanagementdevicemanUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
   }
 

@@ -437,8 +437,12 @@ variable "login_password_bcrypts" {
   sensitive   = true
 
   validation {
-    condition     = alltrue([for u, h in var.login_password_bcrypts : can(regex("^dc-[a-z0-9]+(-[a-z0-9]+)*-g[0-9]+$", u)) && startswith(h, "$2")])
-    error_message = "login_password_bcrypts is keyed by username (dc-<principal>-g<generation>) and holds bcrypt hashes ($2a$...)."
+    condition = alltrue([
+      for u, h in var.login_password_bcrypts :
+      can(regex("^dc-[a-z0-9]+(-[a-z0-9]+)*-g[0-9]+$", u)) &&
+      can(regex("^\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}$", h))
+    ])
+    error_message = "login_password_bcrypts is keyed by username (dc-<principal>-g<generation>) and holds complete bcrypt hashes ($2a$, $2b$, or $2y$) with a cost of 04 to 31."
   }
 }
 
