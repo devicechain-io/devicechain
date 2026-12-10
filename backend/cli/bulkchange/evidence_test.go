@@ -479,3 +479,24 @@ func TestTheOperatorCommandsUseTheAdminPlane(t *testing.T) {
 		}
 	}
 }
+
+// The metadata's code and download route are the server's words: an export refusal names
+// a code only when it is one the export serves, and never repeats the route, so a server
+// that reflects the request into either cannot put it on the terminal.
+func TestEvidenceMetadataRefusalsDoNotRepeatServerText(t *testing.T) {
+	const marker = "SYNTHETIC_REFLECTED_BEARER"
+	for name, meta := range map[string]string{
+		"code":  `{"data":{"bulkChangeEvidenceExport":{"ready":false,"formatVersions":[1],"downloadRoute":null,"code":"` + marker + `"}}}`,
+		"route": `{"data":{"bulkChangeEvidenceExport":{"ready":true,"formatVersions":[1],"downloadRoute":"/x?` + marker + `","code":null}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newEvidenceServer(t, nil)
+			s.meta = func(w http.ResponseWriter) { _, _ = io.WriteString(w, meta) }
+			api, _ := s.api()
+			err := api.ExportEvidence(context.Background(), "tenant-a", "change-1", destination(t))
+			if err == nil || strings.Contains(err.Error(), marker) {
+				t.Fatalf("expected a refusal without the server's text, got %v", err)
+			}
+		})
+	}
+}

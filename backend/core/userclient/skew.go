@@ -212,10 +212,6 @@ func (n *schemaNegotiation) discover(ctx context.Context, httpc *http.Client, en
 		return "", false, fmt.Errorf("schema discovery at %s: %w", endpointLabel(endpoint), safeHTTPError(err))
 	}
 	defer resp.Body.Close()
-	raw, err := readResponse(resp.Body, "schema discovery response")
-	if err != nil {
-		return "", false, err
-	}
 	// Pre-discovery GraphQL handlers try to decode an empty OPTIONS body (400).
 	// Proxies also return these statuses for current servers, so they are NOT
 	// version evidence. A fallback additionally requires the caller's independent,
@@ -229,6 +225,10 @@ func (n *schemaNegotiation) discover(ctx context.Context, httpc *http.Client, en
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", false, &StatusError{URL: endpoint, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
+	}
+	raw, err := readResponse(resp.Body, "schema discovery response")
+	if err != nil {
+		return "", false, err
 	}
 	var manifest struct {
 		Format int    `json:"format"`

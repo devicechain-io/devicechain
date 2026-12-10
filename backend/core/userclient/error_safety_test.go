@@ -128,17 +128,45 @@ func TestPOSTResponseSizeLimit(t *testing.T) {
 	}
 }
 
-// A code this client has no fixed text for is still shown, as the code alone, so an
-// operator on a newer or older server keeps the machine-readable refusal. The server's
-// message never is.
-func TestUnknownWellFormedCodeIsShownWithoutItsMessage(t *testing.T) {
+// A code DeviceChain serves is shown, as the code alone when this client has no fixed
+// text for it, so an operator keeps the machine-readable refusal. The server's message
+// never is. A code no DeviceChain server emits is not shown at all, however well formed.
+func TestOnlyServedCodesAreShownAndNeverTheirMessage(t *testing.T) {
 	srv := errorServer(t, `[{"message":"synthetic-message-text","extensions":{"code":"DEVICE_NOT_FOUND"}}]`)
 	err := post(t, srv.URL)
-	if err == nil || !strings.Contains(err.Error(), "DEVICE_NOT_FOUND") {
-		t.Fatalf("the unknown code was not shown: %v", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "DEVICE_NOT_FOUND: ") || strings.Contains(err.Error(), "synthetic-message-text") {
+		t.Fatalf("expected the served code without its message, got %v", err)
 	}
-	if strings.Contains(err.Error(), "synthetic-message-text") {
-		t.Fatalf("the server's message was shown: %v", err)
+	srv = errorServer(t, `[{"message":"m","extensions":{"code":"A_CODE_NO_SERVER_EMITS"}}]`)
+	err = post(t, srv.URL)
+	if err == nil || strings.Contains(err.Error(), "A_CODE_NO_SERVER_EMITS") || !strings.HasPrefix(err.Error(), graphQLRefused) {
+		t.Fatalf("expected an unlisted code to be withheld, got %v", err)
+	}
+	if !AllHaveCode(err, "A_CODE_NO_SERVER_EMITS") {
+		t.Fatalf("an unlisted code must still be matchable: %v", err)
+	}
+}
+
+// A peer that keeps what one request carried and repeats it, as a code, in the answer
+// to a LATER request must not reach the terminal either: the session signs in with the
+// password, and the tenant selection that follows is refused with it.
+func TestCodeEchoedFromAnEarlierRequestIsNotShown(t *testing.T) {
+	const password = "HUNTER2_RECOVERY7"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Query string }
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		if strings.Contains(request.Query, "login(") {
+			expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			_, _ = fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q}}}`, expires)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"errors":[{"message":"m","extensions":{"code":%q}}]}`, password)
+	}))
+	defer srv.Close()
+	s := NewTenantSession(nil, srv.URL, "u@x", password, "tenant")
+	err := s.Query(t.Context(), srv.URL, "{ x }", nil, nil)
+	if err == nil || strings.Contains(strings.ToUpper(err.Error()), password) {
+		t.Fatalf("expected the echoed password to be withheld, got %v", err)
 	}
 }
 
@@ -228,5 +256,37 @@ func TestPinnedClientRedirectRefusalOmitsLocation(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "synthetic-location-marker") {
 			t.Fatalf("%s: expected a refusal that omits the Location, got %v", target, err)
 		}
+	}
+}
+
+// An oversized refusal is still the refusal: a 401 or a 503 whose body runs past the
+// cap keeps its status and Retry-After, so IsUnauthorized and a caller's retry still work.
+func TestOversizedRefusalKeepsItsStatus(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "27")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(strings.Repeat("x", maxResponseBytes+1)))
+		}))
+		_, err := Login(t.Context(), nil, srv.URL, "u@x", "pw")
+		srv.Close()
+		var se *StatusError
+		if !errors.As(err, &se) || se.StatusCode != status || se.RetryAfter != "27" {
+			t.Fatalf("HTTP %d with an oversized body: got %v", status, err)
+		}
+	}
+}
+
+// The same holds for schema discovery's refusal.
+func TestOversizedDiscoveryRefusalKeepsItsStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(strings.Repeat("x", maxResponseBytes+1)))
+	}))
+	defer srv.Close()
+	a := NewAdminSession(nil, srv.URL, "", "").WithSchemaNegotiation(nil)
+	a.identity, a.expiresAt = "synthetic-identity", time.Now().Add(time.Hour)
+	if err := a.Query(t.Context(), srv.URL, "{ x }", nil, nil); !IsUnauthorized(err) {
+		t.Fatalf("an oversized 401 from discovery lost its status: %v", err)
 	}
 }

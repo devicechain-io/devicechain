@@ -82,7 +82,11 @@ func (a API) ExportEvidence(ctx context.Context, tenant, token, out string) erro
 		return errors.New("EVIDENCE_NOT_FOUND: no bulk change with that token in this tenant")
 	}
 	if !data.Metadata.Ready {
-		return fmt.Errorf("%s: this bulk change cannot be exported now", data.Metadata.Code)
+		// The code is the server's: name it only when it is one the export serves.
+		if slices.Contains(evidenceCodes, data.Metadata.Code) {
+			return fmt.Errorf("%s: this bulk change cannot be exported now", data.Metadata.Code)
+		}
+		return errors.New("this bulk change cannot be exported now")
 	}
 	if !slices.Contains(data.Metadata.FormatVersions, int64(bulkevidence.Version)) {
 		return fmt.Errorf("this instance does not write evidence format v%d", bulkevidence.Version)
@@ -91,7 +95,8 @@ func (a API) ExportEvidence(ctx context.Context, tenant, token, out string) erro
 	// The route is checked, never followed: the request is built from the configured
 	// endpoint, so a server cannot send this client, or its token, anywhere else.
 	if data.Metadata.DownloadRoute != "/api/device-management"+evidencePath+"?"+query.Encode() {
-		return fmt.Errorf("the instance advertised an unexpected download route %q", data.Metadata.DownloadRoute)
+		// Not repeated: the route is the server's text.
+		return errors.New("the instance advertised an unexpected download route")
 	}
 	ctx, cancel := context.WithTimeout(ctx, DownloadBudget)
 	defer cancel()

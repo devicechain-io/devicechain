@@ -183,8 +183,8 @@ func TestStateReadsASummaryAndPrintsEveryDevice(t *testing.T) {
 	}
 }
 
-// Known codes are displayed, a well-formed code this build has no text for is shown
-// as the code alone, and every code remains available for matching.
+// Served codes are displayed, a code no server emits gets the generic refusal, and
+// every code remains available for matching.
 func TestStateRefusalKeepsTheServedCode(t *testing.T) {
 	const reflected = "synthetic-bearer-in-code"
 	for _, code := range []string{"SNAPSHOT_NOT_FOUND", "SNAPSHOT_INCOMPLETE", "GROUP_NOT_FOUND", "TARGET_TOO_LARGE", "INVALID_REQUEST", "FORBIDDEN", "A_CODE_THIS_BUILD_HAS_NEVER_SEEN", reflected} {
@@ -196,7 +196,7 @@ func TestStateRefusalKeepsTheServedCode(t *testing.T) {
 		})
 		_, err := a.State(t.Context(), StateRequest{Snapshot: "s", By: "config-sync", First: 50})
 		want := code + ": "
-		if code == reflected {
+		if code == reflected || code == "A_CODE_THIS_BUILD_HAS_NEVER_SEEN" {
 			want = "userclient: GraphQL request refused"
 		}
 		if !userclient.AllHaveCode(err, code) || !strings.HasPrefix(err.Error(), want) ||

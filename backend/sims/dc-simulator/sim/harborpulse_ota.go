@@ -256,7 +256,8 @@ func (s *harborpulse) provisionChargerOTA(ctx context.Context, rt *Runtime) erro
 		req.Header.Set("Content-Type", "application/octet-stream")
 		resp, err := rt.Session.HTTPClient(base).Do(req)
 		if err != nil {
-			return err
+			// net/http names the URL, a redirect's Location among them.
+			return fmt.Errorf("harborpulse artifact upload: %w", userclient.RedactHTTPError(err))
 		}
 		_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()

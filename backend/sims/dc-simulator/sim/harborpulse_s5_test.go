@@ -39,6 +39,7 @@ type hpOTAPlatform struct {
 	downloads                                                           bool
 	allowUnverified                                                     bool
 	retireOnUpload, hideSignatures                                      bool
+	redirectUpload                                                      string
 	rolloutReads                                                        int
 }
 
@@ -56,6 +57,10 @@ func (f *hpOTAPlatform) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.Method == http.MethodPut {
+		if f.redirectUpload != "" {
+			http.Redirect(w, r, f.redirectUpload, http.StatusTemporaryRedirect)
+			return
+		}
 		if r.Header.Get("Authorization") == "" {
 			f.t.Error("upload has no tenant bearer")
 		}
@@ -479,5 +484,17 @@ func TestHarborpulseS5UploadAndSignatureReadiness(t *testing.T) {
 				t.Fatal("bootstrap returned before platform readiness")
 			}
 		})
+	}
+}
+
+// An upload redirected off the instance is refused without repeating the redirect's
+// Location, which a server could fill with what the request carried.
+func TestHarborpulseS5RedirectedUploadDoesNotRepeatTheLocation(t *testing.T) {
+	const marker = "synthetic-reflected-bearer"
+	f, rt := hpOTASetup(t)
+	f.redirectUpload = "http://elsewhere.invalid/?echo=" + marker
+	err := harborWith(t).provisionChargerOTA(context.Background(), rt)
+	if err == nil || strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "elsewhere.invalid") {
+		t.Fatalf("expected a refused redirect without its Location, got %v", err)
 	}
 }

@@ -32,7 +32,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -231,12 +230,16 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 	}
 	defer resp.Body.Close()
 
+	// A refusal is answered from its status alone: its body is never read into an error,
+	// so an oversized or broken one cannot turn a 401 or a 503 into a size or read error.
+	if resp.StatusCode != http.StatusOK {
+		// Drain a little so the connection can be reused; the bytes are discarded.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return &StatusError{URL: url, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
+	}
 	raw, err := readResponse(resp.Body, "response")
 	if err != nil {
 		return fmt.Errorf("userclient: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return &StatusError{URL: url, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 
 	var envelope struct {
@@ -271,7 +274,6 @@ func graphqlPost(ctx context.Context, httpc *http.Client, url string, headers ma
 			gqlErr.Messages = append(gqlErr.Messages, e.Message)
 			gqlErr.Codes = append(gqlErr.Codes, e.Extensions.Code)
 		}
-		gqlErr.shownCodes = displayableCodes(gqlErr.Codes, body, headers)
 		return gqlErr
 	}
 	if out != nil && len(envelope.Data) > 0 {
@@ -358,53 +360,22 @@ type GraphQLError struct {
 	URL      string
 	Messages []string // untrusted; retained for protocol compatibility checks
 	Codes    []string
-
-	// shownCodes are the codes Error may print beyond the fixed-text ones: set by
-	// graphqlPost, which alone can see what the request carried. A GraphQLError built
-	// anywhere else prints only codes with fixed text.
-	shownCodes map[string]bool
 }
 
 const graphQLRefused = "userclient: GraphQL request refused"
 
-// codeShape is what a server-assigned extensions.code looks like. Anything else is
-// not printed, whatever it is.
-var codeShape = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
-
-// displayableCodes picks the codes without fixed text that are still safe to print:
-// shaped like a code and found nowhere in the request this client sent, compared
-// case-insensitively. A peer that copies a password, a recovery code or a token into
-// extensions.code is answered with the generic refusal instead.
-func displayableCodes(codes []string, body []byte, headers map[string]string) map[string]bool {
-	var sent strings.Builder
-	sent.WriteString(strings.ToUpper(string(body)))
-	for _, v := range headers {
-		sent.WriteString("\n")
-		sent.WriteString(strings.ToUpper(v))
-	}
-	request := sent.String()
-	shown := map[string]bool{}
-	for _, code := range codes {
-		if _, fixed := graphQLRefusalText[code]; fixed {
-			continue
-		}
-		if codeShape.MatchString(code) && !strings.Contains(request, code) {
-			shown[code] = true
-		}
-	}
-	return shown
-}
-
-// Only fixed text and vetted codes belong in diagnostics: the messages are untrusted on
-// the wire, and so is a code. The codes come first, so a script can still match them;
-// the endpoint's origin, when known, closes the line.
+// Only fixed text belongs in diagnostics: a server's messages are untrusted on the wire,
+// and so is a code. A code is printed only when it is one DeviceChain serves
+// (knownRefusalCodes), with fixed text where there is some; any other code gets the
+// generic refusal. The codes come first, so a script can still match them; the
+// endpoint's origin, when known, closes the line.
 func (e *GraphQLError) Error() string {
 	var messages []string
 	for _, code := range e.Codes {
 		message := graphQLRefused
 		if fixed, ok := graphQLRefusalText[code]; ok {
 			message = fixed
-		} else if e.shownCodes[code] {
+		} else if knownRefusalCodes[code] {
 			message = code + ": request refused"
 		}
 		if !slices.Contains(messages, message) {
