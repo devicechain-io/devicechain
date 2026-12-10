@@ -389,18 +389,38 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 		{"whole Secret", func(s *corev1.PodSpec) { s.Volumes[0].Secret.Items = nil }, ""},
 		{"a third entry mapped to instance", items("planted", "instance"), `projects entry "planted"`},
 		{"nothing mapped to instance", items(instanceRuntimeConfigKey, "runtime"), "projects no entry"},
-		{"no container mounts it", mounts(), "has no container that mounts the instance-config volume"},
-		{"mounted elsewhere", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: "/etc/elsewhere"}), "has no container that mounts the instance-config volume"},
-		{"another volume over the path", func(s *corev1.PodSpec) {
+		{"a volume beside the document (the blob store)", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = append(s.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "planted", MountPath: instanceConfigDir + "/blobs"})
+		}, ""},
+		{"a sidecar that does not see the document", func(s *corev1.PodSpec) {
+			s.Containers = append(s.Containers, corev1.Container{Name: "sidecar"})
+		}, ""},
+		{"no container mounts it", mounts(), "has no container"},
+		{"mounted elsewhere", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: "/etc/elsewhere"}), "has no container"},
+		{"another volume over the document", func(s *corev1.PodSpec) {
 			s.Volumes = append(s.Volumes, other)
 			s.Containers[0].VolumeMounts = append(s.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "planted", MountPath: instanceConfigDir + "/instance"})
-		}, "mounts volume planted at /etc/dci-config/instance"},
+		}, "through volume planted mounted at /etc/dci-config/instance"},
 		{"another volume at the path, the projection elsewhere", func(s *corev1.PodSpec) {
 			s.Volumes = append(s.Volumes, other)
 			s.Containers[0].VolumeMounts = []corev1.VolumeMount{
 				{Name: "instance-config", MountPath: "/etc/elsewhere"}, {Name: "planted", MountPath: instanceConfigDir}}
-		}, "mounts volume planted at /etc/dci-config"},
-		{"a subPath of it", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: instanceConfigDir, SubPath: "planted"}), "mounts volume instance-config at /etc/dci-config"},
+		}, "through volume planted mounted at /etc/dci-config"},
+		{"another volume above the path, the projection nowhere", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "planted", MountPath: "/etc"}}
+		}, "through volume planted mounted at /etc"},
+		{"the projection only in a sidecar", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers = append(s.Containers, corev1.Container{Name: "sidecar", VolumeMounts: s.Containers[0].VolumeMounts})
+			s.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "planted", MountPath: "/etc"}}
+		}, "through volume planted mounted at /etc"},
+		{"the projection only in a sidecar, nothing in the area's container", func(s *corev1.PodSpec) {
+			s.Containers = append(s.Containers, corev1.Container{Name: "sidecar", VolumeMounts: s.Containers[0].VolumeMounts})
+			s.Containers[0].VolumeMounts = nil
+		}, "has no container"},
+		{"a subPath of it", mounts(corev1.VolumeMount{Name: "instance-config", MountPath: instanceConfigDir, SubPath: "planted"}), "through volume instance-config mounted at /etc/dci-config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newReplayRunCase()

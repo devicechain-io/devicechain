@@ -293,6 +293,57 @@ func helmInstall(ctx context.Context, st *State) error {
 	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals, submit)
 }
 
+// carriedRelease is what an upgrade carries forward of previous, the release's own record (which
+// it copies rather than edits), and the notice naming what it dropped. releaseValues builds the
+// values from it, and precheckCarriedRelease runs it before the upgrade's first write, so a
+// refusal here comes while nothing has moved.
+func carriedRelease(st *State, previous map[string]interface{}) (map[string]interface{}, string, error) {
+	// A run that decides the Sparkplug sources (a file, or a withdrawal) is not carried over.
+	if st.SparkplugSourcesGiven {
+		previous = withoutSparkplugSources(previous)
+	}
+	// The keys no longer live in the release: an old layout's entry is not carried, and its
+	// references are pointed at the Secret dcctl writes (see lwm2m_secret.go).
+	previous = withoutLegacyLwm2mSecret(st.Instance, previous)
+	if st.Lwm2mIdentitiesGiven {
+		previous = withoutLwm2mIdentities(previous)
+	}
+	// A variable the chart now reserves, held by a release that predates the reservation, is
+	// dropped and named, unless something carried reads it: then the upgrade is refused.
+	previous, notice, err := withoutReservedCarriedEnv(previous)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := validateCarriedRootKeyEnv(st.Instance, previous); err != nil {
+		return nil, "", err
+	}
+	return previous, notice, nil
+}
+
+// precheckCarriedRelease refuses, before the upgrade's first write (the declaration, the
+// infrastructure, the broker certificate), what the release values would refuse later: a carried
+// credential variable the chart now reserves, a carried reference to a copy-shaped instance
+// entry, and a carried extraSecrets entry that would overwrite a staged copy of the instance
+// configuration. helmInstall checks the same again, as the second line.
+func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	if !st.Evolving {
+		return nil
+	}
+	cfg, err := helmActionConfigFor(st.KubeContext)
+	if err != nil {
+		return err
+	}
+	previous, err := previousReleaseValues(cfg, helmReleaseNameFor(st.Instance))
+	if err != nil || previous == nil {
+		return err
+	}
+	carried, _, err := carriedRelease(st, previous)
+	if err != nil {
+		return err
+	}
+	return refuseStagedMountCopyWrites(ctx, typed, st.Instance, carried)
+}
+
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.
 func precheckTokenAudienceRelease(st *State) error {
 	if st.ValuesOverlayIntent {
@@ -346,19 +397,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 	// what is installed. A carried block that the chart refuses should fail there,
 	// named, and not ten minutes later as a rollout that never became ready.
 	if st.Evolving {
-		// A run that decides the Sparkplug sources (a file, or a withdrawal) is not carried over.
-		if st.SparkplugSourcesGiven {
-			previous = withoutSparkplugSources(previous)
-		}
-		// The keys no longer live in the release: an old layout's entry is not carried, and its
-		// references are pointed at the Secret dcctl writes (see lwm2m_secret.go).
-		previous = withoutLegacyLwm2mSecret(st.Instance, previous)
-		if st.Lwm2mIdentitiesGiven {
-			previous = withoutLwm2mIdentities(previous)
-		}
-		// A variable the chart now reserves, held by a release that predates the reservation,
-		// did nothing there: it is dropped, and named, rather than refusing the upgrade.
-		previous, reservedNotice, err := withoutReservedCarriedEnv(previous)
+		previous, reservedNotice, err := carriedRelease(st, previous)
 		if err != nil {
 			return nil, nil, err
 		}

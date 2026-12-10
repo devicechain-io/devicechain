@@ -107,3 +107,36 @@ func TestHelmInstallRefusesStagedCopyWritesBeforeAnyWrite(t *testing.T) {
 		}
 	}
 }
+
+// Upgrade judges what the release carries forward before ITS first write: the cluster lock, the
+// declaration's version, the infrastructure. A dry run judges it too, so the check is not behind
+// the dry-run branch.
+func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
+	raw, err := os.ReadFile("upgrade.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	start := strings.Index(src, "\nfunc Upgrade(")
+	if start < 0 {
+		t.Fatal("Upgrade not found")
+	}
+	end := strings.Index(src[start+1:], "\n}\n")
+	body := src[start : start+1+end]
+	check := strings.Index(body, "if err := precheckCarriedRelease(ctx, typed, st); err != nil {")
+	if check < 0 {
+		t.Fatal("Upgrade does not call precheckCarriedRelease")
+	}
+	if dry := strings.Index(body, "if !opts.DryRun {"); dry >= 0 && dry < check {
+		t.Error("precheckCarriedRelease runs after the dry-run branch opens")
+	}
+	for _, write := range []string{"takeUpgradeClaim(", "recordUpgradedVersion(ctx", "renewBrokerCertificate(ctx"} {
+		at := strings.Index(body, write)
+		if at < 0 {
+			t.Fatalf("Upgrade no longer calls %s: re-check this test's premise", write)
+		}
+		if at < check {
+			t.Errorf("Upgrade calls %s before precheckCarriedRelease", write)
+		}
+	}
+}

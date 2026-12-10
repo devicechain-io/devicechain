@@ -172,7 +172,8 @@ func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) err
 			if key == "instance" && isInstanceConfigMountSecret(instance, name) {
 				entryName, _ := item["name"].(string)
 				return fmt.Errorf("functionalAreas.%s.extraEnv entry %q references the instance entry of Secret %s, whose name has the shape of the copies dcctl stages of the instance configuration, which hold the instance root key. "+
-					"Nothing has been changed. Remove the reference, or rename the Secret and the reference, with 'dcctl upgrade --values', before upgrading", area, entryName, name)
+					"Nothing has been changed. The area's extraEnv is carried from the previous release and an overlay cannot change it: to upgrade, %s; either replaces the carried extraEnv, so the reference is not carried",
+					area, entryName, name, reservedEnvFix[area].fix)
 			}
 		}
 	}
@@ -195,9 +196,9 @@ var reservedEnvFix = map[string]struct {
 	fix  string
 }{
 	"lwm2m-ingest": {[]string{"config", "security", "identities"},
-		"supply the identities again with 'dcctl upgrade --lwm2m-identities <file>' (dcctl names their keys DC_LWM2M_PSK_<n>), or remove them with --withdraw-lwm2m-identities"},
+		"supply the identities again with 'dcctl upgrade --lwm2m-identities <file>' (dcctl names their keys DC_LWM2M_PSK_<n> and writes the area's extraEnv itself), or remove them with --withdraw-lwm2m-identities"},
 	"sparkplug-ingest": {[]string{"config", "sources"},
-		"supply the sources again with 'dcctl upgrade --sparkplug-source <file>', or remove them with --withdraw-sparkplug-sources"},
+		"supply the sources again with 'dcctl upgrade --sparkplug-source <file>' (dcctl writes the area's extraEnv itself), or remove them with --withdraw-sparkplug-sources"},
 }
 
 // withoutReservedCarriedEnv returns previous without the carried areas' extraEnv entries named
@@ -220,10 +221,10 @@ func withoutReservedCarriedEnv(previous map[string]interface{}) (map[string]inte
 			name, _ := item["name"].(string)
 			if slices.Contains(reservedCarriedEnv, name) {
 				fix := reservedEnvFix[area]
-				if namesValue(valueAtPath(values, fix.path), name) {
-					return nil, "", fmt.Errorf("functionalAreas.%s.%s names %s, and functionalAreas.%s.extraEnv sets it. The chart now sets %s itself, to the pod's UID, "+
-						"and refuses it from extraEnv, so carrying this release forward would hand that setting the pod's UID instead of its credential. Nothing has been changed. To upgrade, %s",
-						area, strings.Join(fix.path, "."), name, area, name, fix.fix)
+				if namesEnv(valueAtPath(values, fix.path), name) || expandsEnv(env, name) {
+					return nil, "", fmt.Errorf("functionalAreas.%s.extraEnv sets %s, and functionalAreas.%s.%s or another extraEnv entry ($(%s)) reads it. The chart now sets %s itself, to the pod's UID, "+
+						"and refuses it from extraEnv, so carrying this release forward would hand what reads it the pod's UID instead of its credential. Nothing has been changed. To upgrade, %s",
+						area, name, area, strings.Join(fix.path, "."), name, name, fix.fix)
 				}
 				dropped = append(dropped, fmt.Sprintf("functionalAreas.%s.extraEnv %s", area, name))
 				continue
@@ -259,22 +260,40 @@ func valueAtPath(m map[string]interface{}, path []string) interface{} {
 	return v
 }
 
-// namesValue reports whether any string anywhere in v is exactly want.
-func namesValue(v interface{}, want string) bool {
+// namesEnv reports whether any setting in v whose key ends in "Env" (an identity's pskEnv, a
+// source's passwordEnv) names the variable want. Other strings, such as a device's identity that
+// happens to read like a variable name, are not references.
+func namesEnv(v interface{}, want string) bool {
 	switch t := v.(type) {
-	case string:
-		return t == want
 	case map[string]interface{}:
-		for _, x := range t {
-			if namesValue(x, want) {
+		for k, x := range t {
+			if s, ok := x.(string); ok && strings.HasSuffix(strings.ToLower(k), "env") && s == want {
+				return true
+			}
+			if namesEnv(x, want) {
 				return true
 			}
 		}
 	case []interface{}:
 		for _, x := range t {
-			if namesValue(x, want) {
+			if namesEnv(x, want) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// expandsEnv reports whether an entry of env other than want's own reads want through
+// Kubernetes' $(VAR) expansion in its value: dropping want would leave that entry the pod's UID.
+func expandsEnv(env []interface{}, want string) bool {
+	for _, entry := range env {
+		item, _ := entry.(map[string]interface{})
+		if name, _ := item["name"].(string); name == want {
+			continue
+		}
+		if value, _ := item["value"].(string); strings.Contains(value, "$("+want+")") {
+			return true
 		}
 	}
 	return false

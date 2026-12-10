@@ -276,7 +276,7 @@ func refuseStagedMountCopyWrites(ctx context.Context, typed kubernetes.Interface
 		}
 		if live.Labels[instanceConfigMountLabel] == "true" {
 			return fmt.Errorf("extraSecrets cannot write the reserved Secret %s: dcctl staged it as a copy of the instance configuration, which holds the instance root key. "+
-				"Nothing has been changed. Remove the entry, with 'dcctl upgrade --values', before upgrading", name)
+				"Nothing has been changed. extraSecrets is carried from the previous release, which no dcctl option or overlay edits: remove the entry from the release's own values with Helm, then run the upgrade again", name)
 		}
 	}
 	return nil

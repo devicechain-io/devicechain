@@ -55,7 +55,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 			return nil, nil, fmt.Errorf("reading Deployment %s/%s: %w", ns, area, err)
 		}
 		present = append(present, area)
-		if name, problem := instanceConfigProjection(d.Spec.Template.Spec); problem != "" {
+		if name, problem := instanceConfigProjection(area, d.Spec.Template.Spec); problem != "" {
 			unjudged[area] = problem
 		} else {
 			mounts[area] = name
@@ -116,14 +116,18 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 // <dir>/instance.
 const instanceConfigDir = "/etc/dci-config"
 
-// instanceConfigProjection is the Secret a pod template's containers read the instance document
-// from, when the template projects it the way the chart does: the instance-config Secret volume,
+// instanceConfigProjection is the Secret the area's container reads the instance document from,
+// when the pod template projects it the way the chart does: the instance-config Secret volume,
 // projecting at path `instance` either the `instance` or the `instance-runtime` entry (or every
-// entry, under its own name), mounted whole at instanceConfigDir and nothing else mounted at or
-// under it. Otherwise it returns the reason, worded to follow "Deployment <ns>/<name>": the
-// pods would read a document the preflight did not judge, such as a third entry of the judged
-// Secret mapped to `instance`, or another volume mounted over the path.
-func instanceConfigProjection(spec corev1.PodSpec) (string, string) {
+// entry, under its own name), and, in the container named for the area and in every other
+// container that sees <instanceConfigDir>/instance at all, that file reached through the volume
+// mounted whole at instanceConfigDir. The mount that decides what a container reads there is the
+// deepest one whose path is the file or a directory above it (/etc/dci-config, /etc, /...); a
+// mount beside the file, such as a blob store at /etc/dci-config/blobs, does not. Otherwise it
+// returns the reason, worded to follow "Deployment <ns>/<name>": the pods would read a document
+// the preflight did not judge, such as a third entry of the judged Secret mapped to `instance`,
+// or another volume mounted over the path.
+func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string) {
 	var vol *corev1.SecretVolumeSource
 	for _, v := range spec.Volumes {
 		if v.Name == "instance-config" && v.Secret != nil {
@@ -147,21 +151,32 @@ func instanceConfigProjection(spec corev1.PodSpec) (string, string) {
 			return "", fmt.Sprintf("projects entry %q of Secret %s at %s/instance, not its instance or %s entry", key, vol.SecretName, instanceConfigDir, instanceRuntimeConfigKey)
 		}
 	}
-	mounted := false
+	document := instanceConfigDir + "/instance"
+	app := false
 	for _, c := range spec.Containers {
-		for _, m := range c.VolumeMounts {
+		var decides *corev1.VolumeMount
+		for i, m := range c.VolumeMounts {
 			p := path.Clean(m.MountPath)
-			if p != instanceConfigDir && !strings.HasPrefix(p, instanceConfigDir+"/") {
-				continue
+			if p != document && p != "/" && !strings.HasPrefix(document, p+"/") {
+				continue // beside the document, not over it
 			}
-			if m.Name != "instance-config" || p != instanceConfigDir || m.SubPath != "" || m.SubPathExpr != "" {
-				return "", fmt.Sprintf("container %s mounts volume %s at %s (subPath %q), not the instance-config volume whole at %s", c.Name, m.Name, m.MountPath, m.SubPath+m.SubPathExpr, instanceConfigDir)
+			if decides == nil || len(p) >= len(path.Clean(decides.MountPath)) {
+				decides = &c.VolumeMounts[i]
 			}
-			mounted = true
+		}
+		if decides == nil {
+			continue
+		}
+		if decides.Name != "instance-config" || path.Clean(decides.MountPath) != instanceConfigDir || decides.SubPath != "" || decides.SubPathExpr != "" {
+			return "", fmt.Sprintf("container %s reads %s through volume %s mounted at %s (subPath %q), not through the instance-config volume mounted whole at %s",
+				c.Name, document, decides.Name, decides.MountPath, decides.SubPath+decides.SubPathExpr, instanceConfigDir)
+		}
+		if c.Name == area {
+			app = true
 		}
 	}
-	if !mounted {
-		return "", fmt.Sprintf("has no container that mounts the instance-config volume at %s", instanceConfigDir)
+	if !app {
+		return "", fmt.Sprintf("has no container %s that mounts the instance-config volume at %s", area, instanceConfigDir)
 	}
 	return vol.SecretName, ""
 }

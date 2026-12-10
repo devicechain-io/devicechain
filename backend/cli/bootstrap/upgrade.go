@@ -311,6 +311,12 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 
+	// What the release carries forward is judged before the first write too: a carried value the
+	// release would refuse must refuse while nothing has moved, dry run included.
+	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
+		return err
+	}
+
 	// 🔴 THE CLUSTER LOCK IS TAKEN BEFORE THE FIRST WRITE, AND IT IS ENFORCED. It used to be
 	// taken after the declaration had been written and only announced when it could not be,
 	// and both halves of that left a gap: the operator check above ran during hydration, so a

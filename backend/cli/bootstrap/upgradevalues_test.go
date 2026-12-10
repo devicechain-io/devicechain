@@ -257,9 +257,15 @@ func TestUpgradeRefusesACarriedReferenceToACopyShapedName(t *testing.T) {
 	for name, vals := range map[string]map[string]interface{}{"selected": selected, "not selected": carried("instance")} {
 		err := validateCarriedRootKeyEnv("upgrade", vals)
 		if err == nil || !strings.Contains(err.Error(), "functionalAreas.lwm2m-ingest.extraEnv entry \"PLANTED\"") ||
-			!strings.Contains(err.Error(), "rename the Secret and the reference") {
+			!strings.Contains(err.Error(), "--lwm2m-identities <file>") {
 			t.Fatalf("%s: a carried reference to a copy-shaped name's instance entry was not refused with the fix: %v", name, err)
 		}
+	}
+	// carriedRelease, which the upgrade runs before its first write, refuses it too.
+	st := profileState(false, false, "full")("upgrade")
+	st.Evolving = true
+	if _, _, err := carriedRelease(st, carried("instance")); err == nil || !strings.Contains(err.Error(), "--lwm2m-identities <file>") {
+		t.Fatalf("carriedRelease carried a reference to a copy-shaped name's instance entry: %v", err)
 	}
 	runtimeEntry := carried(instanceRuntimeConfigKey)
 	setValue(runtimeEntry, "instance.configMountSecret", copyName)
@@ -357,8 +363,16 @@ func TestUpgradeFromV114KeepsAnOperatorSecretShapedLikeAMountCopy(t *testing.T) 
 		instanceRef := map[string]interface{}{"name": "OPERATOR_INSTANCE", "valueFrom": map[string]interface{}{
 			"secretKeyRef": map[string]interface{}{"name": name, "key": "instance"}}}
 		_, _, err := compose(t, instanceRef)
-		if err == nil || !strings.Contains(err.Error(), "Nothing has been changed") || !strings.Contains(err.Error(), "rename the Secret and the reference") {
+		if err == nil || !strings.Contains(err.Error(), "Nothing has been changed") || !strings.Contains(err.Error(), "--lwm2m-identities <file>") {
 			t.Fatalf("a carried reference to a copy-shaped name's instance entry was not refused with the fix: %v", err)
+		}
+		// The named fix works: a run given the identities carries none of the area's extraEnv.
+		previous := aPreviousRelease()
+		setValue(previous, "functionalAreas.lwm2m-ingest.extraEnv", []interface{}{instanceRef})
+		st := profileState(false, false, "full")(instance)
+		st.Evolving, st.Lwm2mIdentitiesGiven = true, true
+		if _, _, err := carriedRelease(st, previous); err != nil {
+			t.Fatalf("the named fix did not let the upgrade proceed: %v", err)
 		}
 	})
 }
@@ -390,7 +404,7 @@ func TestUpgradeRefusesToDropAReservedVariableTheConfigurationNames(t *testing.T
 			setValue(previous, tc.path, tc.block)
 			before := fmt.Sprint(previous)
 			_, _, err := withoutReservedCarriedEnv(previous)
-			if err == nil || !strings.Contains(err.Error(), tc.path+" names DC_POD_UID") || !strings.Contains(err.Error(), tc.fix) {
+			if err == nil || !strings.Contains(err.Error(), "functionalAreas."+tc.area+".extraEnv sets DC_POD_UID") || !strings.Contains(err.Error(), tc.fix) {
 				t.Fatalf("a DC_POD_UID the carried configuration names was not refused with the fix: %v", err)
 			}
 			if fmt.Sprint(previous) != before {
@@ -402,14 +416,32 @@ func TestUpgradeRefusesToDropAReservedVariableTheConfigurationNames(t *testing.T
 			st := profileState(false, false, "full")("dci-upgrade")
 			st.Evolving = true
 			carryForwardFromRelease(st, previous)
-			if _, _, err := releaseValues(t.Context(), chartForTest(t), st, previous); err == nil || !strings.Contains(err.Error(), tc.path+" names DC_POD_UID") {
+			if _, _, err := releaseValues(t.Context(), chartForTest(t), st, previous); err == nil || !strings.Contains(err.Error(), "extraEnv sets DC_POD_UID") {
 				t.Fatalf("releaseValues carried the release past the refusal: %v", err)
 			}
 
-			// Control: the same entry, named by nothing, is dropped with a notice.
+			// The named fix works: a run that supplies (or withdraws) the block carries none of it.
+			fixed := profileState(false, false, "full")("dci-upgrade")
+			fixed.Evolving, fixed.Lwm2mIdentitiesGiven, fixed.SparkplugSourcesGiven = true, true, true
+			if _, _, err := carriedRelease(fixed, previous); err != nil {
+				t.Fatalf("the named fix did not let the upgrade proceed: %v", err)
+			}
+
+			// Another entry that expands $(DC_POD_UID) reads it as surely as a pskEnv does.
+			expanding := map[string]interface{}{}
+			setValue(expanding, "functionalAreas."+tc.area+".extraEnv", []interface{}{podUID,
+				map[string]interface{}{"name": "SENSOR_PSK", "value": "$(DC_POD_UID)"}})
+			setValue(expanding, tc.path, []interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}})
+			if _, _, err := withoutReservedCarriedEnv(expanding); err == nil || !strings.Contains(err.Error(), "$(DC_POD_UID)") {
+				t.Fatalf("an entry expanding $(DC_POD_UID) did not refuse the drop: %v", err)
+			}
+
+			// Control: the same entry, named by nothing, is dropped with a notice. A value that
+			// only reads like the variable (an identity, a name) under a key that names no
+			// variable is not a reference.
 			unnamed := map[string]interface{}{}
 			setValue(unnamed, "functionalAreas."+tc.area+".extraEnv", []interface{}{podUID})
-			setValue(unnamed, tc.path, []interface{}{map[string]interface{}{"pskEnv": "DC_LWM2M_PSK_1", "passwordEnv": "SP_PW"}})
+			setValue(unnamed, tc.path, []interface{}{map[string]interface{}{"identity": "DC_POD_UID", "name": "DC_POD_UID", "pskEnv": "DC_LWM2M_PSK_1", "passwordEnv": "SP_PW"}})
 			out, notice, err := withoutReservedCarriedEnv(unnamed)
 			if err != nil || !strings.Contains(notice, "functionalAreas."+tc.area+".extraEnv DC_POD_UID") {
 				t.Fatalf("an unnamed DC_POD_UID was not dropped with a notice: %q, %v", notice, err)
