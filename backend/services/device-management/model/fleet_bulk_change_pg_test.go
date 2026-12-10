@@ -406,7 +406,7 @@ func TestFleetPGBulkChangeSettlementDeadline(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Order("ordinal").Pluck("settlement", &dispositions).Error)
 	var seconds []int64
 	for _, deadline := range overdue {
-		seconds = append(seconds, deadline.Unix())
+		seconds = append(seconds, deadline.Unix()-now.Unix()) // relative: evidence must match across runs
 	}
 	type result struct {
 		Overdue     []int64
@@ -415,7 +415,7 @@ func TestFleetPGBulkChangeSettlementDeadline(t *testing.T) {
 		StillDue    int
 	}
 	f6sResult(t, "only elapsed posted lines enter the deadline path",
-		result{[]int64{now.Add(-time.Hour).Unix()}, []sql.NullString{{String: "AMBIGUOUS", Valid: true}, {}, {}}, []string{op.TenantId}, 0},
+		result{[]int64{-3600}, []sql.NullString{{String: "AMBIGUOUS", Valid: true}, {}, {}}, []string{op.TenantId}, 0},
 		result{seconds, dispositions, dueTenants, len(stillDue)})
 }
 
