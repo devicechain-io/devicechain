@@ -190,22 +190,10 @@ func run(ctx context.Context, getenv func(string) string) error {
 	defer func() { _ = control.Unsubscribe() }()
 	probeCtx, stopProbes := context.WithCancel(ctx)
 	defer stopProbes()
-	checkRoute := func() error { return srv.CheckRouteOnce(probeCtx, auth.Probe) }
-	if err := checkRoute(); err != nil {
+	if err := srv.CheckRouteOnce(probeCtx, auth.Probe); err != nil {
 		log.Warn().Err(err).Msg("Waiting for the MQTT 5 authorization door and serving lease.")
 	}
-	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-tick.C:
-				_ = checkRoute()
-			case <-probeCtx.Done():
-				return
-			}
-		}
-	}()
+	go srv.MaintainRoute(probeCtx, auth.Probe)
 
 	ln, err := net.Listen("tcp", s.listen)
 	if err != nil {

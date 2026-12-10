@@ -6,6 +6,7 @@ package processor
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -257,7 +258,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 			// recorded is released. A broker session evicted to make room for it stays evicted.
 			releaseCtx, stop := context.WithTimeout(c.base, messaging.MQTT5DoorWindow)
 			defer stop()
-			if err := c.sessions.release(releaseCtx, slot.key, slot.id); err != nil {
+			if err := c.sessions.release(releaseCtx, slot.key, slot.id, slot.grant); err != nil {
 				log.Warn().Err(err).Msg("MQTT 5 Preview could not release the session slot of a grant it never delivered.")
 			}
 		}
@@ -423,20 +424,22 @@ func FrontendReplayStoreConfig(instance string) nats.StreamConfig {
 
 // recordedSlot is the client-id slot a Preview grant recorded, so a grant that is never
 // delivered can give it back. The broker callout records none: it never sets the recorder.
-type recordedSlot struct{ key, id string }
+type recordedSlot struct{ key, id, grant string }
 
 type recordedSlotKey struct{}
 
 func withSlotRecorder(ctx context.Context) (context.Context, *recordedSlot) {
-	slot := &recordedSlot{}
+	slot := &recordedSlot{grant: rand.Text()}
 	return context.WithValue(ctx, recordedSlotKey{}, slot), slot
 }
 
-// recordsSlot reports whether ctx belongs to a Preview grant, whose new slot is recorded
-// pending until a CONNECT claims it.
-func recordsSlot(ctx context.Context) bool {
-	_, ok := ctx.Value(recordedSlotKey{}).(*recordedSlot)
-	return ok
+// recordingGrant is the token of the Preview grant ctx belongs to, which marks the new slot it
+// records pending until a CONNECT claims it, or "" for the broker callout, which records none.
+func recordingGrant(ctx context.Context) string {
+	if slot, ok := ctx.Value(recordedSlotKey{}).(*recordedSlot); ok {
+		return slot.grant
+	}
+	return ""
 }
 
 // noteRecordedSlot is called by sessionBound.admit when it records a NEW slot. A slot that was
@@ -447,10 +450,11 @@ func noteRecordedSlot(ctx context.Context, key, id string) {
 	}
 }
 
-// release removes one slot from a device's entry, if it is still there and still pending: a slot
-// a CONNECT has claimed counts that CONNECT's session. The compare-and-set write makes a claim
-// that lands between the read and the write a conflict, and the retry then sees it.
-func (b *sessionBound) release(ctx context.Context, key, id string) error {
+// release removes one slot from a device's entry, if it is still there and still pending for this
+// grant: a slot a CONNECT has claimed counts that CONNECT's session, and one a later grant
+// recorded is that grant's. The compare-and-set write makes a claim that lands between the read
+// and the write a conflict, and the retry then sees it.
+func (b *sessionBound) release(ctx context.Context, key, id, grant string) error {
 	for attempt := 0; attempt < sessionDiscriminatorWriteAttempts; attempt++ {
 		entry, err := b.store.Get(ctx, key)
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
@@ -463,7 +467,7 @@ func (b *sessionBound) release(ctx context.Context, key, id string) error {
 		if err := json.Unmarshal(entry.Value(), &set); err != nil || set.Slots == nil {
 			return errors.New("unreadable MQTT session record")
 		}
-		if slot, ok := set.Slots[id]; !ok || !slot.Pending {
+		if slot, ok := set.Slots[id]; !ok || grant == "" || slot.Pending != grant {
 			return nil
 		}
 		delete(set.Slots, id)

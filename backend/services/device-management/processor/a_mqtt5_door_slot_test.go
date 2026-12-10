@@ -29,7 +29,7 @@ func TestAnUndeliveredGrantKeepsASlotAnotherConnectUsed(t *testing.T) {
 	require.Empty(t, b.admit(ctx, "acme", "dev", required, ":a", now.Add(time.Second)),
 		"a second CONNECT with the same client id is admitted on the recorded slot")
 
-	require.NoError(t, b.release(ctx, slot.key, slot.id))
+	require.NoError(t, b.release(ctx, slot.key, slot.id, slot.grant))
 	entry, err := b.store.Get(ctx, slot.key)
 	require.NoError(t, err)
 	require.Contains(t, string(entry.Value()), slot.id, "the slot of a live session must not be released")
@@ -37,10 +37,37 @@ func TestAnUndeliveredGrantKeepsASlotAnotherConnectUsed(t *testing.T) {
 	// Control: with no CONNECT in between, the undelivered grant's slot is given back.
 	grantCtx, slot = withSlotRecorder(ctx)
 	require.Empty(t, b.admit(grantCtx, "acme", "dev", required, ":b", now))
-	require.NoError(t, b.release(ctx, slot.key, slot.id))
+	require.NoError(t, b.release(ctx, slot.key, slot.id, slot.grant))
 	entry, err = b.store.Get(ctx, slot.key)
 	require.NoError(t, err)
 	require.NotContains(t, string(entry.Value()), slot.id)
+}
+
+// The cleanup of an undelivered grant must not release the slot a LATER grant recorded for the
+// same client id: with a cap of one, the first grant's slot is evicted for another id and then
+// recorded again by a second Preview CONNECT, whose session the slot now counts.
+func TestAnUndeliveredGrantKeepsASlotALaterGrantRecorded(t *testing.T) {
+	ctx := context.Background()
+	b := &sessionBound{store: newMemKV(), key: testIndexKey(t), evictor: newFakeEvictor(), max: 1}
+	required := clientID("acme", "dev", "")
+	now := time.Unix(1_780_000_000, 0)
+
+	firstCtx, first := withSlotRecorder(ctx)
+	require.Empty(t, b.admit(firstCtx, "acme", "dev", required, ":a", now))
+	require.Empty(t, b.admit(ctx, "acme", "dev", required, ":b", now.Add(time.Second)), "evicts :a")
+	secondCtx, second := withSlotRecorder(ctx)
+	require.Empty(t, b.admit(secondCtx, "acme", "dev", required, ":a", now.Add(2*time.Second)), "evicts :b, records :a again")
+	require.Equal(t, first.id, second.id, "the slot id is the same digest both times")
+
+	require.NoError(t, b.release(ctx, first.key, first.id, first.grant))
+	entry, err := b.store.Get(ctx, first.key)
+	require.NoError(t, err)
+	require.Contains(t, string(entry.Value()), second.id, "the later grant's slot must not be released")
+
+	require.NoError(t, b.release(ctx, second.key, second.id, second.grant))
+	entry, err = b.store.Get(ctx, second.key)
+	require.NoError(t, err)
+	require.NotContains(t, string(entry.Value()), second.id, "its own grant's cleanup still releases it")
 }
 
 // A replay claim the store never acknowledges must not spend the whole request: the refusal that

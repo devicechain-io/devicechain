@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -38,12 +39,30 @@ func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.brokerKicksDenied(); err != nil {
+			_ = kicks.Unsubscribe()
+			return nil, err
+		}
 		s.mu.Lock()
 		s.brokerKicks = kicks
 		s.mu.Unlock()
 		s.watchBrokerConnection()
 	}
 	return messaging.SubscribeSynced(s.nc, messaging.MQTT5ControlSubject(s.cfg.Instance, s.member), s.answerSessionControl)
+}
+
+// brokerKicksDenied reports a broker refusal of the session-kick subscription. The broker answers
+// the round trip that confirms a subscription even when it refuses it, and reports the refusal
+// on the side, as the connection's last error; a reconnect resubscribes and is refused again.
+// Serving without the subscription would admit sessions an old device-management pod's
+// revocation cannot end, so the listener neither starts nor renews its serving lease.
+func (s *Server) brokerKicksDenied() error {
+	err := s.nc.LastError()
+	if errors.Is(err, nats.ErrPermissionViolation) &&
+		strings.Contains(err.Error(), `"`+messaging.SessionKickSubject(s.cfg.Instance)+`"`) {
+		return fmt.Errorf("the listener's broker login may not hear session kicks: %w", err)
+	}
+	return nil
 }
 
 // observeBrokerKick applies a broker session kick to this listener's sessions. It never replies.

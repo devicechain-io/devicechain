@@ -98,12 +98,12 @@ func TestMQTT5PreviewIgnoresAnExpiredQuarantineKick(t *testing.T) {
 	kick := messaging.SessionKickRequest{Tenant: "acme", Reason: messaging.SessionKickQuarantinedToken,
 		Tokens: []string{"dev"}, Generation: 7, ExpiresAt: &expired}
 
+	visited := false
 	err := messaging.VisitMQTT5Replicas(t.Context(), rig.service, previewInstance, messaging.MQTT5ReplicaControl{Kick: &kick},
-		func(reply messaging.MQTT5ReplicaSessions) {
-			require.False(t, reply.OK, "an expired quarantine kick is refused")
-			require.Zero(t, reply.Kicked)
-		})
-	_ = err // a refusal is reported however the visit summarizes it; the session is the verdict
+		func(messaging.MQTT5ReplicaSessions) { visited = true })
+	require.ErrorContains(t, err, "MQTT 5 replica declined the session request", "an expired quarantine kick is answered not-OK")
+	require.False(t, visited, "a refused reply is not counted as a confirmed kick")
+	requireOpen(t, socket)
 	body, err := json.Marshal(kick)
 	require.NoError(t, err)
 	require.NoError(t, rig.service.Publish(messaging.SessionKickSubject(previewInstance), body))
