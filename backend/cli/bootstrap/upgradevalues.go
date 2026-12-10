@@ -292,11 +292,32 @@ func expandsEnv(env []interface{}, want string) bool {
 		if name, _ := item["name"].(string); name == want {
 			continue
 		}
-		if value, _ := item["value"].(string); strings.Contains(value, "$("+want+")") {
+		if value, _ := item["value"].(string); slices.Contains(envReferences(value), want) {
 			return true
 		}
 	}
 	return false
+}
+
+// envReferences are the variables a container env value reads through Kubernetes' expansion:
+// each $(NAME), where $$ is an escaped literal $, so $$(NAME) reads nothing.
+func envReferences(value string) []string {
+	var refs []string
+	for i := 0; i < len(value); i++ {
+		if value[i] != '$' || i+1 >= len(value) {
+			continue
+		}
+		switch value[i+1] {
+		case '$':
+			i++ // $$: a literal $
+		case '(':
+			if end := strings.IndexByte(value[i+2:], ')'); end >= 0 {
+				refs = append(refs, value[i+2:i+2+end])
+				i += 2 + end
+			}
+		}
+	}
+	return refs
 }
 
 // withoutProfiler drops an area's profiler block from what is carried.

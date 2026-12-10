@@ -5,7 +5,12 @@ package bootstrap
 
 import (
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,6 +57,8 @@ func TestRefuseStagedMountCopyWrites(t *testing.T) {
 		{"not in the cluster", vals(absent), ""},
 		{"a name only starting like a copy", vals("dci-acme-config-mount-monitoring"), ""},
 		{"no extraSecrets", map[string]interface{}{}, ""},
+		{"the root key Secret", vals(rootKeySecretName(instance)), "extraSecrets cannot write the reserved Secret " + rootKeySecretName(instance)},
+		{"the instance config Secret", vals(instanceConfigSecretName(instance)), "extraSecrets cannot write the reserved Secret " + instanceConfigSecretName(instance)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewSimpleClientset(objects...)
@@ -123,12 +130,22 @@ func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
 	}
 	end := strings.Index(src[start+1:], "\n}\n")
 	body := src[start : start+1+end]
-	check := strings.Index(body, "if err := precheckCarriedRelease(ctx, typed, st); err != nil {")
+	// At the top level of Upgrade's body (one tab), so no condition (a dry run, an option)
+	// can leave it out.
+	const call = "\n\tif err := precheckCarriedRelease(ctx, typed, st); err != nil {"
+	check := strings.Index(body, call)
 	if check < 0 {
-		t.Fatal("Upgrade does not call precheckCarriedRelease")
+		t.Fatal("Upgrade does not call precheckCarriedRelease unconditionally, at the top level of its body")
 	}
 	if dry := strings.Index(body, "if !opts.DryRun {"); dry >= 0 && dry < check {
 		t.Error("precheckCarriedRelease runs after the dry-run branch opens")
+	}
+	// Being at the top level is not enough: a statement before it can still leave Upgrade
+	// without an error and so skip it. Source order cannot prove control flow, so this pins
+	// the shape instead: before the call nothing reads DryRun, nothing jumps, and the only
+	// returns that are not an error are the ones known to finish a run that writes nothing.
+	if stray := upgradeExitsBeforeCarriedPrecheck(t); len(stray) > 0 {
+		t.Errorf("Upgrade can leave before precheckCarriedRelease: %s; re-check that such a run writes nothing, then update this test", strings.Join(stray, "; "))
 	}
 	for _, write := range []string{"takeUpgradeClaim(", "recordUpgradedVersion(ctx", "renewBrokerCertificate(ctx"} {
 		at := strings.Index(body, write)
@@ -138,5 +155,146 @@ func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
 		if at < check {
 			t.Errorf("Upgrade calls %s before precheckCarriedRelease", write)
 		}
+	}
+}
+
+// upgradeExitsBeforeCarriedPrecheck names every way out of Upgrade, before its top-level
+// precheckCarriedRelease statement, that is not a refusal: a DryRun read, a goto, or a return
+// that may return nil. A refusal returns an error built there (fmt.Errorf, errors.New), or returns X directly
+// under `if X != nil`. Two such exits are known and are not named: the settled area change
+// (`return nil`, nothing to do and nothing written) and the finished area removal
+// (`if finished || err != nil { return err }`, its own flow, which renders no carried release).
+func upgradeExitsBeforeCarriedPrecheck(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "upgrade.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fn *ast.FuncDecl
+	for _, d := range file.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Recv == nil && f.Name.Name == "Upgrade" {
+			fn = f
+		}
+	}
+	if fn == nil {
+		t.Fatal("Upgrade not found")
+	}
+	calls := func(s ast.Stmt, name string) bool {
+		is, ok := s.(*ast.IfStmt)
+		if !ok {
+			return false
+		}
+		as, ok := is.Init.(*ast.AssignStmt)
+		if !ok || len(as.Rhs) != 1 {
+			return false
+		}
+		call, ok := as.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		id, ok := call.Fun.(*ast.Ident)
+		return ok && id.Name == name
+	}
+	// The returns that hand back X directly under `if X != nil`.
+	guarded := map[*ast.ReturnStmt]bool{}
+	known := map[string]int{"return nil": 1, "return err": 1}
+	var stray []string
+	for _, stmt := range fn.Body.List {
+		if calls(stmt, "precheckCarriedRelease") {
+			for key, left := range known {
+				if left != 0 {
+					stray = append(stray, fmt.Sprintf("%d fewer %q than this test knows of", left, key))
+				}
+			}
+			return stray
+		}
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false // its returns leave the closure, not Upgrade
+			case *ast.IfStmt:
+				bin, ok := n.Cond.(*ast.BinaryExpr)
+				if !ok || bin.Op != token.NEQ {
+					break
+				}
+				x, okX := bin.X.(*ast.Ident)
+				y, okY := bin.Y.(*ast.Ident)
+				if !okX || !okY || y.Name != "nil" {
+					break
+				}
+				for _, s := range n.Body.List {
+					if r, ok := s.(*ast.ReturnStmt); ok && len(r.Results) == 1 {
+						if id, ok := r.Results[0].(*ast.Ident); ok && id.Name == x.Name {
+							guarded[r] = true
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				if n.Sel.Name == "DryRun" {
+					stray = append(stray, "reads DryRun at "+fset.Position(n.Pos()).String())
+				}
+			case *ast.BranchStmt:
+				if n.Tok == token.GOTO {
+					stray = append(stray, "a goto at "+fset.Position(n.Pos()).String())
+				}
+			case *ast.ReturnStmt:
+				if guarded[n] {
+					break
+				}
+				if len(n.Results) == 1 && constructsError(n.Results[0]) {
+					break // an error built here: a refusal
+				}
+				key := "a bare return"
+				if len(n.Results) == 1 {
+					if id, ok := n.Results[0].(*ast.Ident); ok {
+						key = "return " + id.Name
+					}
+				}
+				if known[key] > 0 {
+					known[key]--
+				} else {
+					stray = append(stray, key+" at "+fset.Position(n.Pos()).String())
+				}
+			}
+			return true
+		})
+	}
+	t.Fatal("Upgrade has no top-level precheckCarriedRelease statement")
+	return nil
+}
+
+// constructsError reports whether e builds a new error (fmt.Errorf, errors.New): a value
+// that is never nil. Any other call (a precheck's own result, say) may return nil.
+func constructsError(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New")
+}
+
+// The preflight judges a key-free area by the chart's list of the areas that use the root key;
+// the two lists must not drift.
+func TestAreasUsingRootKeyMatchesTheChart(t *testing.T) {
+	raw, err := os.ReadFile("../../../deploy/helm/devicechain/templates/_helpers.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const define = `{{- define "devicechain.areasUsingRootKey" -}}`
+	src := string(raw)
+	at := strings.Index(src, define)
+	if at < 0 {
+		t.Fatal("the chart no longer defines devicechain.areasUsingRootKey")
+	}
+	body := strings.TrimSpace(strings.SplitN(src[at+len(define):], "{{", 2)[0])
+	chart := strings.Split(body, ",")
+	if !slices.Equal(chart, areasUsingRootKey) {
+		t.Fatalf("areasUsingRootKey = %v, the chart says %v", areasUsingRootKey, chart)
 	}
 }

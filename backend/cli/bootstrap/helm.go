@@ -329,6 +329,11 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 	if !st.Evolving {
 		return nil
 	}
+	// What this run supplies is judged here too, before the first write and under --dry-run:
+	// the render would refuse it, but only after the lock and the declaration were written.
+	if err := validateSuppliedSparkplugRefs(st.Instance, st.SparkplugSources); err != nil {
+		return err
+	}
 	cfg, err := helmActionConfigFor(st.KubeContext)
 	if err != nil {
 		return err
