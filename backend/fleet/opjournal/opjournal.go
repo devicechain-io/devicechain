@@ -178,7 +178,7 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 		if err := tx.Exec(`INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id, action,
 			request, request_digest, state, requester_issuer, requester_subject, requester_incarnation, requester_sid,
 			request_id, created_at, last_progress_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			op.ID, op.Project, op.Cluster, op.Instance, op.Action, string(canonical), digest, string(StateRequested),
 			r.Issuer, r.Subject, r.Incarnation, r.Sid, op.RequestID, at, at, op.ExpiresAt).Error; err != nil {
 			if isUniqueViolation(err, "uix_provider_instance_operations_one_active") {
@@ -306,7 +306,7 @@ type operationRow struct {
 }
 
 func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
-	query := `SELECT id, project_id, cluster_id, instance_id, action, request::text AS request, request_digest, state,
+	query := `SELECT id, project_id, cluster_id, instance_id, action, request, request_digest, state,
 		state_reason, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at,
 		last_progress_at, expires_at
 		FROM provider_instance_operations WHERE project_id = ? AND id = ?`
@@ -365,7 +365,7 @@ func appendEvent(tx *gorm.DB, instance, operation string, to State, detail strin
 
 // canonicalObject returns the canonical bytes and ledger digest of a JSON object.
 func canonicalObject(raw json.RawMessage) (json.RawMessage, string, error) {
-	var body map[string]any
+	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return nil, "", fmt.Errorf("%w: the request must be a JSON object", ErrInvalid)
 	}
@@ -385,7 +385,7 @@ func detailObject(raw json.RawMessage) (string, error) {
 	if len(raw) == 0 {
 		return "{}", nil
 	}
-	var body map[string]any
+	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return "", fmt.Errorf("%w: an event detail must be a JSON object", ErrInvalid)
 	}

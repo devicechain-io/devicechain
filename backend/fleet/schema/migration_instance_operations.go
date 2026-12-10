@@ -48,6 +48,8 @@ const (
 	instanceActions      = `'Bootstrap','Upgrade','AreaChange','Restore','Teardown'`
 	instanceOpStates     = `'REQUESTED','APPROVED','DISPATCHED','SUCCEEDED','FAILED','REFUSED','EXPIRED','CANCELLED'`
 	instanceActiveStates = `'REQUESTED','APPROVED','DISPATCHED'`
+	instanceTransitions  = `('REQUESTED','APPROVED'),('REQUESTED','REFUSED'),('REQUESTED','EXPIRED'),('REQUESTED','CANCELLED'),` +
+		`('APPROVED','DISPATCHED'),('APPROVED','EXPIRED'),('APPROVED','CANCELLED'),('DISPATCHED','SUCCEEDED'),('DISPATCHED','FAILED')`
 )
 
 var instanceOperationStatements = []string{
@@ -57,7 +59,7 @@ var instanceOperationStatements = []string{
 		cluster_id text NOT NULL,
 		instance_id text NOT NULL,
 		action text NOT NULL,
-		request jsonb NOT NULL,
+		request text NOT NULL,
 		request_digest text NOT NULL,
 		state text NOT NULL,
 		state_reason text NOT NULL DEFAULT '',
@@ -76,7 +78,7 @@ var instanceOperationStatements = []string{
 		CONSTRAINT ck_provider_instance_operations_id_v1 CHECK (id <> ''),
 		CONSTRAINT ck_provider_instance_operations_action_v1 CHECK (action IN (` + instanceActions + `)),
 		CONSTRAINT ck_provider_instance_operations_state_v1 CHECK (state IN (` + instanceOpStates + `)),
-		CONSTRAINT ck_provider_instance_operations_request_v1 CHECK (jsonb_typeof(request) = 'object'),
+		CONSTRAINT ck_provider_instance_operations_request_v1 CHECK (jsonb_typeof(request::jsonb) = 'object'),
 		CONSTRAINT ck_provider_instance_operations_request_digest_v1 CHECK (request_digest ~ '^sha256:[0-9a-f]{64}$'),
 		CONSTRAINT ck_provider_instance_operations_requester_v1 CHECK (requester_issuer <> '' AND requester_subject <> ''
 			AND requester_incarnation <> '' AND requester_sid <> '')
@@ -113,10 +115,22 @@ var instanceOperationStatements = []string{
 			OR (actor_issuer = '' AND actor_subject = '' AND actor_incarnation = '' AND actor_sid = ''))
 	)`,
 
-	// The request, its digest, its target and its requester are fixed at insert; a terminal state
-	// never changes; nothing is deleted.
+	// No state is entered twice, so an operation has at most one event of each type.
+	`CREATE UNIQUE INDEX IF NOT EXISTS uix_provider_instance_operation_events_operation_type
+		ON provider_instance_operation_events (operation_id, type)`,
+
+	// An operation is inserted REQUESTED. After that its request, digest, target and requester
+	// never change, it moves only along the legal transitions, a terminal state never changes,
+	// and nothing is deleted.
 	`CREATE OR REPLACE FUNCTION provider_instance_operations_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
 	BEGIN
+		IF TG_OP = 'INSERT' THEN
+			IF NEW.state <> 'REQUESTED' THEN
+				RAISE EXCEPTION 'provider_instance_operations: an operation starts REQUESTED, not %', NEW.state
+					USING ERRCODE = 'restrict_violation';
+			END IF;
+			RETURN NEW;
+		END IF;
 		IF TG_OP <> 'UPDATE' THEN
 			RAISE EXCEPTION 'provider_instance_operations: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
 		END IF;
@@ -134,28 +148,62 @@ var instanceOperationStatements = []string{
 		IF OLD.state NOT IN (` + instanceActiveStates + `) THEN
 			RAISE EXCEPTION 'provider_instance_operations: % is terminal', OLD.state USING ERRCODE = 'restrict_violation';
 		END IF;
+		IF (OLD.state, NEW.state) NOT IN (` + instanceTransitions + `) THEN
+			RAISE EXCEPTION 'provider_instance_operations: % to % is illegal', OLD.state, NEW.state
+				USING ERRCODE = 'restrict_violation';
+		END IF;
 		RETURN NEW;
 	END
 	$fn$`,
 	`DROP TRIGGER IF EXISTS tr_provider_instance_operations_guard ON provider_instance_operations`,
-	`CREATE TRIGGER tr_provider_instance_operations_guard BEFORE UPDATE OR DELETE ON provider_instance_operations
+	`CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR UPDATE OR DELETE ON provider_instance_operations
 		FOR EACH ROW EXECUTE FUNCTION provider_instance_operations_guard()`,
 	`DROP TRIGGER IF EXISTS tr_provider_instance_operations_no_truncate ON provider_instance_operations`,
 	`CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON provider_instance_operations
 		FOR EACH STATEMENT EXECUTE FUNCTION provider_instance_operations_guard()`,
 
-	// Events are append-only, and each instance's seq runs 1, 2, 3, ... with no gap.
+	// Every state an operation enters has its event by commit: a change without its event does
+	// not commit. Tables are named through the trigger's own schema, never the search_path.
+	`CREATE OR REPLACE FUNCTION provider_instance_operations_journalled() RETURNS trigger LANGUAGE plpgsql AS $fn$
+	DECLARE
+		found boolean;
+	BEGIN
+		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_events
+			WHERE operation_id = $1 AND type = $2 AND at = $3)', TG_TABLE_SCHEMA)
+			INTO found USING NEW.id, NEW.state, NEW.last_progress_at;
+		IF NOT found THEN
+			RAISE EXCEPTION 'provider_instance_operations: % entered % with no event', NEW.id, NEW.state
+				USING ERRCODE = 'restrict_violation';
+		END IF;
+		RETURN NULL;
+	END
+	$fn$`,
+	`DROP TRIGGER IF EXISTS tr_provider_instance_operations_journalled ON provider_instance_operations`,
+	`CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON provider_instance_operations
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION provider_instance_operations_journalled()`,
+
+	// Events are append-only; each instance's seq runs 1, 2, 3, ... with no gap; and an event
+	// records the state its operation is in, at the operation's progress time.
 	`CREATE OR REPLACE FUNCTION provider_instance_operation_events_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
 	DECLARE
 		head bigint;
+		op_state text;
+		op_progress timestamptz;
 	BEGIN
 		IF TG_OP <> 'INSERT' THEN
 			RAISE EXCEPTION 'provider_instance_operation_events: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
 		END IF;
-		SELECT coalesce(max(seq), 0) INTO head FROM provider_instance_operation_events WHERE instance_id = NEW.instance_id;
+		EXECUTE format('SELECT coalesce(max(seq), 0) FROM %I.provider_instance_operation_events WHERE instance_id = $1',
+			TG_TABLE_SCHEMA) INTO head USING NEW.instance_id;
 		IF NEW.seq <> head + 1 THEN
 			RAISE EXCEPTION 'provider_instance_operation_events: seq % does not follow %', NEW.seq, head
 				USING ERRCODE = 'restrict_violation';
+		END IF;
+		EXECUTE format('SELECT state, last_progress_at FROM %I.provider_instance_operations WHERE id = $1 AND instance_id = $2',
+			TG_TABLE_SCHEMA) INTO op_state, op_progress USING NEW.operation_id, NEW.instance_id;
+		IF op_state IS DISTINCT FROM NEW.type OR op_progress IS DISTINCT FROM NEW.at THEN
+			RAISE EXCEPTION 'provider_instance_operation_events: % at % does not match the operation (% at %)',
+				NEW.type, NEW.at, op_state, op_progress USING ERRCODE = 'restrict_violation';
 		END IF;
 		RETURN NEW;
 	END
