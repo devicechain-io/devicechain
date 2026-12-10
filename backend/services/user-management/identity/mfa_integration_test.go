@@ -398,3 +398,24 @@ func TestMfaPgRegenerateAndDisableAcceptAnAuthenticatorCode(t *testing.T) {
 	require.NoError(t, e.db.Model(&iam.MfaFactor{}).Count(&left).Error)
 	require.Zero(t, left, "disabling with an authenticator code removed the factor")
 }
+
+// A link's step-up with a second factor enrolled takes the password and a TOTP code: a wrong
+// code or a missing one refuses, the right one passes, and a code just used is refused again.
+func TestMfaPgLinkStepUpTakesATotpCode(t *testing.T) {
+	e := newMfaPgEnv(t)
+	ctx := context.Background()
+	e.member(t, "pat@example.com", "pw-1")
+	seed, _ := e.enroll(t, "pat@example.com", "pw-1")
+	id, err := e.store.IdentityByEmail(ctx, "pat@example.com")
+	require.NoError(t, err)
+
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1"}, "203.0.113.5"), ErrSsoLinkMfaRequired)
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(5))}, "203.0.113.5"),
+		ErrSsoLinkStepUpFailed, "a code outside the window")
+	e.resetSteps(t)
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "wrong", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"),
+		ErrSsoLinkStepUpFailed, "the wrong password")
+	require.NoError(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"))
+	require.ErrorIs(t, e.m.linkStepUp(ctx, id, SsoLinkReauth{Password: "pw-1", MfaCode: credential.GenerateTOTP(seed, at(1))}, "203.0.113.5"),
+		ErrSsoLinkStepUpFailed, "a replayed code")
+}

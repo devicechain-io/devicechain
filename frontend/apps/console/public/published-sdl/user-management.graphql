@@ -1691,22 +1691,34 @@ type Mutation {
     caller: it is the tenant connection whose verified domain is the identity's own email
     domain, and it must be enabled and approved. Needs the identity token of a PASSWORD sign-in,
     and the provider must report the identity's own email address. Returns where to send the
-    browser; the provider then returns to `returnTo` with `linked=1`, or with `error=` set to
+    browser, and sets a short-lived HttpOnly cookie on this response: the link completes only in
+    the browser that holds it, so call this from the browser that will visit the address. The
+    provider then returns to `returnTo` with `linked=1`, or with `error=` set to
     `link_email_mismatch` (the provider reported a different address), `link_unverified_email`
     (the provider did not vouch for the address), `link_session_ended` (the password sign-in
     ended first), `link_already_linked` (the provider account or this identity is already
-    linked), `link_not_allowed`, or a sign-in's own `idp_error` or `refused`. Each refusal here
-    carries `extensions.code`: SSO_LINK_SESSION_REQUIRED (the identity token is invalid or
-    expired, or its sign-in ended: sign in with the password again), SSO_LINK_PASSWORD_REQUIRED
-    (the sign-in came through a provider), SSO_LINK_NOT_ALLOWED (the identity holds a system
-    role), SSO_LINK_NO_CONNECTION (no enabled, approved tenant connection serves the email
-    domain) or SSO_LINK_ALREADY_LINKED. Rate limited per source address.
+    linked), `link_browser_mismatch` (the address was followed in a browser other than the one
+    that called this), `link_step_up_required` (the account needs the password again, below),
+    `link_not_allowed`, or a sign-in's own `idp_error` or `refused`. An account whose password
+    was set by accepting an invitation must sign in again here to link: give `password`, and
+    `mfaCode` when the account has a second factor. Each refusal here carries
+    `extensions.code`: SSO_LINK_SESSION_REQUIRED (the identity token is invalid or expired, or
+    its sign-in ended: sign in with the password again), SSO_LINK_PASSWORD_REQUIRED (the
+    sign-in came through a provider), SSO_LINK_NOT_ALLOWED (the identity holds a system role),
+    SSO_LINK_NO_CONNECTION (no enabled, approved tenant connection serves the email domain),
+    SSO_LINK_ALREADY_LINKED, SSO_LINK_STEP_UP_REQUIRED (give the password), SSO_LINK_MFA_REQUIRED
+    (give the password and a code) or SSO_LINK_STEP_UP_FAILED (the password or code is not
+    correct). Rate limited per source address.
     """
     beginSsoLink(
         """The identity token from a password login."""
         identityToken: String!
         """Where the provider's answer sends the browser back to: this instance's own completion page."""
         returnTo: String!
+        """The account's password, checked again. Needed when the password was set by accepting an invitation; checked whenever it is given."""
+        password: String
+        """A code from the account's authenticator, or a recovery code. Needed with `password` when the account has a second factor."""
+        mfaCode: String
     ): SsoBegin!
     """
     Changes the signed-in user's own first and last name and returns the updated user. The

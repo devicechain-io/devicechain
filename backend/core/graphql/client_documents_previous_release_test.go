@@ -54,7 +54,13 @@ type previousReleaseExemption struct {
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/user-management/graphql.ts#BeginSsoLinkStepUp": {
+		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
+		Symbol: "STEP_UP_ARGUMENTS",
+		Why:    "the step-up arguments of beginSsoLink are new; a previous-release pod refuses them and the console begins the link without them, as that pod asks for no step-up",
+	},
+}
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

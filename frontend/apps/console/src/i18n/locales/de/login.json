@@ -55,5 +55,7 @@
   "mfaRequired": "Dieser Mandant erfordert die Zwei-Faktor-Authentifizierung. Melden Sie sich erneut an und geben Sie den Code aus Ihrer Authenticator-App ein.",
   "mfaEnrollmentRequired": "Dieser Mandant erfordert die Zwei-Faktor-Authentifizierung. Richten Sie sie in den Sicherheitseinstellungen Ihres Kontos ein und melden Sie sich dann erneut an.",
   "sessionMfaRequired": "Ihre Organisation verlangt für diesen Mandanten jetzt die Zwei-Faktor-Authentifizierung, daher wurde Ihre Sitzung beendet. Melden Sie sich erneut an und geben Sie den Code aus Ihrer Authenticator-App ein.",
-  "sessionMfaEnrollmentRequired": "Ihre Organisation verlangt für diesen Mandanten jetzt die Zwei-Faktor-Authentifizierung, daher wurde Ihre Sitzung beendet. Melden Sie sich an und richten Sie auf Aufforderung einen Authenticator ein."
+  "sessionMfaEnrollmentRequired": "Ihre Organisation verlangt für diesen Mandanten jetzt die Zwei-Faktor-Authentifizierung, daher wurde Ihre Sitzung beendet. Melden Sie sich an und richten Sie auf Aufforderung einen Authenticator ein.",
+  "ssoLinkErrorBrowserMismatch": "Die Verknüpfung wurde in einem anderen Browser abgeschlossen als dem, in dem sie begonnen wurde, daher wurde nichts verknüpft. Beginnen Sie die Verknüpfung in diesem Browser erneut.",
+  "ssoLinkErrorStepUpRequired": "Zum Verknüpfen dieses Kontos ist Ihr Passwort erneut erforderlich. Beginnen Sie die Verknüpfung erneut über das Benutzermenü."
 }

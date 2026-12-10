@@ -55,5 +55,7 @@
   "mfaRequired": "This tenant requires two-factor authentication. Sign in again and enter the code from your authenticator app.",
   "mfaEnrollmentRequired": "This tenant requires two-factor authentication. Set it up in your account security settings, then sign in again.",
   "sessionMfaRequired": "Your organization now requires two-factor authentication for this tenant, so your session has ended. Sign in again and enter the code from your authenticator app.",
-  "sessionMfaEnrollmentRequired": "Your organization now requires two-factor authentication for this tenant, so your session has ended. Sign in, then set up an authenticator when asked."
+  "sessionMfaEnrollmentRequired": "Your organization now requires two-factor authentication for this tenant, so your session has ended. Sign in, then set up an authenticator when asked.",
+  "ssoLinkErrorBrowserMismatch": "The link was finished in a different browser from the one that started it, so nothing was linked. Start the link again in this browser.",
+  "ssoLinkErrorStepUpRequired": "Linking this account needs your password again. Start the link again from the user menu."
 }

@@ -267,6 +267,8 @@ describe('LoginSsoCompletePage: the return from linking an account', () => {
     ['link_session_ended', 'login:ssoLinkErrorSessionEnded'],
     ['link_already_linked', 'login:ssoLinkErrorAlreadyLinked'],
     ['link_not_allowed', 'login:ssoLinkErrorNotAllowed'],
+    ['link_browser_mismatch', 'login:ssoLinkErrorBrowserMismatch'],
+    ['link_step_up_required', 'login:ssoLinkErrorStepUpRequired'],
   ];
   describe.each(['en', 'es'])('in %s', (lng) => {
     it.each(reasons)('says what %s means, with or without the marker', async (reason, key) => {

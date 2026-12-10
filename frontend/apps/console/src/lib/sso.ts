@@ -130,13 +130,20 @@ export async function startSso(opts: StartSsoOptions): Promise<string | null> {
 // `error=` from a sign-in's; it carries no secret.
 const LINK_PENDING_KEY = 'dc-sso-link-pending';
 
+/** The fresh sign-in a link may need: the password again, and an authenticator code. */
+export interface SsoLinkStepUp {
+  password: string;
+  mfaCode?: string;
+}
+
 /**
  * Starts linking the signed-in person's account at the identity provider their email domain
  * belongs to (the server picks it) and returns the address to navigate to, exactly as the
  * server gave it. The caller navigates; this does not. A refused begin leaves no marker
- * behind.
+ * behind. The server binds the link to this browser with a cookie on the answer, so the
+ * address must be opened here.
  */
-export async function startSsoLink(identityToken: string): Promise<string> {
+export async function startSsoLink(identityToken: string, stepUp?: SsoLinkStepUp): Promise<string> {
   try {
     window.sessionStorage.setItem(LINK_PENDING_KEY, '1');
   } catch {
@@ -146,6 +153,7 @@ export async function startSsoLink(identityToken: string): Promise<string> {
     return await beginSsoLink({
       identityToken,
       returnTo: window.location.origin + SSO_COMPLETE_PATH,
+      ...(stepUp ? { password: stepUp.password, mfaCode: stepUp.mfaCode } : {}),
     });
   } catch (err) {
     try {
@@ -190,6 +198,8 @@ export const SSO_LINK_ERRORS: ReadonlySet<string> = new Set([
   'link_session_ended',
   'link_already_linked',
   'link_not_allowed',
+  'link_browser_mismatch',
+  'link_step_up_required',
 ]);
 
 /**

@@ -501,6 +501,16 @@ export type BeginSsoLinkMutationVariables = Exact<{
 
 export type BeginSsoLinkMutation = { beginSsoLink: { authorizationUrl: string } };
 
+export type BeginSsoLinkStepUpMutationVariables = Exact<{
+  identityToken: string;
+  returnTo: string;
+  password: string;
+  mfaCode?: string | null | undefined;
+}>;
+
+
+export type BeginSsoLinkStepUpMutation = { beginSsoLink: { authorizationUrl: string } };
+
 export type SelectTenantMutationVariables = Exact<{
   identityToken: string;
   tenant: string;
@@ -1077,6 +1087,18 @@ export const BeginSsoLinkDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<BeginSsoLinkMutation, BeginSsoLinkMutationVariables>;
+export const BeginSsoLinkStepUpDocument = new TypedDocumentString(`
+    mutation BeginSsoLinkStepUp($identityToken: String!, $returnTo: String!, $password: String!, $mfaCode: String) {
+  beginSsoLink(
+    identityToken: $identityToken
+    returnTo: $returnTo
+    password: $password
+    mfaCode: $mfaCode
+  ) {
+    authorizationUrl
+  }
+}
+    `) as unknown as TypedDocumentString<BeginSsoLinkStepUpMutation, BeginSsoLinkStepUpMutationVariables>;
 export const SelectTenantDocument = new TypedDocumentString(`
     mutation SelectTenant($identityToken: String!, $tenant: String!) {
   selectTenant(identityToken: $identityToken, tenant: $tenant) {

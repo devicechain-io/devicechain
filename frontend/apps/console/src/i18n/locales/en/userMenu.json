@@ -22,5 +22,10 @@
   "superuser": "Superuser",
   "switchToTenant": "Switch to tenant",
   "noTenantMemberships": "You hold no tenant memberships. Add one from Identities to enter a tenant.",
-  "security": "Account security"
+  "security": "Account security",
+  "linkSsoStepUpExplain": "Your password was set when you accepted an invitation. Enter it again to link an account.",
+  "linkSsoStepUpMfaExplain": "Enter your password and a code from your authenticator app to link an account.",
+  "linkSsoPasswordLabel": "Password",
+  "linkSsoMfaCodeLabel": "Authenticator code",
+  "linkSsoErrorStepUpFailed": "The password or code is not correct."
 }

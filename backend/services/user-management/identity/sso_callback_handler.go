@@ -30,7 +30,13 @@ func SsoCallbackHandler(m *Manager) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		res := m.HandleSsoCallback(r.Context(), r.PathValue("connectionToken"), cappedQuery(r.URL.Query()))
+		// The link cookie is not cleared here: it is worthless once the state it matches is
+		// consumed, and it expires with the state on its own.
+		var linkSecret string
+		if c, err := r.Cookie(m.SsoLinkCookieName()); err == nil && len(c.Value) <= 128 {
+			linkSecret = c.Value
+		}
+		res := m.HandleSsoCallback(r.Context(), r.PathValue("connectionToken"), cappedQuery(r.URL.Query()), linkSecret)
 		if res.Location == "" {
 			http.Error(w, "This sign-in link is not valid or has already been used. Start the sign-in again.", http.StatusBadRequest)
 			return

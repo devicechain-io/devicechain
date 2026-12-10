@@ -74,6 +74,8 @@ const (
 	SsoOutcomeRefusedLinkMismatch       = "refused_link_mismatch"
 	SsoOutcomeRefusedAlreadyLinked      = "refused_already_linked"
 	SsoOutcomeRefusedLinkSession        = "refused_link_session"
+	SsoOutcomeRefusedLinkBrowser        = "refused_link_browser"
+	SsoOutcomeRefusedLinkStepUp         = "refused_link_step_up"
 	SsoOutcomeRefusedConnectionUnusable = "refused_connection_unavailable"
 	SsoOutcomeServerError               = "server_error"
 )
@@ -114,13 +116,17 @@ type ssoState struct {
 	Nonce        string `json:"nonce"`
 	Verifier     string `json:"verifier"` // the upstream PKCE verifier
 	ReturnTo     string `json:"return_to"`
-	// CodeChallenge is the BEGINNING BROWSER's challenge (login kind); the login code is
-	// redeemable only with its verifier.
+	// CodeChallenge is the BEGINNING BROWSER's challenge: for the login kind the login code is
+	// redeemable only with its verifier; for the authorize and link kinds it is the hash of the
+	// secret in the browser's binding cookie.
 	CodeChallenge string    `json:"code_challenge,omitempty"`
 	BeganAt       time.Time `json:"began_at"`
 	// LinkSession and LinkEmail bind a link-kind state to the password sign-in that began it.
 	LinkSession auth.SessionID `json:"link_sid,omitempty"`
 	LinkEmail   string         `json:"link_email,omitempty"`
+	// StepUp records that the begin of a link re-checked the password (and the second factor,
+	// when enrolled). An identity whose password came from an invitation links only with it.
+	StepUp bool `json:"step_up,omitempty"`
 	// Authorize is the pending OAuth authorization request (authorize kind), held HERE so it
 	// never travels through the provider or comes back from the browser.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
@@ -452,8 +458,9 @@ type SsoCallbackResult struct {
 }
 
 // HandleSsoCallback processes the provider's redirect for the connection named in the path.
-// query is the callback's query string; it is untrusted in its entirety.
-func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string, query url.Values) SsoCallbackResult {
+// query is the callback's query string; it is untrusted in its entirety. linkSecret is the
+// value of the browser's link cookie (SsoLinkCookieName), "" when it sent none.
+func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string, query url.Values, linkSecret string) SsoCallbackResult {
 	if !m.SsoReady() {
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
@@ -504,6 +511,12 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	}
 	finish := func(outcome string, email string, params url.Values) SsoCallbackResult {
 		return m.ssoRefusal(ctx, conn, outcome, email, returnTo, params)
+	}
+	// A link is completed only in the browser that began it, and that is checked before the
+	// provider's code is redeemed: a begun link's address followed in another browser (sent to
+	// a victim, say, who is signed in at the provider) has nothing to bind.
+	if st.Kind == ssoKindLink && !linkBrowserBound(st, linkSecret) {
+		return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
 	}
 	if !usableConnection(conn) {
 		return finish(SsoOutcomeRefusedConnectionUnusable, "", nil)

@@ -32,6 +32,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
+import { beginSsoLink } from './user-management';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
 function sdl(area: string): string {
@@ -94,6 +95,7 @@ const ANSWERS: Record<string, unknown> = {
   createDetectionRule: { id: '1', token: 'r' },
   updateDetectionRule: { id: '1', token: 'r' },
   validateDetectionRules: { valid: true, errors: [], warnings: [] },
+  beginSsoLink: { authorizationUrl: 'https://idp/authorize' },
 };
 
 // serve answers a request the way a server running schemas does: validation first, refusing with
@@ -242,5 +244,32 @@ describe('refusedAsUnserved', () => {
     await expect(updateDetectionRule('r', { ...rule, authoredVia: 'FORM' })).rejects.toBe(err);
     await expect(validateDetectionRule('r', '{}', false, [{ key: 'mode', dataType: 'STRING' }])).rejects.toBe(err);
     expect(gqlMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('beginning an SSO link with a step-up', () => {
+  const previous = () => readFileSync(resolve(process.cwd(),
+    '../../../backend/core/graphql/testdata/previous-release/user-management/schema.graphql'), 'utf8');
+  const link = { identityToken: 'id', returnTo: '/', password: 'pw', mfaCode: '123456' };
+
+  it('sends the password and code to the current release', async () => {
+    serve({ 'user-management': buildASTSchema(parse(sdl('user-management'))) });
+    await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+    expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+  });
+
+  it('begins without them on a pod of the previous release, which takes no step-up', async () => {
+    serve({ 'user-management': buildASTSchema(parse(previous())) });
+    await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
+    expect(gqlMock).toHaveBeenCalledTimes(2);
+    expect(gqlMock.mock.calls[1][2]).toEqual({ identityToken: 'id', returnTo: '/' });
+  });
+
+  it('propagates any other refusal of the step-up', async () => {
+    const error = new GraphQLRequestError('wrong password', 200, [{ message: 'wrong password' }]);
+    gqlMock.mockRejectedValueOnce(error);
+    await expect(beginSsoLink(link)).rejects.toBe(error);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
   });
 });

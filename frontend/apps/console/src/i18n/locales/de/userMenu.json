@@ -22,5 +22,10 @@
   "superuser": "Superuser",
   "switchToTenant": "Zu Mandant wechseln",
   "noTenantMemberships": "Sie haben keine Mandantenmitgliedschaften. Fügen Sie unter „Identitäten“ eine hinzu, um einen Mandanten zu betreten.",
-  "security": "Kontosicherheit"
+  "security": "Kontosicherheit",
+  "linkSsoStepUpExplain": "Ihr Passwort wurde beim Annehmen einer Einladung festgelegt. Geben Sie es erneut ein, um ein Konto zu verknüpfen.",
+  "linkSsoStepUpMfaExplain": "Geben Sie Ihr Passwort und einen Code aus Ihrer Authentifizierungs-App ein, um ein Konto zu verknüpfen.",
+  "linkSsoPasswordLabel": "Passwort",
+  "linkSsoMfaCodeLabel": "Authentifizierungscode",
+  "linkSsoErrorStepUpFailed": "Das Passwort oder der Code ist nicht korrekt."
 }
