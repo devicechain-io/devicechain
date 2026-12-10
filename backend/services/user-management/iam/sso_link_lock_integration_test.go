@@ -42,8 +42,8 @@ func TestSsoPgSelfServiceLinkWaitsForAResetInFlight(t *testing.T) {
 	require.Zero(t, n, "a link was written after the reset")
 }
 
-// The other order: a link in flight holds the identity row, so a reset waits for it and then
-// ends the sign-in the link was written under, with the rest.
+// The other order: a link in flight holds the identity row, so a reset waits for it. The link
+// commits and stands; the reset then ends the sign-in it was written under, with the rest.
 func TestSsoPgAResetWaitsForASelfServiceLinkInFlight(t *testing.T) {
 	f := newSsoPgFixture(t)
 	require.NoError(t, f.db.Where("id = ?", f.link.ID).Delete(&IdentityLink{}).Error)
@@ -91,9 +91,14 @@ func TestMfaPgConfirmationTakesTheIdentityBeforeTheFactor(t *testing.T) {
 }
 
 // An operator's reset and a person's own disable take the identity row before the factor too:
-// with the identity held, each waits WITHOUT holding the factor.
+// with the identity held, each waits WITHOUT holding the factor. So does replacing the recovery
+// codes, whose insert reaches for the identity row through the codes' foreign key: holding the
+// factor while it waited there, it would deadlock against any of the others.
 func TestMfaPgResetAndDisableTakeTheIdentityBeforeTheFactor(t *testing.T) {
 	for name, remove := range map[string]func(s *Store, store secrets.SecretStore, id *Identity) error{
+		"recovery codes replaced": func(s *Store, _ secrets.SecretStore, id *Identity) error {
+			return s.ReplaceMfaRecoveryCodes(context.Background(), id.ID, []string{"digest-a", "digest-b"})
+		},
 		"operator reset": func(s *Store, store secrets.SecretStore, id *Identity) error {
 			return s.ResetMfa(context.Background(), store, id, "")
 		},

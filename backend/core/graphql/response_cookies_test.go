@@ -30,6 +30,16 @@ func TestSetResponseCookieNeedsAResponse(t *testing.T) {
 	require.Equal(t, []string{"k=v; Path=/; HttpOnly"}, h.Values("Set-Cookie"))
 }
 
+// A sink installed over no header has no response behind it: it is not one a cookie can be set
+// on, and setting one neither panics nor reports success.
+func TestASinkWithNoHeaderTakesNoCookie(t *testing.T) {
+	ctx := WithResponseCookies(context.Background(), nil)
+	require.False(t, CanSetResponseCookie(ctx))
+	require.NotPanics(t, func() {
+		require.False(t, SetResponseCookie(ctx, &http.Cookie{Name: "k", Value: "v", Path: "/"}))
+	})
+}
+
 type cookieResolver struct{}
 
 func (cookieResolver) Ok() *bool { return nil }

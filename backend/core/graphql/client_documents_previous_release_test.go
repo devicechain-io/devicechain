@@ -58,7 +58,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/user-management/graphql.ts#BeginSsoLinkStepUp": {
 		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
 		Symbol: "STEP_UP_ARGUMENTS",
-		Why:    "the step-up arguments of beginSsoLink are new; a previous-release pod refuses them and the console begins the link without them, as that pod asks for no step-up",
+		Why:    "the step-up arguments of beginSsoLink are new; a previous-release pod refuses them, and the console then asks the person to try again (SsoLinkUpgradeInProgressError) rather than begin the link without a step-up there",
 	},
 }
 

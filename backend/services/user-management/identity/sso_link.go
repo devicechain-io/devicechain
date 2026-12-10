@@ -388,9 +388,18 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 	}
 	sum := sha256.Sum256([]byte(secret))
 	stepUp := id.PasswordFromInvitation || reauth.PasswordGiven || reauth.Password != ""
-	// The state is written BEFORE the step-up, so a begin the store refuses spends no password
-	// attempt and no recovery code. Until the step-up passes it is inert: it is bound to the
-	// secret above, which leaves this function only in the cookie, set only after the step-up.
+	// A step-up missing what it needs (the password, or the code of an enrolled factor) is
+	// refused before the state is written: those refusals spend nothing, and they are how a
+	// client learns what to ask for, so each would otherwise write and remove a state record.
+	var withFactor bool
+	if stepUp {
+		if withFactor, err = m.linkStepUpPresent(ctx, id, reauth); err != nil {
+			return nil, err
+		}
+	}
+	// The state is written BEFORE the step-up is checked, so a begin the store refuses spends no
+	// password attempt and no recovery code. Until the step-up passes it is inert: it is bound to
+	// the secret above, which leaves this function only in the cookie, set only after the step-up.
 	begun, key, err := m.beginWithState(ctx, conn, ssoState{
 		Kind: ssoKindBoundLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), StepUp: stepUp,
@@ -402,7 +411,7 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 	}
 	// Last of the checks, so a request refused for another reason spends no password compare.
 	if stepUp {
-		if err := m.linkStepUp(ctx, id, reauth, source); err != nil {
+		if err := m.verifyLinkStepUp(ctx, id, reauth, withFactor, source); err != nil {
 			if derr := m.ssoStateKV.Delete(key); derr != nil {
 				log.Warn().Err(derr).Msg("beginSsoLink could not remove the state of a refused step-up; it expires unused.")
 			}
@@ -429,22 +438,47 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 // locks and budget as the self-service second-factor changes). A wrong password or code is one
 // refusal, ErrSsoLinkStepUpFailed; a throttle or an unavailable store passes through.
 func (m *Manager) linkStepUp(ctx context.Context, id *iam.Identity, reauth SsoLinkReauth, source string) error {
+	withFactor, err := m.linkStepUpPresent(ctx, id, reauth)
+	if err != nil {
+		return err
+	}
+	return m.verifyLinkStepUp(ctx, id, reauth, withFactor, source)
+}
+
+// linkStepUpPresent is the half of linkStepUp that spends nothing: whether the step-up carries
+// the password, and a code when the identity has an active second factor (withFactor).
+func (m *Manager) linkStepUpPresent(ctx context.Context, id *iam.Identity, reauth SsoLinkReauth) (withFactor bool, err error) {
 	if reauth.Password == "" {
 		if reauth.PasswordGiven {
-			return ErrSsoLinkStepUpFailed
+			return false, ErrSsoLinkStepUpFailed
 		}
-		return ErrSsoLinkStepUpRequired
+		return false, ErrSsoLinkStepUpRequired
 	}
-	_, err := m.iam.ActiveMfaFactorFor(ctx, id.ID)
+	_, err = m.iam.ActiveMfaFactorFor(ctx, id.ID)
 	switch {
 	case errors.Is(err, iam.ErrMfaFactorNotFound):
-		err = m.checkPassword(ctx, id, reauth.Password)
+		return false, nil
 	case err != nil:
-		return err
+		return false, err
 	case compactCode(reauth.MfaCode) == "":
-		return ErrSsoLinkMfaRequired
-	default:
+		return true, ErrSsoLinkMfaRequired
+	}
+	return true, nil
+}
+
+// verifyLinkStepUp is the half of linkStepUp that compares, and spends: the password alone, or
+// the password and the code when linkStepUpPresent found a factor.
+func (m *Manager) verifyLinkStepUp(ctx context.Context, id *iam.Identity, reauth SsoLinkReauth, withFactor bool, source string) error {
+	var err error
+	if withFactor {
 		err = m.reauthenticateWithCode(ctx, id, reauth.Password, reauth.MfaCode, source)
+		// The factor was removed after it was found: reauthenticateWithCode has checked the
+		// password by then, and with no factor the password is the whole step-up.
+		if errors.Is(err, ErrMfaNotEnabled) {
+			err = nil
+		}
+	} else {
+		err = m.checkPassword(ctx, id, reauth.Password)
 	}
 	if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrMfaInvalidCode) {
 		return ErrSsoLinkStepUpFailed
@@ -506,10 +540,11 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 	}
 	// Written under the sign-in that began it: the epoch and the step-up are judged again in
 	// the link's own transaction, with the identity row held, so a password reset or a revoke
-	// that lands after the checks above either refuses the link or ends it with the rest.
-	err = m.iam.CreateSelfServiceLink(ctx, &iam.IdentityLink{
-		IdentityID: id.ID, ConnectionID: conn.ID, Subject: c.Subject, CreatedBy: id.Email,
-	}, rec.Epoch, st.StepUp)
+	// that lands after the checks above either commits first and refuses the link, or waits for
+	// it. One that waits ends the SIGN-IN, not the link: the link was made by its owner while
+	// that sign-in was open, as one completed a moment earlier would have been.
+	link := &iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: c.Subject, CreatedBy: id.Email}
+	err = m.iam.CreateSelfServiceLink(ctx, link, rec.Epoch, st.StepUp)
 	switch {
 	case errors.Is(err, iam.ErrLinkSessionEnded):
 		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)
@@ -525,9 +560,23 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 	// transaction cannot see it: the session is read again now the link is written, and a link
 	// whose session ended meanwhile is taken back. A sign-out after this read comes after the
 	// link, as it would after a link completed a moment earlier.
+	//
+	// The link taken back is the one written here, by its id: an operator's unlink and relink in
+	// between makes another row, which is theirs. A store that cannot be read says nothing about
+	// the sign-in, so the link is taken back all the same (it cannot be shown to stand on an open
+	// sign-in) and the failure is the server's. A link that cannot be taken back stands, and is
+	// journalled as made.
 	if rec, err := m.loadSession(st.LinkSession, st.LinkEmail); err != nil || rec.Method != SessionMethodPassword {
-		if _, derr := m.iam.DeleteIdentityLink(ctx, id.ID, conn.ID); derr != nil {
-			log.Error().Err(derr).Msg("Single sign-on could not take back a link whose sign-in ended as it was written.")
+		storeFailed := err != nil && !errors.Is(err, errSessionEnded)
+		if storeFailed {
+			log.Error().Err(err).Msg("Single sign-on could not read again the sign-in a link was written under; taking the link back.")
+		}
+		if _, derr := m.iam.DeleteIdentityLinkByID(ctx, link.ID); derr != nil {
+			log.Error().Err(derr).Msg("Single sign-on could not take back a link whose sign-in could not be shown to be open.")
+			m.recordAuth(ctx, rdb.AuditOpIdentityLinked, id.Email, "")
+			return finish(SsoOutcomeServerError, c.Email, nil)
+		}
+		if storeFailed {
 			return finish(SsoOutcomeServerError, c.Email, nil)
 		}
 		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)

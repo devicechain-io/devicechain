@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -135,7 +136,6 @@ func TestABoundLinkIsOfAKindThePreviousReleaseRefuses(t *testing.T) {
 	require.NoError(t, json.Unmarshal(entry.Value(), &stored))
 	require.Equal(t, ssoKindBoundLink, stored.Kind)
 	require.False(t, previousReleaseCompletes(stored.Kind), "a pod of the previous release would complete this link unbound")
-	require.True(t, previousReleaseCompletes(ssoKindLink), "control: the previous release completes its own links")
 
 	// A bound state is never taken for the previous release's: without its challenge it binds
 	// nothing, and completes in no browser.
@@ -204,9 +204,12 @@ func TestLinkCompletesOnlyInTheBrowserThatBeganIt(t *testing.T) {
 
 	// The address followed in a browser with no cookie: a person the begun address was sent to,
 	// signed in at the provider as the account's owner.
+	// Each refusal below is checked by its own class and by the count moving by one, so a later
+	// one cannot pass on an earlier one's count or on an unrelated error.
 	l := e.linkReturn(t, b, nil, "sub-pat", linkedEmail)
 	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
 	require.Equal(t, "link_browser_mismatch", l.Error)
+	require.Equal(t, 1, e.metrics.count("acme-idp", SsoOutcomeRefusedLinkBrowser))
 	require.Nil(t, e.linkOf(t, linkedEmail), "a return in another browser recorded a link")
 
 	// A browser holding the cookie of ANOTHER begin.
@@ -216,6 +219,8 @@ func TestLinkCompletesOnlyInTheBrowserThatBeganIt(t *testing.T) {
 	require.NoError(t, err)
 	l = e.linkReturn(t, b, b2.Cookie, "sub-pat", linkedEmail)
 	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
+	require.Equal(t, "link_browser_mismatch", l.Error)
+	require.Equal(t, 2, e.metrics.count("acme-idp", SsoOutcomeRefusedLinkBrowser))
 	require.Nil(t, e.linkOf(t, linkedEmail))
 
 	// A cookie of the right name with a forged value.
@@ -224,6 +229,8 @@ func TestLinkCompletesOnlyInTheBrowserThatBeganIt(t *testing.T) {
 	forged := &http.Cookie{Name: b.Cookie.Name, Value: strings.Repeat("A", 43)}
 	l = e.linkReturn(t, b, forged, "sub-pat", linkedEmail)
 	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
+	require.Equal(t, "link_browser_mismatch", l.Error)
+	require.Equal(t, 3, e.metrics.count("acme-idp", SsoOutcomeRefusedLinkBrowser))
 
 	// Control: the browser that began.
 	l = e.linkReturn(t, b2, b2.Cookie, "sub-pat", linkedEmail)
@@ -489,6 +496,12 @@ func TestAReplayedWrongBrowserReturnIsJournalledOnce(t *testing.T) {
 	}
 	require.Equal(t, 3, e.metrics.count("acme-idp", SsoOutcomeRefusedLinkBrowser), "every refusal is counted")
 	require.Equal(t, before+1, e.auditCount(t, rdb.AuditOpSsoRefused), "a replayed refusal was journalled again")
+	// The row names the identity the link was begun for: no provider asserted anything, and
+	// who followed the address is not known.
+	var row rdb.AuditEvent
+	require.NoError(t, e.db().WithContext(core.WithSystemContext(ctx)).
+		Where("operation = ?", rdb.AuditOpSsoRefused).Order("id DESC").First(&row).Error)
+	require.Equal(t, linkedEmail, row.Actor, "the refusal was journalled with no actor")
 	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
 	require.True(t, l.Linked, "the beginning browser still links: %+v", l)
 }

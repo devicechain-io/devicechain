@@ -344,7 +344,8 @@ var ErrLinkStepUpMissing = errors.New("the link was begun without the fresh sign
 // sign-in that began it: in the same transaction, the identity row is held FOR SHARE and must
 // still be enabled at epoch, and an identity whose password came from an invitation must have
 // stepped up. A reset, revoke or disable writes that row, so it either commits first and this
-// refuses (ErrLinkSessionEnded), or waits for the link and then ends it with the rest.
+// refuses (ErrLinkSessionEnded), or waits for the link to commit. One that waits ends the
+// sign-in, not the link, which stands: only deleting the identity removes its links.
 func (s *Store) CreateSelfServiceLink(ctx context.Context, l *IdentityLink, epoch string, steppedUp bool) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		return createSelfServiceLinkIn(tx, l, epoch, steppedUp)
@@ -393,6 +394,16 @@ func createIdentityLinkIn(tx *gorm.DB, l *IdentityLink) error {
 func (s *Store) DeleteIdentityLink(ctx context.Context, identityID, connectionID uint) (bool, error) {
 	res := s.sys(ctx).Where("identity_id = ? AND connection_id = ?", identityID, connectionID).
 		Delete(&IdentityLink{})
+	return res.RowsAffected > 0, res.Error
+}
+
+// DeleteIdentityLinkByID removes one link by its id, reporting whether it was there. A link
+// removed and made again is a new row, so this never removes a replacement.
+func (s *Store) DeleteIdentityLinkByID(ctx context.Context, linkID uint) (bool, error) {
+	if linkID == 0 {
+		return false, errors.New("a link to remove needs its id")
+	}
+	res := s.sys(ctx).Where("id = ?", linkID).Delete(&IdentityLink{})
 	return res.RowsAffected > 0, res.Error
 }
 
