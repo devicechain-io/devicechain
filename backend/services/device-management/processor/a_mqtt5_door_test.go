@@ -53,6 +53,7 @@ type previewDoorRig struct {
 	// service is device-management's connection, under the staged responder grant.
 	service   *nats.Conn
 	responder *CalloutResponder
+	broker    *natsserver.Server
 }
 
 // newPreviewDoorRig starts a responder on the Preview door. Each configure runs on the responder
@@ -137,7 +138,7 @@ func newPreviewDoorRig(t *testing.T, configure ...func(*CalloutResponder, *nats.
 	require.NoError(t, responder.ServeFrontend(responderSeed, listenerPublic))
 
 	return &previewDoorRig{
-		resolver: data, admin: admin, service: service, responder: responder,
+		resolver: data, admin: admin, service: service, responder: responder, broker: broker,
 		authorizer: &frontend.CalloutAuthorizer{
 			NC: listener, Instance: previewInstance, IssuerPublic: issuer.IssuerPublic, Account: "APP",
 			Seal: seal, ResponderPublic: responderPublic,

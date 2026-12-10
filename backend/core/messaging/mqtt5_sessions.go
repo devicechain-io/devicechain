@@ -67,17 +67,24 @@ type MQTT5ReplicaControl struct {
 	Kick      *SessionKickRequest `json:"kick,omitempty"`
 	Inventory bool                `json:"inventory,omitempty"`
 	Evict     string              `json:"evict,omitempty"` // broker-compatible, hashed client ID
+	// Owner is the plain client id of the device whose session Evict names. The digest alone
+	// is eight characters and two devices' ids can share one, so a replica ends a session only
+	// when its full client id is one of Owner's discriminated ids (DiscriminatedSessionOf), the
+	// check the broker store makes on the id its record carries.
+	Owner string `json:"owner,omitempty"`
 }
 
 func (r MQTT5ReplicaControl) Valid() bool {
 	switch {
 	case r.Inventory:
-		return r.Kick == nil && r.Evict == ""
+		return r.Kick == nil && r.Evict == "" && r.Owner == ""
 	case r.Kick != nil:
-		return r.Evict == "" && ValidateSessionKick(*r.Kick) == nil
+		return r.Evict == "" && r.Owner == "" && ValidateSessionKick(*r.Kick) == nil
 	default:
-		// The hash is an internal subject-safe device session identifier.
-		return len(r.Evict) > 0 && len(r.Evict) <= 64 && !strings.ContainsAny(r.Evict, ".*> /")
+		// The hash is an internal subject-safe device session identifier. An eviction with no
+		// owner is refused: the digest cannot tell two devices' sessions apart.
+		return len(r.Evict) > 0 && len(r.Evict) <= 64 && !strings.ContainsAny(r.Evict, ".*> /") &&
+			r.Owner != "" && len(r.Owner) <= 1024
 	}
 }
 

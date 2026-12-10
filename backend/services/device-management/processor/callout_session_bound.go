@@ -81,10 +81,11 @@ type sessionDiscriminatorStore interface {
 	Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error)
 }
 
-// sessionEvictor removes one persistent session by the broker's digest of its client id.
-// *messaging.MqttSessionEvictor satisfies it.
+// sessionEvictor removes one persistent session by the broker's digest of its client id, only
+// when the full client id is one of owner's discriminated ids (messaging.DiscriminatedSessionOf).
+// BrokerSessionEvictor and PreviewSessionEvictor satisfy it.
 type sessionEvictor interface {
-	Evict(ctx context.Context, idHash string, owned func(clientID string) bool) (bool, error)
+	Evict(ctx context.Context, idHash string, owner string) (bool, error)
 }
 
 // sessionDiscriminatorRefresh is how stale a known id's last-seen time may get before a connect
@@ -176,6 +177,12 @@ func (k *SessionIndexKey) open(entryKey, sealed string) (string, error) {
 type sessionSlot struct {
 	Sealed string `json:"h"`
 	Seen   int64  `json:"t"`
+	// Pending is the token of the Preview grant that recorded this slot and may give it back if
+	// the grant is never delivered. The first CONNECT admitted on it clears the mark, with a
+	// compare-and-set, before it is admitted, so a slot that counts a live session is never given
+	// back. The token is the grant's own, so a slot a later grant recorded under the same id is
+	// not given back by the earlier grant's cleanup.
+	Pending string `json:"p,omitempty"`
 }
 
 // sessionDiscriminators is the value of one device's entry, keyed by idDigest.
@@ -217,9 +224,6 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 	}
 	key := b.key.entryKey(tenant, deviceToken)
 	id := b.key.idDigest(tenant, deviceToken, discriminator)
-	owned := func(clientID string) bool {
-		return clientID != required && messaging.DeviceClientIDMatches(clientID, required)
-	}
 	for attempt := 0; attempt < sessionDiscriminatorWriteAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return sessionLimitedStoreUnavailable
@@ -246,6 +250,26 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 		}
 
 		if slot, known := set.Slots[id]; known {
+			if slot.Pending != "" {
+				// The slot a Preview grant recorded may still be given back, so this connect
+				// claims it first. Admitting it on a slot that is then released would leave a
+				// live session the device's cap no longer counts.
+				slot.Pending, slot.Seen = "", now.Unix()
+				set.Slots[id] = slot
+				if ctx.Err() != nil {
+					return sessionLimitedStoreUnavailable
+				}
+				err := b.write(ctx, key, set, rev)
+				if err == nil {
+					return ""
+				}
+				if isRevisionConflict(err) {
+					continue
+				}
+				log.Warn().Err(err).Str("tenant", tenant).Str("device", deviceToken).
+					Msg("Auth-callout could not claim a device's recorded MQTT client id; refusing the connect.")
+				return sessionLimitedStoreUnavailable
+			}
 			if now.Unix()-slot.Seen >= int64(sessionDiscriminatorRefresh/time.Second) && ctx.Err() == nil {
 				slot.Seen = now.Unix()
 				set.Slots[id] = slot
@@ -262,7 +286,7 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 					Msg("Auth-callout could not open a recorded MQTT session digest; refusing a connect with a new client id.")
 				return sessionLimitedEvictFailed
 			}
-			removed, err := b.evictor.Evict(ctx, idHash, owned)
+			removed, err := b.evictor.Evict(ctx, idHash, required)
 			if err != nil {
 				log.Warn().Err(err).Str("tenant", tenant).Str("device", deviceToken).
 					Msg("Auth-callout could not evict a device's least recently used MQTT session; refusing a connect with a new client id.")
@@ -280,7 +304,7 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 		if err != nil {
 			return sessionLimitedStoreUnavailable
 		}
-		set.Slots[id] = sessionSlot{Sealed: sealed, Seen: now.Unix()}
+		set.Slots[id] = sessionSlot{Sealed: sealed, Seen: now.Unix(), Pending: recordingGrant(ctx)}
 		if ctx.Err() != nil {
 			return sessionLimitedStoreUnavailable
 		}

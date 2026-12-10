@@ -83,6 +83,7 @@ type Server struct {
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
+	brokerKicks     *nats.Subscription
 	routeHealthy    atomic.Bool
 	publishSubjects []string
 	mu              sync.Mutex
@@ -220,15 +221,79 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 // CheckRoute refreshes CONNECT readiness and the independently enforced serving lease.
 // The caller owns the refresh loop.
 func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) error) error {
+	if err := s.renewServingLease(ctx); err != nil {
+		return err
+	}
+	return s.probeRoute(ctx, probe)
+}
+
+// renewServingLease renews this replica's membership and, on success, its serving lease.
+func (s *Server) renewServingLease(ctx context.Context) error {
 	started := time.Now()
-	if err := s.renewMembership(ctx); err != nil {
+	err := s.renewMembership(ctx)
+	if err == nil && s.cfg.Instance != "" {
+		err = s.brokerKicksDenied()
+	}
+	if err != nil {
 		s.routeHealthy.Store(false)
 		return err
 	}
+	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
+	return nil
+}
+
+func (s *Server) probeRoute(ctx context.Context, probe func(context.Context) error) error {
 	err := probe(ctx)
 	s.routeHealthy.Store(err == nil)
-	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
 	return err
+}
+
+// RouteCheckTimeout bounds one route check: the serving-lease renewal and the responder probe.
+//
+// 🔴 IT MUST EXCEED messaging.MQTT5DoorClockSkew BY THE PROBE'S OWN WORKING TIME. The probe's
+// door request carries this check's deadline, and the responder works only until that deadline
+// LESS the skew allowance, so a budget at or under the allowance leaves the responder no time:
+// every probe is dropped as expired, the route never turns healthy, and every CONNECT is refused,
+// with the clocks in perfect agreement.
+const RouteCheckTimeout = messaging.MQTT5DoorClockSkew + 2*time.Second
+
+// CheckRouteOnce runs one route check under RouteCheckTimeout. It is the check the listener runs
+// at start.
+func (s *Server) CheckRouteOnce(parent context.Context, probe func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, RouteCheckTimeout)
+	defer cancel()
+	return s.CheckRoute(ctx, probe)
+}
+
+// MaintainRoute keeps the serving lease and the route check current until ctx ends.
+//
+// The lease is renewed on its own cadence, apart from the probe. A probe may take the whole
+// RouteCheckTimeout, longer than the lease, and one that stalls must mark the route not ready,
+// not let the lease lapse and close every established session while the broker is healthy.
+func (s *Server) MaintainRoute(ctx context.Context, probe func(context.Context) error) {
+	go every(ctx, messaging.MQTT5SessionLease/4, func() {
+		renew, cancel := context.WithTimeout(ctx, messaging.MQTT5SessionLease/2)
+		defer cancel()
+		_ = s.renewServingLease(renew)
+	})
+	every(ctx, time.Second, func() {
+		check, cancel := context.WithTimeout(ctx, RouteCheckTimeout)
+		defer cancel()
+		_ = s.probeRoute(check, probe)
+	})
+}
+
+func every(ctx context.Context, interval time.Duration, run func()) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			run()
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (s *Server) RouteReady() bool {
@@ -316,6 +381,9 @@ func (s *Server) Close() {
 	}
 	s.closed = true
 	s.stop()
+	if s.brokerKicks != nil {
+		_ = s.brokerKicks.Unsubscribe()
+	}
 	if s.leaseTimer != nil {
 		s.leaseTimer.Stop()
 	}

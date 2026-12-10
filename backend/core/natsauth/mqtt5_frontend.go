@@ -26,6 +26,9 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 	locks := messaging.KvStreamName(messaging.LockBucketName(i))
 	g.api("STREAM.INFO."+locks, "DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(i))
 	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
+	// Every broker session kick, heard outside the responders' queue group and never answered:
+	// a device-management pod that predates the Preview revokes through this subject alone.
+	g.subscribe(messaging.SessionKickSubject(i))
 	g.subscribe(messaging.MQTT5SubscribeSubjects(i)...)
 	g.subscribe(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>")
 	return Permissions{

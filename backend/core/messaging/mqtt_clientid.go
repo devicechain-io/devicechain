@@ -156,6 +156,16 @@ func DeviceClientIDMatches(presented, required string) bool {
 		strings.HasPrefix(presented, required+deviceClientIDSeparator)
 }
 
+// DiscriminatedSessionOf reports whether clientID is one of owner's discriminated session ids:
+// owner's plain client id followed by the separator and a discriminator, never the plain id
+// itself. It is the ownership rule a session-bound eviction applies to the full client id a
+// digest names, on the broker's session store and on the MQTT 5 listener alike.
+func DiscriminatedSessionOf(owner string) func(clientID string) bool {
+	return func(clientID string) bool {
+		return owner != "" && clientID != owner && DeviceClientIDMatches(clientID, owner)
+	}
+}
+
 // DeviceClientIDParts is a client id read back into the fields DeviceClientID
 // composed it from. Discriminator is "" for the plain form and carries whatever the
 // device appended for a second concurrent session.

@@ -162,7 +162,8 @@ func (f *fakeEvictor) open(clientID string) {
 	f.sessions[messaging.MqttSessionClientIDHash(clientID)] = clientID
 }
 
-func (f *fakeEvictor) Evict(ctx context.Context, idHash string, owned func(string) bool) (bool, error) {
+func (f *fakeEvictor) Evict(ctx context.Context, idHash string, owner string) (bool, error) {
+	owned := messaging.DiscriminatedSessionOf(owner)
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

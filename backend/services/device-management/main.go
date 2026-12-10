@@ -1685,7 +1685,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		evictor, err := previewSessionEvictor(os.Getenv, brokerEvictor, NatsManager.Conn, Microservice.InstanceId)
+		evictor, err := previewSessionEvictor(os.Getenv, processor.BrokerSessionEvictor{Store: brokerEvictor},
+			NatsManager.Conn, Microservice.InstanceId)
 		if err != nil {
 			return err
 		}
