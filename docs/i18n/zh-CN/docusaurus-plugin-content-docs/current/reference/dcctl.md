@@ -52,6 +52,7 @@ dcctl [command]
 * [dcctl tenant-deletion](#dcctl-tenant-deletion)	 - Check whether a deleted tenant's data is established as erased
 * [dcctl test](#dcctl-test)	 - Run rule unit tests against a tenant's detection rules
 * [dcctl upgrade](#dcctl-upgrade)	 - Move a live instance onto a released version
+* [dcctl usage](#dcctl-usage)	 - Work with tenant event usage
 * [dcctl version](#dcctl-version)	 - Get version info
 
 ## dcctl attr {#dcctl-attr}
@@ -5208,6 +5209,81 @@ dcctl upgrade <provider> <instance> [flags]
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+
+## dcctl usage {#dcctl-usage}
+
+Work with tenant event usage
+
+### Options
+
+```
+      --email string      identity to authenticate as (required)
+  -h, --help              help for usage
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the identity (required)
+  -s, --server string     instance host for platform API calls (default "localhost")
+      --tls               use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
+
+## dcctl usage export {#dcctl-usage-export}
+
+Export daily tenant event usage as CSV or JSON
+
+### Synopsis
+
+Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
+range of 366 days. The default roster includes every registered tenant, including disabled
+tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
+when the roster is read. Only rows with complete=true have final counts.
+
+An operator identity needs tenant:read on user-management and usage:read on event-management.
+Each export is published only after all selected tenants and days have been verified.
+An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+Export billing history before tenant purge. Purge erases usage and removes the tenant from
+the registry.
+
+```
+dcctl usage export [flags]
+```
+
+### Examples
+
+```
+  dcctl usage export --from 2026-11-01 --to 2026-11-30 --email ops@example.com --password <password>
+  dcctl usage export --tenant acme --from 2026-11-01 --to 2026-11-30 --format json --output usage.json --email ops@example.com --password <password>
+```
+
+### Options
+
+```
+      --format string   output format (csv or json) (default "csv")
+      --from string     first day, YYYY-MM-DD UTC (required)
+  -h, --help            help for export
+  -o, --output string   output file path, or - for stdout (default "-")
+      --tenant string   exact tenant token (omit to export all tenants)
+      --to string       last day, YYYY-MM-DD UTC (required)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      identity to authenticate as (required)
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the identity (required)
+  -s, --server string     instance host for platform API calls (default "localhost")
+      --tls               use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl usage](#dcctl-usage)	 - Work with tenant event usage
 
 ## dcctl version {#dcctl-version}
 
