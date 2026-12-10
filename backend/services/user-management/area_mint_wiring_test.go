@@ -140,3 +140,59 @@ func TestAreaMintMountedCredentialUnavailableStays503(t *testing.T) {
 		})
 	}
 }
+
+// The fleet manager on the bound mint, as main.go wires it. A data-plane instance mounts no
+// credential for it, so its credential matches nobody (401). Mounted, as only the fleet manager's own
+// deployment does, the same credential is judged as the fleet manager against the production ceiling:
+// a request outside it is refused as over that ceiling (403), which a mint wired to the area-bound
+// list alone could never answer, since there the credential would match nobody.
+func TestFleetManagerOnTheBoundMintAsWired(t *testing.T) {
+	const automation = "automation-credential-0123456789abcdefghijklmnopq"
+	const fleet = "fleet-manager-credential-0123456789abcdefghijkl"
+	post := func(t *testing.T, credential, body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, auth.AreaServiceTokenPath, strings.NewReader(body))
+		req.Header.Set(auth.AreaCredentialHeader, credential)
+		internalAuthMux().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	mount := func(t *testing.T, dir, caller, credential string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, caller), 0o700))
+		require.NoError(t, os.WriteFile(auth.AreaMintCredentialFile(dir, caller), []byte(credential+"\n"), 0o600))
+	}
+
+	t.Run("a data-plane mount", func(t *testing.T) {
+		ms := newUserManagementForRoutes(t, "")
+		prev := areaMintCredentialDir
+		t.Cleanup(func() { areaMintCredentialDir = prev })
+		areaMintCredentialDir = t.TempDir()
+		mount(t, areaMintCredentialDir, "automation", automation)
+		registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
+
+		require.Equal(t, http.StatusUnauthorized, post(t, fleet, `{"authorities":["identity:session-standing"]}`))
+		require.Equal(t, http.StatusForbidden, post(t, automation, `{"authorities":["identity:session-standing"]}`),
+			"automation's credential obtained the fleet manager's authority")
+
+		rec := httptest.NewRecorder()
+		ms.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		require.Contains(t, rec.Body.String(), `_area_mint_requests_total{area="fleet-manager",result="issued"} 0`)
+		require.Contains(t, rec.Body.String(), `_area_mint_requests_total{area="other",result="bad_credential"} 1`)
+	})
+
+	t.Run("the fleet manager's own mount", func(t *testing.T) {
+		ms := newUserManagementForRoutes(t, "")
+		prev := areaMintCredentialDir
+		t.Cleanup(func() { areaMintCredentialDir = prev })
+		areaMintCredentialDir = t.TempDir()
+		mount(t, areaMintCredentialDir, auth.FleetManagerCaller, fleet)
+		registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
+
+		require.Equal(t, http.StatusForbidden, post(t, fleet, `{"authorities":["tenant:read"]}`))
+		require.Equal(t, http.StatusForbidden, post(t, fleet, `{"authorities":["*"]}`))
+
+		rec := httptest.NewRecorder()
+		ms.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		require.Contains(t, rec.Body.String(), `_area_mint_requests_total{area="fleet-manager",result="over_ceiling"} 1`)
+		require.Contains(t, rec.Body.String(), `_area_mint_requests_total{area="fleet-manager",result="wildcard"} 1`)
+	})
+}

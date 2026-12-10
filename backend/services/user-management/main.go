@@ -792,13 +792,15 @@ func registerServiceTokenHandler(mode identity.ServiceTokenCeilingMode) {
 		identity.NewServiceCeilingObserver(Microservice.MetricsRegisterer(), Microservice.MetricsSubsystem()),
 		mode,
 	))
-	// The AREA-BOUND mint, beside it on the same internal listener: an area in
-	// auth.AreaBoundCallers presents its own credential (mounted here per area, never in the
-	// instance document), the subject is the area that matched, and the ceiling is ENFORCED for
-	// tokens minted here. (The area's pod still holds the shared secret until it is given a
-	// restricted instance document; see auth.AreaServiceTokenPath.)
+	// The AREA-BOUND mint, beside it on the same internal listener: a bound caller (an area in
+	// auth.AreaBoundCallers, or a bound service caller such as the fleet manager) presents its own
+	// credential (mounted here per caller, never in the instance document), the subject is the caller
+	// that matched, and the ceiling is ENFORCED for tokens minted here. A data-plane instance mounts
+	// no credential for a bound service caller, so here it matches nobody. (An area's pod still
+	// holds the shared secret until it is given a restricted instance document; see
+	// auth.AreaServiceTokenPath.)
 	internalAuthMux().Handle(auth.AreaServiceTokenPath, identity.AreaServiceTokenHandler(
-		auth.AreaBoundCallerNames(),
+		auth.BoundCallerNames(),
 		readAreaMintCredential,
 		IdentityManager.IssueServiceToken,
 		auth.CheckServiceCeiling,
