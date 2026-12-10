@@ -581,9 +581,14 @@ func TestInputDigestIsImmutableCEL(t *testing.T) {
 		o["spec"] = map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": int64(2)}
 		return o
 	}
-	checkCEL(t, s, upgrade(a), nil, false)
 	checkCEL(t, s, upgrade(a), upgrade(""), false)
-	checkCEL(t, s, upgrade(""), nil, true)
+	checkCEL(t, s, upgrade(a), map[string]interface{}{"spec": upgrade("")["spec"]}, false)
+	checkCEL(t, s, upgrade(""), upgrade(""), true)
+	// One an earlier definition admitted is left to the immutability rule, not trapped: kept, it
+	// stands; dropped or changed, it is refused as before.
+	checkCEL(t, s, upgrade(a), upgrade(a), true)
+	checkCEL(t, s, upgrade(""), upgrade(a), false)
+	checkCEL(t, s, upgrade(b), upgrade(a), false)
 	// A terminal verdict recorded without a digest never gains one, and one recorded with a
 	// digest keeps it, whatever the phase it was decided with.
 	for _, phase := range []string{"Refused", "Succeeded", "Failed"} {

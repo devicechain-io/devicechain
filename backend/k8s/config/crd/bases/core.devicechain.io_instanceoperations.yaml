@@ -284,7 +284,8 @@ spec:
             && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)'
         - message: status.inputDigest is the digest of spec.bootstrap, so it needs
             one
-          rule: '!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap)'
+          rule: '!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap)
+            || (has(oldSelf.status) && has(oldSelf.status.inputDigest))'
     served: true
     storage: true
     subresources:

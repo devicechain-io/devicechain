@@ -131,7 +131,9 @@ const OperationConditionDecided = "Decided"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.phase) || !(oldSelf.status.phase in ['Refused', 'Succeeded', 'Failed']) || (has(self.status) && has(self.status.phase))",message="terminal status cannot be removed"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.inputDigest) || (has(self.status) && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)",message="status.inputDigest is immutable once recorded"
-// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap)",message="status.inputDigest is the digest of spec.bootstrap, so it needs one"
+// A transition rule: it refuses recording a digest on a request without a block, and leaves one
+// that an earlier definition admitted to the immutability rule above rather than trap its request.
+// +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.inputDigest) || has(self.spec.bootstrap) || (has(oldSelf.status) && has(oldSelf.status.inputDigest))",message="status.inputDigest is the digest of spec.bootstrap, so it needs one"
 
 // InstanceOperation is one request to the enrolled executor (install, bootstrap, upgrade or
 // teardown of an instance) and, in status, the executor's decision on it. The input digest rules
