@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The stored inactivity_alarm_time behaves as it did in v1.0, which v1.1 changed and the
@@ -135,4 +137,62 @@ func stateOf(t *testing.T, api *Api, ctx context.Context, token string) DeviceSt
 	}
 	t.Fatalf("no state for %q", token)
 	return DeviceState{}
+}
+
+func TestDeviceStateQueriesAvoidLegacyColumns(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(t.Context(), "tenant")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`ALTER TABLE device_states ADD COLUMN inactivity_timeout integer DEFAULT 600`).Error)
+	require.NoError(t, db.Exec(`ALTER TABLE device_states ADD COLUMN inactivity_alarm_time datetime`).Error)
+	var queries int
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:deviceStateColumns", func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Table != "device_states" {
+			return
+		}
+		query := tx.Statement.SQL.String()
+		if query == "" {
+			return
+		}
+		queries++
+		require.NotContains(t, query, "SELECT *")
+		require.NotContains(t, query, "`inactivity_timeout`")
+		require.NotContains(t, query, "`inactivity_alarm_time`")
+	}))
+	t0 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	sweepAt := t0.Add(time.Hour)
+	_, err := api.MergeDeviceState(ctx, "silent", t0, nil, DeviceIdentity{ExternalId: "external"})
+	require.NoError(t, err)
+
+	// The affinity sweep has its own update map and must write the same v2 stamp.
+	api.SetAffinityMutation(func(ctx context.Context, _ string, run func(*gorm.DB) error) error {
+		return api.RDB.DB(ctx).Transaction(run)
+	})
+	n, err := api.SweepInactive(core.WithSystemContext(ctx), sweepAt)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	for _, load := range []func() ([]*DeviceState, error){
+		func() ([]*DeviceState, error) { return api.DeviceStatesByDeviceToken(ctx, []string{"silent"}) },
+		func() ([]*DeviceState, error) { return api.DeviceStatesByExternalId(ctx, []string{"external"}) },
+	} {
+		states, err := load()
+		require.NoError(t, err)
+		require.Len(t, states, 1)
+		require.True(t, states[0].InactivityAlarmTime.Valid)
+		require.True(t, states[0].InactivityAlarmTime.Time.Equal(sweepAt))
+	}
+	require.True(t, stateOf(t, api, ctx, "silent").InactivityAlarmTime.Time.Equal(sweepAt))
+	var legacyWrites int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM device_states WHERE inactivity_alarm_time IS NOT NULL OR inactivity_timeout <> 600`).Row().Scan(&legacyWrites))
+	require.Zero(t, legacyWrites)
+
+	_, err = api.MergeDeviceState(ctx, "silent", sweepAt.Add(time.Minute), disc(1, sweepAt.Add(time.Minute)), DeviceIdentity{Source: "source"})
+	require.NoError(t, err)
+	_, err = api.AssertedDeviceStates(ctx, "source", false, 0, 10)
+	require.NoError(t, err)
+	_, err = api.AssertedStatesForDemotion(ctx, "source", nil, 0, 10)
+	require.NoError(t, err)
+	_, err = api.OrphanPage(core.WithSystemContext(ctx), 0, 10)
+	require.NoError(t, err)
+	require.Positive(t, queries)
 }

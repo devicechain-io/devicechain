@@ -20,7 +20,7 @@ func (api *Api) ApplyDeviceDeleted(ctx context.Context, deviceToken string, inca
 	var deleted bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
-		err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
+		err := deviceStateQuery(tx).Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -205,7 +205,7 @@ func (api *Api) ReconcileUnreferencedTexts(ctx context.Context) (int64, error) {
 // OrphanPage walks all projections, including soft-deleted rows, within the context's tenant.
 func (api *Api) OrphanPage(ctx context.Context, after uint, limit int) ([]DeviceState, error) {
 	var rows []DeviceState
-	err := api.RDB.DB(ctx).Unscoped().Where("id > ?", after).Order("id ASC").Limit(limit).Find(&rows).Error
+	err := deviceStateQuery(api.RDB.DB(ctx)).Unscoped().Where("id > ?", after).Order("id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
@@ -221,7 +221,7 @@ func (api *Api) OrphanPage(ctx context.Context, after uint, limit int) ([]Device
 func (api *Api) ReconcileDeviceState(ctx context.Context, scanned DeviceState, liveID int64, createdAt time.Time) (deleted, stamped bool, err error) {
 	err = api.deviceTransaction(ctx, scanned.DeviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
-		e := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", scanned.DeviceToken).First(&row).Error
+		e := deviceStateQuery(tx).Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", scanned.DeviceToken).First(&row).Error
 		if errors.Is(e, gorm.ErrRecordNotFound) {
 			return nil
 		}

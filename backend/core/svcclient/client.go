@@ -125,11 +125,12 @@ type Client struct {
 	secret      string
 	subject     string
 	authorities []string
-	// credentialFile is set for an AREA-BOUND subject (auth.IsAreaBoundCaller): the client mints at
+	// credentialFile is set for a BOUND subject (auth.IsBoundCaller: an area-bound area or a bound
+	// service caller): the client mints at
 	// auth.AreaServiceTokenPath with the credential read from this file, and secret is empty — it
 	// is never sent, whatever the caller passed.
 	credentialFile string
-	// refused is set when the subject is a near miss of an area-bound name (areaBoundNearMiss). Such
+	// refused is set when the subject is a near miss of a bound name (areaBoundNearMiss). Such
 	// a client holds neither the secret nor a credential file and never contacts user-management:
 	// every token request returns this error.
 	refused error
@@ -201,6 +202,10 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // area's own mounted credential. There is no fallback: against a user-management that does not
 // serve that endpoint (a previous release answers 404) the mint fails and the call gets no token,
 // rather than retrying the endpoint that would let the caller name any subject and any authority.
+//
+// A bound SERVICE caller (auth.IsBoundServiceCaller, such as the fleet manager) mints the same way,
+// with the credential mounted for it, and has no tenant plane: its Client serves Token and refuses
+// Query.
 func New(umCfg config.UserManagementConfiguration, secret, subject string, authorities []string, opts ...Option) *Client {
 	c := &Client{
 		http:        &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: refuseRedirect},
@@ -210,7 +215,7 @@ func New(umCfg config.UserManagementConfiguration, secret, subject string, autho
 		subject:     subject,
 		authorities: authorities,
 	}
-	if auth.IsAreaBoundCaller(subject) {
+	if auth.IsBoundCaller(subject) {
 		c.secret = ""
 		c.mintURL = "http://" + umCfg.InternalAddr() + auth.AreaServiceTokenPath
 		c.credentialFile = auth.AreaMintCredentialFile(areaCredentialDir, subject)
@@ -219,7 +224,11 @@ func New(umCfg config.UserManagementConfiguration, secret, subject string, autho
 		// and not the area-bound one (the credential belongs to the exact name, which is not this).
 		c.secret = ""
 		c.mintURL = "http://" + umCfg.InternalAddr() + auth.AreaServiceTokenPath
-		c.refused = fmt.Errorf("svcclient: subject %q is not the area-bound caller %q; a misspelled area-bound subject never mints", subject, area)
+		kind := "area-bound"
+		if auth.IsBoundServiceCaller(area) {
+			kind = "bound service"
+		}
+		c.refused = fmt.Errorf("svcclient: subject %q is not the %s caller %q; a misspelled %s subject never mints", subject, kind, area, kind)
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -292,6 +301,9 @@ func (c *Client) QueryOnBehalfOfScopedCaller(ctx context.Context, baseURL, tenan
 // query is the call itself, with the scoped-caller decision already made by the caller.
 func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any) (err error) {
 	defer observeQuery(time.Now(), &err)
+	if auth.IsBoundServiceCaller(c.subject) {
+		return fmt.Errorf("%w: %s", ErrNoTenantPlane, c.subject)
+	}
 	if strings.TrimSpace(tenant) == "" {
 		return fmt.Errorf("svcclient: tenant is required")
 	}

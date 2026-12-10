@@ -387,7 +387,7 @@ func TestAreaMintMetricsArePreSeeded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := (len(auth.AreaBoundCallerNames()) + 1) * len(AreaMintResults)
+	want := (len(auth.BoundCallerNames()) + 1) * len(AreaMintResults)
 	if n != want {
 		t.Fatalf("pre-seeded %d series, want %d", n, want)
 	}

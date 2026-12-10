@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -564,4 +565,51 @@ func TestNotificationStateRead(t *testing.T) {
 	if other, _ := api.NotificationStatesByAlarmToken(tenantCtx("B"), []string{"alarm-xyz"}); len(other) != 0 {
 		t.Fatal("tenant B saw tenant A's notification state")
 	}
+}
+
+func TestPolicyQueriesAvoidTheLegacyScopeColumn(t *testing.T) {
+	api := newTestApi(t)
+	ctx := tenantCtx("A")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`ALTER TABLE notification_policies ADD COLUMN device_type_token text`).Error)
+	policy, err := api.CreateNotificationPolicy(ctx, &NotificationPolicyCreateRequest{Token: "ops", Enabled: true})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`UPDATE notification_policies
+		SET device_type_token = 'legacy', device_type_token_v2 = 'thermostat' WHERE token = 'ops'`).Error)
+
+	var queries int
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:policyColumns", func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Table != "notification_policies" {
+			return
+		}
+		query := tx.Statement.SQL.String()
+		if query == "" {
+			return
+		}
+		queries++
+		require.NotContains(t, query, "SELECT *")
+		require.NotContains(t, query, "`device_type_token`")
+		require.NotContains(t, query, "device_type_token =")
+	}))
+	for _, load := range []func() ([]*NotificationPolicy, error){
+		func() ([]*NotificationPolicy, error) { return api.NotificationPoliciesById(ctx, []uint{policy.ID}) },
+		func() ([]*NotificationPolicy, error) { return api.NotificationPoliciesByToken(ctx, []string{"ops"}) },
+		func() ([]*NotificationPolicy, error) { return api.EnabledNotificationPolicies(ctx) },
+	} {
+		rows, err := load()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, sql.NullString{String: "thermostat", Valid: true}, rows[0].DeviceTypeToken)
+	}
+	for _, scope := range []string{"thermostat", "legacy"} {
+		page, err := api.NotificationPolicies(ctx, NotificationPolicySearchCriteria{DeviceTypeToken: &scope})
+		require.NoError(t, err)
+		want := 0
+		if scope == "thermostat" {
+			want = 1
+		}
+		require.Len(t, page.Results, want)
+		require.EqualValues(t, want, page.Pagination.TotalRecords)
+	}
+	require.Positive(t, queries)
 }

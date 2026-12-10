@@ -105,7 +105,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"dashboard-management":    {"device:read", "member:verify", "share-link:read", "tenant:read"},
 		"device-management":       {"device:read", "tenant:read"},
 		"device-state":            {"device:read", "tenant:read"},
-		"event-management":        {"device:read", "tenant:read"},
+		"event-management":        {"device:read", "tenant:read", "usage:read"},
 		"event-processing":        {"ai:infer", "command:write", "device:read", "tenant:read"},
 		"event-sources":           {"command:claim", "command:wake", "device:read", "state:read", "tenant:read"},
 		"fleet-manager":           {"identity:session-standing"},

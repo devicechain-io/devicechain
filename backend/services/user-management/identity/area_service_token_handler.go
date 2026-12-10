@@ -33,6 +33,11 @@ import (
 //  3. ONLY AN AREA CREDENTIAL AUTHENTICATES. The shared service secret is not read here at all.
 //
 // The shared-secret endpoint is untouched by this file.
+//
+// It serves the BOUND callers (auth.BoundCallerNames): the area-bound areas and the bound service
+// callers, such as the fleet manager, which are not areas of an instance. Each matches only through a
+// credential mounted for it; a user-management where none is mounted for a caller answers it as
+// nobody.
 
 // Results of an area-bound mint request: a closed set, because each is a metric label.
 const (
@@ -50,8 +55,8 @@ var AreaMintResults = []string{AreaMintIssued, AreaMintOverCeiling, AreaMintWild
 //
 //	devicechain_<subsystem>_area_mint_requests_total{area, result}
 //
-// `area` is an area-bound caller's name or "other" (a request whose credential matched nobody), so
-// the label set is closed. A nil *AreaMintMetrics records nothing.
+// `area` is a bound caller's name (auth.BoundCallerNames) or "other" (a request whose credential
+// matched nobody), so the label set is closed. A nil *AreaMintMetrics records nothing.
 type AreaMintMetrics struct {
 	requests *prometheus.CounterVec
 
@@ -65,12 +70,12 @@ type AreaMintMetrics struct {
 func NewAreaMintMetrics(reg prometheus.Registerer, subsystem string) *AreaMintMetrics {
 	requests := promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Namespace: "devicechain", Subsystem: subsystem, Name: "area_mint_requests_total",
-		Help: "Area-bound service-token mint requests, by area (an area-bound caller, or \"other\" when no " +
-			"area credential matched) and result (issued, over_ceiling, wildcard, bad_credential, " +
+		Help: "Area-bound service-token mint requests, by area (a bound caller: an area-bound area or a bound " +
+			"service caller such as fleet-manager, or \"other\" when no credential matched) and result (issued, over_ceiling, wildcard, bad_credential, " +
 			"invalid_request). Every result but issued is a refusal; over_ceiling, wildcard and " +
 			"invalid_request from an area-bound area are requests it is built never to make.",
 	}, []string{"area", "result"})
-	for _, a := range append(auth.AreaBoundCallerNames(), auth.UnknownCallerLabel) {
+	for _, a := range append(auth.BoundCallerNames(), auth.UnknownCallerLabel) {
 		for _, r := range AreaMintResults {
 			requests.WithLabelValues(a, r)
 		}
@@ -79,7 +84,7 @@ func NewAreaMintMetrics(reg prometheus.Registerer, subsystem string) *AreaMintMe
 }
 
 func (m *AreaMintMetrics) counter(area, result string) prometheus.Counter {
-	if !auth.IsAreaBoundCaller(area) {
+	if !auth.IsBoundCaller(area) {
 		area = auth.UnknownCallerLabel
 	}
 	return m.requests.WithLabelValues(area, result)
@@ -117,7 +122,7 @@ var ErrAreaMintNotMounted = errors.New("area mint mount is not configured")
 
 // AreaServiceTokenHandler builds the area-bound mint endpoint.
 //
-//   - areas is the area-bound callers this user-management serves (auth.AreaBoundCallerNames).
+//   - areas is the bound callers this user-management serves (auth.BoundCallerNames).
 //   - credential returns one area's configured credential (the mounted file). An error, or a value
 //     shorter than auth.MinAreaCredentialLen, means that area has none and can match nothing.
 //     Only ErrAreaMintNotMounted identifies a deliberately absent mount.
@@ -222,7 +227,9 @@ func matchAreaCredential(areas []string, read func(string) (string, error), pres
 var errAreaMintSubject = errors.New("invalid request body: an area-bound mint takes no subject; the subject is the area whose credential matched")
 
 // decodeAreaMintRequest reads the body strictly: one JSON object with exactly the known fields, at
-// least one authority, every authority in the vocabulary.
+// least one authority, every authority in the service-token vocabulary. That vocabulary includes the
+// authorities reserved to service tokens, which a bound service caller's ceiling is made of; whether
+// a caller may have one is the ceiling's decision, made after this.
 func decodeAreaMintRequest(body io.Reader) ([]string, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxMintBodyBytes))
 	if err != nil {
@@ -252,7 +259,7 @@ func decodeAreaMintRequest(body io.Reader) ([]string, error) {
 		return nil, errors.New("authorities are required")
 	}
 	for _, a := range req.Authorities {
-		if !auth.ValidAuthority(a) {
+		if !auth.ValidServiceAuthority(a) {
 			return nil, errors.New("unknown authority: " + clip(a))
 		}
 	}

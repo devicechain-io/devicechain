@@ -1,8 +1,3 @@
-$$;
-$$;
-$$;
-$$;
-$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -392,24 +387,6 @@ ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAU
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
-BEGIN
- CASE TG_OP
- WHEN 'INSERT' THEN acquiring := NEW.deleted_at IS NULL;
-BEGIN
- IF TG_OP IN ('INSERT', 'UPDATE') THEN
- IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
- shared := true;
-BEGIN
- IF TG_OP IN ('UPDATE', 'DELETE') THEN
- IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
- old_tenant := OLD.tenant_id;
-BEGIN
- IF TG_TABLE_NAME = 'device_profile_versions' THEN
- IF TG_OP = 'INSERT' THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-BEGIN
- started_with := current_setting('devicechain.attr_protocol', true);
 CREATE CONSTRAINT TRIGGER open_device_token_incarnation AFTER UPDATE ON "device-management".device_token_incarnations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((new.generation > 0) AND (new.device_id IS NOT NULL) AND (new.opened_at IS NULL))) EXECUTE FUNCTION "device-management".open_device_token_incarnation();
 CREATE FUNCTION "device-management".alarm_position_stale() RETURNS trigger
  LANGUAGE plpgsql
@@ -418,11 +395,121 @@ BEGIN
  IF NEW.position_derived IS FALSE
  AND NEW.position_classified_version IS DISTINCT FROM NEW.contributor_version THEN
  NEW.position_derived := NULL;
+ END IF;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION "device-management".automation_review_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 DECLARE
  p bigint;
+BEGIN
+ -- Lock the profile before a separate policy read, which takes a fresh READ COMMITTED snapshot.
+ IF TG_TABLE_NAME = 'device_profile_versions' THEN
+ IF TG_OP = 'INSERT' THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ PERFORM 1 FROM "device-management".device_profiles WHERE id = NEW.device_profile_id FOR NO KEY UPDATE;
+ IF "device-management".automation_review_policy_required(NEW.device_profile_id) AND NOT EXISTS (
+ SELECT 1 FROM "device-management".automation_reviews r
+ WHERE r.token = NEW.automation_review_token AND r.tenant_id = NEW.tenant_id
+ AND r.device_profile_id = NEW.device_profile_id AND r.state = 'CONSUMED'
+ AND r.consumed_version = NEW.version AND r.consumed_txid = txid_current()) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR01', MESSAGE = 'REVIEW_REQUIRED: this device profile requires an approved automation review to publish';
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF OLD.snapshot IS DISTINCT FROM NEW.snapshot
+ OR OLD.automation_review_token IS DISTINCT FROM NEW.automation_review_token
+ OR OLD.version IS DISTINCT FROM NEW.version
+ OR OLD.device_profile_id IS DISTINCT FROM NEW.device_profile_id
+ OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ PERFORM 1 FROM "device-management".device_profiles WHERE id IN (OLD.device_profile_id, NEW.device_profile_id) FOR SHARE;
+ IF "device-management".automation_review_policy_required(OLD.device_profile_id)
+ OR "device-management".automation_review_policy_required(NEW.device_profile_id) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: published versions of a protected device profile cannot be changed';
+ END IF;
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF TG_TABLE_NAME = 'device_profiles' THEN
+ IF TG_OP = 'DELETE' THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ IF "device-management".automation_review_policy_required(OLD.id) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: a protected device profile cannot be deleted; remove its protection first';
+ END IF;
+ RETURN OLD;
+ END IF;
+ IF OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ IF "device-management".automation_review_policy_required(OLD.id) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: a protected device profile cannot be deleted; remove its protection first';
+ END IF;
+ END IF;
+ IF OLD.active_version IS DISTINCT FROM NEW.active_version OR OLD.active_since IS DISTINCT FROM NEW.active_since THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ IF "device-management".automation_review_policy_required(NEW.id)
+ AND NOT EXISTS (SELECT 1 FROM "device-management".automation_reviews r
+ WHERE r.device_profile_id = NEW.id AND r.tenant_id = NEW.tenant_id AND r.state = 'CONSUMED'
+ AND r.consumed_version = NEW.active_version AND r.consumed_txid = txid_current())
+ AND NOT EXISTS (SELECT 1 FROM "device-management".automation_review_break_glass b
+ WHERE b.device_profile_id = NEW.id AND b.tenant_id = NEW.tenant_id AND b.action = 'ROLLBACK'
+ AND b.target = NEW.active_version::text AND b.txid = txid_current()) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR01', MESSAGE = 'REVIEW_REQUIRED: the active version of a protected device profile changes only through a reviewed publish or a break-glass rollback';
+ END IF;
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF TG_TABLE_NAME = 'device_types' THEN
+ IF OLD.profile_id IS DISTINCT FROM NEW.profile_id THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ FOREACH p IN ARRAY ARRAY[OLD.profile_id, NEW.profile_id] LOOP
+ CONTINUE WHEN p IS NULL;
+ PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
+ IF "device-management".automation_review_policy_required(p) AND NOT EXISTS (
+ SELECT 1 FROM "device-management".automation_review_break_glass b
+ WHERE b.device_profile_id = p AND b.tenant_id = NEW.tenant_id AND b.action = 'REPOINT_TYPE'
+ AND b.target = NEW.token AND b.txid = txid_current()) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: re-pointing a device type to or from a protected device profile needs a break-glass reason';
+ END IF;
+ END LOOP;
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF TG_TABLE_NAME = 'devices' THEN
+ IF OLD.device_type_id IS DISTINCT FROM NEW.device_type_id AND OLD.device_type_id IS NOT NULL THEN
+ IF current_setting('transaction_isolation') <> 'read committed' THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+ END IF;
+ SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
+ IF p IS NOT NULL THEN
+ PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
+ IF "device-management".automation_review_policy_required(p) AND NOT EXISTS (
+ SELECT 1 FROM "device-management".automation_review_break_glass b
+ WHERE b.device_profile_id = p AND b.tenant_id = NEW.tenant_id AND b.action = 'MOVE_DEVICE'
+ AND b.target = NEW.token AND b.txid = txid_current()) THEN
+ RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: moving a device out of a type bound to a protected device profile needs a break-glass reason';
+ END IF;
+ END IF;
+ END IF;
+ RETURN NEW;
+ END IF;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION "device-management".automation_review_policy_required(p_profile bigint) RETURNS boolean
  LANGUAGE sql
  AS $$
@@ -448,28 +535,174 @@ BEGIN
  AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
  RAISE EXCEPTION 'device attribute write without the writer protocol marker'
  USING ERRCODE = 'DCAP1';
+ END IF;
+ END IF;
+ IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED'
+ AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
+ RAISE EXCEPTION 'device attribute write without the writer protocol marker'
+ USING ERRCODE = 'DCAP1';
+ END IF;
+ END IF;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol_origin() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 DECLARE
  shared boolean := false;
+ started_with text;
+BEGIN
+ IF TG_OP IN ('INSERT', 'UPDATE') THEN
+ IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
+ shared := true;
+ END IF;
+ END IF;
+ IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
+ shared := true;
+ END IF;
+ END IF;
+ IF shared THEN
+ IF current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
+ RAISE EXCEPTION 'device attribute write without the writer protocol marker'
+ USING ERRCODE = 'DCAP1';
+ END IF;
+ BEGIN
+ SET LOCAL devicechain.attr_protocol TO DEFAULT;
+ started_with := current_setting('devicechain.attr_protocol', true);
+ RAISE EXCEPTION USING ERRCODE = 'DCAP0';
+ EXCEPTION WHEN SQLSTATE 'DCAP0' THEN
+ NULL;
+ END;
+ IF started_with IS NOT DISTINCT FROM '1' THEN
+ RAISE EXCEPTION 'device attribute write from a session that started with the writer protocol marker already set by a default'
+ USING ERRCODE = 'DCAP2',
+ HINT = 'Remove the default for devicechain.attr_protocol, then reconnect the session.';
+ END IF;
+ END IF;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "device-management".dc_require_control_write() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 DECLARE
  old_tenant text;
+ new_tenant text;
+BEGIN
+ IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
+ old_tenant := OLD.tenant_id;
+ END IF;
+ END IF;
+ IF TG_OP IN ('INSERT', 'UPDATE') THEN
+ IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
+ new_tenant := NEW.tenant_id;
+ END IF;
+ END IF;
+ IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
+ IF EXISTS (
+ SELECT 1 FROM "device-management".control_admission_policies p
+ WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
+ AND current_setting('devicechain.control_write', true)
+ IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
+ AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
+ ) THEN
+ RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
+ END IF;
+ END IF;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 DECLARE
  withdrew boolean := false;
+ acquiring boolean := false;
+ saved_xid text;
+ deleted_generation bigint;
+BEGIN
+ CASE TG_OP
+ WHEN 'INSERT' THEN acquiring := NEW.deleted_at IS NULL;
+ WHEN 'DELETE' THEN withdrew := OLD.deleted_at IS NULL;
+ WHEN 'UPDATE' THEN
+ withdrew := OLD.deleted_at IS NULL AND (NEW.deleted_at IS NOT NULL
+ OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
+ acquiring := NEW.deleted_at IS NULL AND (OLD.deleted_at IS NOT NULL
+ OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
+ END CASE;
+ IF withdrew THEN
+ DELETE FROM "device-management".device_certificate_resets
+ WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id;
+ IF NOT EXISTS (SELECT 1 FROM "device-management".purged_tenants
+ WHERE token = OLD.tenant_id AND completed_at IS NULL) THEN
+ INSERT INTO "device-management".device_token_tombstones AS tombstones
+ (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
+ VALUES (OLD.tenant_id, OLD.token, clock_timestamp(), false, true, '')
+ ON CONFLICT (tenant_id, token) DO UPDATE SET
+ deleted_at = EXCLUDED.deleted_at,
+ generation = EXCLUDED.generation,
+ strict_mqtt = false,
+ awaiting_session_end = true,
+ barrier_sequence = NULL,
+ barrier_epoch = NULL,
+ drained_at = NULL,
+ recovery_fingerprint = '',
+ recovery_xid = NULL,
+ first_sweep_at = NULL,
+ sweep_safe_after = NULL
+ RETURNING tombstones.generation INTO deleted_generation;
+ INSERT INTO "device-management".device_token_incarnations (tenant_id, token, generation)
+ VALUES (OLD.tenant_id, OLD.token, deleted_generation)
+ ON CONFLICT (tenant_id, token) DO UPDATE SET
+ generation = EXCLUDED.generation, device_id = NULL, opened_at = NULL;
+ END IF;
+ END IF;
+ IF acquiring THEN
+ SELECT recovery_xid INTO saved_xid
+ FROM "device-management".device_token_tombstones
+ WHERE tenant_id = NEW.tenant_id AND token = NEW.token FOR UPDATE;
+ IF FOUND THEN
+ IF saved_xid IS DISTINCT FROM pg_current_xact_id()::text THEN
+ RAISE EXCEPTION USING ERRCODE = 'DC001', MESSAGE = 'device token is quarantined';
+ END IF;
+ DELETE FROM "device-management".device_token_tombstones
+ WHERE tenant_id = NEW.tenant_id AND token = NEW.token;
+ END IF;
+ -- An older REPEATABLE READ snapshot cannot see a tombstone inserted
+ -- after it began. The unique incarnation row forces a serialization
+ -- refusal even in that snapshot.
+ INSERT INTO "device-management".device_token_incarnations
+ (tenant_id, token, generation, device_id)
+ VALUES (NEW.tenant_id, NEW.token, 0, NEW.id)
+ ON CONFLICT (tenant_id, token) DO UPDATE SET device_id = EXCLUDED.device_id, opened_at = NULL;
+ END IF;
+ RETURN NULL;
+END;
+$$;
 CREATE FUNCTION "device-management".open_device_token_incarnation() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 BEGIN
  UPDATE "device-management".device_token_incarnations
+ SET opened_at = clock_timestamp()
  WHERE tenant_id = NEW.tenant_id AND token = NEW.token AND generation = NEW.generation
  AND device_id = NEW.device_id AND opened_at IS NULL;
+ RETURN NULL;
+END;
+$$;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_device-management_agent_proposals_expires_at" ON "device-management".agent_proposals USING btree (expires_at);
@@ -2577,230 +2810,3 @@ CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
-DELETE FROM "device-management".device_token_tombstones
- WHERE tenant_id = NEW.tenant_id AND token = NEW.token;
-END
-$$;
-END
-$$;
-END CASE;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END LOOP;
-END;
-END;
-END;
-END;
-END;
-END;
-EXCEPTION WHEN SQLSTATE 'DCAP0' THEN
- NULL;
-FOREACH p IN ARRAY ARRAY[OLD.profile_id, NEW.profile_id] LOOP
- CONTINUE WHEN p IS NULL;
-IF "device-management".automation_review_policy_required(NEW.device_profile_id) AND NOT EXISTS (
- SELECT 1 FROM "device-management".automation_reviews r
- WHERE r.token = NEW.automation_review_token AND r.tenant_id = NEW.tenant_id
- AND r.device_profile_id = NEW.device_profile_id AND r.state = 'CONSUMED'
- AND r.consumed_version = NEW.version AND r.consumed_txid = txid_current()) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR01', MESSAGE = 'REVIEW_REQUIRED: this device profile requires an approved automation review to publish';
-IF "device-management".automation_review_policy_required(NEW.id)
- AND NOT EXISTS (SELECT 1 FROM "device-management".automation_reviews r
- WHERE r.device_profile_id = NEW.id AND r.tenant_id = NEW.tenant_id AND r.state = 'CONSUMED'
- AND r.consumed_version = NEW.active_version AND r.consumed_txid = txid_current())
- AND NOT EXISTS (SELECT 1 FROM "device-management".automation_review_break_glass b
- WHERE b.device_profile_id = NEW.id AND b.tenant_id = NEW.tenant_id AND b.action = 'ROLLBACK'
- AND b.target = NEW.active_version::text AND b.txid = txid_current()) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR01', MESSAGE = 'REVIEW_REQUIRED: the active version of a protected device profile changes only through a reviewed publish or a break-glass rollback';
-IF "device-management".automation_review_policy_required(OLD.device_profile_id)
- OR "device-management".automation_review_policy_required(NEW.device_profile_id) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: published versions of a protected device profile cannot be changed';
-IF "device-management".automation_review_policy_required(OLD.id) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: a protected device profile cannot be deleted; remove its protection first';
-IF "device-management".automation_review_policy_required(OLD.id) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: a protected device profile cannot be deleted; remove its protection first';
-IF "device-management".automation_review_policy_required(p) AND NOT EXISTS (
- SELECT 1 FROM "device-management".automation_review_break_glass b
- WHERE b.device_profile_id = p AND b.tenant_id = NEW.tenant_id AND b.action = 'MOVE_DEVICE'
- AND b.target = NEW.token AND b.txid = txid_current()) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: moving a device out of a type bound to a protected device profile needs a break-glass reason';
-IF "device-management".automation_review_policy_required(p) AND NOT EXISTS (
- SELECT 1 FROM "device-management".automation_review_break_glass b
- WHERE b.device_profile_id = p AND b.tenant_id = NEW.tenant_id AND b.action = 'REPOINT_TYPE'
- AND b.target = NEW.token AND b.txid = txid_current()) THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: re-pointing a device type to or from a protected device profile needs a break-glass reason';
-IF FOUND THEN
- IF saved_xid IS DISTINCT FROM pg_current_xact_id()::text THEN
- RAISE EXCEPTION USING ERRCODE = 'DC001', MESSAGE = 'device token is quarantined';
-IF NOT EXISTS (SELECT 1 FROM "device-management".purged_tenants
- WHERE token = OLD.tenant_id AND completed_at IS NULL) THEN
- INSERT INTO "device-management".device_token_tombstones AS tombstones
- (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
- VALUES (OLD.tenant_id, OLD.token, clock_timestamp(), false, true, '')
- ON CONFLICT (tenant_id, token) DO UPDATE SET
- deleted_at = EXCLUDED.deleted_at,
- generation = EXCLUDED.generation,
- strict_mqtt = false,
- awaiting_session_end = true,
- barrier_sequence = NULL,
- barrier_epoch = NULL,
- drained_at = NULL,
- recovery_fingerprint = '',
- recovery_xid = NULL,
- first_sweep_at = NULL,
- sweep_safe_after = NULL
- RETURNING tombstones.generation INTO deleted_generation;
-IF OLD.active_version IS DISTINCT FROM NEW.active_version OR OLD.active_since IS DISTINCT FROM NEW.active_since THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF OLD.snapshot IS DISTINCT FROM NEW.snapshot
- OR OLD.automation_review_token IS DISTINCT FROM NEW.automation_review_token
- OR OLD.version IS DISTINCT FROM NEW.version
- OR OLD.device_profile_id IS DISTINCT FROM NEW.device_profile_id
- OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF TG_OP = 'DELETE' THEN
- RETURN OLD;
-IF TG_OP = 'DELETE' THEN
- RETURN OLD;
-IF TG_OP = 'DELETE' THEN
- RETURN OLD;
-IF TG_OP IN ('INSERT', 'UPDATE') THEN
- IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
- new_tenant := NEW.tenant_id;
-IF TG_OP IN ('UPDATE', 'DELETE') THEN
- IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED'
- AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
- RAISE EXCEPTION 'device attribute write without the writer protocol marker'
- USING ERRCODE = 'DCAP1';
-IF TG_OP IN ('UPDATE', 'DELETE') THEN
- IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
- shared := true;
-IF TG_TABLE_NAME = 'device_profiles' THEN
- IF TG_OP = 'DELETE' THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF TG_TABLE_NAME = 'device_types' THEN
- IF OLD.profile_id IS DISTINCT FROM NEW.profile_id THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF TG_TABLE_NAME = 'devices' THEN
- IF OLD.device_type_id IS DISTINCT FROM NEW.device_type_id AND OLD.device_type_id IS NOT NULL THEN
- IF current_setting('transaction_isolation') <> 'read committed' THEN
- RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
-IF acquiring THEN
- SELECT recovery_xid INTO saved_xid
- FROM "device-management".device_token_tombstones
- WHERE tenant_id = NEW.tenant_id AND token = NEW.token FOR UPDATE;
-IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
- IF EXISTS (
- SELECT 1 FROM "device-management".control_admission_policies p
- WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
- AND current_setting('devicechain.control_write', true)
- IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
- AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
- ) THEN
- RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
-IF p IS NOT NULL THEN
- PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
-IF shared THEN
- IF current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
- RAISE EXCEPTION 'device attribute write without the writer protocol marker'
- USING ERRCODE = 'DCAP1';
-IF started_with IS NOT DISTINCT FROM '1' THEN
- RAISE EXCEPTION 'device attribute write from a session that started with the writer protocol marker already set by a default'
- USING ERRCODE = 'DCAP2',
- HINT = 'Remove the default for devicechain.attr_protocol, then reconnect the session.';
-IF withdrew THEN
- DELETE FROM "device-management".device_certificate_resets
- WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id;
-INSERT INTO "device-management".device_token_incarnations
- (tenant_id, token, generation, device_id)
- VALUES (NEW.tenant_id, NEW.token, 0, NEW.id)
- ON CONFLICT (tenant_id, token) DO UPDATE SET device_id = EXCLUDED.device_id, opened_at = NULL;
-INSERT INTO "device-management".device_token_incarnations (tenant_id, token, generation)
- VALUES (OLD.tenant_id, OLD.token, deleted_generation)
- ON CONFLICT (tenant_id, token) DO UPDATE SET
- generation = EXCLUDED.generation, device_id = NULL, opened_at = NULL;
-PERFORM 1 FROM "device-management".device_profiles WHERE id = NEW.device_profile_id FOR NO KEY UPDATE;
-PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
-PERFORM 1 FROM "device-management".device_profiles WHERE id IN (OLD.device_profile_id, NEW.device_profile_id) FOR SHARE;
-RAISE EXCEPTION USING ERRCODE = 'DCAP0';
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NULL;
-RETURN NULL;
-RETURN OLD;
-SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
-WHEN 'DELETE' THEN withdrew := OLD.deleted_at IS NULL;
-WHEN 'UPDATE' THEN
- withdrew := OLD.deleted_at IS NULL AND (NEW.deleted_at IS NOT NULL
- OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
-acquiring := NEW.deleted_at IS NULL AND (OLD.deleted_at IS NOT NULL
- OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
-acquiring boolean := false;
-deleted_generation bigint;
-new_tenant text;
-saved_xid text;
-started_with text;

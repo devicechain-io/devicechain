@@ -37,11 +37,12 @@ const MaxAssertedPageSize = 1000
 // connectivity + activity timestamps, distinct from the
 // append-only event history. One row per device.
 //
-// TODO(next MAJOR release): the device_states column inactivity_timeout (NOT NULL DEFAULT 600)
-// is no longer read or written by anything and stays in the table only because dropping it
-// would break a rolling upgrade (old pods still write it). Drop it in a migration in the next
-// MAJOR release (expand/contract). inactivity_alarm_time is NOT in that list: the deprecated
-// inactivityAlarmTime GraphQL field is served from it until that same major release.
+// TODO(next MAJOR release): the device_states columns inactivity_timeout (NOT NULL DEFAULT 600)
+// and inactivity_alarm_time are no longer read or written by this release, and stay only
+// because dropping them would break a rolling upgrade (older pods still write them; the
+// sync_inactivity_alarm_time trigger mirrors inactivity_alarm_time into
+// inactivity_alarm_time_v2 for them). Drop both columns, the trigger and its function in one
+// appended migration in the next MAJOR release (expand/contract).
 type DeviceState struct {
 	gorm.Model
 	// TenantId is spelled out rather than embedded from rdb.TenantScoped (the tenant-scope
@@ -74,7 +75,7 @@ type DeviceState struct {
 	// silent. Set by the sweep alone, cleared when the device becomes active again, and
 	// served as the deprecated GraphQL inactivityAlarmTime. A DISCONNECTED transition, a
 	// demotion or any other change of lastDisconnectTime never touches it.
-	InactivityAlarmTime sql.NullTime
+	InactivityAlarmTime sql.NullTime `gorm:"column:inactivity_alarm_time_v2"`
 	// PresenceSource discriminates authoritative from inferred presence (ADR-067
 	// decision 3): INFERRED (default) derives Active from activity + the inactivity
 	// sweep, unchanged; ASSERTED takes Active ONLY from a StateChange — a data event

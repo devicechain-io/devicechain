@@ -46,10 +46,8 @@ func (notificationPolicyPrev) TableName() string {
 	return "notification-management.notification_policies"
 }
 
-// A v1.15 notification-management pod keeps creating, saving, reading and hard-deleting
-// policies on a table that has the nullable device_type_token_v2 bridge column: its
-// writes omit the column, which stays NULL, and its whole-row Save leaves a value a newer
-// pod wrote there alone.
+// A frozen legacy notification-management writer keeps creating, saving, reading and
+// deleting policies while v1.16 writes the replacement column.
 func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	tx := prevReleaseConn(t).Begin()
 	require.NoError(t, tx.Error)
@@ -71,27 +69,29 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 		DeviceTypeToken: sql.NullString{String: "thermostat", Valid: true}, Enabled: true,
 	}
 	require.NoError(t, tx.Create(policy).Error)
-	require.False(t, bridge("scoped").Valid, "an old insert leaves the bridge column NULL")
+	require.Equal(t, policy.DeviceTypeToken, bridge("scoped"), "an old insert must populate the bridge column")
 	wide := &notificationPolicyPrev{TenantId: tenant, Token: "tenant-wide", Enabled: true}
 	require.NoError(t, tx.Create(wide).Error)
 	require.False(t, bridge("tenant-wide").Valid)
 
-	// A newer pod fills the bridge; v1.15's whole-row Save (UpdateNotificationPolicy:
-	// Omit("Rules").Save(policy)) names only the columns it knows.
+	// A v1.16 write is visible to an old SELECT * and survives its whole-row Save.
 	require.NoError(t, tx.Exec(`UPDATE "notification-management".notification_policies
-		SET device_type_token_v2 = device_type_token WHERE tenant_id = ? AND token = 'scoped'`, tenant).Error)
-	policy.ThrottleSeconds = sql.NullInt64{Int64: 60, Valid: true}
-	require.NoError(t, tx.Omit("Rules").Save(policy).Error)
-	require.Equal(t, sql.NullString{String: "thermostat", Valid: true}, bridge("scoped"),
-		"an old whole-row save leaves the bridge column as a newer pod wrote it")
+		SET device_type_token_v2 = 'meter' WHERE tenant_id = ? AND token = 'scoped'`, tenant).Error)
 
-	// An old SELECT * reader decodes the expanded row.
 	var got []notificationPolicyPrev
 	require.NoError(t, tx.Where("tenant_id = ?", tenant).Order("token").Find(&got).Error)
 	require.Len(t, got, 2)
-	require.Equal(t, "thermostat", got[0].DeviceTypeToken.String)
-	require.Equal(t, int64(60), got[0].ThrottleSeconds.Int64)
+	require.Equal(t, sql.NullString{String: "meter", Valid: true}, got[0].DeviceTypeToken)
 	require.False(t, got[1].DeviceTypeToken.Valid)
+
+	got[0].ThrottleSeconds = sql.NullInt64{Int64: 60, Valid: true}
+	require.NoError(t, tx.Omit("Rules").Save(&got[0]).Error)
+	require.Equal(t, got[0].DeviceTypeToken, bridge("scoped"))
+
+	// A legacy clear is visible immediately to the replacement reader.
+	got[0].DeviceTypeToken = sql.NullString{}
+	require.NoError(t, tx.Omit("Rules").Save(&got[0]).Error)
+	require.False(t, bridge("scoped").Valid)
 
 	// v1.15 DeleteNotificationPolicy: a hard delete by token.
 	require.NoError(t, tx.Unscoped().Where("tenant_id = ? AND token = ?", tenant, "scoped").

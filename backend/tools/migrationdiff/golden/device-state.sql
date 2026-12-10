@@ -38,6 +38,30 @@ ALTER TABLE ONLY "device-state".projection_affinity_worker_leases
  ADD CONSTRAINT projection_affinity_worker_leases_pkey PRIMARY KEY (worker_id);
 ALTER TABLE ONLY "device-state".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+CREATE FUNCTION "device-state".sync_inactivity_alarm_time() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+ IF NEW.inactivity_alarm_time IS NULL THEN
+ NEW.inactivity_alarm_time := NEW.inactivity_alarm_time_v2;
+ ELSIF NEW.inactivity_alarm_time_v2 IS NULL THEN
+ NEW.inactivity_alarm_time_v2 := NEW.inactivity_alarm_time;
+ ELSIF NEW.inactivity_alarm_time IS DISTINCT FROM NEW.inactivity_alarm_time_v2 THEN
+ RAISE EXCEPTION 'conflicting inactivity_alarm_time columns';
+ END IF;
+ ELSIF NEW.inactivity_alarm_time IS DISTINCT FROM OLD.inactivity_alarm_time THEN
+ IF NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2
+ AND NEW.inactivity_alarm_time_v2 IS DISTINCT FROM NEW.inactivity_alarm_time THEN
+ RAISE EXCEPTION 'conflicting inactivity_alarm_time columns';
+ END IF;
+ NEW.inactivity_alarm_time_v2 := NEW.inactivity_alarm_time;
+ ELSIF NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2 THEN
+ NEW.inactivity_alarm_time := NEW.inactivity_alarm_time_v2;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE INDEX "idx_device-state_device_states_deleted_at" ON "device-state".device_states USING btree (deleted_at);
 CREATE INDEX "idx_device-state_latest_locations_deleted_at" ON "device-state".latest_locations USING btree (deleted_at);
 CREATE INDEX "idx_device-state_latest_locations_tenant_id" ON "device-state".latest_locations USING btree (tenant_id);
@@ -262,6 +286,7 @@ CREATE TABLE "device-state".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TRIGGER sync_inactivity_alarm_time BEFORE INSERT OR UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2 ON "device-state".device_states FOR EACH ROW EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
 CREATE UNIQUE INDEX idx_device_state_tenant_token ON "device-state".device_states USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device-state".dropped_measurements USING btree (tenant_id, device_token, name, reason);
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);
