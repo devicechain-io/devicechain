@@ -79,8 +79,44 @@ PLANTS = {
                                  " AND settle_by > ? AND operation_id IN (?)"),
     "settlement-ambiguous-blocker": ("EvidenceClose", SETTLE, "(l.settlement='AMBIGUOUS' AND l.code<>'TARGET_ERASED')",
                                      "(l.settlement='AMBIGUOUS' AND l.code='TARGET_ERASED')"),
+    "group-device-membership-dropped": ("GroupPage", GROUP, 'Where("devices.id IN ?", ids)',
+                                        'Where("devices.id > ?", 0)'),
+    "orphan-probe-tombstones": ("OrphanOwners", ORPHAN, "(bool, error) {\n\tfor _, rows := range orphanAttributeHalves(tx) {",
+                                "(bool, error) {\n\tfor _, rows := range orphanAttributeHalves(tx)[:1] {"),
+    "posting-reversal-batch-unposted": ("PostingReversals", REVERSAL,
+                                        'Where(fleetPostedPredicate+" AND reverses_line_id IN ?", chunk)',
+                                        'Where("reverses_line_id IN ?", chunk)'),
+    "posting-reversed-by-unposted": ("PostingReversals", REVERSAL,
+                                     'Where("reverses_line_id = ? AND "+fleetPostedPredicate, lineID).First(&contra)',
+                                     'Where("reverses_line_id = ?", lineID).First(&contra)'),
+    "settlement-close-guard": ("EvidenceClose", SETTLE, "Where(fleetEvidenceCompleteSQL(db)).\n\t\t\tUpdateColumns",
+                               "UpdateColumns"),
     "settlement-unsettled-blocker": ("EvidenceClose", SETTLE, "(l.settlement IS NULL OR (l.settlement='AMBIGUOUS'",
                                      "(l.settlement IS NOT NULL AND (l.settlement='AMBIGUOUS'"),
+}
+
+
+# Where one assertion compares several fields, the plant must break the field it names, not any of
+# them: a failure elsewhere in the combined struct (or a fixture that drifted) is not a kill.
+FIELDS = {
+    "group-source": ("Pairs", "Triple"),
+    "group-device-lookup": ("Pairs", "Triple"),
+    "group-device-membership-dropped": ("Triple",),
+    "orphan-probe-tombstones": ("TombstoneOnly",),
+    "posting-due-clock": ("Due",),
+    "posting-due-order": ("Due",),
+    "posting-dependencies": ("Dependencies",),
+    "posting-unposted-count": ("Unposted",),
+    "posting-admission-count": ("Admission",),
+    "posting-planned-probe": ("Remaining",),
+    "posting-reversal-batch": ("Reversed",),
+    "posting-reversal-batch-unposted": ("PlannedOnlyDone",),
+    "posting-reversed-by": ("ReversingID",),
+    "posting-reversed-by-unposted": ("PlannedOnlyContra",),
+    "posting-competing-reversal": ("WinnerID", "SelfCount"),
+    "settlement-deadline": ("Settlements", "StillDue"),
+    "settlement-due-tenant": ("DueTenants", "StillDue"),
+    "settlement-overdue-probe": ("Overdue",),
 }
 
 
@@ -109,13 +145,18 @@ def observation(result, test, log):
         "evidence": evidence[0] if len(evidence) == 1 else {},
         "server_version_num": versions[0] if len(versions) == 1 else 0,
         "assertion_failure": assertion_failure,
+        # Anything a test printed with a file position that is not one of its own F6S lines is a
+        # failure or a log from somewhere else (a cleanup's Errorf has no "Error Trace").
         "unexpected_failure": any(
-            "Error Trace:" in line or line.startswith(("panic:", "fatal error:")) for line in outputs),
+            "Error Trace:" in line or line.startswith(("panic:", "fatal error:"))
+            or (re.match(r"^\S+\.go:\d+: ", line) and not re.match(r"^\S+\.go:\d+: F6S ", line))
+            for line in outputs),
         "log": log,
     }
 
 
-def validate_report(report, major, image_id, commit, plants):
+def validate_report(report, major, image_id, commit, plants, fields=None):
+    fields = FIELDS if fields is None else fields
     if (
         report["version"] != 1
         or report["commit"] != commit
@@ -153,10 +194,20 @@ def validate_report(report, major, image_id, commit, plants):
             or bad["expected"] == bad["observed"]
         ):
             raise ValueError(f"{name}: the plant did not violate the clean run's assertion")
+        if name in fields and not any(
+            isinstance(bad["expected"], dict) and bad["expected"].get(k) != bad["observed"].get(k)
+            for k in fields[name]
+        ):
+            raise ValueError(f"{name}: the plant broke a field other than {fields[name]}")
 
 
 def run_controls(output, major, image_id):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    # The report names a commit, so the tree that is built and mutated must be that commit.
+    dirty = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", "backend", "go.work", "go.work.sum"], cwd=ROOT, text=True).strip()
+    if dirty:
+        raise ValueError("the working tree differs from HEAD, so the report would name the wrong commit: " + dirty)
     output.mkdir(parents=True, exist_ok=True)
     report = {"version": 1, "commit": commit, "postgres_major": major, "image_id": image_id, "pairs": []}
     try:
@@ -226,6 +277,35 @@ def self_test():
         except ValueError:
             continue
         raise ValueError(f"accepted report with {label}")
+    # A plant that breaks a different field of a combined assertion is not a kill of its own.
+    ptest = PREFIX + "PostingSelection"
+    ev = lambda due, adm: {"assertion": "a", "expected": {"Due": [1], "Admission": 3}, "observed": {"Due": due, "Admission": adm}}
+
+    def struct_sample(outcome, evidence):
+        lines = ["x_test.go:1: F6S server_version_num=160007", "x_test.go:2: F6S evidence " + json.dumps(evidence)]
+        if outcome == "fail":
+            lines.append("x_test.go:3: F6S assertion a")
+        events = [{"Action": "output", "Test": ptest, "Output": line} for line in lines]
+        events.append({"Action": outcome, "Test": ptest})
+        return observation((int(outcome == "fail"), list(map(json.dumps, events))), ptest, outcome + ".jsonl")
+
+    pplant = {"posting-due-clock": PLANTS["posting-due-clock"]}
+    spair = {"plant": "posting-due-clock", "test": ptest, "clean": struct_sample("pass", ev([1], 3)),
+             "planted": struct_sample("fail", ev([2], 3))}
+    sgood = {"version": 1, "commit": commit, "postgres_major": 16, "image_id": image, "pairs": [spair]}
+    validate_report(sgood, 16, image, commit, pplant)
+    wrong = copy.deepcopy(sgood)
+    wrong["pairs"][0]["planted"] = struct_sample("fail", ev([1], 4))
+    try:
+        validate_report(wrong, 16, image, commit, pplant)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted a plant that broke only another field")
+    noisy = observation((1, [json.dumps({"Action": "output", "Test": ptest, "Output": "x_test.go:9: deadline error"}),
+                             json.dumps({"Action": "fail", "Test": ptest})]), ptest, "noisy.jsonl")
+    if not noisy["unexpected_failure"]:
+        raise ValueError("a plain Errorf from a cleanup went unnoticed")
     print("F6-S report self-test PASS")
 
 

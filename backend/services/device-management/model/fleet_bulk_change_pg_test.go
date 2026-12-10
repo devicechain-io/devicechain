@@ -121,7 +121,11 @@ func TestFleetPGBulkChangeGroupPage(t *testing.T) {
 	}
 	f6sGroup(t, api, ctx, "fleet", "last", "dev", "second")
 	f6sGroup(t, api, ctx, "other", "outsider")
-	f6sResult(t, "group target pages", []string{"dev", "second", "last"}, walkAll(t, api, ctx, "fleet", 2))
+	// A page of three looks up IDs 1, 2 and 4: the outsider (3) lies between them, so only the
+	// membership filter itself, not the ID range, keeps it out.
+	type result struct{ Pairs, Triple []string }
+	want := []string{"dev", "second", "last"}
+	f6sResult(t, "group target pages", result{want, want}, result{walkAll(t, api, ctx, "fleet", 2), walkAll(t, api, ctx, "fleet", 3)})
 }
 
 func TestFleetPGBulkChangeGroupLock(t *testing.T) {
@@ -157,10 +161,22 @@ func TestFleetPGBulkChangeOrphanOwners(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found)
 
+	// A tombstone alone, for an ID that exists only in another tenant, must trip the probe: it
+	// is the half an old pod leaves behind, and nothing else here may answer first.
+	tombstone := EntityAttribute{EntityType: "device", EntityId: foreign.ID, Scope: "SERVER",
+		AttrKey: "deleted-true", ValueType: "STRING", LastUpdated: time.Now()}
+	tombstone.DeletedAt = gorm.DeletedAt{Time: time.Now(), Valid: true}
+	require.NoError(t, db.Create(&tombstone).Error)
+	tombstoneOnly, err := api.HasOrphanedDeviceAttributes(ctx)
+	require.NoError(t, err)
+
 	// One ID exists only in another tenant. Cover both physical attribute halves.
 	var keep []uint
 	for _, id := range []uint{dev.ID, foreign.ID} {
 		for _, deleted := range []bool{false, true} {
+			if id == foreign.ID && deleted {
+				continue // created above
+			}
 			row := EntityAttribute{EntityType: "device", EntityId: id, Scope: "SERVER",
 				AttrKey: fmt.Sprintf("deleted-%t", deleted), ValueType: "STRING", LastUpdated: time.Now()}
 			row.DeletedAt = gorm.DeletedAt{Time: time.Now(), Valid: deleted}
@@ -178,11 +194,12 @@ func TestFleetPGBulkChangeOrphanOwners(t *testing.T) {
 	var survivors []uint
 	require.NoError(t, db.Unscoped().Model(&EntityAttribute{}).Order("id").Pluck("id", &survivors).Error)
 	type result struct {
-		Found     bool
-		Count     int64
-		Survivors []uint
+		TombstoneOnly bool
+		Found         bool
+		Count         int64
+		Survivors     []uint
 	}
-	f6sResult(t, "orphan owners and physical attribute halves", result{true, 2, keep}, result{found, count, survivors})
+	f6sResult(t, "orphan owners and physical attribute halves", result{true, true, 2, keep}, result{tombstoneOnly, found, count, survivors})
 }
 
 func TestFleetPGBulkChangeOrphanHeads(t *testing.T) {
@@ -317,6 +334,13 @@ func TestFleetPGBulkChangePostingReversals(t *testing.T) {
 	if contra != nil {
 		reversingID = contra.ID
 	}
+	// An original whose only reversal is still PLANNED has not been reversed.
+	_, pair := f6sOperation(t, api, ctx, "plan-only", []string{"dev", "dev2"})
+	require.NoError(t, db.Model(&pair[1]).Update("reverses_line_id", pair[0].ID).Error)
+	unapplied, err := fleetReversedLines(db, pair[:1])
+	require.NoError(t, err)
+	unappliedContra, err := fleetReversingLine(db, pair[0].ID)
+	require.NoError(t, err)
 	winner, err := fleetCompetingReversal(db, original, planned)
 	require.NoError(t, err)
 	self, err := fleetCompetingReversal(db, original, posted)
@@ -326,13 +350,15 @@ func TestFleetPGBulkChangePostingReversals(t *testing.T) {
 		winnerID = winner[0].ID
 	}
 	type result struct {
-		Reversed    bool
-		ReversingID uint
-		WinnerID    uint
-		SelfCount   int
+		Reversed          bool
+		ReversingID       uint
+		WinnerID          uint
+		SelfCount         int
+		PlannedOnlyDone   bool
+		PlannedOnlyContra bool
 	}
-	f6sResult(t, "only a different posted reversal wins", result{true, posted, posted, 0},
-		result{reversed[original], reversingID, winnerID, len(self)})
+	f6sResult(t, "only a different posted reversal wins", result{true, posted, posted, 0, false, false},
+		result{reversed[original], reversingID, winnerID, len(self), unapplied[pair[0].ID], unappliedContra != nil})
 }
 
 func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
@@ -427,16 +453,22 @@ func TestFleetPGBulkChangeEvidenceClose(t *testing.T) {
 	for _, tc := range []struct {
 		token, code string
 		settlement  any
+		visible     bool // not redacted, so the settlement scan reads the line and the operation is touched
 	}{
-		{"resolved", "", "CONFIRMED"},
-		{"erased", "TARGET_ERASED", "AMBIGUOUS"},
-		{"ambiguous", "NO_EVIDENCE", "AMBIGUOUS"},
-		{"unsettled", "TARGET_ERASED", nil},
+		{"resolved", "", "CONFIRMED", false},
+		{"erased", "TARGET_ERASED", "AMBIGUOUS", false},
+		{"ambiguous", "NO_EVIDENCE", "AMBIGUOUS", false},
+		{"unsettled", "TARGET_ERASED", nil, false},
+		{"scanned-unsettled", "", nil, true},
 	} {
+		var redacted any = time.Now()
+		if tc.visible {
+			redacted = nil
+		}
 		op, lines := f6sOperation(t, api, ctx, tc.token, []string{"dev"})
 		require.NoError(t, db.Model(op).Update("dispatch", "DISPATCHED").Error)
 		require.NoError(t, db.Model(&lines[0]).Updates(map[string]any{
-			"posting": FleetPostingPosted, "settlement": tc.settlement, "code": tc.code, "redacted_at": time.Now(),
+			"posting": FleetPostingPosted, "settlement": tc.settlement, "code": tc.code, "redacted_at": redacted,
 		}).Error)
 	}
 	_, err := api.ReconcileFleetLines(ctx, true)
