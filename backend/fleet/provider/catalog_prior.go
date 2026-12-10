@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/version"
 )
 
 // priorCatalog is the functional-area catalog an earlier release shipped, frozen as literal
@@ -103,15 +105,36 @@ func (c priorCatalog) resolve(profile string, extra []string) ([]string, error) 
 // StockCatalog is the catalog the stock fleet-provider command serves: the build's own
 // release from its compiled catalog, and each frozen prior release from its table. Any
 // other release is ErrUnknownRelease.
-func StockCatalog(buildRelease string) ResolveAreas {
+//
+// The build's release is configuration, so it is checked against what the build carries:
+// it must be a plain release version newer than every frozen catalog. That refuses labelling
+// the compiled catalog as an older release, which would plan that release's Instances
+// against areas and profiles it never had, and refuses shadowing a frozen catalog.
+func StockCatalog(buildRelease string) (ResolveAreas, error) {
+	if err := checkBuildRelease(buildRelease); err != nil {
+		return nil, err
+	}
 	build := BuildCatalog(buildRelease)
 	return func(release, profile string, extra []string) ([]string, error) {
-		if release != "" && release == buildRelease {
+		if release == buildRelease {
 			return build(release, profile, extra)
 		}
 		if prior, ok := priorCatalogs[release]; ok {
 			return prior.resolve(profile, extra)
 		}
 		return nil, ErrUnknownRelease
+	}, nil
+}
+
+func checkBuildRelease(release string) error {
+	build, err := version.ParseSemantic(release)
+	if err != nil || !strings.HasPrefix(release, "v") || build.PreRelease() != "" || build.BuildMetadata() != "" {
+		return fmt.Errorf("provider release %q must be a release version such as v1.15.0", release)
 	}
+	for prior := range priorCatalogs {
+		if !build.GreaterThan(version.MustParseSemantic(prior)) {
+			return fmt.Errorf("provider release %s must be newer than %s, whose catalog this build carries frozen", release, prior)
+		}
+	}
+	return nil
 }

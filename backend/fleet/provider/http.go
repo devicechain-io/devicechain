@@ -43,13 +43,20 @@ type Actor struct {
 	Incarnation string `json:"-"`
 }
 
-// ActorFromIdentity admits a verified identity token as a provider actor: the issuer must
-// be the configured one exactly, the audience must include the provider's, and the token
-// must carry a subject and a session epoch. A token without an epoch names no incarnation
-// and is refused rather than matched by subject alone.
-func ActorFromIdentity(claims *auth.Claims, issuer, audience string) (Actor, error) {
-	if claims == nil || claims.Issuer != issuer || !slices.Contains(claims.Audience, audience) {
-		return Actor{}, errors.New("token is invalid for the provider audience")
+// ActorFromIdentity admits a verified identity token as a provider actor. The isolation
+// boundary is the verification key: only the provider's own user-management signs what it
+// admits. The issuer must be the configured one exactly, and the token must be a person's
+// console sign-in, so an agent-origin token (one carrying an audience, an OAuth client, a
+// scope or a proposal authority) is refused; a user-management identity token carries none
+// of those. It must also carry a subject and a session epoch: a token without an epoch
+// names no incarnation and is refused rather than matched by subject alone.
+//
+// Like the admin plane, this verifies the signature only. A token already issued keeps
+// its incarnation until it expires (the access-token lifetime), even if the identity is
+// deleted, disabled or has its epoch rotated in the meantime.
+func ActorFromIdentity(claims *auth.Claims, issuer string) (Actor, error) {
+	if claims == nil || claims.Issuer != issuer || auth.IsAgentOrigin(claims) {
+		return Actor{}, errors.New("token is not a console identity token of the provider's issuer")
 	}
 	incarnation := auth.IdentityIncarnation(claims.SessionEpoch)
 	if claims.Subject == "" || incarnation == "" {
@@ -96,18 +103,22 @@ type handler struct {
 // verified by validate are admitted through ActorFromIdentity, and declarations resolve
 // against StockCatalog for the build's release.
 func NewStockHandler(store Store, validate func(token string) (*auth.Claims, error),
-	issuer, audience, release string, maxAge time.Duration) (http.Handler, error) {
-	if validate == nil || issuer == "" || audience == "" || release == "" {
-		return nil, errors.New("provider requires a token validator, issuer, audience and release")
+	issuer, release string, maxAge time.Duration) (http.Handler, error) {
+	if validate == nil || issuer == "" {
+		return nil, errors.New("provider requires a token validator and issuer")
+	}
+	areas, err := StockCatalog(release)
+	if err != nil {
+		return nil, err
 	}
 	verify := func(_ context.Context, token string) (Actor, error) {
 		claims, err := validate(token)
 		if err != nil {
-			return Actor{}, errors.New("token is invalid for the provider audience")
+			return Actor{}, errors.New("token is invalid")
 		}
-		return ActorFromIdentity(claims, issuer, audience)
+		return ActorFromIdentity(claims, issuer)
 	}
-	return NewHandler(store, verify, StockCatalog(release), maxAge)
+	return NewHandler(store, verify, areas, maxAge)
 }
 
 func NewHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time.Duration) (http.Handler, error) {
@@ -188,7 +199,8 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request, project string, _
 		fail(w, http.StatusBadRequest, "InvalidReadyFilter")
 		return
 	}
-	page := instancePage{Items: make([]Instance, 0, limit)}
+	// Sized by the constant ceiling, not the request: limit is already refused above maxPage.
+	page := instancePage{Items: make([]Instance, 0, maxPage)}
 	now := h.now()
 	after, cluster := query.Get("after"), query.Get("cluster")
 	// A full page of matching verdicts may span several pages of stored observations.

@@ -100,9 +100,12 @@ func TestFleetPGProviderScopesInventoryAndRejectsStaleEnrollment(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, view.Stale)
 	require.Equal(t, metav1.ConditionUnknown, view.Ready)
-	_, err = store.AdoptionTarget(ctx, "project-a", "cluster-a", "test")
-	require.ErrorIs(t, err, ErrNotFound)
-	previewRequest(t, h, http.MethodPost, "/instance-plans", plan, http.StatusNotFound)
+	// The Instance is still readable in inventory, so planning against its old binding
+	// answers 409 StaleBinding, as the contract says, rather than 404.
+	target, err := store.AdoptionTarget(ctx, "project-a", "cluster-a", "test")
+	require.NoError(t, err)
+	require.Equal(t, "enrollment-a", target.Binding.EnrollmentUID)
+	previewRequest(t, h, http.MethodPost, "/instance-plans", plan, http.StatusConflict)
 }
 
 func verifiedEnrollment(uid types.UID) *dcv1beta1.ExecutorEnrollment {

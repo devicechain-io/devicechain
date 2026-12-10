@@ -39,11 +39,11 @@ func main() {
 }
 
 func serve() error {
-	issuer, audience := os.Getenv("DC_PROVIDER_ISSUER"), os.Getenv("DC_PROVIDER_AUDIENCE")
+	issuer := os.Getenv("DC_PROVIDER_ISSUER")
 	release, dsn := os.Getenv("DC_PROVIDER_RELEASE"), os.Getenv("DC_PROVIDER_DB_DSN")
 	cert, key := os.Getenv("DC_PROVIDER_TLS_CERT"), os.Getenv("DC_PROVIDER_TLS_KEY")
-	if issuer == "" || audience == "" || release == "" || dsn == "" || cert == "" || key == "" {
-		return errors.New("provider issuer, audience, release, database and TLS settings are required")
+	if issuer == "" || release == "" || dsn == "" || cert == "" || key == "" {
+		return errors.New("provider issuer, release, database and TLS settings are required")
 	}
 	pem, err := os.ReadFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"))
 	if err != nil {
@@ -58,7 +58,7 @@ func serve() error {
 		return errors.New("opening the fleet database failed")
 	}
 	store := provider.NewPostgresStore(db)
-	handler, err := provider.NewStockHandler(store, validator.ValidateIdentity, issuer, audience, release, 3*pollInterval)
+	handler, err := provider.NewStockHandler(store, validator.ValidateIdentity, issuer, release, 3*pollInterval)
 	if err != nil {
 		return err
 	}
@@ -118,13 +118,7 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 	for {
 		start := time.Now().UTC()
 		readCtx, cancel := context.WithTimeout(ctx, pollInterval/2)
-		enrollment := &dcv1beta1.ExecutorEnrollment{}
-		instances := &dcv1beta1.InstanceList{}
-		if err := reader.Get(readCtx, client.ObjectKey{Name: "cluster"}, enrollment); err != nil {
-			enrollment, instances = nil, nil
-		} else if err := reader.List(readCtx, instances); err != nil {
-			instances = nil
-		}
+		enrollment, instances := provider.ReadCluster(readCtx, reader)
 		cancel()
 		writeCtx, cancel := context.WithTimeout(ctx, pollInterval/2)
 		if err := store.Observe(writeCtx, target.Project, target.ClusterID, start, enrollment, instances); err != nil {

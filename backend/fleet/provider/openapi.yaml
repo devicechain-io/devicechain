@@ -148,7 +148,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: An identity token from the configured issuer for the provider audience. It must carry a session epoch; project grants bind its subject and the identity incarnation that epoch names.
+      description: A console identity token from the provider's own user-management (the configured issuer), with no audience, OAuth client, scope or proposal authority. It must carry a session epoch; project grants bind its subject and the identity incarnation that epoch names.
   parameters:
     Id:
       name: id

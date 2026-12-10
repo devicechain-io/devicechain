@@ -92,11 +92,16 @@ func (s *PostgresStore) Get(ctx context.Context, project, id string) (InventoryR
 	return oneRecord(s.inventory(ctx, project).Where("provider_instances.id = ?", id))
 }
 
+// AdoptionTarget returns the project's record for a named Instance on a cluster, preferring
+// one observed under the cluster's current enrollment. A record left by a replaced enrollment
+// is still returned when no current one exists, so planning against it answers StaleBinding
+// (it can never pass checkAdoption, whose binding must name the current enrollment) rather
+// than NotFound for an Instance the same caller can still read in inventory.
 func (s *PostgresStore) AdoptionTarget(ctx context.Context, project, cluster, name string) (InventoryRecord, error) {
 	return oneRecord(s.inventory(ctx, project).
-		Where("provider_instances.cluster_id = ? AND provider_instances.instance_name = ? AND provider_instances.enrollment_uid = c.current_enrollment_uid",
-			cluster, name).
-		Order("provider_instances.deleting ASC, provider_instances.observed_at DESC NULLS LAST, provider_instances.id"))
+		Where("provider_instances.cluster_id = ? AND provider_instances.instance_name = ?", cluster, name).
+		Order("(provider_instances.enrollment_uid = c.current_enrollment_uid) DESC, provider_instances.deleting ASC, " +
+			"provider_instances.observed_at DESC NULLS LAST, provider_instances.id"))
 }
 
 func oneRecord(query *gorm.DB) (InventoryRecord, error) {
