@@ -17,10 +17,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Source commit: 937e94a0f1acb3b27b034864fdea25aa7ab89a91 (v1.14.0).
-// SNAPSHOT v1.14.0:backend/services/command-delivery/model/model.go Command. The embedded
+// Source commit: de93b613fc905f6acda33d75a3f1ad93e0df227f (v1.15.0).
+// SNAPSHOT v1.15.0:backend/services/command-delivery/model/model.go Command. The embedded
 // gorm.Model (gorm v1.31.2), and TenantScoped, TokenReference and MetadataEntity from
-// v1.14.0:backend/core/rdb/model.go, are expanded by hand. Never replace this with a live service model or a live embedded base: the
+// v1.15.0:backend/core/rdb/model.go, are expanded by hand. Never replace this with a live service model or a live embedded base: the
 // insert records the origin class and control effect, with a nullable admission evidence pair.
 type commandPrev struct {
 	ID                   uint `gorm:"primarykey"`
@@ -72,7 +72,7 @@ type commandPrev struct {
 
 func (commandPrev) TableName() string { return "command-delivery.commands" }
 
-// SNAPSHOT v1.14.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
+// SNAPSHOT v1.15.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
 // the same way.
 type commandBatchPrev struct {
 	ID                    uint `gorm:"primarykey"`
@@ -102,10 +102,10 @@ type commandBatchPrev struct {
 
 func (commandBatchPrev) TableName() string { return "command-delivery.command_batches" }
 
-// v1.14.0:backend/services/command-delivery/model/api_batch.go decideCommandBatch,
+// v1.15.0:backend/services/command-delivery/model/api_batch.go decideCommandBatch,
 // insertBatchCommands, batchControlEffect and batchCommandToken. The batch insert has a
 // do-nothing conflict arm. The commands are created in chunks with a shared timestamp.
-// v1.14.0:backend/services/command-delivery/model/control_evidence.go stampControlEvidence
+// v1.15.0:backend/services/command-delivery/model/control_evidence.go stampControlEvidence
 // supplies a paired admission verdict and generation when available.
 func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant, writer string, campaign bool, wouldRefuse *string, generation int64) (cmdID, batchID uint) {
 	t.Helper()
@@ -115,7 +115,7 @@ func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant, writer string, 
 		Resolved: 1, Accepted: 1, OriginClass: class}
 	if campaign {
 		batch.OriginClass.String = "SCHEDULE"
-		// v1.14.0:backend/services/command-delivery/model/control_journal.go campaignEvidence,
+		// v1.15.0:backend/services/command-delivery/model/control_journal.go campaignEvidence,
 		// for a journal receipt captured without per-device decisions.
 		receipt := datatypes.JSON(`{"Writer":"service:command-delivery","Captured":"2026-11-30T12:00:00Z","Devices":null}`)
 		batch.ControlFiringEvidence = &receipt
@@ -136,7 +136,7 @@ func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant, writer string, 
 	return cmd.ID, batch.ID
 }
 
-// TestPrevReleaseCommandWritersRecordTheOriginClass: during a rolling upgrade a v1.14
+// TestPrevReleaseCommandWritersRecordTheOriginClass: during a rolling upgrade a v1.15
 // command-delivery pod keeps inserting commands and batches against the migrated schema. Its
 // insert names origin_class (the class derived from the verified token), and the row must land
 // with exactly that value on the command and on its batch.
@@ -151,11 +151,11 @@ func TestPrevReleaseCommandWritersRecordTheOriginClass(t *testing.T) {
 		var class sql.NullString
 		require.NoError(t, tx.Raw(`SELECT origin_class FROM "command-delivery".`+table+` WHERE id = ?`, id).
 			Row().Scan(&class))
-		require.Truef(t, class.Valid && class.String == "MANUAL", "%s: a v1.14 insert recorded origin_class %v", table, class)
+		require.Truef(t, class.Valid && class.String == "MANUAL", "%s: a v1.15 insert recorded origin_class %v", table, class)
 	}
 }
 
-// TestPrevReleaseCommandWritersWriteTheControlEvidencePair: the v1.14 insert writes
+// TestPrevReleaseCommandWritersWriteTheControlEvidencePair: the v1.15 insert writes
 // control_would_refuse and control_generation together, once, or leaves both NULL when the evidence
 // could not be read. Both shapes must still succeed against today's schema and land unchanged: NULL
 // means evidence was unavailable. A valid zero generation is recorded by the never-held fast path.
