@@ -139,7 +139,9 @@ var areasUsingRootKey = []string{"user-management", "notification-management", "
 // judged, and returns why one does not read want's projection ("" when all do). A Pod is the
 // Deployment's when its selector matches it or when one of the Deployment's ReplicaSets controls
 // it: a Pod that lost a selector label keeps running, owned, until the ReplicaSet releases it. A
-// Pod that has finished (Succeeded or Failed) runs nothing and is not judged.
+// Pod that has finished (Succeeded or Failed) runs nothing and is not judged. Every judged Pod's
+// projection must be one the chart renders; only a Pod of the current ReplicaSet (or of none)
+// must also mount want, since an older ReplicaSet's Pods mid-rollout mount what its template did.
 func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv1.Deployment, want string) (string, error) {
 	selector, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
 	if err != nil {
@@ -149,10 +151,12 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 	if err != nil {
 		return "", fmt.Errorf("listing the ReplicaSets of Deployment %s/%s: %w", d.Namespace, d.Name, err)
 	}
+	// owned maps each ReplicaSet the Deployment controls to whether it is the current one, the
+	// one made from the Deployment's template as it is now.
 	owned := map[types.UID]bool{}
 	for _, rs := range sets.Items {
 		if c := metav1.GetControllerOf(&rs); c != nil && c.UID == d.UID {
-			owned[rs.UID] = true
+			owned[rs.UID] = templatesEqualIgnoringHash(&rs.Spec.Template, &d.Spec.Template)
 		}
 	}
 	pods, err := kube.CoreV1().Pods(d.Namespace).List(ctx, metav1.ListOptions{})
@@ -161,14 +165,20 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 	}
 	for _, pod := range pods.Items {
 		c := metav1.GetControllerOf(&pod)
-		if !selector.Matches(labels.Set(pod.Labels)) && (c == nil || !owned[c.UID]) {
+		current, isOwned := false, false
+		if c != nil {
+			current, isOwned = owned[c.UID]
+		}
+		if !selector.Matches(labels.Set(pod.Labels)) && !isOwned {
 			continue
 		}
 		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
 		name, problem := instanceConfigProjection(d.Name, pod.Spec)
-		if problem == "" && name != want {
+		// A Pod of an older ReplicaSet was made from an older template and may mount another
+		// Secret: the rollout check reports it. Its projection is still judged above.
+		if problem == "" && name != want && (current || !isOwned) {
 			problem = fmt.Sprintf("mounts Secret %s, not the %s its template mounts", name, want)
 		}
 		if problem != "" {
@@ -176,6 +186,64 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 		}
 	}
 	return "", nil
+}
+
+// rootKeyExposure names the first way spec lets a container read the instance entry (the
+// root key in it) of the instance config Secret that mounted names, or of any other of its
+// copies: a Secret volume or projected source that maps the entry at any path or mounts every
+// entry, or an env or envFrom that reads it. "" when nothing does. An area the chart gives
+// only instance-runtime must have none of these, whatever volume or container carries it.
+func rootKeyExposure(spec corev1.PodSpec, mounted string) string {
+	canonical := mounted
+	if i := strings.LastIndex(mounted, "-mount-"); i > 0 {
+		canonical = mounted[:i]
+	}
+	ours := func(name string) bool { return name == canonical || strings.HasPrefix(name, canonical+"-mount-") }
+	items := func(name, via string, items []corev1.KeyToPath) string {
+		if !ours(name) {
+			return ""
+		}
+		if len(items) == 0 {
+			return fmt.Sprintf("mounts every entry of Secret %s through %s, its instance entry and the root key in it among them", name, via)
+		}
+		for _, item := range items {
+			if item.Key == "instance" {
+				return fmt.Sprintf("projects entry instance of Secret %s, which holds the root key, at path %s through %s", name, item.Path, via)
+			}
+		}
+		return ""
+	}
+	for _, v := range spec.Volumes {
+		via := "volume " + v.Name
+		if v.Secret != nil {
+			if found := items(v.Secret.SecretName, via, v.Secret.Items); found != "" {
+				return found
+			}
+		}
+		if v.Projected != nil {
+			for _, src := range v.Projected.Sources {
+				if src.Secret != nil {
+					if found := items(src.Secret.Name, via, src.Secret.Items); found != "" {
+						return found
+					}
+				}
+			}
+		}
+	}
+	containers := append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
+	for _, c := range containers {
+		for _, from := range c.EnvFrom {
+			if from.SecretRef != nil && ours(from.SecretRef.Name) {
+				return fmt.Sprintf("passes every entry of Secret %s, its instance entry and the root key in it among them, to container %s", from.SecretRef.Name, c.Name)
+			}
+		}
+		for _, e := range c.Env {
+			if ref := e.ValueFrom; ref != nil && ref.SecretKeyRef != nil && ours(ref.SecretKeyRef.Name) && ref.SecretKeyRef.Key == "instance" {
+				return fmt.Sprintf("passes entry instance of Secret %s, which holds the root key, to container %s as %s", ref.SecretKeyRef.Name, c.Name, e.Name)
+			}
+		}
+	}
+	return ""
 }
 
 // instanceConfigDir is the directory the services read the instance document from, as
@@ -203,9 +271,10 @@ func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string)
 	if vol == nil {
 		return "", "mounts no instance config Secret as its instance-config volume"
 	}
-	keyFree := !slices.Contains(areasUsingRootKey, area)
-	if keyFree && len(vol.Items) == 0 {
-		return "", fmt.Sprintf("mounts every entry of Secret %s, its instance entry and the root key in it among them, though %s does not use the root key and the chart projects only %s", vol.SecretName, area, instanceRuntimeConfigKey)
+	if !slices.Contains(areasUsingRootKey, area) {
+		if exposure := rootKeyExposure(spec, vol.SecretName); exposure != "" {
+			return "", fmt.Sprintf("%s, though %s does not use the root key and the chart projects only %s", exposure, area, instanceRuntimeConfigKey)
+		}
 	}
 	if len(vol.Items) > 0 {
 		key, projected := "", false
@@ -219,13 +288,6 @@ func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string)
 		}
 		if key != "instance" && key != instanceRuntimeConfigKey {
 			return "", fmt.Sprintf("projects entry %q of Secret %s at %s/instance, not its instance or %s entry", key, vol.SecretName, instanceConfigDir, instanceRuntimeConfigKey)
-		}
-		// Where the root key is not used, the key-bearing entry is refused at any path: at
-		// `instance` it is the document the area reads, anywhere else it is still readable.
-		for _, item := range vol.Items {
-			if keyFree && item.Key == "instance" {
-				return "", fmt.Sprintf("projects entry instance of Secret %s, which holds the root key, at path %s, though %s does not use the root key and the chart projects only %s", vol.SecretName, item.Path, area, instanceRuntimeConfigKey)
-			}
 		}
 	}
 	document := instanceConfigDir + "/instance"

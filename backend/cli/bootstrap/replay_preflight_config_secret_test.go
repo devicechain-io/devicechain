@@ -336,26 +336,33 @@ func TestReplayPreflightRunJudgesTheMountedCopy(t *testing.T) {
 // those one of its ReplicaSets still controls (a Pod relabelled out of the selector keeps running
 // until the ReplicaSet releases it). A Pod that has finished runs nothing; a Pod neither selected
 // nor controlled is not the area's. Each case plants a second event-management Pod that mounts
-// another Secret.
+// another Secret. A Pod of an older ReplicaSet mid-rollout mounts what its own template did, so
+// its Secret is not compared with the current template's (the rollout check reports it), but its
+// projection is still judged.
 func TestReplayPreflightRunJudgesEveryLivePodOfTheArea(t *testing.T) {
 	config, _ := replayRunConfigSecrets()
 	ns := InstanceNamespace(replayRunInstance)
 	for _, tc := range []struct {
 		name  string
+		older bool // the Pod belongs to an older ReplicaSet of the Deployment
 		plant func(*corev1.Pod)
 		want  string // "" is a pass
 	}{
-		{"selected and running", func(*corev1.Pod) {}, "has Pod event-management-planted, which mounts Secret operator-config"},
-		{"relabelled out of the selector, still controlled", func(p *corev1.Pod) { p.Labels = map[string]string{"quarantined": "true"} },
+		{"selected and running", false, func(*corev1.Pod) {}, "has Pod event-management-planted, which mounts Secret operator-config"},
+		{"relabelled out of the selector, still controlled", false, func(p *corev1.Pod) { p.Labels = map[string]string{"quarantined": "true"} },
 			"has Pod event-management-planted, which mounts Secret operator-config"},
-		{"neither selected nor controlled", func(p *corev1.Pod) { p.Labels, p.OwnerReferences = nil, nil }, ""},
-		{"controlled by a ReplicaSet that is not the Deployment's", func(p *corev1.Pod) {
+		{"of an older ReplicaSet, mounting what its template did", true, func(*corev1.Pod) {}, ""},
+		{"of an older ReplicaSet, exposing the root key", true, func(p *corev1.Pod) {
+			p.Spec.Volumes[0].Secret.SecretName, p.Spec.Volumes[0].Secret.Items = "dci-replay-run-config", nil
+		}, "has Pod event-management-planted, which mounts every entry of Secret dci-replay-run-config"},
+		{"neither selected nor controlled", false, func(p *corev1.Pod) { p.Labels, p.OwnerReferences = nil, nil }, ""},
+		{"controlled by a ReplicaSet that is not the Deployment's", false, func(p *corev1.Pod) {
 			p.Labels = nil
 			p.OwnerReferences[0].Name, p.OwnerReferences[0].UID = "stray", "stray-rs"
 		}, ""},
-		{"failed", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }, ""},
-		{"succeeded", func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }, ""},
-		{"pending", func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending }, "has Pod event-management-planted"},
+		{"failed", false, func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }, ""},
+		{"succeeded", false, func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }, ""},
+		{"pending", false, func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending }, "has Pod event-management-planted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newReplayRunCase()
@@ -368,6 +375,19 @@ func TestReplayPreflightRunJudgesEveryLivePodOfTheArea(t *testing.T) {
 			pod = pod.DeepCopy()
 			pod.Name, pod.UID = "event-management-planted", "event-management-planted-pod"
 			pod.Spec.Volumes[0].Secret.SecretName = "operator-config"
+			if tc.older {
+				rs, err := c.kube.AppsV1().ReplicaSets(ns).Get(t.Context(), "event-management-current", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rs = rs.DeepCopy()
+				rs.Name, rs.UID = "event-management-previous", "event-management-rs-previous"
+				rs.Spec.Template.Spec.Volumes[0].Secret.SecretName = "operator-config"
+				if err := c.kube.Tracker().Add(rs); err != nil {
+					t.Fatal(err)
+				}
+				pod.OwnerReferences[0].Name, pod.OwnerReferences[0].UID = rs.Name, rs.UID
+			}
 			tc.plant(pod)
 			if err := c.kube.Tracker().Add(pod); err != nil {
 				t.Fatal(err)
@@ -387,6 +407,15 @@ func TestReplayPreflightRunJudgesEveryLivePodOfTheArea(t *testing.T) {
 			}
 			c.assertReadOnly(t)
 		})
+	}
+}
+
+// secondVolume adds source as volume diagnostics, mounted in the area's container beside the
+// document, as an admission webhook might.
+func secondVolume(source corev1.VolumeSource) func(*corev1.PodSpec) {
+	return func(s *corev1.PodSpec) {
+		s.Volumes = append(s.Volumes, corev1.Volume{Name: "diagnostics", VolumeSource: source})
+		s.Containers[0].VolumeMounts = append(s.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "diagnostics", MountPath: "/etc/diagnostics"})
 	}
 }
 
@@ -465,6 +494,32 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 		{"the key-bearing entry at a second path where the key is used", keyAreas, false, func(s *corev1.PodSpec) {
 			s.Volumes[0].Secret.Items = append(s.Volumes[0].Secret.Items, corev1.KeyToPath{Key: "instance", Path: "full-config"})
 		}, ""},
+		{"the key-bearing entry through a second volume where the key is not used", keyFree, true,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config",
+				Items: []corev1.KeyToPath{{Key: "instance", Path: "full-config"}}}}),
+			"projects entry instance of Secret dci-replay-run-config, which holds the root key, at path full-config through volume diagnostics"},
+		{"a copy mounted whole through a second volume where the key is not used", keyFree, true,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config-mount-0123456789abcdef"}}),
+			"mounts every entry of Secret dci-replay-run-config-mount-0123456789abcdef through volume diagnostics"},
+		{"the key-bearing entry through a projected volume where the key is not used", keyFree, true,
+			secondVolume(corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}, Items: []corev1.KeyToPath{{Key: "instance", Path: "k"}}}}}}}),
+			"projects entry instance of Secret dci-replay-run-config, which holds the root key, at path k through volume diagnostics"},
+		{"the key-bearing entry as an env var where the key is not used", keyFree, true, func(s *corev1.PodSpec) {
+			s.Containers[0].Env = append(s.Containers[0].Env, corev1.EnvVar{Name: "FULL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}, Key: "instance"}}})
+		}, "passes entry instance of Secret dci-replay-run-config, which holds the root key, to container event-management as FULL"},
+		{"every entry through envFrom in an init container where the key is not used", keyFree, true, func(s *corev1.PodSpec) {
+			s.InitContainers = append(s.InitContainers, corev1.Container{Name: "init", EnvFrom: []corev1.EnvFromSource{{
+				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}}}}})
+		}, "passes every entry of Secret dci-replay-run-config, its instance entry and the root key in it among them, to container init"},
+		{"the key-free entry through a second volume where the key is not used", keyFree, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config",
+				Items: []corev1.KeyToPath{{Key: instanceRuntimeConfigKey, Path: "runtime"}}}}), ""},
+		{"another Secret mounted whole through a second volume where the key is not used", keyFree, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-configuration"}}), ""},
+		{"the whole Secret through a second volume where the key is used", keyAreas, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config"}}), ""},
 		{"a live Pod changed after its template", keyFree, true, items("planted", "instance"), `has Pod event-management-0, which projects entry "planted"`},
 		{"a live Pod mounting another Secret", keyFree, true, func(s *corev1.PodSpec) { s.Volumes[0].Secret.SecretName = "operator-config" },
 			"has Pod event-management-0, which mounts Secret operator-config"},

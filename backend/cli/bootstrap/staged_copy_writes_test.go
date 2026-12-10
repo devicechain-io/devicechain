@@ -158,7 +158,7 @@ func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
 
 // upgradeExitsBeforeCarriedPrecheck names every way out of Upgrade, before its top-level
 // precheckCarriedRelease statement, that is not a refusal: a DryRun read, a goto, or a return
-// that may return nil. A refusal returns a call (an error built there), or returns X directly
+// that may return nil. A refusal returns an error built there (fmt.Errorf, errors.New), or returns X directly
 // under `if X != nil`. Two such exits are known and are not named: the settled area change
 // (`return nil`, nothing to do and nothing written) and the finished area removal
 // (`if finished || err != nil { return err }`, its own flow, which renders no carried release).
@@ -240,10 +240,8 @@ func upgradeExitsBeforeCarriedPrecheck(t *testing.T) []string {
 				if guarded[n] {
 					break
 				}
-				if len(n.Results) == 1 {
-					if _, ok := n.Results[0].(*ast.CallExpr); ok {
-						break // an error built here: a refusal
-					}
+				if len(n.Results) == 1 && constructsError(n.Results[0]) {
+					break // an error built here: a refusal
 				}
 				key := "a bare return"
 				if len(n.Results) == 1 {
@@ -262,6 +260,21 @@ func upgradeExitsBeforeCarriedPrecheck(t *testing.T) []string {
 	}
 	t.Fatal("Upgrade has no top-level precheckCarriedRelease statement")
 	return nil
+}
+
+// constructsError reports whether e builds a new error (fmt.Errorf, errors.New): a value
+// that is never nil. Any other call (a precheck's own result, say) may return nil.
+func constructsError(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New")
 }
 
 // The preflight judges a key-free area by the chart's list of the areas that use the root key;
