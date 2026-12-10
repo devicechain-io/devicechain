@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/controllers"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -52,8 +54,10 @@ func startStatusRig(t *testing.T) *statusRig {
 	}
 	t.Cleanup(func() { _ = env.Stop() })
 
-	if err := dcv1beta1.AddToScheme(scheme.Scheme); err != nil {
-		t.Fatal(err)
+	for _, add := range []func(*runtime.Scheme) error{dcv1beta1.AddToScheme, dcv1.AddToScheme} {
+		if err := add(scheme.Scheme); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
