@@ -291,6 +291,18 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 	}
 	expect(t, evaluate(env, stepRequest(), answers(env, intp(1)), now), Admit, "")
 
+	t.Run("a false condition wins over a missing eligible count", func(t *testing.T) {
+		env := selfEnv()
+		env.Terms.Conditions = stepTerms().Conditions
+		ans := answers(env, intp(1))
+		expect(t, evaluate(env, stepRequest(), ans, now), Admit, "")
+
+		ans.EligibleApprovers = nil
+		expect(t, evaluate(env, stepRequest(), ans, now), Hold, CodeAuthorityUnavailable)
+		ans.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now}
+		expect(t, evaluate(env, stepRequest(), ans, now), Refuse, CodeConditionUnmet)
+	})
+
 	cases := []struct {
 		name     string
 		edit     func(*Envelope)

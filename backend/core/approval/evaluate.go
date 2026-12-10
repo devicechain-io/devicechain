@@ -173,10 +173,9 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return refuse(CodeAuthorityRevoked, "the proposer no longer stands")
 	}
 	standing, unknown, selfUnknown := tally(env, digest, ans, now)
-	if standing+unknown < t.Approvers.Required {
-		if selfUnknown && standing+unknown+1 >= t.Approvers.Required {
-			return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
-		}
+	possible := standing + unknown
+	needsEligibleCount := selfUnknown && possible == t.Approvers.Required-1
+	if possible < t.Approvers.Required && !needsEligibleCount {
 		if counted, _, _ := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now); counted >= t.Approvers.Required {
 			return refuse(CodeAuthorityRevoked, "an approver no longer stands")
 		}
@@ -190,6 +189,9 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 	}
 
 	// Second pass: every missing or stale answer holds.
+	if needsEligibleCount {
+		return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
+	}
 	if t.Expiry.NotBefore != nil && now.Before(*t.Expiry.NotBefore) {
 		return hold(CodeNotYetValid, "the approval starts at %s", t.Expiry.NotBefore.UTC().Format(time.RFC3339))
 	}
