@@ -178,30 +178,39 @@ type postgresLockFixture struct{ gorm.Dialector }
 
 func (postgresLockFixture) Name() string { return "postgres" }
 
+// contendCapacityLock runs real transactions on the single SQLite connection, substituting only
+// the PostgreSQL advisory-lock query: busy decides, per tenant and per attempt for that tenant,
+// whether the lock is contended. Each contended attempt is signalled on the returned channel and
+// counted in attempts.
+func contendCapacityLock(t *testing.T, db *rdb.RdbManager, busy func(tenant string, attempt int) bool) (<-chan string, map[string]int) {
+	t.Helper()
+	db.Database.Dialector = postgresLockFixture{db.Database.Dialector}
+	contended := make(chan string, 1024)
+	attempts := map[string]int{}
+	require.NoError(t, db.Database.Callback().Row().Before("gorm:row").Register("test:capacity_lock", func(tx *gorm.DB) {
+		if !strings.HasPrefix(tx.Statement.SQL.String(), "SELECT pg_try_advisory_xact_lock(") {
+			return
+		}
+		tenant, _ := tx.Statement.Vars[0].(string)
+		attempts[tenant]++
+		tx.Statement.SQL.Reset()
+		tx.Statement.Vars = nil
+		if busy(tenant, attempts[tenant]) {
+			tx.Statement.SQL.WriteString("SELECT FALSE")
+			contended <- tenant
+			return
+		}
+		tx.Statement.SQL.WriteString("SELECT TRUE")
+	}))
+	return contended, attempts
+}
+
 func TestJournalRetriesContendedCapacityLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := journalDB(t)
 		pool, err := db.Database.DB()
 		require.NoError(t, err)
-		// Use real transactions on the single SQLite connection, substituting
-		// only the PostgreSQL advisory-lock query and its result.
-		db.Database.Dialector = postgresLockFixture{db.Database.Dialector}
-		contended := make(chan struct{}, 2)
-		attempts := 0
-		require.NoError(t, db.Database.Callback().Row().Before("gorm:row").Register("test:capacity_lock", func(tx *gorm.DB) {
-			if !strings.HasPrefix(tx.Statement.SQL.String(), "SELECT pg_try_advisory_xact_lock(") {
-				return
-			}
-			attempts++
-			tx.Statement.SQL.Reset()
-			tx.Statement.Vars = nil
-			if attempts <= 2 {
-				tx.Statement.SQL.WriteString("SELECT FALSE")
-				contended <- struct{}{}
-				return
-			}
-			tx.Statement.SQL.WriteString("SELECT TRUE")
-		}))
+		contended, attempts := contendCapacityLock(t, db, func(_ string, attempt int) bool { return attempt <= 2 })
 		journal := &Journal{db: db, maxRows: 1}
 		row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}
 		done := make(chan struct{})
@@ -222,25 +231,53 @@ func TestJournalRetriesContendedCapacityLock(t *testing.T) {
 		var receipt Row
 		require.NoError(t, db.Database.Take(&receipt).Error)
 		require.Equal(t, row.EffectID, receipt.EffectID)
-		require.Equal(t, 3, attempts)
+		require.Equal(t, 3, attempts["a"])
+	})
+}
+
+// A tenant whose capacity lock stays contended for the whole turn cannot spend the turn of the
+// tenants behind it: each is written once before the contended tenant is retried, and the
+// contended tenant keeps being retried until the turn ends.
+func TestJournalContendedTenantCannotStarveTheRestOfTheTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		contended, attempts := contendCapacityLock(t, db, func(tenant string, _ int) bool { return tenant == "a" })
+		journal := &Journal{db: db, maxRows: 10}
+		started := time.Now()
+		done := make(chan struct{})
+		go func() {
+			// "a" sorts first, so it is the group that would hold the turn if retried in place.
+			journal.persistTurn(t.Context(), []Row{
+				{TenantId: "a", Stage: StageCommandDispatch, EffectID: "a/nonce"},
+				{TenantId: "b", Stage: StageCommandDispatch, EffectID: "b/nonce"},
+			})
+			close(done)
+		}()
+		require.Equal(t, "a", <-contended)
+		// The writer is now asleep before its first retry of "a". Read while it waits: when the
+		// turn ends mid-attempt, database/sql discards the connection, and with it this fixture's
+		// in-memory database.
+		synctest.Wait()
+		var receipts []Row
+		require.NoError(t, db.Database.Find(&receipts).Error)
+		require.Len(t, receipts, 1, "the uncontended tenant is written before the contended one is retried")
+		require.Equal(t, "b/nonce", receipts[0].EffectID)
+		<-done
+		require.Equal(t, dbTimeout, time.Since(started), "the contended tenant is retried until the turn ends")
+		require.Equal(t, 1, attempts["b"])
+		require.Greater(t, attempts["a"], 2, "the contended tenant is retried, not given up on")
 	})
 }
 
 func TestJournalCapacityRetryStopsAtDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), dbTimeout)
-		defer cancel()
+		db := journalDB(t)
+		_, attempts := contendCapacityLock(t, db, func(string, int) bool { return true })
+		journal := &Journal{db: db, maxRows: 1}
 		started := time.Now()
-		attempts := 0
-		err := retryAppend(ctx, func(writeCtx context.Context) error {
-			attempts++
-			require.NoError(t, ctx.Err(), "retry ran after the turn expired")
-			require.NoError(t, writeCtx.Err(), "append started after the turn expired")
-			return errCapacityBusy
-		})
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Greater(t, attempts, 2)
-		require.Equal(t, dbTimeout, time.Since(started))
+		journal.persistTurn(t.Context(), []Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}})
+		require.Equal(t, dbTimeout, time.Since(started), "the retry is bounded by the turn's deadline")
+		require.Greater(t, attempts["a"], 2)
 	})
 }
 

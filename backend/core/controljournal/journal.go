@@ -5,9 +5,11 @@
 package controljournal
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -325,16 +327,27 @@ func (j *Journal) persistTurn(ctx context.Context, rows []Row) {
 		key := tenantPlacement{row.TenantId, row.Placement}
 		byTenant[key] = append(byTenant[key], row)
 	}
+	groups := make([]writeGroup, 0, len(byTenant))
 	for key, rows := range byTenant {
-		if turn.Err() != nil {
-			for _, row := range rows {
-				j.metrics.drop(row.Stage, "write_failed")
-			}
-			continue
-		}
-		j.schedulePolicy(core.WithTenant(ctx, key.tenant), rows[0])
-		j.persist(turn, key.tenant, rows)
+		groups = append(groups, writeGroup{key.tenant, rows})
 	}
+	// A stable order, so which group writes first in a turn does not depend on map iteration.
+	slices.SortFunc(groups, func(a, b writeGroup) int {
+		pa, pb := a.rows[0].Placement, b.rows[0].Placement
+		return cmp.Or(cmp.Compare(a.tenant, b.tenant), cmp.Compare(pa.Group, pb.Group), cmp.Compare(pa.Generation, pb.Generation))
+	})
+	for _, g := range groups {
+		if turn.Err() == nil {
+			j.schedulePolicy(core.WithTenant(ctx, g.tenant), g.rows[0])
+		}
+	}
+	j.persistGroups(turn, groups)
+}
+
+// writeGroup is one tenant's rows for one evidence placement, written in one append.
+type writeGroup struct {
+	tenant string
+	rows   []Row
 }
 
 func (j *Journal) pruneStores(ctx context.Context) {
@@ -514,7 +527,55 @@ func (j *Journal) Close(ctx context.Context) error {
 	}
 }
 
-func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
+// persistGroups writes each group once, in order, and only then returns to the groups whose
+// tenant capacity lock was contended, one append per group per round, retryDelay apart, until
+// ctx ends. A tenant whose lock stays contended therefore spends only its own turns and cannot
+// use the budget of the groups behind it; whatever is still contended when ctx ends is dropped.
+func (j *Journal) persistGroups(ctx context.Context, groups []writeGroup) {
+	drop := func(rows []Row) {
+		for _, row := range rows {
+			j.metrics.drop(row.Stage, "write_failed")
+		}
+	}
+	var busy []writeGroup
+	for _, g := range groups {
+		if ctx.Err() != nil {
+			drop(g.rows)
+			continue
+		}
+		if j.persist(ctx, g.tenant, g.rows) {
+			busy = append(busy, g)
+		}
+	}
+	for len(busy) > 0 {
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			for _, g := range busy {
+				drop(g.rows)
+			}
+			return
+		case <-timer.C:
+		}
+		round := busy
+		busy = nil
+		for _, g := range round {
+			if ctx.Err() != nil {
+				drop(g.rows)
+				continue
+			}
+			if j.write(ctx, g.tenant, g.rows) {
+				busy = append(busy, g)
+			}
+		}
+	}
+}
+
+// persist stamps rows with the tenant's policy and writes them once. It reports whether the
+// write found the tenant's capacity lock contended, leaving the rows for the caller to retry;
+// any other failure drops them.
+func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (contended bool) {
 	ctx = core.WithTenant(ctx, tenant)
 	readCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	db := j.EvidenceDB(readCtx, rows[0].Placement)
@@ -523,7 +584,7 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
 		for _, row := range rows {
 			j.metrics.drop(row.Stage, "write_failed")
 		}
-		return
+		return false
 	}
 	mode, revision, err := readPolicyOn(readCtx, db)
 	cancel()
@@ -538,14 +599,24 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
 			row.Action = control.V112Action(mode, row.Decision)
 		}
 	}
-	err = retryAppend(ctx, func(writeCtx context.Context) error {
+	return j.write(ctx, tenant, rows)
+}
+
+// write appends rows already stamped by persist. It reports a contended capacity lock to the
+// caller and drops the rows on any other failure.
+func (j *Journal) write(ctx context.Context, tenant string, rows []Row) (contended bool) {
+	err := retryAppend(core.WithTenant(ctx, tenant), func(writeCtx context.Context) error {
 		return j.append(writeCtx, tenant, rows)
 	})
+	if errors.Is(err, errCapacityBusy) {
+		return true
+	}
 	if err != nil {
 		for _, row := range rows {
 			j.metrics.drop(row.Stage, "write_failed")
 		}
 	}
+	return false
 }
 
 func prune(tx *gorm.DB, now time.Time) error {
@@ -603,7 +674,7 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 					return err
 				}
 				if !won {
-					// Transaction rolls back before retryAppend waits.
+					// The transaction rolls back; persistGroups retries after the other groups.
 					return errCapacityBusy
 				}
 			}
@@ -706,20 +777,17 @@ func retryAppend(ctx context.Context, appendRow func(context.Context) error) err
 		defer cancel()
 		return appendRow(writeCtx)
 	}
-	for count := 1; ; count++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := attempt()
-		if err == nil || (count >= 2 && !errors.Is(err, errCapacityBusy)) {
-			return err
-		}
-		timer := time.NewTimer(retryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+	// A contended capacity lock is returned at once: persistGroups retries it after every
+	// other group in the turn has written. Any other failure gets one more attempt.
+	if err := attempt(); err == nil || errors.Is(err, errCapacityBusy) {
+		return err
+	}
+	timer := time.NewTimer(retryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return attempt()
 	}
 }
