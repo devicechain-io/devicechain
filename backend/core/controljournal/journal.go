@@ -33,6 +33,7 @@ var (
 	ErrUnsupportedProtocol = errors.New("control admission evidence protocol is unsupported")
 	ErrStoreUnavailable    = errors.New("control admission claim store is unavailable")
 	ErrInvalidEvidence     = errors.New("control admission evidence is invalid")
+	errCapacityBusy        = errors.New("control journal capacity is busy")
 )
 
 func ClaimReadFailure(err error) control.Decision {
@@ -602,7 +603,8 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 					return err
 				}
 				if !won {
-					return errors.New("control journal capacity is busy")
+					// Transaction rolls back before retryAppend waits.
+					return errCapacityBusy
 				}
 			}
 			capacity := tx.Model(&Row{}).Where("tenant_id = ?", tenant).Session(&gorm.Session{})
@@ -704,15 +706,20 @@ func retryAppend(ctx context.Context, appendRow func(context.Context) error) err
 		defer cancel()
 		return appendRow(writeCtx)
 	}
-	if err := attempt(); err == nil {
-		return nil
-	}
-	timer := time.NewTimer(retryDelay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return attempt()
+	for count := 1; ; count++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := attempt()
+		if err == nil || (count >= 2 && !errors.Is(err, errCapacityBusy)) {
+			return err
+		}
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
