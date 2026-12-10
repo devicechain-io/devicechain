@@ -228,8 +228,7 @@ func histogramOf(t *testing.T, reg *prometheus.Registry, name string) (count uin
 	return count, sum
 }
 
-// The event resolver reads through ReadAheadForEvent, not through the CachedApi method,
-// so the metric is driven the way production drives it.
+// The resolver's snapshot read records the full tracked set in the histogram.
 func TestTrackedRelationshipMetricIsEmitted(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	ms := &core.Microservice{FunctionalArea: "device-management"}
@@ -245,14 +244,12 @@ func TestTrackedRelationshipMetricIsEmitted(t *testing.T) {
 		require.NoError(t, err)
 	}
 	id := deviceIDOf(t, api, ctx, "src")
-	for i := 0; i < 2; i++ { // the first read loads from the database, the second hits the cache
-		got, err := ReadAheadForEvent(ctx, capi, &Device{DeviceTypeId: 1}).TrackedRelationshipsForDevice(ctx, id)
-		require.NoError(t, err)
-		require.Len(t, got.Results, 3)
-	}
+	got, err := capi.EventScope(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, got.Relationships, 3)
 
 	count, sum := histogramOf(t, reg, "devicechain_devicemanagement_tracked_relationships_per_device")
-	require.Equal(t, uint64(1), count, "one database load; the cache hit is not counted")
+	require.Equal(t, uint64(1), count)
 	require.Equal(t, 3.0, sum)
 }
 

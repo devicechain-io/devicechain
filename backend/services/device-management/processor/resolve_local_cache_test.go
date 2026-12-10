@@ -37,8 +37,8 @@ func TestAWarmEventWithinTheLocalTtlAsksNoKeyValueStore(t *testing.T) {
 		t.Errorf("key-value reads for a warm event within the in-process TTL = %d, want 0 (gets by cache: %v)",
 			got, rig.gets())
 	}
-	if stmts := rig.statements(); len(stmts) != 0 {
-		t.Errorf("a warm event reached the database %d times: %v", len(stmts), stmts)
+	if stmts := rig.statements(); len(stmts) != 2 {
+		t.Errorf("a warm event made %d graph queries, want 2: %v", len(stmts), stmts)
 	}
 }
 
@@ -59,13 +59,9 @@ func TestAWarmEventWithinTheLocalTtlAsksNoKeyValueStoreInARuleScopedTenant(t *te
 	}
 }
 
-// 🔑 THE DEFAULT AUTH MODE, WHICH IS WHAT PRODUCTION RUNS. A credentialed event takes its
-// device from the credential it presents, and so never asks the device-by-token cache. Its
-// key-value reads are the other three (profile, tracked relationships, the scoped-groups
-// gate), and within the in-process TTL those are answered from memory; and within the
-// credential cache's 5 s so is the credential, so a warm credentialed event asks nothing
-// at all. A revocation is still seen on the next event: the last step checks it.
-func TestAWarmCredentialedEventAsksNoKeyValueStoreAndNoDatabase(t *testing.T) {
+// A credentialed event uses the cached profile and credential on the warm path.
+// Credential revocation still reaches the next event.
+func TestAWarmCredentialedEventAsksNoKeyValueStoreAndDoesNotReloadCredentials(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
 	secret := "s3cret-0123456789"
 	if _, err := rig.api.CreateDeviceCredential(rig.ctx, &model.DeviceCredentialCreateRequest{

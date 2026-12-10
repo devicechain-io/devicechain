@@ -304,8 +304,7 @@ func (rez *EventResolver) HandleIntegrationUplink(ctx context.Context, device *m
 			fmt.Errorf("an integration uplink carries a %T payload", event.Payload)
 	}
 	// The event's one profile read, as for any standard event (see HandleStandardEvent).
-	api := model.ReadAheadForEvent(ctx, rez.Api, device)
-	res, reason, err := rez.resolveProfile(ctx, api, device)
+	res, reason, err := rez.resolveProfile(ctx, device)
 	if err != nil {
 		return nil, reason, err
 	}
@@ -351,7 +350,7 @@ func (rez *EventResolver) HandleIntegrationUplink(ctx context.Context, device *m
 	measured.Payload = &esmodel.UnresolvedMeasurementsPayload{
 		Entries: []esmodel.UnresolvedMeasurementsEntry{{Measurements: readings}},
 	}
-	return rez.finishStandardEvent(ctx, api, res, device, &measured)
+	return rez.finishStandardEvent(ctx, res, device, &measured)
 }
 
 // decodeUplink runs the version's decoder over the uplink. A nil error with ignored set is a matched

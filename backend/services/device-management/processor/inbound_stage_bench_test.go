@@ -254,14 +254,9 @@ func (a latencyApi) ProfileResolutionByDeviceType(ctx context.Context, id uint) 
 	return a.instantApi.ProfileResolutionByDeviceType(ctx, id)
 }
 
-func (a latencyApi) TrackedRelationshipsForDevice(ctx context.Context, id uint) (*dmodel.EntityRelationshipSearchResults, error) {
+func (a latencyApi) EventScope(ctx context.Context, id uint) (dmodel.EventScopeSnapshot, error) {
 	a.wait()
-	return a.instantApi.TrackedRelationshipsForDevice(ctx, id)
-}
-
-func (a latencyApi) AnyScopedGroups(ctx context.Context) (bool, error) {
-	a.wait()
-	return a.instantApi.AnyScopedGroups(ctx)
+	return a.instantApi.EventScope(ctx, id)
 }
 
 // stampingReader stamps each message's read and, through its acknowledger, its ack. The

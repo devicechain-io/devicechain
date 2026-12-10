@@ -369,7 +369,7 @@ func (api *Api) EntityRelationshipsByToken(ctx context.Context, tokens []string)
 // entityRelationshipFilters builds the WHERE clauses for a relationship search, shared
 // by the paged EntityRelationships and the full-set TrackedRelationshipsForDevice so the
 // two cannot drift into filtering differently.
-func (api *Api) entityRelationshipFilters(ctx context.Context,
+func entityRelationshipFilters(db *gorm.DB,
 	criteria EntityRelationshipSearchCriteria) func(result *gorm.DB) *gorm.DB {
 	return func(result *gorm.DB) *gorm.DB {
 		if criteria.SourceType != nil {
@@ -386,11 +386,11 @@ func (api *Api) entityRelationshipFilters(ctx context.Context,
 		}
 		if criteria.RelationshipType != nil {
 			result = result.Where("relationship_type_id = (?)",
-				api.RDB.DB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("token = ?", *criteria.RelationshipType))
+				db.Model(&EntityRelationshipType{}).Select("id").Where("token = ?", *criteria.RelationshipType))
 		}
 		if criteria.Tracked != nil {
 			result = result.Where("relationship_type_id in (?)",
-				api.RDB.DB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", *criteria.Tracked))
+				db.Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", *criteria.Tracked))
 		}
 		return result
 	}
@@ -406,7 +406,7 @@ func (api *Api) EntityRelationships(ctx context.Context,
 	criteria EntityRelationshipSearchCriteria) (*EntityRelationshipSearchResults, error) {
 	results := make([]EntityRelationship, 0)
 	db, pag := api.RDB.ListOf(ctx, &EntityRelationship{},
-		api.entityRelationshipFilters(ctx, criteria), criteria.Pagination)
+		entityRelationshipFilters(api.RDB.DB(ctx), criteria), criteria.Pagination)
 	db.Preload("RelationshipType").Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
@@ -430,19 +430,23 @@ func (api *Api) EntityRelationships(ctx context.Context,
 // has, not by a LIMIT — which is the standard ListAllOf asks callers to meet.
 func (api *Api) TrackedRelationshipsForDevice(ctx context.Context,
 	deviceId uint) (*EntityRelationshipSearchResults, error) {
-	tracked := true
-	sourceType := string(entity.TypeDevice)
-	criteria := EntityRelationshipSearchCriteria{
-		SourceType: &sourceType,
-		SourceId:   &deviceId,
-		Tracked:    &tracked,
-	}
+	criteria := trackedDeviceRelationships(deviceId)
 	results := make([]EntityRelationship, 0)
 	db, pag := api.RDB.ListAllOf(ctx, &EntityRelationship{},
-		api.entityRelationshipFilters(ctx, criteria))
+		entityRelationshipFilters(api.RDB.DB(ctx), criteria))
 	db.Preload("RelationshipType").Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
 	}
 	return &EntityRelationshipSearchResults{Results: results, Pagination: pag}, nil
+}
+
+func trackedDeviceRelationships(deviceId uint) EntityRelationshipSearchCriteria {
+	tracked := true
+	sourceType := string(entity.TypeDevice)
+	return EntityRelationshipSearchCriteria{
+		SourceType: &sourceType,
+		SourceId:   &deviceId,
+		Tracked:    &tracked,
+	}
 }

@@ -26,10 +26,8 @@ import (
 // mutations that invalidate) the hot lookups, among them:
 //
 //   - DevicesByToken: device-token -> *Device (positive hits only).
-//   - TrackedRelationshipsForDevice: a device's tracked relationships, the full set
-//     the resolver denormalizes onto every event. It is one named method rather than
-//     a recognized shape of the general relationship search; the search itself is not
-//     cached and goes to the DB by promotion.
+//   - TrackedRelationshipsForDevice: a device's full set of tracked relationships.
+//     EventScope is promoted from Api and reads the event's scope from SQL.
 //   - ProfileResolutionByDeviceType: a device type's published profile — metric
 //     definitions, rule scope and fence-set version — as one entry read once per event.
 //   - AuthenticateDevice: a credential that has just verified, with its device, for
@@ -496,8 +494,7 @@ func (capi *CachedApi) loadRelationships(ctx context.Context, key string,
 	if err != nil {
 		return nil, err
 	}
-	// Observed here, the one place both the cached API and the event read-ahead load from
-	// the database, so it fires once per load and a cache hit pays nothing.
+	// Observe a database load; hits do not contribute to the histogram.
 	if results != nil {
 		capi.ceilings.observeTracked(len(results.Results))
 	}

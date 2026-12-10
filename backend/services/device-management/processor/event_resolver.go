@@ -259,60 +259,6 @@ func (rez *EventResolver) MergeToResolveEvent(device *model.Device, anchors []re
 	return &EventResolutionResults{Device: device, Resolved: resolved}
 }
 
-// unionMemberships resolves and de-duplicates the rule-scoped group memberships across
-// the given targets (the device ∪ each tracked anchor) into the event's ScopeMemberships
-// (ADR-062). Each read is served from the negative-caching membership cache, so a
-// non-member target (the common case) is a cache hit returning empty. De-dup is by
-// (group token, version): a device tracked into two arid areas is in scope once.
-//
-// api is the event's own (model.ReadAheadForEvent). The membership caches of all the
-// targets are read at the same time once the gate below has opened; the database is still
-// read one target after another, in target order, for whatever they could not answer.
-//
-// It also returns the device's ACCESS-SCOPE anchors (ADR-081): "group:<token>" for each
-// access scope the device itself (targets[0]) is in at the group's published version. Only
-// the device's own memberships count — an access scope collects devices, and a device is
-// not in a region because an area it is tracked to is. Access scopes are enrolled through
-// the same read-model, so the same gate covers them: a tenant with neither pays nothing.
-func (rez *EventResolver) unionMemberships(ctx context.Context, api model.DeviceManagementApi,
-	targets []model.MembershipTarget) ([]resolvedevent.GroupRef, []resolvedevent.ResolvedAnchor, error) {
-	// Pay-nothing short-circuit (ADR-062 Decision 7): a tenant with no rule-scoped group
-	// does zero per-target reads — one cached EXISTS check gates the whole union.
-	any, err := api.AnyScopedGroups(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !any {
-		return nil, nil, nil
-	}
-	model.ReadMembershipsAhead(ctx, api, targets)
-	type mkey struct {
-		token   string
-		version int32
-	}
-	seen := make(map[mkey]struct{})
-	out := make([]resolvedevent.GroupRef, 0)
-	var access []resolvedevent.ResolvedAnchor
-	for i, t := range targets {
-		ms, err := api.MembershipsForEntity(ctx, t.Type, t.Id)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, m := range ms {
-			if i == 0 && m.AccessScope && t.Type == string(entity.TypeDevice) {
-				access = append(access, resolvedevent.ResolvedAnchor{AnchorType: auth.AnchorKindGroup, AnchorToken: m.GroupToken, EntityId: m.GroupId})
-			}
-			k := mkey{m.GroupToken, m.SelectorVersion}
-			if _, dup := seen[k]; dup {
-				continue
-			}
-			seen[k] = struct{}{}
-			out = append(out, resolvedevent.GroupRef{GroupToken: m.GroupToken, Version: m.SelectorVersion})
-		}
-	}
-	return out, access, nil
-}
-
 // resolveProfile reads the device type's active published profile ONCE per event: the
 // metric definitions that validate a measurement and stamp its classifiers, and the
 // rule-scoping identity (ADR-051) that lets event-processing's DETECT engine select the
@@ -323,9 +269,9 @@ func (rez *EventResolver) unionMemberships(ctx context.Context, api model.Device
 // Callers resolve it BEFORE any state mutation so a transient lookup failure can never
 // leave a committed side effect (e.g. a created relationship) that a redelivery would
 // then duplicate.
-func (rez *EventResolver) resolveProfile(ctx context.Context, api model.DeviceManagementApi,
+func (rez *EventResolver) resolveProfile(ctx context.Context,
 	device *model.Device) (model.ProfileResolution, uint, error) {
-	res, err := api.ProfileResolutionByDeviceType(ctx, device.DeviceTypeId)
+	res, err := rez.Api.ProfileResolutionByDeviceType(ctx, device.DeviceTypeId)
 	if err != nil {
 		return model.ProfileResolution{}, uint(resolvedevent.FailureReason_ApiCallFailed), fmt.Errorf("could not resolve device profile: %w", err)
 	}
@@ -401,12 +347,11 @@ func (rez *EventResolver) HandleNewRelationshipEvent(ctx context.Context,
 	// device holds no prior state for a group it only now joined, so their absence tears down
 	// nothing. They land on the device's next telemetry event, which anchors the now-tracked
 	// relationship.
-	api := model.ReadAheadForEvent(ctx, rez.Api, device)
-	res, reason, err := rez.resolveProfile(ctx, api, device)
+	res, reason, err := rez.resolveProfile(ctx, device)
 	if err != nil {
 		return nil, reason, err
 	}
-	existing, memberships, reason, err := rez.deviceAnchors(ctx, api, device)
+	existing, memberships, reason, err := rez.deviceAnchors(ctx, device)
 	if err != nil {
 		return nil, reason, err
 	}
@@ -962,19 +907,11 @@ func (rez *EventResolver) ResolveEventPayload(ctx context.Context, device *model
 // being dropped (ADR-013 addendum 2026-07-01).
 func (rez *EventResolver) HandleStandardEvent(ctx context.Context,
 	device *model.Device, event *esmodel.UnresolvedEvent) ([]EventResolutionResults, uint, error) {
-	// The event's cache reads of its profile, relationships and scoped-group gate are
-	// made here, at the same time (model.ReadAheadForEvent). Each is still USED where it
-	// always was, and any database read for what the caches could not answer is still
-	// made there, one after another, so every failure is reported in the order it was
-	// before: a measurement that fails validation reports Invalid even when its
-	// relationships could not be read, and never reads them from the database.
-	api := model.ReadAheadForEvent(ctx, rez.Api, device)
-
 	// The event's ONE read of its type's published profile. Validation, the classifier
 	// and unit stamp, and the version token below all come from this value, so they all
 	// name the same profile version. Reading it first changes nothing else: every read
 	// here is a read, and every failure maps to ApiCallFailed as each one did before.
-	res, reason, err := rez.resolveProfile(ctx, api, device)
+	res, reason, err := rez.resolveProfile(ctx, device)
 	if err != nil {
 		return nil, reason, err
 	}
@@ -984,14 +921,14 @@ func (rez *EventResolver) HandleStandardEvent(ctx context.Context,
 	if event.EventType == eventtype.Measurement && event.Integration != "" && res.HasDecoder() {
 		rez.decode.kindSkew(kindSkewDecoderNew)
 	}
-	return rez.finishStandardEvent(ctx, api, res, device, event)
+	return rez.finishStandardEvent(ctx, res, device, event)
 }
 
 // finishStandardEvent is the rest of a standard event's resolution once its one profile read is
 // in hand: validation, the payload, the anchors and the merge. A decoded integration uplink
 // enters here with the measurement its decoder produced, so everything after the decode is the
 // code an ordinary measurement runs.
-func (rez *EventResolver) finishStandardEvent(ctx context.Context, api model.DeviceManagementApi,
+func (rez *EventResolver) finishStandardEvent(ctx context.Context,
 	res model.ProfileResolution, device *model.Device, event *esmodel.UnresolvedEvent) ([]EventResolutionResults, uint, error) {
 	scope := res.Scope()
 
@@ -1013,7 +950,7 @@ func (rez *EventResolver) finishStandardEvent(ctx context.Context, api model.Dev
 
 	// Denormalize the full set of the device's tracked relationships as anchors, and the
 	// device+anchor dynamic-group memberships (ADR-062) stamped alongside them.
-	anchors, memberships, reason, err := rez.deviceAnchors(ctx, api, device)
+	anchors, memberships, reason, err := rez.deviceAnchors(ctx, device)
 	if err != nil {
 		return nil, reason, err
 	}
@@ -1106,23 +1043,13 @@ func (rez *EventResolver) warnIfLocationUndeclared(ctx context.Context,
 // one per tracked relationship — or an empty set when the device has no tracked
 // relationship. Every anchor is denormalized onto the event (ADR-013 addendum
 // 2026-07-01), so a device assigned to several targets is queryable by each.
-func (rez *EventResolver) deviceAnchors(ctx context.Context, api model.DeviceManagementApi,
-	device *model.Device) ([]resolvedevent.ResolvedAnchor, []resolvedevent.GroupRef, uint, error) {
-	// A device's tracked-relationship set is denormalized in full onto every event, so
-	// this genuinely needs all rows. TrackedRelationshipsForDevice is the named full-set
-	// read (ADR-029); the search criteria this used to assemble — and the flag it set on
-	// their pagination to lift the LIMIT — are both gone.
-	drels, err := api.TrackedRelationshipsForDevice(ctx, device.ID)
+func (rez *EventResolver) deviceAnchors(ctx context.Context, device *model.Device) ([]resolvedevent.ResolvedAnchor, []resolvedevent.GroupRef, uint, error) {
+	snapshot, err := rez.Api.EventScope(ctx, device.ID)
 	if err != nil {
 		return nil, nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
-	anchors := make([]resolvedevent.ResolvedAnchor, 0, len(drels.Results))
-	// The membership stamp (ADR-062) is the union over the device itself and every
-	// emitted anchor: a device-facet rule matches on the device's memberships, a
-	// geographic rule ("arid areas") matches on an area anchor's.
-	targets := []model.MembershipTarget{{Type: string(entity.TypeDevice), Id: device.ID}}
-	for i := range drels.Results {
-		r := &drels.Results[i]
+	anchors := make([]resolvedevent.ResolvedAnchor, 0, len(snapshot.Relationships))
+	for _, r := range snapshot.Relationships {
 		// TargetToken is denormalized at relationship-create time (ADR-044). An empty
 		// value means a row predating that column on a non-fresh cluster (the migration
 		// does not backfill) — emitting it would write an unqueryable empty-token anchor
@@ -1139,21 +1066,25 @@ func (rez *EventResolver) deviceAnchors(ctx context.Context, api model.DeviceMan
 			RelationshipId: r.ID,
 			EntityId:       r.TargetId,
 		})
-		targets = append(targets, model.MembershipTarget{Type: r.TargetType, Id: r.TargetId})
 	}
-	memberships, access, err := rez.unionMemberships(ctx, api, targets)
-	if err != nil {
-		return nil, nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
-	}
-	// The access scopes the device is in are anchors too (ADR-081): an event written while
-	// the device is in "north" is visible to a member scoped to group:north, as one written
-	// while it is assigned to acme is to a member scoped to customer:acme. They carry no
-	// relationship. A tracked edge from the device to the same group already anchored it.
-	for _, a := range access {
-		if !slices.ContainsFunc(anchors, func(x resolvedevent.ResolvedAnchor) bool {
-			return x.AnchorType == a.AnchorType && x.AnchorToken == a.AnchorToken
+
+	// Rule scope is the union of group versions across the device and its tracked targets.
+	// Access anchors come only from the device itself, and a tracked group edge may
+	// already have supplied the same anchor.
+	seen := make(map[resolvedevent.GroupRef]struct{})
+	var memberships []resolvedevent.GroupRef
+	for _, m := range snapshot.Memberships {
+		ref := resolvedevent.GroupRef{GroupToken: m.GroupToken, Version: m.SelectorVersion}
+		if _, dup := seen[ref]; !dup {
+			seen[ref] = struct{}{}
+			memberships = append(memberships, ref)
+		}
+		if m.AccessScope && !slices.ContainsFunc(anchors, func(x resolvedevent.ResolvedAnchor) bool {
+			return x.AnchorType == auth.AnchorKindGroup && x.AnchorToken == m.GroupToken
 		}) {
-			anchors = append(anchors, a)
+			anchors = append(anchors, resolvedevent.ResolvedAnchor{
+				AnchorType: auth.AnchorKindGroup, AnchorToken: m.GroupToken, EntityId: m.GroupId,
+			})
 		}
 	}
 	return anchors, memberships, 0, nil

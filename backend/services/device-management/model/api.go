@@ -654,18 +654,15 @@ type DeviceManagementApi interface {
 	EntityRelationshipsById(ctx context.Context, ids []uint) ([]*EntityRelationship, error)
 	EntityRelationshipsByToken(ctx context.Context, tokens []string) ([]*EntityRelationship, error)
 	EntityRelationships(ctx context.Context, criteria EntityRelationshipSearchCriteria) (*EntityRelationshipSearchResults, error)
-	// TrackedRelationshipsForDevice is the full-set read behind event resolution's
-	// anchor denormalization, and the one relationship read served from cache. It is a
-	// separate method rather than a flag on the search above; see its implementation.
+	// TrackedRelationshipsForDevice is the full-set read for one device.
 	TrackedRelationshipsForDevice(ctx context.Context, deviceId uint) (*EntityRelationshipSearchResults, error)
 	CreateEntityRelationship(ctx context.Context, request *EntityRelationshipCreateRequest) (*EntityRelationship, error)
 	EntityRelationshipTypesByToken(ctx context.Context, tokens []string) ([]*EntityRelationshipType, error)
 
-	// Dynamic-group membership read (ADR-062): the group@versions an entity belongs to,
-	// stamped onto a resolved event by the resolver. Served through the cache.
+	// EventScope reads the current tracked edges, memberships and published access
+	// versions for one event in a single tenant SQL snapshot.
+	EventScope(ctx context.Context, deviceId uint) (EventScopeSnapshot, error)
 	MembershipsForEntity(ctx context.Context, entityType string, entityId uint) ([]GroupMembership, error)
-	// AnyScopedGroups (ADR-062 Decision 7): whether the tenant has any rule-scoped group,
-	// gating the resolver's per-entity membership reads. Served through the cache.
 	AnyScopedGroups(ctx context.Context) (bool, error)
 
 	// Metric definitions (ADR-016).

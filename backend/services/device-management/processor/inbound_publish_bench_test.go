@@ -351,8 +351,8 @@ func (instantApi) ProfileResolutionByDeviceType(context.Context, uint) (dmodel.P
 	return dmodel.NewProfileResolution(dmodel.ProfileScope{}, nil), nil
 }
 
-func (instantApi) TrackedRelationshipsForDevice(context.Context, uint) (*dmodel.EntityRelationshipSearchResults, error) {
-	return &dmodel.EntityRelationshipSearchResults{Results: []dmodel.EntityRelationship{{
+func (instantApi) EventScope(context.Context, uint) (dmodel.EventScopeSnapshot, error) {
+	return dmodel.EventScopeSnapshot{Relationships: []dmodel.EntityRelationship{{
 		Model: gorm.Model{ID: 1}, SourceType: "device", SourceId: 1,
 		TargetType: "asset", TargetId: 2, TargetToken: "asset-2",
 	}}}, nil

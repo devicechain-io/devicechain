@@ -78,7 +78,7 @@ var resolveRigTables = []any{&model.Device{}, &model.DeviceType{}, &model.Device
 	&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
 	&model.DetectionRule{}, &model.DetectionRuleScopeRef{}, &model.EntityRelationship{},
 	&model.EntityRelationshipType{}, &model.GeoFenceSetVersion{}, &model.EntityGroupFacetRef{},
-	&model.EntityGroupMembership{}, &model.DeviceCredential{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}}
+	&model.EntityGroupMembership{}, &model.EntityGroup{}, &model.DeviceCredential{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}}
 
 // buildResolveRig seeds the rig into db. extraMetrics declares that many more metrics on
 // the profile beside "temp", to size the published version the per-type entry carries.
@@ -175,6 +175,9 @@ func buildResolveRig(t testing.TB, db *gorm.DB, scoped bool, extraMetrics int,
 		nil, nil, nil, nil, nil, nil)
 
 	if err := db.Callback().Query().After("gorm:query").Register("test:count-sql", func(tx *gorm.DB) {
+		if tx.DryRun { // GORM builds nested SELECTs through the same callbacks.
+			return
+		}
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.sql = append(rig.sql, tx.Statement.SQL.String())
@@ -287,16 +290,9 @@ func stampedUnit(t testing.TB, resolved *resolvedevent.ResolvedEvent) string {
 	return ""
 }
 
-// A warm measurement event reads a device type's published profile from the cache ONCE,
-// and costs four key-value reads in all at the store: device, profile, tracked
-// relationships and the tenant's scoped-groups gate. (The rig trusts the device token, as
-// auth mode disabled does; a credentialed event reads its credential from the database
-// instead of the device from the cache, so it costs three.)
-//
-// Before, the same event read the profile three times — its metric definitions once to
-// validate and once to stamp classifiers, and its rule scope from a second cache — which
-// was six reads per event and let the three reads straddle a publish.
-func TestAWarmMeasurementEventCostsFourKvReads(t *testing.T) {
+// A warm measurement reads the device and its published profile from KV when
+// local memory is disabled. Its graph stamp always comes from SQL.
+func TestAWarmMeasurementEventCostsTwoKvReads(t *testing.T) {
 	rig := newCountingResolveRig(t, false, kvTierOnly)
 	rig.resolve(tempEvent("21"))
 	rig.resetCounters()
@@ -315,11 +311,11 @@ func TestAWarmMeasurementEventCostsFourKvReads(t *testing.T) {
 	if got := rig.profileReads(); got != 1 {
 		t.Errorf("per-device-type profile reads = %d, want 1 (gets by cache: %v)", got, rig.gets())
 	}
-	if got := rig.totalGets(); got != 4 {
-		t.Errorf("key-value reads per warm measurement event = %d, want 4 (gets by cache: %v)", got, rig.gets())
+	if got := rig.totalGets(); got != 2 {
+		t.Errorf("key-value reads per warm measurement event = %d, want 2 (gets by cache: %v)", got, rig.gets())
 	}
-	want := map[string]int{"DeviceByToken": 1, "ProfileResolutionByType": 1, "RelationshipsBySource": 1,
-		"ScopedGroupsExist": 1, "MembershipsByEntity": 0}
+	want := map[string]int{"DeviceByToken": 1, "ProfileResolutionByType": 1, "RelationshipsBySource": 0,
+		"ScopedGroupsExist": 0, "MembershipsByEntity": 0}
 	if got := rig.gets(); !reflect.DeepEqual(got, want) {
 		t.Errorf("gets by cache = %v, want %v", got, want)
 	}
@@ -328,15 +324,12 @@ func TestAWarmMeasurementEventCostsFourKvReads(t *testing.T) {
 			t.Errorf("cache %s was written %d times on a warm event", name, kv.Puts)
 		}
 	}
-	if stmts := rig.statements(); len(stmts) != 0 {
-		t.Errorf("a warm event reached the database %d times: %v", len(stmts), stmts)
+	if stmts := rig.statements(); len(stmts) != 2 {
+		t.Errorf("a warm event made %d graph queries, want 2: %v", len(stmts), stmts)
 	}
 }
 
-// In a tenant with rule-scoped groups, the membership reads add one per target — the
-// device plus each tracked anchor — on top of the same single profile read. Pinned so a
-// later change cannot hide inside the +1+N term.
-func TestAWarmMeasurementEventInARuleScopedTenantAddsOneReadPerTarget(t *testing.T) {
+func TestAWarmMeasurementEventInARuleScopedTenantStillCostsTwoKvReads(t *testing.T) {
 	rig := newCountingResolveRig(t, true, kvTierOnly)
 	rig.resolve(tempEvent("21"))
 	rig.resetCounters()
@@ -346,22 +339,19 @@ func TestAWarmMeasurementEventInARuleScopedTenantAddsOneReadPerTarget(t *testing
 		t.Fatalf("stamped unit = %q, want Cel", got)
 	}
 
-	if got := rig.stores["MembershipsByEntity"].Gets; got != 2 {
-		t.Errorf("membership reads = %d, want 2 (the device and its one anchor)", got)
+	if got := rig.stores["MembershipsByEntity"].Gets; got != 0 {
+		t.Errorf("membership KV reads = %d, want 0", got)
 	}
 	if got := rig.profileReads(); got != 1 {
 		t.Errorf("per-device-type profile reads = %d, want 1 (gets by cache: %v)", got, rig.gets())
 	}
-	if got := rig.totalGets(); got != 6 {
-		t.Errorf("key-value reads per warm scoped measurement event = %d, want 6 (gets by cache: %v)",
+	if got := rig.totalGets(); got != 2 {
+		t.Errorf("key-value reads per warm scoped measurement event = %d, want 2 (gets by cache: %v)",
 			got, rig.gets())
 	}
 }
 
-// A location event never read metric definitions, and it still costs four reads: folding
-// the definitions into the per-type entry does not add a read to the events that do not
-// use them. It is a non-regression row, so it passes on either side of the fold.
-func TestAWarmLocationEventStillCostsFourKvReads(t *testing.T) {
+func TestAWarmLocationEventStillCostsTwoKvReads(t *testing.T) {
 	rig := newCountingResolveRig(t, false, kvTierOnly)
 	rig.resolve(devLocationEvent())
 	rig.resetCounters()
@@ -373,8 +363,8 @@ func TestAWarmLocationEventStillCostsFourKvReads(t *testing.T) {
 	if got := rig.profileReads(); got != 1 {
 		t.Errorf("per-device-type profile reads = %d, want 1 (gets by cache: %v)", got, rig.gets())
 	}
-	if got := rig.totalGets(); got != 4 {
-		t.Errorf("key-value reads per warm location event = %d, want 4 (gets by cache: %v)", got, rig.gets())
+	if got := rig.totalGets(); got != 2 {
+		t.Errorf("key-value reads per warm location event = %d, want 2 (gets by cache: %v)", got, rig.gets())
 	}
 }
 

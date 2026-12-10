@@ -154,12 +154,8 @@ func TestThePublishWritersReportUnderTheResolutionLabel(t *testing.T) {
 	}
 }
 
-// The processor's resolvers are handed the CachedApi itself, which is what lets an event's
-// cache reads be made at the same time (model.ReadAheadForEvent dispatches on the concrete
-// type). A wrapper put around it here, for tracing say, would quietly send every event back
-// to reading its caches one after another, with every processor test still green, because
-// they build their own resolvers.
-func TestTheProcessorReadsItsCachesAtTheSameTime(t *testing.T) {
+// The inbound resolver uses the cached decorator for its device and profile reads.
+func TestTheProcessorUsesTheCachedApi(t *testing.T) {
 	savedMs, savedCfg, savedMetrics, savedCached, savedDead, savedTransit :=
 		Microservice, Configuration, ResolveMetrics, CachedApi, DeadLetters, SecretTransit
 	t.Cleanup(func() {
@@ -175,8 +171,7 @@ func TestTheProcessorReadsItsCachesAtTheSameTime(t *testing.T) {
 	SecretTransit = testTransit(t)
 	CachedApi = model.NewCachedApi(&model.Api{}, &model.Caches{})
 
-	require.True(t, model.ReadsAheadConcurrently(builtInboundProcessor(t).Api),
-		"the inbound processor's api is not the CachedApi itself, so no event reads its caches at the same time")
+	require.Same(t, CachedApi, builtInboundProcessor(t).Api)
 }
 
 // The inbound processor counts a lost failure record on THIS service's producer: the one

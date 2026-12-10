@@ -650,13 +650,8 @@ func (api *Api) afterMembershipRecompute(ctx context.Context, entityType string,
 	}
 }
 
-// AnyScopedGroups reports whether the tenant has ANY registered rule-scoped group@v (any
-// reverse-index row). The resolver checks it once per event (cached) to short-circuit the
-// per-entity membership reads entirely for a tenant not using rule scoping — ADR-062
-// Decision 7 pay-nothing: zero scoped groups ⇒ no stamp, no per-target lookups.
-// The empty-match sentinel counts as a ref too. Currently every lowerable selector
-// has at least one facet leaf (bare constants and non-facet predicates are rejected),
-// so zero-key selectors cannot exist and this does not change the existence result.
+// AnyScopedGroups reports whether the tenant has a reverse-index row for any
+// registered group version, including an empty-match sentinel.
 func (api *Api) AnyScopedGroups(ctx context.Context) (bool, error) {
 	rows := make([]EntityGroupFacetRef, 0, 1)
 	if err := api.RDB.DB(ctx).Select("id").Limit(1).Find(&rows).Error; err != nil {
@@ -720,17 +715,9 @@ func (api *Api) reconcileAttributeWriteOnTx(ctx context.Context, tx *gorm.DB, en
 	return change, minted, queueAccessChangeOnTx(tx, entityType, entityId, change)
 }
 
-// MembershipsForEntity returns the group@versions the entity currently belongs to (its
-// positive rows). It is the hot read the resolver (S3) stamps onto an event; an entity in
-// no rule-scoped group returns an empty slice (the pay-nothing common case).
-//
-// CACHE (S3): the CachedApi decorator wraps this read with negative caching (an empty
-// result is cached — the common case). Every path that mutates a membership row evicts the
-// affected entities' cache keys post-commit so a stale stamp is never served: the attribute
-// set/delete recompute (writeAttrThenRecompute / DeleteEntityAttribute — per entity), entity
-// delete (deleteEdgeEntity), and RegisterGroupVersionForScoping / DeregisterGroupVersionForScoping
-// / DeleteEntityGroup (which evict every affected member), and entity creation
-// (enrollNewEntitiesOnTx). The TTL is a self-healing backstop.
+// MembershipsForEntity returns an entity's materialized group versions. The
+// cached decorator uses post-commit eviction and a TTL. EventScope uses its own
+// snapshot to read memberships alongside tracked edges and access versions.
 func (api *Api) MembershipsForEntity(ctx context.Context, entityType string, entityId uint) ([]GroupMembership, error) {
 	rows := make([]EntityGroupMembership, 0)
 	if err := api.RDB.DB(ctx).

@@ -35,8 +35,8 @@ import (
 // event per inbound event, carrying both anchors (the larger event the cluster tests publish).
 type fanApi struct{ instantApi }
 
-func (fanApi) TrackedRelationshipsForDevice(context.Context, uint) (*dmodel.EntityRelationshipSearchResults, error) {
-	return &dmodel.EntityRelationshipSearchResults{Results: []dmodel.EntityRelationship{
+func (fanApi) EventScope(context.Context, uint) (dmodel.EventScopeSnapshot, error) {
+	return dmodel.EventScopeSnapshot{Relationships: []dmodel.EntityRelationship{
 		{Model: gorm.Model{ID: 1}, SourceType: "device", SourceId: 1, TargetType: "asset", TargetId: 2, TargetToken: "asset-2"},
 		{Model: gorm.Model{ID: 2}, SourceType: "device", SourceId: 1, TargetType: "asset", TargetId: 3, TargetToken: "asset-3"},
 	}}, nil

@@ -108,6 +108,37 @@ func (api *MockApi) MembershipsForEntity(ctx context.Context, entityType string,
 	return api.MembershipsResult, nil
 }
 
+// EventScope assembles the scope facts configured by the resolver test.
+func (api *MockApi) EventScope(ctx context.Context, deviceId uint) (model.EventScopeSnapshot, error) {
+	edges, err := api.TrackedRelationshipsForDevice(ctx, deviceId)
+	if err != nil {
+		return model.EventScopeSnapshot{}, err
+	}
+	snapshot := model.EventScopeSnapshot{Relationships: edges.Results}
+	any, err := api.AnyScopedGroups(ctx)
+	if err != nil || !any {
+		return snapshot, err
+	}
+	snapshot.Memberships, err = api.MembershipsForEntity(ctx, "device", deviceId)
+	if err != nil {
+		return model.EventScopeSnapshot{}, err
+	}
+	for _, edge := range snapshot.Relationships {
+		if edge.TargetToken == "" {
+			continue
+		}
+		memberships, err := api.MembershipsForEntity(ctx, edge.TargetType, edge.TargetId)
+		if err != nil {
+			return model.EventScopeSnapshot{}, err
+		}
+		for _, m := range memberships {
+			m.AccessScope = false
+			snapshot.Memberships = append(snapshot.Memberships, m)
+		}
+	}
+	return snapshot, nil
+}
+
 func (api *MockApi) DeviceTypesById(ctx context.Context, ids []uint) ([]*model.DeviceType, error) {
 	args := api.Mock.Called()
 	return args.Get(0).([]*model.DeviceType), args.Error(1)
