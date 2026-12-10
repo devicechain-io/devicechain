@@ -82,7 +82,7 @@ PLANTS = {
     "group-device-membership-dropped": ("GroupPage", GROUP, 'Where("devices.id IN ?", ids)',
                                         'Where("devices.id > ?", 0)'),
     "orphan-probe-tombstones": ("OrphanOwners", ORPHAN, "(bool, error) {\n\tfor _, rows := range orphanAttributeHalves(tx) {",
-                                "(bool, error) {\n\tfor _, rows := range orphanAttributeHalves(tx)[:1] {"),
+                                "(bool, error) {\n\tfor _, rows := range []*gorm.DB{orphanAttributeHalves(tx)[0]} {"),
     "posting-reversal-batch-unposted": ("PostingReversals", REVERSAL,
                                         'Where(fleetPostedPredicate+" AND reverses_line_id IN ?", chunk)',
                                         'Where("reverses_line_id IN ?", chunk)'),
