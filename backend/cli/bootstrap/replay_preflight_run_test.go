@@ -58,10 +58,10 @@ func replayRunWorkload(area, digest string) []runtime.Object {
 	one, yes := int32(1), true
 	template := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{instanceSecretChecksumAnnotation: replayRunConfigSum()}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: area, Image: "registry.invalid/devicechain/" + area + "@" + digest}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: area, Image: "registry.invalid/devicechain/" + area + "@" + digest,
+			VolumeMounts: []corev1.VolumeMount{{Name: "instance-config", MountPath: instanceConfigDir, ReadOnly: true}}}},
 			// The chart's own projection: the canonical instance config Secret.
-			Volumes: []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: instanceConfigSecretName(replayRunInstance)}}}}},
+			Volumes: []corev1.Volume{instanceConfigVolume(instanceConfigSecretName(replayRunInstance))}},
 	}
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: area, Namespace: ns, UID: types.UID(area + "-deployment"), Generation: 1},
@@ -91,6 +91,13 @@ func replayRunWorkload(area, digest string) []runtime.Object {
 		},
 	}
 	return []runtime.Object{d, rs, pod}
+}
+
+// instanceConfigVolume is the instance-config volume as the chart renders it for an area that
+// does not use the root key: one entry of name, projected at path instance.
+func instanceConfigVolume(name string) corev1.Volume {
+	return corev1.Volume{Name: "instance-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName: name, Items: []corev1.KeyToPath{{Key: instanceRuntimeConfigKey, Path: "instance"}}}}}
 }
 
 func replayRunEvidence(area string, lastSeen int64) rolloutfence.Evidence {

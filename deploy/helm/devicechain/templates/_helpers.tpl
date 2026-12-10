@@ -239,10 +239,12 @@ documents, the root key among them in the `instance` entry: the instance config 
 mount copy instance.configMountSecret selects. Any other versioned mount copy dcctl staged (one
 an older ReplicaSet may still restart on) is known only by dcctl's
 devicechain.io/instance-config-mount label on the live Secret: validate-root-key.yaml reads it
-and refuses those (devicechain.mountCopyCandidates). The name's shape alone does not make a
-copy: dci-<id>-config-mount-<16 hex> was an operator's to use before the copies existed, and an
-operator Secret of that name in an earlier release must still upgrade. Called with
-(dict "root" $ "name" $name).
+and refuses an extraSecrets entry that would write one (devicechain.mountCopyCandidates). The
+name's shape alone does not make a copy: dci-<id>-config-mount-<16 hex> was an operator's to use
+before the copies existed, and an operator Secret of that name in an earlier release must still
+upgrade. Only a reference to the `instance` entry of a name of that shape is refused by the
+shape (devicechain.validateRootKeyExtraEnv), since an offline render cannot read the label.
+Called with (dict "root" $ "name" $name).
 */}}
 {{- define "devicechain.isInstanceConfigSecret" -}}
 {{- $root := .root -}}
@@ -253,28 +255,29 @@ true
 {{- end -}}
 
 {{/*
-The names the values would write or project the `instance` entry of that have a versioned mount
-copy's shape (dci-<id>-config-mount-<16 hex>), as a JSON list of {name, use}: each extraSecrets
-entry, and each extraEnv reference to an `instance` key in an area that does not use the root
-key. validate-root-key.yaml looks each one up and refuses it when dcctl staged it.
+"true" when name has a versioned mount copy's shape, dci-<id>-config-mount-<16 hex>. Called with
+(dict "root" $ "name" $name).
+*/}}
+{{- define "devicechain.isMountCopyShaped" -}}
+{{- if regexMatch (printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta .root.Values.instance.id)) (.name | toString) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The extraSecrets entries that have a versioned mount copy's shape (dci-<id>-config-mount-<16 hex>),
+as a JSON list of {name, use}. validate-root-key.yaml looks each one up and refuses it when dcctl
+staged it. An extraEnv reference to the `instance` entry of a name of this shape is not a
+candidate: it is refused by its shape alone (devicechain.validateRootKeyExtraEnv), because an
+offline render (helm template, Argo CD) cannot read whether the Secret is a staged copy, and a
+reference let through there would project the root key into the area.
 */}}
 {{- define "devicechain.mountCopyCandidates" -}}
-{{- $pattern := printf "^dci-%s-config-mount-[0-9a-f]{16}$" (regexQuoteMeta .Values.instance.id) -}}
-{{- $keyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) -}}
+{{- $root := . -}}
 {{- $out := list -}}
 {{- range $s := .Values.extraSecrets | default list -}}
-  {{- if regexMatch $pattern ($s.name | toString) -}}
+  {{- if include "devicechain.isMountCopyShaped" (dict "root" $root "name" $s.name) -}}
     {{- $out = append $out (dict "name" ($s.name | toString) "use" "extraSecrets cannot write the reserved Secret") -}}
-  {{- end -}}
-{{- end -}}
-{{- range $area, $values := .Values.functionalAreas -}}
-  {{- if not (has $area $keyAreas) -}}
-    {{- range $entry := $values.extraEnv | default list -}}
-      {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
-      {{- if and (eq ($ref.key | toString) "instance") (regexMatch $pattern ($ref.name | toString)) -}}
-        {{- $out = append $out (dict "name" ($ref.name | toString) "use" (printf "functionalAreas.%s.extraEnv entry %q references the instance entry of the reserved Secret" $area ($entry.name | toString))) -}}
-      {{- end -}}
-    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- toJson $out -}}
@@ -1388,6 +1391,12 @@ full config document needs the same key even when the dedicated Secret is extern
       {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
       {{- if or (eq $ref.name $rootSecret) (and (include "devicechain.isInstanceConfigSecret" (dict "root" $root "name" ($ref.name | default ""))) (eq $ref.key "instance")) -}}
         {{- fail (printf "functionalAreas.%s.extraEnv entry %q references Secret %s entry %s, which can expose the instance root key. Remove the reference." $area $entry.name $ref.name $ref.key) -}}
+      {{- end -}}
+      {{- /* Every versioned mount copy holds the instance entry, root key included, and a render
+      that cannot read the cluster cannot tell a copy from an operator's Secret of the same shape:
+      the shape is refused, in every render. */ -}}
+      {{- if and (eq ($ref.key | toString) "instance") (include "devicechain.isMountCopyShaped" (dict "root" $root "name" $ref.name)) -}}
+        {{- fail (printf "functionalAreas.%s.extraEnv entry %q references the instance entry of Secret %s, whose name has the shape of the copies dcctl stages of the instance configuration, which hold the instance root key. Remove the reference, or rename the Secret and the reference." $area ($entry.name | toString) $ref.name) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

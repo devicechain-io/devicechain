@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -41,8 +43,9 @@ type ReplayConfigMount struct {
 func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance string, required []string) (*ReplayConfigMount, *ReplayPreflightBlocker, error) {
 	ns := InstanceNamespace(instance)
 	declared := ""
-	mounts := map[string]string{} // area -> the instance config Secret its pods mount
-	var present []string          // the required areas whose Deployment exists
+	mounts := map[string]string{}   // area -> the instance config Secret its pods mount
+	unjudged := map[string]string{} // area -> why its pods' instance document is not a projection judged here
+	var present []string            // the required areas whose Deployment exists
 	for _, area := range required {
 		d, err := kube.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -52,7 +55,9 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 			return nil, nil, fmt.Errorf("reading Deployment %s/%s: %w", ns, area, err)
 		}
 		present = append(present, area)
-		if name := instanceConfigVolumeSecret(d.Spec.Template.Spec.Volumes); name != "" {
+		if name, problem := instanceConfigProjection(area, d.Spec.Template.Spec); problem != "" {
+			unjudged[area] = problem
+		} else {
 			mounts[area] = name
 		}
 		sum := d.Spec.Template.Annotations[instanceSecretChecksumAnnotation]
@@ -91,7 +96,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		name, ok := mounts[area]
 		if !ok {
 			return nil, &ReplayPreflightBlocker{Area: area, Reason: ReplayConfigSecretInvalid,
-				Detail: fmt.Sprintf("Deployment %s/%s mounts no instance config Secret as its instance-config volume, so the configuration its pods run cannot be judged", ns, area)}, nil
+				Detail: fmt.Sprintf("Deployment %s/%s %s, so the configuration its pods run cannot be judged", ns, area, unjudged[area])}, nil
 		}
 		if name == canonical {
 			continue
@@ -107,15 +112,73 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		Detail: fmt.Sprintf("Secret %s/%s still carries infrastructure.messaging.failedEventReplay, which a restarting pod of an older release refuses. Activation stages %s, the same documents without that key, and points the pods at it with instance.configMountSecret; the canonical Secret is not changed", ns, instanceConfigSecretName(instance), check.MountSecret)}, nil, nil
 }
 
-// instanceConfigVolumeSecret is the Secret a pod template mounts the instance document from,
-// or "" when it mounts none.
-func instanceConfigVolumeSecret(volumes []corev1.Volume) string {
-	for _, v := range volumes {
+// instanceConfigDir is the directory the services read the instance document from, as
+// <dir>/instance.
+const instanceConfigDir = "/etc/dci-config"
+
+// instanceConfigProjection is the Secret the area's container reads the instance document from,
+// when the pod template projects it the way the chart does: the instance-config Secret volume,
+// projecting at path `instance` either the `instance` or the `instance-runtime` entry (or every
+// entry, under its own name), and, in the container named for the area and in every other
+// container that sees <instanceConfigDir>/instance at all, that file reached through the volume
+// mounted whole at instanceConfigDir. The mount that decides what a container reads there is the
+// deepest one whose path is the file or a directory above it (/etc/dci-config, /etc, /...); a
+// mount beside the file, such as a blob store at /etc/dci-config/blobs, does not. Otherwise it
+// returns the reason, worded to follow "Deployment <ns>/<name>": the pods would read a document
+// the preflight did not judge, such as a third entry of the judged Secret mapped to `instance`,
+// or another volume mounted over the path.
+func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string) {
+	var vol *corev1.SecretVolumeSource
+	for _, v := range spec.Volumes {
 		if v.Name == "instance-config" && v.Secret != nil {
-			return v.Secret.SecretName
+			vol = v.Secret
 		}
 	}
-	return ""
+	if vol == nil {
+		return "", "mounts no instance config Secret as its instance-config volume"
+	}
+	if len(vol.Items) > 0 {
+		key, projected := "", false
+		for _, item := range vol.Items {
+			if path.Clean(item.Path) == "instance" {
+				key, projected = item.Key, true
+			}
+		}
+		if !projected {
+			return "", fmt.Sprintf("projects no entry of Secret %s at %s/instance", vol.SecretName, instanceConfigDir)
+		}
+		if key != "instance" && key != instanceRuntimeConfigKey {
+			return "", fmt.Sprintf("projects entry %q of Secret %s at %s/instance, not its instance or %s entry", key, vol.SecretName, instanceConfigDir, instanceRuntimeConfigKey)
+		}
+	}
+	document := instanceConfigDir + "/instance"
+	app := false
+	for _, c := range spec.Containers {
+		var decides *corev1.VolumeMount
+		for i, m := range c.VolumeMounts {
+			p := path.Clean(m.MountPath)
+			if p != document && p != "/" && !strings.HasPrefix(document, p+"/") {
+				continue // beside the document, not over it
+			}
+			if decides == nil || len(p) >= len(path.Clean(decides.MountPath)) {
+				decides = &c.VolumeMounts[i]
+			}
+		}
+		if decides == nil {
+			continue
+		}
+		if decides.Name != "instance-config" || path.Clean(decides.MountPath) != instanceConfigDir || decides.SubPath != "" || decides.SubPathExpr != "" {
+			return "", fmt.Sprintf("container %s reads %s through volume %s mounted at %s (subPath %q), not through the instance-config volume mounted whole at %s",
+				c.Name, document, decides.Name, decides.MountPath, decides.SubPath+decides.SubPathExpr, instanceConfigDir)
+		}
+		if c.Name == area {
+			app = true
+		}
+	}
+	if !app {
+		return "", fmt.Sprintf("has no container %s that mounts the instance-config volume at %s", area, instanceConfigDir)
+	}
+	return vol.SecretName, ""
 }
 
 // replayConfigMountCopy judges the versioned copy a required area mounts against the check of

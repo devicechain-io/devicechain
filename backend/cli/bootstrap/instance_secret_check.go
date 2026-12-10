@@ -250,6 +250,38 @@ func readInstanceConfigSecret(ctx context.Context, typed kubernetes.Interface, i
 	return checkInstanceConfigSecret(instance, secret, rootKey, declared)
 }
 
+// refuseStagedMountCopyWrites refuses values whose extraSecrets would write a versioned mount
+// copy dcctl staged: one of the copy's shape that the live Secret's instanceConfigMountLabel
+// marks as staged. The chart refuses the same entry (validate-root-key.yaml), but only in the
+// live Helm render, which runs after dcctl has written the credentials and the instance
+// configuration; this reads the same Secrets before the first write, so the refusal leaves the
+// instance as it was. A Secret of the shape that is absent or unlabelled is an operator's own and
+// passes, as it does in the chart. The copy instance.configMountSecret selects is refused by name
+// in the offline render that runs before this.
+func refuseStagedMountCopyWrites(ctx context.Context, typed kubernetes.Interface, instance string, vals map[string]interface{}) error {
+	ns := InstanceNamespace(instance)
+	entries, _ := vals["extraSecrets"].([]interface{})
+	for _, entry := range entries {
+		item, _ := entry.(map[string]interface{})
+		name, _ := item["name"].(string)
+		if !isInstanceConfigMountSecret(instance, name) {
+			continue
+		}
+		live, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return fmt.Errorf("reading Secret %s/%s, to tell whether extraSecrets would write a staged copy of the instance configuration: %w", ns, name, err)
+		}
+		if live.Labels[instanceConfigMountLabel] == "true" {
+			return fmt.Errorf("extraSecrets cannot write the reserved Secret %s: dcctl staged it as a copy of the instance configuration, which holds the instance root key. "+
+				"Nothing has been changed. extraSecrets is carried from the previous release, which no dcctl option or overlay edits: remove the entry from the release's own values with Helm, then run the upgrade again", name)
+		}
+	}
+	return nil
+}
+
 // stageInstanceConfigMount creates the versioned mount copy a sanitising check calls for. It
 // is idempotent: a copy that already holds the same content is reused, and one that holds
 // anything else is refused rather than overwritten. It never touches the canonical Secret
