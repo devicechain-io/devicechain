@@ -96,7 +96,8 @@ func TestStockHandlerAdmitsAnIssuedIdentityToken(t *testing.T) {
 func TestProviderRefusesAnActorWithoutIncarnation(t *testing.T) {
 	store := &recordingStore{oneInstanceStore: oneInstanceStore{observedInstance(time.Now())}}
 	h, err := NewHandler(store, func(_ context.Context, _ string) (Actor, error) {
-		return Actor{Issuer: "issuer", Subject: "actor"}, nil
+		// A sign-in is named, so only the missing incarnation can refuse it.
+		return Actor{Issuer: "issuer", Subject: "actor", Sid: "sid-1"}, nil
 	}, BuildCatalog("v1.14.0"), time.Minute)
 	if err != nil {
 		t.Fatal(err)
