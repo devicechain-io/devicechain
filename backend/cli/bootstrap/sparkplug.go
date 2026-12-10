@@ -428,6 +428,25 @@ func withSparkplugCredentialsChecksum(vals map[string]interface{}, digest string
 	vals["functionalAreas"] = fa
 }
 
+// validateSuppliedSparkplugRefs refuses a --sparkplug-source broker.passwordSecretRef that
+// reads the instance root key: the root key Secret itself, or the instance entry of the instance
+// config Secret or of a Secret with the shape of its mount copies. The chart refuses the extraEnv
+// such a reference becomes (devicechain.validateRootKeyExtraEnv); this names the file's source.
+func validateSuppliedSparkplugRefs(instance string, sources []SparkplugSource) error {
+	for i, s := range sources {
+		ref := s.Broker.PasswordSecretRef
+		if ref == nil {
+			continue
+		}
+		if ref.Name == rootKeySecretName(instance) ||
+			ref.Key == "instance" && (ref.Name == instanceConfigSecretName(instance) || isInstanceConfigMountSecret(instance, ref.Name)) {
+			return fmt.Errorf("--sparkplug-source sources[%d] (tenant %q): broker.passwordSecretRef reads Secret %s entry %s, which holds the instance root key. "+
+				"Nothing has been changed. Point passwordSecretRef at the Secret that holds the broker's password", i, s.Tenant, ref.Name, ref.Key)
+		}
+	}
+	return nil
+}
+
 // withoutSparkplugSources returns the previous release's values without the leaves a run given
 // the sources (or told to withdraw them) replaces, so the carry cannot put them back. It copies
 // only the path it edits.

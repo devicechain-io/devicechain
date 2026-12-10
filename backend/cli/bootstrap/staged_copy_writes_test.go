@@ -57,6 +57,8 @@ func TestRefuseStagedMountCopyWrites(t *testing.T) {
 		{"not in the cluster", vals(absent), ""},
 		{"a name only starting like a copy", vals("dci-acme-config-mount-monitoring"), ""},
 		{"no extraSecrets", map[string]interface{}{}, ""},
+		{"the root key Secret", vals(rootKeySecretName(instance)), "extraSecrets cannot write the reserved Secret " + rootKeySecretName(instance)},
+		{"the instance config Secret", vals(instanceConfigSecretName(instance)), "extraSecrets cannot write the reserved Secret " + instanceConfigSecretName(instance)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewSimpleClientset(objects...)

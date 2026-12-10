@@ -264,6 +264,11 @@ func refuseStagedMountCopyWrites(ctx context.Context, typed kubernetes.Interface
 	for _, entry := range entries {
 		item, _ := entry.(map[string]interface{})
 		name, _ := item["name"].(string)
+		if name == rootKeySecretName(instance) || name == instanceConfigSecretName(instance) {
+			// The chart refuses these in every render; refused here too, while nothing is written.
+			return fmt.Errorf("extraSecrets cannot write the reserved Secret %s, which holds the instance root key. "+
+				"Nothing has been changed. extraSecrets is carried from the previous release, which no dcctl option or overlay edits: remove the entry from the release's own values with Helm, then run the upgrade again", name)
+		}
 		if !isInstanceConfigMountSecret(instance, name) {
 			continue
 		}

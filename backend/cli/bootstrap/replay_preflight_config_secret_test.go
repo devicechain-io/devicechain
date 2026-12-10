@@ -537,6 +537,17 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config-mount-observability"}}), ""},
 		{"a Secret named like a copy with an uppercase digest, mounted whole where the key is not used", keyFree, false,
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config-mount-0123456789ABCDEF"}}), ""},
+		{"another volume at the same cleaned path, after the projection", nil, false, func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = append(s.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "planted", MountPath: instanceConfigDir + "/"})
+		}, "mounts two volumes at /etc/dci-config"},
+		{"another volume at the same cleaned path, before the projection", nil, false, func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, other)
+			s.Containers[0].VolumeMounts = append([]corev1.VolumeMount{{Name: "planted", MountPath: instanceConfigDir + "/"}}, s.Containers[0].VolumeMounts...)
+		}, "mounts two volumes at /etc/dci-config"},
+		{"two entries at paths that clean to instance", nil, false, func(s *corev1.PodSpec) {
+			s.Volumes[0].Secret.Items = []corev1.KeyToPath{{Key: instanceRuntimeConfigKey, Path: "instance"}, {Key: "planted", Path: "./instance"}}
+		}, "projects 2 entries of Secret dci-replay-run-config at /etc/dci-config/instance"},
 		{"a live Pod changed after its template", keyFree, true, items("planted", "instance"), `has Pod event-management-0, which projects entry "planted"`},
 		{"a live Pod mounting another Secret", keyFree, true, func(s *corev1.PodSpec) { s.Volumes[0].Secret.SecretName = "operator-config" },
 			"has Pod event-management-0, which mounts Secret operator-config"},

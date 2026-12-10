@@ -300,13 +300,18 @@ func instanceConfigProjection(area, canonical string, spec corev1.PodSpec) (stri
 		}
 	}
 	if len(vol.Items) > 0 {
-		key, projected := "", false
+		key, projected := "", 0
 		for _, item := range vol.Items {
 			if path.Clean(item.Path) == "instance" {
-				key, projected = item.Key, true
+				key, projected = item.Key, projected+1
 			}
 		}
-		if !projected {
+		if projected > 1 {
+			// Two items whose paths clean to the same file ("instance", "./instance"): which
+			// one the kubelet writes last is not something to judge on.
+			return "", fmt.Sprintf("projects %d entries of Secret %s at %s/instance", projected, vol.SecretName, instanceConfigDir)
+		}
+		if projected == 0 {
 			return "", fmt.Sprintf("projects no entry of Secret %s at %s/instance", vol.SecretName, instanceConfigDir)
 		}
 		if key != "instance" && key != instanceRuntimeConfigKey {
@@ -317,17 +322,28 @@ func instanceConfigProjection(area, canonical string, spec corev1.PodSpec) (stri
 	app := false
 	for _, c := range spec.Containers {
 		var decides *corev1.VolumeMount
+		tied := false
 		for i, m := range c.VolumeMounts {
 			p := path.Clean(m.MountPath)
 			if p != document && p != "/" && !strings.HasPrefix(document, p+"/") {
 				continue // beside the document, not over it
 			}
-			if decides == nil || len(p) >= len(path.Clean(decides.MountPath)) {
-				decides = &c.VolumeMounts[i]
+			switch {
+			case decides == nil || len(p) > len(path.Clean(decides.MountPath)):
+				decides, tied = &c.VolumeMounts[i], false
+			case len(p) == len(path.Clean(decides.MountPath)):
+				tied = true
 			}
 		}
 		if decides == nil {
 			continue
+		}
+		if tied {
+			// Two mounts at paths that clean to the same directory (/etc/dci-config and
+			// /etc/dci-config/): the API accepts both, and which one the container sees is the
+			// kubelet's mount order, not anything judged here.
+			return "", fmt.Sprintf("container %s mounts two volumes at %s, so which one it reads %s through cannot be judged",
+				c.Name, path.Clean(decides.MountPath), document)
 		}
 		if decides.Name != "instance-config" || path.Clean(decides.MountPath) != instanceConfigDir || decides.SubPath != "" || decides.SubPathExpr != "" {
 			return "", fmt.Sprintf("container %s reads %s through volume %s mounted at %s (subPath %q), not through the instance-config volume mounted whole at %s",

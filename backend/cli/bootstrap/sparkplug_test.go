@@ -214,6 +214,51 @@ func TestPasswordSecretRefIsValidated(t *testing.T) {
 	}
 }
 
+// A --sparkplug-source passwordSecretRef that reads the instance root key is refused by the
+// upgrade's carried-release precheck, before the first write and under --dry-run, not only by
+// the render after the lock and the declaration were written. A broker Secret of the
+// operator's own, or another entry of the config Secret, passes.
+func TestASuppliedPasswordSecretRefToTheRootKeyIsRefusedBeforeAnyWrite(t *testing.T) {
+	const instance = "dctest"
+	copyName := instanceConfigMountSecretName(instance, strings.Repeat("a", 64))
+	for _, tc := range []struct {
+		name, secret, key string
+		refuses           bool
+	}{
+		{"the root key Secret", rootKeySecretName(instance), "root-key", true},
+		{"the config Secret's instance entry", instanceConfigSecretName(instance), "instance", true},
+		{"a mount copy's instance entry", copyName, "instance", true},
+		{"the config Secret's runtime entry", instanceConfigSecretName(instance), instanceRuntimeConfigKey, false},
+		{"an operator Secret", "broker-password", "password", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sources := []SparkplugSource{
+				{Tenant: "ok", Broker: SparkplugBroker{URL: "tcp://b:1883", Username: "u"}},
+				{Tenant: "acme", Broker: SparkplugBroker{URL: "tcp://b:1883", Username: "u",
+					PasswordSecretRef: &SparkplugSecretRef{Name: tc.secret, Key: tc.key}}},
+			}
+			err := validateSuppliedSparkplugRefs(instance, sources)
+			if !tc.refuses {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			want := "sources[1] (tenant \"acme\"): broker.passwordSecretRef reads Secret " + tc.secret
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "Nothing has been changed") {
+				t.Fatalf("want %q, got %v", want, err)
+			}
+			// Through the precheck the upgrade runs before its first write: it refuses before it
+			// reads the release, so no cluster is needed to see it.
+			st := sparkplugState(sources)
+			st.Evolving, st.SparkplugSourcesGiven, st.KubeContext = true, true, "no-such-context-for-this-test"
+			if err := precheckCarriedRelease(t.Context(), fake.NewSimpleClientset(), st); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("precheckCarriedRelease did not refuse the supplied reference first: %v", err)
+			}
+		})
+	}
+}
+
 func sparkplugState(sources []SparkplugSource) *State {
 	enabled, err := ResolveEnabledAreas("default", []string{"sparkplug-ingest"})
 	if err != nil {
