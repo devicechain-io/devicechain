@@ -5297,7 +5297,9 @@ Export daily tenant event usage as CSV or JSON
 Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. Only rows with complete=true have final counts.
+when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
+event stored after its hour was finalized is not counted, so complete=true is not a guarantee
+that every stored event is included.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
