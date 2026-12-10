@@ -9,7 +9,11 @@ import (
 	"sort"
 )
 
-const CompiledProtocolVersion int32 = 1
+// CompiledProtocolVersion is the executor protocol this build speaks. 2 added the release
+// allowlist (ExecutorEnrollment.spec.approvedReleases, InstanceOperation.spec.release): an
+// executor of protocol 1 knows neither, so it reports a protocol-2 enrollment ProtocolUnsupported
+// and skips a protocol-2 operation, rather than deciding it without the allowlist.
+const CompiledProtocolVersion = api.ExecutorProtocolVersion
 
 type Action = api.OperationAction
 type Runner func(context.Context, *api.InstanceOperation) error

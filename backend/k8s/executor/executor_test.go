@@ -19,9 +19,11 @@ import (
 
 func input() DecideInput {
 	return DecideInput{
-		Enrollment:   &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{UID: "enrollment", Generation: 2}, Status: api.ExecutorEnrollmentStatus{ObservedGeneration: 2}},
+		Enrollment: &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{UID: "enrollment", Generation: 2},
+			Spec:   api.ExecutorEnrollmentSpec{ApprovedReleases: []api.ApprovedRelease{{Release: "v1.15.0"}, {Release: "v1.16.0"}}},
+			Status: api.ExecutorEnrollmentStatus{ObservedGeneration: 2}},
 		Verification: Verification{Ready: true},
-		Operation:    &api.InstanceOperation{Spec: api.InstanceOperationSpec{Instance: "prod", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: 1}},
+		Operation:    &api.InstanceOperation{Spec: api.InstanceOperationSpec{Instance: "prod", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: 2, Release: "v1.16.0"}},
 		Instance:     &api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "target"}},
 		Registry:     Registry{},
 	}
@@ -35,7 +37,26 @@ func TestDecide(t *testing.T) {
 		reason, skip string
 	}{
 		{"preview", func(*DecideInput) {}, api.OperationRefused, "NotExecutableInThisBuild", ""},
-		{"new protocol", func(i *DecideInput) { i.Operation.Spec.ProtocolVersion = 2 }, "", "", "protocol"},
+		{"new protocol", func(i *DecideInput) { i.Operation.Spec.ProtocolVersion = 3 }, "", "", "protocol"},
+		{"protocol 1 operation", func(i *DecideInput) { i.Operation.Spec.ProtocolVersion = 1 }, api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"no release", func(i *DecideInput) { i.Operation.Spec.Release = "" }, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"protocol 1 operation without release", func(i *DecideInput) { i.Operation.Spec.ProtocolVersion = 1; i.Operation.Spec.Release = "" },
+			api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"unapproved release", func(i *DecideInput) { i.Operation.Spec.Release = "v1.17.0" }, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"no approvals", func(i *DecideInput) { i.Enrollment.Spec.ApprovedReleases = nil }, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"imageVersion names another release", func(i *DecideInput) { i.Operation.Spec.ImageVersion = "v1.15.0" }, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"imageVersion names the release", func(i *DecideInput) { i.Operation.Spec.ImageVersion = "v1.16.0" }, api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"bootstrap unapproved", func(i *DecideInput) {
+			i.Operation.Spec.Action = api.ActionBootstrap
+			i.Instance = nil
+			i.Operation.Spec.Release = "v1.17.0"
+		}, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"stale target before release", func(i *DecideInput) { i.Operation.Spec.InstanceUID = "old"; i.Operation.Spec.Release = "" },
+			api.OperationRefused, "StaleTarget", ""},
+		{"runner unapproved", func(i *DecideInput) {
+			i.Registry = Registry{api.ActionUpgrade: func(context.Context, *api.InstanceOperation) error { return nil }}
+			i.Operation.Spec.Release = "v1.17.0"
+		}, api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"unknown action", func(i *DecideInput) { i.Operation.Spec.Action = "Future" }, "", "", "action"},
 		{"no enrollment", func(i *DecideInput) { i.Enrollment = nil }, "", "", ""},
 		{"unverified", func(i *DecideInput) { i.Verification.Ready = false }, "", "", ""},
@@ -85,6 +106,27 @@ func TestDecide(t *testing.T) {
 		if got := Decide(in); got.Reason != "NotExecutableInThisBuild" {
 			t.Fatalf("%s: %+v", action, got)
 		}
+		// Only Bootstrap and Upgrade deploy a release; Install and Teardown are not gated on one.
+		in.Operation.Spec.Release = ""
+		want := "NotExecutableInThisBuild"
+		if action == api.ActionBootstrap || action == api.ActionUpgrade {
+			want = "ReleaseNotAllowed"
+		}
+		if got := Decide(in); got.Reason != want {
+			t.Fatalf("%s without a release: %+v", action, got)
+		}
+	}
+	// A missing release is refused as missing, not as an unapproved empty release.
+	in := input()
+	in.Operation.Spec.Release = ""
+	if got := Decide(in); !strings.Contains(got.Message, "spec.release") {
+		t.Fatalf("missing-release message: %q", got.Message)
+	}
+	// The refusal names the remedy.
+	in = input()
+	in.Operation.Spec.Release = "v1.17.0"
+	if got := Decide(in); !strings.Contains(got.Message, "v1.17.0") || !strings.Contains(got.Message, "dcctl executor releases allow") {
+		t.Fatalf("refusal message: %q", got.Message)
 	}
 }
 
@@ -101,9 +143,10 @@ func TestVerifySelf(t *testing.T) {
 		missing  bool
 		reason   string
 	}{
-		{"spec match", image, 1, SelfIdentity{"self", "executor"}, false, "Enrolled"},
-		{"spec mismatch", image + "b", 1, SelfIdentity{"self", "executor"}, false, "ImageMismatch"},
-		{"future protocol", image, 2, SelfIdentity{"self", "executor"}, false, "ProtocolUnsupported"},
+		{"spec match", image, 2, SelfIdentity{"self", "executor"}, false, "Enrolled"},
+		{"protocol 1 enrollment", image, 1, SelfIdentity{"self", "executor"}, false, "Enrolled"},
+		{"spec mismatch", image + "b", 2, SelfIdentity{"self", "executor"}, false, "ImageMismatch"},
+		{"future protocol", image, 3, SelfIdentity{"self", "executor"}, false, "ProtocolUnsupported"},
 		{"missing env", image, 1, SelfIdentity{}, false, "NotObserved"},
 		{"missing pod", image, 1, SelfIdentity{"self", "executor"}, true, "NotObserved"},
 	}
@@ -121,7 +164,7 @@ func TestVerifySelf(t *testing.T) {
 			if !got.Ready && got.Capability != nil {
 				t.Fatal("capability not cleared")
 			}
-			if got.Ready && (got.ObservedImage != image || got.ObservedImageID != pod.Status.ContainerStatuses[0].ImageID || got.Capability == nil || got.Capability.ProtocolVersion != 1 || got.Capability.ExecutableActions == nil || len(got.Capability.ExecutableActions) != 0) {
+			if got.Ready && (got.ObservedImage != image || got.ObservedImageID != pod.Status.ContainerStatuses[0].ImageID || got.Capability == nil || got.Capability.ProtocolVersion != 2 || got.Capability.ExecutableActions == nil || len(got.Capability.ExecutableActions) != 0) {
 				t.Fatalf("%+v", got)
 			}
 		})

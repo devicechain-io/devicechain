@@ -38,7 +38,60 @@ spec:
           metadata:
             type: object
           spec:
+            description: |-
+              The approved-release list is append-only, including removal of the whole field: an approval is
+              never edited or withdrawn in place. Starting over is unenroll, then enroll.
             properties:
+              approvedReleases:
+                items:
+                  description: |-
+                    ApprovedRelease is one DeviceChain release the enrollment's owner approved for the executor to
+                    deploy: the release, the digest of its Helm chart and the digest of every image it published,
+                    as the release manifest a released dcctl carries names them (dcctl executor releases allow).
+                    The executor refuses a Bootstrap or Upgrade whose release is not approved here
+                    (ReleaseNotAllowed), and deploys by these digests, never by tag.
+                  properties:
+                    chartDigest:
+                      maxLength: 71
+                      pattern: ^sha256:[a-f0-9]{64}$
+                      type: string
+                    images:
+                      items:
+                        description: ApprovedImage is one image of an approved release,
+                          by the name the release published it under.
+                        properties:
+                          digest:
+                            maxLength: 71
+                            pattern: ^sha256:[a-f0-9]{64}$
+                            type: string
+                          name:
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                        required:
+                        - digest
+                        - name
+                        type: object
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    release:
+                      maxLength: 64
+                      pattern: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                      type: string
+                  required:
+                  - chartDigest
+                  - images
+                  - release
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - release
+                x-kubernetes-list-type: map
               escrowDelivery:
                 enum:
                 - OwnerOffline
@@ -67,6 +120,12 @@ spec:
             - owner
             - protocolVersion
             type: object
+            x-kubernetes-validations:
+            - message: 'approvedReleases is append-only: an approved release cannot
+                be edited or removed; unenroll and enroll again to start over'
+              rule: '!has(oldSelf.approvedReleases) || (has(self.approvedReleases)
+                && oldSelf.approvedReleases.all(o, self.approvedReleases.exists(n,
+                n == o)))'
           status:
             properties:
               capability:

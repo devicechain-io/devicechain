@@ -184,6 +184,28 @@ as a precondition. With no enrollment and no owned namespace, unenrollment repor
 and makes no changes. Changing an existing enrollment's `owner` or `escrowDelivery` also refuses
 before apply; unenroll first, then enroll again with the new values.
 
+### Approved releases {#executor-approved-releases}
+
+The executor refuses a Bootstrap or Upgrade request as `ReleaseNotAllowed` unless the request
+names its release (`spec.release`) and that release is approved on the enrollment. Approve a
+release with the `dcctl` of that release:
+
+```bash
+dcctl executor releases allow --kube-context prod
+```
+
+A released `dcctl` carries the digest of its release's chart and of every image the release
+published; `dcctl version` shows the digest of that list on its `manifest:` line. Approval
+records them on `ExecutorEnrollment/cluster` under `spec.approvedReleases`, so the executor
+deploys by digest and never by tag. A build of `dcctl` that is not a release build carries no
+such list and refuses to approve anything. An approval cannot be edited or removed: approving
+the same release again with the same digests changes nothing, with different digests it is
+refused. To start over, unenroll and enroll again. Re-enrolling keeps the approvals.
+
+Executors before 1.16 speak executor protocol 1, which has no approvals. An enrollment made by
+a 1.16 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
+and decides nothing; enroll the executor image of the same release.
+
 `bootstrap` and `upgrade` refuse an instance with a non-terminal InstanceOperation; `destroy`
 warns and proceeds so recovery stays possible. Wait for the executor's verdict, or use
 `dcctl executor unenroll --force`, which also closes pending requests when no executor is enrolled.
@@ -199,7 +221,7 @@ chart's Prometheus does not scrape that namespace, so scrape it yourself if you 
 
 | Metric | Means |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Verdicts the executor wrote to an `InstanceOperation`. `verdict` is the phase written: `Refused` or `Running`. `reason` is `Executable`, or why it was refused: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (the request names an enrollment or instance that has since been replaced, or whose existence does not suit the action) or `NotExecutableInThisBuild`. In this Preview release no action is executable, so every valid request ends `Refused` with `NotExecutableInThisBuild`: that is the expected steady state, not a fault. A rise in any other refusal reason means requests are being submitted against a stale enrollment or instance; submit a new one. |
+| `dc_executor_decisions_total{verdict,reason}` | Verdicts the executor wrote to an `InstanceOperation`. `verdict` is the phase written: `Refused` or `Running`. `reason` is `Executable`, or why it was refused: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (the request names an enrollment or instance that has since been replaced, or whose existence does not suit the action), `ReleaseNotAllowed` (a Bootstrap or Upgrade whose release is missing or not approved; see [approved releases](#executor-approved-releases)) or `NotExecutableInThisBuild`. In this Preview release no action is executable, so every valid request ends `Refused` with `NotExecutableInThisBuild`: that is the expected steady state, not a fault. A rise in any other refusal reason means requests are being submitted against a stale enrollment or instance; submit a new one. |
 | `dc_executor_operations_skipped_total{reason}` | Operations the executor left untouched because a newer executor must handle them: `protocol` (the request needs a newer protocol than this executor was built for) or `action` (an action this executor does not know). Zero in a cluster whose executor image is current. A rise means requests from a newer `dcctl` are waiting on an executor upgrade: run `dcctl executor enroll` again with the newer image. |
 | `dc_executor_status_writes_total{kind,result}` | Attempts to write status on an `InstanceOperation` or `ExecutorEnrollment` (`kind`), by `result`: `success`, `conflict` (another writer got there first; the executor retries at once) or `error`. Occasional conflicts are normal. A sustained `error` rate means the executor cannot write status, so operations stay without a verdict; check the executor's log and its RBAC. |
 

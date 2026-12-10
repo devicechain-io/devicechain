@@ -2219,6 +2219,7 @@ Preview: the executor is installed and verified but executes no operations in th
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl executor enroll](#dcctl-executor-enroll)	 - Install and verify the executor (Preview)
+* [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 * [dcctl executor status](#dcctl-executor-status)	 - Show enrollment, capability and pending operations
 * [dcctl executor unenroll](#dcctl-executor-unenroll)	 - Remove the executor, leaving instances and resource definitions
 
@@ -2255,6 +2256,62 @@ dcctl executor enroll [flags]
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl executor releases {#dcctl-executor-releases}
+
+Manage the releases the executor may deploy (Preview)
+
+### Synopsis
+
+Preview: the executor is installed and verified but executes no operations in this release
+
+### Options
+
+```
+  -h, --help   help for releases
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+
+## dcctl executor releases allow {#dcctl-executor-releases-allow}
+
+Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+
+### Synopsis
+
+Preview: the executor is installed and verified but executes no operations in this release
+
+Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. An approval cannot be edited or removed; unenroll and enroll again to start over.
+
+```
+dcctl executor releases allow [flags]
+```
+
+### Options
+
+```
+      --dry-run   check the enrollment and print the approval that would be written, without writing it
+  -h, --help      help for allow
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 
 ## dcctl executor status {#dcctl-executor-status}
 

@@ -195,6 +195,30 @@ coincida con el observado. Sin registro ni espacio de nombres propio, la retirad
 también se rechaza antes de aplicar: retire primero el registro y vuelva a registrarlo con los
 nuevos valores.
 
+### Versiones aprobadas {#executor-approved-releases}
+
+El ejecutor rechaza una solicitud Bootstrap o Upgrade como `ReleaseNotAllowed` salvo que la
+solicitud nombre su versión (`spec.release`) y esa versión esté aprobada en el registro. Aprueba
+una versión con el `dcctl` de esa misma versión:
+
+```bash
+dcctl executor releases allow --kube-context prod
+```
+
+Un `dcctl` publicado lleva el digest del chart de su versión y de cada imagen que la versión
+publicó; `dcctl version` muestra el digest de esa lista en su línea `manifest:`. La aprobación
+los registra en `ExecutorEnrollment/cluster` bajo `spec.approvedReleases`, de modo que el
+ejecutor despliega por digest y nunca por etiqueta. Un `dcctl` que no es una compilación de
+versión no lleva esa lista y se niega a aprobar nada. Una aprobación no se puede editar ni
+eliminar: aprobar de nuevo la misma versión con los mismos digests no cambia nada, y con
+digests distintos se rechaza. Para empezar de cero, cancela el registro y vuelve a registrar.
+Volver a registrar conserva las aprobaciones.
+
+Los ejecutores anteriores a 1.16 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
+Un registro hecho con un `dcctl` 1.16 declara el protocolo 2, así que una imagen de ejecutor
+anterior lo marca `ProtocolUnsupported` y no decide nada; registra la imagen de ejecutor de la
+misma versión.
+
 `bootstrap` y `upgrade` rechazan una instancia con una InstanceOperation no terminal;
 `destroy` avisa y continúa para permitir la recuperación. Espere la decisión del ejecutor
 o use `dcctl executor unenroll --force`, que también cierra solicitudes pendientes si no hay un
@@ -210,7 +234,7 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
+| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción), `ReleaseNotAllowed` (un Bootstrap o Upgrade cuya versión falta o no está aprobada; consulta [versiones aprobadas](#executor-approved-releases)) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
 | `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque debe atenderlas un ejecutor más nuevo: `protocol` (la solicitud exige un protocolo más reciente que el de este ejecutor) o `action` (una acción que este ejecutor no conoce). Cero en un clúster con la imagen del ejecutor al día. Un aumento significa que solicitudes de un `dcctl` más reciente esperan a que se actualice el ejecutor: vuelve a ejecutar `dcctl executor enroll` con la imagen nueva. |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 

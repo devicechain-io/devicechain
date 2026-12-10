@@ -10,6 +10,7 @@ import (
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	celvalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -68,5 +69,34 @@ func TestInstanceOperationTerminalCEL(t *testing.T) {
 		checkCEL(t, s, map[string]interface{}{"status": status("Pending", "Original")}, old, false)
 		checkCEL(t, s, map[string]interface{}{}, old, false)
 		checkCEL(t, s, map[string]interface{}{"status": map[string]interface{}{"reason": "Original"}}, old, false)
+	}
+}
+
+// TestExecutorCRDsPassTheAPIServersOwnValidation runs the API server's CRD validation, CEL cost
+// estimates included, over both executor CRDs, so a rule too costly to install fails here rather
+// than at `dcctl install` (the append-only approvedReleases rule compares nested lists).
+func TestExecutorCRDsPassTheAPIServersOwnValidation(t *testing.T) {
+	for _, name := range []string{"executorenrollments", "instanceoperations"} {
+		b, err := os.ReadFile("../../config/crd/bases/core.devicechain.io_" + name + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var crd extv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(b, &crd); err != nil {
+			t.Fatal(err)
+		}
+		var internal apiextensions.CustomResourceDefinition
+		if err := extv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(&crd, &internal, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Stored versions are cluster state, which a freshly created CRD takes from its storage version.
+		for _, v := range internal.Spec.Versions {
+			if v.Storage {
+				internal.Status.StoredVersions = []string{v.Name}
+			}
+		}
+		if errs := crdvalidation.ValidateCustomResourceDefinition(context.Background(), &internal); len(errs) != 0 {
+			t.Errorf("%s: %v", name, errs)
+		}
 	}
 }

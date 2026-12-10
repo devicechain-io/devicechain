@@ -61,7 +61,23 @@ func newExecutorCommand() *cobra.Command {
 		},
 	}
 	unenroll.Flags().BoolVar(&force, "force", false, "mark non-terminal operations Refused/Unenrolled even when no executor is enrolled, then remove any enrolled executor")
-	group.AddCommand(enroll, status, unenroll)
+	var allowDryRun bool
+	releases := &cobra.Command{
+		Use: "releases", Short: "Manage the releases the executor may deploy (Preview)", Long: executorPreviewHelp, Args: cobra.NoArgs,
+	}
+	allow := &cobra.Command{
+		Use: "allow", Short: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
+		Long: executorPreviewHelp + "\n\nApproves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
+			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
+		Args: cobra.NoArgs, SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return bootstrap.AllowExecutorRelease(cmd.Context(), kubeContext, allowDryRun, cmd.OutOrStdout())
+		},
+	}
+	allow.Flags().BoolVar(&allowDryRun, "dry-run", false, "check the enrollment and print the approval that would be written, without writing it")
+	releases.AddCommand(allow)
+	group.AddCommand(enroll, status, unenroll, releases)
 	return group
 }
 

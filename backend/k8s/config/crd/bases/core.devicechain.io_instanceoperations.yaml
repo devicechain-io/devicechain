@@ -80,6 +80,14 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              release:
+                description: |-
+                  Release is the DeviceChain release a Bootstrap or Upgrade deploys. The executor refuses
+                  either action unless the release is approved on the enrollment (ReleaseNotAllowed), and
+                  refuses an imageVersion that names another release.
+                maxLength: 64
+                pattern: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                type: string
             required:
             - action
             - enrollmentUID

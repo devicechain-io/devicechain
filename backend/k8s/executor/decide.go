@@ -55,8 +55,34 @@ func Decide(in DecideInput) Verdict {
 			return refuse("StaleTarget", "Instance identity changed; submit a new operation.")
 		}
 	}
+	// Checked before the registry, so the refusal is reachable (and its control provable) while
+	// this build executes nothing, and an approval is never consulted after the fact.
+	if op.Spec.Action == api.ActionBootstrap || op.Spec.Action == api.ActionUpgrade {
+		if message := releaseRefusal(op, in.Enrollment); message != "" {
+			return refuse("ReleaseNotAllowed", message)
+		}
+	}
 	if _, ok := in.Registry[op.Spec.Action]; !ok {
 		return refuse("NotExecutableInThisBuild", "The action is recognised, but this Preview build executes no operations. See the release notes.")
 	}
 	return Verdict{Write: true, Phase: api.OperationRunning, Reason: "Executable"}
+}
+
+// releaseRefusal is why a Bootstrap or Upgrade may not deploy its release, or "" when the release
+// is approved on the enrollment. A missing release is refused, never defaulted: an operation that
+// names no release has not said what it would deploy.
+func releaseRefusal(op *api.InstanceOperation, enrollment *api.ExecutorEnrollment) string {
+	release := op.Spec.Release
+	if release == "" {
+		return "Bootstrap and Upgrade must name the release they deploy (spec.release)."
+	}
+	if op.Spec.ImageVersion != "" && op.Spec.ImageVersion != release {
+		return "spec.imageVersion " + op.Spec.ImageVersion + " is not spec.release " + release + "."
+	}
+	for _, approved := range enrollment.Spec.ApprovedReleases {
+		if approved.Release == release {
+			return ""
+		}
+	}
+	return "Release " + release + " is not approved on this enrollment; approve it with dcctl executor releases allow, run from a dcctl of that release."
 }

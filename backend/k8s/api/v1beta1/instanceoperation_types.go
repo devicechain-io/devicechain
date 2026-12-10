@@ -42,6 +42,13 @@ type InstanceOperationSpec struct {
 	Action        OperationAction `json:"action"`
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`
 	ImageVersion string `json:"imageVersion,omitempty"`
+	// Release is the DeviceChain release a Bootstrap or Upgrade deploys. The executor refuses
+	// either action unless the release is approved on the enrollment (ReleaseNotAllowed), and
+	// refuses an imageVersion that names another release.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Release string `json:"release,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	ProtocolVersion int32 `json:"protocolVersion"`
 }

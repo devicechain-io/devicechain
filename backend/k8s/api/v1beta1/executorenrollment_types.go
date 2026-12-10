@@ -5,6 +5,43 @@ package v1beta1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// ExecutorProtocolVersion is the executor protocol this build's executor speaks and its dcctl
+// enrolls at. 2 added the release allowlist (spec.approvedReleases here, spec.release on an
+// InstanceOperation).
+const ExecutorProtocolVersion int32 = 2
+
+// ApprovedRelease is one DeviceChain release the enrollment's owner approved for the executor to
+// deploy: the release, the digest of its Helm chart and the digest of every image it published,
+// as the release manifest a released dcctl carries names them (dcctl executor releases allow).
+// The executor refuses a Bootstrap or Upgrade whose release is not approved here
+// (ReleaseNotAllowed), and deploys by these digests, never by tag.
+type ApprovedRelease struct {
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Release string `json:"release"`
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	ChartDigest string `json:"chartDigest"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=map
+	// +listMapKey=name
+	Images []ApprovedImage `json:"images"`
+}
+
+// ApprovedImage is one image of an approved release, by the name the release published it under.
+type ApprovedImage struct {
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	Digest string `json:"digest"`
+}
+
+// The approved-release list is append-only, including removal of the whole field: an approval is
+// never edited or withdrawn in place. Starting over is unenroll, then enroll.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.approvedReleases) || (has(self.approvedReleases) && oldSelf.approvedReleases.all(o, self.approvedReleases.exists(n, n == o)))",message="approvedReleases is append-only: an approved release cannot be edited or removed; unenroll and enroll again to start over"
 type ExecutorEnrollmentSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
@@ -18,6 +55,11 @@ type ExecutorEnrollmentSpec struct {
 	EscrowDelivery string `json:"escrowDelivery"`
 	// +kubebuilder:validation:Minimum=1
 	ProtocolVersion int32 `json:"protocolVersion"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=release
+	ApprovedReleases []ApprovedRelease `json:"approvedReleases,omitempty"`
 }
 
 type ExecutorCapability struct {
