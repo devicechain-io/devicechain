@@ -246,6 +246,9 @@ func sweepHeldAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, done 
 		if err := qctx.Err(); err != nil {
 			return err
 		}
+		if advisoryGuardStopped(ctx, done) {
+			return nil // stop was asked for while logging: start nothing more on the connection
+		}
 		// A failed sweep can have cost the lock. Recheck within this tick's remaining budget.
 		return checkAdvisoryLockHeld(qctx, conn, key)
 	}
