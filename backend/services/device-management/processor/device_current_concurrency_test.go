@@ -116,11 +116,13 @@ func TestDeviceCurrentReadsWaitForNewSnapshotWhenBothSlotsBusy(t *testing.T) {
 	})
 }
 
+// An abandoned read keeps its slot against the tenant's limit (two here) until the driver returns.
 func TestDeviceCurrentReadsAbandonmentRetainsTenantSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := newHeldTokenReads()
 		defer close(source.stop)
 		reads := newDeviceCurrentReads(source.read)
+		reads.maxPerTenant = 2
 		device := tenantDevice("acme", 1, "tok")
 
 		first := reads.asyncCheck(t.Context(), device)

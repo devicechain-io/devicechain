@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -472,8 +473,23 @@ func spinFor(d time.Duration) {
 // now. The times are modelled, not measured: what the benchmark reports is how many statements
 // the same events cost, sqlstmts/op.
 func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
-	b.Run("latency-bound/K=1", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 1) })
-	b.Run("latency-bound/K=2", func(b *testing.B) { benchmarkLatencyBoundDeviceCurrentReads(b, 2) })
+	for _, shape := range []struct {
+		name             string
+		tenants, workers int
+	}{{"latency-bound", 1, 10}, {"latency-bound/5-tenants/workers=10", 5, 10}, {"latency-bound/5-tenants/workers=16", 5, 16}} {
+		b.Run(shape.name+"/K=1", func(b *testing.B) {
+			benchmarkLatencyBoundDeviceCurrentReads(b, shape.tenants, shape.workers, func(r *deviceCurrentReads) { r.maxPerTenant, r.immediateReads = 1, 1 })
+		})
+		b.Run(shape.name+"/K=2", func(b *testing.B) {
+			benchmarkLatencyBoundDeviceCurrentReads(b, shape.tenants, shape.workers, armTwoReads)
+		})
+		b.Run(shape.name+"/eager", func(b *testing.B) {
+			benchmarkLatencyBoundDeviceCurrentReads(b, shape.tenants, shape.workers, armEager)
+		})
+		b.Run(shape.name+"/coalesced", func(b *testing.B) {
+			benchmarkLatencyBoundDeviceCurrentReads(b, shape.tenants, shape.workers, armCoalesced)
+		})
+	}
 	const workers, fleet = 10, 20000
 	for _, shape := range []struct{ work, read time.Duration }{
 		{100 * time.Microsecond, 250 * time.Microsecond},
@@ -540,14 +556,16 @@ func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
 	}
 }
 
-// benchmarkLatencyBoundDeviceCurrentReads runs a saturated pod serving one hot tenant.
-// A finite connection pool and blocking, jittered statement latency let reads overlap as
-// they would against a database. The CPU work represents work outside the currency check.
-func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
-	const workers = 10
+// benchmarkLatencyBoundDeviceCurrentReads runs a saturated pod serving tenants in runs of 32
+// events each. A finite connection pool and blocking, jittered statement latency let reads
+// overlap as they would against a database. The CPU work represents work outside the currency
+// check. It reports the statements an event costs, the events checked a second, and the reads
+// running at once on average.
+func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, tenants, workers int, arm tokenReadArm) {
 	const poolSize = 20
 	connections := make(chan struct{}, poolSize)
 	var statements atomic.Int64
+	var busy atomic.Int64 // nanoseconds of statements, summed
 	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
 		select {
 		case connections <- struct{}{}:
@@ -555,6 +573,8 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 			return nil, ctx.Err()
 		}
 		defer func() { <-connections }()
+		start := time.Now()
+		defer func() { busy.Add(int64(time.Since(start))) }()
 		stmt := statements.Add(1)
 		latency := 2*time.Millisecond + time.Duration(stmt%5)*250*time.Microsecond
 		timer := time.NewTimer(latency)
@@ -571,17 +591,22 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 		return tokens, nil
 	}
 	reads := newDeviceCurrentReads(read)
-	reads.maxPerTenant = k
+	reads.setReadCap(deviceCurrentReadCap(workers, poolSize))
+	reads.askers = workers
+	arm(reads)
+	names := make([]string, tenants)
+	for i := range names {
+		names[i] = fmt.Sprintf("tenant-%d", i)
+	}
 
 	b.ResetTimer()
 	var pool sync.WaitGroup
 	for worker := 0; worker < workers; worker++ {
 		pool.Go(func() {
 			ctx := context.Background()
-			d := tenantDevice("acme", uint(worker), "tok")
 			for event := worker; event < b.N; event += workers {
 				spinFor(10 * time.Microsecond)
-				d.ID = uint(event + 1)
+				d := tenantDevice(names[(event/32)%tenants], uint(event+1), "tok")
 				if current, err := reads.check(ctx, d); !current || err != nil {
 					b.Errorf("current = %t, err = %v", current, err)
 					return
@@ -593,4 +618,5 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 	b.StopTimer()
 	b.ReportMetric(float64(statements.Load())/float64(b.N), "statements/event")
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "events/s")
+	b.ReportMetric(float64(busy.Load())/float64(b.Elapsed()), "reads-in-flight")
 }
