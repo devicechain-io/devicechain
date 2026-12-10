@@ -113,8 +113,8 @@ func TestAnalyticsOwnershipStopsReconciliation(t *testing.T) {
 			}
 			expectAnalyticsOwnershipViews(mock, "measurement_rollups", "", damagedFirst)
 			// No repair or grant DDL is allowed after the ownership diagnosis.
-			mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
-				WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
+				WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 
 			err := ReconcileAnalyticsSurface(context.Background(), &rdb.RdbManager{Database: db}, newTestAnalyticsMetrics())
 			require.ErrorContains(t, err, "measurement_rollups")

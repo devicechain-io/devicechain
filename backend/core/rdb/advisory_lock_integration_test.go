@@ -224,7 +224,7 @@ func TestWithAdvisoryLockPostgresReleasesOnCancelAndError(t *testing.T) {
 			defer cancel()
 			key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
 			want := errors.New("callback failed")
-			err := a.WithAdvisoryLock(ctx, key, func() error {
+			err := a.WithAdvisoryLock(ctx, key, func(context.Context) error {
 				if cancelInside {
 					cancel()
 					return ctx.Err()
@@ -238,7 +238,7 @@ func TestWithAdvisoryLockPostgresReleasesOnCancelAndError(t *testing.T) {
 			}
 			require.Zero(t, advisoryRows(t, observer, key, true))
 			called := false
-			err = b.WithAdvisoryLock(advisoryContext(t), key, func() error { called = true; return nil })
+			err = b.WithAdvisoryLock(advisoryContext(t), key, func(context.Context) error { called = true; return nil })
 			require.NoError(t, err)
 			require.True(t, called)
 		})

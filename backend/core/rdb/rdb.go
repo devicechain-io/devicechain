@@ -297,9 +297,8 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 	// fail-closed) does not reject gormigrate's own bookkeeping INSERTs into the
 	// migrations table — without this, the first row written after a tenant-scoped
 	// model is migrated fails with ErrNoTenant. DDL inside the migrations is
-	// unaffected (the callbacks act on row operations, not schema changes).
-	migrateDB := rdb.Database.WithContext(core.WithSystemContext(ctx))
-	m := gormigrate.New(migrateDB, options, rdb.Migrations)
+	// unaffected (the callbacks act on row operations, not schema changes). That handle,
+	// migrateDB, is built inside the lock below, on the context the lock guards.
 
 	// Serialize this area's schema DDL across concurrently-rolling pods with a
 	// Postgres session-level advisory lock (methodology §10.3). During a rolling
@@ -328,7 +327,11 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 	//
 	// Both need a tie and are self-healing on restart. But a lock that covers all the DDL
 	// but one is not a serialized migration, it is a smaller race.
-	if err := rdb.WithAdvisoryLock(ctx, AdvisoryLockKey(mtable), func() error {
+	if err := rdb.WithAdvisoryLock(ctx, AdvisoryLockKey(mtable), func(ctx context.Context) error {
+		// Every DDL statement below runs on the lock-guarded context, so losing the lock
+		// cancels the chain rather than letting it run beside the peer that takes it.
+		migrateDB := rdb.Database.WithContext(core.WithSystemContext(ctx))
+		m := gormigrate.New(migrateDB, options, rdb.Migrations)
 		// The migration job only (RunMigrate): reset the owner's default privileges first, so
 		// no table or routine the core tables or the chain create is born granting the runtime
 		// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
@@ -422,10 +425,18 @@ func AdvisoryLockKey(name string) int64 {
 // together again.
 //
 // A pod from a release before this one still waits the blocking way. While fn runs,
-// the holder breaks that cycle from its own side (sweepBlockingAdvisoryWaiters): a
-// session waiting for THIS key that is holding up a snapshot wait is cancelled, so the
-// older pod fails its start and restarts rather than the pair hanging.
-func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func() error) error {
+// the holder breaks that cycle from its own side (guardAdvisoryLock), and a waiter of
+// this release does the same while it polls: a session waiting for THIS key that is
+// holding up a snapshot wait is cancelled, so the older pod fails its start and
+// restarts rather than the pair hanging.
+//
+// 🔴 fn MUST DO ITS WORK ON THE CONTEXT IT IS HANDED. The lock lives on one session and
+// fn's statements on others, so the lock can end (a terminated backend, a failover) while
+// fn still writes, and a peer can then take it. The guard checks ownership every
+// advisorySweepInterval; when the lock is gone it cancels fn's context, and the call
+// returns ErrAdvisoryLockLost whatever fn returned. Work fn does on any other context is
+// not stopped.
+func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(ctx context.Context) error) error {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
 		return err
@@ -444,31 +455,34 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// migration.
 	if err := acquireAdvisoryLock(ctx, conn, key); err != nil {
 		// A cancel can land after the server granted the lock and before the answer was
-		// read, so this session may hold it. Release it before the connection returns to the
-		// pool; on a session that does not hold it the unlock is a harmless no-op, and on a
-		// broken one the driver discards the connection, which ends the session and its lock.
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
+		// read, so this session may hold it. Discard the connection: its session ends, and so
+		// does any lock it holds.
+		discardConn(conn)
 		return fmt.Errorf("acquire advisory lock: %w", err)
 	}
-	// Release on the same session before the connection returns to the pool, so a
-	// reused connection does not carry a stale lock. Use a fresh, short context —
-	// not ctx — so the unlock still runs when ctx was cancelled during fn (e.g. a
-	// SIGTERM mid-migration); otherwise the lock would linger on the pooled
-	// connection until the session ends.
+	// Release on the same session before the connection returns to the pool, so a reused
+	// connection does not carry a stale lock. The unlock runs on its own short context — not
+	// ctx — so it still runs when ctx was cancelled during fn (e.g. a SIGTERM mid-migration).
+	// When the server does not confirm the release, the connection is discarded instead: a
+	// pooled session that may still hold the lock would block every later caller.
 	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
+		if released, err := releaseAdvisoryLock(conn, key); err != nil || !released {
+			log.Warn().Err(err).Bool("released", released).Int64("key", key).
+				Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
+			discardConn(conn)
 		}
 	}()
-	// Deferred after the unlock, so it runs BEFORE it: the sweep shares the connection.
-	stop := sweepBlockingAdvisoryWaiters(conn, key)
-	defer stop()
 
-	return fn()
+	// fn runs on a context the guard cancels if this session loses the lock while fn runs.
+	guarded, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// Deferred after the unlock, so it runs BEFORE it: the guard shares the connection.
+	stop := guardAdvisoryLock(guarded, conn, key, cancel)
+	err = fn(guarded)
+	if stop() {
+		return fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, context.Cause(guarded))
+	}
+	return err
 }
 
 // TryAdvisoryLock runs fn while holding a Postgres advisory lock, and reports

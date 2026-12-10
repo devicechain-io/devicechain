@@ -214,81 +214,247 @@ func TestConcurrentIndexBuildCancelsWaiterOfEarlierRelease(t *testing.T) {
 	require.Zero(t, advisoryRows(t, observer, key, true))
 }
 
-// A blocking waiter that holds up no snapshot wait is left alone, and so is one waiting for a
-// different lock: the holder cancels a session only when both are true of it.
-func TestAdvisoryHolderLeavesHarmlessBlockingWaitersAlone(t *testing.T) {
-	ctx := concurrentIndexContext(t)
-	observer := advisoryPool(t)
-	a := &RdbManager{Database: advisoryPool(t)}
-	area := fmt.Sprintf("advisory_%d", time.Now().UnixNano())
-	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE SCHEMA %q`, area)).Error)
-	t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP SCHEMA %q CASCADE`, area)).Error) })
-	createProbeTable(t, observer, area)
-	key := AdvisoryLockKey(t.Name() + "/" + area)
-	// The same low half, so a sweep that compared objid alone would take it for this key.
-	otherKey := key ^ (1 << 40)
+// awaitSweeps waits until n more sweeps have completed than had when it was called: proof that
+// a sweep ran AFTER whatever the caller set up, rather than a sleep that hopes one did.
+func awaitSweeps(t *testing.T, n int64) {
+	t.Helper()
+	from := advisorySweeps.Load()
+	require.Eventually(t, func() bool { return advisorySweeps.Load() >= from+n },
+		5*advisorySweepInterval+5*time.Second, 10*time.Millisecond, "no sweep completed")
+}
 
-	// Another lock, held elsewhere, with a blocking waiter whose snapshot the build will wait for.
-	otherHolder := pinnedConn(t)
-	_, err := otherHolder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", otherKey)
-	require.NoError(t, err)
-	otherWaiterConn := pinnedConn(t)
-	otherWaiter := advisoryRun(t, func() advisoryResult {
-		_, err := otherWaiterConn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", otherKey)
+// awaitSnapshotWait waits until some backend in this database waits on a virtualxid lock: an
+// index build waiting for an older snapshot.
+func awaitSnapshotWait(t *testing.T, observer *gorm.DB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int64
+		err := observer.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+ AND wait_event_type = 'Lock' AND wait_event = 'virtualxid'`).Scan(&n).Error
+		return err == nil && n > 0
+	}, 10*time.Second, 10*time.Millisecond, "no index build waited for an older snapshot")
+}
+
+// blockingWaiter plays a pod of an earlier release: one session waiting in a blocking
+// pg_advisory_lock. It returns the worker's result channel.
+func blockingWaiter(t *testing.T, ctx context.Context, key int64) <-chan advisoryResult {
+	t.Helper()
+	conn := pinnedConn(t)
+	return advisoryRun(t, func() advisoryResult {
+		_, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
+		if err == nil {
+			_, err = conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", key)
+		}
 		return advisoryResult{err: err}
 	})
-	advisoryWait(t, observer, otherKey, false, 1)
+}
 
-	entered, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	defer releaseOnce.Do(func() { close(release) })
-	builder := pinnedConn(t)
-	held := advisoryRun(t, func() advisoryResult {
-		return advisoryResult{err: a.WithAdvisoryLock(ctx, key, func() error {
-			close(entered)
+func requireQueryCanceled(t *testing.T, err error, what string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	require.True(t, errors.As(err, &pgErr), "%s must be cancelled, got %v", what, err)
+	require.Equal(t, "57014", pgErr.Code, "%s: query_canceled", what)
+}
+
+// A blocking waiter that holds up no snapshot wait is left alone, and so is one waiting for a
+// different lock that does hold up a build: the sweep cancels a session only when both are true
+// of it. Each decoy key shares one half of this key, so dropping either half of the key test from
+// the sweep cancels a decoy.
+func TestAdvisoryHolderLeavesHarmlessBlockingWaitersAlone(t *testing.T) {
+	for _, decoy := range []struct {
+		name string
+		flip int64
+	}{{"same low half", 1 << 40}, {"same high half", 1}} {
+		t.Run(decoy.name, func(t *testing.T) {
+			ctx := concurrentIndexContext(t)
+			observer := advisoryPool(t)
+			a := &RdbManager{Database: advisoryPool(t)}
+			area := fmt.Sprintf("advisory_%d", time.Now().UnixNano())
+			require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE SCHEMA %q`, area)).Error)
+			t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP SCHEMA %q CASCADE`, area)).Error) })
+			createProbeTable(t, observer, area)
+			key := AdvisoryLockKey(t.Name() + "/" + area)
+			otherKey := key ^ decoy.flip
+
+			// The decoy lock, held elsewhere, with a blocking waiter the build will wait for.
+			otherHolder := pinnedConn(t)
+			_, err := otherHolder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", otherKey)
+			require.NoError(t, err)
+			otherWaiter := blockingWaiter(t, ctx, otherKey)
+			advisoryWait(t, observer, otherKey, false, 1)
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(release) })
+			builder := pinnedConn(t)
+			held := advisoryRun(t, func() advisoryResult {
+				return advisoryResult{err: a.WithAdvisoryLock(ctx, key, func(ctx context.Context) error {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					_, err := builder.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX CONCURRENTLY ix_probe ON %q.probe_rows (v)`, area))
+					return err
+				})}
+			})
+			advisoryEntered(t, entered)
+
+			// A blocking waiter for THIS lock while nothing builds holds up no one: sweeps that
+			// ran while it waited leave it waiting. The test then ends its wait itself.
+			ownCtx, ownCancel := context.WithCancel(ctx)
+			defer ownCancel()
+			ownWaiter := blockingWaiter(t, ownCtx, key)
+			advisoryWait(t, observer, key, false, 1)
+			awaitSweeps(t, 2)
+			require.EqualValues(t, 1, advisoryRows(t, observer, key, false), "a waiter holding up nothing was cancelled")
+			ownCancel()
+			require.ErrorIs(t, doneWithin(t, ownWaiter, "this lock's blocking waiter").err, context.Canceled)
+			advisoryWait(t, observer, key, false, 0)
+
+			// Now build. The build waits for the decoy's blocking waiter, which is not this
+			// holder's to cancel: after sweeps that ran during that wait, it still waits.
+			releaseOnce.Do(func() { close(release) })
+			awaitSnapshotWait(t, observer)
+			awaitSweeps(t, 2)
+			require.EqualValues(t, 1, advisoryRows(t, observer, otherKey, false), "a waiter for another lock was cancelled")
 			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
+			case r := <-held:
+				t.Fatalf("the build finished while a waiter it must wait for still waited: %v", r.err)
+			default:
 			}
-			_, err := builder.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX CONCURRENTLY ix_probe ON %q.probe_rows (v)`, area))
-			return err
+
+			// The decoy's holder lets go: its waiter's statement ends and the build completes.
+			_, err = otherHolder.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", otherKey)
+			require.NoError(t, err)
+			require.NoError(t, doneWithin(t, otherWaiter, "the decoy lock's waiter").err)
+			require.NoError(t, doneWithin(t, held, "the holder's build").err)
+			requireValidProbeIndex(t, observer, area)
+		})
+	}
+}
+
+// Two pods of an EARLIER release deadlocked during a rollout: one holds the migration lock and
+// builds an index, the other waits for that lock the blocking way and holds the build up. Neither
+// ever sweeps. A migrator of this release starting beside them can only wait, and its wait must
+// break the cycle: it cancels the old waiter, the build finishes, and it then gets the lock.
+func TestWaiterBreaksCycleBetweenTwoEarlierReleasePods(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	a, _, observer, key, area := advisoryStartup(t, func(tx *gorm.DB) error { return nil })
+	createProbeTable(t, observer, area)
+
+	holder, builderConn := pinnedConn(t), pinnedConn(t)
+	_, err := holder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
+	require.NoError(t, err)
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = holder.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
+		}
+	}()
+	oldWaiter := blockingWaiter(t, ctx, key)
+	advisoryWait(t, observer, key, false, 1)
+	build := advisoryRun(t, func() advisoryResult {
+		_, err := builderConn.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX CONCURRENTLY ix_probe ON %q.probe_rows (v)`, area))
+		return advisoryResult{err: err}
+	})
+	awaitSnapshotWait(t, observer)
+
+	// The two old pods are stuck. A migrator of this release arrives and waits for the lock.
+	newcomer := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
+
+	requireQueryCanceled(t, doneWithin(t, oldWaiter, "the earlier release's waiter").err, "the earlier release's waiter")
+	require.NoError(t, doneWithin(t, build, "the earlier holder's index build").err,
+		"the waiter of this release must break the cycle between the two older pods")
+	requireValidProbeIndex(t, observer, area)
+	_, err = holder.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", key)
+	require.NoError(t, err)
+	unlocked = true
+	require.NoError(t, doneWithin(t, newcomer, "the migrator of this release").err)
+}
+
+// The lock's session ends while fn still runs (here a terminated backend; in production a
+// failover or a dropped connection). Postgres releases the lock, so a peer could take it; the
+// guard must cancel fn's context with ErrAdvisoryLockLost, and the call must fail with it.
+func TestWithAdvisoryLockCancelsWorkWhenTheLockSessionEnds(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	a := &RdbManager{Database: advisoryPool(t)}
+	observer := advisoryPool(t)
+	key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
+	entered := make(chan struct{})
+	cause := make(chan error, 1)
+	held := advisoryRun(t, func() advisoryResult {
+		return advisoryResult{err: a.WithAdvisoryLock(ctx, key, func(ctx context.Context) error {
+			close(entered)
+			<-ctx.Done()
+			cause <- context.Cause(ctx)
+			return ctx.Err()
 		})}
 	})
 	advisoryEntered(t, entered)
-	// A blocking waiter for THIS lock while the holder builds nothing: it holds up no one, so
-	// several sweeps must leave it waiting. The test then ends its wait itself.
-	ownCtx, ownCancel := context.WithCancel(ctx)
-	defer ownCancel()
-	ownWaiterConn := pinnedConn(t)
-	ownWaiter := advisoryRun(t, func() advisoryResult {
-		_, err := ownWaiterConn.ExecContext(ownCtx, "SELECT pg_advisory_lock($1)", key)
-		return advisoryResult{err: err}
-	})
-	advisoryWait(t, observer, key, false, 1)
-	time.Sleep(3 * advisorySweepInterval)
-	require.EqualValues(t, 1, advisoryRows(t, observer, key, false), "a waiter holding up nothing was cancelled")
-	ownCancel()
-	require.ErrorIs(t, doneWithin(t, ownWaiter, "this lock's blocking waiter").err, context.Canceled)
-	advisoryWait(t, observer, key, false, 0)
+	var terminated bool
+	require.NoError(t, observer.Raw(`SELECT pg_terminate_backend(pid) FROM pg_locks
+ WHERE locktype = 'advisory' AND granted AND objsubid = 1
+ AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295)`,
+		key, key).Scan(&terminated).Error)
+	require.True(t, terminated, "premise: the lock's session was terminated")
 
-	// Now build. The build waits for the other lock's blocking waiter, which is not this
-	// holder's to cancel: it must still be waiting, and the build with it, after several sweeps.
-	releaseOnce.Do(func() { close(release) })
-	time.Sleep(3 * advisorySweepInterval)
-	require.EqualValues(t, 1, advisoryRows(t, observer, otherKey, false), "a waiter for another lock was cancelled")
+	err := doneWithin(t, held, "the guarded work").err
+	require.ErrorIs(t, err, ErrAdvisoryLockLost, "the call must fail when its lock was lost")
 	select {
-	case r := <-held:
-		t.Fatalf("the build finished while a waiter it must wait for still waited: %v", r.err)
+	case c := <-cause:
+		require.ErrorIs(t, c, ErrAdvisoryLockLost, "fn's context must be cancelled because the lock was lost")
 	default:
+		t.Fatal("fn's context was never cancelled")
 	}
+	// A peer can take the lock now, and fn is no longer running beside it.
+	ran, err := (&RdbManager{Database: advisoryPool(t)}).TryAdvisoryLock(ctx, key, func() error { return nil })
+	require.NoError(t, err)
+	require.True(t, ran)
+}
 
-	// The other lock's holder lets go: its waiter's statement ends and the build completes.
-	_, err = otherHolder.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", otherKey)
-	require.NoError(t, err)
-	require.NoError(t, doneWithin(t, otherWaiter, "the other lock's waiter").err)
-	require.NoError(t, doneWithin(t, held, "the holder's build").err)
-	requireValidProbeIndex(t, observer, area)
-	_, err = otherWaiterConn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", otherKey)
-	require.NoError(t, err)
+// An unlock the server does not confirm must not hand a session that may still hold the lock
+// back to the pool: the connection is discarded, which ends the session and its lock.
+func TestWithAdvisoryLockDiscardsAConnectionWhoseUnlockFailed(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	db := advisoryPool(t)
+	a := &RdbManager{Database: db}
+	observer := advisoryPool(t)
+	key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
+	saved := releaseAdvisoryLock
+	t.Cleanup(func() { releaseAdvisoryLock = saved })
+	releaseAdvisoryLock = func(*sql.Conn, int64) (bool, error) { return false, errors.New("planted: unlock refused") }
+
+	require.NoError(t, a.WithAdvisoryLock(ctx, key, func(context.Context) error { return nil }))
+	// The pool keeps idle connections, so a kept connection would still hold the lock here.
+	require.Eventually(t, func() bool { return advisoryRows(t, observer, key, true) == 0 },
+		5*time.Second, 10*time.Millisecond, "the session whose unlock failed went back to the pool holding the lock")
+}
+
+// The migration chain runs on the lock-guarded context: when the lock's session ends mid-chain,
+// the statement in flight is cancelled at once, not left to run beside a peer that took the lock.
+func TestMigrationChainStopsWhenItsLockIsLost(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	entered := make(chan struct{})
+	var once sync.Once
+	a, _, observer, key, _ := advisoryStartup(t, func(tx *gorm.DB) error {
+		once.Do(func() { close(entered) })
+		return tx.Exec("SELECT pg_sleep(60)").Error
+	})
+	first := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
+	advisoryEntered(t, entered)
+	var terminated bool
+	require.NoError(t, observer.Raw(`SELECT pg_terminate_backend(pid) FROM pg_locks
+ WHERE locktype = 'advisory' AND granted AND objsubid = 1
+ AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295)`,
+		key, key).Scan(&terminated).Error)
+	require.True(t, terminated, "premise: the lock's session was terminated")
+	start := time.Now()
+	err := doneWithin(t, first, "the migrator that lost its lock").err
+	require.ErrorIs(t, err, ErrAdvisoryLockLost)
+	require.Less(t, time.Since(start), 3*advisorySweepInterval+2*time.Second,
+		"the chain's statement must be cancelled when the lock is lost, not run to its end")
 }

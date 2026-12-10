@@ -46,6 +46,11 @@ var rawSQLAllowList = []siteEntry{
 		Why: "cfg.Schema is a *graphql.Schema: this Exec runs each mutation as a GraphQL document through the " +
 			"service's resolvers (the write-surface walk), not SQL",
 	},
+	{
+		Path: "backend/core/rdb/advisory_wait.go", Func: "discardConn", Count: 1,
+		Why: "database/sql's Conn.Raw, not gorm's: it runs no SQL. The callback returns driver.ErrBadConn " +
+			"so the pool closes the physical connection, ending a session that may still hold an advisory lock",
+	},
 
 	// --- ddl-catalog ---
 	{

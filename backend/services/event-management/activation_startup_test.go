@@ -205,6 +205,8 @@ func eventStoreResult(query string) eventStoreReply {
 	case strings.HasPrefix(sql, "select pg_try_advisory_lock("):
 		// The migration and reconcile locks are taken by polling; the stub is never contended.
 		return eventStoreReply{column: "pg_try_advisory_lock", value: "true"}
+	case strings.HasPrefix(sql, "select pg_advisory_unlock("):
+		return eventStoreReply{column: "pg_advisory_unlock", value: "true"}
 	case strings.HasPrefix(sql, "select generation") && strings.Contains(sql, "analytics_surface_generation"):
 		return eventStoreReply{column: "generation", value: strconv.Itoa(model.AnalyticsSurfaceGeneration + 1)}
 	case strings.HasPrefix(sql, "select"):
