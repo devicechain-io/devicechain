@@ -45,3 +45,10 @@ func SetResponseCookie(ctx context.Context, c *http.Cookie) bool {
 	s.header.Add("Set-Cookie", v)
 	return true
 }
+
+// CanSetResponseCookie reports whether ctx's request has an HTTP response a cookie can be set
+// on, for a resolver that must know before it does anything the cookie would be needed for.
+func CanSetResponseCookie(ctx context.Context) bool {
+	s, _ := ctx.Value(contextResponseCookiesKey).(*responseCookies)
+	return s != nil
+}

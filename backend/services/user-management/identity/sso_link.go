@@ -134,6 +134,9 @@ var (
 type SsoLinkReauth struct {
 	Password string
 	MfaCode  string
+	// PasswordGiven is whether the request carried a password at all: one given, even empty,
+	// is checked.
+	PasswordGiven bool
 }
 
 // The cookie that binds a link to the browser that began it. beginSsoLink sets it on its own
@@ -374,28 +377,42 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 	}
 	// Last of the checks, so a request refused for another reason spends no password compare.
 	stepUp := false
-	if id.PasswordFromInvitation || reauth.Password != "" {
+	if id.PasswordFromInvitation || reauth.PasswordGiven || reauth.Password != "" {
 		if err := m.linkStepUp(ctx, id, reauth, source); err != nil {
 			return nil, err
 		}
 		stepUp = true
 	}
+	// A request with no response to carry the cookie (a websocket, a call outside a handler)
+	// is refused before anything is written: a link it began could never complete.
+	if !gqlcore.CanSetResponseCookie(ctx) {
+		log.Error().Msg("beginSsoLink has no response to bind the browser with; refusing.")
+		return nil, ErrSsoUnavailable
+	}
 	secret, err := randomKey()
 	if err != nil {
 		return nil, ErrSsoUnavailable
 	}
+	sum := sha256.Sum256([]byte(secret))
+	begun, err := m.beginWithState(ctx, conn, ssoState{
+		Kind: ssoKindLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), StepUp: stepUp,
+	})
+	if err != nil {
+		// No cookie for a begin that wrote no state: it would replace the binding of a link
+		// this browser already has under way.
+		return nil, err
+	}
+	// The cookie only once its state is written. Should it still be refused, the state is
+	// left to expire: no return can complete it.
 	if !gqlcore.SetResponseCookie(ctx, &http.Cookie{
 		Name: m.SsoLinkCookieName(), Value: secret, Path: "/", MaxAge: int(SsoStateTTL.Seconds()),
 		HttpOnly: true, Secure: m.ssoLinkCookieSecure(), SameSite: http.SameSiteLaxMode,
 	}) {
-		log.Error().Msg("beginSsoLink has no response to bind the browser with; refusing.")
+		log.Error().Msg("beginSsoLink could not set the browser binding cookie; refusing.")
 		return nil, ErrSsoUnavailable
 	}
-	sum := sha256.Sum256([]byte(secret))
-	return m.beginWithState(ctx, conn, ssoState{
-		Kind: ssoKindLink, ReturnTo: checked, LinkSession: subject.SessionID, LinkEmail: id.Email,
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), StepUp: stepUp,
-	})
+	return begun, nil
 }
 
 // linkStepUp is the fresh sign-in a link needs from an identity whose password was set by
@@ -407,6 +424,9 @@ func (m *Manager) BeginSsoLink(ctx context.Context, identityToken, returnTo stri
 // refusal, ErrSsoLinkStepUpFailed; a throttle or an unavailable store passes through.
 func (m *Manager) linkStepUp(ctx context.Context, id *iam.Identity, reauth SsoLinkReauth, source string) error {
 	if reauth.Password == "" {
+		if reauth.PasswordGiven {
+			return ErrSsoLinkStepUpFailed
+		}
 		return ErrSsoLinkStepUpRequired
 	}
 	_, err := m.iam.ActiveMfaFactorFor(ctx, id.ID)

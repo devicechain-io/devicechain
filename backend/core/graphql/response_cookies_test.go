@@ -17,9 +17,11 @@ import (
 func TestSetResponseCookieNeedsAResponse(t *testing.T) {
 	c := &http.Cookie{Name: "k", Value: "v", Path: "/", HttpOnly: true}
 	require.False(t, SetResponseCookie(context.Background(), c), "no response to set it on")
+	require.False(t, CanSetResponseCookie(context.Background()))
 
 	h := http.Header{}
 	ctx := WithResponseCookies(context.Background(), h)
+	require.True(t, CanSetResponseCookie(ctx))
 	require.False(t, SetResponseCookie(ctx, nil))
 	require.False(t, SetResponseCookie(ctx, &http.Cookie{Name: "bad name", Value: "v"}), "an invalid cookie is not set")
 	require.Empty(t, h.Values("Set-Cookie"))

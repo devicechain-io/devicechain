@@ -431,6 +431,7 @@ func TestBeginSsoLinkOverTheWire(t *testing.T) {
 	require.True(t, bound.Secure)
 	require.Equal(t, "/", bound.Path)
 	require.Equal(t, http.SameSiteLaxMode, bound.SameSite)
+	require.Empty(t, bound.Domain, "a __Host- cookie with a Domain is discarded by the browser")
 	q := returnIn(nil, r, "sub-lee", lee)
 	require.Equal(t, "link_browser_mismatch", q.Get("error"), "%v", q)
 	require.Empty(t, q.Get("linked"))

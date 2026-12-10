@@ -196,7 +196,7 @@ func (r *SchemaResolver) BeginSsoLink(ctx context.Context, args struct {
 }) (*SsoBeginResolver, error) {
 	var reauth identity.SsoLinkReauth
 	if args.Password != nil {
-		reauth.Password = *args.Password
+		reauth.Password, reauth.PasswordGiven = *args.Password, true
 	}
 	if args.MfaCode != nil {
 		reauth.MfaCode = *args.MfaCode

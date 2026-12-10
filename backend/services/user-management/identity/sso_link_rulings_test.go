@@ -15,8 +15,10 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
 	"github.com/devicechain-io/dc-user-management/iam"
+	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -296,4 +298,46 @@ func TestInvitationPasswordLinkWithoutAStepUpIsRefusedAtTheReturn(t *testing.T) 
 		e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkStepUp)
 		require.Nil(t, e.linkOf(t, linkedEmail))
 	})
+}
+
+// refusingCreateKV fails every state write, as a full or unreachable bucket would.
+type refusingCreateKV struct{ nats.KeyValue }
+
+func (refusingCreateKV) Create(string, []byte) (uint64, error) {
+	return 0, nats.ErrKeyValueConfigRequired
+}
+
+// A begin that wrote no state sets no cookie: it would replace the binding of a link this
+// browser already has under way, which then could not complete.
+func TestAFailedLinkBeginLeavesTheBrowsersBindingAlone(t *testing.T) {
+	for name, fail := range map[string]bool{"control": false, "state write fails": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			ctx := context.Background()
+			e.createMember(t, linkedEmail, "pw-1")
+			token := e.passwordSignIn(t, linkedEmail, "pw-1")
+			if fail {
+				e.m.ssoStateKV = refusingCreateKV{e.m.ssoStateKV}
+			}
+			h := http.Header{}
+			_, err := e.m.BeginSsoLink(dcgraphql.WithResponseCookies(ctx, h), token, ssoTestReturnTo, SsoLinkReauth{}, e.source())
+			if !fail {
+				require.NoError(t, err)
+				require.Len(t, h.Values("Set-Cookie"), 1, "control: a begin sets its cookie")
+				return
+			}
+			require.Error(t, err)
+			require.Empty(t, h.Values("Set-Cookie"), "a begin that wrote no state replaced the browser's cookie")
+		})
+	}
+}
+
+// A password given is checked, even an empty one: it is not taken for one left out.
+func TestAnEmptyPasswordGivenIsChecked(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	_, err := e.beginLink(ctx, token, SsoLinkReauth{PasswordGiven: true})
+	require.ErrorIs(t, err, ErrSsoLinkStepUpFailed)
 }
