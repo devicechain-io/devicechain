@@ -73,6 +73,10 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
 | `/api/device-management/admin/graphql` | 批量变更证据签发者：初始化它并发布其公开信任文档（Preview） |
 
+每个 `tenantEventUsage` 请求都从同一个数据库快照读取每日总量和 `complete`。`complete=true` 表示 24 个小时汇总均已定稿；在其所属小时定稿之后才存储的事件不计入。
+
+车队管理器的服务令牌可以在 `/api/user-management/admin/graphql` 上调用一个操作：`identitySessionStanding`（预览）。它接受 1 到 10 个 `principal` 与 `sid` 对，为每对返回 `qualifies`，对符合条件的登录还返回身份的 `incarnation`。登录仅在仍处于打开状态且属于当前已启用的身份时才符合条件；空的或格式错误的 `sid` 不符合。超级用户、身份令牌及其他任何调用方都会被拒绝，车队管理器的令牌在管理端点上仅限于这一个查询。
+
 数据平面服务使用**基于能力的授权**：每个解析器检查调用者租户令牌携带的特定权限，例如 `device:write`。
 部分权限可能与直觉不同：
 

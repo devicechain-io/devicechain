@@ -29,7 +29,7 @@ func newUsageCommand() *cobra.Command {
 		Use:   "export",
 		Short: "Export daily tenant event usage as CSV or JSON",
 		Long: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. The default roster includes every registered tenant, including disabled
+range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
 when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee

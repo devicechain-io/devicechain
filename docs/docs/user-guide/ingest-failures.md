@@ -69,7 +69,7 @@ These records are not dead letters. An ingest failure is an event refused at the
 
 ## Failed-event replay Preview {#replay}
 
-The failed-event replay Preview is unavailable in v1.13 and is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
+Failed-event replay remains unavailable in v1.15, including `dcctl` dry runs and GraphQL replay requests. The release's replay manifest artifacts do not activate it. Leave `infrastructure.messaging.failedEventReplay` and the reserved chart value `failedEventReplayEnabled` false or unset; `dcctl` and the chart refuse to enable them. It is planned for a later release. Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
 
 ## Related {#related}
 

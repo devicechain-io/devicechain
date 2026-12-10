@@ -330,6 +330,16 @@ kubectl --context <kube-context> get instance <id> -o yaml
 - CRD 通过验证表达式携带规则，因此 API 服务器会拒绝用 `kubectl` 进行的手动编辑。
 - `dcctl` 写入前，会将同样的字段与集群内已有声明比较。
 
+### 恢复策略引用 {#recovery-references}
+
+`core.devicechain.io/v1` 以预览形式与 `v1beta1` 一同提供服务，`v1beta1` 仍是存储版本。两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
+
+### 提供方清单与纳管规划（预览）{#provider-inventory}
+
+项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。纳管规划能够理解 Instance 所记录的版本（当它是该提供方构建所基于的版本时）以及上一版本的目录（`v1.14.0`）。该预览不提供可执行的操作。
+
+请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
+
 ### 读取 OPERATION 列 {#phase}
 
 `kubectl get instances` 打印 **OPERATION** 列，其值来自声明的 `core.devicechain.io/phase` 注解。`dcctl instances list` 读取同一注解，并在 STATUS 列中用文字显示。该命令仅在引导实例的机器上工作，依据该机器的本地记录。

@@ -69,7 +69,7 @@ Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado 
 
 ## Vista previa de la reproducción de eventos fallidos {#replay}
 
-La vista previa de la reproducción de eventos fallidos no está disponible en v1.13 y está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
+La reproducción de eventos fallidos sigue sin estar disponible en v1.15, incluidas las ejecuciones de prueba de `dcctl` y las solicitudes GraphQL de reproducción. Los artefactos del manifiesto de reproducción de la versión no la activan. Deja `infrastructure.messaging.failedEventReplay` y el valor reservado del chart `failedEventReplayEnabled` en false o sin definir; `dcctl` y el chart se niegan a habilitarlos. Está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
 
 ## Relacionado {#related}
 

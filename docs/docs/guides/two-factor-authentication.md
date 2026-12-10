@@ -159,6 +159,8 @@ The counters behind them are `devicechain_usermanagement_mfa_verifications_total
 
 ### What the audit journal records {#audit}
 
+A recovery code accepted to re-authenticate inside a session (to link a single sign-on account, replace recovery codes, or remove the authenticator) records `mfa_recovery_code_used` with the label `reauth`. A recovery code used to sign in records the same event without that label.
+
 The sign-in service records `mfa_challenged` when a password was right and a code is needed, `mfa_failed` for a code that was checked and refused, `mfa_locked` for the attempt that armed the account-wide lock, `mfa_enrolled`, `mfa_disabled`, `mfa_reset` (with who did it), `mfa_recovery_code_used`, `mfa_recovery_codes_regenerated`, `mfa_enforcement_bypassed` and `tenant_mfa_required_changed`. Preview in-session verification records `step_up` on success and shares the sign-in failure and lock events; it requires the caller's access and refresh tokens rather than another password check. An attempt refused by a lock is counted and not written, so someone holding a password cannot drive writes to the journal. No row ever holds a code, a secret or a challenge.
 
 **The `login` row changed meaning.** It is now written when a sign-in **completes**, not when the password is accepted, and it says how: `pwd`, `pwd+otp` or `pwd+recovery`. For an account with a second factor, the password step is the `mfa_challenged` row, and a `login` row appears only after the code is accepted.
