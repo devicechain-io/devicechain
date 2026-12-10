@@ -62,7 +62,7 @@ func TestIdentitySessionStandingGate(t *testing.T) {
 	e := newStandingEnv(t)
 	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
 	vars := map[string]any{"sessions": sessionVars([2]string{e.email, e.live}, [2]string{e.email, e.stale}, [2]string{e.email, ""})}
-	for _, name := range []string{"fleet manager", "superuser identity", "other service", "other service, same grant", "agent service", "missing authority", "super-authority only", "scoped service", "no claims"} {
+	for _, name := range []string{"fleet manager", "superuser identity", "identity named fleet-manager", "other service", "other service, same grant", "agent service", "missing authority", "super-authority only", "scoped service", "no claims"} {
 		t.Run(name, func(t *testing.T) {
 			claims := fleetStandingClaims()
 			switch name {
@@ -70,6 +70,9 @@ func TestIdentitySessionStandingGate(t *testing.T) {
 				claims.TokenType = auth.TokenTypeIdentity
 				claims.Subject = "root@example.invalid"
 				claims.Authorities = []string{string(auth.AuthorityAll)}
+			case "identity named fleet-manager":
+				// A person's token whose subject and authorities match: only the token type differs.
+				claims.TokenType = auth.TokenTypeIdentity
 			case "other service":
 				claims.Subject = "device-management"
 				claims.Authorities = []string{string(auth.TenantRead)}

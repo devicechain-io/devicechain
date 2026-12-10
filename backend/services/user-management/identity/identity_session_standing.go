@@ -81,6 +81,8 @@ func (m *Manager) identitySessionQualifies(ctx context.Context, s IdentitySessio
 		return "", nil
 	case err != nil:
 		return "", err
+	// The lookup is an exact match today; the comparison keeps that so under a collation
+	// that is not, since the sign-in record names the stored email.
 	case !id.Enabled || id.Email != s.Principal:
 		return "", nil
 	}

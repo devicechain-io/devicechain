@@ -3,7 +3,10 @@
 
 package auth
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Authority is an atomic, capability-style permission of the form
 // "resource:action" (e.g. "device:write"). Authorization is capability-based
@@ -621,10 +624,23 @@ func ValidAuthority(s string) bool {
 	return ok
 }
 
+// reservedServiceAuthorities are known only to service tokens: no role grants them, and the
+// mint ceiling limits which caller may name each one.
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding}
+
+// ReservedServiceAuthorities returns the authorities reserved to service tokens.
+func ReservedServiceAuthorities() []string {
+	out := make([]string, len(reservedServiceAuthorities))
+	for i, a := range reservedServiceAuthorities {
+		out[i] = string(a)
+	}
+	return out
+}
+
 // ValidServiceAuthority includes capabilities reserved to inter-service tokens.
 // The mint ceiling separately limits which caller may name each capability.
 func ValidServiceAuthority(s string) bool {
-	return Authority(s) == MemberVerify || Authority(s) == ShareLinkRead || Authority(s) == IdentitySessionStanding || ValidAuthority(s)
+	return slices.Contains(reservedServiceAuthorities, Authority(s)) || ValidAuthority(s)
 }
 
 // TiersOf returns the set of tiers an authority belongs to. It reports ok=false for
