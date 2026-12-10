@@ -5,7 +5,6 @@ package rdb
 
 import (
 	"context"
-	"database/sql/driver"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -445,9 +444,12 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// migration.
 	if err := acquireAdvisoryLock(ctx, conn, key); err != nil {
 		// A cancel can land after the server granted the lock and before the answer was
-		// read, so this session may hold it. Discard the connection rather than return it
-		// to the pool: its session ends, and so does any lock it holds.
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		// read, so this session may hold it. Release it before the connection returns to the
+		// pool; on a session that does not hold it the unlock is a harmless no-op, and on a
+		// broken one the driver discards the connection, which ends the session and its lock.
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
 		return fmt.Errorf("acquire advisory lock: %w", err)
 	}
 	// Release on the same session before the connection returns to the pool, so a
