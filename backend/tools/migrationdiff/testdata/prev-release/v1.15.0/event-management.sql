@@ -20,6 +20,18 @@ ALTER TABLE ONLY "event-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY "event-management".replay_budgets
  ADD CONSTRAINT replay_budgets_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".replay_coverage_inventories
+ ADD CONSTRAINT replay_coverage_inventories_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".replay_coverage_owners
+ ADD CONSTRAINT replay_coverage_owners_pkey PRIMARY KEY (tenant_id, owner);
+ALTER TABLE ONLY "event-management".replay_coverage_proofs
+ ADD CONSTRAINT replay_coverage_proofs_pkey PRIMARY KEY (tenant_id, owner, route_key);
+ALTER TABLE ONLY "event-management".replay_coverage_replica_routes
+ ADD CONSTRAINT replay_coverage_replica_routes_pkey PRIMARY KEY (tenant_id, owner, replica, route_key, hooked);
+ALTER TABLE ONLY "event-management".replay_coverage_replicas
+ ADD CONSTRAINT replay_coverage_replicas_pkey PRIMARY KEY (tenant_id, owner, replica);
+ALTER TABLE ONLY "event-management".replay_coverage_routes
+ ADD CONSTRAINT replay_coverage_routes_pkey PRIMARY KEY (tenant_id, owner, route_key);
 ALTER TABLE ONLY "event-management".replay_cutoffs
  ADD CONSTRAINT replay_cutoffs_pkey PRIMARY KEY (route, generation);
 ALTER TABLE ONLY "event-management".replay_items
@@ -69,6 +81,8 @@ CREATE INDEX idx_events_tenant_device_time ON "event-management".events USING bt
 CREATE INDEX idx_failed_event_records_device ON "event-management".failed_event_records USING btree (tenant_id, device_token, reason, occurred_time DESC);
 CREATE INDEX idx_failed_event_records_tenant_time ON "event-management".failed_event_records USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_measurement_tenant_device_name_time ON "event-management".measurement_events USING btree (tenant_id, device_token, name, occurred_time DESC);
+CREATE INDEX idx_replay_coverage_proofs_stream ON "event-management".replay_coverage_proofs USING btree (tenant_id, stream);
+CREATE INDEX idx_replay_coverage_replica_routes_route ON "event-management".replay_coverage_replica_routes USING btree (tenant_id, owner, route_key);
 CREATE INDEX idx_replay_items_pending ON "event-management".replay_items USING btree (tenant_id, claim_until) WHERE (status = 'PENDING'::text);
 CREATE INDEX idx_replay_items_recovered ON "event-management".replay_items USING btree (tenant_id, failure_id) WHERE (status = ANY (ARRAY['REPLAYED'::text, 'DUPLICATE'::text]));
 CREATE INDEX idx_replay_quota_reservations_closed ON "event-management".replay_quota_reservations USING btree (closed_at) WHERE (state = 'CLOSED'::text);
@@ -265,6 +279,61 @@ CREATE TABLE "event-management".replay_budgets (
  admission_tokens double precision,
  dry_run_at timestamp with time zone,
  dry_run_tokens double precision
+);
+CREATE TABLE "event-management".replay_coverage_inventories (
+ tenant_id character varying(128) NOT NULL,
+ revision bigint NOT NULL,
+ updated_at timestamp with time zone NOT NULL,
+ CONSTRAINT replay_coverage_inventories_revision CHECK ((revision >= 0))
+);
+CREATE TABLE "event-management".replay_coverage_owners (
+ tenant_id character varying(128) NOT NULL,
+ owner character varying(64) NOT NULL,
+ revision bigint NOT NULL,
+ taken_at timestamp with time zone NOT NULL
+);
+CREATE TABLE "event-management".replay_coverage_proofs (
+ tenant_id character varying(128) NOT NULL,
+ owner character varying(64) NOT NULL,
+ route_key character varying(200) NOT NULL,
+ stream character varying(200) NOT NULL,
+ stream_generation bigint NOT NULL,
+ accounting_generation bigint NOT NULL,
+ source_holder character varying(200) NOT NULL,
+ first_sequence bigint NOT NULL,
+ revision bigint NOT NULL,
+ attested_at timestamp with time zone NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ CONSTRAINT replay_coverage_proofs_positive CHECK (((stream_generation > 0) AND (accounting_generation > 0) AND (first_sequence > 0) AND (revision > 0)))
+);
+CREATE TABLE "event-management".replay_coverage_replica_routes (
+ tenant_id character varying(128) NOT NULL,
+ owner character varying(64) NOT NULL,
+ replica character varying(200) NOT NULL,
+ route_key character varying(200) NOT NULL,
+ class character varying(64) NOT NULL,
+ bypassable boolean NOT NULL,
+ hooked boolean DEFAULT false NOT NULL,
+ binding character varying(200) DEFAULT ''::character varying NOT NULL
+);
+CREATE TABLE "event-management".replay_coverage_replicas (
+ tenant_id character varying(128) NOT NULL,
+ owner character varying(64) NOT NULL,
+ replica character varying(200) NOT NULL,
+ incarnation bigint NOT NULL,
+ revision bigint NOT NULL,
+ taken_at timestamp with time zone NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ CONSTRAINT replay_coverage_replicas_positive CHECK (((incarnation > 0) AND (revision > 0)))
+);
+CREATE TABLE "event-management".replay_coverage_routes (
+ tenant_id character varying(128) NOT NULL,
+ owner character varying(64) NOT NULL,
+ route_key character varying(200) NOT NULL,
+ class character varying(64) NOT NULL,
+ bypassable boolean NOT NULL,
+ declared_at timestamp with time zone NOT NULL,
+ binding character varying(200) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "event-management".replay_cutoffs (
  route text NOT NULL,

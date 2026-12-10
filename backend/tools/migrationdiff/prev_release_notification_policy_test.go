@@ -15,10 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: 937e94a0f1acb3b27b034864fdea25aa7ab89a91 (v1.14.0).
-// SNAPSHOT v1.14.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
+// Source commit: 87fb2ee62f123d812927664836258f7a4b529fc8 (v1.15.0).
+// SNAPSHOT v1.15.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
 // without its Rules association. The embedded gorm.Model (gorm v1.31.2) and TenantScoped,
-// TokenReference, NamedEntity and MetadataEntity from v1.14.0:backend/core/rdb/model.go are
+// TokenReference, NamedEntity and MetadataEntity from v1.15.0:backend/core/rdb/model.go are
 // expanded by hand. Never replace this with a live service model or a live embedded base.
 type notificationPolicyPrev struct {
 	ID                       uint `gorm:"primarykey"`
@@ -46,7 +46,7 @@ func (notificationPolicyPrev) TableName() string {
 	return "notification-management.notification_policies"
 }
 
-// A v1.14 notification-management pod keeps creating, saving, reading and hard-deleting
+// A v1.15 notification-management pod keeps creating, saving, reading and hard-deleting
 // policies on a table that has the nullable device_type_token_v2 bridge column: its
 // writes omit the column, which stays NULL, and its whole-row Save leaves a value a newer
 // pod wrote there alone.
@@ -65,7 +65,7 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 		return v
 	}
 
-	// v1.14 api_policies.go CreateNotificationPolicy: tx.Create(policy).
+	// v1.15 api_policies.go CreateNotificationPolicy: tx.Create(policy).
 	policy := &notificationPolicyPrev{
 		TenantId: tenant, Token: "scoped", Name: sql.NullString{String: "Scoped", Valid: true},
 		DeviceTypeToken: sql.NullString{String: "thermostat", Valid: true}, Enabled: true,
@@ -76,7 +76,7 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	require.NoError(t, tx.Create(wide).Error)
 	require.False(t, bridge("tenant-wide").Valid)
 
-	// A newer pod fills the bridge; v1.14's whole-row Save (UpdateNotificationPolicy:
+	// A newer pod fills the bridge; v1.15's whole-row Save (UpdateNotificationPolicy:
 	// Omit("Rules").Save(policy)) names only the columns it knows.
 	require.NoError(t, tx.Exec(`UPDATE "notification-management".notification_policies
 		SET device_type_token_v2 = device_type_token WHERE tenant_id = ? AND token = 'scoped'`, tenant).Error)
@@ -93,7 +93,7 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	require.Equal(t, int64(60), got[0].ThrottleSeconds.Int64)
 	require.False(t, got[1].DeviceTypeToken.Valid)
 
-	// v1.14 DeleteNotificationPolicy: a hard delete by token.
+	// v1.15 DeleteNotificationPolicy: a hard delete by token.
 	require.NoError(t, tx.Unscoped().Where("tenant_id = ? AND token = ?", tenant, "scoped").
 		Delete(&notificationPolicyPrev{}).Error)
 	var left int64

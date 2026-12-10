@@ -195,7 +195,8 @@ CREATE TABLE "notification-management".notification_policies (
  quiet_hours_slots jsonb,
  quiet_hours_bypass_severity character varying(16),
  notify_on_clear boolean DEFAULT false NOT NULL,
- notify_on_clear_since timestamp with time zone
+ notify_on_clear_since timestamp with time zone,
+ device_type_token_v2 character varying(128)
 );
 CREATE TABLE "notification-management".notification_rules (
  id bigint NOT NULL,

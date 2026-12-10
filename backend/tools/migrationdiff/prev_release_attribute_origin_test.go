@@ -14,9 +14,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Source commit: 937e94a0f1acb3b27b034864fdea25aa7ab89a91 (v1.14.0).
-// SNAPSHOT v1.14.0:backend/services/device-management/model/api_attribute_generation.go
-// AttributeGeneration, as the v1.14 bump writes it: with the origin columns (class, writer and the
+// Source commit: 87fb2ee62f123d812927664836258f7a4b529fc8 (v1.15.0).
+// SNAPSHOT v1.15.0:backend/services/device-management/model/api_attribute_generation.go
+// AttributeGeneration, as the v1.15 bump writes it: with the origin columns (class, writer and the
 // generation they were written for). Never replace this with the live model.
 type attributeGenerationPrev struct {
 	ID               uint   `gorm:"primaryKey"`
@@ -35,9 +35,9 @@ func (attributeGenerationPrev) TableName() string {
 	return "device-management.entity_attribute_generations"
 }
 
-// TestPrevReleaseAttributeBumpWritesItsOwnOrigin: during a rolling upgrade a v1.14 pod bumps a head
-// the current release (or an earlier v1.14 pod) stamped. Its upsert writes the origin on the insert
-// and on the conflict arm alike (v1.14.0:backend/services/device-management/model/api_attribute_generation.go bumpAttributeGenerationTx): a stamped bump sets the class,
+// TestPrevReleaseAttributeBumpWritesItsOwnOrigin: during a rolling upgrade a v1.15 pod bumps a head
+// the current release (or an earlier v1.15 pod) stamped. Its upsert writes the origin on the insert
+// and on the conflict arm alike (v1.15.0:backend/services/device-management/model/api_attribute_generation.go bumpAttributeGenerationTx): a stamped bump sets the class,
 // writer and origin_generation = the new generation, and an UNSTAMPED bump sets all three NULL
 // explicitly, so a head it moved never keeps the class of the value it replaced.
 //
@@ -50,7 +50,7 @@ func TestPrevReleaseAttributeBumpWritesItsOwnOrigin(t *testing.T) {
 	defer tx.Rollback()
 	const tenant = "prev-release-attribute-origin"
 
-	// The v1.14 bump, exactly as that release's gorm upsert sends it (nil class = unstamped).
+	// The v1.15 bump, exactly as that release's gorm upsert sends it (nil class = unstamped).
 	bump := func(key, class, writer string) int64 {
 		t.Helper()
 		var next int64
