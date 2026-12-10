@@ -47,7 +47,11 @@ type NotificationPolicy struct {
 	rdb.NamedEntity
 	rdb.MetadataEntity
 
-	DeviceTypeToken sql.NullString
+	// DeviceTypeToken is stored in device_type_token_v2. TODO(next MAJOR release): the legacy
+	// device_type_token column, its index, the sync_policy_device_type_token trigger and its
+	// function stay only because older pods still write the column during a rolling upgrade;
+	// drop them together in one appended migration (expand/contract).
+	DeviceTypeToken sql.NullString `gorm:"column:device_type_token_v2"`
 	ThrottleSeconds sql.NullInt64
 	Enabled         bool
 
@@ -191,14 +195,10 @@ type NotificationPolicyCreateRequest struct {
 // keeps the field, and keeps the refusal, because that is where an operator meets the
 // limitation and reads the explanation.
 //
-// On UPDATE the field would have no reachable meaning at all. Every stored policy's
-// device_type_token is NULL — the create path is the only way one is written, and it
-// refuses anything else — so a value is refused, and a null clears a column that is
-// already null. A field whose only accepted request is a no-op is not a field, and
-// leaving it here would mean declaring it to the partial-update harness with a seeded
-// value no create path can produce. When the cross-service originator→device-type
-// resolution lands, this field comes back here alongside the dispatcher change that
-// honours it.
+// A policy created through the API stores NULL or the blank value it was given, because a
+// non-blank value is refused. A policy stored before that refusal keeps its value, and an
+// update leaves it alone. The update input can offer deviceTypeToken once the dispatcher
+// supports device-type scoping.
 type NotificationPolicyUpdateRequest struct {
 	Name                 dcgraphql.OptionalString
 	Description          dcgraphql.OptionalString

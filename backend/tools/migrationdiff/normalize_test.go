@@ -59,3 +59,48 @@ func TestNormalizeCollapsesWhitespace(t *testing.T) {
 		t.Fatal("incidental whitespace must not create a false diff")
 	}
 }
+
+// A function body is one statement. Split at its own semicolons and sorted, moving an
+// assignment from after an IF block into its RAISE branch produced the same pieces, so a
+// trigger whose behaviour changed compared equal to its golden.
+func TestNormalizeKeepsADollarQuotedBodyWhole(t *testing.T) {
+	body := func(inner string) string {
+		return `CREATE FUNCTION "area".sync() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+` + inner + `
+    RETURN NEW;
+END;
+$$;
+
+CREATE TABLE "area".a (id integer);
+`
+	}
+	after := body(`    IF NEW.a IS DISTINCT FROM NEW.b THEN
+        RAISE EXCEPTION 'conflict';
+    END IF;
+    NEW.b := NEW.a;`)
+	inside := body(`    IF NEW.a IS DISTINCT FROM NEW.b THEN
+        RAISE EXCEPTION 'conflict';
+    NEW.b := NEW.a;
+    END IF;`)
+	if normalizeDump(after) == normalizeDump(inside) {
+		t.Fatal("a reordered function body must NOT normalize equal")
+	}
+	for _, dump := range []string{after, inside} {
+		stmts := splitNormalized(normalizeDump(dump))
+		if len(stmts) != 2 {
+			t.Fatalf("want the function and the table as two statements, got %d:\n%s", len(stmts), strings.Join(stmts, "\n---\n"))
+		}
+	}
+	if diff := statementDiff(splitNormalized(normalizeDump(after)), splitNormalized(normalizeDump(inside))); diff == "" {
+		t.Fatal("statementDiff must report the reordered body")
+	}
+	// A tagged body closes only at its own tag, and a body line that looks like noise stays.
+	tagged := "CREATE FUNCTION \"area\".f() RETURNS void LANGUAGE plpgsql AS $_$\nBEGIN\n-- keep me;\nSET LOCAL x = 1;\nPERFORM '$$';\nEND;\n$_$;\n"
+	stmts := splitNormalized(normalizeDump(tagged))
+	if len(stmts) != 1 || !strings.Contains(stmts[0], "-- keep me;") || !strings.Contains(stmts[0], "SET LOCAL x = 1;") {
+		t.Fatalf("a $_$ body must stay one statement with its own lines, got %q", stmts)
+	}
+}

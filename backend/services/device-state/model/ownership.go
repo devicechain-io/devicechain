@@ -128,7 +128,7 @@ func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, an
 	var applied bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
 		var row DeviceState
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
+		err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}

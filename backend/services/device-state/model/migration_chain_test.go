@@ -48,3 +48,17 @@ func TestInactivityAlarmBridgeReplaysWithLegacyWrites(t *testing.T) {
 		AND inactivity_alarm_time_v2 IS NULL`).Scan(&n).Error)
 	require.Equal(t, 2, n)
 }
+
+// The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
+// as exercising it in migrationdiff against actual PostgreSQL writers.
+func TestInactivityAlarmSyncMigrationSQL(t *testing.T) {
+	migration := NewInactivityAlarmTimeSyncSchema()
+	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID }))
+	require.Contains(t, inactivityAlarmSyncTrigger, "BEFORE INSERT OR UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2")
+	require.Contains(t, inactivityAlarmSyncFunction, `ELSIF NEW.inactivity_alarm_time IS DISTINCT FROM OLD.inactivity_alarm_time THEN`)
+	require.Contains(t, inactivityAlarmSyncFunction, `        NEW.inactivity_alarm_time_v2 := NEW.inactivity_alarm_time;
+    ELSIF NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2 THEN
+        NEW.inactivity_alarm_time := NEW.inactivity_alarm_time_v2;`)
+	require.Contains(t, inactivityAlarmSyncBackfill, "SET inactivity_alarm_time_v2 = inactivity_alarm_time\n    WHERE")
+	require.Contains(t, inactivityAlarmSyncPending, "WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2")
+}
