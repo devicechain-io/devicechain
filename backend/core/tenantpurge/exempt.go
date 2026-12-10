@@ -316,6 +316,26 @@ var exemptions = []Exemption{
 			"acknowledged. Names tables, not rows; no tenant data.",
 	},
 
+	// ---- usage meters: coverage bookkeeping, listed AHEAD of its tables ------
+	// The daily usage report's registered-device and accepted-command meters add two
+	// tenant-free bookkeeping tables in a LATER release than this one. A user-management
+	// pod of this release, still running beside the release that creates them, classifies
+	// the live catalog on every purge pass and would refuse every tenant purge with
+	// ErrUnclassified, so the exemptions ship first. The per-tenant totals beside them
+	// carry tenant_id and are swept by the ordinary column rule; nothing is needed here.
+	{
+		Schema: "device-management", Name: "usage_inventory_seals", Class: ClassExempt,
+		Reason: "one row per UTC day whose registry cutoff was taken under the device write " +
+			"fence: a date and nothing else. It names no tenant and holds no balance; the " +
+			"balances live in tenant_usage_inventory, which carries tenant_id and is swept.",
+	},
+	{
+		Schema: "command-delivery", Name: "usage_command_coverage", Class: ClassExempt,
+		Reason: "a single instance-wide row holding the first UTC day the command admission " +
+			"counter covers and the last day it has sealed: two dates. It names no tenant; the " +
+			"counts live in tenant_usage_commands, which carries tenant_id and is swept.",
+	},
+
 	// ---- event-processing: the DETECT engine's own state --------------------
 	// detect_stream_topology was listed one release AHEAD of the migration that creates it,
 	// so a user-management pod from the previous release, still running beside a newer

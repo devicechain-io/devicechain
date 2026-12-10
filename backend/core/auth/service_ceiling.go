@@ -47,6 +47,12 @@ const UnknownCallerLabel = "other"
 // a user-management one release older than the fleet manager that mints it already admits
 // the grant. That mint site is not the shared-secret endpoint, which refuses this subject and
 // its authority outright: every peer service holds that secret.
+//
+// "event-management" holds UsageRead one release ahead of its first mint site, for the same
+// reason: the daily usage report will pull registered-device and accepted-command totals from
+// device-management and command-delivery under it, and a user-management one release older
+// than that event-management must already admit the grant, or every pull minted against it
+// during the roll is refused and both figures stay unavailable.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
@@ -54,7 +60,7 @@ var serviceCallers = map[string][]Authority{
 	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead},
 	"device-management":       {DeviceRead, TenantRead},
 	"device-state":            {DeviceRead, TenantRead},
-	"event-management":        {DeviceRead, TenantRead},
+	"event-management":        {DeviceRead, TenantRead, UsageRead},
 	"event-processing":        {CommandWrite, TenantRead, DeviceRead, AIInfer},
 	"event-sources":           {DeviceRead, TenantRead, StateRead, CommandWake, CommandClaim},
 	"fleet-manager":           {IdentitySessionStanding},
