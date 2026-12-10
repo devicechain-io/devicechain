@@ -4,9 +4,13 @@
 package cmd
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 )
 
 func TestDescribeCommit(t *testing.T) {
@@ -162,7 +166,7 @@ func TestVersionFieldsRendersEveryStamp(t *testing.T) {
 	}
 
 	got := strings.Join(labels, ",")
-	const want = "commit,built,images,broker,automation,go,platform"
+	const want = "commit,built,images,broker,automation,manifest,go,platform"
 	if got != want {
 		t.Errorf("version fields = %q, want %q", got, want)
 	}
@@ -204,5 +208,46 @@ func TestVersionReportsTheAutomationDigest(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("dcctl version has no automation line")
+	}
+}
+
+// TestVersionReportsTheReleaseManifest: the release reads this line's first field ("manifest:
+// <digest> ...") to check the binary carries the manifest it generated. An unstamped build says
+// so; a stamp that does not decode says INVALID rather than passing as "none".
+func TestVersionReportsTheReleaseManifest(t *testing.T) {
+	if got := describeReleaseManifest(bootstrap.StampedReleaseManifest()); !strings.HasPrefix(got, "none") {
+		t.Fatalf("an unstamped binary reports %q", got)
+	}
+	m := releasemanifest.Manifest{Schema: releasemanifest.Schema, Release: "v1.16.0", Registry: "ghcr.io/devicechain-io",
+		Artifacts: []releasemanifest.Artifact{
+			{Name: "chart", Kind: releasemanifest.KindChart, Repository: "charts/devicechain", Digest: "sha256:" + strings.Repeat("d", 64)},
+			{Name: "operator", Kind: releasemanifest.KindImage, Repository: "operator", Digest: "sha256:" + strings.Repeat("b", 64)},
+		}}
+	want, err := releasemanifest.Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := describeReleaseManifest(m, nil)
+	if f := strings.Fields(got); len(f) == 0 || f[0] != want {
+		t.Fatalf("describeReleaseManifest = %q, want its first field %s", got, want)
+	}
+	if got := describeReleaseManifest(releasemanifest.Manifest{}, errors.New("boom")); !strings.HasPrefix(got, "INVALID") {
+		t.Fatalf("a bad stamp reports %q", got)
+	}
+
+	savedM, savedV := bootstrap.DefaultReleaseManifest, bootstrap.DefaultImageVersion
+	t.Cleanup(func() { bootstrap.DefaultReleaseManifest, bootstrap.DefaultImageVersion = savedM, savedV })
+	stamp, err := releasemanifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap.DefaultReleaseManifest, bootstrap.DefaultImageVersion = stamp, "v1.16.0"
+	if got := describeReleaseManifest(bootstrap.StampedReleaseManifest()); strings.Fields(got)[0] != want {
+		t.Fatalf("a stamped binary reports %q", got)
+	}
+	// Negative control: the same stamp in a dcctl of another release is refused.
+	bootstrap.DefaultImageVersion = "v1.15.0"
+	if got := describeReleaseManifest(bootstrap.StampedReleaseManifest()); !strings.HasPrefix(got, "INVALID") {
+		t.Fatalf("another release's manifest reports %q", got)
 	}
 }
