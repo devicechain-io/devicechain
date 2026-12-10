@@ -5356,6 +5356,9 @@ and the container image tag this binary deploys by default.
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
 
+The manifest: line of a released build shows the release artifact-list digest and the
+image count. An unstamped build reports none (not a release build).
+
 ```
 dcctl version [flags]
 ```

@@ -1625,6 +1625,8 @@ The metric that shows a service held back by its limit is
 
 #### The message broker {#broker-sizing}
 
+If you supply `nats_login_password_bcrypts`, or hashes for staged MQTT 5 Preview broker logins, give complete bcrypt strings: `$2a$`, `$2b$` or `$2y$`, a cost of `04` to `31`, and 53 characters from the bcrypt alphabet after the final `$`. Hashes `dcctl` generates already pass. If a supplied hash fails validation, hash the existing login password again before retrying the install or upgrade.
+
 Each NATS server requests 500m of CPU and 768Mi of memory, and is limited to 4Gi of memory. Its Go
 runtime is given a soft memory limit of 80% of that (`GOMEMLIMIT`), so it collects harder before the
 kernel would stop it. Before, the servers requested and were limited to nothing, which put them

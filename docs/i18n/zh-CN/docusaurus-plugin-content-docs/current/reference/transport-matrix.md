@@ -58,6 +58,8 @@ HTTP 命令拉取和 LoRaWAN 集成下行在规范中以 `basis: "prose"` 声明
 | [LwM2M](../concepts/lwm2m.md) | ◐ | ◐ | ◐ |
 | [入站集成](../guides/inbound-integrations.md)（LoRaWAN 网络服务器、webhook） | ○ | ◐ | ◐ |
 
+MQTT 5 QoS 0 监听器是预览代码，在此版本中不会部署。设备继续使用表中的平台消息代理端点。请将 chart 值 `brokerAdmin.mqtt5Preview` 保持为默认的 `false`；它只设置 broker-admin 作业的拓扑，不会部署监听器。
+
 ### MQTT：平台代理 {#mqtt--the-platform-broker}
 
 这是默认路径，也是最完整的路径。代理是 NATS 内置的 MQTT 服务器，无需另外运行代理。集群外的设备在运维人员开启后，通过 TLS 在 8883 端口连接到它；见[从集群外部连接设备](../deployment/connecting-from-outside.md)。

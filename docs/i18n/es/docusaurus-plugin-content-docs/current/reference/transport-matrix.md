@@ -68,6 +68,8 @@ Cómo llegan los dispositivos a la plataforma, y cómo llega la plataforma de vu
 | [LwM2M](../concepts/lwm2m.md) | ◐ | ◐ | ◐ |
 | [Integraciones de entrada](../guides/inbound-integrations.md) (servidor de red LoRaWAN, webhook) | ○ | ◐ | ◐ |
 
+El listener MQTT 5 QoS 0 es código en Preview y no se despliega en esta versión. Los dispositivos siguen usando el endpoint del broker de la plataforma que figura en la tabla. Deja el valor del chart `brokerAdmin.mqtt5Preview` en su valor predeterminado, `false`; solo configura la topología del job de administración del broker y no despliega ningún listener.
+
 ### MQTT — el bróker de la plataforma {#mqtt--the-platform-broker}
 
 La vía por defecto, y la más completa. El bróker es el servidor MQTT integrado en NATS, así que no
