@@ -32,6 +32,10 @@ func (h *putHookKV) Put(key string, value []byte) (uint64, error) {
 	return h.KeyValue.Put(key, value)
 }
 
+func (h *putHookKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	return leaderGetOf(h.KeyValue, key)
+}
+
 // sessionKeysFor lists the session records and index entries the bucket holds for email.
 func sessionKeysFor(t *testing.T, kv nats.KeyValue, email string) []string {
 	t.Helper()
