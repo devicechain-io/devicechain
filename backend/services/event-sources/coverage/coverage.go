@@ -181,6 +181,9 @@ type Hooks struct {
 	tenants Tenants
 	routes  []rc.Route
 	now     func() time.Time
+	// timeout bounds each ledger and tenant-listing call: CallTimeout, shorter in a test. A field
+	// and not a package variable, so a test that shortens it cannot race a Run it started.
+	timeout time.Duration
 
 	mu      sync.Mutex
 	state   map[string]*tenantState
@@ -209,11 +212,11 @@ func (h *Hooks) clock() time.Time { return h.now().Round(0) }
 
 func newHooks(ledger Ledger, tenants Tenants, routes []rc.Route) *Hooks {
 	return &Hooks{ledger: ledger, tenants: tenants, routes: slices.Clone(routes), now: time.Now,
-		state: map[string]*tenantState{}}
+		timeout: CallTimeout, state: map[string]*tenantState{}}
 }
 
 func (h *Hooks) list(ctx context.Context) ([]string, error) {
-	lctx, cancel := context.WithTimeout(ctx, callTimeout)
+	lctx, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
 	tenants, err := h.tenants.TenantTokens(lctx)
 	if err != nil {
@@ -234,9 +237,6 @@ func (h *Hooks) tenant(token string) *tenantState {
 // CensusParallel is how many tenants a pass censuses at once, so tenants the ledger is slow to
 // answer cannot hold the others past their lease.
 const CensusParallel = 8
-
-// callTimeout is CallTimeout; a test shortens it.
-var callTimeout = CallTimeout
 
 // Census restates this replica's route set for every tenant whose last confirmed census is older
 // than renewAfter (zero: every tenant), CensusParallel at a time, the oldest census first. It
@@ -308,7 +308,7 @@ func (h *Hooks) Census(ctx context.Context, renewAfter time.Duration) error {
 // duration must not lengthen the lease this replica believes it holds.
 func (h *Hooks) censusOne(ctx context.Context, tenant string) error {
 	started := h.clock()
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	cctx, cancel := context.WithTimeout(ctx, h.timeout)
 	_, err := h.ledger.Census(cctx, tenant, h.routes)
 	cancel()
 	h.mu.Lock()
@@ -388,7 +388,7 @@ func (h *Hooks) BeforeStreamRecreate(ctx context.Context, stream string) error {
 		return nil
 	}
 	for _, tenant := range tenants {
-		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		cctx, cancel := context.WithTimeout(ctx, h.timeout)
 		_, err := h.ledger.InvalidateStream(cctx, tenant, stream)
 		cancel()
 		if err != nil && !errors.Is(err, rc.ErrTenantGone) {
@@ -462,7 +462,7 @@ func (h *Hooks) Depart(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for tenant := range next {
-				cctx, cancel := context.WithTimeout(ctx, callTimeout)
+				cctx, cancel := context.WithTimeout(ctx, h.timeout)
 				_, err := h.ledger.Depart(cctx, tenant)
 				cancel()
 				if err != nil && !errors.Is(err, rc.ErrTenantGone) {

@@ -36,6 +36,11 @@ func (f *fakeLedger) record(ctx context.Context, c call) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return rc.ErrNoDeadline
 	}
+	// As the real client does, a context already over refuses before anything is sent: a call
+	// given no time (a zero timeout) must not look like a confirmed census.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", rc.ErrUnavailable, err)
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
 	stall := f.stall[c.tenant]
@@ -232,10 +237,6 @@ func countOf(list []string, s string) int {
 // times out must not hold back a healthy tenant behind them: one at a time, thirty such tenants
 // ahead of it would spend thirty call timeouts, its whole lease at the real timeout.
 func TestRunReachesAHealthyTenantBehindSlowOnes(t *testing.T) {
-	saved := callTimeout
-	t.Cleanup(func() { callTimeout = saved })
-	callTimeout = 100 * time.Millisecond
-
 	var list []string
 	stall := map[string]bool{}
 	for i := range 30 {
@@ -246,11 +247,14 @@ func TestRunReachesAHealthyTenantBehindSlowOnes(t *testing.T) {
 	list = append(list, "healthy")
 	ledger := &fakeLedger{stall: stall}
 	h := newHooks(ledger, &fakeTenants{list: list}, testRoutes())
+	h.timeout = 100 * time.Millisecond
 
+	// Run stops, and its goroutine has returned, before the test ends.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
 	start := time.Now()
-	go h.Run(ctx, time.Hour, 10*time.Millisecond)
+	go func() { defer close(done); h.Run(ctx, time.Hour, 10*time.Millisecond) }()
 	require.Eventually(t, func() bool {
 		ledger.mu.Lock()
 		defer ledger.mu.Unlock()
