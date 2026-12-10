@@ -40,8 +40,8 @@ run "each_login_is_in_app_with_its_own_permissions" {
   variables {
     login_password_bcrypts = {
       "dc-device-management-g1" = "$2a$10$devicemanagementdevicemanUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
-      "dc-user-management-g1"   = "$2a$10$usermanagementusermanageUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
-      "dc-broker-admin-g1"      = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+      "dc-user-management-g1"   = "$2y$10$usermanagementusermanageUABCDEFGHIJKLMNOPQRSTUVWXYZ01"
+      "dc-broker-admin-g1"      = "$2b$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
     }
   }
 
@@ -67,7 +67,7 @@ run "each_login_is_in_app_with_its_own_permissions" {
 
   assert {
     condition = [for u in yamldecode(helm_release.nats.values[0]).config.merge.accounts.APP.users : u.password if u.user == "dc-user-management-g1"] == [
-      "$2a$10$usermanagementusermanageUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+      "$2y$10$usermanagementusermanageUABCDEFGHIJKLMNOPQRSTUVWXYZ01"
     ]
     error_message = "the broker must carry the bcrypt hash for each user, never a plaintext password"
   }
@@ -103,7 +103,7 @@ run "a_login_with_no_generated_block_is_refused" {
   command = plan
 
   variables {
-    login_password_bcrypts = { "dc-event-management-g1" = "$2a$10$eventmanagementeventmanaUABCDEFGHIJKLMNOPQRSTUVWXYZ0" }
+    login_password_bcrypts = { "dc-event-management-g1" = "$2a$10$eventmanagementeventmanaUABCDEFGHIJKLMNOPQRSTUVWXYZ01" }
   }
 
   expect_failures = [helm_release.nats]
@@ -125,6 +125,20 @@ run "a_login_must_be_keyed_by_a_username_and_hold_a_bcrypt_hash" {
 
   variables {
     login_password_bcrypts = { "device-management" = "$2a$10$devicemanagementdevicemanUABCDEFGHIJKLMNOPQRSTUVWXYZ0" }
+  }
+
+  expect_failures = [var.login_password_bcrypts]
+}
+
+run "one_malformed_hash_among_valid_logins_is_refused" {
+  command = plan
+
+  variables {
+    login_password_bcrypts = {
+      "dc-device-management-g1" = "$2a$10$devicemanagementdevicemanUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+      "dc-user-management-g1"   = "$2a$malformed"
+      "dc-broker-admin-g1"      = "$2b$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
+    }
   }
 
   expect_failures = [var.login_password_bcrypts]

@@ -11,7 +11,7 @@ variables {
   enable_auth           = true
   callout_issuer_public = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
   login_password_bcrypts = {
-    "dc-broker-admin-g1" = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+    "dc-broker-admin-g1" = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
   }
   service_users = <<-EOT
     {"APP": {
@@ -25,9 +25,10 @@ run "fresh_off_has_no_preview_accounts" {
   command = plan
 
   # Hash the raw values handed to the broker chart. The reference bytes were rendered
-  # by the v1.13.0-rc.4 module with the same inputs.
+  # by the v1.13.0-rc.4 module with the same inputs, except the broker-admin fixture hash, which was lengthened to a
+  # complete bcrypt hash (the module now refuses a malformed one); the validation does not touch the rendered bytes.
   assert {
-    condition     = sha256(helm_release.nats.values[0]) == "d59ef8e80462a7e83c4d671380a827e50d282d94f5625c7b59e72cfb933fbcbf"
+    condition     = sha256(helm_release.nats.values[0]) == "fdca9b20e259595a91e8a7d9342a22e636d5d7ff0587b077d76892ad1c47d585"
     error_message = "The broker chart values with Preview off differ from v1.13.0-rc.4."
   }
 
@@ -45,7 +46,7 @@ run "upgrade_off_keeps_shared_app_grant" {
   }
 
   assert {
-    condition     = sha256(helm_release.nats.values[0]) == "bf7b6eb7da1bf724443e9be22fd00864f91a8748d996a9aeb6d84974b6d0092a"
+    condition     = sha256(helm_release.nats.values[0]) == "b408e2a291e0c0e4946cc5232044fe9e158d111d8b21a9bc11dc43972b6b92b2"
     error_message = "The broker chart values for a shared-login upgrade with Preview off differ from v1.13.0-rc.4."
   }
 

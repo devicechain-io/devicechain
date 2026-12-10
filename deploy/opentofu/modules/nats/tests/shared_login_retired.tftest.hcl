@@ -31,7 +31,7 @@ variables {
 
   login_password_bcrypts = {
     "dc-device-management-g1" = "$2a$10$devicemanagementdevicemanUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
-    "dc-broker-admin-g1"      = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ0"
+    "dc-broker-admin-g1"      = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
   }
 }
 

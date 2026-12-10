@@ -92,6 +92,7 @@ backend/core/messaging/dedup_window_test.go
 backend/core/messaging/failed_replay.go
 backend/core/messaging/rebalanceable_streams_test.go
 backend/core/natsauth/identity_account_test.go
+backend/core/natsauth/logins_hcl_compat_test.go
 backend/core/rdb/partialupdatetest/savescan_test.go
 backend/core/replication/replication.go
 backend/core/resolvedevent/state_claim_test.go
