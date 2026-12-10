@@ -77,6 +77,8 @@ Una conexión de inquilino rechaza una identidad que tenga cualquier rol de sist
 
 La dirección de correo de una identidad nunca se actualiza a partir de las afirmaciones de un proveedor.
 
+Llama a `beginSsoLink` desde el navegador que abrirá la dirección que devuelve. La llamada establece una cookie HttpOnly que dura diez minutos, y el retorno del proveedor vincula la cuenta solo en el navegador que la tiene. Un navegador mantiene una sola vinculación en curso: iniciar otra reemplaza la cookie y la primera vuelve entonces con `link_browser_mismatch`. Abrir la dirección en un navegador distinto devuelve `link_browser_mismatch` sin consumir la vinculación, de modo que el navegador que tiene la cookie aún puede completarla hasta que caduque. Mantén abierto el inicio de sesión con contraseña hasta que termine la vinculación. Si el retorno responde HTTP 503 porque no pudo leer la conexión, reintenta el mismo retorno.
+
 ## Asignación de grupos a roles {#role-mapping}
 
 En una conexión de inquilino, cada inicio de sesión recalcula las membresías **gestionadas** de la persona en los inquilinos de la conexión: los roles por defecto de la conexión, más el rol de cada asignación cuyo grupo aparece en la afirmación de grupos del token. Si no hay ningún rol, la membresía gestionada se deshabilita; si falta una, se crea. Las membresías que un administrador hizo a mano nunca se tocan, ni tampoco las gestionadas por otra conexión.
@@ -107,6 +109,8 @@ Cada conexión tiene un **límite de sesión**: cuánto puede durar un inicio de
 - **Revocar** (`revokeSessions` en la API de administración; la consola aún no tiene un botón para ello) termina todos los inicios de sesión de una identidad en todos los dispositivos, con contraseña y SSO, incluidas las concesiones de MCP.
 - **Deshabilitar o eliminar una conexión**, o desvincular una identidad, termina las sesiones que dependían de ella en su siguiente intercambio.
 
+Un inicio de sesión único y su código de inicio de sesión pertenecen al vínculo concreto de cuenta externa por el que se hicieron. Desvincular termina los inicios de sesión hechos a través de ese vínculo, incluidos los anteriores a v1.15, y volver a vincular la misma cuenta externa u otra distinta exige un nuevo inicio de sesión. Una revocación anterior al canje invalida un código de inicio de sesión emitido por un pod actualizado. Las API que comprueban la vigencia del inicio de sesión pueden rechazar un inicio de sesión terminado antes de que caduque su token.
+
 ### Ventanas residuales {#residual-windows}
 
 Terminar una sesión detiene la *renovación*; no puede recuperar un token ya emitido. Tras un cierre de sesión, una revocación, una desvinculación o la deshabilitación de una conexión, **el token de acceso y el token de identidad ya emitidos siguen funcionando hasta que caducan: 15 minutos por defecto**, también en la API de administración. Dar de baja a alguien en el proveedor sin ninguna acción en DeviceChain solo llega a DeviceChain en su siguiente inicio de sesión o cuando el límite de sesión termina la sesión, así que el máximo es el límite (12 horas por defecto) más hasta 15 minutos. En esta versión no hay aprovisionamiento SCIM ni cierre de sesión por canal secundario. Si esa ventana es demasiado larga para una población, acorta el límite de la conexión, y usa `revokeSessions` para una salida urgente.
@@ -124,6 +128,8 @@ Todas las partes del flujo de inicio de sesión vuelven a la dirección pública
 El inicio público del inicio de sesión tiene un límite de frecuencia **por dirección de origen**, y esa dirección es la última entrada de `X-Forwarded-For`, o el par de la conexión cuando no hay ninguna. Si tu balanceador de carga o ingress reemplaza la dirección de cada cliente por la suya (un balanceador de carga en la nube, en su modo por defecto, aplica NAT de origen al tráfico), todos tus usuarios comparten una única cuota de cinco inicios y luego uno cada dos segundos, y los usuarios legítimos son rechazados en las horas punta. Conserva la dirección del cliente: `externalTrafficPolicy: Local` en el Service del controlador de ingress, o el protocolo proxy del balanceador de carga con el ingress configurado para leerlo. Un límite global y una cota del almacén de estado de inicios de sesión se mantienen sea cual sea el origen, y cuando el almacén se llena, iniciar un inicio de sesión falla cerrado (consulta la alerta `SsoStateStoreFull` en [Configurar el inicio de sesión único](../guides/configuring-sso.md#alerts)) mientras el inicio de sesión con contraseña continúa.
 
 ## Qué se audita {#audit}
+
+Una vinculación de inicio de sesión único rechazada por volver en el navegador equivocado registra `sso_refused` contra la cuenta que inició la vinculación.
 
 El diario de auditoría registra la creación, actualización y eliminación de conexiones, los cambios de secretos, la adición y eliminación de dominios, la aprobación del descubrimiento, el vínculo y la desvinculación, las aprobaciones de vínculos, cada vez que un superusuario omite el requisito de inicio de sesión único de un inquilino, las entradas en inquilinos de una conexión de instancia, y cada rechazo con la dirección que afirmó el proveedor. Los tokens y códigos en bruto nunca se registran.
 

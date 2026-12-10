@@ -146,3 +146,5 @@ user-management 的 `auth.issuerUrl` 必须是其 API 可从外部访问的地�
 | 链接账号时：“a different email address” | 用户在提供商处以其他人身份登录，或提供商报告了另一个地址。（返回时的 `link_email_mismatch`。） |
 | 链接账号时：“already linked” | 该身份已在该连接上链接，或该提供商账号已链接到另一个身份：请先解除链接。（`SSO_LINK_ALREADY_LINKED`，或返回时的 `link_already_linked`。） |
 | 链接账号时：“Ask a superuser to link it” | 该身份持有系统角色；请用 `linkIdentity` 链接。（`SSO_LINK_NOT_ALLOWED`。） |
+| 链接账号时：返回带有 `link_browser_mismatch` | 该地址是在与调用 `beginSsoLink` 的浏览器不同的浏览器中打开的，或此后在该浏览器中又发起了另一个关联。请在十分钟内于原浏览器中打开，或重新发起关联。 |
+| 在 v1.14 到 v1.15 滚动升级期间链接或登录 | 请在 user-management 升级完成后重试。在 v1.15 Pod 上发起的关联必须返回到 v1.15 Pod。v1.14 发起的关联在最后一个 v1.14 Pod 停止后最多十分钟内仍可完成，但使用邀请密码的账号必须重新发起关联并验证凭据。旧的登录码在最后一个旧 Pod 停止后最多 70 秒内可能缺少链接和会话纪元检查。如果在升级期间删除了某个连接或更改了其租户列表，请事后检查其受管成员关系。如果升级期间确认第二因素注册失败，请再次确认。 |

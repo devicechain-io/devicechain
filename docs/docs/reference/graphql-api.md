@@ -79,6 +79,10 @@ are authorized for the superuser or operator:
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
 | `/api/device-management/admin/graphql` | the bulk-change evidence issuer: initialize it and publish its public trust document (Preview) |
 
+Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
+
+The fleet manager's service token can call one operation on `/api/user-management/admin/graphql`: `identitySessionStanding` (Preview), which takes 1 to 10 `principal` and `sid` pairs and returns `qualifies` for each and, for a qualifying sign-in, the identity's `incarnation`. A sign-in qualifies only while it is still open and belongs to the current, enabled identity; a malformed or empty `sid` does not qualify. Superusers, identity tokens and every other caller are refused, and the fleet manager's token is limited to that one query on the administration endpoint.
+
 Authorization across the data-plane services is **capability-based**: each resolver checks for a
 specific authority (for example `device:write`) carried on the caller's tenant token. A few
 authorities do not line up with intuition:

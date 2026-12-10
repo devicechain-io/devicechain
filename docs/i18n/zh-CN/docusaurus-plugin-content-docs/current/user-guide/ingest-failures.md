@@ -69,7 +69,7 @@ sidebar_position: 7
 
 ## 失败事件重放预览 {#replay}
 
-v1.13 暂不提供失败事件重放预览，此功能计划在后续版本中推出。使用控制台中的**摄取失败**页面或 `dcctl events failed` 列出并筛选失败事件。添加 `--provenance` 可查看已记录的主体类型、目标设备和处理阶段。修复故障原因后，如果数据仍然可用，请让发送方重新发送。
+v1.15 仍不提供失败事件重放，包括 `dcctl` 试运行和 GraphQL 重放请求。该版本发布的重放清单制品不会启用它。请将 `infrastructure.messaging.failedEventReplay` 和保留的 chart 值 `failedEventReplayEnabled` 保持为 false 或不设置；`dcctl` 和 chart 会拒绝启用。此功能计划在后续版本中推出。使用控制台中的**摄取失败**页面或 `dcctl events failed` 列出并筛选失败事件。添加 `--provenance` 可查看已记录的主体类型、目标设备和处理阶段。修复故障原因后，如果数据仍然可用，请让发送方重新发送。
 
 ## 相关内容 {#related}
 

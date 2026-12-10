@@ -172,6 +172,8 @@ sujeta todo inquilino de ese nivel y qué modelos de IA pueden usar esos inquili
 Niveles** los lista, cada uno con su etiqueta de color, su nombre, su descripción y cuántos inquilinos
 lo tienen.
 
+Usa `dcctl usage export` para exportar el uso diario de eventos junto con el nivel actual de cada inquilino; consulta la [referencia de comandos](../reference/dcctl.md#dcctl-usage-export). Exporta el historial de facturación antes de purgar un inquilino, porque la purga borra su uso.
+
 <GuideShot id="admin-tiers" alt="La lista de niveles con cuatro filas, cada una con un asa para arrastrar: bronze (Bronze, empaquetado de entrada: el primero en reducirse bajo contención y un conjunto reducido de modelos de IA, entre otras cosas), gold (Gold, empaquetado premium: el último en reducirse bajo contención y el conjunto más amplio de modelos de IA, entre otras cosas), pilot (Pilot, para evaluaciones con plazo: un límite de ingesta pequeño y el primero en reducirse bajo carga) y silver (Silver, el empaquetado estándar), este último con 2 inquilinos y el resto con 0. Cada etiqueta de nivel tiene su propio color. Arriba a la derecha hay un botón Nuevo nivel." />
 
 Arrastra una fila por su asa para cambiar el orden en que se listan los niveles. El orden es solo de

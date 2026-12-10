@@ -83,6 +83,10 @@ inquilino. Están autorizados para el superusuario o el operador:
 | `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
 | `/api/device-management/admin/graphql` | el emisor de evidencia de cambios masivos: inicializarlo y publicar su documento de confianza público (Preview) |
 
+Cada solicitud `tenantEventUsage` lee los totales diarios y `complete` desde la misma instantánea de la base de datos. `complete=true` significa que las 24 agregaciones horarias están finalizadas; un evento almacenado después de que su hora se finalizara no se cuenta.
+
+El token de servicio del gestor de flota puede invocar una única operación en `/api/user-management/admin/graphql`: `identitySessionStanding` (Preview), que recibe de 1 a 10 pares `principal` y `sid` y devuelve `qualifies` para cada uno y, si el inicio de sesión cumple, la `incarnation` de la identidad. Un inicio de sesión cumple solo mientras sigue abierto y pertenece a la identidad actual y habilitada; un `sid` vacío o con formato incorrecto no cumple. Los superusuarios, los tokens de identidad y cualquier otro llamante son rechazados, y el token del gestor de flota queda limitado a esa única consulta en el endpoint de administración.
+
 La autorización en los servicios del plano de datos está **basada en capacidades**: cada resolver
 comprueba una autoridad específica (por ejemplo, `device:write`) que lleva el token de inquilino del
 llamador. Algunas autoridades no coinciden con la intuición:

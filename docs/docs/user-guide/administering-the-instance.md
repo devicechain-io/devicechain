@@ -156,6 +156,8 @@ A tier is the packaging a tenant is sold: the default limits every tenant at tha
 and which AI models those tenants may use. **Tenants → Tiers** lists them, each with its coloured
 pill, name, description and how many tenants are on it.
 
+Use `dcctl usage export` to export daily event usage with each tenant's current tier; see the [command reference](../reference/dcctl.md#dcctl-usage-export). Export billing history before purging a tenant, because a purge erases its usage.
+
 <GuideShot id="admin-tiers" alt="The Tiers list with four rows, each with a drag handle: bronze (Bronze, Entry packaging: the first to shed under contention, a reduced set of AI models, and more, 0 tenants), gold (Gold, Premium packaging: the last to shed under contention, the broadest set of AI models, and more, 0 tenants), pilot (Pilot, Time-boxed evaluations: a small ingest ceiling and the first to be shed under load, 0 tenants) and silver (Silver, Standard packaging: the platform's default ceilings and entitlements, 2 tenants). Each tier pill has its own colour. A New tier button is at the top right." />
 
 Drag a row by its handle to change the order tiers are listed in. The order is presentation only: it
