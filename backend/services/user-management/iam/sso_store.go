@@ -138,6 +138,12 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		return errors.New("deleting an identity provider connection needs the secret store its client secret is sealed in")
 	}
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// The connection row first (lockConnection): a sign-in's membership sync holds it
+		// shared, so it either finishes first and its grants are disabled below, or waits and
+		// finds the connection gone.
+		if _, err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+			return err
+		}
 		sealed, err := secrets.BindTx(store, tx)
 		if err != nil {
 			return err
@@ -194,6 +200,10 @@ func (s *Store) ReplaceConnectionTenants(ctx context.Context, c *IdpConnection, 
 	sort.Strings(want)
 
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// As DeleteIdpConnection: a membership sync in flight finishes first or sees the new set.
+		if _, err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+			return err
+		}
 		if len(want) > 0 {
 			var live []string
 			if err := tx.Model(&Tenant{}).
@@ -380,13 +390,24 @@ func (s *Store) DeleteSsoLinkRequest(ctx context.Context, id uint) (bool, error)
 // MarkMembershipsManagedBy records that a connection manages an identity's memberships in the
 // given tenants: their roles will follow the connection, and deleting the connection disables
 // them. It touches only memberships no connection manages yet.
+//
+// It holds the connection row shared first (lockConnection), as a sign-in's sync does, and
+// converts only memberships in tenants the connection still serves: a delete or a tenant
+// removal that commits first leaves nothing for it to convert, and one that comes after
+// disables what it converted.
 func (s *Store) MarkMembershipsManagedBy(ctx context.Context, identityID uint, tenants []string, connectionID uint) error {
 	if len(tenants) == 0 {
 		return nil
 	}
-	return s.sys(ctx).Model(&Membership{}).
-		Where("identity_id = ? AND tenant_id IN ? AND managed_by IS NULL", identityID, tenants).
-		Update("managed_by", connectionID).Error
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockConnection(tx, connectionID, "SHARE"); err != nil {
+			return err
+		}
+		served := tx.Model(&IdpConnectionTenant{}).Select("tenant_id").Where("connection_id = ?", connectionID)
+		return tx.Model(&Membership{}).
+			Where("identity_id = ? AND tenant_id IN ? AND managed_by IS NULL AND tenant_id IN (?)", identityID, tenants, served).
+			Update("managed_by", connectionID).Error
+	})
 }
 
 // IdentityLinkedTo reports whether an identity has a link on a connection.
@@ -550,52 +571,128 @@ var ErrEmailTaken = errors.New("an identity with that email already exists")
 //   - one exists that no connection manages, or another connection does: it is not touched.
 //     A manual grant is an administrator's, and another connection's is that connection's.
 //
+// The single sign-on it follows rests on link linkID. That link must still stand when the
+// transaction commits: it is read FOR SHARE last, after the membership rows (the order a
+// connection or identity delete takes them in), so an unlink either waits for this
+// transaction or wins and rolls it back with ErrIdentityLinkGone. A sign-in through a link
+// removed meanwhile changes no membership.
+//
+// Before either, the CONNECTION row is held shared (lockConnection), and the tenant must still
+// be one it serves. Deleting the connection and replacing its tenant set take that row for
+// update before they disable the memberships it manages, so a membership this creates cannot
+// slip in after their disable: either this commits first and they disable it, or they commit
+// first and this finds the connection gone (ErrIdentityLinkGone) or the tenant no longer
+// served (nothing changes).
+//
 // It reports whether anything changed.
-func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID uint, roles []Role) (bool, error) {
+func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID, linkID uint, roles []Role) (bool, error) {
 	changed := false
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var mem Membership
-		err := tx.Preload("TenantRoles").
-			Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			if len(roles) == 0 {
-				return nil
+		conn, err := lockConnection(tx, connectionID, "SHARE")
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrIdentityLinkGone
 			}
-			by := connectionID
-			changed = true
-			return tx.Create(&Membership{
-				IdentityID: identityID, TenantId: tenant, Enabled: true, ManagedBy: &by, TenantRoles: roles,
-			}).Error
-		case err != nil:
 			return err
 		}
-		if mem.ManagedBy == nil || *mem.ManagedBy != connectionID {
+		// Disabling a connection, or withdrawing its approval, writes this row, so under the
+		// shared lock what is read here is what stands until this commits.
+		if !conn.Enabled || conn.DiscoveryApprovedAt == nil {
+			return ErrConnectionUnusable
+		}
+		var served int64
+		if err := tx.Model(&IdpConnectionTenant{}).
+			Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Count(&served).Error; err != nil {
+			return err
+		}
+		if served == 0 {
 			return nil
 		}
-		want := make(map[uint]struct{}, len(roles))
-		for _, r := range roles {
-			want[r.ID] = struct{}{}
+		if err := syncManagedMembershipIn(tx, identityID, tenant, connectionID, roles, &changed); err != nil {
+			return err
 		}
-		same := len(mem.TenantRoles) == len(want)
-		for _, r := range mem.TenantRoles {
-			if _, ok := want[r.ID]; !ok {
-				same = false
-			}
+		var links []IdentityLink
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("id = ? AND identity_id = ? AND connection_id = ?", linkID, identityID, connectionID).
+			Find(&links).Error; err != nil {
+			return err
 		}
-		if !same {
-			if err := tx.Model(&mem).Association("TenantRoles").Replace(roles); err != nil {
-				return err
-			}
-			changed = true
-		}
-		if enabled := len(roles) > 0; mem.Enabled != enabled {
-			if err := tx.Model(&mem).Update("enabled", enabled).Error; err != nil {
-				return err
-			}
-			changed = true
+		if len(links) == 0 {
+			return ErrIdentityLinkGone
 		}
 		return nil
 	})
+	if err != nil {
+		changed = false
+	}
 	return changed, err
+}
+
+// lockConnection takes a connection's row with the given strength ("SHARE" or "UPDATE"), or
+// returns gorm.ErrRecordNotFound when there is none. It is the first lock every writer of the
+// memberships a connection manages takes, so they serialize on it.
+func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {
+	var rows []IdpConnection
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "enabled", "discovery_approved_at").
+		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &rows[0], nil
+}
+
+// ErrConnectionUnusable refuses a membership sync through a connection disabled, or whose
+// discovery approval was withdrawn, since the sign-in judged it.
+var ErrConnectionUnusable = errors.New("the identity provider connection was disabled")
+
+// ErrIdentityLinkGone refuses a membership sync whose single sign-on's link was removed.
+var ErrIdentityLinkGone = errors.New("the identity link the sign-in rests on was removed")
+
+// syncManagedMembershipIn is SyncManagedMembership's membership half, inside its transaction.
+func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connectionID uint, roles []Role, changed *bool) error {
+
+	var mem Membership
+	err := tx.Preload("TenantRoles").
+		Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		if len(roles) == 0 {
+			return nil
+		}
+		by := connectionID
+		*changed = true
+		return tx.Create(&Membership{
+			IdentityID: identityID, TenantId: tenant, Enabled: true, ManagedBy: &by, TenantRoles: roles,
+		}).Error
+	case err != nil:
+		return err
+	}
+	if mem.ManagedBy == nil || *mem.ManagedBy != connectionID {
+		return nil
+	}
+	want := make(map[uint]struct{}, len(roles))
+	for _, r := range roles {
+		want[r.ID] = struct{}{}
+	}
+	same := len(mem.TenantRoles) == len(want)
+	for _, r := range mem.TenantRoles {
+		if _, ok := want[r.ID]; !ok {
+			same = false
+		}
+	}
+	if !same {
+		if err := tx.Model(&mem).Association("TenantRoles").Replace(roles); err != nil {
+			return err
+		}
+		*changed = true
+	}
+	if enabled := len(roles) > 0; mem.Enabled != enabled {
+		if err := tx.Model(&mem).Update("enabled", enabled).Error; err != nil {
+			return err
+		}
+		*changed = true
+	}
+	return nil
 }

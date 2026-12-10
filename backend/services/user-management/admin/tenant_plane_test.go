@@ -699,7 +699,10 @@ func TestTheMemberFiltersByRoleScopeAndManager(t *testing.T) {
 	ctx := context.Background()
 	ann, err := e.s.iam.IdentityByEmail(ctx, "ann@acme.example")
 	require.NoError(t, err)
-	require.NoError(t, e.s.iam.MarkMembershipsManagedBy(ctx, ann.ID, []string{"acme"}, 1))
+	// A membership a connection manages, set directly: no connection exists here for the
+	// conversion to check against.
+	require.NoError(t, e.db.WithContext(core.WithSystemContext(ctx)).Model(&iam.Membership{}).
+		Where("identity_id = ? AND tenant_id = ?", ann.ID, "acme").Update("managed_by", 1).Error)
 
 	caller := as("boss@acme.example", "acme", "*")
 	emails := func(c iam.MemberSearchCriteria) []string {

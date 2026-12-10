@@ -145,16 +145,18 @@ func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnectio
 		_, err := m.iam.IdentityByEmail(ctx, c.Email)
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
-			_, perr := m.provisionIdentity(ctx, conn, c)
-			// The link just provisioned -- or, when two first sign-ins of one person race,
-			// the winner's -- is read back by subject and held to the same rules as any
-			// link, so the loser of the race is not let past a disable or a system role
-			// granted in between. If another route took the address meanwhile, this falls
-			// through to a request below.
+			// The sign-in rests on the EXACT link it inserted: read back by subject, it could
+			// already be a replacement made by an unlink and relink since.
+			link, perr := m.provisionIdentity(ctx, conn, c)
+			if perr == nil {
+				return m.linkedSsoIdentity(ctx, conn, link)
+			}
+			// Two first sign-ins of one person can race: the loser finds the winner's link and
+			// is held to the same rules as any link, so it is not let past a disable or a
+			// system role granted in between. If another route took the address meanwhile,
+			// this falls through to a request below.
 			if link, lerr := m.iam.LinkBySubject(ctx, conn.ID, c.Subject); lerr == nil {
 				return m.linkedSsoIdentity(ctx, conn, link)
-			} else if perr == nil {
-				return nil, nil, "", lerr
 			}
 			if _, ierr := m.iam.IdentityByEmail(ctx, c.Email); ierr != nil {
 				return nil, nil, "", perr

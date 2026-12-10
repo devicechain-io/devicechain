@@ -135,12 +135,26 @@ type ssoCode struct {
 	Anchor        time.Time `json:"anchor"`
 	// LinkID is the identity link the callback resolved. Redeeming the code starts a session on
 	// THAT link only, so an unlink and relink in the minute between them starts none. Zero in a
-	// code written by a build that predates it, which takes whichever link the identity holds.
+	// code written by a build that predates it, which is redeemed on the link the identity holds
+	// only if that link already existed at the code's anchor (linkPredates).
+	//
+	// 🔴 The ROLLING-UPGRADE WINDOW, documented because it cannot be closed from this side: the
+	// previous release shares this bucket. Its redeemer ignores link_id and epoch, and the codes
+	// its callback writes carry neither, with an anchor stamped after its own link read, so a
+	// relink racing ITS callback passes linkPredates. Both need an older pod to hold one end of
+	// a 60-second code, so the window ends SsoCodeTTL (+10 s) after the last older pod stops: no
+	// code without these fields can be redeemed after that.
 	LinkID uint `json:"link_id,omitempty"`
 	// Epoch is the identity's session epoch at the callback. A rotation in the minute before the
 	// code is redeemed (sign out everywhere, a password reset, a disable, a delete and re-create
 	// of the address) ends every sign-in of the identity, so it ends this one before it starts.
-	// Empty in a code written by a build that predates it, which is not checked.
+	// Empty in a code written by a build that predates it, which is not checked: that is the
+	// same rolling-upgrade window as LinkID's above, and it has the same bound. A rotation
+	// ("sign out everywhere", a reset, a disable) that lands between an older pod's callback and
+	// an upgraded pod's redemption does not end the sign-in, and the session it starts lives on
+	// as any session does, until it is ended or its ceiling passes; the previous release's
+	// redeemer ignores this field in the other direction. Refusing every code without an epoch
+	// would close one direction only, at the cost of failing each sign-in split across versions.
 	Epoch string `json:"epoch,omitempty"`
 	// Authorize carries the pending request from an authorize-kind state to its resume.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
@@ -664,7 +678,13 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 	}
 	// Rule E: the managed memberships follow the provider's groups at every sign-in.
 	if conn.Kind == iam.IdpKindTenant {
-		if err := m.syncSsoMemberships(ctx, conn, id, groups, mappings); err != nil {
+		if err := m.syncSsoMemberships(ctx, conn, id, resolved, groups, mappings); err != nil {
+			if errors.Is(err, iam.ErrIdentityLinkGone) {
+				return finish(SsoOutcomeRefusedLinkRequired, claims.Email, nil)
+			}
+			if errors.Is(err, iam.ErrConnectionUnusable) {
+				return finish(SsoOutcomeRefusedConnectionUnusable, claims.Email, nil)
+			}
 			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not update the person's memberships.")
 			return finish(SsoOutcomeServerError, claims.Email, nil)
 		}
@@ -773,19 +793,31 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	if err != nil {
 		return nil, err
 	}
+	// The epoch was read before the session was recorded. "Sign out everywhere" rotates the
+	// epoch first and then ends every recorded session, so a rotation that this re-read does not
+	// see will still find and end the one just recorded; one it does see refuses the code
+	// before a token is minted from the epoch it ended.
+	if now, err := m.iam.IdentityByEmail(ctx, rec.Email); err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+		m.discardSession(id.Email, sid)
+		return nil, ErrSsoCodeInvalid
+	}
 	tok, err := m.issueFederatedIdentity(id, conn, sid)
 	if err != nil {
+		m.discardSession(id.Email, sid)
 		if errors.Is(err, auth.ErrNoSessionEpoch) {
 			return nil, ErrSsoCodeInvalid
 		}
 		return nil, err
 	}
-	m.countSso(conn.Token, SsoOutcomeSuccess)
-	m.recordAuth(ctx, rdb.AuditOpSsoLogin, id.Email, "")
 	memberships, err := m.sessionMemberships(ctx, sid, id)
 	if err != nil {
+		// No token leaves for this session (an unlink since the check above, say), so its
+		// record does not stay to be counted as a sign-in "sign out everywhere" ended.
+		m.discardSession(id.Email, sid)
 		return nil, err
 	}
+	m.countSso(conn.Token, SsoOutcomeSuccess)
+	m.recordAuth(ctx, rdb.AuditOpSsoLogin, id.Email, "")
 	return &IdentityAuth{
 		IdentityToken: tok.Token,
 		ExpiresAt:     tok.ExpiresAt,

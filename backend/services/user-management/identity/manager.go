@@ -554,6 +554,21 @@ func (m *Manager) completeSignIn(ctx context.Context, id *iam.Identity, amr []st
 	if err != nil {
 		return nil, err
 	}
+	// The identity was read before the session was recorded, and a credential check (a bcrypt
+	// compare, a second-factor transaction) may lie between. A disable, a password reset or
+	// "sign out everywhere" rotates the epoch first and then ends every RECORDED session, so one
+	// that this re-read does not see will still find and end the session just recorded; one it
+	// does see refuses here, before a token is minted from the epoch it ended. That matters most
+	// for an administrator, whose identity token the admin plane accepts on its signature alone.
+	now, err := m.iam.IdentityByEmail(ctx, id.Email)
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+		m.discardSession(id.Email, sid)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, ErrInvalidCredentials
+	}
+	id = now
 	tok, err := issuer.IssueIdentity(id.Email, auth.SessionEpoch(id.SessionEpoch), sid, roleTokens(id.SystemRoles), id.SystemAuthorities(), uuid.NewString(), auth.WithAmr(amr))
 	if err != nil {
 		if errors.Is(err, auth.ErrNoSessionEpoch) {

@@ -7,6 +7,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -76,11 +77,16 @@ func TestPostgresInvitationIsRedeemedOnceConcurrently(t *testing.T) {
 				} else if !unlocked {
 					require.True(t, isInvalidInvitation(r.err), "worker %d: %v", r.i, r.err)
 				} else {
-					require.NoError(t, r.err, "negative control worker %d", r.i)
+					// Every unlocked redemption commits and re-sets the password, which ends
+					// the sessions begun before it; the sign-in after a redemption another
+					// one overtook is refused for that (ErrInvalidCredentials), not for the
+					// code. The redemption count below is what proves the control.
+					if !errors.Is(r.err, ErrInvalidCredentials) {
+						require.NoError(t, r.err, "negative control worker %d", r.i)
+					}
 				}
 			}
 			if unlocked {
-				require.Equal(t, n, wins, "negative control must accept the same code repeatedly")
 				require.EqualValues(t, n, accepted.Load(), "negative control did not redeem the code repeatedly")
 				return
 			}

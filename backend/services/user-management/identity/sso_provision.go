@@ -104,8 +104,8 @@ func groupsOverage(raw map[string]any, claim string) bool {
 
 // provisionIdentity is rule C.4: no link and no identity with the address, on a tenant
 // connection with JIT enabled. It creates the identity (empty password, which no login can
-// match) and its link together.
-func (m *Manager) provisionIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims) (*iam.Identity, error) {
+// match) and its link together, and returns the link it inserted.
+func (m *Manager) provisionIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims) (*iam.IdentityLink, error) {
 	id := &iam.Identity{Email: c.Email, Enabled: true}
 	if v, ok := c.Raw["given_name"].(string); ok && v != "" && len(v) <= 128 {
 		id.FirstName = sql.NullString{String: v, Valid: true}
@@ -113,20 +113,19 @@ func (m *Manager) provisionIdentity(ctx context.Context, conn *iam.IdpConnection
 	if v, ok := c.Raw["family_name"].(string); ok && v != "" && len(v) <= 128 {
 		id.LastName = sql.NullString{String: v, Valid: true}
 	}
-	err := m.iam.CreateProvisionedIdentity(ctx, id, &iam.IdentityLink{
-		ConnectionID: conn.ID, Subject: c.Subject, CreatedBy: "sso:" + conn.Token,
-	})
-	if err != nil {
+	link := &iam.IdentityLink{ConnectionID: conn.ID, Subject: c.Subject, CreatedBy: "sso:" + conn.Token}
+	if err := m.iam.CreateProvisionedIdentity(ctx, id, link); err != nil {
 		return nil, err
 	}
 	m.recordAuth(ctx, rdb.AuditOpIdentityProvisioned, id.Email, "")
-	return id, nil
+	return link, nil
 }
 
 // syncSsoMemberships is rule E: for every tenant the connection serves, bring the managed
 // membership to default_tenant_roles plus the roles of every mapping whose group the person
-// holds. An empty result disables it; nothing is deleted.
-func (m *Manager) syncSsoMemberships(ctx context.Context, conn *iam.IdpConnection, id *iam.Identity,
+// holds. An empty result disables it; nothing is deleted. Each tenant's change commits only
+// while link, the one the sign-in was resolved through, still stands (iam.ErrIdentityLinkGone).
+func (m *Manager) syncSsoMemberships(ctx context.Context, conn *iam.IdpConnection, id *iam.Identity, link *iam.IdentityLink,
 	groups map[string]struct{}, mappings []iam.IdpRoleMappingView) error {
 
 	defaults, err := m.iam.CatalogueRolesByScopeTokens(ctx, iam.ScopeTenant, conn.DefaultTenantRoles)
@@ -172,7 +171,7 @@ func (m *Manager) syncSsoMemberships(ctx context.Context, conn *iam.IdpConnectio
 			want = append(want, r)
 		}
 		sort.Slice(want, func(i, j int) bool { return want[i].ID < want[j].ID })
-		if _, err := m.iam.SyncManagedMembership(ctx, id.ID, tenant, conn.ID, want); err != nil {
+		if _, err := m.iam.SyncManagedMembership(ctx, id.ID, tenant, conn.ID, link.ID, want); err != nil {
 			return err
 		}
 	}

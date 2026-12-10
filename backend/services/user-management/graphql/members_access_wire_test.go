@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
@@ -81,7 +82,10 @@ func TestTheMemberFiltersReachTheStore(t *testing.T) {
 	w.addWireMember(t, "dee@acme.example", []string{iam.ViewerRoleToken}, admin.ScopeAnchorInput{Kind: auth.AnchorKindGroup, Token: "c1"})
 	ann, err := w.store.IdentityByEmail(ctx, "ann@acme.example")
 	require.NoError(t, err)
-	require.NoError(t, w.store.MarkMembershipsManagedBy(ctx, ann.ID, []string{"acme"}, 1))
+	// A membership a connection manages, set directly: no connection exists here for the
+	// conversion to check against.
+	require.NoError(t, w.db.WithContext(core.WithSystemContext(ctx)).Model(&iam.Membership{}).
+		Where("identity_id = ? AND tenant_id = ?", ann.ID, "acme").Update("managed_by", 1).Error)
 
 	const q = `query($c: MemberSearchCriteria!) { members(criteria: $c) { results { email } pagination { totalRecords } } }`
 	emails := func(extra map[string]any) []string {

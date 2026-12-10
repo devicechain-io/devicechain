@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The tenant plane's members, roles and invitations, on the wire (ADR-081): the codes a
@@ -27,6 +28,7 @@ type wireEnv struct {
 	svc    *admin.Service
 	mgr    *identity.Manager
 	store  *iam.Store
+	db     *gorm.DB
 }
 
 func newWireEnv(t *testing.T) *wireEnv {
@@ -51,6 +53,7 @@ func newWireEnv(t *testing.T) *wireEnv {
 		schema: gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}),
 		svc:    svc,
 		store:  store,
+		db:     db,
 		mgr:    identity.NewManager(nil, rdbm, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil),
 	}
 }
