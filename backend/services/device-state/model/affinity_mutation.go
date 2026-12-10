@@ -61,9 +61,9 @@ func (api *Api) sweepAffinityInactive(ctx context.Context, now time.Time, predic
 				res := inactivityCandidates(tx, predicate, args).
 					Where("id = ? AND device_token = ?", candidate.ID, candidate.DeviceToken).
 					Updates(map[string]any{
-						"active":                false,
-						"last_disconnect_time":  sql.NullTime{Time: now, Valid: true},
-						"inactivity_alarm_time": sql.NullTime{Time: now, Valid: true},
+						"active":                   false,
+						"last_disconnect_time":     sql.NullTime{Time: now, Valid: true},
+						"inactivity_alarm_time_v2": sql.NullTime{Time: now, Valid: true},
 					})
 				changed = res.RowsAffected
 				return res.Error

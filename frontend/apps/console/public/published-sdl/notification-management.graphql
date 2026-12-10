@@ -322,7 +322,7 @@ type NotificationPolicy {
     name: String
     """Free-text description of what the policy is for."""
     description: String
-    """Always null: device-type scoping was never applied, and a non-blank value is refused at write."""
+    """Never applied: every policy is tenant-wide, and a non-blank value is refused at write. Returns the value the policy was stored with: null, a blank value accepted at create, or a value stored before the refusal."""
     deviceTypeToken: String @deprecated(reason: "Deprecated in v1.10: device-type scoping was never applied. Will be removed in a future major. There is no replacement: every policy is tenant-wide.")
     """
     Minimum number of seconds between notifications about the same alarm; a notification

@@ -368,15 +368,20 @@ func (api *Api) buildRules(tx *gorm.DB, policyId uint,
 	return rules, nil
 }
 
+// notificationPolicyQuery selects the live columns while the legacy scope column exists.
+func notificationPolicyQuery(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{QueryFields: true})
+}
+
 // NotificationPoliciesById loads policies (with rules) by numeric id.
 func (api *Api) NotificationPoliciesById(ctx context.Context, ids []uint) ([]*NotificationPolicy, error) {
-	return rdb.FindByIds[NotificationPolicy](api.RDB.DB(ctx).Preload("Rules").Preload("Rules.Channel"), ids)
+	return rdb.FindByIds[NotificationPolicy](notificationPolicyQuery(api.RDB.DB(ctx)).Preload("Rules").Preload("Rules.Channel"), ids)
 }
 
 // NotificationPoliciesByToken loads policies (with rules) by token.
 func (api *Api) NotificationPoliciesByToken(ctx context.Context, tokens []string) ([]*NotificationPolicy, error) {
 	found := make([]*NotificationPolicy, 0)
-	if err := rdb.FindByKeys(api.RDB.DB(ctx).Preload("Rules").Preload("Rules.Channel"), &found, "token", tokens); err != nil {
+	if err := rdb.FindByKeys(notificationPolicyQuery(api.RDB.DB(ctx)).Preload("Rules").Preload("Rules.Channel"), &found, "token", tokens); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -388,7 +393,7 @@ func (api *Api) NotificationPoliciesByToken(ctx context.Context, tokens []string
 // policy set is small operator-authored configuration, not device-scale data.
 func (api *Api) EnabledNotificationPolicies(ctx context.Context) ([]*NotificationPolicy, error) {
 	found := make([]*NotificationPolicy, 0)
-	result := api.RDB.DB(ctx).Preload("Rules").Preload("Rules.Channel").
+	result := notificationPolicyQuery(api.RDB.DB(ctx)).Preload("Rules").Preload("Rules.Channel").
 		Where("enabled = ?", true).Find(&found)
 	return found, result.Error
 }
@@ -397,18 +402,17 @@ func (api *Api) EnabledNotificationPolicies(ctx context.Context) ([]*Notificatio
 func (api *Api) NotificationPolicies(ctx context.Context,
 	criteria NotificationPolicySearchCriteria) (*NotificationPolicySearchResults, error) {
 	results := make([]NotificationPolicy, 0)
-	db, pag := api.RDB.ListOf(ctx, &NotificationPolicy{}, func(result *gorm.DB) *gorm.DB {
+	db, pag := api.RDB.ListOfDB(notificationPolicyQuery(api.RDB.DB(ctx)), &NotificationPolicy{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.DeviceTypeToken != nil {
-			result = result.Where("device_type_token = ?", *criteria.DeviceTypeToken)
+			result = result.Where("device_type_token_v2 = ?", *criteria.DeviceTypeToken)
 		}
 		if criteria.Enabled != nil {
 			result = result.Where("enabled = ?", *criteria.Enabled)
 		}
 		return result.Preload("Rules").Preload("Rules.Channel")
 	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+	if err := db.Find(&results).Error; err != nil {
+		return nil, err
 	}
 	return &NotificationPolicySearchResults{Results: results, Pagination: pag}, nil
 }

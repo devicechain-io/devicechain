@@ -5,9 +5,13 @@ package schema
 
 import (
 	"os"
+	"slices"
 	"testing"
 
+	"github.com/glebarez/sqlite"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The chain this area runs starts with its frozen legacy prefix, byte-for-byte: the same IDs in
@@ -19,4 +23,38 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/frozen-migration-ids.txt")
 	require.NoError(t, err)
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
+}
+
+// The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
+// as exercising it in migrationdiff against actual PostgreSQL writers.
+func TestPolicyScopeSyncMigrationSQL(t *testing.T) {
+	migration := NewPolicyScopeSyncSchema()
+	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID }))
+	require.Contains(t, policyScopeSyncTrigger, "BEFORE INSERT OR UPDATE OF device_type_token, device_type_token_v2")
+	require.Contains(t, policyScopeSyncFunction, `ELSIF NEW.device_type_token IS DISTINCT FROM OLD.device_type_token THEN`)
+	require.Contains(t, policyScopeSyncFunction, `        NEW.device_type_token_v2 := NEW.device_type_token;
+    ELSIF NEW.device_type_token_v2 IS DISTINCT FROM OLD.device_type_token_v2 THEN
+        NEW.device_type_token := NEW.device_type_token_v2;`)
+}
+
+func TestPolicyScopeBackfillPreservesRawValues(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = pool.Close() })
+
+	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "notification-management"`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE "notification-management".notification_policies (device_type_token text, device_type_token_v2 text)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "notification-management".notification_policies VALUES
+		(NULL, 'stale'), ('', NULL), ('  ', NULL), ('thermostat', 'stale')`).Error)
+	require.NoError(t, db.Exec(policyScopeSyncBackfill).Error)
+	var mismatches int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "notification-management".notification_policies
+		WHERE device_type_token IS DISTINCT FROM device_type_token_v2`).Row().Scan(&mismatches))
+	require.Zero(t, mismatches)
+	res := db.Exec(policyScopeSyncBackfill)
+	require.NoError(t, res.Error)
+	require.Zero(t, res.RowsAffected)
 }

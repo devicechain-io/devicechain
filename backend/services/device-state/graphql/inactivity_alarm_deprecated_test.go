@@ -47,6 +47,12 @@ func TestTheDeprecatedInactivityAlarmTimeKeepsItsV10Behaviour(t *testing.T) {
 	}
 }
 
+func TestTheDeprecatedInactivityTimeoutKeepsItsPlatformValue(t *testing.T) {
+	if got := (&DeviceStateResolver{}).InactivityTimeout(); got != 600 {
+		t.Fatalf("inactivityTimeout = %d, want 600", got)
+	}
+}
+
 func ptr(s string) *string { return &s }
 func deref(s *string) string {
 	if s == nil {
