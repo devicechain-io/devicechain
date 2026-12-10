@@ -204,7 +204,10 @@ refused. To start over, unenroll and enroll again. Re-enrolling keeps the approv
 
 Executors before 1.16 speak executor protocol 1, which has no approvals. An enrollment made by
 a 1.16 `dcctl` declares protocol 2, so an older executor image reports it `ProtocolUnsupported`
-and decides nothing; enroll the executor image of the same release.
+and decides nothing; enroll the executor image of the same release. An enrollment's protocol
+never goes down, and an approval needs protocol 2: the cluster refuses a lower protocol, and
+`dcctl executor enroll` from an earlier release refuses to re-enroll before it changes anything.
+To go back to an earlier executor, unenroll first.
 
 `bootstrap` and `upgrade` refuse an instance with a non-terminal InstanceOperation; `destroy`
 warns and proceeds so recovery stays possible. Wait for the executor's verdict, or use

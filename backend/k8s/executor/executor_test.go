@@ -17,10 +17,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+// approval is a well-formed approval of release.
+func approval(release string) api.ApprovedRelease {
+	d := "sha256:" + strings.Repeat("a", 64)
+	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: []api.ApprovedImage{{Name: "operator", Digest: d}, {Name: "user-management", Digest: d}}}
+}
+
+// malformed returns input's v1.16.0 approval changed by edit.
+func malformed(edit func(*api.ApprovedRelease)) func(*DecideInput) {
+	return func(i *DecideInput) { edit(&i.Enrollment.Spec.ApprovedReleases[1]) }
+}
+
 func input() DecideInput {
 	return DecideInput{
 		Enrollment: &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{UID: "enrollment", Generation: 2},
-			Spec:   api.ExecutorEnrollmentSpec{ApprovedReleases: []api.ApprovedRelease{{Release: "v1.15.0"}, {Release: "v1.16.0"}}},
+			Spec:   api.ExecutorEnrollmentSpec{ApprovedReleases: []api.ApprovedRelease{approval("v1.15.0"), approval("v1.16.0")}},
 			Status: api.ExecutorEnrollmentStatus{ObservedGeneration: 2}},
 		Verification: Verification{Ready: true},
 		Operation:    &api.InstanceOperation{Spec: api.InstanceOperationSpec{Instance: "prod", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: 2, Release: "v1.16.0"}},
@@ -44,6 +55,14 @@ func TestDecide(t *testing.T) {
 			api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"unapproved release", func(i *DecideInput) { i.Operation.Spec.Release = "v1.17.0" }, api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"no approvals", func(i *DecideInput) { i.Enrollment.Spec.ApprovedReleases = nil }, api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval without chart digest", malformed(func(a *api.ApprovedRelease) { a.ChartDigest = "" }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval with chart by tag", malformed(func(a *api.ApprovedRelease) { a.ChartDigest = "1.16.0" }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval with upper-case digest", malformed(func(a *api.ApprovedRelease) { a.ChartDigest = "sha256:" + strings.Repeat("A", 64) }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval without images", malformed(func(a *api.ApprovedRelease) { a.Images = nil }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval with image by tag", malformed(func(a *api.ApprovedRelease) { a.Images[1].Digest = "v1.16.0" }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval with unnamed image", malformed(func(a *api.ApprovedRelease) { a.Images[0].Name = "" }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"approval naming an image twice", malformed(func(a *api.ApprovedRelease) { a.Images[1].Name = a.Images[0].Name }), api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"another release's approval malformed", func(i *DecideInput) { i.Enrollment.Spec.ApprovedReleases[0].ChartDigest = "" }, api.OperationRefused, "NotExecutableInThisBuild", ""},
 		{"imageVersion names another release", func(i *DecideInput) { i.Operation.Spec.ImageVersion = "v1.15.0" }, api.OperationRefused, "ReleaseNotAllowed", ""},
 		{"imageVersion names the release", func(i *DecideInput) { i.Operation.Spec.ImageVersion = "v1.16.0" }, api.OperationRefused, "NotExecutableInThisBuild", ""},
 		{"bootstrap unapproved", func(i *DecideInput) {

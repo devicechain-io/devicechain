@@ -32,6 +32,14 @@ const Schema = 1
 // in release.yml refuses a longer tag before anything is pushed).
 const MaxReleaseLength = 64
 
+// MaxNameLength and MaxImages bound an artifact name and the image count as an approval on the
+// executor's enrollment does, so a manifest the approval could not hold is refused when it is
+// made, not when it is approved.
+const (
+	MaxNameLength = 63
+	MaxImages     = 64
+)
+
 // Artifact kinds.
 const (
 	KindImage = "image"
@@ -85,7 +93,7 @@ func (m Manifest) Validate() error {
 	}
 	images, charts := 0, 0
 	for i, a := range m.Artifacts {
-		if !nameRE.MatchString(a.Name) {
+		if !nameRE.MatchString(a.Name) || len(a.Name) > MaxNameLength {
 			return fmt.Errorf("artifact %d: name %q is not a lowercase artifact name", i, a.Name)
 		}
 		if i > 0 && m.Artifacts[i-1].Name >= a.Name {
@@ -108,6 +116,9 @@ func (m Manifest) Validate() error {
 	}
 	if images == 0 {
 		return errors.New("manifest names no image")
+	}
+	if images > MaxImages {
+		return fmt.Errorf("manifest names %d images, more than the %d an approval holds", images, MaxImages)
 	}
 	if charts != 1 {
 		return fmt.Errorf("manifest names %d charts, want exactly 1", charts)

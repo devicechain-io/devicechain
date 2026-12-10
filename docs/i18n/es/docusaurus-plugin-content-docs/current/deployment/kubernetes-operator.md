@@ -217,7 +217,10 @@ Volver a registrar conserva las aprobaciones.
 Los ejecutores anteriores a 1.16 hablan el protocolo de ejecutor 1, que no tiene aprobaciones.
 Un registro hecho con un `dcctl` 1.16 declara el protocolo 2, así que una imagen de ejecutor
 anterior lo marca `ProtocolUnsupported` y no decide nada; registra la imagen de ejecutor de la
-misma versión.
+misma versión. El protocolo de un registro nunca baja, y una aprobación requiere el protocolo 2:
+el clúster rechaza un protocolo menor, y `dcctl executor enroll` de una versión anterior se niega
+a volver a registrar antes de cambiar nada. Para volver a un ejecutor anterior, anula primero el
+registro.
 
 `bootstrap` y `upgrade` rechazan una instancia con una InstanceOperation no terminal;
 `destroy` avisa y continúa para permitir la recuperación. Espere la decisión del ejecutor

@@ -12,9 +12,11 @@ import (
 
 	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dcctl/releasemanifest"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
@@ -115,6 +117,10 @@ func TestAllowExecutorReleaseApprovesThisRelease(t *testing.T) {
 	if entry["release"] != "v1.16.0" || entry["chartDigest"] != m.Chart().Digest || len(images) != 2 ||
 		images[0].(map[string]interface{})["name"] != "device-management" || images[1].(map[string]interface{})["digest"] != m.Images()[1].Digest {
 		t.Fatalf("entry = %v", entry)
+	}
+	// Exactly one write, an Update: the option checks below are not vacuous.
+	if n := countUpdates(dyn); n != 1 {
+		t.Fatalf("approval made %d updates, want 1", n)
 	}
 	for _, a := range dyn.Actions() {
 		if u, ok := a.(k8stesting.UpdateActionImpl); ok {
@@ -230,6 +236,62 @@ func TestAllowExecutorReleaseConflictIsAnError(t *testing.T) {
 	useExecutorDynamic(t, dyn)
 	if err := AllowExecutorRelease(context.Background(), "", false, nil); err == nil || !strings.Contains(err.Error(), "modified") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The old-definition hint follows only a refusal of the field itself, never a conflict or a
+// permission error.
+func TestAllowExecutorReleaseHintsAnOldDefinitionOnlyWhenTheFieldIsRefused(t *testing.T) {
+	gr := schema.GroupResource{Group: "core.devicechain.io", Resource: "executorenrollments"}
+	for name, tc := range map[string]struct {
+		err  error
+		hint bool
+	}{
+		"conflict":  {apierrors.NewConflict(gr, "cluster", errors.New("modified")), false},
+		"forbidden": {apierrors.NewForbidden(gr, "cluster", errors.New("no")), false},
+		"unknown":   {apierrors.NewBadRequest(`unknown field "spec.approvedReleases"`), true},
+		"invalid":   {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", nil), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stampRelease(t, testReleaseManifest("v1.16.0", 'a'))
+			dyn := executorTestDynamic(executorNamespaceObject(true), executorEnrollmentObject())
+			dyn.PrependReactor("update", "executorenrollments", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tc.err
+			})
+			useExecutorDynamic(t, dyn)
+			err := AllowExecutorRelease(context.Background(), "", false, nil)
+			if err == nil || strings.Contains(err.Error(), "install first") != tc.hint {
+				t.Fatalf("err = %v, want hint %v", err, tc.hint)
+			}
+		})
+	}
+}
+
+// Images are a map keyed by name: their order does not matter, and a list naming one image twice
+// is never the same approval.
+func TestSameApprovalIsAMapComparison(t *testing.T) {
+	img := func(name string, d byte) dcapi.ApprovedImage {
+		return dcapi.ApprovedImage{Name: name, Digest: "sha256:" + strings.Repeat(string(d), 64)}
+	}
+	r := func(images ...dcapi.ApprovedImage) dcapi.ApprovedRelease {
+		return dcapi.ApprovedRelease{Release: "v1.16.0", ChartDigest: "sha256:" + strings.Repeat("c", 64), Images: images}
+	}
+	a := r(img("one", 'a'), img("two", 'b'))
+	if !sameApproval(a, r(img("two", 'b'), img("one", 'a'))) {
+		t.Error("reordered images are the same approval")
+	}
+	for name, b := range map[string]dcapi.ApprovedRelease{
+		"other digest":     r(img("one", 'a'), img("two", 'c')),
+		"duplicate in b":   r(img("one", 'a'), img("one", 'a')),
+		"missing an image": r(img("one", 'a')),
+	} {
+		if sameApproval(a, b) || sameApproval(b, a) {
+			t.Errorf("%s: matched", name)
+		}
+	}
+	dup := r(img("one", 'a'), img("one", 'a'))
+	if sameApproval(dup, dup) {
+		t.Error("a list naming an image twice matched itself")
 	}
 }
 

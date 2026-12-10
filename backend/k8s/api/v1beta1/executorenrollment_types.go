@@ -42,6 +42,13 @@ type ApprovedImage struct {
 // The approved-release list is append-only, including removal of the whole field: an approval is
 // never edited or withdrawn in place. Starting over is unenroll, then enroll.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approvedReleases) || (has(self.approvedReleases) && oldSelf.approvedReleases.all(o, self.approvedReleases.exists(n, n == o)))",message="approvedReleases is append-only: an approved release cannot be edited or removed; unenroll and enroll again to start over"
+//
+// An approval needs protocol 2, the first that reads approvals: an executor of protocol 1 would
+// decide requests without them. The protocol never goes down, so an enrollment that carries
+// approvals cannot be handed back to such an executor either (a previous release's enroll is
+// refused, as is an edit); starting over is unenroll, then enroll.
+// +kubebuilder:validation:XValidation:rule="!has(self.approvedReleases) || self.protocolVersion >= 2",message="approvedReleases needs protocolVersion 2 or later"
+// +kubebuilder:validation:XValidation:rule="self.protocolVersion >= oldSelf.protocolVersion",message="protocolVersion cannot decrease; unenroll and enroll again to start over"
 type ExecutorEnrollmentSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
