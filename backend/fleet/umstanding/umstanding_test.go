@@ -133,7 +133,7 @@ func TestOnePairAskedOnceAnsweredPerSession(t *testing.T) {
 	old := ada
 	old.Incarnation = "inc1.old"
 	c, u := serve(t, standing(map[pair]string{p(ada): incA}))
-	out, err := c.SessionStanding(context.Background(), []commitpoint.Session{old, ada})
+	out, err := c.SessionStanding(context.Background(), []commitpoint.Session{old, ada, old})
 	require.NoError(t, err)
 	require.Equal(t, []commitpoint.SessionStanding{{Session: old, Standing: false}, {Session: ada, Standing: true}}, out)
 	require.Equal(t, [][]pair{{p(ada)}}, u.requests)

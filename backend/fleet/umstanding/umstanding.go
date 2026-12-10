@@ -151,8 +151,14 @@ func (c *Client) SessionStanding(ctx context.Context, sessions []commitpoint.Ses
 		return nil, fmt.Errorf("%w: user-management answered too late", ErrUnavailable)
 	}
 
+	// One row per distinct session: the commit point refuses an answer naming one twice.
 	out := make([]commitpoint.SessionStanding, 0, len(sessions))
+	answered := make(map[commitpoint.Session]bool, len(sessions))
 	for _, s := range sessions {
+		if answered[s] {
+			continue
+		}
+		answered[s] = true
 		a := answers[pair{Principal: s.Subject, Sid: s.Sid}]
 		out = append(out, commitpoint.SessionStanding{Session: s,
 			Standing: a.qualifies && s.Incarnation != "" && a.incarnation == s.Incarnation})
