@@ -32,6 +32,10 @@ type localCreditRequest struct {
 
 const localClosedLimit = 1024
 
+// localCreditClock is the lease clock. Production reads the process's monotonic clock; a test
+// that drives the store clock by hand drives this one with it.
+var localCreditClock = time.Now
+
 func NewLocalCreditHolder(_ *Api, holder string) *LocalCreditHolder {
 	return &LocalCreditHolder{name: holder, open: make(map[string]localCreditRequest), closed: make(map[string]struct{})}
 }
@@ -49,7 +53,7 @@ func (h *LocalCreditHolder) Request(ctx context.Context, scope string, tokens in
 		return ReplayQuotaIssue{}
 	}
 	id := rand.Text()
-	h.open[id] = localCreditRequest{tenant: tenant, scope: scope, deadline: time.Now().Add(replayQuotaLeaseTTL)}
+	h.open[id] = localCreditRequest{tenant: tenant, scope: scope, deadline: localCreditClock().Add(replayQuotaLeaseTTL)}
 	return ReplayQuotaIssue{RequestID: id, Holder: h.name, Scope: scope, Tokens: tokens}
 }
 
@@ -156,7 +160,7 @@ func (c *LocalCredits) Spend(ctx context.Context, scope string, n int64) bool {
 	}
 }
 
-func (c *LocalCredits) leaseActive() bool { return time.Now().Before(c.deadline) }
+func (c *LocalCredits) leaseActive() bool { return localCreditClock().Before(c.deadline) }
 
 // Remaining reports what can still be spent before the lease expires.
 func (c *LocalCredits) Remaining() int64 {

@@ -258,10 +258,32 @@ failing_test_output() {
     END { flush() }'
 }
 
+# failing_only reads a `go test -v` transcript on stdin and drops what PASSING (or skipped) tests
+# printed: each line from a passing test's `=== RUN|CONT|NAME` header to the next header or
+# `--- ` result line. A failing test's lines, and lines no test owns, are kept, and so is
+# everything from a `panic:` line on: a panic that kills the binary (a test timeout among them)
+# prints no `--- FAIL`, so the test it interrupted is never named failing. Without it the dump below showed a passing test's
+# `_test.go:N:` lines straight after an unrelated `--- FAIL`, where they read as the failure: a
+# negative control that logs the excess it was built to produce looked like the main test's
+# assertion. Without `=== RUN` headers (non -v output) nothing is dropped.
+failing_only() {
+  local transcript names
+  transcript=$(cat)
+  names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
+  printf '%s\n' "$transcript" | awk -v names="$names" '
+    function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
+    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    /^=== (RUN|CONT|NAME) / { quiet = !($3 in failing); print; next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { p = parentof($3); quiet = (p != "" && !(p in failing)); print; next }
+    /^panic: / { quiet = 0 }
+    !quiet { print }'
+}
+
 # failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows,
 # each part under its own cap so no part can spend another's lines: the `--- FAIL` lines, then
 # what each failing test printed (its assertion lines), then the filtered dump (every
-# `_test.go:N:` line and the frames of a panic that was not recovered). Recovered graphql panic
+# `_test.go:N:` line no passing test printed, and the frames of a panic that was not recovered;
+# see failing_only). Recovered graphql panic
 # stacks are stripped from all of it first, and counted.
 failure_evidence() {
   local raw clean recovered names kept
@@ -281,7 +303,7 @@ failure_evidence() {
     printf '%s\n' "$kept" | sed -n '1,60p'
     [ "$(printf '%s\n' "$kept" | wc -l)" -le 60 ] || echo "  (more recovered stack lines of failing tests left out)"
   fi
-  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | head_tail 20 40
+  printf '%s\n' "$clean" | failing_only | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | head_tail 20 40
   if [ -n "$kept" ]; then
     recovered=$((recovered - $(printf '%s
 ' "$kept" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)))
@@ -534,6 +556,35 @@ if [ "$MODE" = "self-test" ]; then
   many=$( printf '=== RUN   TestMany\n'; for _ in $(seq 1 30); do stack /w/dm/model/resolver_many.go:5; done; printf '    many_test.go:3: boom\n--- FAIL: TestMany (0.1s)\nFAIL\n')
   n=$(printf '%s\n' "$many" | failure_evidence | grep -c 'resolver_many.go:5' || true)
   { [ "$n" -gt 0 ] && [ "$n" -le 15 ]; } || { echo "self-test FAILED: the failing-test stack section holds $n resolver frames (want 1..15, its cap)"; exit 1; }
+  # (c) The dump carries no line a PASSING test printed. The plant is the incident's shape: the
+  # main test fails on a coverage assertion, then its negative control PASSES and logs the excess
+  # it exists to produce, which the unscoped dump printed straight under the main test's
+  # `--- FAIL`, where it read as the failure.
+  incident=$(
+    printf '=== RUN   TestBounds\n    rig_test.go:611: setup took 64ms\n    rig_test.go:611: \n'
+    printf '        \tError Trace:\t/w/em/model/rig_test.go:586\n        \tError:      \t"0" is not positive\n'
+    printf -- '--- FAIL: TestBounds (4.76s)\n=== RUN   TestControl\n'
+    printf '    rig_test.go:618: 407 admissions; worst interval: 228 in 0.785s, excess 38.5\n'
+    printf -- '--- PASS: TestControl (4.70s)\n=== RUN   TestOuter\n=== RUN   TestOuter/inner\n'
+    printf -- '    --- PASS: TestOuter/inner (0.00s)\n    outer_test.go:7: a passing parent after its subtest\n'
+    printf -- '--- PASS: TestOuter (0.00s)\n=== RUN   TestParent\n=== RUN   TestParent/passes\n'
+    printf '    parent_test.go:5: a passing subtest of a failing parent\n'
+    printf -- '    --- PASS: TestParent/passes (0.00s)\n=== RUN   TestParent/fails\n'
+    printf '    parent_test.go:9: the failing subtest\n    --- FAIL: TestParent/fails (0.00s)\n'
+    printf -- '--- FAIL: TestParent (0.00s)\nFAIL\nFAIL\texample.com/em/model\t300.0s\nFAIL\n')
+  old=$(printf '%s\n' "$incident" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+')
+  [[ "$old" == *"excess 38.5"* ]] || { echo "self-test FAILED: the plant does not reproduce the passing control's line in the unscoped dump"; exit 1; }
+  ev=$(printf '%s\n' "$incident" | failure_evidence)
+  [[ "$ev" != *"excess 38.5"* ]] || { echo "self-test FAILED: the evidence still shows a passing test's log line: [$ev]"; exit 1; }
+  [[ "$ev" != *"a passing subtest of a failing parent"* ]] || { echo "self-test FAILED: the evidence shows a passing subtest's line"; exit 1; }
+  [[ "$ev" != *"a passing parent after its subtest"* ]] || { echo "self-test FAILED: the evidence shows a passing parent's line"; exit 1; }
+  [[ "$ev" == *'"0" is not positive'* && "$ev" == *"the failing subtest"* ]] || { echo "self-test FAILED: the evidence lost a failing test's assertion: [$ev]"; exit 1; }
+  # ...a test timeout, which names no test failing, keeps its panic and the hung test's frame...
+  hung=$(printf '=== RUN   TestHang\n    hang_test.go:4: waiting\npanic: test timed out after 10m0s\n\trunning tests:\n\t\tTestHang (10m0s)\n\ngoroutine 9 [chan receive]:\nexample.com/x.TestHang(0xc000102340)\n\t/w/x/hang_test.go:5 +0x25\nFAIL\texample.com/x\t600.0s\n' | failure_evidence)
+  [[ "$hung" == *"panic: test timed out"* && "$hung" == *"/w/x/hang_test.go:5 +0x25"* ]] || { echo "self-test FAILED: the evidence dropped a test timeout's panic: [$hung]"; exit 1; }
+  # ...and without -v headers nothing is dropped.
+  plain=$(printf -- '--- FAIL: TestX (0.00s)\n    x_test.go:3: boom\nFAIL\n' | failing_only)
+  [[ "$plain" == *"x_test.go:3: boom"* ]] || { echo "self-test FAILED: failing_only dropped non -v output: [$plain]"; exit 1; }
   # (b) The matcher is anchored to the logger's real line and the stack shape that follows: an
   # assertion that merely CONTAINS the text, and a timestamped logger line with no stack under it,
   # are kept, not stripped.
