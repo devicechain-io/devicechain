@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -254,6 +255,139 @@ func requireQueryCanceled(t *testing.T, err error, what string) {
 	var pgErr *pgconn.PgError
 	require.True(t, errors.As(err, &pgErr), "%s must be cancelled, got %v", what, err)
 	require.Equal(t, "57014", pgErr.Code, "%s: query_canceled", what)
+}
+
+func TestAdvisorySweepRefusesForeignWaiterAndCancelsSameRoleWaiter(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	observer := advisoryPool(t)
+	area := fmt.Sprintf("advisory_%d", time.Now().UnixNano())
+	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE ROLE %q LOGIN NOINHERIT PASSWORD 'postgres'`, area)).Error)
+	t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP ROLE %q`, area)).Error) })
+	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE SCHEMA %q AUTHORIZATION %q`, area, area)).Error)
+	t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP SCHEMA %q CASCADE`, area)).Error) })
+	createProbeTable(t, observer, area)
+
+	// Use real logins because PostgreSQL checks the target backend's login role.
+	host, port := itServer(t)
+	dsn := postgresKeywordDSN(area, "postgres", host, int32(port), "postgres", "disable",
+		map[string]string{"connect_timeout": "5", "statement_timeout": "15s"})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	pinRole := func() *sql.Conn {
+		conn, err := pool.Conn(ctx)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	holder, sweeper := pinnedConn(t), pinRole()
+	foreign, sameRole, shared := pinnedConn(t), pinRole(), pinRole()
+	key := AdvisoryLockKey(area)
+	_, err = holder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
+	require.NoError(t, err)
+	defer discardConn(holder)
+
+	pid := func(conn *sql.Conn) int {
+		var n int
+		require.NoError(t, conn.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&n))
+		return n
+	}
+	foreignPID, sameRolePID, sharedPID := pid(foreign), pid(sameRole), pid(shared)
+	wait := func(conn *sql.Conn, stmt string) <-chan advisoryResult {
+		return advisoryRun(t, func() advisoryResult {
+			_, err := conn.ExecContext(ctx, stmt, key)
+			return advisoryResult{err: err}
+		})
+	}
+	foreignWait := wait(foreign, "SELECT pg_advisory_lock($1)")
+	sameRoleWait := wait(sameRole, "SELECT pg_advisory_lock($1)")
+	sharedWait := wait(shared, "SELECT pg_advisory_lock_shared($1)")
+	advisoryWait(t, observer, key, false, 3)
+
+	// This visible virtualxid wait and its blockers represent a sweep that sees
+	// all three candidates at once. Supply the blocker list because a real build
+	// waits on one virtualxid at a time. The advisory wait rows and signals are real.
+	builder := pinRole()
+	builderPID := pid(builder)
+	_, err = builder.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE %q.vxid_probe (v integer)`, area))
+	require.NoError(t, err)
+	build := advisoryRun(t, func() advisoryResult {
+		_, err := builder.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX CONCURRENTLY vxid_idx ON %q.vxid_probe (v)`, area))
+		return advisoryResult{err: err}
+	})
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := observer.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+ WHERE pid = ? AND wait_event_type = 'Lock' AND wait_event = 'virtualxid')`, builderPID).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	_, err = sweeper.ExecContext(ctx, fmt.Sprintf(`CREATE FUNCTION %q.pg_blocking_pids(integer) RETURNS integer[]
+ LANGUAGE sql AS $$ SELECT ARRAY[%d, %d, %d] $$`, area, foreignPID, sameRolePID, sharedPID))
+	require.NoError(t, err)
+	_, err = sweeper.ExecContext(ctx, fmt.Sprintf(`SET search_path = %q, pg_catalog`, area))
+	require.NoError(t, err)
+	_, err = sweeper.ExecContext(ctx, "SELECT pg_cancel_backend($1)", foreignPID)
+	var denied *pgconn.PgError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, "42501", denied.Code)
+
+	logs := logSink.Capture(t)
+	require.NoError(t, cancelBlockingAdvisoryWaiters(ctx, sweeper, key))
+	requireQueryCanceled(t, doneWithin(t, sameRoleWait, "same-role v1.14 waiter").err, "same-role v1.14 waiter")
+	messages := advisoryWaiterMessages(t, logs.String())
+	require.Contains(t, messages[foreignPID], "Could not cancel a session")
+	require.Contains(t, messages[sameRolePID], "Cancelled a session")
+	require.NotContains(t, messages, sharedPID)
+	require.EqualValues(t, 2, advisoryRows(t, observer, key, false), "foreign-role and shared waiters should still wait")
+
+	for _, target := range []struct {
+		pid  int
+		done <-chan advisoryResult
+	}{{foreignPID, foreignWait}, {sharedPID, sharedWait}} {
+		var cancelled bool
+		require.NoError(t, holder.QueryRowContext(ctx, "SELECT pg_cancel_backend($1)", target.pid).Scan(&cancelled))
+		require.True(t, cancelled)
+		requireQueryCanceled(t, doneWithin(t, target.done, "remaining waiter").err, "remaining waiter")
+	}
+	require.NoError(t, doneWithin(t, build, "concurrent index build").err)
+}
+
+func TestAdvisoryAcquireTimeoutEndsPostgresSession(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	db, observer := advisoryPool(t), advisoryPool(t)
+	key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
+	area := fmt.Sprintf("advisory_%d", time.Now().UnixNano())
+	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE SCHEMA %q`, area)).Error)
+	t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP SCHEMA %q CASCADE`, area)).Error) })
+	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE FUNCTION %q.pg_try_advisory_lock(bigint) RETURNS boolean
+ LANGUAGE plpgsql AS $$ BEGIN
+   PERFORM pg_catalog.pg_try_advisory_lock($1);
+   PERFORM pg_sleep(15);
+   RETURN true;
+ END; $$`, area)).Error)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	_, err = pool.ExecContext(ctx, fmt.Sprintf(`SET search_path = %q, pg_catalog`, area))
+	require.NoError(t, err)
+
+	started := time.Now()
+	waiter := advisoryRun(t, func() advisoryResult {
+		result := advisoryResult{}
+		result.err = (&RdbManager{Database: db}).WithAdvisoryLock(ctx, key, func(context.Context) error {
+			result.ran = true
+			return nil
+		})
+		return result
+	})
+	advisoryWait(t, observer, key, true, 1)
+	result := doneWithin(t, waiter, "timed-out acquire")
+	require.ErrorIs(t, result.err, context.DeadlineExceeded)
+	require.False(t, result.ran)
+	require.Less(t, time.Since(started), advisorySweepTimeout+2*time.Second)
+	advisoryWait(t, observer, key, true, 0)
 }
 
 // A blocking waiter that holds up no snapshot wait is left alone, and so is one waiting for a

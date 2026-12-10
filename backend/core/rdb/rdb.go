@@ -428,8 +428,8 @@ func AdvisoryLockKey(name string) int64 {
 // A pod from a release before this one still waits the blocking way. While fn runs,
 // the holder breaks that cycle from its own side (guardAdvisoryLock), and a waiter of
 // this release does the same while it polls: a session waiting for THIS key that is
-// holding up a snapshot wait is cancelled, so the older pod fails its start and
-// restarts rather than the pair hanging.
+// holding up a snapshot wait is cancelled. Older startup migrators retry after
+// restart, and older background reconcilers leave the new pod to reconcile.
 //
 // 🔴 fn MUST DO ITS WORK ON THE CONTEXT IT IS HANDED. The lock lives on one session and
 // fn's statements on others, so the lock can end (a terminated backend, a failover) while
@@ -451,9 +451,8 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// The acquire waits until the lock is free, but on ctx (the startup context),
 	// so a SIGTERM mid-wait cancels it and unwinds startup rather than hanging — a
 	// peer that crashes while holding the lock drops its session, which Postgres
-	// releases automatically. The wait is intentionally not time-bounded: a hard
-	// timeout would spuriously fail this pod while a peer runs a legitimately slow
-	// migration.
+	// releases automatically. Each poll has a deadline, while the wait across
+	// successful polls can last as long as the peer's migration takes.
 	if err := acquireAdvisoryLock(ctx, conn, key); err != nil {
 		// A cancel can land after the server granted the lock and before the answer was
 		// read, so this session may hold it. Discard the connection: its session ends, and so
