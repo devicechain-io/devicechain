@@ -283,14 +283,14 @@ if [ "$MODE" = "verify" ]; then
   python3 "$ROOT/hack/f6s-pg-controls.py" --self-test
   (
     set -o pipefail
-    export DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable"
+    f6s_dsn="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable"
     if [ -n "${DC_F6S_REPORT_DIR:-}" ]; then
-      python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
+      env DC_FLEET_PG_DSN="$f6s_dsn" python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$DC_F6S_REPORT_DIR" &&
         "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12 < "$DC_F6S_REPORT_DIR/clean.jsonl"
     else
       cd "$ROOT/backend/services/device-management" &&
-        go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
+        env DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
         "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12
     fi
   ) || {
