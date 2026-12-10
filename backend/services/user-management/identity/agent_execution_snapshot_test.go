@@ -123,7 +123,7 @@ type sessionCountingKV struct {
 	fault  error
 }
 
-func (kv *sessionCountingKV) Get(key string) (nats.KeyValueEntry, error) {
+func (kv *sessionCountingKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
 	if kv.counts != nil {
 		kv.counts[key]++
 	}
@@ -133,7 +133,7 @@ func (kv *sessionCountingKV) Get(key string) (nats.KeyValueEntry, error) {
 			return nil, kv.fault
 		}
 	}
-	return kv.KeyValue.Get(key)
+	return leaderGetOf(kv.KeyValue, key)
 }
 
 // Normal approval reaches tenant admission; previously it loaded the same KV record twice.

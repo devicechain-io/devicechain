@@ -176,6 +176,10 @@ type failPutKV struct{ nats.KeyValue }
 
 func (failPutKV) Put(string, []byte) (uint64, error) { return 0, errors.New("session store down") }
 
+func (f failPutKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	return leaderGetOf(f.KeyValue, key)
+}
+
 // A sign-in that did not happen is not journalled, and says nothing about a recovery code.
 func TestAFailedMintWritesNoLoginRow(t *testing.T) {
 	e := newMfaEnv(t)
