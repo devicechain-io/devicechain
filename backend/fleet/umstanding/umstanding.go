@@ -9,15 +9,16 @@
 // authority-unavailable, never read as "stands": a token that cannot be had, a call that does
 // not finish inside its bound or the caller's deadline, a status other than 200, a response over
 // the read cap, a GraphQL error, and an answer that does not name each pair asked about exactly
-// once, or names one not asked about, or is not well formed. A session from another issuer is
-// refused before anything is sent, since this user-management cannot answer for it.
+// once, or names one not asked about, or is not well formed (a field given twice included, and a
+// malformed sid answered as qualifying). A session from another issuer is refused before
+// anything is sent, since this user-management cannot answer for it. The endpoint is https only.
 //
 // A session stands only when user-management says the sign-in qualifies AND the incarnation it
 // returns is the one recorded on the session: an identity re-created under the same sign-in
 // name, reset, disabled or signed out everywhere answers under another incarnation, or not at
 // all.
 //
-// Nothing is cached and nothing is retried: each call reads user-management at the moment of
+// Nothing is cached and nothing is retried, by this client or by net/http: each call reads user-management at the moment of
 // asking, which is what lets the commit point act on an answer for a fixed time after it asked.
 // The token source owns any token caching. Unserved: nothing constructs this yet; the fleet
 // manager's token is not minted anywhere in this release.
@@ -26,12 +27,16 @@ package umstanding
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -64,12 +69,14 @@ type Client struct {
 	token    TokenSource
 	http     *http.Client
 	timeout  time.Duration
+	roots    *x509.CertPool
 	now      func() time.Time
 }
 
 var _ commitpoint.Standing = (*Client)(nil)
 
-// transport is this package's connection pool: no proxy, and shared by every Client.
+// transport is this package's connection pool: no proxy, and shared by every Client that
+// trusts the system roots.
 var transport = httptransport.New()
 
 // Option adjusts a Client at construction.
@@ -81,14 +88,20 @@ func WithTimeout(d time.Duration) Option {
 	return func(c *Client) { c.timeout = d }
 }
 
+// WithRootCAs trusts roots, instead of the system's, for the admin plane's certificate.
+func WithRootCAs(roots *x509.CertPool) Option {
+	return func(c *Client) { c.roots = roots }
+}
+
 // New returns a Client for the admin plane at endpoint (user-management's /admin/graphql URL)
 // of the user-management whose identity tokens carry issuer. issuer is the provider's issuer,
 // the same one the Committer the client serves is bound to: a session of any other issuer is
-// refused, never asked about.
+// refused, never asked about. endpoint must be https: the request carries the fleet manager's
+// token, and an answer read over plain HTTP could be one replayed from before a sign-out.
 func New(endpoint, issuer string, token TokenSource, opts ...Option) (*Client, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return nil, fmt.Errorf("umstanding: the admin plane endpoint must be an absolute http(s) URL")
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("umstanding: the admin plane endpoint must be an absolute https URL")
 	}
 	if issuer == "" || token == nil {
 		return nil, fmt.Errorf("umstanding: an issuer and a token source are required")
@@ -102,10 +115,18 @@ func New(endpoint, issuer string, token TokenSource, opts ...Option) (*Client, e
 	}
 	// The call's context bounds every request. A redirect is answered as it stands, never
 	// followed: the request carries the token.
-	c.http = &http.Client{Transport: transport,
+	rt := transport
+	if c.roots != nil {
+		rt = transport.Clone()
+		rt.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
+	}
+	c.http = &http.Client{Transport: rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return c, nil
 }
+
+// canonicalSid is the only sid form user-management lets qualify.
+var canonicalSid = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // pair is what identitySessionStanding is asked about and answers by.
 type pair struct {
@@ -191,6 +212,8 @@ func (c *Client) ask(ctx context.Context, chunk []pair, answers map[pair]answer)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
+	// Never resent: without GetBody, net/http cannot replay the request on a fresh connection.
+	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.http.Do(req)
@@ -207,6 +230,11 @@ func (c *Client) ask(ctx context.Context, chunk []pair, answers map[pair]answer)
 	}
 	if len(raw) > maxResponseBytes {
 		return fmt.Errorf("%w: the answer is over %d bytes", ErrUnavailable, maxResponseBytes)
+	}
+	// encoding/json keeps the last of two same-named fields, so an "errors" or "qualifies"
+	// given twice could hide the first: an answer that repeats a field is not read.
+	if err := noDuplicateFields(raw); err != nil {
+		return fmt.Errorf("%w: the answer is not well formed", ErrUnavailable)
 	}
 	var envelope struct {
 		Data struct {
@@ -248,6 +276,8 @@ func (c *Client) ask(ctx context.Context, chunk []pair, answers map[pair]answer)
 			return fmt.Errorf("%w: a qualifying sign-in without an incarnation", ErrUnavailable)
 		case !a.qualifies && r.Incarnation != nil:
 			return fmt.Errorf("%w: a sign-in that does not qualify carries an incarnation", ErrUnavailable)
+		case a.qualifies && !canonicalSid.MatchString(p.Sid):
+			return fmt.Errorf("%w: a malformed sign-in id answered as qualifying", ErrUnavailable)
 		case a.qualifies:
 			a.incarnation = *r.Incarnation
 		}
@@ -256,6 +286,56 @@ func (c *Client) ask(ctx context.Context, chunk []pair, answers map[pair]answer)
 	}
 	if answered != len(chunk) {
 		return fmt.Errorf("%w: user-management did not answer about every sign-in", ErrUnavailable)
+	}
+	return nil
+}
+
+// noDuplicateFields reports an object anywhere in raw that names one field twice.
+func noDuplicateFields(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := walk(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+func walk(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			// Matched as encoding/json matches a field to a name: without regard to case.
+			name, _ := key.(string)
+			name = strings.ToUpper(strings.ToLower(name))
+			if seen[name] {
+				return fmt.Errorf("field %q given twice", name)
+			}
+			seen[name] = true
+			if err := walk(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case json.Delim('['):
+		for dec.More() {
+			if err := walk(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package umstanding
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,16 +62,32 @@ type um struct {
 func (u *um) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	require.Equal(u.t, http.MethodPost, r.Method)
 	require.Equal(u.t, "Bearer "+token, r.Header.Get("Authorization"))
+	// Decoded with the server's own field names, not the client's pair type, and strictly: a
+	// renamed or extra field is a request the real admin plane refuses.
 	var req struct {
-		Query     string
-		Variables struct{ Sessions []pair }
+		Query     string `json:"query"`
+		Variables struct {
+			Sessions []struct {
+				Principal string `json:"principal"`
+				Sid       string `json:"sid"`
+			} `json:"sessions"`
+		} `json:"variables"`
 	}
-	require.NoError(u.t, json.NewDecoder(r.Body).Decode(&req))
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	require.NoError(u.t, dec.Decode(&req))
 	require.Equal(u.t, auth.IdentitySessionStandingDocument, req.Query)
+	require.NotEmpty(u.t, req.Variables.Sessions)
+	require.LessOrEqual(u.t, len(req.Variables.Sessions), 10)
+	asked := make([]pair, 0, len(req.Variables.Sessions))
+	for _, s := range req.Variables.Sessions {
+		require.NotEmpty(u.t, s.Principal)
+		asked = append(asked, pair{Principal: s.Principal, Sid: s.Sid})
+	}
 	u.mu.Lock()
-	u.requests = append(u.requests, req.Variables.Sessions)
+	u.requests = append(u.requests, asked)
 	u.mu.Unlock()
-	u.answer(w, req.Variables.Sessions)
+	u.answer(w, asked)
 }
 
 // standing answers each pair asked with qualifies from stands and incarnation inc.
@@ -108,11 +125,18 @@ func p(s commitpoint.Session) pair { return pair{Principal: s.Subject, Sid: s.Si
 func serve(t *testing.T, answer func(http.ResponseWriter, []pair), opts ...Option) (*Client, *um) {
 	t.Helper()
 	u := &um{t: t, answer: answer}
-	srv := httptest.NewServer(u)
+	srv := httptest.NewTLSServer(u)
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL+"/admin/graphql", issuer, func(context.Context) (string, error) { return token, nil }, opts...)
+	c, err := New(srv.URL+"/admin/graphql", issuer, func(context.Context) (string, error) { return token, nil },
+		append([]Option{WithRootCAs(roots(srv))}, opts...)...)
 	require.NoError(t, err)
 	return c, u
+}
+
+func roots(srv *httptest.Server) *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return pool
 }
 
 func TestStands(t *testing.T) {
@@ -181,17 +205,6 @@ func TestRefusals(t *testing.T) {
 		"non-2xx":   status(http.StatusServiceUnavailable),
 		"forbidden": status(http.StatusForbidden),
 		"accepted":  status(http.StatusAccepted),
-		"redirect is not followed": func() func(http.ResponseWriter, []pair) {
-			n := 0
-			return func(w http.ResponseWriter, asked []pair) {
-				if n++; n == 1 {
-					w.Header().Set("Location", "/elsewhere")
-					w.WriteHeader(http.StatusTemporaryRedirect)
-					return
-				}
-				standing(all)(w, asked)
-			}
-		}(),
 		"graphql error": func(w http.ResponseWriter, _ []pair) {
 			_, _ = io.WriteString(w, `{"errors":[{"message":"forbidden"}],"data":null}`)
 		},
@@ -241,7 +254,22 @@ func TestRefusals(t *testing.T) {
 		},
 		"row missing a field": func(w http.ResponseWriter, _ []pair) {
 			_, _ = io.WriteString(w, `{"data":{"identitySessionStanding":[`+
-				`{"principal":"ada@example.com","sid":"`+sidAda+`","incarnation":"`+incA+`"},`+
+				`{"principal":"ada@example.com","sid":"`+sidAda+`"},`+
+				`{"principal":"bob@example.com","sid":"`+sidBob+`","qualifies":true,"incarnation":"`+incB+`"}]}}`)
+		},
+		"an error hidden by a second errors field": func(w http.ResponseWriter, _ []pair) {
+			_, _ = io.WriteString(w, `{"errors":[{"message":"forbidden"}],"errors":[],"data":{"identitySessionStanding":[`+
+				`{"principal":"ada@example.com","sid":"`+sidAda+`","qualifies":true,"incarnation":"`+incA+`"},`+
+				`{"principal":"bob@example.com","sid":"`+sidBob+`","qualifies":true,"incarnation":"`+incB+`"}]}}`)
+		},
+		"an error hidden by a second field in another case": func(w http.ResponseWriter, _ []pair) {
+			_, _ = io.WriteString(w, `{"errors":[{"message":"forbidden"}],"ERRORS":[],"data":{"identitySessionStanding":[`+
+				`{"principal":"ada@example.com","sid":"`+sidAda+`","qualifies":true,"incarnation":"`+incA+`"},`+
+				`{"principal":"bob@example.com","sid":"`+sidBob+`","qualifies":true,"incarnation":"`+incB+`"}]}}`)
+		},
+		"qualifies given twice": func(w http.ResponseWriter, _ []pair) {
+			_, _ = io.WriteString(w, `{"data":{"identitySessionStanding":[`+
+				`{"principal":"ada@example.com","sid":"`+sidAda+`","qualifies":false,"qualifies":true,"incarnation":"`+incA+`"},`+
 				`{"principal":"bob@example.com","sid":"`+sidBob+`","qualifies":true,"incarnation":"`+incB+`"}]}}`)
 		},
 		"over the read cap": func(w http.ResponseWriter, _ []pair) {
@@ -258,6 +286,51 @@ func TestRefusals(t *testing.T) {
 			refused(t, out, err)
 		})
 	}
+}
+
+func TestARedirectIsNotFollowed(t *testing.T) {
+	// A 303 would be followed as a GET; the page it names answers rows that would stand.
+	for _, code := range []int{http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			followed := false
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/elsewhere" {
+					http.Redirect(w, r, "/elsewhere", code)
+					return
+				}
+				followed = true
+				standing(all)(w, []pair{p(ada)})
+			}))
+			t.Cleanup(srv.Close)
+			c, err := New(srv.URL+"/admin/graphql", issuer, func(context.Context) (string, error) { return token, nil },
+				WithRootCAs(roots(srv)))
+			require.NoError(t, err)
+			out, err := c.SessionStanding(context.Background(), []commitpoint.Session{ada})
+			refused(t, out, err)
+			require.False(t, followed)
+		})
+	}
+}
+
+func TestAMalformedSidNeverQualifies(t *testing.T) {
+	// user-management never lets a malformed sid qualify; an answer that says it does is
+	// refused rather than believed.
+	odd := ada
+	odd.Sid = "not-a-session-id"
+	c, _ := serve(t, standing(map[pair]string{p(odd): incA}))
+	out, err := c.SessionStanding(context.Background(), []commitpoint.Session{odd})
+	refused(t, out, err)
+}
+
+func TestAnUntrustedCertificateIsRefused(t *testing.T) {
+	u := &um{t: t, answer: standing(all)}
+	srv := httptest.NewTLSServer(u)
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, issuer, func(context.Context) (string, error) { return token, nil })
+	require.NoError(t, err)
+	out, err := c.SessionStanding(context.Background(), []commitpoint.Session{ada})
+	refused(t, out, err)
+	require.Empty(t, u.requests)
 }
 
 func TestTheReadIsCapped(t *testing.T) {
@@ -392,14 +465,15 @@ func TestRefusedBeforeAsking(t *testing.T) {
 
 func TestNoToken(t *testing.T) {
 	for name, source := range map[string]TokenSource{
-		"error": func(context.Context) (string, error) { return "", errors.New("no mint") },
+		// A token beside the error is not used either.
+		"error": func(context.Context) (string, error) { return token, errors.New("no mint") },
 		"empty": func(context.Context) (string, error) { return "", nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := &um{t: t, answer: standing(map[pair]string{p(ada): incA})}
-			srv := httptest.NewServer(u)
+			srv := httptest.NewTLSServer(u)
 			t.Cleanup(srv.Close)
-			c, err := New(srv.URL, issuer, source)
+			c, err := New(srv.URL, issuer, source, WithRootCAs(roots(srv)))
 			require.NoError(t, err)
 			out, err := c.SessionStanding(context.Background(), []commitpoint.Session{ada})
 			refused(t, out, err)
@@ -411,6 +485,7 @@ func TestNoToken(t *testing.T) {
 func TestNew(t *testing.T) {
 	src := func(context.Context) (string, error) { return token, nil }
 	for name, build := range map[string]func() (*Client, error){
+		"plain http":        func() (*Client, error) { return New("http://um/admin/graphql", issuer, src) },
 		"relative endpoint": func() (*Client, error) { return New("/admin/graphql", issuer, src) },
 		"other scheme":      func() (*Client, error) { return New("ftp://um/admin/graphql", issuer, src) },
 		"userinfo":          func() (*Client, error) { return New("https://u:p@um/admin/graphql", issuer, src) },
