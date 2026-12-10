@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
+	"sigs.k8s.io/yaml"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 )
@@ -27,6 +29,36 @@ func boundServiceObjects(docs []map[string]interface{}) []string {
 		}
 	}
 	return found
+}
+
+// renderChartDocsAndHooks renders ch as a dry-run install and returns every manifest AND every hook
+// (a pre-install or pre-upgrade Job or Secret lives in the hooks, not in the release manifest).
+func renderChartDocsAndHooks(t *testing.T, ch *chart.Chart, vals map[string]interface{}) []map[string]interface{} {
+	t.Helper()
+	inst := action.NewInstall(&action.Configuration{})
+	inst.ReleaseName, inst.Namespace = "dc-acme", "default"
+	inst.DryRun, inst.ClientOnly = true, true
+	inst.APIVersions = []string{"monitoring.coreos.com/v1"}
+	rel, err := inst.RunWithContext(t.Context(), ch, vals)
+	if err != nil {
+		t.Fatalf("rendering chart: %v", err)
+	}
+	var docs []string
+	for _, doc := range splitManifests(rel.Manifest) {
+		docs = append(docs, doc)
+	}
+	for _, h := range rel.Hooks {
+		docs = append(docs, h.Manifest)
+	}
+	var out []map[string]interface{}
+	for _, doc := range docs {
+		m := map[string]interface{}{}
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil || len(m) == 0 {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 func containsAny(s string, subs ...string) bool {
@@ -50,7 +82,7 @@ func TestNoProfileRendersABoundServiceCaller(t *testing.T) {
 	for _, p := range everyProfile {
 		t.Run(string(p), func(t *testing.T) {
 			st.Profile = string(p)
-			docs := renderChartDocs(t, shippedChart(t), helmValues(st))
+			docs := renderChartDocsAndHooks(t, shippedChart(t), helmValues(st))
 			if len(docs) == 0 {
 				t.Fatal("the control failed: the profile rendered nothing")
 			}
@@ -61,22 +93,35 @@ func TestNoProfileRendersABoundServiceCaller(t *testing.T) {
 	}
 }
 
-// The negative control: a template that mounts the fleet manager's credential, planted in the
-// shipped chart, is seen. Without it the test above would pass on a detector that sees nothing.
+// The negative control: a template that mounts the fleet manager's credential and a hook that
+// creates its Secret, planted in the shipped chart, are both seen.
+// Without it the test above would pass on a detector that sees nothing.
 func TestABoundServiceTemplatePlantedInTheChartIsSeen(t *testing.T) {
 	st := mintState(t)
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
 	st.Values["ingressHost"] = "localhost"
 	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	ch := shippedChart(t)
-	ch.Templates = append(ch.Templates, &chart.File{Name: "templates/planted.yaml", Data: []byte(`apiVersion: v1
+	ch.Templates = append(ch.Templates,
+		&chart.File{Name: "templates/planted.yaml", Data: []byte(`apiVersion: v1
 kind: ConfigMap
 metadata:
   name: planted
 data:
   mount: ` + auth.AreaMintCredentialDir + `/` + auth.FleetManagerCaller + `
+`)},
+		// A hook is rendered apart from the release manifest; the detector must see it too.
+		&chart.File{Name: "templates/planted-hook.yaml", Data: []byte(`apiVersion: v1
+kind: Secret
+metadata:
+  name: planted-hook-` + auth.FleetManagerCaller + `
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+stringData:
+  credential: x
 `)})
-	if found := boundServiceObjects(renderChartDocs(t, ch, helmValues(st))); len(found) != 1 {
-		t.Fatalf("the planted template was seen as %v, want exactly the ConfigMap", found)
+	found := boundServiceObjects(renderChartDocsAndHooks(t, ch, helmValues(st)))
+	if len(found) != 2 {
+		t.Fatalf("the planted templates were seen as %v, want the ConfigMap and the hook Secret", found)
 	}
 }
