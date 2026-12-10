@@ -79,6 +79,34 @@ func downgradeClients(t *testing.T) map[string]*http.Client {
 	}
 }
 
+// The negative control: a client outside this package, following anywhere, does carry
+// the login password and the refresh token from the TLS endpoint to the plaintext sink,
+// so the zero asserted below is the policy refusing and not a sink the fixture could
+// never reach. (Login and Refresh cannot be the control: they now apply the shared check
+// before any caller policy.)
+func TestTLSDowngradeFixtureReachesTheSinkWithoutTheSharedCheck(t *testing.T) {
+	follow := &http.Client{
+		Transport:     tlsTransport(t),
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	}
+	sink := newPlaintextSink(t)
+	tlsHop := redirectTo(t, true, sink.srv.URL)
+	for _, body := range []string{
+		`{"variables":{"password":"` + redirectPassword + `"}}`,
+		`{"variables":{"refreshToken":"` + redirectRefreshToken + `"}}`,
+	} {
+		resp, err := follow.Post(tlsHop.URL, "application/json", strings.NewReader(body))
+		if err == nil {
+			resp.Body.Close()
+		}
+	}
+	if sink.credentials.Load() != 2 {
+		t.Fatalf("a follow-anywhere client carried %d of 2 credentials to the plaintext sink (hits=%d); "+
+			"the fixture cannot show a refused downgrade", sink.credentials.Load(), sink.hits.Load())
+	}
+}
+
 func TestLoginAndRefreshCheckTLSBeforeCallingRedirectPolicy(t *testing.T) {
 	var calls int
 	follow := &http.Client{
