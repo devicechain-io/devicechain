@@ -1,0 +1,178 @@
+---
+title: Cambios masivos en dispositivos
+---
+
+# Cambios masivos en dispositivos
+
+**Preview.** Usa `dcctl bulk-change` para planificar, crear, iniciar, consultar, pausar, reanudar, abortar o revertir un cambio `config.set` en varios dispositivos, y para resolver las líneas que quedaron ambiguas. Establece o elimina una clave de configuración declarada con ámbito SHARED.
+
+Los cambios masivos se sirven desde la v1.10, en la API GraphQL de device-management (`createBulkChange`, `startBulkChange`, `bulkChange` y las demás aparecen en la [referencia del esquema GraphQL](/reference/graphql/)) y mediante estos comandos. Ambos son Preview: pueden cambiar en una versión menor. Un servidor anterior a la v1.10 responde **this instance does not serve bulk changes**. Durante una actualización gradual a la v1.10, el esquema descubierto y el pod que responde pueden diferir, y solo los pods actualizados aplican líneas; **still upgrading; retry** indica que debes esperar y volver a intentarlo. Una API no disponible nunca se presenta como un token inexistente.
+
+Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
+
+## Acceso {#access}
+
+Inicia sesión como miembro del tenant con `--tenant`, `--email` y `--password`; usa `--otp` cuando se solicite un segundo factor. Selecciona el host con `--server` y `--tls`, o usa `--instance` para leer el host y la configuración TLS declarados.
+
+Planificar, crear, iniciar, reanudar, revertir y resolver requieren `device:write` y `fleet:operate`. Pausar y abortar requieren `device:write`; las consultas requieren `device:read`. Las identidades de agente o servicio y los miembros con ámbito restringido no pueden usar estas operaciones. El nombre obsoleto `dcctl fleet-op` conserva únicamente `readiness`.
+
+## Planificar y crear {#plan-and-create}
+
+Prepara un archivo UTF-8 con un token de dispositivo por línea no vacía, o repite `--device TOKEN`. Usa una sola fuente de destinos. Se admiten hasta 10.000 tokens y 1 MiB de datos de archivo.
+
+```bash
+cat > devices.txt <<'EOF'
+meter-001
+meter-002
+EOF
+
+dcctl bulk-change plan --kind config.set --key mode --value eco --type STRING --devices-file devices.txt --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change create --kind config.set --key mode --value eco --type STRING --devices-file devices.txt --tenant acme --email operator@example.com --password <password> -o json
+```
+
+El plan no escribe datos y muestra los recuentos admitidos y rechazados, los motivos de rechazo y los resúmenes criptográficos del servidor. Crear fija los destinos en READY y devuelve el contrato y su resumen. Los dispositivos inexistentes se convierten en líneas rechazadas.
+
+Usa `--value V --type T` con STRING, LONG, DOUBLE, BOOLEAN o JSON, o `--unset` sin valor ni tipo. Un valor STRING vacío es válido. Los límites opcionales son `--max-posts-per-second` (10 por defecto, máximo 50), `--failure-threshold` y `--ambiguity-threshold` (recuentos positivos; sin límite si se omiten), y `--settle-deadline` (24h por defecto, entre 60s y 168h; duración o segundos enteros).
+
+El token predeterminado es SHA-256 de `tenant || bytes exactos del archivo || kind || intención canónica`. Los valores repetidos de `--device` usan su matriz JSON ordenada en lugar de los bytes del archivo. Una solicitud idéntica devuelve el cambio original; otra solicitud con el mismo token produce un conflicto. Los finales de línea afectan al token. Usa `--token` para elegirlo y `--name` para un nombre visible; por defecto, el nombre es el token. Cambiar los límites con un token predeterminado puede producir un conflicto: elige otro token para una solicitud nueva.
+
+## Revisar e iniciar {#review-and-start}
+
+Revisa el contrato devuelto al crear y copia su `contractDigest` exacto en start. El cliente nunca calcula el resumen de aprobación.
+
+```bash
+dcctl bulk-change start <token> --contract-digest <reviewed-server-digest> --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change status <token> --watch --tenant acme --email operator@example.com --password <password>
+```
+
+El estado siempre muestra por separado el despacho y las evidencias. Códigos de salida:
+
+| Código | Significado |
+| --- | --- |
+| 0 | DISPATCHED y evidencias CLOSED |
+| 1 | Sigue en curso sin watch, estado desconocido, interrupción o error |
+| 3 | PAUSED |
+| 4 | ABORTED, incluso si las evidencias siguen OPEN |
+
+DISPATCHED con evidencias OPEN sigue esperando veredictos de los dispositivos. Watch consulta hasta que se cierren las evidencias, se pause o aborte el cambio, o lo interrumpas. Con `-o json`, cada muestra es un objeto JSON en una línea independiente.
+
+## Consultar líneas {#inspect-lines}
+
+El cliente lee todas las páginas por orden de ordinal de entrada. Los filtros se aplican en el servidor. JSON incluye aplicación, resolución, fundamento de las evidencias, revisiones, errores y borrado de identificadores; CSV entrecomilla comas, comillas y saltos de línea.
+
+```bash
+dcctl bulk-change lines <token> --posting POSTED --settlement AMBIGUOUS -o csv --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change lines <token> --devices-file devices.txt -o json --tenant acme --email operator@example.com --password <password>
+```
+
+La opción `--devices-file` une el archivo original por ordinal y añade `inputToken` como procedencia aportada por el usuario, separada del `targetToken` del servidor. Usa el archivo original en el mismo orden. Los duplicados se normalizan igual que al crear. Los identificadores borrados permanecen ocultos. Un resultado vacío puede indicar que las líneas caducaron pero la cabecera sigue existiendo; una cabecera inexistente es un error.
+
+## Pausar, reanudar y abortar {#pause-resume-and-abort}
+
+```bash
+dcctl bulk-change pause <token> --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change resume <token> --max-posts-per-second 2 --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change abort <token> --tenant acme --email operator@example.com --password <password>
+```
+
+Pausar detiene las nuevas aplicaciones hasta reanudar. Los límites omitidos al reanudar no cambian. Resume acepta la velocidad, los umbrales y `--contract-digest` opcional; sin este último, solicita una vista previa al servidor y usa su resumen. Esta versión rechaza ampliar el contrato o reanudar con umbrales aún superados.
+
+Abortar cancela permanentemente las líneas pendientes. Las líneas ya aplicadas siguen recibiendo veredictos y las evidencias pueden permanecer OPEN. Un tiempo de espera agotado al obtener la exclusión de control es un error; consulta el estado antes de decidir qué hacer.
+
+## Revertir un cambio masivo {#reverse}
+
+Una reversión es un nuevo cambio masivo que restaura, línea por línea, el valor que cada dispositivo tenía antes del original. Solo se puede revertir un cambio masivo en DISPATCHED o ABORTED, y una reversión no puede revertirse a su vez.
+
+```bash
+dcctl bulk-change reverse <token> --token <reversal-token> --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change reverse <token> --token <reversal-token> --create -o json --tenant acme --email operator@example.com --password <password>
+```
+
+Sin `--create` no se escribe nada: el servidor indica cuántas líneas se revertirían, cuántas cambiaron después de aplicarse el original, cuántos dispositivos fueron borrados, cuántas líneas ya restauró otra reversión, cuántas nunca se aplicaron y los resúmenes. Con `--create` la reversión se crea en READY. Revisa su contrato e iníciala con su `contractDigest`, como cualquier cambio masivo. Repetir `--create` con el mismo `--token` y la misma solicitud devuelve la primera reversión.
+
+`--token` es obligatorio y nombra la reversión; `--name` toma su valor por defecto. `--ordinals 1,4,9` revierte solo esas líneas del original; si se omite, se revierten todas las líneas aplicadas. Las opciones de velocidad, umbrales y `--settle-deadline` funcionan igual que al crear.
+
+Una línea cuyo valor cambió después de aplicarse el original se rechaza con CHANGED_SINCE, de modo que un cambio posterior nunca se sobrescribe por accidente. Para aplicarla de todos modos, añade `--override-changed` (todas las líneas seleccionadas) o `--override-ordinals 4,9` (solo esas líneas). Crear una reversión con una anulación requiere un segundo factor verificado en los últimos cinco minutos; consulta [segundo factor](#second-factor).
+
+## Resolver líneas ambiguas {#resolve}
+
+Una línea pasa a AMBIGUOUS cuando ninguna evidencia del dispositivo la decidió antes de su plazo. Una persona puede registrar un veredicto sobre ella:
+
+```bash
+dcctl bulk-change resolve <token> --ordinals 3,7 --verdict confirmed --note "checked on site" --tenant acme --email operator@example.com --password <password>
+dcctl bulk-change resolve <token> --all-ambiguous --verdict failed --note "devices offline since the outage" --tenant acme --email operator@example.com --password <password>
+```
+
+Selecciona líneas con `--ordinals` o todas las líneas ambiguas con `--all-ambiguous`. `--verdict` es `confirmed` o `failed`, y `--note` (de 1 a 1000 caracteres) explica el motivo. Las líneas que no son ambiguas no cambian. Un veredicto es el juicio de una persona, no una evidencia del dispositivo: si un informe posterior lo contradice, la línea conserva el veredicto y se marca su indicador de evidencia, visible en `lines -o json`. Resolver siempre requiere un segundo factor reciente.
+
+## Segundo factor {#second-factor}
+
+Resolver, y crear una reversión con una anulación, requieren tu propio inicio de sesión con un segundo factor verificado en los últimos cinco minutos. Una cuenta sin segundo factor se rechaza; configura antes una aplicación de autenticación. Las identidades de agente o servicio siempre se rechazan.
+
+dcctl inicia sesión al empezar el comando, por lo que un código pasado con `--otp` suele ser lo bastante reciente. Si el servidor aún pide uno más reciente (por ejemplo, porque el inicio de sesión usó un código de recuperación, que aquí no cuenta), el comando vuelve a iniciar sesión una vez y pide un nuevo código de autenticación en el terminal. Sin terminal, se detiene e indica `--otp`: vuelve a ejecutar el comando con un código nuevo. La solicitud solo se reenvía tras ese rechazo, que no escribe nada.
+
+## Evidencia firmada (Preview) {#signed-evidence}
+
+La evidencia de un cambio masivo se puede exportar como un único archivo firmado: su contrato y aprobaciones, cada destino con su resultado de envío y de liquidación, y su diario, capturados de una vista coherente de lo que registró la instancia. Un auditor verifica el archivo sin conexión, sin acceso a la instancia. Un cambio `DISPATCHED` o `ABORTED` se puede exportar mientras se conserve su evidencia; una evidencia `OPEN` significa que algunos resultados aún pueden liquidarse, y una exportación posterior los recoge. El archivo contiene los valores de configuración aprobados y los nombres de las personas que propusieron y aprobaron el cambio, así que guárdelo como guardaría esos registros.
+
+**El operador de la instancia configura el emisor una vez y entrega su confianza.** Inicie sesión con una identidad que tenga `settings:write` (inicialización) o `settings:read` (confianza); no se selecciona ningún tenant:
+
+```bash
+dcctl bulk-change evidence initialize --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+dcctl bulk-change evidence trust --out trust.json --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
+```
+
+Hasta que se ejecute `initialize`, toda exportación se rechaza con `EVIDENCE_UNAVAILABLE`. `trust` imprime el ID del emisor y escribe el documento de confianza público: las claves de evidencia de la instancia, con cuándo se activó, retiró o revocó cada una. Entregue el documento y el ID del emisor a los auditores por un canal propio, no a través de la instancia que están comprobando. Vuelva a obtenerlo y a entregarlo después de cualquier cambio de clave y después de una restauración: una clave revocada solo falla la verificación para un verificador cuyo documento de confianza indique que está revocada. Restaurar una copia de seguridad antigua puede devolver un registro de claves antiguo; compare el documento de confianza de la instancia restaurada con el último que entregó antes de reanudar las exportaciones. Las mismas operaciones están en la API de administración de device-management, `/api/device-management/admin/graphql`, que solo acepta tokens de identidad.
+
+**Un miembro del tenant exporta.** Necesita `device:read` y `fleet:export-evidence`, una membresía en todo el tenant y HTTPS:
+
+```bash
+dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT --server dc.example.com --tls --email you@example.com --password "$DC_PASSWORD"
+```
+
+El archivo se escribe en `--out` solo cuando ha llegado completo y nombra su tenant y ese cambio; una descarga fallida o interrumpida deja `--out` como estaba. `EVIDENCE_BUSY` significa que la instancia ya está preparando otras exportaciones; vuelva a intentarlo en breve. **still upgrading; retry** significa que la solicitud llegó a una réplica que todavía no sirve evidencia.
+
+La comprobación de la exportación y la descarga exigen que el inicio de sesión del que procede tu token siga abierto, y la descarga lo comprueba de nuevo antes de enviar el archivo. En cuanto cierras la sesión, o se terminan las sesiones de tu cuenta, se rechaza toda comprobación o descarga hecha con un token de ese inicio de sesión, aunque el token aún no haya caducado. Vuelve a iniciar sesión con una membresía y unos permisos que cumplan los requisitos.
+
+**Un auditor verifica**, con el documento de confianza y el ID del emisor del operador y el tenant al que debe pertenecer el archivo:
+
+```bash
+dcctl bulk-change evidence verify change.dcevidence --trust trust.json --issuer ISSUER --tenant TENANT --change CHANGE
+```
+
+`verify` solo lee archivos locales. Termina con un estado distinto de cero ante cualquier fallo y, solo después de superar todas las comprobaciones, imprime el emisor, el tenant, el cambio, la hora de captura, el estado de la evidencia y el ID del documento de confianza usado. La firma atestigua lo que la instancia registró en el momento de la captura, según el reloj del emisor; no es una declaración de los dispositivos.
+
+### Límites {#evidence-limits}
+
+Cada exportación tiene límites. Un cambio cuya evidencia supera un límite se rechaza; nunca se genera un archivo parcial ni dividido.
+
+| Límite | Valor |
+| --- | --- |
+| Tamaño del archivo, firma incluida | 128 MiB (134.217.728 bytes) |
+| Un registro del archivo | 1 MiB |
+| Destinos en una exportación | 10.000 |
+| Eventos del diario en una exportación | 50.000 |
+| Captura, preparación y firma, antes de enviar el primer byte | 30 segundos |
+| Una descarga en el servidor, transferencia incluida | 120 segundos |
+| Una descarga en `dcctl` | 180 segundos |
+| Exportaciones en curso en una réplica de device-management | 2, como máximo 1 por tenant |
+| Volumen de preparación por réplica (`evidenceSpoolMiB`) | 288 MiB como mínimo, 320 MiB por defecto |
+
+La tabla recoge los rechazos de exportación más comunes. Estas respuestas no incluyen ningún archivo de evidencia.
+
+| Estado | Código | Significado |
+| --- | --- | --- |
+| 404 | `EVIDENCE_NOT_FOUND` | Falta el token, el token no es válido o no hay ningún cambio correspondiente en tu tenant. |
+| 409 | `EVIDENCE_NOT_READY` | El cambio sigue en curso o se abortó antes de que quedara registrado un plan. |
+| 410 | `EVIDENCE_PURGED` | Terminó el período de retención o se purgó parte de la evidencia. Reintentar da la misma respuesta. |
+| 413 | `EVIDENCE_TOO_LARGE` | La evidencia del cambio está completa, pero supera un límite de la tabla. Reintentar da la misma respuesta: el cambio no se puede exportar como un único archivo firmado. |
+| 429 | `EVIDENCE_BUSY` | La réplica ya está preparando dos exportaciones, o una para su tenant. Vuelva a intentarlo después del intervalo de `Retry-After`. |
+| 503 | `EVIDENCE_UNAVAILABLE` | No se pudo preparar la exportación. Comprueba que el emisor esté inicializado y el disco de preparación esté disponible. Una captura que supera los 30 segundos también devuelve este código y descarta el contenido preparado. |
+
+## Dimensionamiento {#sizing}
+
+Ejecutar cambios masivos añade carga de escritura a la base de datos relacional (Postgres). Medido con un tenant al límite de 50 envíos por segundo, el primario de Postgres vació su registro de escritura anticipada (WAL) aproximadamente un 40 % más a menudo y usó alrededor de 0,3 núcleos de CPU más. La carga de NATS JetStream no cambió.
+
+Coloca Postgres y NATS JetStream en discos separados. En un disco compartido, los fsync adicionales se encolan con las escrituras propias de JetStream y pueden aumentar la latencia de las confirmaciones de mensajes.
+
+Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-bulk-change) para ver todas las opciones.
