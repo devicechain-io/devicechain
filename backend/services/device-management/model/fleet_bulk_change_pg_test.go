@@ -471,7 +471,7 @@ func TestFleetPGBulkChangeEvidenceClose(t *testing.T) {
 			"posting": FleetPostingPosted, "settlement": tc.settlement, "code": tc.code, "redacted_at": redacted,
 		}).Error)
 	}
-	_, err := api.ReconcileFleetLines(ctx, true)
+	_, err := api.ReconcileFleetLines(ctx, false)
 	require.NoError(t, err)
 	var closed []string
 	require.NoError(t, db.Model(&FleetOperation{}).Where("evidence = 'CLOSED'").Pluck("token", &closed).Error)
