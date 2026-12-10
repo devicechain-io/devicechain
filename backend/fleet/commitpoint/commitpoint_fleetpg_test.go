@@ -47,16 +47,13 @@ type fake struct {
 	drop      bool
 	twice     bool
 	asked     [][]Session
-	// authorities holds the authorities each call asked about, beside asked.
-	authorities [][]string
-	advance     func()
+	advance   func()
 }
 
-func (f *fake) SessionStanding(_ context.Context, sessions []Session, authorities []string) ([]SessionStanding, error) {
+func (f *fake) SessionStanding(_ context.Context, sessions []Session) ([]SessionStanding, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, sessions)
-	f.authorities = append(f.authorities, authorities)
 	if f.advance != nil {
 		f.advance()
 	}
@@ -226,9 +223,8 @@ func TestFleetPGCommitAdmitsAndDispatchesOnce(t *testing.T) {
 	require.Equal(t, r.Dispatch.DispatchedAt, ev[2].At)
 	require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
 
-	// Standing was asked about the approver (with the authority) and the requester (with none).
+	// Standing was asked about the approver, then the requester.
 	require.Equal(t, [][]Session{{bob}, {ada}}, f.standing.asked)
-	require.Equal(t, [][]string{{stepapproval.AuthorityApprove}, nil}, f.standing.authorities)
 
 	// A requester that lost the answer reads back the same record, in its own project only.
 	stored2, err := f.c.Dispatched(context.Background(), "project-a", f.op.ID)
