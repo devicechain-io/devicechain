@@ -37,7 +37,7 @@ import (
 // The binaries cost about seven seconds and CI now installs them; see the
 // `envtest` job. If they are genuinely absent the suite FAILS rather than skips,
 // because a silent skip in CI is the same defect wearing a different hat.
-func withAPIServer(t *testing.T) client.Client {
+func withAPIServer(t *testing.T) client.WithWatch {
 	t.Helper()
 
 	env := &envtest.Environment{
@@ -65,7 +65,7 @@ func withAPIServer(t *testing.T) client.Client {
 	if err := dcv1.AddToScheme(scheme.Scheme); err != nil {
 		t.Fatal(err)
 	}
-	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,229 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.1.0
+info:
+  title: DeviceChain Provider Preview API
+  version: v1
+servers:
+  - url: /provider/v1/projects/{project}
+    variables:
+      project:
+        default: project
+        description: Provider project ID.
+security:
+  - bearer: []
+paths:
+  /instances:
+    get:
+      operationId: listInstances
+      parameters:
+        - name: cluster
+          in: query
+          schema: {type: string}
+        - name: ready
+          in: query
+          schema: {$ref: '#/components/schemas/Ready'}
+        - name: after
+          in: query
+          schema: {type: string}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        '200':
+          description: Project inventory and an optional cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Instance'}
+                  nextAfter: {type: string}
+    post:
+      operationId: launchInstance
+      responses:
+        '501': {$ref: '#/components/responses/Disabled'}
+  /instances/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getInstance
+      responses:
+        '200':
+          description: The last Instance observation and its current readiness verdict.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instance'}
+  /instances/{id}/capabilities:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getCapabilities
+      responses:
+        '200':
+          description: Preview capabilities for the requested Instance.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, executableActions, reason]
+                properties:
+                  mode: {$ref: '#/components/schemas/Mode'}
+                  executableActions:
+                    type: array
+                    maxItems: 0
+                    items: {type: string}
+                  reason: {const: NotExecutableInThisBuild}
+  /instances/{id}/operations:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: runInstanceOperation
+      responses:
+        '501': {$ref: '#/components/responses/Disabled'}
+  /releases/{release}/profiles:
+    get:
+      operationId: getReleaseProfiles
+      parameters:
+        - name: release
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Area sets for the four profiles in the selected release catalog.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [default, full, telemetry, ingest-only]
+                additionalProperties:
+                  type: array
+                  items: {type: string}
+        '404': {description: The release catalog is unavailable.}
+  /instance-plans:
+    post:
+      operationId: planAdoption
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, binding]
+              properties:
+                action: {const: adopt}
+                binding: {$ref: '#/components/schemas/Binding'}
+      responses:
+        '200':
+          description: A read-only adoption plan for review.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdoptionPlan'}
+        '404': {description: No matching target is visible in this project.}
+        '409': {description: The requested Instance or enrollment binding is stale.}
+        '422':
+          description: The Instance's recorded release catalog is unavailable or cannot resolve the declaration.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [code, release]
+                    properties:
+                      code: {const: ReleaseCatalogUnavailable}
+                      release: {type: string, description: "The Instance's recorded spec.imageVersion."}
+                  - type: object
+                    required: [code]
+                    properties:
+                      code: {const: DeclarationCannotBeResolved}
+        '501': {$ref: '#/components/responses/Disabled'}
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: An identity token from the configured issuer for the provider audience. It must carry a session epoch; project grants bind its subject and the identity incarnation that epoch names.
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+  responses:
+    Disabled:
+      description: This Preview build executes no operations.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {const: NotExecutableInThisBuild}
+  schemas:
+    Ready:
+      type: string
+      enum: ['True', 'False', Unknown]
+    Mode:
+      type: string
+      enum: [discovered, observeOnly, pendingLaunch]
+    Binding:
+      type: object
+      additionalProperties: false
+      required: [clusterId, enrollmentUid, instanceName, instanceUid]
+      properties:
+        clusterId: {type: string}
+        enrollmentUid: {type: string}
+        instanceName: {type: string}
+        instanceUid: {type: string}
+    Instance:
+      type: object
+      required: [id, binding, mode, desiredGeneration, ready, stale, connected]
+      properties:
+        id: {type: string}
+        binding: {$ref: '#/components/schemas/Binding'}
+        mode: {$ref: '#/components/schemas/Mode'}
+        desiredGeneration: {type: integer, format: int64}
+        ready: {$ref: '#/components/schemas/Ready'}
+        stale: {type: boolean}
+        connected: {type: boolean}
+        spec:
+          type: object
+          description: The shared core.devicechain.io/v1 Instance spec with public configuration only.
+        status:
+          type: object
+          description: The last observed core.devicechain.io/v1 Instance status.
+        observedAt: {type: string, format: date-time}
+        observationAgeSeconds: {type: integer, minimum: 0}
+    AdoptionPlan:
+      type: object
+      required: [action, project, actor, binding, expectedGeneration, release, resolvedAreas, mode, expiresAt, digest]
+      properties:
+        action: {const: adopt}
+        project: {type: string}
+        actor:
+          type: object
+          required: [issuer, subject]
+          properties:
+            issuer: {type: string}
+            subject: {type: string}
+        binding: {$ref: '#/components/schemas/Binding'}
+        expectedGeneration: {type: integer, format: int64}
+        release: {type: string}
+        mode: {const: observeOnly}
+        resolvedAreas:
+          type: array
+          items: {type: string}
+        areaDiff:
+          type: object
+          required: [missing, additional]
+          properties:
+            missing: {type: array, items: {type: string}}
+            additional: {type: array, items: {type: string}}
+        expiresAt: {type: string, format: date-time}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}

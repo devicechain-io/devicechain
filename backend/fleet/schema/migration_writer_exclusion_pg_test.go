@@ -6,9 +6,11 @@
 package schema
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -84,6 +86,25 @@ func TestFleetPGMigrationAppliesAndReapplies(t *testing.T) {
 		require.NoError(t, db.Raw(`SELECT count(*) FROM `+table).Scan(&n).Error, table)
 		require.Zero(t, n, "%s must be empty after the migration", table)
 	}
+}
+
+func TestFleetPGProviderInventoryReplaysAfterPartialFailure(t *testing.T) {
+	db := pgtest.OpenArea(t, "fleet").Gorm
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20261205120000" })
+	require.NotEqual(t, -1, i)
+	migration := Migrations[i]
+	require.NoError(t, migration.Migrate(db))
+	mustExec(t, db, `ALTER TABLE provider_instances DROP CONSTRAINT provider_instances_project_id_cluster_id_fkey`)
+	mustExec(t, db, `DROP INDEX ix_provider_instances_project_id`)
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	mustExec(t, db, `INSERT INTO provider_projects (id) VALUES ('a'), ('b')`)
+	mustExec(t, db, `INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid)
+		VALUES ('a-cluster', 'a', 'enrollment')`)
+	refuse(t, db, "provider_instances_project_id_cluster_id_fkey", `INSERT INTO provider_instances
+		(id, project_id, cluster_id, enrollment_uid, instance_name)
+		VALUES ('instance', 'b', 'a-cluster', 'enrollment', 'devicechain')`)
+	require.True(t, db.Migrator().HasIndex("provider_instances", "ix_provider_instances_project_id"))
 }
 
 // A replay that stopped part way resumes: a dropped constraint, trigger and index come back.

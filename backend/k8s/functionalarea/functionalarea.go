@@ -407,6 +407,37 @@ func ResolveAndValidate(profile string, explicit []FunctionalArea) ([]Functional
 	return enabled, nil
 }
 
+// ResolveProfileAreas returns the areas for a declaration's profile and additive extras.
+func ResolveProfileAreas(profile string, extra []string) ([]string, error) {
+	base, err := ResolveEnabled(profile, nil)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[FunctionalArea]bool, len(base)+len(extra))
+	enabled := make([]FunctionalArea, 0, len(base)+len(extra))
+	add := func(area FunctionalArea) {
+		if area == "" || seen[area] {
+			return
+		}
+		seen[area] = true
+		enabled = append(enabled, area)
+	}
+	for _, area := range base {
+		add(area)
+	}
+	for _, area := range extra {
+		add(FunctionalArea(strings.TrimSpace(area)))
+	}
+	if err := Validate(enabled); err != nil {
+		return nil, err
+	}
+	result := make([]string, len(enabled))
+	for i, area := range enabled {
+		result[i] = string(area)
+	}
+	return result, nil
+}
+
 func sortAreas(areas []FunctionalArea) {
 	sort.Slice(areas, func(i, j int) bool { return areas[i] < areas[j] })
 }
