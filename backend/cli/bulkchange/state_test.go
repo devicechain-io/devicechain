@@ -245,3 +245,19 @@ func TestStateUnservedAndUpgrading(t *testing.T) {
 		}
 	}
 }
+
+// The fleet state promise scripts rely on: a refusal's error STARTS with the served codes,
+// in served order, deduplicated and comma-joined, and repeats no server text.
+func TestStateRefusalStartsWithEveryServedCodeInOrder(t *testing.T) {
+	a := testAPI(t, servedSDL(t), func(string, map[string]any) any {
+		return map[string]any{"errors": []any{
+			map[string]any{"message": "server words one", "extensions": map[string]any{"code": "SNAPSHOT_NOT_FOUND"}},
+			map[string]any{"message": "server words two", "extensions": map[string]any{"code": "GROUP_NOT_FOUND"}},
+			map[string]any{"message": "server words three", "extensions": map[string]any{"code": "SNAPSHOT_NOT_FOUND"}},
+		}}
+	})
+	_, err := a.State(t.Context(), StateRequest{Snapshot: "s", By: "config-sync", First: 50})
+	if err == nil || !strings.HasPrefix(err.Error(), "SNAPSHOT_NOT_FOUND,GROUP_NOT_FOUND: ") || strings.Contains(err.Error(), "server words") {
+		t.Fatalf("got %v", err)
+	}
+}

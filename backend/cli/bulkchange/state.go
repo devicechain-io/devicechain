@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 const stateQuery = `query($target: FleetStateTargetInput!, $groupBy: FleetStateDimension!, $first: Int) { summary: fleetStateSummary(target: $target, groupBy: $groupBy, first: $first) { groupBy asOf groupVersion deviceCount buckets { value count } otherCount truncatedBuckets } }`
@@ -96,7 +99,9 @@ type StateSummary struct {
 	TruncatedBuckets bool          `json:"truncatedBuckets"`
 }
 
-// State reads a fleet state summary.
+// State reads a fleet state summary. A server refusal keeps its codes: the error starts with
+// them, in the order served, deduplicated and comma-joined, so a script can match on it. Only
+// codes a DeviceChain server emits are printed; userclient withholds any other.
 func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, error) {
 	vars, err := request.Variables()
 	if err != nil {
@@ -106,7 +111,7 @@ func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, er
 		Summary *StateSummary `json:"summary"`
 	}
 	if err := a.queryServed(ctx, stateSummaryType, "fleet state summaries", stateQuery, vars, &out); err != nil {
-		return nil, err
+		return nil, withRefusalCodes(err)
 	}
 	if out.Summary == nil {
 		return nil, errors.New("fleet state summary response is missing")
@@ -115,6 +120,25 @@ func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, er
 		out.Summary.Buckets = []StateBucket{}
 	}
 	return out.Summary, nil
+}
+
+// withRefusalCodes puts the printable codes a GraphQL refusal carried in front of its text, in
+// the order served, deduplicated. An error that already starts that way is returned unchanged.
+func withRefusalCodes(err error) error {
+	codes := []string{}
+	for _, code := range userclient.ShownCodes(err) {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
+	}
+	if len(codes) == 0 {
+		return err
+	}
+	prefix := strings.Join(codes, ",") + ": "
+	if strings.HasPrefix(err.Error(), prefix) {
+		return err
+	}
+	return fmt.Errorf("%s%w", prefix, err)
 }
 
 // PrintState writes a summary as JSON (the served object) or as a table. The table always

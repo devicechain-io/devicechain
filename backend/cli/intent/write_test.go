@@ -460,3 +460,16 @@ func TestWritesHonourSupport(t *testing.T) {
 		}
 	}
 }
+
+// The intent commands' promise: a refusal's error STARTS with the served codes, in served
+// order, joined by "; " as before, and repeats no server text.
+func TestRefusalStartsWithEveryServedCodeInOrder(t *testing.T) {
+	for field, run := range verbs(mustFile(t)) {
+		f := newWriteFake(t)
+		f.refuse = &userclient.GraphQLError{Messages: []string{"server words one", "server words two"}, Codes: []string{"OVERLAPPING_INTENT", "CONFLICT"}}
+		_, err := run(&API{Client: f})
+		if err == nil || !strings.HasPrefix(err.Error(), "OVERLAPPING_INTENT; CONFLICT: ") || strings.Contains(err.Error(), "server words") {
+			t.Fatalf("%s: got %v", field, err)
+		}
+	}
+}

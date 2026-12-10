@@ -135,7 +135,7 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 			}
 			var gql *userclient.GraphQLError
 			if errors.As(err, &gql) {
-				return err
+				return refusal(err)
 			}
 			return fmt.Errorf("still upgrading; retry (intent support unknown: %w)", err)
 		}
@@ -169,7 +169,23 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 		}
 		return errors.New("still upgrading; retry")
 	}
-	return err
+	return refusal(err)
+}
+
+// refusal keeps extension codes visible at the front, as the intent commands always have:
+// automation puts its machine-readable refusal in extensions.code. The codes come in the
+// order served, joined by "; "; only codes a DeviceChain server emits are printed, and an
+// error that already starts that way is returned unchanged.
+func refusal(err error) error {
+	codes := userclient.ShownCodes(err)
+	if len(codes) == 0 {
+		return err
+	}
+	prefix := strings.Join(codes, "; ") + ": "
+	if strings.HasPrefix(err.Error(), prefix) {
+		return err
+	}
+	return fmt.Errorf("%s%w", prefix, err)
 }
 
 func mismatch(err error, endpoint string) bool {

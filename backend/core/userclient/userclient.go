@@ -306,6 +306,24 @@ func endpointLabel(endpoint string) string {
 	return u.Scheme + "://" + u.Host
 }
 
+// ShownCodes returns the codes of err's GraphQL refusal that are safe to print, in the
+// order served, duplicates kept: the ones a DeviceChain server emits (knownRefusalCodes).
+// A command that promises its error starts with the served codes builds that prefix from
+// these, never from Codes, which is untrusted on the wire.
+func ShownCodes(err error) []string {
+	var gql *GraphQLError
+	if !errors.As(err, &gql) {
+		return nil
+	}
+	var shown []string
+	for _, code := range gql.Codes {
+		if knownRefusalCodes[code] {
+			shown = append(shown, code)
+		}
+	}
+	return shown
+}
+
 // RedactHTTPError is for a caller that sends its own request on a session's HTTPClient
 // and prints what failed. net/http's error names the URL, a redirect's Location among
 // them, and wraps text the peer chose; this keeps the error identities a caller acts on
