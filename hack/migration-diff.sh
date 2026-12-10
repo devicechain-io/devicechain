@@ -260,7 +260,7 @@ if [ "$MODE" = "verify" ]; then
   #
   # 🔴 The COUNT of passed TestFleetPG* tests is asserted, not just the exit status: without the
   # tag the tests are not compiled, so a mistyped tag reports success over an empty suite. The floor
-  # is per PACKAGE (schema, provider, writerslot): one package's tests running does not vouch for the other's,
+  # is per PACKAGE (schema, provider, writerslot, opjournal, commitpoint): one package's tests running does not vouch for the other's,
   # and a package that stopped compiling its tagged files would otherwise hide behind the rest.
   # Raise a floor when tests are added; never lower it.
   # `pipefail` keeps go test's own status.
@@ -270,6 +270,8 @@ if [ "$MODE" = "verify" ]; then
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 11 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 1 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 59 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 13 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 31 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1

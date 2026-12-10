@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,13 +49,26 @@ func journal(t *testing.T) (*pgtest.Env, *gorm.DB) {
 	return env, db
 }
 
+var requestSeq atomic.Int64
+
+// request is a new request with a request id of its own.
 func request(instance string) NewOperation {
 	return NewOperation{Project: "project-a", Instance: instance, Action: "Upgrade",
-		Request: json.RawMessage(`{"release":"1.17.0", "areas":["b","a"], "budget": 1.50}`), Requester: ada, RequestID: "req-1"}
+		Request: json.RawMessage(`{"release":"1.17.0", "areas":["b","a"], "budget": 1.50}`), Requester: ada,
+		RequestID: fmt.Sprintf("req-%d", requestSeq.Add(1))}
 }
 
 func move(op Operation, from, to State, actor Actor) Change {
 	return Change{Project: op.Project, Operation: op.ID, From: from, To: to, Actor: actor, RequestID: "req-2"}
+}
+
+// dispatched writes the dispatch record an operation needs before it may enter DISPATCHED (the
+// commit point writes the real one).
+func dispatched(t *testing.T, db *gorm.DB, operation string) {
+	t.Helper()
+	digest := "sha256:" + string(make64('0'))
+	require.NoError(t, db.Exec(`INSERT INTO provider_instance_operation_dispatches (operation_id, terms_digest, record,
+		record_digest, dispatched_at) VALUES (?, ?, '{}', ?, now())`, operation, digest, digest).Error)
 }
 
 func events(t *testing.T, s *Store, instance string) []Event {
@@ -95,6 +110,7 @@ func TestFleetPGJournalLifecycle(t *testing.T) {
 	require.Equal(t, StateApproved, op.State)
 	require.True(t, op.ExpiresAt.Equal(deadline))
 	require.Equal(t, time.UTC, op.ExpiresAt.Location())
+	dispatched(t, db, op.ID)
 	_, err = s.Transition(ctx, move(op, StateApproved, StateDispatched, Actor{}))
 	require.NoError(t, err)
 	op, err = s.Transition(ctx, move(op, StateDispatched, StateSucceeded, Actor{}))
@@ -142,14 +158,21 @@ func TestFleetPGJournalOneActivePerInstance(t *testing.T) {
 	const racers = 8
 	var wg sync.WaitGroup
 	results := make([]error, racers)
+	stores := make([]*Store, racers)
+	for i := range stores {
+		stores[i] = New(env.ConnectArea(t, "fleet"))
+		require.NoError(t, stores[i].db.Exec(`SELECT 1`).Error) // connected before the start
+	}
+	start := make(chan struct{})
 	for i := range racers {
-		s := New(env.ConnectArea(t, "fleet"))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, results[i] = s.Request(ctx, request("i1"))
+			<-start
+			_, results[i] = stores[i].Request(ctx, request("i1"))
 		}()
 	}
+	close(start)
 	wg.Wait()
 	admitted := 0
 	for _, err := range results {
@@ -174,6 +197,9 @@ func TestFleetPGJournalOneActivePerInstance(t *testing.T) {
 	require.NoError(t, db.Raw(`SELECT id FROM provider_instance_operations WHERE instance_id = 'i1'`).Scan(&active.ID).Error)
 	active.Project = "project-a"
 	for _, step := range [][2]State{{StateRequested, StateApproved}, {StateApproved, StateDispatched}} {
+		if step[1] == StateDispatched {
+			dispatched(t, db, active.ID)
+		}
 		_, err = s.Transition(ctx, move(active, step[0], step[1], Actor{}))
 		require.NoError(t, err)
 		_, err = s.Request(ctx, request("i1"))
@@ -299,7 +325,7 @@ func TestFleetPGJournalDatabaseGuards(t *testing.T) {
 	for column, value := range map[string]string{
 		"request": `'{"release":"9"}'`, "request_digest": `'sha256:` + string(make64('0')) + `'`, "action": `'Teardown'`,
 		"instance_id": `'i2'`, "requester_subject": `'eve'`, "requester_incarnation": `'inc-2'`, "requester_sid": `'sid-2'`,
-		"requester_issuer": `'https://other'`, "request_id": `'req-9'`, "created_at": `now()`, "project_id": `'project-b'`,
+		"requester_issuer": `'https://other'`, "request_id": `'req-9'`, "created_at": `created_at + interval '1 second'`, "project_id": `'project-b'`,
 		"cluster_id": `'c2'`, "id": `'other'`,
 	} {
 		refused(t, db, "immutable", `UPDATE provider_instance_operations SET `+column+` = `+value+` WHERE id = `+id)
@@ -384,9 +410,8 @@ func TestFleetPGJournalLockOrder(t *testing.T) {
 	require.NoError(t, err)
 
 	// holdInOrder locks the instance, waits until another session is blocked on a lock, then
-	// locks the operation and commits.
-	holdInOrder := func(t *testing.T, watch *gorm.DB) error {
-		holder := env.ConnectArea(t, "fleet")
+	// locks the operation and commits. It runs on its own goroutine, so it reports, never fails.
+	holdInOrder := func(holder, watch *gorm.DB) error {
 		return holder.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Exec(`SET LOCAL deadlock_timeout = '200ms'`).Error; err != nil {
 				return err
@@ -394,16 +419,19 @@ func TestFleetPGJournalLockOrder(t *testing.T) {
 			if err := tx.Exec(`SELECT 1 FROM provider_instances WHERE id = 'i1' FOR UPDATE`).Error; err != nil {
 				return err
 			}
-			waitForLockWaiter(t, watch)
+			if err := poll(watch, lockWaiterProbe); err != nil {
+				return err
+			}
 			return tx.Exec(`SELECT 1 FROM provider_instance_operations WHERE id = ? FOR UPDATE`, op.ID).Error
 		})
 	}
 
 	t.Run("store", func(t *testing.T) {
 		s := New(env.ConnectArea(t, "fleet"))
+		holder := env.ConnectArea(t, "fleet")
 		var holderErr error
 		done := make(chan struct{})
-		go func() { defer close(done); holderErr = holdInOrder(t, db) }()
+		go func() { defer close(done); holderErr = holdInOrder(holder, db) }()
 		waitForRowLock(t, db)
 		_, err := s.Transition(ctx, move(op, StateRequested, StateApproved, bob))
 		<-done
@@ -413,9 +441,10 @@ func TestFleetPGJournalLockOrder(t *testing.T) {
 
 	t.Run("inverted order deadlocks (control)", func(t *testing.T) {
 		inverted := env.ConnectArea(t, "fleet")
+		holder := env.ConnectArea(t, "fleet")
 		var holderErr error
 		done := make(chan struct{})
-		go func() { defer close(done); holderErr = holdInOrder(t, db) }()
+		go func() { defer close(done); holderErr = holdInOrder(holder, db) }()
 		waitForRowLock(t, db)
 		err := inverted.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Exec(`SELECT 1 FROM provider_instance_operations WHERE id = ? FOR UPDATE`, op.ID).Error; err != nil {
@@ -431,26 +460,26 @@ func TestFleetPGJournalLockOrder(t *testing.T) {
 // waitForRowLock waits until some session holds a row lock on provider_instances.
 func waitForRowLock(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	waitFor(t, db, `SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
-		WHERE c.relname = 'provider_instances' AND l.mode = 'RowShareLock' AND l.granted`)
+	require.NoError(t, poll(db, `SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+		WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND c.relname = 'provider_instances' AND l.mode = 'RowShareLock' AND l.granted`))
 }
 
-// waitForLockWaiter waits until some session is waiting on a lock.
-func waitForLockWaiter(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	waitFor(t, db, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
-}
+const lockWaiterProbe = `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`
 
-func waitFor(t *testing.T, db *gorm.DB, probe string) {
-	t.Helper()
+// poll waits up to ten seconds for probe to count something. It returns an error rather than
+// failing the test, so it can run on any goroutine.
+func poll(db *gorm.DB, probe string) error {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		var n int64
-		require.NoError(t, db.Raw(probe).Scan(&n).Error)
+		if err := db.Raw(probe).Scan(&n).Error; err != nil {
+			return err
+		}
 		if n > 0 {
-			return
+			return nil
 		}
 	}
-	t.Fatalf("timed out waiting for: %s", probe)
+	return fmt.Errorf("timed out waiting for: %s", probe)
 }
 
 func isDeadlock(err error) bool {
@@ -544,4 +573,115 @@ func TestFleetPGJournalKeepsExactNumbers(t *testing.T) {
 	got, err := New(db).Get(context.Background(), "project-a", op.ID)
 	require.NoError(t, err)
 	require.Equal(t, string(op.Request), string(got.Request))
+}
+
+// A request id names one request in its project: a retry returns the journalled operation, and
+// the id reused for anything else is refused.
+func TestFleetPGJournalRequestIDIsIdempotent(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+	r := request("i1")
+	first, err := s.Request(ctx, r)
+	require.NoError(t, err)
+	again, err := s.Request(ctx, r)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, again.ID)
+	require.Equal(t, first.CreatedAt, again.CreatedAt)
+	require.Len(t, events(t, s, "i1"), 1)
+
+	// The retry still returns the operation once it has settled, instead of journalling another.
+	_, err = s.Transition(ctx, move(first, StateRequested, StateCancelled, ada))
+	require.NoError(t, err)
+	settled, err := s.Request(ctx, r)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, settled.ID)
+	require.Equal(t, StateCancelled, settled.State)
+
+	for name, edit := range map[string]func(*NewOperation){
+		"another instance":  func(n *NewOperation) { n.Instance = "i2" },
+		"another action":    func(n *NewOperation) { n.Action = "Teardown" },
+		"another body":      func(n *NewOperation) { n.Request = json.RawMessage(`{"release":"1.18.0"}`) },
+		"another requester": func(n *NewOperation) { n.Requester = bob },
+		"another session":   func(n *NewOperation) { n.Requester.Sid = "sid-2" },
+	} {
+		reused := r
+		edit(&reused)
+		_, err := s.Request(ctx, reused)
+		require.ErrorIs(t, err, ErrRequestReused, name)
+	}
+	// The same id in another project is another request.
+	other := r
+	other.Project, other.Instance = "project-b", "j1"
+	_, err = s.Request(ctx, other)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), countRows(t, db, `SELECT count(*) FROM provider_instance_operations`))
+}
+
+func countRows(t *testing.T, db *gorm.DB, sql string) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Raw(sql).Scan(&n).Error)
+	return n
+}
+
+// The request reads back as the exact bytes its digest covers, whatever order Postgres would
+// keep the keys in; a NUL the store cannot keep is refused up front.
+func TestFleetPGJournalRequestBytesAndNUL(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+	r := request("i1")
+	r.Request = json.RawMessage(`{"z":1,"aa":2}`)
+	op, err := s.Request(ctx, r)
+	require.NoError(t, err)
+	got, err := s.Get(ctx, "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, `{"aa":2,"z":1}`, string(got.Request))
+
+	nul := request("i2")
+	nul.Request = json.RawMessage(`{"name":"a\u0000b"}`)
+	_, err = s.Request(ctx, nul)
+	require.ErrorIs(t, err, ErrInvalid)
+	nul = request("i2")
+	nul.Detail = json.RawMessage(`{"note":"\u0000"}`)
+	_, err = s.Request(ctx, nul)
+	require.ErrorIs(t, err, ErrInvalid)
+
+	for name, call := range map[string]func() error{
+		"get without project": func() error { _, err := s.Get(ctx, "", op.ID); return err },
+		"get without id":      func() error { _, err := s.Get(ctx, "project-a", ""); return err },
+		"events without project": func() error {
+			_, err := s.Events(ctx, "", "i1", 0, 10)
+			return err
+		},
+		"events without instance": func() error { _, err := s.Events(ctx, "project-a", "", 0, 10); return err },
+		"events before the start": func() error { _, err := s.Events(ctx, "project-a", "i1", -1, 10); return err },
+	} {
+		require.ErrorIs(t, call(), ErrInvalid, name)
+	}
+}
+
+// Two requests with one request id on two instances: the second waits on the first's uncommitted
+// row and is refused as a reused id once the first commits, not handed a raw database error.
+func TestFleetPGJournalConcurrentRequestIDReuse(t *testing.T) {
+	env, db := journal(t)
+	ctx := context.Background()
+	r := request("i1")
+	holder := env.ConnectArea(t, "fleet").Begin()
+	require.NoError(t, holder.Error)
+	_, err := New(holder).Request(ctx, r)
+	require.NoError(t, err)
+
+	second := r
+	second.Instance = "i2"
+	var reuseErr error
+	done := make(chan struct{})
+	contender := New(env.ConnectArea(t, "fleet"))
+	go func() { defer close(done); _, reuseErr = contender.Request(ctx, second) }()
+	require.NoError(t, poll(db, lockWaiterProbe))
+	require.NoError(t, holder.Commit().Error)
+	<-done
+	require.ErrorIs(t, reuseErr, ErrRequestReused)
+	require.Equal(t, int64(1), countRows(t, db, `SELECT count(*) FROM provider_instance_operations`))
 }
