@@ -80,13 +80,14 @@ var instanceDispatchStatements = []string{
 	)`,
 
 	// An approval is given only while its operation waits for approval; afterwards only its
-	// consumption is written, once; nothing is deleted.
+	// consumption is written, once; nothing is deleted. The operation's row is share-locked while
+	// its state is read, so a state change still in flight is waited for, not read around.
 	`CREATE OR REPLACE FUNCTION provider_instance_operation_approvals_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
 	DECLARE
 		op_state text;
 	BEGIN
 		IF TG_OP = 'INSERT' THEN
-			EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+			EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
 				INTO op_state USING NEW.operation_id;
 			IF op_state IS DISTINCT FROM 'REQUESTED' THEN
 				RAISE EXCEPTION 'provider_instance_operation_approvals: the operation is %, not REQUESTED', op_state
@@ -122,7 +123,7 @@ var instanceDispatchStatements = []string{
 		IF TG_OP <> 'INSERT' THEN
 			RAISE EXCEPTION 'provider_instance_operation_dispatches: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
 		END IF;
-		EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+		EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
 			INTO op_state USING NEW.operation_id;
 		IF op_state IS DISTINCT FROM 'APPROVED' THEN
 			RAISE EXCEPTION 'provider_instance_operation_dispatches: the operation is %, not APPROVED', op_state

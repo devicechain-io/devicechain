@@ -8,8 +8,12 @@
 // Standing comes from user-management through the Standing interface, asked before any
 // database lock is taken. An error, an answer that comes too late, or an answer that does not
 // name exactly the sessions asked about refuses the step; none of them is treated as a reason to
-// wait. Grants are re-read from the fleet's own tables inside the commit transaction. The
-// decision itself is stepapproval's.
+// wait. An answer is acted on for at most answerLife after it was asked, and the decision's
+// deadline is checked again once the dispatch is written: a revocation user-management records
+// after it answered can still miss a commit inside that window, which is the same bound the
+// console's tokens already put on a revocation. Grants are read, and share-locked, from the
+// fleet's own tables inside the commit transaction, so a grant revoked there is never missed. The
+// decision itself is stepapproval's; what is consumed and recorded is what it counted.
 //
 // One step is dispatched at most once: the commit locks the instance and the operation in the
 // journal's lock order, and the dispatch record's primary key is the operation, so two replicas
@@ -63,12 +67,18 @@ type Committer struct {
 	// answerTimeout bounds each standing call; answerLife is how long after it is asked an
 	// answer may still be acted on.
 	answerTimeout, answerLife time.Duration
+	// written, when set, runs once a dispatch is written and before its deadline is checked
+	// again. Only tests set it.
+	written func()
 }
 
 // New returns a Committer over db, the fleet area's connection.
 func New(db *gorm.DB, standing Standing) *Committer {
-	return &Committer{db: db, journal: opjournal.New(db), standing: standing, now: time.Now,
-		answerTimeout: 5 * time.Second, answerLife: 30 * time.Second}
+	c := &Committer{db: db, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
+		answerLife: 30 * time.Second}
+	// The journal stamps from the committer's clock, so a commit's events and record agree.
+	c.journal = opjournal.New(db).WithClock(func() time.Time { return c.now() })
+	return c
 }
 
 // ErrInvalid is returned for an approval or commit request that is not well formed.
@@ -126,7 +136,7 @@ type Dispatch struct {
 
 // Commit decides whether the operation's step runs now under terms, the envelope terms its
 // approvers approved, and the effective settings. On admission it writes the dispatch record,
-// consumes the approvals counted and moves the operation to DISPATCHED, all in one transaction.
+// consumes the approvals the decision counted and moves the operation to DISPATCHED, all in one transaction.
 //
 // A refusal that the terms themselves cause (outside the envelope, an invalid envelope, below a
 // floor) ends the operation as REFUSED; an expired envelope ends it as EXPIRED. Every other
@@ -169,6 +179,7 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 
 	var result Result
 	err = c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result = Result{}
 		locked, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
 			return err
@@ -194,29 +205,47 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 		ans := approval.Answers{Approvers: map[approval.ApproverKey]approval.Truth{}, EligibleApprovers: &eligible,
 			Grantee: truth(requesterStanding[op.Requester]), LeaseDeadline: lease}
 		env := approval.Envelope{Terms: terms, State: approval.StateApproved}
-		var counted []approvalRow
+		rows := map[approval.ApproverKey]approvalRow{}
 		for _, a := range approvals {
 			s := a.session()
-			stands, known := approverStanding[s]
-			yes := known && stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}]
+			stands, asked := approverStanding[s]
+			if !asked {
+				// Given after user-management was asked: it neither counts nor holds this commit,
+				// and the next one asks about it.
+				continue
+			}
 			key := approval.ApproverKey{Principal: s.Subject, Sid: s.Sid}
-			if !known {
-				ans.Approvers[key] = approval.Unknown
-			} else {
-				ans.Approvers[key] = truth(yes)
+			if prev, dup := rows[key]; dup {
+				// The decision knows an approver by subject and session; two sign-ins that share
+				// both cannot be told apart, so neither may lend the other its standing.
+				result = refused(approval.CodeAuthorityUnavailable,
+					"two approvals name subject %q and session %q, by %s and %s", s.Subject, s.Sid, prev.ApproverIssuer,
+					a.ApproverIssuer)
+				return nil
 			}
-			if yes {
-				counted = append(counted, a)
-			}
+			rows[key] = a
+			ans.Approvers[key] = truth(stands && grants[identity{s.Issuer, s.Subject, s.Incarnation}])
 			env.Approvals = append(env.Approvals, a.approval())
 		}
 		d := stepapproval.Evaluate(env, locked.Instance, ans, eff, now)
 		result.Decision = d
 		switch {
 		case d.Outcome == approval.Admit:
+			var counted []approvalRow
+			for _, a := range approval.Counted(env, ans, now) {
+				counted = append(counted, rows[approval.ApproverKey{Principal: a.Principal, Sid: a.Sid}])
+			}
 			dispatch, err := c.dispatch(tx, locked, digest, counted, now)
 			if err != nil {
 				return err
+			}
+			if c.written != nil {
+				c.written()
+			}
+			// Checked again once written, on a fresh clock: a decision whose deadline passed while
+			// it was written is not committed.
+			if !c.now().Before(d.Deadline) {
+				return errLapsed
 			}
 			result.Dispatch = dispatch
 			return nil
@@ -227,10 +256,40 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 		}
 		return nil
 	})
+	if errors.Is(err, errLapsed) {
+		return refused(approval.CodeAuthorityUnavailable, "the decision's deadline passed while it was written"), nil
+	}
 	if err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// errLapsed rolls back a dispatch whose decision lapsed before its transaction could commit.
+var errLapsed = errors.New("commitpoint: the decision lapsed")
+
+// Dispatched returns the dispatch record of an operation of project, so a requester that lost a
+// commit's answer sends the same record. It returns opjournal.ErrNotFound when nothing was
+// dispatched.
+func (c *Committer) Dispatched(ctx context.Context, project, operation string) (Dispatch, error) {
+	if project == "" || operation == "" {
+		return Dispatch{}, fmt.Errorf("%w: a dispatch is read by project and operation", ErrInvalid)
+	}
+	var rows []struct {
+		Record, RecordDigest string
+		DispatchedAt         time.Time
+	}
+	if err := c.db.WithContext(ctx).Raw(`SELECT d.record, d.record_digest, d.dispatched_at
+		FROM provider_instance_operation_dispatches d JOIN provider_instance_operations o ON o.id = d.operation_id
+		WHERE o.project_id = ? AND d.operation_id = ?`, project, operation).Scan(&rows).Error; err != nil {
+		return Dispatch{}, err
+	}
+	if len(rows) != 1 {
+		return Dispatch{}, opjournal.ErrNotFound
+	}
+	r := rows[0]
+	return Dispatch{Operation: operation, Record: json.RawMessage(r.Record), RecordDigest: r.RecordDigest,
+		DispatchedAt: r.DispatchedAt.UTC()}, nil
 }
 
 // terminal lists the refusals the terms themselves cause: no later answer can change them.
@@ -255,6 +314,9 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 		return "the terms name another requester"
 	case len(t.Approvers.Authorities) != 1:
 		return "a step's terms name exactly one authority"
+	case !t.Expiry.RequestedAt.Equal(op.CreatedAt):
+		// The cooling-off and the approval window both run from the request's journalled time.
+		return "the terms date the request at another time"
 	}
 	return ""
 }
@@ -406,15 +468,11 @@ type identity struct{ Issuer, Subject, Incarnation string }
 // readGrants returns the identities of the project holding authority, sharing their grant rows
 // until the commit ends.
 func readGrants(tx *gorm.DB, project, authority string) (map[identity]bool, error) {
-	// Lock first, then read: a revocation either commits before the lock is granted, and is
-	// read, or waits for this commit to end.
-	if err := tx.Exec(`SELECT 1 FROM provider_project_grants WHERE project_id = ? AND permission = ? FOR SHARE`,
-		project, authority).Error; err != nil {
-		return nil, err
-	}
+	// The rows counted are the rows locked: a revocation either commits before the lock is
+	// granted, and its row is not returned, or waits for this commit to end.
 	var rows []identity
-	err := tx.Raw(`SELECT DISTINCT issuer, subject, incarnation FROM provider_project_grants
-		WHERE project_id = ? AND permission = ?`, project, authority).Scan(&rows).Error
+	err := tx.Raw(`SELECT issuer, subject, incarnation FROM provider_project_grants
+		WHERE project_id = ? AND permission = ? FOR SHARE`, project, authority).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

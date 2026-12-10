@@ -105,7 +105,7 @@ BEGIN
  RAISE EXCEPTION 'provider_instance_operation_events: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
 BEGIN
  IF TG_OP = 'INSERT' THEN
- EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+ EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
  INTO op_state USING NEW.operation_id;
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
@@ -568,7 +568,7 @@ EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_disp
  TG_TABLE_SCHEMA) INTO found USING NEW.id;
 EXECUTE format('SELECT coalesce(max(seq), 0) FROM %I.provider_instance_operation_events WHERE instance_id = $1',
  TG_TABLE_SCHEMA) INTO head USING NEW.instance_id;
-EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1', TG_TABLE_SCHEMA)
+EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
  INTO op_state USING NEW.operation_id;
 EXECUTE format('SELECT state, last_progress_at FROM %I.provider_instance_operations WHERE id = $1 AND instance_id = $2',
  TG_TABLE_SCHEMA) INTO op_state, op_progress USING NEW.operation_id, NEW.instance_id;

@@ -25,6 +25,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -171,7 +173,7 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 		RequestDigest: digest, State: StateRequested, Requester: in.Requester, RequestID: in.RequestID,
 		ExpiresAt: utc(in.ExpiresAt)}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		cluster, err := lockInstance(tx, in.Project, in.Instance, true)
+		cluster, deleting, err := lockInstance(tx, in.Project, in.Instance)
 		if err != nil {
 			return err
 		}
@@ -193,6 +195,10 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 			}
 			op = existing
 			return nil
+		}
+		// Checked after the retry: a request journalled before the delete began is still answered.
+		if deleting {
+			return ErrInstanceDeleting
 		}
 		// Stamped under the instance lock, so the instance's events are in time order.
 		at := s.stamp()
@@ -282,7 +288,7 @@ func (s *Store) transition(tx *gorm.DB, c Change, detail string) (Operation, err
 	if instance == "" {
 		return Operation{}, ErrNotFound
 	}
-	if _, err := lockInstance(tx, c.Project, instance, false); err != nil {
+	if _, _, err := lockInstance(tx, c.Project, instance); err != nil {
 		return Operation{}, err
 	}
 	current, err := get(tx, c.Project, c.Operation, true)
@@ -329,7 +335,7 @@ func (s *Store) LockIn(tx *gorm.DB, project, id string) (Operation, error) {
 	if instance == "" {
 		return Operation{}, ErrNotFound
 	}
-	if _, err := lockInstance(tx, project, instance, false); err != nil {
+	if _, _, err := lockInstance(tx, project, instance); err != nil {
 		return Operation{}, err
 	}
 	return get(tx, project, id, true)
@@ -399,22 +405,19 @@ func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
 // lockInstance takes the instance row FOR UPDATE and returns its cluster. A new request also
 // refuses an instance being deleted; a change to an existing operation does not, so that it can
 // still reach a terminal state.
-func lockInstance(tx *gorm.DB, project, instance string, refuseDeleting bool) (string, error) {
+func lockInstance(tx *gorm.DB, project, instance string) (cluster string, deleting bool, err error) {
 	var rows []struct {
 		ClusterID string
 		Deleting  bool
 	}
 	if err := tx.Raw(`SELECT cluster_id, deleting FROM provider_instances WHERE project_id = ? AND id = ? FOR UPDATE`,
 		project, instance).Scan(&rows).Error; err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(rows) != 1 {
-		return "", ErrNotFound
+		return "", false, ErrNotFound
 	}
-	if refuseDeleting && rows[0].Deleting {
-		return "", ErrInstanceDeleting
-	}
-	return rows[0].ClusterID, nil
+	return rows[0].ClusterID, rows[0].Deleting, nil
 }
 
 // appendEvent appends the instance's next event. The caller holds the instance row lock, so the
@@ -442,7 +445,7 @@ func canonicalObject(raw json.RawMessage) (json.RawMessage, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	if bytes.Contains(canonical, []byte(`\u0000`)) {
+	if holdsNUL(canonical) {
 		return nil, "", fmt.Errorf("%w: the request holds a NUL character, which the store cannot keep", ErrInvalid)
 	}
 	sum := sha256.Sum256(canonical)
@@ -458,10 +461,37 @@ func detailObject(raw json.RawMessage) (string, error) {
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return "", fmt.Errorf("%w: an event detail must be a JSON object", ErrInvalid)
 	}
-	if bytes.Contains(raw, []byte(`\u0000`)) {
+	if holdsNUL(raw) {
 		return "", fmt.Errorf("%w: an event detail holds a NUL character, which the store cannot keep", ErrInvalid)
 	}
 	return string(raw), nil
+}
+
+// holdsNUL reports whether any key or string in the JSON document raw, once decoded, holds a NUL
+// character, which Postgres text cannot keep; an escaped backslash followed by u0000 is not one. A
+// document that does not decode is reported as holding one, so it is refused either way.
+func holdsNUL(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // a number beyond float64 is still a number, not a decode failure
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		if str, ok := tok.(string); ok && strings.ContainsRune(str, 0) {
+			return true
+		}
+	}
+}
+
+// WithClock returns a store over the same database that stamps times from now.
+func (s *Store) WithClock(now func() time.Time) *Store {
+	c := *s
+	c.now = now
+	return &c
 }
 
 func (s *Store) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }

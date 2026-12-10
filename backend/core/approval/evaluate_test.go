@@ -326,3 +326,62 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 	env.Terms.Impact = ImpactDestructive
 	expect(t, evaluate(env, stepRequest(), answers(env, intp(1)), now), Refuse, CodeBelowFloor)
 }
+
+// Counted lists exactly the approvals an admission rests on, in their order.
+func TestCountedListsTheApprovalsThatStand(t *testing.T) {
+	now := t0.Add(CoolingOff + 10*time.Minute)
+	env := Envelope{Terms: stepTerms(), State: StateApproved}
+	env.Terms.Conditions = nil
+	digest, err := Digest(env.Terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := func(principal, sid string, d time.Duration) Approval {
+		a := approvalBy(principal, sid, d)
+		a.TermsDigest = digest
+		return a
+	}
+	bob, cy, dee := valid("bob@example.com", "s1", CoolingOff+time.Minute), valid("cy@example.com", "s2", CoolingOff+2*time.Minute),
+		valid("dee@example.com", "s3", CoolingOff+3*time.Minute)
+	other := valid("eve@example.com", "s4", CoolingOff+time.Minute)
+	other.TermsDigest = "sha256:other"
+	stale := valid("fay@example.com", "s5", CoolingOff+time.Minute)
+	stale.StepUpAt = at(-time.Hour)
+	selfish := valid("gus@example.com", "s6", CoolingOff+time.Minute)
+	selfish.SelfApproved = true
+	proposer := valid("ada@example.com", "s7", CoolingOff+time.Minute)
+	env.Approvals = []Approval{dee, other, bob, stale, selfish, proposer, cy}
+	ans := allYes(env, now, now.Add(time.Second))
+	ans.Approvers[ApproverKey{"cy@example.com", "s2"}] = No
+	ans.Approvers[ApproverKey{"dee@example.com", "s3"}] = Unknown
+
+	got := Counted(env, ans, now)
+	if len(got) != 1 || got[0] != bob {
+		t.Fatalf("counted %+v, want bob's approval alone", got)
+	}
+
+	// The proposer counts through the self-approval rule, and only through it.
+	env.Terms.Approvers.SelfRule = SelfSoleAdminCoolingOff
+	digest, _ = Digest(env.Terms)
+	proposer.TermsDigest, bob.TermsDigest = digest, digest
+	proposer.SelfApproved, proposer.Confirmation = true, ExpectedConfirmation(env.Terms)
+	env.Approvals = []Approval{proposer, bob}
+	ans = allYes(env, now, now.Add(time.Second))
+	ans.EligibleApprovers = intp(1)
+	if got := Counted(env, ans, now); len(got) != 2 || got[0] != proposer || got[1] != bob {
+		t.Fatalf("counted %+v, want the proposer then bob", got)
+	}
+	ans.EligibleApprovers = nil
+	if got := Counted(env, ans, now); len(got) != 1 || got[0] != bob {
+		t.Fatalf("counted %+v, want bob alone while the eligible count is unanswered", got)
+	}
+
+	// Terms that do not digest count nothing.
+	env.Terms.Bounds.Values = map[string]ValueBound{"release": {Min: str("x")}}
+	if _, err := Digest(env.Terms); err == nil {
+		t.Fatal("the broken terms digest after all")
+	}
+	if got := Counted(env, ans, now); got != nil {
+		t.Fatalf("counted %+v from terms that do not digest", got)
+	}
+}

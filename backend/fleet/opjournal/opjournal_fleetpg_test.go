@@ -598,6 +598,15 @@ func TestFleetPGJournalRequestIDIsIdempotent(t *testing.T) {
 	require.Equal(t, first.ID, settled.ID)
 	require.Equal(t, StateCancelled, settled.State)
 
+	// Nor does a delete begun since turn the retry away; a new request is refused.
+	require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = true WHERE id = 'i1'`).Error)
+	deleting, err := s.Request(ctx, r)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, deleting.ID)
+	_, err = s.Request(ctx, request("i1"))
+	require.ErrorIs(t, err, ErrInstanceDeleting)
+	require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false WHERE id = 'i1'`).Error)
+
 	for name, edit := range map[string]func(*NewOperation){
 		"another instance":  func(n *NewOperation) { n.Instance = "i2" },
 		"another action":    func(n *NewOperation) { n.Action = "Teardown" },
@@ -647,6 +656,19 @@ func TestFleetPGJournalRequestBytesAndNUL(t *testing.T) {
 	nul.Detail = json.RawMessage(`{"note":"\u0000"}`)
 	_, err = s.Request(ctx, nul)
 	require.ErrorIs(t, err, ErrInvalid)
+	nul = request("i2")
+	nul.Request = json.RawMessage(`{"a\u0000":1}`)
+	_, err = s.Request(ctx, nul)
+	require.ErrorIs(t, err, ErrInvalid, "a NUL in a key")
+	// An escaped backslash before u0000 is six ordinary characters, not a NUL, and is kept.
+	escaped := request("i2")
+	escaped.Request = json.RawMessage(`{"path":"C:\\u0000"}`)
+	escaped.Detail = json.RawMessage(`{"note":"\\u0000"}`)
+	kept, err := s.Request(ctx, escaped)
+	require.NoError(t, err)
+	got, err = s.Get(ctx, "project-a", kept.ID)
+	require.NoError(t, err)
+	require.Equal(t, `{"path":"C:\\u0000"}`, string(got.Request))
 
 	for name, call := range map[string]func() error{
 		"get without project": func() error { _, err := s.Get(ctx, "", op.ID); return err },
