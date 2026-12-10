@@ -19,7 +19,7 @@
 // journal's lock order, and the dispatch record's primary key is the operation, so two replicas
 // committing the same step admit exactly one.
 //
-// Unserved: nothing calls this yet, and no production Standing client exists.
+// Unserved: nothing calls this yet. The production Standing client is umstanding.
 package commitpoint
 
 import (
@@ -47,15 +47,16 @@ type Session = opjournal.Actor
 // SessionStanding is user-management's answer for one session.
 type SessionStanding struct {
 	Session Session
-	// Standing is true only when the identity is enabled at the same incarnation, the session is
-	// open and every authority asked about is held.
+	// Standing is true only when the identity is enabled at the same incarnation and the session
+	// is open.
 	Standing bool
 }
 
-// Standing answers, for each session, whether it still stands. authorities may be empty, which
-// asks only that the identity and the session stand.
+// Standing answers, for each session, whether it still stands. It is not asked about
+// authorities: what a provider identity may do is the fleet's own grant, which the commit reads
+// and share-locks itself.
 type Standing interface {
-	SessionStanding(ctx context.Context, sessions []Session, authorities []string) ([]SessionStanding, error)
+	SessionStanding(ctx context.Context, sessions []Session) ([]SessionStanding, error)
 }
 
 // Committer approves and commits executor steps.
@@ -167,11 +168,11 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	for _, a := range approvals {
 		approvers = append(approvers, a.session())
 	}
-	approverStanding, detail := c.ask(ctx, approvers, terms.Approvers.Authorities)
+	approverStanding, detail := c.ask(ctx, approvers)
 	if detail != "" {
 		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
 	}
-	requesterStanding, detail := c.ask(ctx, []Session{op.Requester}, nil)
+	requesterStanding, detail := c.ask(ctx, []Session{op.Requester})
 	if detail != "" {
 		return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
 	}
@@ -324,14 +325,14 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 // ask asks user-management about sessions and returns its answer per session, or a reason to
 // refuse: an error, an answer later than the timeout, or rows that are not exactly the sessions
 // asked about.
-func (c *Committer) ask(ctx context.Context, sessions []Session, authorities []string) (map[Session]bool, string) {
+func (c *Committer) ask(ctx context.Context, sessions []Session) (map[Session]bool, string) {
 	out := map[Session]bool{}
 	if len(sessions) == 0 {
 		return out, ""
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
-	rows, err := c.standing.SessionStanding(callCtx, sessions, authorities)
+	rows, err := c.standing.SessionStanding(callCtx, sessions)
 	if err != nil {
 		return nil, fmt.Sprintf("user-management did not answer: %v", err)
 	}
