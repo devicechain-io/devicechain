@@ -11,6 +11,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 type ReplayOptions struct {
@@ -89,11 +91,24 @@ func ReplayStatus(ctx context.Context, client Client, endpoint, id string) (*Rep
 	return out.FailedEventReplay, replayServerError(err)
 }
 
+// replayServerError recognises an event-management that predates replay from the
+// refusal's messages, which userclient keeps for matching but never prints.
 func replayServerError(err error) error {
-	if err != nil && (strings.Contains(err.Error(), `Cannot query field "replayFailedEvents" on type "Mutation"`) ||
-		strings.Contains(err.Error(), `Cannot query field "failedEventReplay" on type "Query"`) ||
-		strings.Contains(err.Error(), `Unknown type "ReplayFailedEventsInput"`)) {
-		return errors.New("failed-event replay requires an upgraded event-management API (v1.12 or later)")
+	var messages []string
+	var gql *userclient.GraphQLError
+	var unsupported *userclient.UnsupportedFeatureError
+	switch {
+	case errors.As(err, &gql):
+		messages = gql.Messages
+	case errors.As(err, &unsupported):
+		messages = unsupported.Messages
+	}
+	for _, message := range messages {
+		if strings.Contains(message, `Cannot query field "replayFailedEvents" on type "Mutation"`) ||
+			strings.Contains(message, `Cannot query field "failedEventReplay" on type "Query"`) ||
+			strings.Contains(message, `Unknown type "ReplayFailedEventsInput"`) {
+			return errors.New("failed-event replay requires an upgraded event-management API (v1.12 or later)")
+		}
 	}
 	return err
 }

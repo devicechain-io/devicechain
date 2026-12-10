@@ -83,7 +83,7 @@ func TestProvenanceFallsBackOnAnOldPod(t *testing.T) {
 	const missing = `Cannot query field "provenance" on type "FailedEvent".`
 	for name, err := range map[string]error{
 		"POST reached old pod":    &userclient.GraphQLError{Messages: []string{missing}},
-		"OPTIONS reached old pod": &userclient.UnsupportedFeatureError{Detail: missing},
+		"OPTIONS reached old pod": &userclient.UnsupportedFeatureError{Detail: "this GraphQL operation", Messages: []string{missing}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client := &oldFailedEventsPod{

@@ -31,7 +31,7 @@ func post(t *testing.T, url string) error {
 	return err
 }
 
-// The server's extensions.code reaches the caller, and the error text is unchanged.
+// The server's extensions.code reaches the caller and selects fixed display text.
 func TestGraphQLErrorsCarryTheirCodes(t *testing.T) {
 	srv := errorServer(t, `[{"message":"m","extensions":{"code":"CONFLICT"}}]`)
 	err := post(t, srv.URL)
@@ -42,8 +42,8 @@ func TestGraphQLErrorsCarryTheirCodes(t *testing.T) {
 	if AllHaveCode(err, "THROTTLED") {
 		t.Fatal("a CONFLICT response reported THROTTLED")
 	}
-	if want := "userclient: " + srv.URL + ": m"; err.Error() != want {
-		t.Fatalf("error text changed:\n got %q\nwant %q", err.Error(), want)
+	if want := "CONFLICT: the request conflicts with existing state (" + srv.URL + ")"; err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
 	}
 }
 

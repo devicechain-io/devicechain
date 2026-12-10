@@ -4,7 +4,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +117,82 @@ func TestSimCreateSignsInWithTheInstancesSecret(t *testing.T) {
 	}
 	if !strings.Contains(sent(), "the-instances-seed") {
 		t.Errorf("sim create did not sign in with the password the instance's Secret holds; it sent:\n%s", sent())
+	}
+}
+
+func TestSimCreateStderrOmitsEchoedCredentials(t *testing.T) {
+	for name, secret := range map[string]string{
+		"password":      "synthetic-sim-password",
+		"OTP":           "638427",
+		"recovery code": "synthetic-recovery-code",
+		"bearer":        "synthetic-identity-token",
+	} {
+		for _, status := range []int{http.StatusBadGateway, http.StatusOK} {
+			t.Run(fmt.Sprintf("%s/%d", name, status), func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("USERPROFILE", home)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodOptions {
+						_, _ = fmt.Fprint(w, `{"format":1,"schema":"type Query { x: String } type Mutation { createTenant(request: TenantInput): Tenant } input TenantInput { token: String name: String tierToken: String shedPriority: Int } type Tenant { token: String }"}`)
+						return
+					}
+					var request struct {
+						Query     string
+						Variables map[string]any
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Error(err)
+					}
+					var echo string
+					switch {
+					case strings.Contains(request.Query, "verifyMfa("):
+						echo, _ = request.Variables["code"].(string)
+					case strings.Contains(request.Query, "createTenant("):
+						echo = "Authorization: " + r.Header.Get("Authorization")
+					case name == "bearer":
+						_, _ = fmt.Fprintf(w, `{"data":{"login":{"identityToken":%q,"superuser":true,"expiresAt":"2099-01-01T00:00:00Z"}}}`, secret)
+						return
+					case name == "OTP" || name == "recovery code":
+						_, _ = fmt.Fprint(w, `{"errors":[{"message":"challenge","extensions":{"code":"MFA_CHALLENGE","challenge":"test-challenge"}}]}`)
+						return
+					default:
+						echo, _ = request.Variables["password"].(string)
+					}
+					if !strings.Contains(echo, secret) {
+						t.Error("the credential did not reach the test peer")
+					}
+					if status == http.StatusOK {
+						_, _ = fmt.Fprintf(w, `{"errors":[{"message":%q,"extensions":{"code":"FORBIDDEN"}}]}`, echo)
+					} else {
+						http.Error(w, echo, status)
+					}
+				}))
+				defer srv.Close()
+
+				c := freshSimCommand(t, simCreateCmd, "--server", strings.TrimPrefix(srv.URL, "http://"),
+					"--admin-password", secret, "--otp", secret)
+				c.RunE = runSimCreate
+				c.SilenceUsage = true
+				c.SetArgs([]string{"probe"})
+				var stderr bytes.Buffer
+				c.SetErr(&stderr)
+				err := c.Execute()
+				if err == nil || stderr.Len() == 0 {
+					t.Fatalf("expected a command refusal on stderr, got %v / %q", err, stderr.String())
+				}
+				if strings.Contains(err.Error(), secret) || strings.Contains(stderr.String(), secret) {
+					t.Fatalf("credential appeared in the command error or stderr: %v / %q", err, stderr.String())
+				}
+				want := "returned 502"
+				if status == http.StatusOK {
+					want = "FORBIDDEN"
+				}
+				if !strings.Contains(stderr.String(), want) {
+					t.Fatalf("stderr %q did not identify the refusal as %q", stderr.String(), want)
+				}
+			})
+		}
 	}
 }
 

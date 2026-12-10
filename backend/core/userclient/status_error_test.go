@@ -26,9 +26,8 @@ func statusServer(t *testing.T, status int, body string) *httptest.Server {
 	return srv
 }
 
-// A refused request carries its status as a value, and its text is the text this
-// client has always produced — a reader of the message sees no difference.
-func TestANon200AnswerIsAStatusErrorWithTheSameText(t *testing.T) {
+// A refused request carries its status as a value for callers to act on.
+func TestANon200AnswerIsAStatusErrorWithoutResponseText(t *testing.T) {
 	srv := statusServer(t, http.StatusUnauthorized, "invalid or expired token\n")
 	err := graphqlPost(context.Background(), nil, srv.URL, nil, "query { x }", nil, nil)
 
@@ -36,11 +35,16 @@ func TestANon200AnswerIsAStatusErrorWithTheSameText(t *testing.T) {
 	if !errors.As(err, &se) {
 		t.Fatalf("a 401 was not a *StatusError: %#v", err)
 	}
-	if se.StatusCode != http.StatusUnauthorized || se.Body != "invalid or expired token" || se.URL != srv.URL {
-		t.Fatalf("StatusError = %+v, want 401 / %q / %q", *se, "invalid or expired token", srv.URL)
+	if se.StatusCode != http.StatusUnauthorized || se.Body != "" || se.URL != srv.URL {
+		t.Fatalf("StatusError = %+v, want 401 with URL %q and an empty Body", *se, srv.URL)
 	}
-	if want := "userclient: " + srv.URL + " returned 401: invalid or expired token"; err.Error() != want {
-		t.Fatalf("error text changed:\n got %q\nwant %q", err.Error(), want)
+	want := "userclient: " + srv.URL + " returned 401"
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+	se.Body = "invalid or expired token"
+	if err.Error() != want {
+		t.Fatalf("a caller-populated Body changed the diagnostic: %q", err.Error())
 	}
 }
 

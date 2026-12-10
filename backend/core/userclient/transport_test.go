@@ -45,18 +45,15 @@ func TestDefaultClientDoesNotUseTheProcessDefaultTransport(t *testing.T) {
 	}
 }
 
-// A caller-supplied client is used as it stands when it states both a transport and a
-// timeout, and is otherwise copied with the unstated field filled in. The caller's own
-// client is never mutated.
+// The copy keeps the caller's transport and timeout and fills in either one when unset.
 func TestDefaultHTTPFillsInWhatACallerLeftUnstated(t *testing.T) {
 	callerTransport := &http.Transport{}
 
-	t.Run("fully stated is passed through untouched", func(t *testing.T) {
+	t.Run("fully stated keeps the transport and timeout", func(t *testing.T) {
 		in := &http.Client{Transport: callerTransport, Timeout: 3 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		if got := defaultHTTP(in); got != in {
-			t.Fatal("a client stating a transport, a timeout and a redirect policy must be used as it stands, " +
-				"so the caller keeps whatever dialer and TLS settings it configured")
+		if got := defaultHTTP(in); got == in || got.Transport != in.Transport || got.Timeout != in.Timeout {
+			t.Fatal("the shared redirect policy requires a copy with the supplied transport and timeout")
 		}
 	})
 

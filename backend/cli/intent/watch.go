@@ -118,7 +118,7 @@ func (a *API) discoverWatch(ctx context.Context, token, after string,
 			return nil
 		}
 		if err != nil && !watchRetryable(err) {
-			return refusal(err)
+			return err
 		}
 		lastErr = err
 		if attempt < 2 {
@@ -153,12 +153,12 @@ func (a *API) watch(ctx context.Context, token, after string, write func(WatchRe
 			}
 			rolling := mismatch(err, a.Endpoint)
 			if !rolling && !watchRetryable(err) {
-				return refusal(err)
+				return err
 			}
 			if rolling && !diagnosed {
 				_, probeErr := a.probeWatch(ctx, token, after)
 				if probeErr != nil && !watchRetryable(probeErr) {
-					return refusal(probeErr)
+					return probeErr
 				}
 				diagnosed = true
 			}

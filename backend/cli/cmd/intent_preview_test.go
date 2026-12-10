@@ -120,7 +120,7 @@ func TestIntentPreview(t *testing.T) {
 
 	t.Run("a refused answer is printed with its server code", func(t *testing.T) {
 		out, err, _, _, queries := previewRun(t, nil, &userclient.GraphQLError{URL: "automation", Messages: []string{"the server's own words"}, Codes: []string{"AGENT_NOT_PERMITTED"}}, "-f", intentFixtureFile)
-		if out != "" || err == nil || !strings.HasPrefix(err.Error(), "AGENT_NOT_PERMITTED: ") || !strings.Contains(err.Error(), "the server's own words") || queries != 1 {
+		if out != "" || err == nil || !strings.HasPrefix(err.Error(), "AGENT_NOT_PERMITTED: ") || strings.Contains(err.Error(), "the server's own words") || queries != 1 {
 			t.Fatalf("%q %v (%d queries)", out, err, queries)
 		}
 	})

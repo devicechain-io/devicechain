@@ -59,13 +59,13 @@ func TestSupportAndRefusals(t *testing.T) {
 		{"unknown", fakeClient{probeErr: errors.New("connection closed")}, "still upgrading; retry"},
 		{"cannot query", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"Cannot query field intent"}}}, "still upgrading; retry"},
 		{"route after positive", fakeClient{queryErr: &userclient.StatusError{URL: "automation", StatusCode: 404}}, "still upgrading; retry"},
-		{"scoped", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"SCOPED_MEMBER_REFUSED: tenant-wide authority required"}}}, "SCOPED_MEMBER_REFUSED: tenant-wide authority required"},
+		{"uncoded scoped refusal", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"SCOPED_MEMBER_REFUSED: tenant-wide authority required"}}}, "GraphQL request refused"},
 		{"extension code", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"tenant-wide authority required"}, Codes: []string{"SCOPED_MEMBER_REFUSED"}}}, "SCOPED_MEMBER_REFUSED"},
 		{"issuer extension code", fakeClient{probeErr: &userclient.GraphQLError{Messages: []string{"sign-in refused"}, Codes: []string{"FORBIDDEN"}}}, "FORBIDDEN"},
-		{"503", fakeClient{probeErr: &userclient.StatusError{URL: "issuer", StatusCode: 503, Body: "area mint unconfigured"}}, "returned 503: area mint unconfigured"},
-		{"403", fakeClient{queryErr: &userclient.StatusError{URL: "issuer", StatusCode: 403, Body: "OVER_CEILING"}}, "returned 403: OVER_CEILING"},
-		{"issuer 404", fakeClient{queryErr: &userclient.StatusError{URL: "issuer", StatusCode: 404, Body: "issuer failure"}}, "returned 404: issuer failure"},
-		{"real missing", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"NOT_FOUND"}}}, "NOT_FOUND"},
+		{"503", fakeClient{probeErr: &userclient.StatusError{URL: "issuer", StatusCode: 503, Body: "area mint unconfigured"}}, "returned 503"},
+		{"403", fakeClient{queryErr: &userclient.StatusError{URL: "issuer", StatusCode: 403, Body: "OVER_CEILING"}}, "returned 403"},
+		{"issuer 404", fakeClient{queryErr: &userclient.StatusError{URL: "issuer", StatusCode: 404, Body: "issuer failure"}}, "returned 404"},
+		{"real missing", fakeClient{queryErr: &userclient.GraphQLError{Messages: []string{"NOT_FOUND"}}}, "GraphQL request refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &API{Client: &tc.f, Endpoint: "automation"}

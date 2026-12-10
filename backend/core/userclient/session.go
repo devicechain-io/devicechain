@@ -51,7 +51,7 @@ type TenantSession struct {
 // is needed.
 func NewTenantSession(httpc *http.Client, userGraphQL, email, password, tenant string) *TenantSession {
 	return &TenantSession{
-		httpc:       defaultHTTP(httpc),
+		httpc:       httpc,
 		userGraphQL: userGraphQL,
 		email:       email,
 		password:    password,
@@ -179,18 +179,19 @@ func (s *TenantSession) Query(ctx context.Context, baseURL, query string, variab
 // redirect's.
 func (s *TenantSession) HTTPClient(allowedHost string) *http.Client {
 	host := normalizeHost(allowedHost)
+	base := defaultHTTP(s.httpc)
 	return &http.Client{
-		Timeout:   s.httpc.Timeout,
-		Transport: &bearerTransport{base: s.httpc.Transport, tok: s.token, host: host},
+		Timeout:   base.Timeout,
+		Transport: &bearerTransport{base: base.Transport, tok: s.token, host: host},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !hostMatches(host, req.URL) {
-				return fmt.Errorf("userclient: refusing to follow a redirect to %s: this client is pinned to %s", req.URL.Host, host)
+				return redirectRefusal("refusing to follow a redirect off the pinned host")
 			}
 			if err := refuseTLSDowngrade(req, via); err != nil {
 				return err
 			}
 			if len(via) >= maxRedirects {
-				return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)
+				return redirectRefusal(fmt.Sprintf("stopped after %d redirects", maxRedirects))
 			}
 			return nil
 		},
@@ -334,7 +335,7 @@ type AdminSession struct {
 // user-management data-plane GraphQL URL used for login. Lazy: no call until first use.
 func NewAdminSession(httpc *http.Client, userGraphQL, email, password string) *AdminSession {
 	return &AdminSession{
-		httpc:       defaultHTTP(httpc),
+		httpc:       httpc,
 		userGraphQL: userGraphQL,
 		email:       email,
 		password:    password,

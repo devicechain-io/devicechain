@@ -224,7 +224,8 @@ func TestRelationshipRefusedRequestsFailWithoutSuccessOutput(t *testing.T) {
 				}
 				argv := append(append([]string{}, args...), output)
 				out, err := executeRelationship(append(argv, f.credentials()...)...)
-				require.ErrorContains(t, err, "relationship request refused")
+				require.ErrorContains(t, err, "FORBIDDEN: permission denied")
+				require.NotContains(t, err.Error(), "relationship request refused")
 				assert.Equal(t, 1, exitCode(err))
 				assert.Empty(t, out)
 				assert.Equal(t, 1, f.calls, "a refusal must not be retried")

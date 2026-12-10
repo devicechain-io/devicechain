@@ -8,12 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
-
-	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 const stateQuery = `query($target: FleetStateTargetInput!, $groupBy: FleetStateDimension!, $first: Int) { summary: fleetStateSummary(target: $target, groupBy: $groupBy, first: $first) { groupBy asOf groupVersion deviceCount buckets { value count } otherCount truncatedBuckets } }`
@@ -99,8 +96,7 @@ type StateSummary struct {
 	TruncatedBuckets bool          `json:"truncatedBuckets"`
 }
 
-// State reads a fleet state summary. A server refusal keeps its code: the error starts with the
-// code exactly as served, so a script can match on it.
+// State reads a fleet state summary.
 func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, error) {
 	vars, err := request.Variables()
 	if err != nil {
@@ -110,7 +106,7 @@ func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, er
 		Summary *StateSummary `json:"summary"`
 	}
 	if err := a.queryServed(ctx, stateSummaryType, "fleet state summaries", stateQuery, vars, &out); err != nil {
-		return nil, withRefusalCodes(err)
+		return nil, err
 	}
 	if out.Summary == nil {
 		return nil, errors.New("fleet state summary response is missing")
@@ -119,25 +115,6 @@ func (a API) State(ctx context.Context, request StateRequest) (*StateSummary, er
 		out.Summary.Buckets = []StateBucket{}
 	}
 	return out.Summary, nil
-}
-
-// withRefusalCodes puts the codes a GraphQL refusal carried in front of its text, verbatim, in
-// the order served. An error without a code is returned unchanged.
-func withRefusalCodes(err error) error {
-	var gql *userclient.GraphQLError
-	if !errors.As(err, &gql) {
-		return err
-	}
-	codes := make([]string, 0, len(gql.Codes))
-	for _, code := range gql.Codes {
-		if code != "" && !slices.Contains(codes, code) {
-			codes = append(codes, code)
-		}
-	}
-	if len(codes) == 0 {
-		return err
-	}
-	return fmt.Errorf("%s: %w", strings.Join(codes, ","), err)
 }
 
 // PrintState writes a summary as JSON (the served object) or as a table. The table always

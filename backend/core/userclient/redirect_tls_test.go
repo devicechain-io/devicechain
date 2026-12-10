@@ -79,22 +79,20 @@ func downgradeClients(t *testing.T) map[string]*http.Client {
 	}
 }
 
-// The negative control: a follow-anywhere client does carry the login password and the
-// refresh token from the TLS endpoint to the plaintext sink, so the zero asserted below
-// is the policy refusing and not a sink the fixture could never reach.
-func TestTLSDowngradeFixtureReachesTheSinkUnderAFollowAnywherePolicy(t *testing.T) {
+func TestLoginAndRefreshCheckTLSBeforeCallingRedirectPolicy(t *testing.T) {
+	var calls int
 	follow := &http.Client{
 		Transport:     tlsTransport(t),
 		Timeout:       5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+		CheckRedirect: func(*http.Request, []*http.Request) error { calls++; return nil },
 	}
 	sink := newPlaintextSink(t)
 	tlsHop := redirectTo(t, true, sink.srv.URL)
-	_, _ = Login(context.Background(), follow, tlsHop.URL, "u@x", redirectPassword)
-	_, _ = Refresh(context.Background(), follow, tlsHop.URL, redirectRefreshToken)
-	if sink.credentials.Load() != 2 {
-		t.Fatalf("a follow-anywhere client carried %d of 2 credentials to the plaintext sink (hits=%d); "+
-			"the fixture cannot show a refused downgrade", sink.credentials.Load(), sink.hits.Load())
+	_, loginErr := Login(context.Background(), follow, tlsHop.URL, "u@x", redirectPassword)
+	_, refreshErr := Refresh(context.Background(), follow, tlsHop.URL, redirectRefreshToken)
+	if loginErr == nil || refreshErr == nil || calls != 0 || sink.hits.Load() != 0 {
+		t.Fatalf("TLS downgrade: login=%v, refresh=%v, callback calls=%d, sink hits=%d",
+			loginErr, refreshErr, calls, sink.hits.Load())
 	}
 }
 

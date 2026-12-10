@@ -223,7 +223,8 @@ func TestUsageExportAuthorityRefusalsLeaveNoExport(t *testing.T) {
 					args = append(args, "--output", path)
 				}
 				out, stderr, status := executeUsage(t, f.start(t), args...)
-				if out != "" || status != 1 || !strings.Contains(stderr, tc.authority) || !strings.Contains(stderr, "forbidden") {
+				if out != "" || status != 1 || !strings.Contains(stderr, tc.authority) ||
+					!strings.Contains(stderr, "GraphQL request refused") || strings.Contains(stderr, "forbidden") {
 					t.Fatalf("exit %d, stdout %q, stderr %q", status, out, stderr)
 				}
 				if tc.refuse == "beta" && !strings.Contains(stderr, `tenant "beta"`) {

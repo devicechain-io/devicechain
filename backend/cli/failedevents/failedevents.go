@@ -221,7 +221,7 @@ func rejectsProvenance(err error) bool {
 	var unsupported *userclient.UnsupportedFeatureError
 	if errors.As(err, &unsupported) {
 		// A discovery request can also hit an older pod during the upgrade.
-		return strings.HasPrefix(unsupported.Detail, missing) && !strings.Contains(unsupported.Detail, "; ")
+		return len(unsupported.Messages) == 1 && strings.HasPrefix(unsupported.Messages[0], missing)
 	}
 	var gql *userclient.GraphQLError
 	if !errors.As(err, &gql) || len(gql.Messages) != 1 {

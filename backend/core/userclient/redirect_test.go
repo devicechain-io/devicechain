@@ -25,6 +25,7 @@ type crossHostRedirect struct {
 }
 
 const redirectPassword = "pw-must-not-travel"
+const redirectLocationMarker = "reflected-secret-in-location"
 
 func newCrossHostRedirect(t *testing.T) *crossHostRedirect {
 	t.Helper()
@@ -42,25 +43,41 @@ func newCrossHostRedirect(t *testing.T) *crossHostRedirect {
 		t.Fatalf("httptest served %s, not 127.0.0.1; the fixture cannot name a second host", f.sink.URL)
 	}
 	f.redirector = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, sinkURL, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, sinkURL+"?echo="+redirectLocationMarker, http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(f.redirector.Close)
 	return f
 }
 
-// The negative control: net/http's default policy DOES carry the login body, password
-// and all, to the other host — so the zero the tests below assert is the policy refusing,
-// not a sink the fixture could never reach.
-func TestCrossHostRedirectFixtureReachesTheSinkUnderTheDefaultPolicy(t *testing.T) {
+// The negative control: a client outside this package, following anywhere, DOES carry
+// the login body, password and all, to the other host. So the zero the tests below
+// assert is the policy refusing, not a sink the fixture could never reach. (Login can no
+// longer be the control: it now applies the shared check before any caller policy.)
+func TestCrossHostRedirectFixtureReachesTheSinkWithoutTheSharedCheck(t *testing.T) {
 	f := newCrossHostRedirect(t)
-	_, _ = Login(context.Background(), &http.Client{
+	follow := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+	resp, err := follow.Post(f.redirector.URL, "application/json",
+		strings.NewReader(`{"variables":{"password":"`+redirectPassword+`"}}`))
+	if err == nil {
+		resp.Body.Close()
+	}
+	if f.passwords.Load() != 1 {
+		t.Fatalf("a follow-anywhere client did not carry the password to the sink (hits=%d, err=%v); "+
+			"the fixture cannot show a refused redirect", f.hits.Load(), err)
+	}
+}
+
+func TestLoginChecksHostBeforeCallingRedirectPolicy(t *testing.T) {
+	f := newCrossHostRedirect(t)
+	var calls int
+	_, err := Login(context.Background(), &http.Client{
 		Transport:     sharedTransport,
 		Timeout:       5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+		CheckRedirect: func(*http.Request, []*http.Request) error { calls++; return nil },
 	}, f.redirector.URL, "u@x", redirectPassword)
-	if f.passwords.Load() != 1 {
-		t.Fatalf("a follow-anywhere client did not carry the password to the sink (hits=%d); the "+
-			"fixture cannot show a refused redirect", f.hits.Load())
+	if err == nil || calls != 0 || f.hits.Load() != 0 {
+		t.Fatalf("cross-host redirect: err=%v, callback calls=%d, sink hits=%d", err, calls, f.hits.Load())
 	}
 }
 
@@ -77,10 +94,24 @@ func TestLoginDoesNotFollowACrossHostRedirect(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "refusing to follow a redirect") {
 				t.Fatalf("Login err = %v, want the cross-host redirect refused", err)
 			}
+			if strings.Contains(err.Error(), redirectLocationMarker) {
+				t.Fatalf("Login err exposed Location: %v", err)
+			}
 			if n := f.hits.Load(); n != 0 {
 				t.Fatalf("the other host received %d request(s), %d carrying the password", n, f.passwords.Load())
 			}
 		})
+	}
+}
+
+func TestTransportErrorUsesOnlyTheOriginalEndpointOrigin(t *testing.T) {
+	const secret = "endpoint-private-marker"
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	endpoint := strings.Replace(srv.URL, "://", "://user:"+secret+"@", 1) + "/" + secret + "?echo=" + secret
+	_, err := Login(t.Context(), nil, endpoint, "u@x", "pw")
+	if err == nil || !strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("expected only the original endpoint origin, got %v", err)
 	}
 }
 
@@ -105,17 +136,22 @@ func TestLoginFollowsASameHostRedirect(t *testing.T) {
 	}
 }
 
-// A caller's own redirect policy is the caller's choice and is kept as it stands.
-func TestDefaultHTTPKeepsACallersRedirectPolicy(t *testing.T) {
-	var called bool
-	own := func(*http.Request, []*http.Request) error { called = true; return http.ErrUseLastResponse }
-	in := &http.Client{Transport: &http.Transport{}, Timeout: time.Second, CheckRedirect: own}
-	got := defaultHTTP(in)
-	if got != in {
-		t.Fatal("a client stating a transport, a timeout and a redirect policy must be used as it stands")
+func TestLoginHonorsTheCallersPolicyOnSafeRedirects(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/other?echo="+redirectLocationMarker, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	in := &http.Client{
+		Transport: &http.Transport{},
+		Timeout:   time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			calls++
+			return http.ErrUseLastResponse
+		},
 	}
-	_ = got.CheckRedirect(nil, nil)
-	if !called {
-		t.Fatal("the caller's CheckRedirect was replaced")
+	_, err := Login(t.Context(), in, srv.URL, "u@x", "pw")
+	if calls != 1 || err == nil || !strings.Contains(err.Error(), "returned 307") || strings.Contains(err.Error(), redirectLocationMarker) {
+		t.Fatalf("caller stopping a same-host redirect: callback calls=%d, err=%v", calls, err)
 	}
 }

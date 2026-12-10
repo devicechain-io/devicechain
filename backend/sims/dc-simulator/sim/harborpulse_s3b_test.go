@@ -241,10 +241,13 @@ func TestHarborpulseTickEmitsWhenBackfillBeatFails(t *testing.T) {
 				err := s.Tick(context.Background(), rt)
 				wantError := "worker disabled"
 				if failure == "start-error" {
-					wantError = "start refused"
+					wantError = "GraphQL request refused"
 				}
 				if err == nil || !strings.Contains(err.Error(), "harborpulse calculated-backfill:") || !strings.Contains(err.Error(), wantError) {
 					t.Fatalf("tick %d: %v, want the refused backfill beat", i, err)
+				}
+				if failure == "start-error" && strings.Contains(err.Error(), "start refused") {
+					t.Fatalf("tick %d repeated the GraphQL message: %v", i, err)
 				}
 				func() {
 					mu.Lock()

@@ -6,8 +6,8 @@ package userclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -26,6 +26,10 @@ type LegacySchema func(endpoint string) string
 type UnsupportedFeatureError struct {
 	Detail       string
 	Conservative bool
+	// Messages are the local validator's findings against the served contract, for a
+	// caller that classifies the refusal (which field or type is missing). They can quote
+	// a variable's value, so Error never includes them: match on them, never print them.
+	Messages []string
 }
 
 func (e *UnsupportedFeatureError) Error() string {
@@ -138,7 +142,7 @@ func (n *schemaNegotiation) contractFor(ctx context.Context, httpc *http.Client,
 	} else {
 		cached.schema, err = graphql.ParseSchema(sdl, nil, graphql.UseStringDescriptions())
 		if err != nil {
-			cached.err = fmt.Errorf("instance returned an invalid schema contract: %w", err)
+			cached.err = errors.New("instance returned an invalid schema contract")
 		}
 	}
 	n.mu.Lock()
@@ -176,7 +180,7 @@ func (n *schemaNegotiation) check(ctx context.Context, httpc *http.Client, endpo
 		for _, e := range errs {
 			messages = append(messages, e.Message)
 		}
-		return &UnsupportedFeatureError{Detail: strings.Join(messages, "; "), Conservative: conservative}
+		return &UnsupportedFeatureError{Detail: "this GraphQL operation", Conservative: conservative, Messages: messages}
 	}
 	if conservative {
 		if name := legacyPreviewCapability(contract, query, wireVariables); name != "" {
@@ -189,7 +193,7 @@ func (n *schemaNegotiation) check(ctx context.Context, httpc *http.Client, endpo
 func (n *schemaNegotiation) discover(ctx context.Context, httpc *http.Client, endpoint string, headers map[string]string) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, endpoint, nil)
 	if err != nil {
-		return "", false, err
+		return "", false, errors.New("invalid schema discovery endpoint")
 	}
 	req.Header.Set("Accept", schemaCapabilityMediaType)
 	for key, value := range headers {
@@ -205,15 +209,12 @@ func (n *schemaNegotiation) discover(ctx context.Context, httpc *http.Client, en
 	}
 	resp, err := discoveryClient.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("schema discovery at %s: %w", endpointLabel(endpoint), safeHTTPError(err))
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	raw, err := readResponse(resp.Body, "schema discovery response")
 	if err != nil {
 		return "", false, err
-	}
-	if len(raw) > maxResponseBytes {
-		return "", false, fmt.Errorf("schema discovery exceeded %d bytes", maxResponseBytes)
 	}
 	// Pre-discovery GraphQL handlers try to decode an empty OPTIONS body (400).
 	// Proxies also return these statuses for current servers, so they are NOT
@@ -227,17 +228,17 @@ func (n *schemaNegotiation) discover(ctx context.Context, httpc *http.Client, en
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", false, &StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+		return "", false, &StatusError{URL: endpoint, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var manifest struct {
 		Format int    `json:"format"`
 		Schema string `json:"schema"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return "", false, fmt.Errorf("decode schema discovery: %w", err)
+		return "", false, errors.New("could not decode the schema discovery response")
 	}
 	if manifest.Format != 1 || strings.TrimSpace(manifest.Schema) == "" {
-		return "", false, fmt.Errorf("unsupported or empty schema discovery format %d", manifest.Format)
+		return "", false, errors.New("unsupported or empty schema discovery format")
 	}
 	return manifest.Schema, false, nil
 }

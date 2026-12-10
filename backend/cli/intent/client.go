@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -41,20 +42,20 @@ func NewClient(session *userclient.TenantSession) Client {
 func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, vars map[string]any) (Support, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, endpoint, nil)
 	if err != nil {
-		return Supported, err
+		return Supported, errors.New("invalid intent schema discovery endpoint")
 	}
 	req.Header.Set("Accept", "application/vnd.devicechain.schema+json")
 	httpc := c.HTTPClient(endpoint)
 	httpc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := httpc.Do(req)
 	if err != nil {
-		return Supported, err
+		return Supported, probeRequestError(err)
 	}
 	defer resp.Body.Close()
 	const limit = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return Supported, err
+		return Supported, probeRequestError(err)
 	}
 	if len(raw) > limit {
 		return Supported, errors.New("intent schema discovery response too large")
@@ -63,21 +64,21 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 		return RouteAbsent, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw)), RetryAfter: resp.Header.Get("Retry-After")}
+		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var manifest struct {
 		Format int
 		Schema string
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return Supported, err
+		return Supported, errors.New("could not decode the intent schema discovery response")
 	}
 	if manifest.Format != 1 || strings.TrimSpace(manifest.Schema) == "" {
 		return Supported, errors.New("invalid intent schema capability manifest")
 	}
 	schema, err := graphql.ParseSchema(manifest.Schema, nil, graphql.UseStringDescriptions())
 	if err != nil {
-		return Supported, err
+		return Supported, errors.New("instance returned an invalid intent schema contract")
 	}
 	if len(schema.ValidateWithVariables(document, vars)) > 0 {
 		switch document {
@@ -89,6 +90,29 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 		return FieldAbsent, nil
 	}
 	return Supported, nil
+}
+
+// The session transport can fail while signing in. Keep its typed refusals
+// without displaying net/http's URL or an error supplied by the peer.
+func probeRequestError(err error) error {
+	var status *userclient.StatusError
+	var gql *userclient.GraphQLError
+	var mfa *userclient.MfaRequiredError
+	var network net.Error
+	switch {
+	case errors.As(err, &status):
+		return status
+	case errors.As(err, &gql):
+		return gql
+	case errors.As(err, &mfa):
+		return mfa
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return context.DeadlineExceeded
+	default:
+		return errors.New("intent schema discovery request failed")
+	}
 }
 
 type API struct {
@@ -111,7 +135,7 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 			}
 			var gql *userclient.GraphQLError
 			if errors.As(err, &gql) {
-				return refusal(err)
+				return err
 			}
 			return fmt.Errorf("still upgrading; retry (intent support unknown: %w)", err)
 		}
@@ -145,26 +169,7 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 		}
 		return errors.New("still upgrading; retry")
 	}
-	return refusal(err)
-}
-
-// GraphQLError's standard text contains messages only. Keep extension codes
-// visible too: automation puts its machine-readable refusal in extensions.code.
-func refusal(err error) error {
-	var gql *userclient.GraphQLError
-	if !errors.As(err, &gql) {
-		return err
-	}
-	codes := []string{}
-	for _, code := range gql.Codes {
-		if code != "" {
-			codes = append(codes, code)
-		}
-	}
-	if len(codes) == 0 {
-		return err
-	}
-	return fmt.Errorf("%s: %w", strings.Join(codes, "; "), err)
+	return err
 }
 
 func mismatch(err error, endpoint string) bool {

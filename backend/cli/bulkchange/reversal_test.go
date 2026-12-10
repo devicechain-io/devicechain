@@ -64,7 +64,7 @@ func TestStepUpRetriesOnlyAStaleSecondFactorOnce(t *testing.T) {
 		{"stale twice", []error{gqlRefusal(codeStepUpRequired), gqlRefusal(codeStepUpRequired)}, nil, false, 2, 1, "recovery code does not count"},
 		{"no second factor", []error{gqlRefusal(codeSecondFactorRequired)}, nil, false, 1, 0, "authenticator app"},
 		{"sign-in again fails", []error{gqlRefusal(codeStepUpRequired)}, errors.New("no terminal"), false, 1, 1, "no terminal"},
-		{"other refusal", []error{gqlRefusal("CONFLICT")}, nil, false, 1, 0, "refused"},
+		{"other refusal", []error{gqlRefusal("CONFLICT")}, nil, false, 1, 0, "CONFLICT: the request conflicts with existing state"},
 		{"mixed codes", []error{&userclient.GraphQLError{Messages: []string{"a", "b"}, Codes: []string{codeStepUpRequired, ""}}}, nil, false, 1, 0, ""},
 	} {
 		for _, action := range []string{"resolve", "reverse"} {

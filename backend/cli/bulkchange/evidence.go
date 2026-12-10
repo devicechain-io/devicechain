@@ -138,7 +138,7 @@ func (a API) getEvidence(ctx context.Context, path string, query url.Values) (*h
 	httpc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := httpc.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, userclient.RedactHTTPError(err)
 	}
 	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	encoding := response.Header.Get("Content-Encoding")
