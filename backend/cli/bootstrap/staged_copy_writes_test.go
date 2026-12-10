@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,9 +124,12 @@ func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
 	}
 	end := strings.Index(src[start+1:], "\n}\n")
 	body := src[start : start+1+end]
-	check := strings.Index(body, "if err := precheckCarriedRelease(ctx, typed, st); err != nil {")
+	// At the top level of Upgrade's body (one tab), so no condition (a dry run, an option)
+	// can leave it out.
+	const call = "\n\tif err := precheckCarriedRelease(ctx, typed, st); err != nil {"
+	check := strings.Index(body, call)
 	if check < 0 {
-		t.Fatal("Upgrade does not call precheckCarriedRelease")
+		t.Fatal("Upgrade does not call precheckCarriedRelease unconditionally, at the top level of its body")
 	}
 	if dry := strings.Index(body, "if !opts.DryRun {"); dry >= 0 && dry < check {
 		t.Error("precheckCarriedRelease runs after the dry-run branch opens")
@@ -138,5 +142,25 @@ func TestUpgradeJudgesTheCarriedReleaseBeforeAnyWrite(t *testing.T) {
 		if at < check {
 			t.Errorf("Upgrade calls %s before precheckCarriedRelease", write)
 		}
+	}
+}
+
+// The preflight judges a key-free area by the chart's list of the areas that use the root key;
+// the two lists must not drift.
+func TestAreasUsingRootKeyMatchesTheChart(t *testing.T) {
+	raw, err := os.ReadFile("../../../deploy/helm/devicechain/templates/_helpers.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const define = `{{- define "devicechain.areasUsingRootKey" -}}`
+	src := string(raw)
+	at := strings.Index(src, define)
+	if at < 0 {
+		t.Fatal("the chart no longer defines devicechain.areasUsingRootKey")
+	}
+	body := strings.TrimSpace(strings.SplitN(src[at+len(define):], "{{", 2)[0])
+	chart := strings.Split(body, ",")
+	if !slices.Equal(chart, areasUsingRootKey) {
+		t.Fatalf("areasUsingRootKey = %v, the chart says %v", areasUsingRootKey, chart)
 	}
 }

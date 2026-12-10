@@ -34,6 +34,7 @@ backend/cli/bootstrap/objectstorewiring_test.go
 backend/cli/bootstrap/size_docs_test.go
 backend/cli/bootstrap/sizing_test.go
 backend/cli/bootstrap/sparkplug_test.go
+backend/cli/bootstrap/staged_copy_writes_test.go
 backend/cli/bootstrap/steps_test.go
 backend/cli/bootstrap/tofu.go
 backend/cli/bootstrap/urlredact_sites_test.go

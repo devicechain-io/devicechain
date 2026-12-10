@@ -309,7 +309,8 @@ func TestUpgradeCarriesNonKeyEnv(t *testing.T) {
 func TestUpgradeFromV114KeepsAnOperatorSecretShapedLikeAMountCopy(t *testing.T) {
 	const instance = "dci-upgrade"
 	name := instanceConfigMountSecretName(instance, strings.Repeat("a", 64))
-	secret := map[string]interface{}{"name": name, "stringData": map[string]interface{}{"instance": "operator data"}}
+	// It holds the key the carried reference below reads, as a release that started would have.
+	secret := map[string]interface{}{"name": name, "stringData": map[string]interface{}{"instance": "operator data", "other": "operator value"}}
 	ref := map[string]interface{}{"name": "OPERATOR_INSTANCE", "valueFrom": map[string]interface{}{
 		"secretKeyRef": map[string]interface{}{"name": name, "key": "other"}}}
 	compose := func(t *testing.T, ref map[string]interface{}) (map[string]interface{}, map[string]interface{}, error) {
@@ -434,6 +435,17 @@ func TestUpgradeRefusesToDropAReservedVariableTheConfigurationNames(t *testing.T
 			setValue(expanding, tc.path, []interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}})
 			if _, _, err := withoutReservedCarriedEnv(expanding); err == nil || !strings.Contains(err.Error(), "$(DC_POD_UID)") {
 				t.Fatalf("an entry expanding $(DC_POD_UID) did not refuse the drop: %v", err)
+			}
+			// $$ is Kubernetes' escaped literal $: $$(DC_POD_UID) reads nothing, so the entry is
+			// dropped; $$$(DC_POD_UID) is a literal $ and then a reference, which refuses.
+			for value, refuses := range map[string]bool{"$$(DC_POD_UID)": false, "x$$(DC_POD_UID)y": false, "$$$(DC_POD_UID)": true} {
+				escaped := map[string]interface{}{}
+				setValue(escaped, "functionalAreas."+tc.area+".extraEnv", []interface{}{podUID,
+					map[string]interface{}{"name": "SENSOR_PSK", "value": value}})
+				setValue(escaped, tc.path, []interface{}{map[string]interface{}{"pskEnv": "SENSOR_PSK", "passwordEnv": "SENSOR_PSK"}})
+				if _, _, err := withoutReservedCarriedEnv(escaped); (err != nil) != refuses {
+					t.Fatalf("value %q: refused = %v (%v), want %v", value, err != nil, err, refuses)
+				}
 			}
 
 			// Control: the same entry, named by nothing, is dropped with a notice. A value that

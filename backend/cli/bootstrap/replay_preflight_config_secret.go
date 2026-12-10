@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -59,6 +61,19 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 			unjudged[area] = problem
 		} else {
 			mounts[area] = name
+		}
+		// The template is what the pods were made from, not what they run: an admission webhook
+		// can change a Pod's volumes as it is created. Every live Pod of the Deployment must read
+		// the same projection as its template.
+		if _, ok := mounts[area]; ok {
+			problem, err := livePodsProjection(ctx, kube, d, mounts[area])
+			if err != nil {
+				return nil, nil, err
+			}
+			if problem != "" {
+				delete(mounts, area)
+				unjudged[area] = problem
+			}
 		}
 		sum := d.Spec.Template.Annotations[instanceSecretChecksumAnnotation]
 		switch {
@@ -112,6 +127,35 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		Detail: fmt.Sprintf("Secret %s/%s still carries infrastructure.messaging.failedEventReplay, which a restarting pod of an older release refuses. Activation stages %s, the same documents without that key, and points the pods at it with instance.configMountSecret; the canonical Secret is not changed", ns, instanceConfigSecretName(instance), check.MountSecret)}, nil, nil
 }
 
+// areasUsingRootKey are the areas the chart mounts the instance entry (the root key in it) for,
+// devicechain.areasUsingRootKey; every other area gets only instance-runtime.
+// TestAreasUsingRootKeyMatchesTheChart holds the two lists together.
+var areasUsingRootKey = []string{"user-management", "notification-management", "outbound-connectors", "ai-inference",
+	"update-management", "device-management", "event-sources", "dashboard-management"}
+
+// livePodsProjection judges every Pod the Deployment selects as its template is judged, and
+// returns why one does not read want's projection ("" when all do).
+func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv1.Deployment, want string) (string, error) {
+	selector, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
+	if err != nil {
+		return fmt.Sprintf("has a selector that cannot be read (%v), so its Pods cannot be judged", err), nil
+	}
+	pods, err := kube.CoreV1().Pods(d.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return "", fmt.Errorf("listing the Pods of Deployment %s/%s: %w", d.Namespace, d.Name, err)
+	}
+	for _, pod := range pods.Items {
+		name, problem := instanceConfigProjection(d.Name, pod.Spec)
+		if problem == "" && name != want {
+			problem = fmt.Sprintf("mounts Secret %s, not the %s its template mounts", name, want)
+		}
+		if problem != "" {
+			return fmt.Sprintf("has Pod %s, which %s", pod.Name, problem), nil
+		}
+	}
+	return "", nil
+}
+
 // instanceConfigDir is the directory the services read the instance document from, as
 // <dir>/instance.
 const instanceConfigDir = "/etc/dci-config"
@@ -137,6 +181,10 @@ func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string)
 	if vol == nil {
 		return "", "mounts no instance config Secret as its instance-config volume"
 	}
+	keyFree := !slices.Contains(areasUsingRootKey, area)
+	if keyFree && len(vol.Items) == 0 {
+		return "", fmt.Sprintf("mounts every entry of Secret %s, its instance entry and the root key in it among them, though %s does not use the root key and the chart projects only %s", vol.SecretName, area, instanceRuntimeConfigKey)
+	}
 	if len(vol.Items) > 0 {
 		key, projected := "", false
 		for _, item := range vol.Items {
@@ -149,6 +197,9 @@ func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string)
 		}
 		if key != "instance" && key != instanceRuntimeConfigKey {
 			return "", fmt.Sprintf("projects entry %q of Secret %s at %s/instance, not its instance or %s entry", key, vol.SecretName, instanceConfigDir, instanceRuntimeConfigKey)
+		}
+		if keyFree && key != instanceRuntimeConfigKey {
+			return "", fmt.Sprintf("projects entry %q of Secret %s, which holds the root key, though %s does not use the root key and the chart projects only %s", key, vol.SecretName, area, instanceRuntimeConfigKey)
 		}
 	}
 	document := instanceConfigDir + "/instance"
