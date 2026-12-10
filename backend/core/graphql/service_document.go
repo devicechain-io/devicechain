@@ -34,9 +34,8 @@ type serviceDocumentKey struct{}
 // not in the ceiling table, which is a wiring mistake to be caught at start-up.
 func WithServiceDocument(caller, document string) HandlerOption {
 	return func(h *HttpHandler) {
-		if h.plane != auth.PlaneAdmin {
-			panic("graphql: WithServiceDocument is for the admin plane only")
-		}
+		// The plane is checked once every option has run (newHandler), so no option order
+		// can carry this onto another plane.
 		if _, ok := auth.ServiceCeiling(caller); !ok || document == "" {
 			panic(fmt.Sprintf("graphql: WithServiceDocument needs a known service caller and a document (caller %q)", caller))
 		}

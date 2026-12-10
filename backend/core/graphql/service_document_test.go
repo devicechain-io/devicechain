@@ -129,4 +129,11 @@ func TestWithServiceDocumentRefusesBadWiring(t *testing.T) {
 	assert.Panics(t, func() {
 		NewAdminHttpHandler(nil, nil, gate, WithPlane(auth.PlaneSettings), WithServiceDocument(auth.FleetManagerCaller, serviceDoc))
 	}, "settings plane")
+	// Whatever the option order: the plane named last still decides.
+	assert.Panics(t, func() {
+		NewAdminHttpHandler(nil, nil, gate, WithServiceDocument(auth.FleetManagerCaller, serviceDoc), WithPlane(auth.PlaneSettings))
+	}, "settings plane, named after the document")
+	assert.NotPanics(t, func() {
+		NewAdminHttpHandler(nil, nil, gate, WithServiceDocument(auth.FleetManagerCaller, serviceDoc))
+	}, "the admin plane")
 }

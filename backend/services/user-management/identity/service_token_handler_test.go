@@ -196,3 +196,49 @@ func TestServiceTokenHandlerRefusesAreaBoundSubjects(t *testing.T) {
 		t.Fatalf("the control failed: a shared-secret subject got code %d (issued %d)", code, issued)
 	}
 }
+
+// The shared secret never mints the fleet manager's token: not under its name in any letter case,
+// whatever it asks for, and not its authority under any subject, in either ceiling mode. A peer
+// service holding the secret could otherwise ask the admin plane about provider sign-ins.
+func TestServiceTokenHandlerRefusesTheFleetManager(t *testing.T) {
+	const secret = "shared-service-secret"
+	for _, mode := range []ServiceTokenCeilingMode{ServiceTokenCeilingObserve, ServiceTokenCeilingEnforce} {
+		issued := 0
+		issue := func(subject string, authorities []string) (auth.IssuedToken, error) {
+			issued++
+			return auth.IssuedToken{Token: "t", ExpiresAt: time.Now().Add(time.Minute)}, nil
+		}
+		h := ServiceTokenHandler(func() string { return secret }, issue, nil, mode)
+		do := func(subject string, authorities ...string) int {
+			var buf bytes.Buffer
+			_ = json.NewEncoder(&buf).Encode(auth.ServiceTokenRequest{Subject: subject, Authorities: authorities})
+			req := httptest.NewRequest(http.MethodPost, auth.ServiceTokenPath, &buf)
+			req.Header.Set(auth.ServiceSecretHeader, secret)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		standing := string(auth.IdentitySessionStanding)
+		for _, tc := range []struct {
+			subject     string
+			authorities []string
+		}{
+			{auth.FleetManagerCaller, []string{standing}},
+			{strings.ToUpper(auth.FleetManagerCaller), []string{standing}},
+			{"Fleet-Manager", []string{string(auth.DeviceRead)}},
+			{auth.FleetManagerCaller, []string{string(auth.AuthorityAll)}},
+			{"command-delivery", []string{standing}},
+			{"command-delivery", []string{string(auth.DeviceRead), strings.ToUpper(standing)}},
+		} {
+			if code := do(tc.subject, tc.authorities...); code != http.StatusForbidden {
+				t.Errorf("mode %v, subject %q with %v: code %d, want %d", mode, tc.subject, tc.authorities, code, http.StatusForbidden)
+			}
+		}
+		if issued != 0 {
+			t.Fatalf("mode %v: %d fleet-manager tokens were issued", mode, issued)
+		}
+		if code := do("command-delivery", string(auth.DeviceRead)); code != http.StatusOK || issued != 1 {
+			t.Fatalf("mode %v: the control failed: code %d (issued %d)", mode, code, issued)
+		}
+	}
+}

@@ -53,7 +53,8 @@ func TestIdentitySessionStanding(t *testing.T) {
 			case "no sid":
 				sid = ""
 			case "malformed sid":
-				sid = "{" + sid[:35] + "}"
+				// Parseable as a UUID, but not the canonical form a sid is stored under.
+				sid = "{" + sid + "}"
 			case "unknown sid":
 				sid = "00000000-0000-4000-8000-000000000000"
 			case "logged out":
@@ -175,4 +176,23 @@ func TestIdentitySessionStandingStoreErrorAborts(t *testing.T) {
 	got, err := e.m.IdentitySessionStanding(context.Background(), []IdentitySession{{"pat@example.com", sid}})
 	require.Error(t, err)
 	require.Nil(t, got)
+}
+
+// A sid not in canonical form is refused before any store is read: with the database closed,
+// the braced and URN spellings of a live sid still answer "does not qualify" without an error,
+// while the canonical spelling reaches the closed store and fails.
+func TestIdentitySessionStandingReadsNoStoreForANonCanonicalSid(t *testing.T) {
+	e := newSessionEnv(t)
+	e.plainIdentity(t, "pat@example.com", "pw-1")
+	sid := e.identitySid(t, "pat@example.com", "pw-1")
+	sqlDB, err := e.db().DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	for _, spelled := range []string{"{" + sid + "}", "urn:uuid:" + sid} {
+		got, err := e.m.IdentitySessionStanding(context.Background(), []IdentitySession{{"pat@example.com", spelled}})
+		require.NoError(t, err, spelled)
+		require.Equal(t, []IdentitySessionStanding{{Principal: "pat@example.com", Sid: spelled}}, got)
+	}
+	_, err = e.m.IdentitySessionStanding(context.Background(), []IdentitySession{{"pat@example.com", sid}})
+	require.Error(t, err, "the control: a canonical sid reads the closed store")
 }

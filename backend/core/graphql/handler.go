@@ -221,6 +221,9 @@ func newHandler(schema *Schema, providers map[ContextKey]interface{}, gate *core
 	for _, o := range opts {
 		o(h)
 	}
+	if len(h.serviceDocuments) > 0 && h.plane != auth.PlaneAdmin {
+		panic("graphql: WithServiceDocument is for the admin plane only")
+	}
 	return h
 }
 

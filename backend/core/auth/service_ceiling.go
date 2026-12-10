@@ -45,7 +45,8 @@ const UnknownCallerLabel = "other"
 //
 // "fleet-manager" (FleetManagerCaller) is staged one release ahead of its first mint site, so
 // a user-management one release older than the fleet manager that mints it already admits
-// the grant.
+// the grant. That mint site is not the shared-secret endpoint, which refuses this subject and
+// its authority outright: every peer service holds that secret.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},

@@ -7,6 +7,8 @@ import (
 	"context"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-user-management/identity"
 )
@@ -78,4 +80,13 @@ func identityStandingCaller(ctx context.Context) error {
 		return auth.ErrForbidden
 	}
 	return nil
+}
+
+// NewAdminHandler builds the /admin/graphql handler. The fleet manager's service token is
+// admitted here for its one document and nothing else; every other admin operation still takes
+// an identity token only. main.go mounts exactly this, so the tests that drive it drive what is
+// served.
+func NewAdminHandler(providers map[gqlcore.ContextKey]interface{}, gate *core.ReadinessGate) *gqlcore.HttpHandler {
+	return gqlcore.NewAdminHttpHandler(gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{}), providers, gate,
+		gqlcore.WithServiceDocument(auth.FleetManagerCaller, auth.IdentitySessionStandingDocument))
 }

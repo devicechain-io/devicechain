@@ -152,8 +152,7 @@ func TestIdentitySessionStandingThroughTheAdminHandler(t *testing.T) {
 	gate := core.NewReadinessGate()
 	gate.MarkReady(auth.NewValidator(&key.PublicKey))
 	providers := map[gqlcore.ContextKey]interface{}{ContextAdminSsoKey: e.mgr}
-	srv := httptest.NewServer(gqlcore.NewAdminHttpHandler(gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{}), providers, gate,
-		gqlcore.WithServiceDocument(auth.FleetManagerCaller, auth.IdentitySessionStandingDocument)))
+	srv := httptest.NewServer(NewAdminHandler(providers, gate))
 	defer srv.Close()
 	tok, err := iss.IssueService(auth.FleetManagerCaller, []string{string(auth.IdentitySessionStanding)}, "jti-fleet")
 	require.NoError(t, err)
