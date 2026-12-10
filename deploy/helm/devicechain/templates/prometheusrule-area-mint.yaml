@@ -12,8 +12,10 @@ running code it should not be running, or a credential that has left it. The req
 so nothing was granted, but it is the one signal the refusal leaves behind.
 
 The counter is devicechain_usermanagement_area_mint_requests_total{area,result}. Its area label is
-closed (the area-bound areas, or "other" when no credential matched) and every series exists at zero
-from user-management's start, so increase() sees the first refusal.
+closed (the bound callers: the area-bound areas and the bound service callers, whose credential an
+instance never mounts, so in an instance their series stay at zero; or "other" when no credential
+matched) and every series exists at zero from user-management's start, so increase() sees the first
+refusal.
 */}}
 {{- if and .Values.metrics.enabled .Values.metrics.alerts }}
 {{- $ns := include "devicechain.instanceNamespace" . }}
