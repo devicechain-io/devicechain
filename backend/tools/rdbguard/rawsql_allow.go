@@ -116,20 +116,17 @@ var rawSQLAllowList = []siteEntry{
 		Why: "DDL (re)creating the analytics views; issues no grants and touches no rows",
 	},
 	{
-		Path: "backend/services/event-management/model/lifecycle.go", Func: "applyOne", Count: 7,
-		Why: "installs INSTANCE-WIDE TimescaleDB chunk, compression and retention policies, one call " +
-			"per policy statement (each call to the exec closure counts as a site). The retention " +
-			"policy deletes every tenant's rows by age, by operator opt-in; it is table-level " +
-			"configuration with no tenant predicate by design",
+		Path: "backend/services/event-management/model/lifecycle.go", Func: "execLifecycleStep", Count: 1,
+		Why: "installs INSTANCE-WIDE TimescaleDB chunk, compression and retention policies on the raw " +
+			"hypertables and the measurement_rollups continuous aggregate, one call per policy statement " +
+			"(applyOne, applyRetention and applyRollupRetention all route their best-effort statements " +
+			"through it). The retention policy deletes every tenant's rows by age, by operator opt-in; " +
+			"it is table-level configuration with no tenant predicate by design; it reads and writes no row itself",
 	},
 	{
-		Path: "backend/services/event-management/model/lifecycle.go", Func: "applyRollupRetention", Count: 3,
-		Why: "reconciles the INSTANCE-WIDE TimescaleDB retention policy on the measurement_rollups continuous " +
-			"aggregate: remove_retention_policy/add_retention_policy on the package constant RollupAggregate, " +
-			"formatted in by the same statement builders applyOne uses, with the window in days bound. Two " +
-			"calls to the exec closure on the enable path and one direct Exec on the disable path. Like the raw " +
-			"tables' policy it ages out every tenant's rows by time, by operator opt-in, and is table-level " +
-			"configuration with no tenant predicate by design; it reads and writes no row itself",
+		Path: "backend/services/event-management/model/lifecycle.go", Func: "applyRetention", Count: 1,
+		Why: "the disable path's one direct Exec: removes the INSTANCE-WIDE retention policy and fails " +
+			"closed when the removal fails. Table-level configuration with no tenant predicate by design",
 	},
 
 	{
