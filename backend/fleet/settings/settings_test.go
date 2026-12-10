@@ -40,11 +40,19 @@ func TestSystemValues(t *testing.T) {
 		reason Reason // "" means obeyed
 	}{
 		{"10m", 10 * time.Minute, ""},
-		{"1m", time.Minute, ""},                       // at the floor
-		{"30m", 30 * time.Minute, ""},                 // at the ceiling
-		{"59s", time.Minute, ReasonBelowFloor},        // just below the floor
-		{"0s", time.Minute, ReasonBelowFloor},         // zero is not "no limit"
-		{"-5m", time.Minute, ReasonBelowFloor},        // negative
+		{"1m", time.Minute, ""},                     // at the floor
+		{"30m", 30 * time.Minute, ""},               // at the ceiling
+		{"59s", time.Minute, ReasonBelowFloor},      // just below the floor
+		{"0s", time.Minute, ReasonBelowFloor},       // zero is not "no limit"
+		{"-5m", 30 * time.Minute, ReasonUnreadable}, // negative is not a stored form
+		{"1h", 30 * time.Minute, ReasonAboveCeiling},
+		{"9223372036854775808ns9223372036854775808ns", 30 * time.Minute, ReasonUnreadable}, // wraps in ParseDuration
+		{"90.0000000001s", 30 * time.Minute, ReasonUnreadable},                             // a fraction ParseDuration rounds away
+		{"999999999h", 30 * time.Minute, ReasonAboveCeiling},                               // the largest stored form does not overflow
+		{"1000000000h", 30 * time.Minute, ReasonUnreadable},
+		{"5m30s", 30 * time.Minute, ReasonUnreadable},
+		{"05m", 30 * time.Minute, ReasonUnreadable},
+		{" 5m", 30 * time.Minute, ReasonUnreadable},
 		{"31m", 30 * time.Minute, ReasonAboveCeiling}, // just above the ceiling
 		{"720h", 30 * time.Minute, ReasonAboveCeiling},
 		{"soon", 30 * time.Minute, ReasonUnreadable},

@@ -18,7 +18,9 @@ package settings
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -91,8 +93,8 @@ const (
 type Reason string
 
 const (
-	// ReasonUnreadable: the value is not a whole number of seconds; the compiled default (system)
-	// or the system value (project) is used.
+	// ReasonUnreadable: the value is not in the stored form (see parseStored); the compiled default
+	// (system) or the system value (project) is used.
 	ReasonUnreadable Reason = "UNREADABLE"
 	// ReasonBelowFloor and ReasonAboveCeiling: the value is clamped to the bound.
 	ReasonBelowFloor   Reason = "BELOW_FLOOR"
@@ -165,9 +167,9 @@ func Resolve(system, project map[string]string) Effective {
 // the floor; a value above limit gives limit (the ceiling for a system value, the system value for
 // a project value). Each such case is recorded.
 func (e *Effective) bound(s Spec, src Source, raw string, fallback, limit time.Duration) time.Duration {
-	d, err := time.ParseDuration(raw)
+	d, ok := parseStored(raw)
 	switch {
-	case err != nil || d%time.Second != 0:
+	case !ok:
 		e.Clamped = append(e.Clamped, Clamp{s.Key, src, raw, fallback, ReasonUnreadable})
 		return fallback
 	case d < s.Floor:
@@ -182,6 +184,25 @@ func (e *Effective) bound(s Spec, src Source, raw string, fallback, limit time.D
 		return limit
 	}
 	return d
+}
+
+// storedPattern is the one stored form: a whole number of at most nine digits and one unit, s, m
+// or h ("90s", "30m", "24h"). It is deliberately narrower than time.ParseDuration, which accepts
+// fractions it then rounds away and sums that can wrap past its range, either of which would let a
+// stored value be read as something other than what was written.
+var storedPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(s|m|h)$`)
+
+func parseStored(raw string) (time.Duration, bool) {
+	m := storedPattern.FindStringSubmatch(raw)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	unit := map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour}[m[2]]
+	return time.Duration(n) * unit, true
 }
 
 // Get returns key's effective value. A key this build does not know is a programming error, and
