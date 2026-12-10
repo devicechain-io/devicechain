@@ -23,6 +23,20 @@ func approval(release string) api.ApprovedRelease {
 	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: []api.ApprovedImage{{Name: "operator", Digest: d}, {Name: "user-management", Digest: d}}}
 }
 
+// bootstrapping turns input's request into a Bootstrap of a new instance with a valid block
+// (default profile, base size), then applies edit to its spec.
+func bootstrapping(edit func(*api.InstanceOperationSpec)) func(*DecideInput) {
+	return func(i *DecideInput) {
+		i.Operation.Spec.Action = api.ActionBootstrap
+		i.Operation.Spec.InstanceUID = ""
+		i.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+		i.Instance = nil
+		if edit != nil {
+			edit(&i.Operation.Spec)
+		}
+	}
+}
+
 // malformed returns input's v1.16.0 approval changed by edit.
 func malformed(edit func(*api.ApprovedRelease)) func(*DecideInput) {
 	return func(i *DecideInput) { edit(&i.Enrollment.Spec.ApprovedReleases[1]) }
@@ -84,7 +98,24 @@ func TestDecide(t *testing.T) {
 		{"missing target", func(i *DecideInput) { i.Instance = nil }, api.OperationRefused, "InstanceNotFound", ""},
 		{"stale target", func(i *DecideInput) { i.Operation.Spec.InstanceUID = "old" }, api.OperationRefused, "StaleTarget", ""},
 		{"bootstrap exists", func(i *DecideInput) { i.Operation.Spec.Action = api.ActionBootstrap }, api.OperationRefused, "InstanceExists", ""},
-		{"bootstrap absent", func(i *DecideInput) { i.Operation.Spec.Action = api.ActionBootstrap; i.Instance = nil }, api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"bootstrap absent", bootstrapping(nil), api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"bootstrap without its block", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap = nil }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap unknown profile", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Profile = "everything" }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap empty profile", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Profile = "" }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap unknown size", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Size = "huge" }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap empty size", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Size = "" }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap unknown area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"teleport"} }), api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"bootstrap known extra area", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.ExtraAreas = []api.AreaName{"mcp"} }), api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"bootstrap digest stated", bootstrapping(func(o *api.InstanceOperationSpec) { o.BootstrapDigest = o.Bootstrap.Digest() }), api.OperationRefused, "NotExecutableInThisBuild", ""},
+		{"bootstrap digest of other choices", bootstrapping(func(o *api.InstanceOperationSpec) {
+			o.BootstrapDigest = api.BootstrapInput{Profile: "full", Size: "base"}.Digest()
+		}), api.OperationRefused, "BootstrapDigestMismatch", ""},
+		{"bootstrap unapproved and without its block", bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap = nil; o.Release = "v1.17.0" }),
+			api.OperationRefused, "ReleaseNotAllowed", ""},
+		{"bootstrap block refused before the registry", func(i *DecideInput) {
+			bootstrapping(func(o *api.InstanceOperationSpec) { o.Bootstrap.Size = "huge" })(i)
+			i.Registry = Registry{api.ActionBootstrap: func(context.Context, *api.InstanceOperation) error { return nil }}
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 		{"runner", func(i *DecideInput) {
 			i.Registry = Registry{api.ActionUpgrade: func(context.Context, *api.InstanceOperation) error { return nil }}
 		}, api.OperationRunning, "Executable", ""},
@@ -110,6 +141,16 @@ func TestDecide(t *testing.T) {
 			if !reflect.DeepEqual(before, in.Operation) {
 				t.Fatal("Decide mutated input")
 			}
+			// The digest is echoed for a Bootstrap whose block was accepted or only mismatched
+			// its stated digest, and never otherwise.
+			wantDigest := ""
+			if b := in.Operation.Spec.Bootstrap; b != nil && in.Operation.Spec.Action == api.ActionBootstrap &&
+				(got.Reason == "NotExecutableInThisBuild" || got.Reason == "Executable" || got.Reason == "BootstrapDigestMismatch") {
+				wantDigest = b.Digest()
+			}
+			if got.InputDigest != wantDigest {
+				t.Fatalf("inputDigest = %q, want %q", got.InputDigest, wantDigest)
+			}
 			if got.Reason == "NotExecutableInThisBuild" && (!strings.Contains(got.Message, "Preview") || !strings.Contains(got.Message, "release notes")) {
 				t.Fatal(got.Message)
 			}
@@ -120,7 +161,7 @@ func TestDecide(t *testing.T) {
 		in := input()
 		in.Operation.Spec.Action = action
 		if action == api.ActionBootstrap {
-			in.Instance = nil
+			bootstrapping(nil)(&in)
 		}
 		if got := Decide(in); got.Reason != "NotExecutableInThisBuild" {
 			t.Fatalf("%s: %+v", action, got)

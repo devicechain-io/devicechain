@@ -27,6 +27,9 @@ const (
 )
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="operation spec is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.bootstrap) || self.action == 'Bootstrap'",message="bootstrap is for a Bootstrap request only"
+// +kubebuilder:validation:XValidation:rule="!has(self.bootstrap) || self.protocolVersion >= 2",message="bootstrap requires protocolVersion 2 or later"
+// +kubebuilder:validation:XValidation:rule="!has(self.bootstrapDigest) || has(self.bootstrap)",message="bootstrapDigest names the digest of spec.bootstrap, so it needs one"
 // +kubebuilder:validation:XValidation:rule="!has(self.release) || self.protocolVersion >= 2",message="release requires protocolVersion 2 or later: an executor of protocol 1 would decide the request without the release allowlist"
 // +kubebuilder:validation:XValidation:rule="self.action == 'Install' ? (!has(self.instance) && !has(self.instanceUID)) : has(self.instance)",message="instance is required except for cluster-level Install, which forbids instance and instanceUID"
 // +kubebuilder:validation:XValidation:rule="self.action in ['Bootstrap', 'Install'] || (has(self.instanceUID) && size(self.instanceUID) > 0)",message="instanceUID is required except for Bootstrap and Install"
@@ -52,7 +55,40 @@ type InstanceOperationSpec struct {
 	Release string `json:"release,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	ProtocolVersion int32 `json:"protocolVersion"`
+	// Bootstrap is the closed set of choices a Bootstrap request makes. A Bootstrap without it is
+	// refused (BootstrapInputInvalid): the executor never fills in a choice the request did not
+	// make. Nothing in it is free-form.
+	// +optional
+	Bootstrap *BootstrapInput `json:"bootstrap,omitempty"`
+	// BootstrapDigest is the digest the requester computed over spec.bootstrap
+	// (BootstrapInput.Digest). When set, the executor refuses a request whose block it computes
+	// another digest for (BootstrapDigestMismatch). It echoes its own in status.inputDigest either
+	// way.
+	// +optional
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	BootstrapDigest string `json:"bootstrapDigest,omitempty"`
 }
+
+// BootstrapInput is what a Bootstrap request chooses: the profile, the size preset and the areas
+// deployed on top of the profile, each from a closed vocabulary. The extra areas are checked at
+// decision time against the functional areas the executor's release knows, not here, so a
+// definition from one release never decides what another release's areas are.
+type BootstrapInput struct {
+	// +kubebuilder:validation:Enum=default;full;telemetry;ingest-only
+	Profile string `json:"profile"`
+	// +kubebuilder:validation:Enum=base;compact;perf-12k;perf-16k;perf-20k
+	Size string `json:"size"`
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	ExtraAreas []AreaName `json:"extraAreas,omitempty"`
+}
+
+// AreaName names one functional area.
+// +kubebuilder:validation:MaxLength=63
+// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+type AreaName string
 
 // The parent rule protects removal; this rule protects edits while status exists.
 // Conditions may change independently of the terminal verdict so their observation
@@ -70,6 +106,12 @@ type InstanceOperationStatus struct {
 	DecidedAt               *metav1.Time `json:"decidedAt,omitempty"`
 	ObservedGeneration      int64        `json:"observedGeneration,omitempty"`
 	ExecutorProtocolVersion int32        `json:"executorProtocolVersion,omitempty"`
+	// InputDigest is the digest the executor computed over spec.bootstrap
+	// (BootstrapInput.Digest), recorded when it decides a Bootstrap whose block it accepted.
+	// +optional
+	// +kubebuilder:validation:MaxLength=71
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	InputDigest string `json:"inputDigest,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +patchStrategy=merge
@@ -88,6 +130,8 @@ const OperationConditionDecided = "Decided"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.phase) || !(oldSelf.status.phase in ['Refused', 'Succeeded', 'Failed']) || (has(self.status) && has(self.status.phase))",message="terminal status cannot be removed"
+// Checked on the whole object, not on status, so replacing or removing status cannot drop it.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.inputDigest) || (has(self.status) && has(self.status.inputDigest) && self.status.inputDigest == oldSelf.status.inputDigest)",message="status.inputDigest is immutable once recorded"
 type InstanceOperation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -443,10 +443,15 @@ func sortAreas(areas []FunctionalArea) {
 }
 
 func joinProfiles() string {
+	return strings.Join(ProfileNames(), ", ")
+}
+
+// ProfileNames returns every profile name, sorted.
+func ProfileNames() []string {
 	names := make([]string, 0, len(profiles))
 	for p := range profiles {
 		names = append(names, string(p))
 	}
 	sort.Strings(names)
-	return strings.Join(names, ", ")
+	return names
 }

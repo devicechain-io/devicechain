@@ -5,8 +5,10 @@ package executor
 
 import (
 	"regexp"
+	"slices"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 )
 
 // approvedDigest is the only digest form an approval holds, as its definition requires.
@@ -26,6 +28,9 @@ type Verdict struct {
 	Reason        string
 	Message       string
 	SkippedReason string
+	// InputDigest is the digest of an accepted Bootstrap block, to be recorded in
+	// status.inputDigest beside the verdict. Empty for anything else.
+	InputDigest string
 }
 
 func Decide(in DecideInput) Verdict {
@@ -69,10 +74,24 @@ func Decide(in DecideInput) Verdict {
 			return refuse("ReleaseNotAllowed", message)
 		}
 	}
-	if _, ok := in.Registry[op.Spec.Action]; !ok {
-		return refuse("NotExecutableInThisBuild", "The action is recognised, but this Preview build executes no operations. See the release notes.")
+	// The Bootstrap block, after the release (it is the release's areas a block may name) and
+	// before the registry, so it is refused while this build executes nothing.
+	var digest string
+	if op.Spec.Action == api.ActionBootstrap {
+		var reason, message string
+		digest, reason, message = bootstrapRefusal(op)
+		if reason != "" {
+			v := refuse(reason, message)
+			v.InputDigest = digest
+			return v
+		}
 	}
-	return Verdict{Write: true, Phase: api.OperationRunning, Reason: "Executable"}
+	if _, ok := in.Registry[op.Spec.Action]; !ok {
+		v := refuse("NotExecutableInThisBuild", "The action is recognised, but this Preview build executes no operations. See the release notes.")
+		v.InputDigest = digest
+		return v
+	}
+	return Verdict{Write: true, Phase: api.OperationRunning, Reason: "Executable", InputDigest: digest}
 }
 
 // releaseRefusal is why a Bootstrap or Upgrade may not deploy its release, or "" when the release
@@ -113,4 +132,44 @@ func wellFormedApproval(approved api.ApprovedRelease) bool {
 		seen[image.Name] = true
 	}
 	return true
+}
+
+// Closed vocabularies of the Bootstrap block. Checked here as well as by the definition, so a
+// block this executor would act on is one it recognises, whatever the definition in the cluster
+// says. The profiles are the functional-area catalogue's; the sizes are dcctl's --size names,
+// which have no home in this module, so a test pins both lists to the definition's enums and
+// dcctl pins its sizes to the same enum.
+var (
+	bootstrapProfiles = functionalarea.ProfileNames()
+	bootstrapSizes    = []string{"base", "compact", "perf-12k", "perf-16k", "perf-20k"}
+)
+
+// bootstrapRefusal checks a Bootstrap's block. It returns the block's digest whenever the block
+// is well formed (so a digest mismatch still records what the executor computed), and the reason
+// and message of a refusal, or "" when the block is accepted.
+func bootstrapRefusal(op *api.InstanceOperation) (digest, reason, message string) {
+	b := op.Spec.Bootstrap
+	if b == nil {
+		return "", "BootstrapInputInvalid", "A Bootstrap must state its choices in spec.bootstrap (profile, size and any extra areas); the executor fills in none."
+	}
+	if !slices.Contains(bootstrapProfiles, b.Profile) {
+		return "", "BootstrapInputInvalid", "spec.bootstrap.profile " + b.Profile + " is not a profile this executor knows."
+	}
+	if !slices.Contains(bootstrapSizes, b.Size) {
+		return "", "BootstrapInputInvalid", "spec.bootstrap.size " + b.Size + " is not a size this executor knows."
+	}
+	extra := make([]string, len(b.ExtraAreas))
+	for i, a := range b.ExtraAreas {
+		extra[i] = string(a)
+	}
+	// An area this release does not know, or one whose hard dependencies the profile and the
+	// other extras do not bring, is refused here.
+	if _, err := functionalarea.ResolveProfileAreas(b.Profile, extra); err != nil {
+		return "", "BootstrapInputInvalid", "spec.bootstrap.extraAreas: " + err.Error()
+	}
+	digest = b.Digest()
+	if op.Spec.BootstrapDigest != "" && op.Spec.BootstrapDigest != digest {
+		return digest, "BootstrapDigestMismatch", "spec.bootstrapDigest " + op.Spec.BootstrapDigest + " is not the digest of spec.bootstrap, " + digest + "; the choices are not the ones the requester reviewed."
+	}
+	return digest, "", ""
 }

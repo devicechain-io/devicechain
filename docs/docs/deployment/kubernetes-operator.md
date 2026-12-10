@@ -217,6 +217,26 @@ The refusal names `kubectl delete instanceoperation <name>` for each request as 
 This is detection, not a lock. AB6 does not cover `dcctl install`: it prepares a cluster,
 and this Preview refuses Install requests anyway.
 
+### Bootstrap requests {#executor-bootstrap-requests}
+
+A Bootstrap request states what it would install in a closed block, `spec.bootstrap`: a
+`profile` (`default`, `full`, `telemetry` or `ingest-only`), a `size` (`base`, `compact`,
+`perf-12k`, `perf-16k` or `perf-20k`, the names `dcctl bootstrap --size` takes) and optional
+`extraAreas`, functional areas added to the profile, at most 32 and each named once. Nothing
+else can be stated: no Helm values and no instance configuration. The block needs executor
+protocol 2, belongs to a Bootstrap only, and like the rest of the request cannot be changed
+once created.
+
+The executor checks the block after the release: a Bootstrap whose release is missing or not
+approved is refused as `ReleaseNotAllowed` first. It then refuses a Bootstrap with no block, or
+with a profile, size or area it does not know or a combination of areas the catalogue refuses, as
+`BootstrapInputInvalid`. It records the
+digest of the accepted choices in `status.inputDigest`, which never changes once written. A
+request may state the digest it expects in `spec.bootstrapDigest`; when that is the digest of
+other choices, the executor refuses it as `BootstrapDigestMismatch`. The order of `extraAreas`
+does not change the digest. As with every action in this Preview, a request whose block is
+accepted still ends `NotExecutableInThisBuild`.
+
 ### Executor metrics {#executor-metrics}
 
 The executor exports three counters on the metrics endpoint of its own pod in `dc-executor-system`.
@@ -225,7 +245,7 @@ chart's Prometheus does not scrape that namespace, so scrape it yourself if you 
 
 | Metric | Means |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Verdicts the executor wrote to an `InstanceOperation`. `verdict` is the phase written: `Refused` or `Running`. `reason` is `Executable`, or why it was refused: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (the request names an enrollment or instance that has since been replaced, or whose existence does not suit the action), `ReleaseNotAllowed` (a Bootstrap or Upgrade whose release is missing or not approved; see [approved releases](#executor-approved-releases)) or `NotExecutableInThisBuild`. In this Preview release no action is executable, so every valid request ends `Refused` with `NotExecutableInThisBuild`: that is the expected steady state, not a fault. A rise in `ReleaseNotAllowed` means requests name a release that is not approved, or whose `imageVersion` names another release; approve the release or correct the request. A rise in any other refusal reason means requests are being submitted against a stale enrollment or instance; submit a new one. |
+| `dc_executor_decisions_total{verdict,reason}` | Verdicts the executor wrote to an `InstanceOperation`. `verdict` is the phase written: `Refused` or `Running`. `reason` is `Executable`, or why it was refused: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (the request names an enrollment or instance that has since been replaced, or whose existence does not suit the action), `ReleaseNotAllowed` (a Bootstrap or Upgrade whose release is missing or not approved; see [approved releases](#executor-approved-releases)), `BootstrapInputInvalid` or `BootstrapDigestMismatch` (a Bootstrap whose block is missing, names something the executor does not know, or is not the one its stated digest names; see [Bootstrap requests](#executor-bootstrap-requests)) or `NotExecutableInThisBuild`. In this Preview release no action is executable, so every valid request ends `Refused` with `NotExecutableInThisBuild`: that is the expected steady state, not a fault. A rise in `ReleaseNotAllowed` means requests name a release that is not approved, or whose `imageVersion` names another release; approve the release or correct the request. A rise in `BootstrapInputInvalid` or `BootstrapDigestMismatch` means Bootstrap requests carry choices this executor does not accept, or choices other than the ones their digest names; submit a new request with the intended block. A rise in any other refusal reason means requests are being submitted against a stale enrollment or instance; submit a new one. |
 | `dc_executor_operations_skipped_total{reason}` | Operations the executor left untouched because a newer executor must handle them: `protocol` (the request needs a newer protocol than this executor was built for) or `action` (an action this executor does not know). Zero in a cluster whose executor image is current. A rise means requests from a newer `dcctl` are waiting on an executor upgrade: run `dcctl executor enroll` again with the newer image. |
 | `dc_executor_status_writes_total{kind,result}` | Attempts to write status on an `InstanceOperation` or `ExecutorEnrollment` (`kind`), by `result`: `success`, `conflict` (another writer got there first; the executor retries at once) or `error`. Occasional conflicts are normal. A sustained `error` rate means the executor cannot write status, so operations stay without a verdict; check the executor's log and its RBAC. |
 

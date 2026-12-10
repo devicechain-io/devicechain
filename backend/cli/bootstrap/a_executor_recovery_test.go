@@ -218,3 +218,27 @@ func TestUnenrolledForceCountsConcurrentTerminalAsUnchanged(t *testing.T) {
 		t.Errorf("counted another writer's verdict: %s", out.String())
 	}
 }
+
+// Forced unenrollment closes a request that recorded its input digest without dropping it: the
+// definition refuses a status that loses the digest, so the close would otherwise fail.
+func TestForceUnenrollKeepsARecordedInputDigest(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("e", 64)
+	with := executorTestOperation("request-with", "prod", "Running")
+	_ = unstructured.SetNestedField(with.Object, digest, "status", "inputDigest")
+	without := executorTestOperation("request-without", "prod", "Running")
+	dyn := executorTestDynamic(&with, &without)
+	for name, want := range map[string]string{"request-with": digest, "request-without": ""} {
+		if _, err := refuseOperationOnUnenroll(t.Context(), dyn, name); err != nil {
+			t.Fatal(err)
+		}
+		got, err := dyn.Resource(operationGVR).Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reason, _, _ := unstructured.NestedString(got.Object, "status", "reason")
+		kept, found, _ := unstructured.NestedString(got.Object, "status", "inputDigest")
+		if reason != "Unenrolled" || kept != want || found != (want != "") {
+			t.Errorf("%s: reason %q, inputDigest %q (present %v)", name, reason, kept, found)
+		}
+	}
+}

@@ -50,6 +50,9 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 			in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
 			in.Operation.Spec.Action = action
 			in.Operation.Generation = 3
+			if action == api.ActionBootstrap {
+				in.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+			}
 			if action == api.ActionInstall {
 				in.Operation.Spec.Instance, in.Operation.Spec.InstanceUID = "", ""
 			}
@@ -80,6 +83,14 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 			}
 			if got.Status.Reason != "NotExecutableInThisBuild" {
 				t.Fatalf("verdict: %+v", got.Status)
+			}
+			// Only a Bootstrap carries a block; its digest is recorded beside the verdict.
+			if want := ""; action == api.ActionBootstrap {
+				if got.Status.InputDigest != in.Operation.Spec.Bootstrap.Digest() {
+					t.Fatalf("inputDigest = %q", got.Status.InputDigest)
+				}
+			} else if got.Status.InputDigest != want {
+				t.Fatalf("inputDigest on %s: %q", action, got.Status.InputDigest)
 			}
 			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&got)
 			if err != nil {
@@ -130,5 +141,34 @@ func TestARequestRightAfterAnApprovalIsHeldNotRefused(t *testing.T) {
 	}
 	if got.Status.Phase != "" || result.RequeueAfter <= 0 {
 		t.Fatalf("decided against a stale enrollment: %+v (requeue %v)", got.Status, result.RequeueAfter)
+	}
+}
+
+// A Bootstrap that recorded its input digest while Running keeps it when a later verdict replaces
+// its status, here the target Instance appearing: the definition refuses a status that drops it,
+// so a writer that forgot it would strand the request.
+func TestALaterVerdictKeepsTheRecordedInputDigest(t *testing.T) {
+	in := input()
+	in.Enrollment.Name, in.Operation.Name = "cluster", "request"
+	in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
+	in.Operation.Spec.Action, in.Operation.Spec.InstanceUID = api.ActionBootstrap, ""
+	in.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+	recorded := in.Operation.Spec.Bootstrap.Digest()
+	in.Operation.Status = api.InstanceOperationStatus{Phase: api.OperationRunning, Reason: "Executable", InputDigest: recorded}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
+	scheme := runtime.NewScheme()
+	_ = api.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(in.Operation, in.Enrollment, pod, in.Instance).Build()
+	r := &OperationReconciler{Client: c, Reader: c, Self: SelfIdentity{"self", "executor"}}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got api.InstanceOperation
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "request"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Reason != "InstanceExists" || got.Status.InputDigest != recorded {
+		t.Fatalf("status: %+v", got.Status)
 	}
 }

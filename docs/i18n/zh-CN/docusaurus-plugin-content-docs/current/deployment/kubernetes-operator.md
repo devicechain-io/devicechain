@@ -157,6 +157,22 @@ dcctl executor releases allow --kube-context prod
 这只是检测，不是互斥锁。AB6 不覆盖 `dcctl install`：该命令准备的是集群，
 而本 Preview 无论如何都会拒绝 Install 请求。
 
+### Bootstrap 请求 {#executor-bootstrap-requests}
+
+Bootstrap 请求在一个封闭的块 `spec.bootstrap` 中声明它将安装的内容：一个 `profile`
+（`default`、`full`、`telemetry` 或 `ingest-only`）、一个 `size`（`base`、`compact`、`perf-12k`、
+`perf-16k` 或 `perf-20k`，即 `dcctl bootstrap --size` 接受的名称），以及可选的 `extraAreas`，
+即在该 profile 之外添加的功能区域，最多 32 个且每个只能出现一次。除此之外不能声明任何内容：
+没有 Helm 值，也没有实例配置。该块要求执行器协议 2，只属于 Bootstrap，并且与请求的其余部分一样，
+创建后不可更改。
+
+执行器在检查版本之后才检查该块：版本缺失或未获批准的 Bootstrap 会先以 `ReleaseNotAllowed` 被拒绝。
+随后，对于没有该块，或包含执行器不认识的 profile、size 或区域，或包含目录拒绝的区域组合的 Bootstrap，
+执行器会以 `BootstrapInputInvalid` 拒绝。它会把所接受选项的摘要记录在 `status.inputDigest` 中，
+一经写入便不再更改。请求可以在 `spec.bootstrapDigest` 中声明其期望的摘要；当该摘要对应的是其他选项时，
+执行器会以 `BootstrapDigestMismatch` 拒绝。`extraAreas` 的顺序不影响摘要。与本 Preview 中的所有操作一样，
+块被接受的请求仍以 `NotExecutableInThisBuild` 结束。
+
 ### 执行器指标 {#executor-metrics}
 
 执行器在 `dc-executor-system` 中自己 Pod 的指标端点上导出三个计数器。它们没有 `devicechain_` 前缀，
@@ -164,7 +180,7 @@ dcctl executor releases allow --kube-context prod
 
 | 指标 | 含义 |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | 执行器写入 `InstanceOperation` 的判定。`verdict` 是写入的阶段：`Refused` 或 `Running`。`reason` 为 `Executable`，或拒绝的原因：`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`（请求指向已被替换的注册或实例，或其存在与否与该操作不符）、`ReleaseNotAllowed`（Bootstrap 或 Upgrade 的版本缺失或未获批准；参见[已批准的版本](#executor-approved-releases)）或 `NotExecutableInThisBuild`。本 Preview 版本中没有任何操作可执行，因此每个有效请求都以 `Refused` 和 `NotExecutableInThisBuild` 结束：这是预期的稳态，不是故障。`ReleaseNotAllowed` 上升，说明请求指明的版本未获批准，或其 `imageVersion` 指向另一个版本；请批准该版本或更正请求。其他任何拒绝原因上升，说明请求是针对过期的注册或实例提交的；请提交新的请求。 |
+| `dc_executor_decisions_total{verdict,reason}` | 执行器写入 `InstanceOperation` 的判定。`verdict` 是写入的阶段：`Refused` 或 `Running`。`reason` 为 `Executable`，或拒绝的原因：`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`（请求指向已被替换的注册或实例，或其存在与否与该操作不符）、`ReleaseNotAllowed`（Bootstrap 或 Upgrade 的版本缺失或未获批准；参见[已批准的版本](#executor-approved-releases)）、`BootstrapInputInvalid` 或 `BootstrapDigestMismatch`（Bootstrap 的块缺失、指明了执行器不认识的内容，或与其声明的摘要不符；参见 [Bootstrap 请求](#executor-bootstrap-requests)）或 `NotExecutableInThisBuild`。本 Preview 版本中没有任何操作可执行，因此每个有效请求都以 `Refused` 和 `NotExecutableInThisBuild` 结束：这是预期的稳态，不是故障。`ReleaseNotAllowed` 上升，说明请求指明的版本未获批准，或其 `imageVersion` 指向另一个版本；请批准该版本或更正请求。`BootstrapInputInvalid` 或 `BootstrapDigestMismatch` 上升，说明 Bootstrap 请求携带了本执行器不接受的选项，或与其摘要所指不同的选项；请用预期的块提交新的请求。其他任何拒绝原因上升，说明请求是针对过期的注册或实例提交的；请提交新的请求。 |
 | `dc_executor_operations_skipped_total{reason}` | 执行器未处理、须留给更新版执行器的操作：`protocol`（请求需要比本执行器所构建的更新的协议）或 `action`（本执行器不认识的操作）。执行器镜像为最新时为零。上升表示来自更新版 `dcctl` 的请求在等待执行器升级：用新镜像再次运行 `dcctl executor enroll`。 |
 | `dc_executor_status_writes_total{kind,result}` | 写入 `InstanceOperation` 或 `ExecutorEnrollment`（`kind`）状态的尝试，按 `result` 区分：`success`、`conflict`（另一个写入者抢先；执行器立即重试）或 `error`。偶尔的冲突属正常。`error` 速率持续偏高，说明执行器无法写入状态，操作因此一直没有判定；请检查执行器的日志及其 RBAC。 |
 
