@@ -355,6 +355,10 @@ func TestReplayPreflightRunJudgesEveryLivePodOfTheArea(t *testing.T) {
 		{"of an older ReplicaSet, exposing the root key", true, func(p *corev1.Pod) {
 			p.Spec.Volumes[0].Secret.SecretName, p.Spec.Volumes[0].Secret.Items = "dci-replay-run-config", nil
 		}, "has Pod event-management-planted, which mounts every entry of Secret dci-replay-run-config"},
+		{"of an older ReplicaSet, mounting another Secret and reading the root key by env", true, func(p *corev1.Pod) {
+			p.Spec.Containers[0].Env = append(p.Spec.Containers[0].Env, corev1.EnvVar{Name: "FULL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}, Key: "instance"}}})
+		}, "has Pod event-management-planted, which passes entry instance of Secret dci-replay-run-config"},
 		{"neither selected nor controlled", false, func(p *corev1.Pod) { p.Labels, p.OwnerReferences = nil, nil }, ""},
 		{"controlled by a ReplicaSet that is not the Deployment's", false, func(p *corev1.Pod) {
 			p.Labels = nil
@@ -520,6 +524,19 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-configuration"}}), ""},
 		{"the whole Secret through a second volume where the key is used", keyAreas, false,
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config"}}), ""},
+		{"the key-bearing entry as an env var of an ephemeral container where the key is not used", keyFree, true, func(s *corev1.PodSpec) {
+			s.EphemeralContainers = append(s.EphemeralContainers, corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "debug", Env: []corev1.EnvVar{{Name: "FULL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}, Key: "instance"}}}}}})
+		}, "passes entry instance of Secret dci-replay-run-config, which holds the root key, to container debug as FULL"},
+		{"every entry through envFrom of an ephemeral container where the key is not used", keyFree, true, func(s *corev1.PodSpec) {
+			s.EphemeralContainers = append(s.EphemeralContainers, corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "debug", EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}}}}}})
+		}, "passes every entry of Secret dci-replay-run-config, its instance entry and the root key in it among them, to container debug"},
+		{"a Secret named like a copy without a digest, mounted whole where the key is not used", keyFree, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config-mount-observability"}}), ""},
+		{"a Secret named like a copy with an uppercase digest, mounted whole where the key is not used", keyFree, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config-mount-0123456789ABCDEF"}}), ""},
 		{"a live Pod changed after its template", keyFree, true, items("planted", "instance"), `has Pod event-management-0, which projects entry "planted"`},
 		{"a live Pod mounting another Secret", keyFree, true, func(s *corev1.PodSpec) { s.Volumes[0].Secret.SecretName = "operator-config" },
 			"has Pod event-management-0, which mounts Secret operator-config"},

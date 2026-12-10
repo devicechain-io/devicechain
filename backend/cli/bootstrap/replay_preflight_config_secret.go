@@ -59,7 +59,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 			return nil, nil, fmt.Errorf("reading Deployment %s/%s: %w", ns, area, err)
 		}
 		present = append(present, area)
-		if name, problem := instanceConfigProjection(area, d.Spec.Template.Spec); problem != "" {
+		if name, problem := instanceConfigProjection(area, instanceConfigSecretName(instance), d.Spec.Template.Spec); problem != "" {
 			unjudged[area] = problem
 		} else {
 			mounts[area] = name
@@ -68,7 +68,7 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		// can change a Pod's volumes as it is created. Every live Pod of the Deployment must read
 		// the same projection as its template.
 		if _, ok := mounts[area]; ok {
-			problem, err := livePodsProjection(ctx, kube, d, mounts[area])
+			problem, err := livePodsProjection(ctx, kube, d, instanceConfigSecretName(instance), mounts[area])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -142,7 +142,7 @@ var areasUsingRootKey = []string{"user-management", "notification-management", "
 // Pod that has finished (Succeeded or Failed) runs nothing and is not judged. Every judged Pod's
 // projection must be one the chart renders; only a Pod of the current ReplicaSet (or of none)
 // must also mount want, since an older ReplicaSet's Pods mid-rollout mount what its template did.
-func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv1.Deployment, want string) (string, error) {
+func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv1.Deployment, canonical, want string) (string, error) {
 	selector, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
 	if err != nil {
 		return fmt.Sprintf("has a selector that cannot be read (%v), so its Pods cannot be judged", err), nil
@@ -175,7 +175,7 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		name, problem := instanceConfigProjection(d.Name, pod.Spec)
+		name, problem := instanceConfigProjection(d.Name, canonical, pod.Spec)
 		// A Pod of an older ReplicaSet was made from an older template and may mount another
 		// Secret: the rollout check reports it. Its projection is still judged above.
 		if problem == "" && name != want && (current || !isOwned) {
@@ -189,16 +189,16 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 }
 
 // rootKeyExposure names the first way spec lets a container read the instance entry (the
-// root key in it) of the instance config Secret that mounted names, or of any other of its
-// copies: a Secret volume or projected source that maps the entry at any path or mounts every
-// entry, or an env or envFrom that reads it. "" when nothing does. An area the chart gives
-// only instance-runtime must have none of these, whatever volume or container carries it.
-func rootKeyExposure(spec corev1.PodSpec, mounted string) string {
-	canonical := mounted
-	if i := strings.LastIndex(mounted, "-mount-"); i > 0 {
-		canonical = mounted[:i]
+// root key in it) of the instance config Secret, canonical, or of one of its mount copies
+// (canonical-mount-<16 hex>): a Secret volume or projected source that maps the entry at any
+// path or mounts every entry, or an env or envFrom that reads it, in any app, init or ephemeral
+// container. "" when nothing does. An area the chart gives only instance-runtime must have none
+// of these, whatever volume or container carries it and whatever Secret its own volume mounts.
+func rootKeyExposure(spec corev1.PodSpec, canonical string) string {
+	ours := func(name string) bool {
+		digest, isCopy := strings.CutPrefix(name, canonical+"-mount-")
+		return name == canonical || isCopy && isLowerHex(digest, 16)
 	}
-	ours := func(name string) bool { return name == canonical || strings.HasPrefix(name, canonical+"-mount-") }
 	items := func(name, via string, items []corev1.KeyToPath) string {
 		if !ours(name) {
 			return ""
@@ -230,20 +230,43 @@ func rootKeyExposure(spec corev1.PodSpec, mounted string) string {
 			}
 		}
 	}
-	containers := append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
-	for _, c := range containers {
-		for _, from := range c.EnvFrom {
+	env := func(container string, envFrom []corev1.EnvFromSource, env []corev1.EnvVar) string {
+		for _, from := range envFrom {
 			if from.SecretRef != nil && ours(from.SecretRef.Name) {
-				return fmt.Sprintf("passes every entry of Secret %s, its instance entry and the root key in it among them, to container %s", from.SecretRef.Name, c.Name)
+				return fmt.Sprintf("passes every entry of Secret %s, its instance entry and the root key in it among them, to container %s", from.SecretRef.Name, container)
 			}
 		}
-		for _, e := range c.Env {
+		for _, e := range env {
 			if ref := e.ValueFrom; ref != nil && ref.SecretKeyRef != nil && ours(ref.SecretKeyRef.Name) && ref.SecretKeyRef.Key == "instance" {
-				return fmt.Sprintf("passes entry instance of Secret %s, which holds the root key, to container %s as %s", ref.SecretKeyRef.Name, c.Name, e.Name)
+				return fmt.Sprintf("passes entry instance of Secret %s, which holds the root key, to container %s as %s", ref.SecretKeyRef.Name, container, e.Name)
 			}
+		}
+		return ""
+	}
+	for _, c := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
+		if found := env(c.Name, c.EnvFrom, c.Env); found != "" {
+			return found
+		}
+	}
+	for _, c := range spec.EphemeralContainers {
+		if found := env(c.Name, c.EnvFrom, c.Env); found != "" {
+			return found
 		}
 	}
 	return ""
+}
+
+// isLowerHex reports whether s is exactly n lowercase hexadecimal characters.
+func isLowerHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, r := range s {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // instanceConfigDir is the directory the services read the instance document from, as
@@ -261,7 +284,7 @@ const instanceConfigDir = "/etc/dci-config"
 // returns the reason, worded to follow "Deployment <ns>/<name>": the pods would read a document
 // the preflight did not judge, such as a third entry of the judged Secret mapped to `instance`,
 // or another volume mounted over the path.
-func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string) {
+func instanceConfigProjection(area, canonical string, spec corev1.PodSpec) (string, string) {
 	var vol *corev1.SecretVolumeSource
 	for _, v := range spec.Volumes {
 		if v.Name == "instance-config" && v.Secret != nil {
@@ -272,7 +295,7 @@ func instanceConfigProjection(area string, spec corev1.PodSpec) (string, string)
 		return "", "mounts no instance config Secret as its instance-config volume"
 	}
 	if !slices.Contains(areasUsingRootKey, area) {
-		if exposure := rootKeyExposure(spec, vol.SecretName); exposure != "" {
+		if exposure := rootKeyExposure(spec, canonical); exposure != "" {
 			return "", fmt.Sprintf("%s, though %s does not use the root key and the chart projects only %s", exposure, area, instanceRuntimeConfigKey)
 		}
 	}
