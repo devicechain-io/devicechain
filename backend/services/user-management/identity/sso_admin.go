@@ -476,6 +476,11 @@ func (m *Manager) DeleteIdpConnection(ctx context.Context, token string) (bool, 
 		return false, err
 	}
 	if err := m.iam.DeleteIdpConnection(ctx, m.secrets, conn); err != nil {
+		// A concurrent delete of the same connection committed while this one waited on its
+		// row: the connection is gone, as idempotency promises, and this call removed nothing.
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

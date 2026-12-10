@@ -141,7 +141,7 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		// The connection row first (lockConnection): a sign-in's membership sync holds it
 		// shared, so it either finishes first and its grants are disabled below, or waits and
 		// finds the connection gone.
-		if err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+		if _, err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
 			return err
 		}
 		sealed, err := secrets.BindTx(store, tx)
@@ -201,7 +201,7 @@ func (s *Store) ReplaceConnectionTenants(ctx context.Context, c *IdpConnection, 
 
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// As DeleteIdpConnection: a membership sync in flight finishes first or sees the new set.
-		if err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
+		if _, err := lockConnection(tx, c.ID, "UPDATE"); err != nil {
 			return err
 		}
 		if len(want) > 0 {
@@ -390,13 +390,24 @@ func (s *Store) DeleteSsoLinkRequest(ctx context.Context, id uint) (bool, error)
 // MarkMembershipsManagedBy records that a connection manages an identity's memberships in the
 // given tenants: their roles will follow the connection, and deleting the connection disables
 // them. It touches only memberships no connection manages yet.
+//
+// It holds the connection row shared first (lockConnection), as a sign-in's sync does, and
+// converts only memberships in tenants the connection still serves: a delete or a tenant
+// removal that commits first leaves nothing for it to convert, and one that comes after
+// disables what it converted.
 func (s *Store) MarkMembershipsManagedBy(ctx context.Context, identityID uint, tenants []string, connectionID uint) error {
 	if len(tenants) == 0 {
 		return nil
 	}
-	return s.sys(ctx).Model(&Membership{}).
-		Where("identity_id = ? AND tenant_id IN ? AND managed_by IS NULL", identityID, tenants).
-		Update("managed_by", connectionID).Error
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockConnection(tx, connectionID, "SHARE"); err != nil {
+			return err
+		}
+		served := tx.Model(&IdpConnectionTenant{}).Select("tenant_id").Where("connection_id = ?", connectionID)
+		return tx.Model(&Membership{}).
+			Where("identity_id = ? AND tenant_id IN ? AND managed_by IS NULL AND tenant_id IN (?)", identityID, tenants, served).
+			Update("managed_by", connectionID).Error
+	})
 }
 
 // IdentityLinkedTo reports whether an identity has a link on a connection.
@@ -577,11 +588,17 @@ var ErrEmailTaken = errors.New("an identity with that email already exists")
 func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID, linkID uint, roles []Role) (bool, error) {
 	changed := false
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockConnection(tx, connectionID, "SHARE"); err != nil {
+		conn, err := lockConnection(tx, connectionID, "SHARE")
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrIdentityLinkGone
 			}
 			return err
+		}
+		// Disabling a connection, or withdrawing its approval, writes this row, so under the
+		// shared lock what is read here is what stands until this commits.
+		if !conn.Enabled || conn.DiscoveryApprovedAt == nil {
+			return ErrConnectionUnusable
 		}
 		var served int64
 		if err := tx.Model(&IdpConnectionTenant{}).
@@ -614,17 +631,21 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 // lockConnection takes a connection's row with the given strength ("SHARE" or "UPDATE"), or
 // returns gorm.ErrRecordNotFound when there is none. It is the first lock every writer of the
 // memberships a connection manages takes, so they serialize on it.
-func lockConnection(tx *gorm.DB, connectionID uint, strength string) error {
+func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {
 	var rows []IdpConnection
-	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id").
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "enabled", "discovery_approved_at").
 		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
-		return err
+		return nil, err
 	}
 	if len(rows) == 0 {
-		return gorm.ErrRecordNotFound
+		return nil, gorm.ErrRecordNotFound
 	}
-	return nil
+	return &rows[0], nil
 }
+
+// ErrConnectionUnusable refuses a membership sync through a connection disabled, or whose
+// discovery approval was withdrawn, since the sign-in judged it.
+var ErrConnectionUnusable = errors.New("the identity provider connection was disabled")
 
 // ErrIdentityLinkGone refuses a membership sync whose single sign-on's link was removed.
 var ErrIdentityLinkGone = errors.New("the identity link the sign-in rests on was removed")

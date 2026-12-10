@@ -682,6 +682,9 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			if errors.Is(err, iam.ErrIdentityLinkGone) {
 				return finish(SsoOutcomeRefusedLinkRequired, claims.Email, nil)
 			}
+			if errors.Is(err, iam.ErrConnectionUnusable) {
+				return finish(SsoOutcomeRefusedConnectionUnusable, claims.Email, nil)
+			}
 			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not update the person's memberships.")
 			return finish(SsoOutcomeServerError, claims.Email, nil)
 		}
@@ -800,17 +803,21 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	}
 	tok, err := m.issueFederatedIdentity(id, conn, sid)
 	if err != nil {
+		m.discardSession(id.Email, sid)
 		if errors.Is(err, auth.ErrNoSessionEpoch) {
 			return nil, ErrSsoCodeInvalid
 		}
 		return nil, err
 	}
-	m.countSso(conn.Token, SsoOutcomeSuccess)
-	m.recordAuth(ctx, rdb.AuditOpSsoLogin, id.Email, "")
 	memberships, err := m.sessionMemberships(ctx, sid, id)
 	if err != nil {
+		// No token leaves for this session (an unlink since the check above, say), so its
+		// record does not stay to be counted as a sign-in "sign out everywhere" ended.
+		m.discardSession(id.Email, sid)
 		return nil, err
 	}
+	m.countSso(conn.Token, SsoOutcomeSuccess)
+	m.recordAuth(ctx, rdb.AuditOpSsoLogin, id.Email, "")
 	return &IdentityAuth{
 		IdentityToken: tok.Token,
 		ExpiresAt:     tok.ExpiresAt,

@@ -514,6 +514,21 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 			seed[i] = 0
 		}
 		if verr != nil || !ok {
+			// The epoch again, now under a shared lock, after the factor's (the order the
+			// compare-and-set below takes them in): a reset or revoke that committed while this
+			// waited on the factor ended the sign-in, which is then not charged; one that comes
+			// after waits for this to commit.
+			if rotateEpoch != "" {
+				var live []Identity
+				if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+					Where("id = ? AND session_epoch = ? AND enabled = ?", identityID, expectEpoch, true).
+					Find(&live).Error; err != nil {
+					return err
+				}
+				if len(live) == 0 {
+					return ErrMfaSessionEnded
+				}
+			}
 			// Charged either way. The budget is spent before the answer is given, so the
 			// last wrong code and the void are the same transaction.
 			if f.FailedCount+1 >= MfaConfirmBudget {

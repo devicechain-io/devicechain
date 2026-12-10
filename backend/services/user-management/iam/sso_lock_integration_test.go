@@ -40,9 +40,10 @@ func newSsoPgFixture(t *testing.T) *ssoPgFixture {
 	tier, err := s.TenantTierByToken(ctx, "silver")
 	require.NoError(t, err)
 	require.NoError(t, s.CreateTenant(ctx, &Tenant{Token: "acme", Enabled: true, TierID: tier.ID, PurgeState: PurgeActive}))
+	approved := time.Now()
 	conn := &IdpConnection{Token: "acme-idp", Name: "acme", Kind: IdpKindTenant, Enabled: true,
 		Issuer: "https://idp.example.com", ClientID: "c", ClientSecretRef: "r", EmailClaim: "email",
-		GroupsClaim: "groups", SessionMaxAgeSeconds: DefaultSessionMaxAgeSeconds}
+		GroupsClaim: "groups", SessionMaxAgeSeconds: DefaultSessionMaxAgeSeconds, DiscoveryApprovedAt: &approved}
 	require.NoError(t, db.Create(conn).Error)
 	require.NoError(t, db.Create(&IdpConnectionTenant{ConnectionID: conn.ID, TenantId: "acme"}).Error)
 	id := &Identity{Email: "pat@acme-corp.com", Enabled: true}
@@ -117,7 +118,8 @@ func TestSsoPgSyncWaitsForAConnectionDeleteInFlight(t *testing.T) {
 	ctx := context.Background()
 	x := f.db.Begin()
 	require.NoError(t, x.Error)
-	require.NoError(t, lockConnection(x, f.conn.ID, "UPDATE"))
+	_, err := lockConnection(x, f.conn.ID, "UPDATE")
+	require.NoError(t, err)
 	require.NoError(t, x.Model(&Membership{}).Where("managed_by = ?", f.conn.ID).Update("enabled", false).Error)
 
 	done := async(func() error {
@@ -149,7 +151,8 @@ func TestSsoPgConnectionWritersWaitForASyncInFlight(t *testing.T) {
 			f := newSsoPgFixture(t)
 			y := f.db.Begin()
 			require.NoError(t, y.Error)
-			require.NoError(t, lockConnection(y, f.conn.ID, "SHARE"))
+			_, err := lockConnection(y, f.conn.ID, "SHARE")
+			require.NoError(t, err)
 			by := f.conn.ID
 			require.NoError(t, y.Create(&Membership{IdentityID: f.id.ID, TenantId: f.tenant, Enabled: true, ManagedBy: &by}).Error)
 
