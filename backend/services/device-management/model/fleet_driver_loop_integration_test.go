@@ -272,18 +272,21 @@ func TestFleetDriverPostgresDependencyPauseUsesDatabaseClock(t *testing.T) {
 }
 
 // The exactly-once oracle above counts effect ATTEMPTS, and on a 2,000-line run the replicas rarely
-// work the same line at once: whichever takes a second's permits posts that window alone. This test
-// forces them onto the same lines, and judges by what COMMITTED.
+// work the same line at once. This test forces them onto one line, and judges by what COMMITTED.
 //
-//   - Overlap: each effect is slowed, so one replica's window of posts is still in flight when the
-//     next window's permits go to another replica, which selects the same still-PLANNED head lines.
-//     A line left with DEVICE_BUSY proves a second replica reached a line another was posting.
+//   - Contention, by construction: every other line is parked in the future, so each replica's pass
+//     selects the same head line. Replica A parks holding its device lock, B parks after reading the
+//     line as PLANNED, and C runs a whole pass meanwhile: its try-lock misses, so the line must carry
+//     DEVICE_BUSY. A then commits, and B takes the lock with a stale PLANNED read in hand.
 //   - Oracle: a test-only AFTER trigger appends one row per committed generation bump. A rolled-back
 //     effect leaves no row, so the log is exactly the committed effects: one per line, never two.
+//   - The remaining lines are then drained by all three replicas with each effect slowed, so windows
+//     of posts overlap as they did before the forced line existed.
 //
-// Negative control (run by hand when this oracle or the claim changes): drop the PLANNED re-check under
-// the device lock and the claim's `posting = PLANNED` predicate; this test then fails on a device with
-// two committed effects.
+// Negative control (run by hand when this oracle or the claim changes): in PostFleetLine, drop the
+// PLANNED re-check under the device lock and the claim's `posting = PLANNED` predicate, keeping the
+// check on the unlocked read. B then commits a second effect on the head line, and
+// requireOneCommittedEffectPerLine fails on it.
 func TestFleetDriverPostgresContendedReplicasCommitOneEffectPerLine(t *testing.T) {
 	const lines = 200
 	openTheEngine(t)
@@ -295,24 +298,117 @@ func TestFleetDriverPostgresContendedReplicasCommitOneEffectPerLine(t *testing.T
 	tenant := fmt.Sprintf("contend%d", time.Now().UnixNano())
 	tenantCtx, op := driverPGOperation(t, apis[0], tenant, lines)
 	sys := logCommittedEffects(t, mgr)
-	fleetEffectHook = func() { time.Sleep(100 * time.Millisecond) }
-	defer func() { fleetEffectHook = nil }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	db := mgr.DB(tenantCtx)
+	var head FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").First(&head).Error)
+	// A single due line costs each pass one permit, leaving room in the same window for all three.
+	otherLines := func() *gorm.DB {
+		return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND id <> ?", op.ID, head.ID)
+	}
+	parked := otherLines().Update("next_attempt_at", gorm.Expr("clock_timestamp() + interval '1 hour'"))
+	require.NoError(t, parked.Error)
+	require.EqualValues(t, lines-1, parked.RowsAffected)
+	contendFleetDriverLine(t, ctx, apis, db, head.ID)
+	require.NoError(t, otherLines().Update("next_attempt_at", nil).Error)
+	fleetEffectHook = func() { time.Sleep(100 * time.Millisecond) }
+	defer func() { fleetEffectHook = nil }()
+
 	runDriverReplicas(t, apis, ctx, func() bool {
 		var cur FleetOperation
-		return mgr.DB(tenantCtx).First(&cur, op.ID).Error == nil && cur.Dispatch == FleetDispatchDispatched
+		return db.First(&cur, op.ID).Error == nil && cur.Dispatch == FleetDispatchDispatched
 	})
 
-	var contended int64
-	require.NoError(t, mgr.DB(tenantCtx).Model(&FleetOperationLine{}).
-		Where("operation_id = ? AND last_error_code = ?", op.ID, "DEVICE_BUSY").Count(&contended).Error)
-	require.Positive(t, contended, "the replicas never worked one line at once: this run proves nothing")
 	var posted int64
-	require.NoError(t, mgr.DB(tenantCtx).Model(&FleetOperationLine{}).
+	require.NoError(t, db.Model(&FleetOperationLine{}).
 		Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error)
 	require.Equal(t, int64(lines), posted)
 	requireOneCommittedEffectPerLine(t, sys, op.ID, lines)
-	t.Logf("%d of %d lines were contended by a second replica", contended, lines)
+}
+
+func contendFleetDriverLine(t *testing.T, ctx context.Context, apis []*Api, db *gorm.DB, lineID uint) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	var passes sync.WaitGroup
+	defer func() {
+		cancel()
+		passes.Wait()
+		fleetPostHook = nil
+	}()
+
+	aLocked, releaseA := make(chan struct{}), make(chan struct{})
+	bRead, releaseB := make(chan struct{}), make(chan struct{})
+	var bLocked atomic.Bool
+	park := func(ctx context.Context, reached, release chan struct{}) {
+		select {
+		case <-reached: // the posting transaction may retry
+		default:
+			close(reached)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	fleetPostHook = func(stage string, tx *gorm.DB) {
+		if tx == nil {
+			return
+		}
+		postCtx := tx.Statement.Context
+		switch postCtx.Value(driverReplicaKey{}) {
+		case "A":
+			if stage == "locked" {
+				park(postCtx, aLocked, releaseA)
+			}
+		case "B":
+			switch stage {
+			case "read":
+				park(postCtx, bRead, releaseB)
+			case "locked":
+				bLocked.Store(true)
+			}
+		}
+	}
+	start := func(api *Api, replica string) <-chan error {
+		done := make(chan error, 1)
+		passes.Add(1)
+		go func() {
+			defer passes.Done()
+			done <- api.RunFleetDriver(context.WithValue(ctx, driverReplicaKey{}, replica))
+		}()
+		return done
+	}
+	await := func(reached <-chan struct{}, done <-chan error, stage string) {
+		t.Helper()
+		select {
+		case <-reached:
+		case err := <-done:
+			t.Fatalf("driver pass returned before %s (error: %v)", stage, err)
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", stage, ctx.Err())
+		}
+	}
+	readLine := func() FleetOperationLine {
+		t.Helper()
+		var line FleetOperationLine
+		require.NoError(t, db.First(&line, lineID).Error)
+		return line
+	}
+
+	aDone := start(apis[0], "A")
+	await(aLocked, aDone, "replica A to lock the line")
+	bDone := start(apis[1], "B")
+	await(bRead, bDone, "replica B to read the PLANNED line")
+
+	// C records a try-lock miss while A holds the device lock and B still has its PLANNED read.
+	require.NoError(t, apis[2].RunFleetDriver(ctx))
+	require.Equal(t, "DEVICE_BUSY", readLine().LastErrorCode, "replica C must contend on the same line")
+	close(releaseA)
+	require.NoError(t, <-aDone)
+	require.Equal(t, FleetPostingPosted, readLine().Posting, "replica A must commit before B takes the lock")
+	close(releaseB)
+	require.NoError(t, <-bDone)
+	require.True(t, bLocked.Load(), "replica B must acquire the device lock after its stale read")
 }
