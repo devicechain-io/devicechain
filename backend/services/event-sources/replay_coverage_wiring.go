@@ -112,9 +112,12 @@ func startEventSources(ctx context.Context) error {
 			cancel()
 			<-done
 		}
+		// The goroutine runs the hooks as they are now, not whatever the package variable holds
+		// later.
+		hooks := CoverageHooks
 		go func() {
 			defer close(done)
-			CoverageHooks.Run(runCtx, replaycoverage.RenewEvery, coverage.RetryEvery)
+			hooks.Run(runCtx, replaycoverage.RenewEvery, coverage.RetryEvery)
 		}()
 	}
 	return nil
