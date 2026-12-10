@@ -41,7 +41,7 @@ const AnalyticsSurfaceGeneration = 2
 func withAnalyticsGeneration(ctx context.Context, mgr *rdb.RdbManager, generation int, metrics *AnalyticsMetrics, reconcile func(*gorm.DB) error) error {
 	var stored struct{ Generation int }
 	skipped := false
-	err := mgr.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey(analyticsLockName), func() error {
+	err := mgr.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey(analyticsLockName), func(ctx context.Context) error {
 		// System context: the analytics surface and its generation row are instance-wide
 		// DDL and bookkeeping with no tenant rows, serialized by the advisory lock above.
 		db := mgr.DB(core.WithSystemContext(ctx))

@@ -26,11 +26,11 @@ import (
 // serializes each repair with registration, deregistration, creation and attribute
 // recomputation.
 func (api *Api) ReconcileMembershipEnrollment(ctx context.Context) error {
-	run := func() error { return api.reconcileMembershipEnrollment(ctx) }
 	if api.RDB.Database.Dialector.Name() == "postgres" {
-		return api.RDB.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey("device-management/membership-enrollment"), run)
+		return api.RDB.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey("device-management/membership-enrollment"),
+			api.reconcileMembershipEnrollment)
 	}
-	return run()
+	return api.reconcileMembershipEnrollment(ctx)
 }
 
 func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {

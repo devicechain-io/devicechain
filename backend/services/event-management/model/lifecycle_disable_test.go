@@ -29,8 +29,8 @@ func TestRetentionReconcileHoldsLockAndPropagatesDisableFailure(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	denied := errors.New("permission denied removing retention job")
 	mock.ExpectExec(regexp.QuoteMeta(removeRetentionPolicyStmt("events"))).WillReturnError(denied)
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
-		WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
+		WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 	err := ApplyDataLifecyclePolicies(context.Background(), &rdb.RdbManager{Database: db},
 		DataLifecyclePolicy{ChunkIntervalHours: 24})
 	require.ErrorIs(t, err, denied)

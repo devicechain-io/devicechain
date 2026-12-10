@@ -402,7 +402,7 @@ func ApplyDataLifecyclePolicies(ctx context.Context, mgr *rdb.RdbManager,
 	policy DataLifecyclePolicy) error {
 	compressionEnabled := policy.CompressAfterDays > 0
 
-	return mgr.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey(lifecycleLockName), func() error {
+	return mgr.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey(lifecycleLockName), func(ctx context.Context) error {
 		db := mgr.DB(core.WithSystemContext(ctx))
 		for _, table := range LifecycleHypertables {
 			if err := applyOne(db, table, policy); err != nil {

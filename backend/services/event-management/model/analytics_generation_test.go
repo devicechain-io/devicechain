@@ -31,8 +31,8 @@ func TestAnalyticsNewerGenerationLeavesSurfaceUntouched(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"generation"}).AddRow(2147483647))
 	// No function/view/grant DDL, integrity inspection, or generation write is
 	// permitted: a future surface must remain completely untouched.
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
-		WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
+		WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 	metrics := newTestAnalyticsMetrics()
 	output := logSink.Capture(t)
 	require.NoError(t, ReconcileAnalyticsSurface(context.Background(), &rdb.RdbManager{Database: db}, metrics))
@@ -56,8 +56,8 @@ func expectAnalyticsGenerationLock(mock sqlmock.Sqlmock) {
 }
 
 func expectAnalyticsGenerationUnlock(mock sqlmock.Sqlmock) {
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
-		WithArgs(rdb.AdvisoryLockKey(analyticsLockName)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
+		WithArgs(rdb.AdvisoryLockKey(analyticsLockName)).WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 }
 
 func TestAnalyticsEqualLowerAndUnrecordedGenerationReconcile(t *testing.T) {
