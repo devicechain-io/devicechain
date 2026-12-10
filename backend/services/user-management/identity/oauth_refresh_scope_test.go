@@ -69,6 +69,9 @@ func (s *refreshKVStub) Get(key string) (nats.KeyValueEntry, error) {
 	return &kvEntry{key: key, value: v}, nil
 }
 
+// LeaderGet is Get: the stub has one copy of every entry, so there is no follower to lag.
+func (s *refreshKVStub) LeaderGet(key string) (nats.KeyValueEntry, error) { return s.Get(key) }
+
 func (s *refreshKVStub) Delete(key string, _ ...nats.DeleteOpt) error {
 	if s.deleted == nil {
 		s.deleted = map[string]bool{}

@@ -210,11 +210,22 @@ func (m *Manager) putSession(rec sessionRecord) (auth.SessionID, error) {
 // errSessionEnded; so is one this build cannot read, since a record that cannot be
 // interpreted cannot be admitted. A store error is returned as-is so the caller can tell an
 // outage (retryable) from a closed session (terminal).
+//
+// The record is read from the bucket's stream LEADER (leaderReader), never with the store's
+// own Get. Get is a direct get, which any replica of the bucket answers, and a follower that
+// has not yet applied a sign-out still holds the record: on replicated messaging a session
+// ended a moment ago could be read back as open. The leader has every acknowledged write, so
+// a sign-out holds on the very next load. A store without a leader read is refused as a
+// store error, never read some other way.
 func (m *Manager) loadSession(sid auth.SessionID, email string) (*sessionRecord, error) {
 	if sid == "" {
 		return nil, errSessionEnded
 	}
-	entry, err := m.refreshKV.Get(sessionKey(sid))
+	store, ok := m.refreshKV.(leaderReader)
+	if !ok {
+		return nil, errNoLeaderRead
+	}
+	entry, err := store.LeaderGet(sessionKey(sid))
 	if err != nil {
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil, errSessionEnded
@@ -729,7 +740,19 @@ func (m *Manager) hasSsoWayIn(ctx context.Context, id *iam.Identity) (bool, erro
 
 // SetSessionStore installs the session store supplied by Initialize, allowing an
 // embedded manager to use session administration without initializing token issuance.
+// A store without a leader read (leaderReader) is accepted here, but every load of a
+// sign-in through it is refused as a store error.
 func (m *Manager) SetSessionStore(store nats.KeyValue) { m.refreshKV = store }
+
+// leaderReader is a session store that can read a key from its bucket's stream leader.
+// messaging.LeaderReadKV is the one the service opens.
+type leaderReader interface {
+	LeaderGet(key string) (nats.KeyValueEntry, error)
+}
+
+// errNoLeaderRead is a session store that cannot read from its leader. It is a store error,
+// not errSessionEnded: it says nothing about the session, and is a wiring fault to fix.
+var errNoLeaderRead = errors.New("identity: the session store has no leader read")
 
 // endSessionRecords deletes every sign-in record the index lists for email, and the index
 // entries with them. Deleting what is already gone is not an error, so a retry after a

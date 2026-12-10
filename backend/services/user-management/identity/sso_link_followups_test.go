@@ -144,13 +144,13 @@ type sessionHookKV struct {
 	fired  atomic.Bool
 }
 
-func (k *sessionHookKV) Get(key string) (nats.KeyValueEntry, error) {
+func (k *sessionHookKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
 	if k.linked() && k.fired.CompareAndSwap(false, true) {
 		if err := k.hook(); err != nil {
 			return nil, err
 		}
 	}
-	return k.KeyValue.Get(key)
+	return leaderGetOf(k.KeyValue, key)
 }
 
 // stageAfterLink installs hook to run when finishLink reads the sign-in again after writing the

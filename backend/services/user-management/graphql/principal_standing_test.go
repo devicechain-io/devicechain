@@ -248,14 +248,15 @@ func TestPrincipalSessionStandingInputLimitsWire(t *testing.T) {
 	require.JSONEq(t, `{"principalSessionStanding":[{"principal":"person@example.invalid","sid":"","qualifies":false}]}`, string(res.Data))
 }
 
-// recordKV is a session store holding fixed records; every other call panics through the nil
-// embedded interface, so the test proves the query only reads.
+// recordKV is a session store holding fixed records, read from its leader; every other call
+// (a plain Get included) panics through the nil embedded interface, so the test proves the
+// query only reads, and only from the leader.
 type recordKV struct {
 	nats.KeyValue
 	records map[string][]byte
 }
 
-func (kv recordKV) Get(key string) (nats.KeyValueEntry, error) {
+func (kv recordKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
 	if v, ok := kv.records[key]; ok {
 		return recordEntry{value: v}, nil
 	}

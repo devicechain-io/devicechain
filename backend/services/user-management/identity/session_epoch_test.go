@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -69,7 +70,10 @@ func jetStreamKV(t *testing.T) (refresh, codes nats.KeyValue) {
 	t.Cleanup(nc.Close)
 	js, err := nc.JetStream()
 	require.NoError(t, err)
-	refresh, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "refresh-tokens"})
+	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "refresh-tokens"})
+	require.NoError(t, err)
+	// Wrapped as the service wraps it: every sign-in check reads from the leader.
+	refresh, err = messaging.NewLeaderReadKV(js, bucket)
 	require.NoError(t, err)
 	codes, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "oauth-codes"})
 	require.NoError(t, err)

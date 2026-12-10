@@ -52,6 +52,9 @@ func (s *stubRefreshKV) Get(key string) (nats.KeyValueEntry, error) {
 	return &kvEntry{key: key, value: []byte(v)}, nil
 }
 
+// LeaderGet is Get: the stub has one copy of every entry, so there is no follower to lag.
+func (s *stubRefreshKV) LeaderGet(key string) (nats.KeyValueEntry, error) { return s.Get(key) }
+
 func (s *stubRefreshKV) Put(key string, value []byte) (uint64, error) {
 	if strings.HasPrefix(key, sessionKeyPrefix) || strings.HasPrefix(key, sessionIndexPrefix) {
 		if s.sessions == nil {

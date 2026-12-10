@@ -112,7 +112,7 @@ func (f *seedFixture) identities(t *testing.T) int64 {
 func TestAnEmptyIdentityTableIsNotSeededWithoutAPassword(t *testing.T) {
 	for _, blank := range []string{"", " \n\t"} {
 		f := newSeedFixture(t)
-		err := f.manager(blank).Initialize(context.Background(), nil, nil)
+		err := f.manager(blank).Initialize(context.Background(), &stubRefreshKV{}, nil)
 
 		require.ErrorIs(t, err, ErrNoSuperuserSeedPassword, "seed password %q", blank)
 		require.Equal(t, int64(0), f.identities(t), "no identity may be written when the seed is refused")
