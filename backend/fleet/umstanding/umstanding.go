@@ -82,7 +82,9 @@ func WithTimeout(d time.Duration) Option {
 }
 
 // New returns a Client for the admin plane at endpoint (user-management's /admin/graphql URL)
-// of the user-management whose identity tokens carry issuer.
+// of the user-management whose identity tokens carry issuer. issuer is the provider's issuer,
+// the same one the Committer the client serves is bound to: a session of any other issuer is
+// refused, never asked about.
 func New(endpoint, issuer string, token TokenSource, opts ...Option) (*Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
