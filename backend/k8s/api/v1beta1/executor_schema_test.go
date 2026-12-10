@@ -86,11 +86,24 @@ func TestExecutorSpecCEL(t *testing.T) {
 	s = operation.Properties["spec"]
 	op := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": int64(1)}
 	checkCEL(t, &s, op, nil, true)
-	for name, value := range map[string]interface{}{"instance": "other", "instanceUID": "other", "enrollmentUID": "other", "action": "Teardown", "imageVersion": "v2", "protocolVersion": int64(2), "release": "v1.16.0"} {
+	for name, value := range map[string]interface{}{"instance": "other", "instanceUID": "other", "enrollmentUID": "other", "action": "Teardown", "imageVersion": "v2", "protocolVersion": int64(2)} {
 		changed := cloneJSON(op)
 		changed[name] = value
 		checkCEL(t, &s, changed, op, false)
 	}
+	// The release is immutable too, tested at protocol 2 where naming one is itself valid, so
+	// only immutability can refuse: unset to set, set to another, and set to unset.
+	op2 := cloneJSON(op)
+	op2["protocolVersion"] = int64(2)
+	released := cloneJSON(op2)
+	released["release"] = "v1.16.0"
+	checkCEL(t, &s, released, nil, true)
+	checkCEL(t, &s, released, released, true)
+	checkCEL(t, &s, released, op2, false)
+	other := cloneJSON(released)
+	other["release"] = "v1.17.0"
+	checkCEL(t, &s, other, released, false)
+	checkCEL(t, &s, op2, released, false)
 	for _, action := range []string{"Upgrade", "Teardown", "Bootstrap"} {
 		changed := cloneJSON(op)
 		changed["action"] = action
@@ -195,7 +208,7 @@ func TestExecutorSchemaBoundsAndActionItems(t *testing.T) {
 			validateExecutorObject(t, "instanceoperations", obj, false)
 		})
 	}
-	for _, reason := range []string{"StaleEnrollment", "InstanceExists", "InstanceNotFound", "StaleTarget", "NotExecutableInThisBuild", "Executable", "Unenrolled"} {
+	for _, reason := range []string{"StaleEnrollment", "InstanceExists", "InstanceNotFound", "StaleTarget", "NotExecutableInThisBuild", "Executable", "Unenrolled", "ReleaseNotAllowed"} {
 		obj := cloneJSON(base)
 		obj["status"].(map[string]interface{})["reason"] = reason
 		validateExecutorObject(t, "instanceoperations", obj, true)
@@ -356,6 +369,10 @@ func TestApprovedReleaseSchema(t *testing.T) {
 		"image name upper": func(r map[string]interface{}) {
 			r["images"] = []interface{}{map[string]interface{}{"name": "Operator", "digest": "sha256:" + strings.Repeat("a", 64)}}
 		},
+		"image upper hex": func(r map[string]interface{}) {
+			r["images"] = []interface{}{map[string]interface{}{"name": "operator", "digest": "sha256:" + strings.Repeat("A", 64)}}
+		},
+		"release too long": func(r map[string]interface{}) { r["release"] = "v1.16.0-rc." + strings.Repeat("1", 54) },
 		"image no digest": func(r map[string]interface{}) {
 			r["images"] = []interface{}{map[string]interface{}{"name": "operator"}}
 		},
@@ -391,4 +408,30 @@ func TestReleaseRequiresProtocolTwoCEL(t *testing.T) {
 	checkCEL(t, &s, op(2, "v1.16.0"), nil, true)
 	checkCEL(t, &s, op(1, ""), nil, true)
 	checkCEL(t, &s, op(3, "v1.16.0"), nil, true)
+}
+
+// An approval needs an enrollment of protocol 2 or later, and the protocol never goes down, so
+// an executor of protocol 1 is never handed an enrollment that carries approvals.
+func TestApprovalsNeedProtocolTwoAndTheProtocolNeverDecreasesCEL(t *testing.T) {
+	s := executorSchema(t, "executorenrollments").Properties["spec"]
+	enrollment := func(protocol int64, approved bool) map[string]interface{} {
+		e := map[string]interface{}{"owner": "owner", "escrowDelivery": "OwnerOffline", "executorImage": "a@sha256:" + strings.Repeat("a", 64), "protocolVersion": protocol}
+		if approved {
+			e["approvedReleases"] = []interface{}{approvedRelease("v1.16.0", 'a')}
+		}
+		return e
+	}
+	checkCEL(t, &s, enrollment(1, false), nil, true)
+	checkCEL(t, &s, enrollment(2, true), nil, true)
+	checkCEL(t, &s, enrollment(3, true), nil, true)
+	checkCEL(t, &s, enrollment(1, true), nil, false)
+	// An approval added to a protocol-1 enrollment, and the protocol lowered under one.
+	checkCEL(t, &s, enrollment(1, true), enrollment(1, false), false)
+	checkCEL(t, &s, enrollment(1, true), enrollment(2, true), false)
+	// A previous release's enroll lowers the protocol of an enrollment with no approval yet:
+	// refused too, as the protocol alone never goes down.
+	checkCEL(t, &s, enrollment(1, false), enrollment(2, false), false)
+	checkCEL(t, &s, enrollment(2, false), enrollment(1, false), true)
+	checkCEL(t, &s, enrollment(2, true), enrollment(2, false), true)
+	checkCEL(t, &s, enrollment(3, true), enrollment(2, true), true)
 }

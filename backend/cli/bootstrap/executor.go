@@ -155,6 +155,15 @@ func requireCompatibleExecutorEnrollment(ctx context.Context, dyn dynamic.Interf
 		if len(differences) != 0 {
 			return fmt.Errorf("refusing immutable ExecutorEnrollment/cluster change: %s; unenroll first with dcctl executor unenroll, then enroll again; no resources were changed", strings.Join(differences, "; "))
 		}
+		// The protocol never goes down: an enrollment at a later protocol may carry what an
+		// executor of this one would not read (approved releases), so a dcctl of an earlier
+		// release must not re-enroll it. The definition refuses it as well; this refuses it
+		// before the Deployment is touched.
+		old, _, oldErr := unstructured.NestedInt64(existing.Object, "spec", "protocolVersion")
+		want, _, wantErr := unstructured.NestedInt64(desired.Object, "spec", "protocolVersion")
+		if oldErr != nil || wantErr != nil || want < old {
+			return fmt.Errorf("refusing ExecutorEnrollment/cluster change: it is enrolled at executor protocol %d and this dcctl enrolls at %d; use a dcctl of the same or a later release, or unenroll first with dcctl executor unenroll; no resources were changed", old, want)
+		}
 		return nil
 	}
 	return fmt.Errorf("executor plan has no ExecutorEnrollment; refusing enrollment")

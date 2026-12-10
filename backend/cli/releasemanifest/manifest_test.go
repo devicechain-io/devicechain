@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -262,6 +264,36 @@ func TestValidateRefuses(t *testing.T) {
 	m.Artifacts = []Artifact{chart, op}
 	if err := m.Validate(); err != nil {
 		t.Errorf("control: one chart and one image refused: %v", err)
+	}
+}
+
+// The bounds an approval holds: a name of MaxNameLength and MaxImages images are accepted, one
+// more of either is refused.
+func TestValidateHoldsTheApprovalBounds(t *testing.T) {
+	chart := Artifact{Name: "chart", Kind: KindChart, Repository: "charts/devicechain", Digest: dg('d')}
+	manifest := func(names ...string) Manifest {
+		m := Manifest{Schema: Schema, Release: testRelease, Registry: testRegistry, Artifacts: []Artifact{chart}}
+		for _, n := range names {
+			m.Artifacts = append(m.Artifacts, Artifact{Name: n, Kind: KindImage, Repository: "images", Digest: dg('a')})
+		}
+		sort.Slice(m.Artifacts, func(i, j int) bool { return m.Artifacts[i].Name < m.Artifacts[j].Name })
+		return m
+	}
+	for _, size := range []int{MaxNameLength, MaxNameLength + 1} {
+		err := manifest("i" + strings.Repeat("a", size-1)).Validate()
+		if (err == nil) != (size == MaxNameLength) {
+			t.Errorf("name of %d: %v", size, err)
+		}
+	}
+	for _, count := range []int{MaxImages, MaxImages + 1} {
+		names := make([]string, count)
+		for i := range names {
+			names[i] = fmt.Sprintf("image-%03d", i)
+		}
+		err := manifest(names...).Validate()
+		if (err == nil) != (count == MaxImages) {
+			t.Errorf("%d images: %v", count, err)
+		}
 	}
 }
 

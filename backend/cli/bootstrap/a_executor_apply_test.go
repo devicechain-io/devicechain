@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	dcapply "github.com/devicechain-io/dc-k8s/apply"
 	operatorconfig "github.com/devicechain-io/dc-k8s/config"
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
@@ -558,7 +559,7 @@ func TestExecutorUnenrollOwnershipBeforeAnyWrite(t *testing.T) {
 
 func TestExecutorEnrollOwnershipBeforeEveryApply(t *testing.T) {
 	_, _, resources := executorTestPlan(t)
-	for _, name := range []string{"foreign namespace", "owner", "escrowDelivery", "enrollment read error", "namespace read error"} {
+	for _, name := range []string{"foreign namespace", "owner", "escrowDelivery", "protocol downgrade", "enrollment read error", "namespace read error"} {
 		t.Run(name, func(t *testing.T) {
 			dyn := executorTestDynamic()
 			switch name {
@@ -572,6 +573,13 @@ func TestExecutorEnrollOwnershipBeforeEveryApply(t *testing.T) {
 				e := executorReadyEnrollment()
 				e.Object["spec"] = map[string]interface{}{"owner": "ops", "escrowDelivery": "OwnerOffline"}
 				_ = unstructured.SetNestedField(e.Object, "other", "spec", name)
+				if err := dyn.Tracker().Create(enrollmentGVR, e, ""); err != nil {
+					t.Fatal(err)
+				}
+			case "protocol downgrade":
+				// Enrolled by a later release: this dcctl's protocol is lower.
+				e := executorReadyEnrollment()
+				e.Object["spec"] = map[string]interface{}{"owner": "ops", "escrowDelivery": "OwnerOffline", "protocolVersion": int64(dcapi.ExecutorProtocolVersion + 1)}
 				if err := dyn.Tracker().Create(enrollmentGVR, e, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -603,6 +611,9 @@ func TestExecutorEnrollOwnershipBeforeEveryApply(t *testing.T) {
 						t.Errorf("missing %q: %v", text, err)
 					}
 				}
+			}
+			if name == "protocol downgrade" && !strings.Contains(err.Error(), "executor protocol 3") {
+				t.Error(err)
 			}
 			if name == "foreign namespace" && !strings.Contains(err.Error(), executorNamespace) {
 				t.Error(err)

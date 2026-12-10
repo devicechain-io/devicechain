@@ -187,6 +187,9 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			func(l *api.ExecutorEnrollment) {
 				l.Spec.ApprovedReleases[0].ChartDigest = "sha256:" + strings.Repeat("d", 64)
 			},
+			// The protocol never goes down, so an enrollment with approvals cannot be handed
+			// back to an executor that would not read them.
+			func(l *api.ExecutorEnrollment) { l.Spec.ProtocolVersion = 1 },
 		} {
 			l := &api.ExecutorEnrollment{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.Name}, l)).To(Succeed())

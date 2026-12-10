@@ -96,3 +96,39 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 		})
 	}
 }
+
+// An approval written just before a request is not lost to a stale cache: the enrollment is
+// read past the cache, so its generation, moved ahead by the approval, holds the request until
+// the enrollment is re-verified, instead of the request being refused terminally against the
+// approvals the cached copy still had.
+func TestARequestRightAfterAnApprovalIsHeldNotRefused(t *testing.T) {
+	in := input()
+	in.Enrollment.Name, in.Operation.Name = "cluster", "request"
+	in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
+	in.Operation.Spec.Release = "v1.17.0"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
+	scheme := runtime.NewScheme()
+	_ = api.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	// The cache: the enrollment as verified, before v1.17.0 was approved.
+	cache := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).
+		WithObjects(in.Operation, in.Enrollment.DeepCopy(), in.Instance, pod.DeepCopy()).Build()
+	// The API server: the approval is stored and the enrollment not yet re-verified.
+	approved := in.Enrollment.DeepCopy()
+	approved.Generation = in.Enrollment.Generation + 1
+	approved.Spec.ApprovedReleases = append(approved.Spec.ApprovedReleases, approval("v1.17.0"))
+	server := fake.NewClientBuilder().WithScheme(scheme).WithObjects(approved, pod).Build()
+
+	r := &OperationReconciler{Client: cache, Reader: server, Self: SelfIdentity{"self", "executor"}}
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got api.InstanceOperation
+	if err := cache.Get(t.Context(), client.ObjectKey{Name: "request"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != "" || result.RequeueAfter <= 0 {
+		t.Fatalf("decided against a stale enrollment: %+v (requeue %v)", got.Status, result.RequeueAfter)
+	}
+}

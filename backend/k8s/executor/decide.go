@@ -3,7 +3,14 @@
 
 package executor
 
-import api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+import (
+	"regexp"
+
+	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+)
+
+// approvedDigest is the only digest form an approval holds, as its definition requires.
+var approvedDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 type DecideInput struct {
 	Enrollment   *api.ExecutorEnrollment
@@ -81,8 +88,29 @@ func releaseRefusal(op *api.InstanceOperation, enrollment *api.ExecutorEnrollmen
 	}
 	for _, approved := range enrollment.Spec.ApprovedReleases {
 		if approved.Release == release {
+			// The definition admits nothing else; checked here too, so an approval that names no
+			// chart or image by digest is never one this executor deploys from.
+			if !wellFormedApproval(approved) {
+				return "The approval of release " + release + " does not name its chart and every image by digest; unenroll and enroll again, then approve it with dcctl executor releases allow."
+			}
 			return ""
 		}
 	}
 	return "Release " + release + " is not approved on this enrollment; approve it with dcctl executor releases allow, run from a dcctl of that release."
+}
+
+// wellFormedApproval reports whether an approval names its chart and at least one image, each by
+// a sha256 digest, with no image named twice.
+func wellFormedApproval(approved api.ApprovedRelease) bool {
+	if !approvedDigest.MatchString(approved.ChartDigest) || len(approved.Images) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(approved.Images))
+	for _, image := range approved.Images {
+		if image.Name == "" || seen[image.Name] || !approvedDigest.MatchString(image.Digest) {
+			return false
+		}
+		seen[image.Name] = true
+	}
+	return true
 }

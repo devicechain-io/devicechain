@@ -101,8 +101,12 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		skipped.WithLabelValues(early.SkippedReason).Inc()
 		return ctrl.Result{}, nil
 	}
+	// Read past the cache: an approval just written moves the enrollment's generation ahead of
+	// its observed one, which holds the request below until the enrollment is re-verified. A
+	// cached copy from before the approval would show neither, and the request would be
+	// refused, terminally, against the approvals it no longer has.
 	var enrollment api.ExecutorEnrollment
-	if err := r.Get(ctx, client.ObjectKey{Name: "cluster"}, &enrollment); err != nil {
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: "cluster"}, &enrollment); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{RequeueAfter: reverifyInterval}, nil
 		}

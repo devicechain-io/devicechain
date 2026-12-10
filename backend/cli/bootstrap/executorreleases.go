@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dcctl/releasemanifest"
@@ -111,7 +112,12 @@ func AllowExecutorRelease(ctx context.Context, kubeContext string, dryRun bool, 
 	updated, err := dyn.Resource(enrollmentGVR).Update(ctx, enrollment, metav1.UpdateOptions{
 		FieldManager: executorReleasesFieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
-		return fmt.Errorf("approving release %s: %w (if the cluster's ExecutorEnrollment definition predates approved releases, run this release's dcctl install first)", entry.Release, err)
+		// Only strict validation refusing the field itself points at an old definition; a
+		// conflict, a permission, a bound or a rule of the current definition is reported as it is.
+		if apierrors.IsBadRequest(err) && strings.Contains(err.Error(), "unknown field") {
+			return fmt.Errorf("approving release %s: %w (if the cluster's ExecutorEnrollment definition predates approved releases, run this release's dcctl install first)", entry.Release, err)
+		}
+		return fmt.Errorf("approving release %s: %w", entry.Release, err)
 	}
 	stored, err := enrollmentApprovedReleases(updated)
 	if err != nil {
@@ -154,7 +160,8 @@ func toUnstructuredList(releases []dcapi.ApprovedRelease) ([]interface{}, error)
 }
 
 // sameApproval compares two approvals of one release as the API server does: images are a map
-// keyed by name, so their order is not part of the approval.
+// keyed by name, so their order is not part of the approval. A list that names an image twice
+// is never the same approval as anything.
 func sameApproval(a, b dcapi.ApprovedRelease) bool {
 	if a.Release != b.Release || a.ChartDigest != b.ChartDigest || len(a.Images) != len(b.Images) {
 		return false
@@ -163,10 +170,15 @@ func sameApproval(a, b dcapi.ApprovedRelease) bool {
 	for _, image := range a.Images {
 		digests[image.Name] = image.Digest
 	}
+	if len(digests) != len(a.Images) {
+		return false
+	}
+	seen := make(map[string]bool, len(b.Images))
 	for _, image := range b.Images {
-		if d, ok := digests[image.Name]; !ok || d != image.Digest {
+		if d, ok := digests[image.Name]; !ok || d != image.Digest || seen[image.Name] {
 			return false
 		}
+		seen[image.Name] = true
 	}
 	return true
 }

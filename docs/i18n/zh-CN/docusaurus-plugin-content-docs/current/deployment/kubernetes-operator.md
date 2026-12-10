@@ -146,6 +146,9 @@ dcctl executor releases allow --kube-context prod
 
 1.16 之前的执行器使用执行器协议 1，该协议没有批准机制。由 1.16 `dcctl` 创建的注册声明协议 2，
 因此较旧的执行器镜像会将其报告为 `ProtocolUnsupported`，且不作任何裁决；请注册同一版本的执行器镜像。
+注册的协议版本只升不降，且批准要求协议 2：集群会拒绝更低的协议。较早版本的 `dcctl executor enroll`
+会在注册处被拒绝，但它可能已经把执行器指向了自己的镜像，该镜像随后会报告 `ProtocolUnsupported`；
+请再次运行本版本的 `dcctl executor enroll` 予以恢复。
 
 存在非终态 InstanceOperation 时，`bootstrap` 和 `upgrade` 会拒绝操作对应实例；
 `destroy` 会警告并继续，以保证仍可恢复。请等待执行器裁决，或运行

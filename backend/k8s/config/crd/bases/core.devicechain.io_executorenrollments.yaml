@@ -41,6 +41,11 @@ spec:
             description: |-
               The approved-release list is append-only, including removal of the whole field: an approval is
               never edited or withdrawn in place. Starting over is unenroll, then enroll.
+
+              An approval needs protocol 2, the first that reads approvals: an executor of protocol 1 would
+              decide requests without them. The protocol never goes down, so an enrollment that carries
+              approvals cannot be handed back to such an executor either (a previous release's enroll is
+              refused, as is an edit); starting over is unenroll, then enroll.
             properties:
               approvedReleases:
                 items:
@@ -126,6 +131,11 @@ spec:
               rule: '!has(oldSelf.approvedReleases) || (has(self.approvedReleases)
                 && oldSelf.approvedReleases.all(o, self.approvedReleases.exists(n,
                 n == o)))'
+            - message: approvedReleases needs protocolVersion 2 or later
+              rule: '!has(self.approvedReleases) || self.protocolVersion >= 2'
+            - message: protocolVersion cannot decrease; unenroll and enroll again
+                to start over
+              rule: self.protocolVersion >= oldSelf.protocolVersion
           status:
             properties:
               capability:
