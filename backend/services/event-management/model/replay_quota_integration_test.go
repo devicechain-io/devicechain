@@ -184,10 +184,12 @@ var quotaRigCeiling = ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 
 // promises B + R × elapsed, and the scenario (who holds what, when, and which settlements are
 // lost) is the same however slow the runner or the store is.
 const (
-	quotaRigTick   = 20 * time.Millisecond
-	quotaRigBusy   = 75                     // ticks: live holders and replay workers saturate the quota
-	quotaRigQuiet  = 75                     // ticks: nobody spends, so the free tokens refill to their cap
-	quotaRigBurst  = 50                     // ticks: everyone spends at once, and the idle peer wakes
+	// A tick earns R × 25 ms = 2.5 tokens: fractional, so a refill that rounded earned credit
+	// up to a whole token would admit more than the bound and be seen.
+	quotaRigTick   = 25 * time.Millisecond
+	quotaRigBusy   = 60                     // ticks: live holders and replay workers saturate the quota
+	quotaRigQuiet  = 60                     // ticks: nobody spends, so the free tokens refill to their cap
+	quotaRigBurst  = 40                     // ticks: everyone spends at once, and the idle peer wakes
 	quotaRigTimer  = 400 * time.Millisecond // the age at which a timer-only reclaim would act
 	quotaRigIdle   = 50                     // the idle peer's grant
 	quotaRigChunk  = 10                     // an active holder's grant
@@ -465,8 +467,9 @@ func (r *quotaRig) liveStep(h *quotaLive, tick int, fences chan<- string) error 
 }
 
 // quotaReplay is one replay worker. It debits in the transaction that settles its claim. In
-// every tick two of the four workers lose their settlement to another worker, alternating, so
-// their debits must roll back with it.
+// every tick two of the four workers, alternating, are chosen to lose their settlement to
+// another worker if they are admitted, and their debits must roll back with it. The burst's
+// first tick admits all four (see runQuotaRig), so both outcomes always happen.
 type quotaReplay struct {
 	id, attempts int
 }
@@ -536,8 +539,8 @@ func (s quotaRigResult) String() string {
 
 // quotaRigOptions vary the store under the rig without changing its scenario.
 type quotaRigOptions struct {
-	// readDelay is added before every query either replica sends, as a slow or contended
-	// store would add it.
+	// readDelay is added before every read either replica sends (gorm's query, raw and row
+	// paths), as a slow or contended store would add it.
 	readDelay time.Duration
 }
 
@@ -550,6 +553,7 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim, opts quotaRigOptions) quota
 			pause := func(*gorm.DB) { time.Sleep(opts.readDelay) }
 			require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:slow-store-query", pause), "replica %d", i)
 			require.NoError(t, api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:slow-store-raw", pause), "replica %d", i)
+			require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:slow-store-row", pause), "replica %d", i)
 		}
 	}
 	tenant := fmt.Sprintf("quota-%d", time.Now().UnixNano())
@@ -690,7 +694,11 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim, opts quotaRigOptions) quota
 	require.LessOrEqual(t, account.Free+float64(account.Reserved), float64(quotaRigCeiling.Burst)+quotaRigEpsilon)
 
 	// The scenario happened as written, whatever the runner's speed: replay both committed and
-	// lost settlements, and the idle peer spent its whole grant in the burst.
+	// lost settlements, and the idle peer spent its whole grant in the burst. Both settlement
+	// outcomes are certain: when the burst starts F is B − E = 50 (the idle grant is E), the
+	// three live holders take at most 30 of it, and four replay debits of at most 2 each still
+	// leave the 10-token live reserve, so every worker is admitted in that tick and two of them
+	// are chosen to lose.
 	var settled int64
 	require.NoError(t, replicas[0].RDB.DB(rig.ctx).Model(&ReplayItem{}).Where("job_id = ? AND status = ?", rig.jobID, ReplayReplayed).
 		Count(&settled).Error)
@@ -718,16 +726,28 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim, opts quotaRigOptions) quota
 // fail: that is the negative control, run by hand. TestIntegrationReplayQuotaTimerReclaimIsCaught
 // keeps it running in CI.
 func TestIntegrationReplayQuotaBoundsLiveAndReplayAdmissions(t *testing.T) {
-	reclaim := quotaReclaim(fencedReclaim)
-	if os.Getenv("DC_IT_REPLAY_QUOTA_TIMER_RECLAIM") == "1" {
+	reclaim, timer := quotaReclaim(fencedReclaim), os.Getenv("DC_IT_REPLAY_QUOTA_TIMER_RECLAIM") == "1"
+	if timer {
 		t.Log("NEGATIVE CONTROL: timer-only reclaim")
 		reclaim = timerReclaim
 	}
 	result := runQuotaRig(t, reclaim, quotaRigOptions{})
-	t.Logf("fenced reclaim: %s", result)
+	t.Logf("reclaim under test (timer-only: %t): %s", timer, result)
 	require.LessOrEqual(t, result.worst, quotaRigEpsilon, "admissions exceeded B + R×elapsed: %s", result.where)
-	// Only the missing peer and the crashed incarnation were fenced, and the reaper closed both.
-	require.EqualValues(t, 2, result.fencedCloses, "%s", result)
+	if !timer {
+		// Only the missing peer and the crashed incarnation were fenced, and the reaper closed
+		// both. (A timer-only reclaim closes them as TIMER, and must fail on the bound alone.)
+		require.EqualValues(t, 2, result.fencedCloses, "%s", result)
+	}
+}
+
+// requireTimerReclaimCaught checks what a timer-only reclaim admits beyond the bound: the idle
+// peer's whole grant, which the bucket refilled while the idle peer could still spend it, less at
+// most one tick of refill. Anything less means the rig no longer sees the over-admission.
+func requireTimerReclaimCaught(t *testing.T, result quotaRigResult) {
+	t.Helper()
+	floor := float64(quotaRigIdle) - quotaRigCeiling.RatePerSecond*quotaRigTick.Seconds()
+	require.GreaterOrEqual(t, result.worst, floor, "a timer-only reclaim must break the bound by the idle grant, or the rig proves nothing: %s", result.where)
 }
 
 // The negative control, kept in CI: closing a reservation because it is old lets its holder
@@ -735,7 +755,7 @@ func TestIntegrationReplayQuotaBoundsLiveAndReplayAdmissions(t *testing.T) {
 func TestIntegrationReplayQuotaTimerReclaimIsCaught(t *testing.T) {
 	result := runQuotaRig(t, timerReclaim, quotaRigOptions{})
 	t.Logf("NEGATIVE CONTROL, timer-only reclaim (an excess here is the expected result): %s", result)
-	require.Greater(t, result.worst, quotaRigEpsilon, "a timer-only reclaim must break the bound, or the rig proves nothing: %s", result.where)
+	requireTimerReclaimCaught(t, result)
 }
 
 // A slow store changes nothing the rig measures. The wall-clock rig this replaced let the store's
@@ -746,7 +766,7 @@ func TestIntegrationReplayQuotaTimerReclaimIsCaught(t *testing.T) {
 func TestIntegrationReplayQuotaTimerReclaimIsCaughtOnASlowStore(t *testing.T) {
 	result := runQuotaRig(t, timerReclaim, quotaRigOptions{readDelay: 15 * time.Millisecond})
 	t.Logf("NEGATIVE CONTROL on a slow store, timer-only reclaim (an excess here is the expected result): %s", result)
-	require.Greater(t, result.worst, quotaRigEpsilon, "a timer-only reclaim must break the bound, or the rig proves nothing: %s", result.where)
+	requireTimerReclaimCaught(t, result)
 }
 
 // Duplicate grant replies, uncertain closes and a lower ceiling with credits

@@ -258,24 +258,24 @@ failing_test_output() {
     END { flush() }'
 }
 
-# failing_only reads a `go test -v` transcript on stdin and drops what PASSING (or skipped) tests
-# printed: each line from a passing test's `=== RUN|CONT|NAME` header to the next header or
-# `--- ` result line. A failing test's lines, and lines no test owns, are kept, and so is
-# everything from a `panic:` line on: a panic that kills the binary (a test timeout among them)
-# prints no `--- FAIL`, so the test it interrupted is never named failing. Without it the dump below showed a passing test's
-# `_test.go:N:` lines straight after an unrelated `--- FAIL`, where they read as the failure: a
-# negative control that logs the excess it was built to produce looked like the main test's
-# assertion. Without `=== RUN` headers (non -v output) nothing is dropped.
+# failing_only reads a `go test -v` transcript on stdin and drops what tests that PASSED (or were
+# skipped) printed: each line from such a test's `=== RUN|CONT|NAME` header to the next header or
+# `--- ` result line. Only a test with a `--- PASS` or `--- SKIP` line loses its lines, so a failing
+# test keeps them, and so does one that never finished: a timeout or a runtime crash (`panic:`,
+# `fatal error:`) prints no result for the test it interrupted, so its crash stays in the dump.
+# Lines no test owns are kept. Without it the dump below showed a passing
+# test's `_test.go:N:` lines straight after an unrelated `--- FAIL`, where they read as the
+# failure: a negative control that logs the excess it was built to produce looked like the main
+# test's assertion. Without `=== RUN` headers (non -v output) nothing is dropped.
 failing_only() {
-  local transcript names
+  local transcript passed
   transcript=$(cat)
-  names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
-  printf '%s\n' "$transcript" | awk -v names="$names" '
+  passed=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- \(PASS\|SKIP\): \([^ ]*\) .*/\2/p' | sort -u | tr '\n' ' ')
+  printf '%s\n' "$transcript" | awk -v names="$passed" '
     function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
-    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
-    /^=== (RUN|CONT|NAME) / { quiet = !($3 in failing); print; next }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { p = parentof($3); quiet = (p != "" && !(p in failing)); print; next }
-    /^panic: / { quiet = 0 }
+    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) passed[a[i]] = 1 }
+    /^=== (RUN|CONT|NAME) / { quiet = ($3 in passed); print; next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { quiet = (parentof($3) in passed); print; next }
     !quiet { print }'
 }
 
@@ -580,8 +580,12 @@ if [ "$MODE" = "self-test" ]; then
   [[ "$ev" != *"a passing parent after its subtest"* ]] || { echo "self-test FAILED: the evidence shows a passing parent's line"; exit 1; }
   [[ "$ev" == *'"0" is not positive'* && "$ev" == *"the failing subtest"* ]] || { echo "self-test FAILED: the evidence lost a failing test's assertion: [$ev]"; exit 1; }
   # ...a test timeout, which names no test failing, keeps its panic and the hung test's frame...
-  hung=$(printf '=== RUN   TestHang\n    hang_test.go:4: waiting\npanic: test timed out after 10m0s\n\trunning tests:\n\t\tTestHang (10m0s)\n\ngoroutine 9 [chan receive]:\nexample.com/x.TestHang(0xc000102340)\n\t/w/x/hang_test.go:5 +0x25\nFAIL\texample.com/x\t600.0s\n' | failure_evidence)
-  [[ "$hung" == *"panic: test timed out"* && "$hung" == *"/w/x/hang_test.go:5 +0x25"* ]] || { echo "self-test FAILED: the evidence dropped a test timeout's panic: [$hung]"; exit 1; }
+  hung=$(printf '=== RUN   TestOk\n    ok_test.go:2: fine\n--- PASS: TestOk (0.00s)\n=== RUN   TestHang\n    hang_test.go:4: waiting\npanic: test timed out after 10m0s\n\trunning tests:\n\t\tTestHang (10m0s)\n\ngoroutine 9 [chan receive]:\nexample.com/x.TestHang(0xc000102340)\n\t/w/x/hang_test.go:5 +0x25\nFAIL\texample.com/x\t600.0s\n' | failure_evidence)
+  [[ "$hung" == *"panic: test timed out"* && "$hung" == *"/w/x/hang_test.go:5 +0x25"* && "$hung" == *"hang_test.go:4: waiting"* ]] || { echo "self-test FAILED: the evidence dropped a test timeout's panic or its last log: [$hung]"; exit 1; }
+  [[ "$hung" != *"ok_test.go:2: fine"* ]] || { echo "self-test FAILED: the timeout evidence shows a passing test's line"; exit 1; }
+  # ...and so does a runtime crash, which is not a panic and names no test.
+  crash=$(printf '=== RUN   TestRace\n    race_test.go:3: writing\nfatal error: concurrent map writes\n\ngoroutine 12 [running]:\nexample.com/x.TestRace.func1()\n\t/w/x/race_test.go:8 +0x45\nFAIL\texample.com/x\t0.2s\n' | failure_evidence)
+  [[ "$crash" == *"race_test.go:3: writing"* && "$crash" == *"/w/x/race_test.go:8 +0x45"* ]] || { echo "self-test FAILED: the evidence dropped a runtime crash: [$crash]"; exit 1; }
   # ...and without -v headers nothing is dropped.
   plain=$(printf -- '--- FAIL: TestX (0.00s)\n    x_test.go:3: boom\nFAIL\n' | failing_only)
   [[ "$plain" == *"x_test.go:3: boom"* ]] || { echo "self-test FAILED: failing_only dropped non -v output: [$plain]"; exit 1; }
