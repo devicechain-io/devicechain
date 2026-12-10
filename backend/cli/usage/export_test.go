@@ -77,6 +77,8 @@ func TestParseRange(t *testing.T) {
 		{"2024-01-02", "2024-01-01", "on or after"},
 		{"2024-01-01T00:00:00Z", "2024-01-01", "--from"},
 		{"2024-01-01", "2024-02-30", "--to"},
+		{"0000-01-01", "0000-01-02", "--from"},
+		{"1969-12-31", "1970-01-01", "--from"},
 	} {
 		_, err := ParseRange(tc.from, tc.to)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {

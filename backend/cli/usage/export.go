@@ -35,6 +35,9 @@ func ParseRange(from, to string) (Range, error) {
 	if err != nil || start.Format(dayLayout) != from {
 		return Range{}, fmt.Errorf("--from must be a UTC date written YYYY-MM-DD")
 	}
+	if start.Year() < 1970 {
+		return Range{}, fmt.Errorf("--from must be on or after 1970-01-01")
+	}
 	end, err := time.Parse(dayLayout, to)
 	if err != nil || end.Format(dayLayout) != to {
 		return Range{}, fmt.Errorf("--to must be a UTC date written YYYY-MM-DD")
