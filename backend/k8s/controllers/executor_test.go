@@ -32,10 +32,15 @@ import (
 )
 
 func enrollmentFixture() *api.ExecutorEnrollment {
-	return &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: api.ExecutorEnrollmentSpec{Owner: "owner", ExecutorImage: "registry/operator@sha256:" + strings.Repeat("a", 64), EscrowDelivery: "OwnerOffline", ProtocolVersion: 1}}
+	return &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: api.ExecutorEnrollmentSpec{Owner: "owner", ExecutorImage: "registry/operator@sha256:" + strings.Repeat("a", 64), EscrowDelivery: "OwnerOffline", ProtocolVersion: executor.CompiledProtocolVersion,
+		ApprovedReleases: []api.ApprovedRelease{approvedReleaseFixture("v1.16.0")}}}
+}
+func approvedReleaseFixture(release string) api.ApprovedRelease {
+	d := "sha256:" + strings.Repeat("c", 64)
+	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: []api.ApprovedImage{{Name: "operator", Digest: d}}}
 }
 func operationFixture(name string) *api.InstanceOperation {
-	return &api.InstanceOperation{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: api.InstanceOperationSpec{Instance: "executor-target", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: 1}}
+	return &api.InstanceOperation{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: api.InstanceOperationSpec{Instance: "executor-target", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: executor.CompiledProtocolVersion, Release: "v1.16.0"}}
 }
 func operationWrites() float64 {
 	families, err := metrics.Registry.Gather()
@@ -170,6 +175,24 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			}
 			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, live))).To(BeTrue())
 		}
+		// Approvals only grow, on the real API server: appending is allowed; editing, removing
+		// one or dropping the list is not.
+		appended := &api.ExecutorEnrollment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.Name}, appended)).To(Succeed())
+		appended.Spec.ApprovedReleases = append(appended.Spec.ApprovedReleases, approvedReleaseFixture("v1.17.0"))
+		Expect(k8sClient.Update(ctx, appended)).To(Succeed())
+		for _, change := range []func(*api.ExecutorEnrollment){
+			func(l *api.ExecutorEnrollment) { l.Spec.ApprovedReleases = l.Spec.ApprovedReleases[:1] },
+			func(l *api.ExecutorEnrollment) { l.Spec.ApprovedReleases = nil },
+			func(l *api.ExecutorEnrollment) {
+				l.Spec.ApprovedReleases[0].ChartDigest = "sha256:" + strings.Repeat("d", 64)
+			},
+		} {
+			l := &api.ExecutorEnrollment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.Name}, l)).To(Succeed())
+			change(l)
+			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, l))).To(BeTrue())
+		}
 		live := &api.ExecutorEnrollment{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.Name}, live)).To(Succeed())
 		live.Spec.ExecutorImage = "other@sha256:" + strings.Repeat("b", 64)
@@ -178,6 +201,9 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 		Expect(k8sClient.Create(ctx, op)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), op)).To(Succeed()) })
 		op.Spec.ImageVersion = "v2"
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, op))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: op.Name}, op)).To(Succeed())
+		op.Spec.Release = "v1.17.0"
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, op))).To(BeTrue())
 		for _, action := range []api.OperationAction{api.ActionInstall, api.ActionUpgrade, api.ActionTeardown, api.ActionBootstrap} {
 			missing := operationFixture("missing-uid-" + strings.ToLower(string(action)))
@@ -263,7 +289,7 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			if k8sClient.Get(ctx, client.ObjectKey{Name: "cluster"}, live) != nil {
 				return false
 			}
-			return meta.IsStatusConditionTrue(live.Status.Conditions, "Ready") && live.Status.Capability != nil && live.Status.Capability.ProtocolVersion == 1 && live.Status.Capability.ExecutableActions != nil && len(live.Status.Capability.ExecutableActions) == 0 && live.Status.ObservedImage == enrollment.Spec.ExecutorImage
+			return meta.IsStatusConditionTrue(live.Status.Conditions, "Ready") && live.Status.Capability != nil && live.Status.Capability.ProtocolVersion == executor.CompiledProtocolVersion && live.Status.Capability.ExecutableActions != nil && len(live.Status.Capability.ExecutableActions) == 0 && live.Status.ObservedImage == enrollment.Spec.ExecutorImage
 		}, 15*time.Second).Should(BeTrue())
 		makeOp := func(name, uid string) *api.InstanceOperation {
 			op := operationFixture(name)
@@ -292,6 +318,16 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			Expect(operationWrites()).To(Equal(writes))
 			return op.ResourceVersion
 		}, 3*time.Second, 100*time.Millisecond).Should(Equal(rv))
+		// The live API server and executor together: an unapproved release is refused as such,
+		// before the inert registry is consulted.
+		unapproved := operationFixture("unapproved-release-operation")
+		unapproved.Spec.EnrollmentUID, unapproved.Spec.InstanceUID, unapproved.Spec.Release = string(enrollment.UID), string(instance.UID), "v1.17.0"
+		Expect(k8sClient.Create(ctx, unapproved)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), unapproved)).To(Succeed()) })
+		Eventually(func() string {
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: unapproved.Name}, unapproved)).To(Succeed())
+			return unapproved.Status.Reason
+		}, 10*time.Second).Should(Equal("ReleaseNotAllowed"))
 		stale := makeOp("stale-target-operation", "old-target")
 		Eventually(func() string {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: stale.Name}, stale)).To(Succeed())

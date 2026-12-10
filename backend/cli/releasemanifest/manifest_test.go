@@ -157,6 +157,13 @@ func TestGenerateRefusesABadRelease(t *testing.T) {
 			t.Errorf("release %q accepted", rel)
 		}
 	}
+	long := "v1.16.0-rc." + strings.Repeat("1", MaxReleaseLength-len("v1.16.0-rc."))
+	if _, err := Generate(long, testRegistry, testSign, writeRefs(t, goodRefs())); err != nil {
+		t.Errorf("a %d-character release refused: %v", len(long), err)
+	}
+	if _, err := Generate(long+"1", testRegistry, testSign, writeRefs(t, goodRefs())); err == nil {
+		t.Errorf("a %d-character release accepted", len(long)+1)
+	}
 	// Every tag the release guard admits is accepted, or a release would fail after its pushes.
 	for _, rel := range []string{"v1.16.0-rc.2", "v1.16.0-beta.1", "v2.0.0-alpha"} {
 		if _, err := Generate(rel, testRegistry, testSign, writeRefs(t, goodRefs())); err != nil {

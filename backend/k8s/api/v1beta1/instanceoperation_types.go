@@ -27,6 +27,7 @@ const (
 )
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="operation spec is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.release) || self.protocolVersion >= 2",message="release requires protocolVersion 2 or later: an executor of protocol 1 would decide the request without the release allowlist"
 // +kubebuilder:validation:XValidation:rule="self.action == 'Install' ? (!has(self.instance) && !has(self.instanceUID)) : has(self.instance)",message="instance is required except for cluster-level Install, which forbids instance and instanceUID"
 // +kubebuilder:validation:XValidation:rule="self.action in ['Bootstrap', 'Install'] || (has(self.instanceUID) && size(self.instanceUID) > 0)",message="instanceUID is required except for Bootstrap and Install"
 type InstanceOperationSpec struct {
@@ -42,6 +43,13 @@ type InstanceOperationSpec struct {
 	Action        OperationAction `json:"action"`
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`
 	ImageVersion string `json:"imageVersion,omitempty"`
+	// Release is the DeviceChain release a Bootstrap or Upgrade deploys. The executor refuses
+	// either action unless the release is approved on the enrollment (ReleaseNotAllowed), and
+	// refuses an imageVersion that names another release.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Release string `json:"release,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	ProtocolVersion int32 `json:"protocolVersion"`
 }

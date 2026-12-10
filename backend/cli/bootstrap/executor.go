@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	dcapply "github.com/devicechain-io/dc-k8s/apply"
 	operatorconfig "github.com/devicechain-io/dc-k8s/config"
 	appsv1 "k8s.io/api/apps/v1"
@@ -38,8 +39,15 @@ type ExecutorEnrollOptions struct {
 // RenderExecutor owns the single image and owner validators. Validate before
 // loading a kubeconfig, including for dry runs.
 func ValidateExecutorEnrollment(owner, image string) error {
-	_, err := operatorconfig.RenderExecutor(image, operatorconfig.EnrollmentInput{Owner: owner, ProtocolVersion: 1})
+	_, err := operatorconfig.RenderExecutor(image, executorEnrollmentInput(owner))
 	return err
+}
+
+// executorEnrollmentInput is the enrollment this dcctl declares: at the executor protocol of its
+// own release, so an executor image from an earlier release reports it ProtocolUnsupported
+// rather than deciding requests without the checks this release added.
+func executorEnrollmentInput(owner string) operatorconfig.EnrollmentInput {
+	return operatorconfig.EnrollmentInput{Owner: owner, ProtocolVersion: dcapi.ExecutorProtocolVersion}
 }
 
 var executorRequireOperator = RequireOperator
@@ -71,7 +79,7 @@ func EnrollExecutor(ctx context.Context, opts ExecutorEnrollOptions, out io.Writ
 	if err := requireExecutorEscrows(ctx, dyn, opts.KubeContext, opts.EscrowDir); err != nil {
 		return err
 	}
-	manifest, err := operatorconfig.RenderExecutor(opts.Image, operatorconfig.EnrollmentInput{Owner: opts.Owner, ProtocolVersion: 1})
+	manifest, err := operatorconfig.RenderExecutor(opts.Image, executorEnrollmentInput(opts.Owner))
 	if err != nil {
 		return err
 	}

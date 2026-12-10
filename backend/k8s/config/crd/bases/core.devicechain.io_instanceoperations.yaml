@@ -80,6 +80,14 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              release:
+                description: |-
+                  Release is the DeviceChain release a Bootstrap or Upgrade deploys. The executor refuses
+                  either action unless the release is approved on the enrollment (ReleaseNotAllowed), and
+                  refuses an imageVersion that names another release.
+                maxLength: 64
+                pattern: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                type: string
             required:
             - action
             - enrollmentUID
@@ -88,6 +96,9 @@ spec:
             x-kubernetes-validations:
             - message: operation spec is immutable
               rule: self == oldSelf
+            - message: 'release requires protocolVersion 2 or later: an executor of
+                protocol 1 would decide the request without the release allowlist'
+              rule: '!has(self.release) || self.protocolVersion >= 2'
             - message: instance is required except for cluster-level Install, which
                 forbids instance and instanceUID
               rule: 'self.action == ''Install'' ? (!has(self.instance) && !has(self.instanceUID))

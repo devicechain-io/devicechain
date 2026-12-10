@@ -150,6 +150,13 @@ jobs:
             echo "::error::Tag '$version' is not a valid semver release tag (expected vX.Y.Z or vX.Y.Z-rc.N)."
             exit 1
           fi
+          # At most 64 characters: the executor's approved-release and operation fields hold a
+          # release name of at most that, and dcctl's release manifest refuses a longer one, so
+          # a longer tag would fail only after its images and chart were pushed.
+          if [ "${#version}" -gt 64 ]; then
+            echo "::error::Tag '$version' is longer than 64 characters."
+            exit 1
+          fi
           # A '-' in the tag marks a prerelease (e.g. v1.2.3-rc.1).
           if [[ "$version" == *-* ]]; then
             is_prerelease=true

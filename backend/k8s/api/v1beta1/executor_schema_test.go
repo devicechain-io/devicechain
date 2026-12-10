@@ -27,7 +27,7 @@ func TestOperationSpecFieldSet(t *testing.T) {
 		got = append(got, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
 	}
 	sort.Strings(got)
-	want := []string{"action", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion"}
+	want := []string{"action", "enrollmentUID", "imageVersion", "instance", "instanceUID", "protocolVersion", "release"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("public request field set moved: %v", got)
 	}
@@ -48,7 +48,7 @@ func TestEnrollmentFieldSetAndListSemantics(t *testing.T) {
 		fields = append(fields, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
 	}
 	sort.Strings(fields)
-	if !reflect.DeepEqual(fields, []string{"escrowDelivery", "executorImage", "owner", "protocolVersion"}) {
+	if !reflect.DeepEqual(fields, []string{"approvedReleases", "escrowDelivery", "executorImage", "owner", "protocolVersion"}) {
 		t.Fatal(fields)
 	}
 	s := executorSchema(t, "executorenrollments")
@@ -58,6 +58,12 @@ func TestEnrollmentFieldSetAndListSemantics(t *testing.T) {
 	actions := capability.Properties["executableActions"]
 	if conditions.XListType == nil || *conditions.XListType != "map" || !reflect.DeepEqual(conditions.XListMapKeys, []string{"type"}) || actions.XListType == nil || *actions.XListType != "set" {
 		t.Fatal("condition/capability merge semantics changed")
+	}
+	approved := s.Properties["spec"].Properties["approvedReleases"]
+	images := approved.Items.Properties["images"]
+	if approved.XListType == nil || *approved.XListType != "map" || !reflect.DeepEqual(approved.XListMapKeys, []string{"release"}) ||
+		images.XListType == nil || *images.XListType != "map" || !reflect.DeepEqual(images.XListMapKeys, []string{"name"}) {
+		t.Fatal("approved releases must merge by release, their images by name")
 	}
 }
 func cloneJSON(v map[string]interface{}) map[string]interface{} {
@@ -80,7 +86,7 @@ func TestExecutorSpecCEL(t *testing.T) {
 	s = operation.Properties["spec"]
 	op := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": int64(1)}
 	checkCEL(t, &s, op, nil, true)
-	for name, value := range map[string]interface{}{"instance": "other", "instanceUID": "other", "enrollmentUID": "other", "action": "Teardown", "imageVersion": "v2", "protocolVersion": int64(2)} {
+	for name, value := range map[string]interface{}{"instance": "other", "instanceUID": "other", "enrollmentUID": "other", "action": "Teardown", "imageVersion": "v2", "protocolVersion": int64(2), "release": "v1.16.0"} {
 		changed := cloneJSON(op)
 		changed[name] = value
 		checkCEL(t, &s, changed, op, false)
@@ -295,4 +301,94 @@ func TestExecutorSchemaValidation(t *testing.T) {
 			}
 		}
 	}
+}
+
+func approvedRelease(release string, digest byte) map[string]interface{} {
+	d := "sha256:" + strings.Repeat(string(digest), 64)
+	return map[string]interface{}{"release": release, "chartDigest": d,
+		"images": []interface{}{map[string]interface{}{"name": "operator", "digest": d}}}
+}
+
+// The approved-release list only grows: adding an entry is allowed, and editing, removing or
+// dropping the whole list is refused.
+func TestApprovedReleasesAreAppendOnlyCEL(t *testing.T) {
+	s := executorSchema(t, "executorenrollments").Properties["spec"]
+	base := map[string]interface{}{"owner": "owner", "escrowDelivery": "OwnerOffline", "executorImage": "a@sha256:" + strings.Repeat("a", 64), "protocolVersion": int64(2)}
+	one := cloneJSON(base)
+	one["approvedReleases"] = []interface{}{approvedRelease("v1.16.0", 'a')}
+	two := cloneJSON(base)
+	two["approvedReleases"] = []interface{}{approvedRelease("v1.16.0", 'a'), approvedRelease("v1.17.0", 'b')}
+	checkCEL(t, &s, one, base, true) // first approval
+	checkCEL(t, &s, two, one, true)  // another release appended
+	checkCEL(t, &s, two, two, true)  // unchanged (a re-enroll leaves it)
+	checkCEL(t, &s, base, one, false)
+	checkCEL(t, &s, one, two, false)
+	edited := cloneJSON(one)
+	edited["approvedReleases"] = []interface{}{approvedRelease("v1.16.0", 'c')}
+	checkCEL(t, &s, edited, one, false)
+	emptied := cloneJSON(one)
+	emptied["approvedReleases"] = []interface{}{}
+	checkCEL(t, &s, emptied, one, false)
+	imageDropped := cloneJSON(one)
+	r := approvedRelease("v1.16.0", 'a')
+	r["images"] = []interface{}{map[string]interface{}{"name": "other", "digest": "sha256:" + strings.Repeat("a", 64)}}
+	imageDropped["approvedReleases"] = []interface{}{r}
+	checkCEL(t, &s, imageDropped, one, false)
+}
+
+func TestApprovedReleaseSchema(t *testing.T) {
+	enrollment := func(releases ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"spec": map[string]interface{}{"owner": "owner", "executorImage": "r@sha256:" + strings.Repeat("a", 64),
+			"escrowDelivery": "OwnerOffline", "protocolVersion": int64(2), "approvedReleases": releases}}
+	}
+	validateExecutorObject(t, "executorenrollments", enrollment(approvedRelease("v1.16.0", 'a'), approvedRelease("v1.16.0-rc.2", 'b'), approvedRelease("v1.16.0-beta.1", 'c')), true)
+	for name, mutate := range map[string]func(map[string]interface{}){
+		"tag release":    func(r map[string]interface{}) { r["release"] = "latest" },
+		"no v":           func(r map[string]interface{}) { r["release"] = "1.16.0" },
+		"build metadata": func(r map[string]interface{}) { r["release"] = "v1.16.0+build" },
+		"chart by tag":   func(r map[string]interface{}) { r["chartDigest"] = "1.16.0" },
+		"upper hex":      func(r map[string]interface{}) { r["chartDigest"] = "sha256:" + strings.Repeat("A", 64) },
+		"no chart":       func(r map[string]interface{}) { delete(r, "chartDigest") },
+		"no images":      func(r map[string]interface{}) { r["images"] = []interface{}{} },
+		"image by tag": func(r map[string]interface{}) {
+			r["images"] = []interface{}{map[string]interface{}{"name": "operator", "digest": "v1.16.0"}}
+		},
+		"image name upper": func(r map[string]interface{}) {
+			r["images"] = []interface{}{map[string]interface{}{"name": "Operator", "digest": "sha256:" + strings.Repeat("a", 64)}}
+		},
+		"image no digest": func(r map[string]interface{}) {
+			r["images"] = []interface{}{map[string]interface{}{"name": "operator"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := approvedRelease("v1.16.0", 'a')
+			mutate(r)
+			validateExecutorObject(t, "executorenrollments", enrollment(r), false)
+		})
+	}
+	op := func(release string) map[string]interface{} {
+		return map[string]interface{}{"spec": map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment",
+			"action": "Upgrade", "protocolVersion": int64(2), "release": release}}
+	}
+	validateExecutorObject(t, "instanceoperations", op("v1.16.0"), true)
+	for _, bad := range []string{"latest", "1.16.0", "v1.16", "v1.16.0+build", "v1.16.0-", "", "v1.16.0-rc." + strings.Repeat("1", 54)} {
+		validateExecutorObject(t, "instanceoperations", op(bad), false)
+	}
+}
+
+// A request that names a release must be of protocol 2 or later, so an executor of protocol 1
+// skips it instead of deciding it without the allowlist.
+func TestReleaseRequiresProtocolTwoCEL(t *testing.T) {
+	s := executorSchema(t, "instanceoperations").Properties["spec"]
+	op := func(protocol int64, release string) map[string]interface{} {
+		o := map[string]interface{}{"instance": "prod", "instanceUID": "target", "enrollmentUID": "enrollment", "action": "Upgrade", "protocolVersion": protocol}
+		if release != "" {
+			o["release"] = release
+		}
+		return o
+	}
+	checkCEL(t, &s, op(1, "v1.16.0"), nil, false)
+	checkCEL(t, &s, op(2, "v1.16.0"), nil, true)
+	checkCEL(t, &s, op(1, ""), nil, true)
+	checkCEL(t, &s, op(3, "v1.16.0"), nil, true)
 }

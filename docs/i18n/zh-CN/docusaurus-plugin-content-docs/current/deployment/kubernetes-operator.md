@@ -128,6 +128,25 @@ Status 显示声明、能力、条件及非终态 InstanceOperation；集群未�
 如果既无注册资源也无自有命名空间，注销会报告 "not enrolled"，且不作任何更改。
 修改已有注册的 `owner` 或 `escrowDelivery` 也会在应用前被拒绝；请先注销，再用新值注册。
 
+### 已批准的版本 {#executor-approved-releases}
+
+除非 Bootstrap 或 Upgrade 请求指明其版本（`spec.release`），且该版本已在注册上获批，
+否则执行器会以 `ReleaseNotAllowed` 拒绝该请求。请使用该版本自己的 `dcctl` 批准版本：
+
+```bash
+dcctl executor releases allow --kube-context prod
+```
+
+正式发布的 `dcctl` 携带其版本的 chart 摘要以及该版本发布的每个镜像的摘要；
+`dcctl version` 在 `manifest:` 行显示这份列表的摘要。批准操作把它们记录在
+`ExecutorEnrollment/cluster` 的 `spec.approvedReleases` 下，因此执行器按摘要部署，
+从不按标签部署。非正式发布构建的 `dcctl` 不携带该列表，会拒绝批准任何版本。
+批准不可编辑或删除：以相同摘要再次批准同一版本不会有任何变化，摘要不同则会被拒绝。
+如需重新开始，请先注销再重新注册。重新注册会保留已有的批准。
+
+1.16 之前的执行器使用执行器协议 1，该协议没有批准机制。由 1.16 `dcctl` 创建的注册声明协议 2，
+因此较旧的执行器镜像会将其报告为 `ProtocolUnsupported`，且不作任何裁决；请注册同一版本的执行器镜像。
+
 存在非终态 InstanceOperation 时，`bootstrap` 和 `upgrade` 会拒绝操作对应实例；
 `destroy` 会警告并继续，以保证仍可恢复。请等待执行器裁决，或运行
 `dcctl executor unenroll --force`；即使执行器未注册，该命令也会关闭待处理请求。
@@ -142,7 +161,7 @@ Status 显示声明、能力、条件及非终态 InstanceOperation；集群未�
 
 | 指标 | 含义 |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | 执行器写入 `InstanceOperation` 的判定。`verdict` 是写入的阶段：`Refused` 或 `Running`。`reason` 为 `Executable`，或拒绝的原因：`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`（请求指向已被替换的注册或实例，或其存在与否与该操作不符）或 `NotExecutableInThisBuild`。本 Preview 版本中没有任何操作可执行，因此每个有效请求都以 `Refused` 和 `NotExecutableInThisBuild` 结束：这是预期的稳态，不是故障。其他任何拒绝原因上升，说明请求是针对过期的注册或实例提交的；请提交新的请求。 |
+| `dc_executor_decisions_total{verdict,reason}` | 执行器写入 `InstanceOperation` 的判定。`verdict` 是写入的阶段：`Refused` 或 `Running`。`reason` 为 `Executable`，或拒绝的原因：`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`（请求指向已被替换的注册或实例，或其存在与否与该操作不符）、`ReleaseNotAllowed`（Bootstrap 或 Upgrade 的版本缺失或未获批准；参见[已批准的版本](#executor-approved-releases)）或 `NotExecutableInThisBuild`。本 Preview 版本中没有任何操作可执行，因此每个有效请求都以 `Refused` 和 `NotExecutableInThisBuild` 结束：这是预期的稳态，不是故障。`ReleaseNotAllowed` 上升，说明请求指明的版本未获批准，或其 `imageVersion` 指向另一个版本；请批准该版本或更正请求。其他任何拒绝原因上升，说明请求是针对过期的注册或实例提交的；请提交新的请求。 |
 | `dc_executor_operations_skipped_total{reason}` | 执行器未处理、须留给更新版执行器的操作：`protocol`（请求需要比本执行器所构建的更新的协议）或 `action`（本执行器不认识的操作）。执行器镜像为最新时为零。上升表示来自更新版 `dcctl` 的请求在等待执行器升级：用新镜像再次运行 `dcctl executor enroll`。 |
 | `dc_executor_status_writes_total{kind,result}` | 写入 `InstanceOperation` 或 `ExecutorEnrollment`（`kind`）状态的尝试，按 `result` 区分：`success`、`conflict`（另一个写入者抢先；执行器立即重试）或 `error`。偶尔的冲突属正常。`error` 速率持续偏高，说明执行器无法写入状态，操作因此一直没有判定；请检查执行器的日志及其 RBAC。 |
 
