@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Real migrations and Postgres session/family locks, via the shared TOCTOU
@@ -56,4 +59,44 @@ func TestMembershipEnrollmentReconcilePostgres(t *testing.T) {
 		require.Zero(t, rows, "another tenant's group is invisible")
 		require.False(t, isMemberOf(t, api, ctx, "device", other.missing[0], fixtures[i].group.ID, fixtures[i].version), "never enroll another tenant's device")
 	}
+}
+
+func TestMembershipEnrollmentReconcileStopsWhenAdvisorySessionEnds(t *testing.T) {
+	api := NewApi(postgresRdbManagerWithMigrations(t, "it_enrollment_lock_lost", schema.Migrations))
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(4)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tenantCtx := auth.WithClaims(core.WithTenant(ctx, fmt.Sprintf("lock-lost-%d", time.Now().UnixNano())),
+		&auth.Claims{TokenType: auth.TokenTypeAccess, Username: "tester"})
+	createDynamicGroup(t, api, tenantCtx, "probe", `!("retired" in attr)`)
+
+	key := rdb.AdvisoryLockKey("device-management/membership-enrollment")
+	var killed bool
+	queriesAfterLoss := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:end-enrollment-lock-session", func(tx *gorm.DB) {
+		if killed {
+			queriesAfterLoss++
+			return
+		}
+		if core.IsSystemContext(tx.Statement.Context) {
+			return
+		}
+		err := pool.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks
+ WHERE locktype = 'advisory' AND granted AND objsubid = 1
+ AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+ AND classid::bigint = (($1::bigint >> 32) & 4294967295) AND objid::bigint = ($1::bigint & 4294967295)`,
+			key).Scan(&killed)
+		require.NoError(t, err)
+		require.True(t, killed)
+		<-tx.Statement.Context.Done()
+		require.ErrorIs(t, context.Cause(tx.Statement.Context), rdb.ErrAdvisoryLockLost)
+	}))
+	logs := logSink.Capture(t)
+	require.ErrorIs(t, api.ReconcileMembershipEnrollment(ctx), rdb.ErrAdvisoryLockLost)
+	require.True(t, killed)
+	require.Zero(t, queriesAfterLoss)
+	require.NotContains(t, logs.String(), "Could not enumerate membership enrollment groups")
+	require.NotContains(t, logs.String(), "Membership enrollment reconcile finished")
 }

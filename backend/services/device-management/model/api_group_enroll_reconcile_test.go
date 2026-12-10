@@ -10,7 +10,10 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type enrollmentRepairFixture struct {
@@ -21,6 +24,48 @@ type enrollmentRepairFixture struct {
 	// rebuilt: the version lost its whole reverse index, so the repair must rebuild it by a
 	// full registration (which also drops the stale positive) rather than add rows.
 	rebuilt bool
+}
+
+func TestMembershipEnrollmentReconcileStopsOnLostLockContext(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		model string
+		count bool
+	}{
+		{"enumerate", "EntityGroupFacetRef", false},
+		{"restore holds", "ControlClaim", false},
+		{"repair group", "DetectionRuleScopeRef", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, tenantCtx := newScopingTestApi(t)
+			seedEnrollmentRepair(t, api, tenantCtx, "refs")
+			createDynamicGroup(t, api, attributeTestTenant("zeta"), "second-tenant", `!("retired" in attr)`)
+
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			logs := logSink.Capture(t)
+			startedAfterLoss := 0
+			require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:lose-enrollment-lock", func(tx *gorm.DB) {
+				if tx.Statement.Context.Err() != nil {
+					startedAfterLoss++
+					return
+				}
+				if !core.IsSystemContext(tx.Statement.Context) && tx.Statement.Schema != nil &&
+					tx.Statement.Schema.Name == tc.model && strings.Contains(tx.Statement.SQL.String(), "count(") == tc.count {
+					cancel(rdb.ErrAdvisoryLockLost)
+					tx.AddError(context.Canceled)
+				}
+			}))
+			err := api.ReconcileMembershipEnrollment(ctx)
+			require.ErrorIs(t, context.Cause(ctx), rdb.ErrAdvisoryLockLost, "premise: cancellation was injected")
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, startedAfterLoss)
+			require.NotContains(t, logs.String(), "Could not enumerate membership enrollment groups")
+			require.NotContains(t, logs.String(), "Could not restore held group versions")
+			require.NotContains(t, logs.String(), "Could not reconcile membership enrollment")
+			require.NotContains(t, logs.String(), "Membership enrollment reconcile finished")
+		})
+	}
 }
 
 // Build the real registration/create state, then remove precisely what an old pod

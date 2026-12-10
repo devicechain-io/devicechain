@@ -29,10 +29,9 @@ const (
 // catalog query.
 const advisorySweepInterval = time.Second
 
-// advisorySweepTimeout bounds one sweep or ownership check. A statement on the lock's connection
-// that outlives it may make the driver close that connection, which ends the lock, so running out
-// is treated exactly as losing the lock: the guarded work is cancelled and the call fails. A lost
-// lock is therefore noticed within advisorySweepInterval plus this bound.
+// advisorySweepTimeout bounds an acquire attempt, a waiter's sweep, or a holder's
+// ownership checks and sweep together. A holder that runs out of time can no longer
+// confirm ownership, so it cancels the guarded work and fails the call.
 const advisorySweepTimeout = 5 * time.Second
 
 // ErrAdvisoryLockLost is matched (errors.Is) by the error WithAdvisoryLock returns when the
@@ -71,7 +70,13 @@ func acquireAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64) error {
 	var lastSweep time.Time
 	for waited := false; ; waited = true {
 		var acquired bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
+		qctx, cancel := context.WithTimeout(ctx, advisorySweepTimeout)
+		err := conn.QueryRowContext(qctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired)
+		if qerr := qctx.Err(); qerr != nil {
+			err = qerr
+		}
+		cancel()
+		if err != nil {
 			return err
 		}
 		if acquired {
@@ -111,34 +116,41 @@ func acquireAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64) error {
 // snapshots). A bigint advisory key appears in pg_locks as two unsigned 32-bit halves with
 // objsubid 1.
 //
-// Both conditions are required. A waiter that holds up no one is left to wait: cancelling it
-// would only restart an older pod for nothing. Any blocking waiter on the key qualifies, not only
+// Both conditions are required. A waiter that holds up no one is left to wait.
+// Any exclusive blocking waiter on the key qualifies, including
 // an earlier release's pg_advisory_lock: a transaction waiting in pg_advisory_xact_lock on the
 // same key that holds up a build is in the same cycle (it waits for the key's holder, and the
 // build cannot finish until it does), and leaving it would leave that cycle hanging.
 //
-// One race is left, and it is harmless. The rows are read and the signal sent in one statement,
-// but not atomically: a waiter granted the lock in between receives the cancel in its next
-// statement. That session was waiting for a migration lock that a build was stuck behind: an
-// earlier release's migrator, which fails its start and retries. And this release's own waiters never match,
-// because they never wait in pg_advisory_lock at all — only a pod from an earlier release, which
-// still takes the lock the blocking way, can.
+// Reading the rows and sending the signal in the same statement leaves a race if the
+// waiter acquires the lock before the signal arrives. A cancelled v1.14 startup migrator
+// fails startup and retries. A v1.14 membership-enrollment reconcile runs in the
+// background, so its pod keeps serving and the new pod can reconcile. If the signal
+// races with the old background waiter's acquire, its session can retain the lock
+// until it closes or the rollout removes that pod. New pods poll between attempts.
 //
 // The snapshot wait it holds up may be ANY backend's in the database, not only this holder's
 // own build. That is deliberate. A cycle can run through two services: one service's build
 // waits for an old waiter of a second service's lock, whose holder builds and waits for an old
 // waiter of the first. Neither holder's own build is held up by its own waiter there, so a
-// sweep that cancelled only those would leave that cycle hanging. The price of the wider test
-// is that an old pod blocking someone else's build is restarted even when no cycle exists; it
-// is in its startup anyway, and it starts normally once the builds are done.
-const cancelBlockingWaitersStmt = `SELECT w.pid, pg_cancel_backend(w.pid)
+// sweep that cancelled only those would leave that cycle hanging. An old waiter can
+// therefore be cancelled when it blocks someone else's build even without a cycle.
+//
+// pg_cancel_backend raises 42501 on permission refusal. Match PostgreSQL's checks
+// here so a refused row can be logged and other rows can still be signalled.
+const cancelBlockingWaitersStmt = `SELECT w.pid,
+ CASE WHEN (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+   OR (NOT wr.rolsuper AND (pg_has_role(wr.oid, 'USAGE') OR pg_has_role('pg_signal_backend', 'USAGE')))
+ THEN pg_cancel_backend(w.pid) ELSE false END
  FROM pg_locks w
- WHERE w.locktype = 'advisory' AND NOT w.granted AND w.objsubid = 1
+ JOIN pg_stat_activity wa ON wa.pid = w.pid
+ JOIN pg_roles wr ON wr.oid = wa.usesysid
+ WHERE w.locktype = 'advisory' AND NOT w.granted AND w.objsubid = 1 AND w.mode = 'ExclusiveLock'
  AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
  AND w.classid::bigint = (($1::bigint >> 32) & 4294967295)
  AND w.objid::bigint = ($1::bigint & 4294967295)
  AND EXISTS (SELECT 1 FROM pg_stat_activity a
-   WHERE a.wait_event_type = 'Lock' AND a.wait_event = 'virtualxid'
+   WHERE a.datname = current_database() AND a.wait_event_type = 'Lock' AND a.wait_event = 'virtualxid'
    AND w.pid = ANY (pg_blocking_pids(a.pid)))`
 
 // holdsAdvisoryLockStmt reports whether THIS session holds the advisory lock $1.
@@ -162,7 +174,7 @@ const holdsAdvisoryLockStmt = `SELECT EXISTS (SELECT 1 FROM pg_locks
 // the mixed-release half of the deadlock acquireAdvisoryLock avoids. A refused cancel is logged
 // and the watch carries on.
 //
-// stop waits for an in-flight check, which advisorySweepTimeout bounds, so the connection is free
+// stop waits for in-flight queries, which share one advisorySweepTimeout, so the connection is free
 // again when it returns; lost reports whether the watch saw the lock lost.
 func guardAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, cancel context.CancelCauseFunc) (stop func() (lost bool)) {
 	done := make(chan struct{})
@@ -172,13 +184,8 @@ func guardAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, cancel co
 		defer close(finished)
 		ticker := time.NewTicker(advisorySweepInterval)
 		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-			}
-			if err := checkAdvisoryLockHeld(ctx, conn, key); err != nil {
+		for awaitAdvisorySweep(ctx, done, ticker.C) {
+			if err := sweepHeldAdvisoryLock(ctx, conn, key, done); err != nil {
 				if ctx.Err() != nil {
 					return // fn is being cancelled by its caller; that is not a lost lock
 				}
@@ -187,23 +194,6 @@ func guardAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, cancel co
 				lostLock.Store(true)
 				cancel(fmt.Errorf("%w: %v", ErrAdvisoryLockLost, err))
 				return
-			}
-			select {
-			case <-done:
-				return // stop was asked for during the check: start nothing more on the connection
-			default:
-			}
-			if err := cancelBlockingAdvisoryWaiters(ctx, conn, key); err != nil && ctx.Err() == nil {
-				log.Warn().Err(err).Int64("key", key).Msg("Could not look for sessions blocking on this advisory lock.")
-				// A failed sweep (a timeout above all, on which the driver may close the
-				// connection) can have cost the lock: check ownership now, not a tick later.
-				if lerr := checkAdvisoryLockHeld(ctx, conn, key); lerr != nil && ctx.Err() == nil {
-					log.Error().Err(lerr).Int64("key", key).
-						Msg("This session no longer holds its advisory lock; cancelling the work it guarded.")
-					lostLock.Store(true)
-					cancel(fmt.Errorf("%w: %v", ErrAdvisoryLockLost, lerr))
-					return
-				}
 			}
 		}
 	}()
@@ -217,11 +207,57 @@ func guardAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, cancel co
 	}
 }
 
-func checkAdvisoryLockHeld(ctx context.Context, conn *sql.Conn, key int64) error {
+func awaitAdvisorySweep(ctx context.Context, done <-chan struct{}, tick <-chan time.Time) bool {
+	select {
+	case <-done:
+		return false
+	case <-ctx.Done():
+		return false
+	case <-tick:
+		return !advisoryGuardStopped(ctx, done)
+	}
+}
+
+func advisoryGuardStopped(ctx context.Context, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func sweepHeldAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, done <-chan struct{}) error {
 	qctx, cancel := context.WithTimeout(ctx, advisorySweepTimeout)
 	defer cancel()
+	if err := checkAdvisoryLockHeld(qctx, conn, key); err != nil {
+		return err
+	}
+	if advisoryGuardStopped(ctx, done) {
+		return nil
+	}
+	if err := cancelBlockingAdvisoryWaiters(qctx, conn, key); err != nil {
+		if advisoryGuardStopped(ctx, done) {
+			return nil
+		}
+		log.Warn().Err(err).Int64("key", key).Msg("Could not look for sessions blocking on this advisory lock.")
+		if err := qctx.Err(); err != nil {
+			return err
+		}
+		if advisoryGuardStopped(ctx, done) {
+			return nil // stop was asked for while logging: start nothing more on the connection
+		}
+		// A failed sweep can have cost the lock. Recheck within this tick's remaining budget.
+		return checkAdvisoryLockHeld(qctx, conn, key)
+	}
+	return nil
+}
+
+func checkAdvisoryLockHeld(ctx context.Context, conn *sql.Conn, key int64) error {
 	var held bool
-	if err := conn.QueryRowContext(qctx, holdsAdvisoryLockStmt, key).Scan(&held); err != nil {
+	if err := conn.QueryRowContext(ctx, holdsAdvisoryLockStmt, key).Scan(&held); err != nil {
 		return err
 	}
 	if !held {
@@ -249,7 +285,7 @@ func cancelBlockingAdvisoryWaiters(ctx context.Context, conn *sql.Conn, key int6
 		if cancelled {
 			log.Warn().Int64("key", key).Int64("pid", pid).
 				Msg("Cancelled a session waiting for this advisory lock the blocking way while a concurrent " +
-					"index build waited for it (a pod of an earlier release, which restarts).")
+					"index build waited for it.")
 		} else {
 			log.Warn().Int64("key", key).Int64("pid", pid).
 				Msg("Could not cancel a session waiting for this advisory lock the blocking way while a " +

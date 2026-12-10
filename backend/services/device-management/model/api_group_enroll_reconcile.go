@@ -37,6 +37,9 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 	started := time.Now()
 	var tenantCount, groupCount, sentinels, memberships, heldRestored, attemptedTenants int
 	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Info().Int("tenants", tenantCount).Int("groups", groupCount).
 			Int("sentinels_added", sentinels).Int("memberships_added", memberships).Int("held_versions_restored", heldRestored).
 			Dur("duration", time.Since(started)).Msg("Membership enrollment reconcile finished")
@@ -44,8 +47,14 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 	// System context is only for tenant discovery. Every subsequent query is tenant scoped.
 	tenantsSet := map[string]bool{}
 	for _, model := range []interface{}{&EntityGroupFacetRef{}, &DetectionRuleScopeRef{}, &EntityGroup{}} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var tenants []string
 		if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(model).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			return fmt.Errorf("discover membership enrollment tenants: %w", err)
 		}
 		for _, tenant := range tenants {
@@ -58,9 +67,15 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 	}
 	slices.Sort(tenants)
 	for _, tenant := range tenants {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		tenantCount++
 		tenantCtx := core.WithTenant(ctx, tenant)
 		refs, err := enrollmentReconcileRefs(api.RDB.DB(tenantCtx))
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil {
 			log.Error().Err(err).Str("tenant", tenant).Msg("Could not enumerate membership enrollment groups")
 			continue
@@ -69,13 +84,22 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 		// Held versions first, by the full registration a placement does. A failure here is
 		// logged and left to the claims sweep, which re-asserts the same thing on its interval.
 		restored, err := api.restoreHeldGroupVersions(tenantCtx)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		heldRestored += restored
 		if err != nil {
 			log.Error().Err(err).Str("tenant", tenant).Msg("Could not restore held group versions")
 		}
 		for _, ref := range refs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			groupCount++
 			addedSentinel, addedMembers, err := api.reconcileEnrollmentGroup(tenantCtx, ref)
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			sentinels += addedSentinel
 			memberships += addedMembers
 			if err != nil {
@@ -84,6 +108,9 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 				continue
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if len(tenants) > 0 && attemptedTenants == 0 {
 		return fmt.Errorf("membership enrollment could not enumerate groups for any of %d tenants", len(tenants))

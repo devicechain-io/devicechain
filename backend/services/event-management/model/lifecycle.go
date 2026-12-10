@@ -406,14 +406,13 @@ func ApplyDataLifecyclePolicies(ctx context.Context, mgr *rdb.RdbManager,
 		db := mgr.DB(core.WithSystemContext(ctx))
 		for _, table := range LifecycleHypertables {
 			if err := applyOne(db, table, policy); err != nil {
-				// The only error applyOne returns is a failed retention-policy removal
-				// while retention is disabled — a data-safety-critical case (a lingering
-				// job would keep dropping data against explicit operator intent). Fail
-				// closed: refuse to start rather than silently keep deleting.
 				return err
 			}
 		}
 		if err := applyRollupRetention(db, policy); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		event := log.Info().
@@ -440,54 +439,75 @@ func ApplyDataLifecyclePolicies(ctx context.Context, mgr *rdb.RdbManager,
 // the rest. Ordering matters: the compression setting must be enabled before its
 // policy is added, and each policy is removed before a conditional re-add so the
 // live state converges to the config (disabled → removed, changed window → replaced).
-// applyOne returns a non-nil error ONLY for the data-safety-critical case: a failed
-// retention-policy removal while retention is disabled (see below). Every other
-// statement is best-effort — logged at ERROR and skipped — because chunk sizing and
-// compression only degrade a guarantee, they never destroy data.
+// applyOne stops on context cancellation or a failed removal of a disabled retention
+// policy. Other statement failures are logged at ERROR and reconciliation continues.
 //
 // The retention window is resolved PER TABLE (retentionDaysFor), so location_events
 // can age out on a shorter window than the telemetry beside it; every other policy
 // is uniform.
 func applyOne(db *gorm.DB, table string, policy DataLifecyclePolicy) error {
 	compressAfterDays := policy.CompressAfterDays
-	compressionEnabled := compressAfterDays > 0
-	retentionDays := policy.retentionDaysFor(table)
-	retentionEnabled := retentionDays > 0
-
-	exec := func(step, stmt string, args ...interface{}) {
-		if err := db.Exec(stmt, args...).Error; err != nil {
-			log.Error().Err(err).Str("hypertable", table).Str("step", step).
-				Msg("Failed to apply data-lifecycle policy statement; continuing.")
-		}
-	}
 
 	// Chunk sizing.
-	exec("chunk-interval", setChunkIntervalStmt(table), policy.ChunkIntervalHours)
+	if err := execLifecycleStep(db, table, "chunk-interval", setChunkIntervalStmt(table), policy.ChunkIntervalHours); err != nil {
+		return err
+	}
 
 	// Compression: reconcile the policy (remove first so a changed window replaces it),
 	// then enable + (re-)add when compression is on. Compression is lossless, so a
 	// failed remove/add only leaves a stale window — best-effort is the right posture.
-	exec("compression-policy-remove", removeCompressionPolicyStmt(table))
-	if compressionEnabled {
-		exec("compression-enable", enableCompressionStmt(table))
-		exec("compression-policy-add", addCompressionPolicyStmt(table), compressAfterDays)
+	if err := execLifecycleStep(db, table, "compression-policy-remove", removeCompressionPolicyStmt(table)); err != nil {
+		return err
+	}
+	if compressAfterDays > 0 {
+		if err := execLifecycleStep(db, table, "compression-enable", enableCompressionStmt(table)); err != nil {
+			return err
+		}
+		if err := execLifecycleStep(db, table, "compression-policy-add", addCompressionPolicyStmt(table), compressAfterDays); err != nil {
+			return err
+		}
+	}
+	return applyRetention(db, table, policy.retentionDaysFor(table))
+}
+
+func execLifecycleStep(db *gorm.DB, table, step, stmt string, args ...interface{}) error {
+	ctx := db.Statement.Context
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := db.Exec(stmt, args...).Error
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if err != nil {
+		log.Error().Err(err).Str("hypertable", table).Str("step", step).
+			Msg("Failed to apply data-lifecycle policy statement; continuing.")
+	}
+	return nil
+}
+
+func applyRetention(db *gorm.DB, table string, days int) error {
+	if days > 0 {
+		if err := execLifecycleStep(db, table, "retention-policy-remove", removeRetentionPolicyStmt(table)); err != nil {
+			return err
+		}
+		return execLifecycleStep(db, table, "retention-policy-add", addRetentionPolicyStmt(table), days)
 	}
 
-	// Retention. Removing any existing policy converges the disable path and lets a
-	// changed window be re-added cleanly.
-	if retentionEnabled {
-		// Best-effort: the add re-establishes intent, and any lingering old policy is
-		// still retaining data, not destroying it beyond the operator's opt-in.
-		exec("retention-policy-remove", removeRetentionPolicyStmt(table))
-		exec("retention-policy-add", addRetentionPolicyStmt(table), retentionDays)
-		return nil
-	}
 	// Disable path: this is the one removal whose failure has irreversible
 	// consequences — a previously-added retention job would keep calling drop_chunks
 	// and deleting telemetry against the operator's explicit intent to stop. Fail
 	// closed. (When retention was never enabled, if_exists => true makes this a
 	// succeeding no-op, so fresh installs never fail here.)
-	if err := db.Exec(removeRetentionPolicyStmt(table)).Error; err != nil {
+	ctx := db.Statement.Context
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := db.Exec(removeRetentionPolicyStmt(table)).Error
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if err != nil {
 		return fmt.Errorf("remove retention policy on %q while retention is disabled "+
 			"(a previously-added policy may still be dropping data): %w", table, err)
 	}
@@ -501,20 +521,8 @@ func applyOne(db *gorm.DB, table string, policy DataLifecyclePolicy) error {
 func applyRollupRetention(db *gorm.DB, policy DataLifecyclePolicy) error {
 	days := policy.RollupRetentionDays()
 	for _, aggregate := range []string{RollupAggregate, RollupAggregate1h} {
-		if days > 0 {
-			exec := func(step, stmt string, args ...interface{}) {
-				if err := db.Exec(stmt, args...).Error; err != nil {
-					log.Error().Err(err).Str("hypertable", aggregate).Str("step", step).
-						Msg("Failed to apply data-lifecycle policy statement; continuing.")
-				}
-			}
-			exec("retention-policy-remove", removeRetentionPolicyStmt(aggregate))
-			exec("retention-policy-add", addRetentionPolicyStmt(aggregate), days)
-			continue
-		}
-		if err := db.Exec(removeRetentionPolicyStmt(aggregate)).Error; err != nil {
-			return fmt.Errorf("remove retention policy on %q while retention is disabled "+
-				"(a previously-added policy may still be dropping data): %w", aggregate, err)
+		if err := applyRetention(db, aggregate, days); err != nil {
+			return err
 		}
 	}
 	return nil

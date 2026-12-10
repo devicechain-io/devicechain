@@ -38,6 +38,48 @@ func TestRetentionReconcileHoldsLockAndPropagatesDisableFailure(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestLifecycleReconcileStopsOnLostLockContext(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stmt string
+	}{
+		{"hypertable", "set_chunk_time_interval"},
+		{"rollup", removeRetentionPolicyStmt(RollupAggregate)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := analyticsOwnershipDB(t)
+			key := rdb.AdvisoryLockKey(lifecycleLockName)
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_try_advisory_lock($1)")).
+				WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"acquired"}).AddRow(true))
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_advisory_unlock($1)")).
+				WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(true))
+
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			logs := logSink.Capture(t)
+			startedAfterLoss := 0
+			require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:lose-lifecycle-lock", func(tx *gorm.DB) {
+				if tx.Statement.Context.Err() != nil {
+					startedAfterLoss++
+					return
+				}
+				if strings.Contains(tx.Statement.SQL.String(), tc.stmt) {
+					cancel(rdb.ErrAdvisoryLockLost)
+					tx.AddError(context.Canceled)
+				}
+			}))
+			err := ApplyDataLifecyclePolicies(ctx, &rdb.RdbManager{Database: db.Session(&gorm.Session{DryRun: true})},
+				DataLifecyclePolicy{ChunkIntervalHours: 24, CompressAfterDays: 7, RetentionDays: 30, FailedEventRetentionDays: 7})
+			require.ErrorIs(t, context.Cause(ctx), rdb.ErrAdvisoryLockLost, "premise: cancellation was injected")
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, startedAfterLoss)
+			require.NotContains(t, logs.String(), "Failed to apply data-lifecycle policy statement")
+			require.NotContains(t, logs.String(), "Applied TimescaleDB data-lifecycle policies")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 // This models only job presence/window. The integration test checks the actual
 // Timescale catalog; this control can kill a missing disable Exec without a server.
 func TestRetentionJobTransitions(t *testing.T) {

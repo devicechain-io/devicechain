@@ -87,6 +87,41 @@ func TestIntegrationRetentionLifecycle(t *testing.T) {
 	apply()
 }
 
+func TestIntegrationLifecycleStopsWhenAdvisorySessionEnds(t *testing.T) {
+	mgr := newPostgresManager(t, "it_lifecycle_lock_lost")
+	pool, err := mgr.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(4)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	key := rdb.AdvisoryLockKey(lifecycleLockName)
+	var killed bool
+	steps := 0
+	require.NoError(t, mgr.Database.Callback().Raw().Before("gorm:raw").Register("test:end-lifecycle-lock-session", func(tx *gorm.DB) {
+		steps++
+		if steps != 1 {
+			return
+		}
+		err := pool.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks
+ WHERE locktype = 'advisory' AND granted AND objsubid = 1
+ AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+ AND classid::bigint = (($1::bigint >> 32) & 4294967295) AND objid::bigint = ($1::bigint & 4294967295)`,
+			key).Scan(&killed)
+		require.NoError(t, err)
+		require.True(t, killed)
+		<-tx.Statement.Context.Done()
+		require.ErrorIs(t, context.Cause(tx.Statement.Context), rdb.ErrAdvisoryLockLost)
+	}))
+	logs := logSink.Capture(t)
+	err = ApplyDataLifecyclePolicies(ctx, mgr, DataLifecyclePolicy{
+		ChunkIntervalHours: 24, CompressAfterDays: 7, RetentionDays: 30, FailedEventRetentionDays: 7,
+	})
+	require.ErrorIs(t, err, rdb.ErrAdvisoryLockLost)
+	require.Equal(t, 1, steps)
+	require.NotContains(t, logs.String(), "Failed to apply data-lifecycle policy statement")
+	require.NotContains(t, logs.String(), "Applied TimescaleDB data-lifecycle policies")
+}
+
 func TestIntegrationRetentionDisablePermissionDenied(t *testing.T) {
 	mgr := newPostgresManager(t, "it_retention_denied")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
