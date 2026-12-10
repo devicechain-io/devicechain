@@ -136,6 +136,8 @@ func TestABoundLinkIsOfAKindThePreviousReleaseRefuses(t *testing.T) {
 	require.NoError(t, json.Unmarshal(entry.Value(), &stored))
 	require.Equal(t, ssoKindBoundLink, stored.Kind)
 	require.False(t, previousReleaseCompletes(stored.Kind), "a pod of the previous release would complete this link unbound")
+	// Guards the stand-in itself: one that refused every kind would pass the line above.
+	require.True(t, previousReleaseCompletes(ssoKindLink), "control: the previous release completes its own links")
 
 	// A bound state is never taken for the previous release's: without its challenge it binds
 	// nothing, and completes in no browser.

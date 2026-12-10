@@ -571,9 +571,12 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 		if storeFailed {
 			log.Error().Err(err).Msg("Single sign-on could not read again the sign-in a link was written under; taking the link back.")
 		}
-		if _, derr := m.iam.DeleteIdentityLinkByID(ctx, link.ID); derr != nil {
+		// Not bound to the request: a browser that gives up now must not leave the link standing
+		// (or standing unjournalled) because its context was cancelled.
+		bg := context.WithoutCancel(ctx)
+		if _, derr := m.iam.DeleteIdentityLinkByID(bg, link.ID); derr != nil {
 			log.Error().Err(derr).Msg("Single sign-on could not take back a link whose sign-in could not be shown to be open.")
-			m.recordAuth(ctx, rdb.AuditOpIdentityLinked, id.Email, "")
+			m.recordAuth(bg, rdb.AuditOpIdentityLinked, id.Email, "")
 			return finish(SsoOutcomeServerError, c.Email, nil)
 		}
 		if storeFailed {

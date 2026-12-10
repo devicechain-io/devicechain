@@ -84,7 +84,7 @@ func TestAConnectionStoreFailureSpendsNoState(t *testing.T) {
 
 	state, code := e.op.authorize(b.AuthorizationURL, "sub-pat", linkedEmail)
 	l := e.callbackIn(t, b.Cookie, "acme-idp", url.Values{"state": {state}, "code": {code}})
-	require.Equal(t, http.StatusBadRequest, l.Status)
+	require.Equal(t, http.StatusServiceUnavailable, l.Status, "a store failure told the browser to start again")
 	require.Equal(t, 1, e.metrics.count("unknown", SsoOutcomeServerError), "a store failure is the server's, not an invalid state")
 	require.Zero(t, e.metrics.count("unknown", SsoOutcomeStateInvalid))
 	require.Len(t, stateKeys(t, e.m.ssoStateKV), 1, "a store failure spent the state")
@@ -313,7 +313,7 @@ func TestAStepUpsRecoveryCodeIsJournalled(t *testing.T) {
 		Where("operation = ?", rdb.AuditOpMfaRecoveryCodeUsed).Order("id").Find(&rows).Error)
 	require.Len(t, rows, int(before)+1, "the step-up's recovery code was not journalled")
 	require.Equal(t, linkedEmail, rows[len(rows)-1].Actor)
-	require.Equal(t, mfaReauthLabelRecovery, rows[len(rows)-1].EntityLabel)
+	require.Equal(t, "reauth", rows[len(rows)-1].EntityLabel)
 }
 
 // A factor removed between the step-up finding it and checking the code leaves the password as
@@ -374,4 +374,29 @@ func TestAWrongBrowserReturnTheStoreCannotMarkIsStillJournalled(t *testing.T) {
 	e.m.ssoStateKV = state
 	l = e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
 	require.True(t, l.Linked, "the beginning browser still links: %+v", l)
+}
+
+// A browser that gives up (its request context cancelled) just after the link is written does
+// not leave standing a link whose sign-in ended: the take-back is not bound to the request.
+func TestALinksTakeBackOutlivesTheRequest(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	b, err := e.beginLink(context.Background(), token, SsoLinkReauth{})
+	require.NoError(t, err)
+	sessions := e.m.refreshKV
+	fired := e.stageAfterLink(t, func() error {
+		for _, k := range sessionKeysFor(t, sessions, linkedEmail) {
+			require.NoError(t, sessions.Delete(k))
+		}
+		cancel()
+		return nil
+	})
+	state, code := e.op.authorize(b.AuthorizationURL, "sub-pat", linkedEmail)
+	res := e.m.HandleSsoCallback(ctx, "acme-idp", url.Values{"state": {state}, "code": {code}}, b.Cookie.Value)
+	require.True(t, fired.Load(), "the sign-out was never staged")
+	require.Equal(t, SsoOutcomeRefusedLinkSession, res.Outcome)
+	require.Nil(t, e.linkOf(t, linkedEmail), "a cancelled request left the link standing")
 }
