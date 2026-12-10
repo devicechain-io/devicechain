@@ -43,6 +43,15 @@ func mfaFailuresOutstanding(tx *gorm.DB, factors []MfaFactor) (bool, error) {
 	return false, nil
 }
 
+// lockIdentityRow takes an identity's row FOR UPDATE. Every transaction that writes both an
+// identity and its second factor takes the identity FIRST, then the factor -- delete, enrolment,
+// confirmation, reset and disable alike -- so no two of them wait on each other in opposite
+// orders.
+func lockIdentityRow(tx *gorm.DB, identityID uint) error {
+	var held []Identity
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", identityID).Find(&held).Error
+}
+
 // ResetMfa is the operator's removal of an identity's second factor, in ONE transaction: the
 // factors, recovery codes and sealed seeds go, the session epoch rotates (which kills every
 // outstanding sign-in challenge and session), and, when newPasswordHash is not empty, the
@@ -51,11 +60,14 @@ func mfaFailuresOutstanding(tx *gorm.DB, factors []MfaFactor) (bool, error) {
 // While the active factor has failures outstanding (MfaFailuresOutstanding) a reset without a
 // new password is refused with ErrMfaResetNeedsPassword and NOTHING changes: the failures are
 // evidence the password is in use by someone else. The factor row is locked first, as every
-// attempt locks it, so a failure cannot slip in between the check and the removal. An identity
-// with no factor is ErrMfaFactorNotFound.
+// attempt locks it, so a failure cannot slip in between the check and the removal; the identity
+// row is locked before it (lockIdentityRow). An identity with no factor is ErrMfaFactorNotFound.
 func (s *Store) ResetMfa(ctx context.Context, store secrets.SecretStore, id *Identity, newPasswordHash string) error {
 	epoch := NewSessionEpoch()
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockIdentityRow(tx, id.ID); err != nil {
+			return err
+		}
 		var factors []MfaFactor
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("identity_id = ?", id.ID).Find(&factors).Error; err != nil {
@@ -115,6 +127,9 @@ func (s *Store) RecordAuth(ctx context.Context, operation, actor, tenant, label 
 func (s *Store) DisableMfa(ctx context.Context, store secrets.SecretStore, id *Identity) error {
 	epoch := NewSessionEpoch()
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockIdentityRow(tx, id.ID); err != nil {
+			return err
+		}
 		removed, err := removeMfaIn(ctx, tx, store, id.ID)
 		if err != nil {
 			return err

@@ -7,10 +7,13 @@ package iam
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -31,6 +34,7 @@ func TestSsoPgSelfServiceLinkWaitsForAResetInFlight(t *testing.T) {
 			Subject: "sub-new", CreatedBy: "test"}, before, true)
 	})
 	requireWaiting(t, done, "the link")
+	requireLockWaiter(t, f.db)
 	require.NoError(t, x.Commit().Error)
 	require.ErrorIs(t, receive(t, done), ErrLinkSessionEnded)
 	var n int64
@@ -51,6 +55,7 @@ func TestSsoPgAResetWaitsForASelfServiceLinkInFlight(t *testing.T) {
 		return f.db.Model(&Identity{}).Where("id = ?", f.id.ID).Update("session_epoch", "reset-after").Error
 	})
 	requireWaiting(t, done, "the reset")
+	requireLockWaiter(t, f.db)
 	require.NoError(t, y.Commit().Error)
 	require.NoError(t, receive(t, done))
 }
@@ -75,6 +80,7 @@ func TestMfaPgConfirmationTakesTheIdentityBeforeTheFactor(t *testing.T) {
 		return s.ConfirmMfaEnrollmentRotating(ctx, store, id, stepVerify(0, false), nil, time.Now())
 	})
 	requireWaiting(t, done, "the confirmation")
+	requireLockWaiter(t, db)
 	var factors []MfaFactor
 	require.NoError(t, x.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
 		Where("identity_id = ?", id.ID).Find(&factors).Error,
@@ -82,4 +88,55 @@ func TestMfaPgConfirmationTakesTheIdentityBeforeTheFactor(t *testing.T) {
 	require.Len(t, factors, 1)
 	require.NoError(t, x.Rollback().Error)
 	require.ErrorIs(t, receive(t, done), ErrMfaCodeInvalid)
+}
+
+// An operator's reset and a person's own disable take the identity row before the factor too:
+// with the identity held, each waits WITHOUT holding the factor.
+func TestMfaPgResetAndDisableTakeTheIdentityBeforeTheFactor(t *testing.T) {
+	for name, remove := range map[string]func(s *Store, store secrets.SecretStore, id *Identity) error{
+		"operator reset": func(s *Store, store secrets.SecretStore, id *Identity) error {
+			return s.ResetMfa(context.Background(), store, id, "")
+		},
+		"own disable": func(s *Store, store secrets.SecretStore, id *Identity) error {
+			return s.DisableMfa(context.Background(), store, id)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, store := newMfaPostgres(t)
+			id, _ := pgFactor(t, s, store, "lock-order-"+strings.ReplaceAll(name, " ", "-")+"@example.com")
+			db := s.sys(context.Background())
+			x := db.Begin()
+			require.NoError(t, x.Error)
+			var held []Identity
+			require.NoError(t, x.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", id.ID).Find(&held).Error)
+			done := async(func() error { return remove(s, store, id) })
+			requireWaiting(t, done, name)
+			requireLockWaiter(t, db)
+			var factors []MfaFactor
+			require.NoError(t, x.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+				Where("identity_id = ?", id.ID).Find(&factors).Error,
+				"the waiting %s holds the factor: a transaction holding the identity would deadlock on it", name)
+			require.NoError(t, x.Rollback().Error)
+			require.NoError(t, receive(t, done))
+		})
+	}
+}
+
+// requireLockWaiter asserts that some session of this database is waiting on a lock right now,
+// so a "the other side waited" test is about a lock and not about timing.
+func requireLockWaiter(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n).Error)
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no session is waiting on a lock: the other side is not blocked by the one held")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

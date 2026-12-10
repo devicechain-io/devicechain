@@ -136,6 +136,9 @@ type ssoState struct {
 	// StepUp records that the begin of a link re-checked the password (and the second factor,
 	// when enrolled). An identity whose password came from an invitation links only with it.
 	StepUp bool `json:"step_up,omitempty"`
+	// BrowserRefused records that a return of this link in the wrong browser was journalled,
+	// so a replay of its address is counted but not journalled again.
+	BrowserRefused bool `json:"browser_refused,omitempty"`
 	// Authorize is the pending OAuth authorization request (authorize kind), held HERE so it
 	// never travels through the provider or comes back from the browser.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
@@ -556,7 +559,22 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// provider's code is redeemed: a begun link's address followed in another browser (sent to
 	// a victim, say, who is signed in at the provider) has nothing to bind.
 	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
-		return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
+		// The state stays, so its address could be replayed in the wrong browser until it
+		// expires: the refusal is counted every time but journalled once per state, marked on
+		// the state itself (a compare-and-set, so of racing refusals one journals).
+		if !st.BrowserRefused {
+			st.BrowserRefused = true
+			if b, err := json.Marshal(st); err == nil {
+				if _, err := m.ssoStateKV.Update(entry.Key(), b, entry.Revision()); err == nil {
+					return finish(SsoOutcomeRefusedLinkBrowser, "", url.Values{"error": {linkErrorBrowser}})
+				}
+			}
+		}
+		m.countSso(conn.Token, SsoOutcomeRefusedLinkBrowser)
+		return SsoCallbackResult{
+			Location: withQuery(returnTo, url.Values{"error": {linkErrorBrowser}}),
+			Outcome:  SsoOutcomeRefusedLinkBrowser,
+		}
 	}
 	// Single use from here: of two returns racing with the same state, one consumes it.
 	if consumed, err := consumeEntry(m.ssoStateKV, entry); err != nil {

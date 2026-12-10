@@ -521,6 +521,17 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 		log.Error().Err(err).Msg("Single sign-on could not record a link.")
 		return finish(SsoOutcomeServerError, c.Email, nil)
 	}
+	// Signing out of that one session ends it without rotating the epoch, so the link's
+	// transaction cannot see it: the session is read again now the link is written, and a link
+	// whose session ended meanwhile is taken back. A sign-out after this read comes after the
+	// link, as it would after a link completed a moment earlier.
+	if rec, err := m.loadSession(st.LinkSession, st.LinkEmail); err != nil || rec.Method != SessionMethodPassword {
+		if _, derr := m.iam.DeleteIdentityLink(ctx, id.ID, conn.ID); derr != nil {
+			log.Error().Err(derr).Msg("Single sign-on could not take back a link whose sign-in ended as it was written.")
+			return finish(SsoOutcomeServerError, c.Email, nil)
+		}
+		return finish(SsoOutcomeRefusedLinkSession, c.Email, nil)
+	}
 	m.recordAuth(ctx, rdb.AuditOpIdentityLinked, id.Email, "")
 	m.countSso(conn.Token, SsoOutcomeLinked)
 	return SsoCallbackResult{Location: withQuery(returnTo, url.Values{"linked": {"1"}}), Outcome: SsoOutcomeLinked}

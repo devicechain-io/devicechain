@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
 	"github.com/devicechain-io/dc-user-management/iam"
 	nats "github.com/nats-io/nats.go"
@@ -468,6 +469,57 @@ func TestALinkIsNotWrittenAfterItsSignInEnded(t *testing.T) {
 			require.True(t, fired.Load(), "the reset was never staged")
 			e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkSession)
 			require.Nil(t, e.linkOf(t, linkedEmail), "a link was written after its sign-in ended")
+		})
+	}
+}
+
+// A wrong-browser return leaves the state, so its address can be replayed until the state
+// expires: every refusal is counted, but only the first is journalled.
+func TestAReplayedWrongBrowserReturnIsJournalledOnce(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+	require.NoError(t, err)
+	before := e.auditCount(t, rdb.AuditOpSsoRefused)
+	for i := 0; i < 3; i++ {
+		l := e.linkReturn(t, b, nil, "sub-pat", linkedEmail)
+		require.Equal(t, "link_browser_mismatch", l.Error)
+	}
+	require.Equal(t, 3, e.metrics.count("acme-idp", SsoOutcomeRefusedLinkBrowser), "every refusal is counted")
+	require.Equal(t, before+1, e.auditCount(t, rdb.AuditOpSsoRefused), "a replayed refusal was journalled again")
+	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+	require.True(t, l.Linked, "the beginning browser still links: %+v", l)
+}
+
+// Signing out of the one session that began a link ends it without rotating the epoch; a link
+// written as that happens is taken back rather than outliving the sign-in.
+func TestALinkWhoseSessionEndedAsItWasWrittenIsTakenBack(t *testing.T) {
+	for name, signOut := range map[string]bool{"control": false, "signed out meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			ctx := context.Background()
+			e.createMember(t, linkedEmail, "pw-1")
+			token := e.passwordSignIn(t, linkedEmail, "pw-1")
+			b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+			require.NoError(t, err)
+			var fired *atomic.Bool
+			if signOut {
+				fired = inTxOnLockedRead(t, e.db(), "test:sign-out-during-link", "iam_identities", func(*gorm.DB) {
+					for _, k := range sessionKeysFor(t, e.m.refreshKV, linkedEmail) {
+						require.NoError(t, e.m.refreshKV.Delete(k))
+					}
+				})
+			}
+			l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+			if !signOut {
+				require.True(t, l.Linked, "control: %+v", l)
+				return
+			}
+			require.True(t, fired.Load(), "the sign-out was never staged")
+			e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkSession)
+			require.Nil(t, e.linkOf(t, linkedEmail), "a link outlived the sign-in that began it")
 		})
 	}
 }
