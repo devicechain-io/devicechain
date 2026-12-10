@@ -4,6 +4,7 @@
 package approval
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -97,7 +98,7 @@ func approvalBy(principal, sid string, d time.Duration) Approval {
 
 // allYes answers every approval and condition of env as standing, observed at obs.
 func allYes(env Envelope, obs time.Time, lease time.Time) Answers {
-	a := Answers{Approvers: map[ApproverKey]Truth{}, Grantee: Yes, FenceOpen: Yes,
+	a := Answers{Approvers: map[ApproverKey]Truth{}, Grantee: Yes, FenceOpen: Yes, TargetsInScope: Yes,
 		Conditions: map[string]ConditionAnswer{}, LeaseDeadline: lease}
 	for _, ap := range env.Approvals {
 		a.Approvers[ApproverKey{ap.Principal, ap.Sid}] = Yes
@@ -108,7 +109,30 @@ func allYes(env Envelope, obs time.Time, lease time.Time) Answers {
 	return a
 }
 
+// evaluate stamps every approval that names no terms digest with the digest of env's terms, as an
+// area does when it records an approval, then evaluates.
+func evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
+	if d, err := Digest(env.Terms); err == nil {
+		env.Approvals = append([]Approval(nil), env.Approvals...)
+		for i := range env.Approvals {
+			if env.Approvals[i].TermsDigest == "" {
+				env.Approvals[i].TermsDigest = d
+			}
+		}
+	}
+	return Evaluate(env, req, ans, now)
+}
+
+func devices(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("d%03d", i)
+	}
+	return out
+}
+
 func stepRequest() Request {
 	return Request{EffectKind: "instance.upgrade", OriginClass: control.ClassManual, Lines: 1,
-		Values: map[string]string{"release": "1.16.0"}, OpenOperations: 1}
+		Targets: []string{"instance/prod-1"},
+		Values:  map[string]string{"release": "1.16.0"}, OpenOperations: 1}
 }

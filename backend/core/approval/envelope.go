@@ -170,7 +170,9 @@ type Subject struct {
 	Digest string `json:"digest"`
 }
 
-// Proposer is who asked. Principal is the sign-in name, as everywhere.
+// Proposer is who asked. Principal is the sign-in name, as everywhere, in user-management's
+// canonical spelling: Validate refuses a spelling it can tell is not canonical, because two
+// spellings of one person would let the proposer count as an independent approver.
 type Proposer struct {
 	Principal string        `json:"principal"`
 	Class     ProposerClass `json:"class"`
@@ -264,7 +266,10 @@ type Approval struct {
 	Principal string        `json:"principal"`
 	Class     ProposerClass `json:"class"`
 	// Sid is the sign-in the approval was given from. An approval without one never counts.
-	Sid         string     `json:"sid"`
+	Sid string `json:"sid"`
+	// TermsDigest is the Digest of the terms approved. An approval counts only for those exact
+	// terms, so changing any term leaves every earlier approval behind.
+	TermsDigest string     `json:"termsDigest"`
 	Incarnation string     `json:"incarnation"`
 	StepUpAt    *time.Time `json:"stepUpAt"`
 	At          time.Time  `json:"at"`

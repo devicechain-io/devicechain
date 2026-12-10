@@ -5,6 +5,7 @@ package approval
 
 import (
 	"math/big"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
 )
@@ -179,10 +180,10 @@ func compareValues(approved, requested map[string]ValueBound, requestedPoints []
 }
 
 func compareBound(approved, requested ValueBound) Change {
-	if (approved.Enum != nil) != (requested.Enum != nil) {
+	if (len(approved.Enum) > 0) != (len(requested.Enum) > 0) {
 		return ledger.PolicyIncomparable
 	}
-	if approved.Enum != nil {
+	if len(approved.Enum) > 0 {
 		return compareSubset(approved.Enum, requested.Enum)
 	}
 	alo, ahi, err1 := approved.rangeRats()
@@ -233,15 +234,29 @@ func compareRate(approved, requested *Rate) Change {
 	)
 }
 
-// compareExpiry: ending earlier, or starting later, is NARROWER.
+// compareExpiry: ending earlier, starting later, closing the approval window earlier, or a later
+// request time (which delays the cooling-off) is NARROWER.
 func compareExpiry(approved, requested Expiry) Change {
-	end := ledger.PolicySame
+	return combine(
+		compareTime(approved.ExpiresAt, requested.ExpiresAt),
+		compareTime(approved.ApproveBy, requested.ApproveBy),
+		invert(compareTime(approved.RequestedAt, requested.RequestedAt)),
+		compareStart(approved, requested),
+	)
+}
+
+// compareTime relates two end times: an earlier end is NARROWER.
+func compareTime(approved, requested time.Time) Change {
 	switch {
-	case requested.ExpiresAt.Before(approved.ExpiresAt):
-		end = ledger.PolicyNarrower
-	case requested.ExpiresAt.After(approved.ExpiresAt):
-		end = ledger.PolicyWider
+	case requested.Before(approved):
+		return ledger.PolicyNarrower
+	case requested.After(approved):
+		return ledger.PolicyWider
 	}
+	return ledger.PolicySame
+}
+
+func compareStart(approved, requested Expiry) Change {
 	start := ledger.PolicySame
 	switch {
 	case approved.NotBefore == nil && requested.NotBefore == nil:
@@ -254,7 +269,7 @@ func compareExpiry(approved, requested Expiry) Change {
 	case requested.NotBefore.Before(*approved.NotBefore):
 		start = ledger.PolicyWider
 	}
-	return combine(end, start)
+	return start
 }
 
 // compareApprovers: more approvers, more authorities, a younger step-up or no self-approval is

@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-microservice/control"
 )
@@ -31,6 +35,10 @@ const (
 	CoolingOff = time.Hour
 	// MaxRequired is the most approvers any envelope requires.
 	MaxRequired = 2
+	// MaxEvidenceAge is the oldest evidence any condition may accept.
+	MaxEvidenceAge = 24 * time.Hour
+	// MaxRatePeriod is the longest rate period.
+	MaxRatePeriod = 366 * 24 * time.Hour
 )
 
 // Code is a platform-authored reason. Codes are stable spellings, never free text.
@@ -83,7 +91,8 @@ func RequiredFloor(t Terms) int {
 	if t.Impact == ImpactDestructive {
 		return 2
 	}
-	if c, _ := t.Kind.Consumption(); c == Standing && t.Scope.MaxDevices > RolloutTwoPersonOver {
+	if c, _ := t.Kind.Consumption(); c == Standing &&
+		(t.Scope.MaxDevices > RolloutTwoPersonOver || t.Scope.Count > RolloutTwoPersonOver) {
 		return 2
 	}
 	return 1
@@ -120,6 +129,9 @@ func Validate(t Terms) error {
 	if !ok {
 		return invalid("unknown kind %q", t.Kind)
 	}
+	if bad := invalidUTF8(reflect.ValueOf(t)); bad != "" {
+		return invalid("%s is not valid UTF-8", bad)
+	}
 	switch {
 	case t.Token == "", t.Tenant == "", t.Area == "":
 		return invalid("token, tenant and area are required")
@@ -127,8 +139,8 @@ func Validate(t Terms) error {
 		return invalid("version must be at least 1")
 	case t.Subject.Ref == "" || t.Subject.Digest == "":
 		return invalid("the subject needs a reference and a digest")
-	case t.Proposer.Principal == "" || !t.Proposer.Class.valid():
-		return invalid("the proposer needs a principal and a known class")
+	case !canonicalPrincipal(t.Proposer.Principal) || !t.Proposer.Class.valid():
+		return invalid("the proposer needs a canonically spelled principal and a known class")
 	case t.Impact.rank() == 0:
 		return invalid("unknown impact %q", t.Impact)
 	case !t.OriginClassMax.Valid():
@@ -151,8 +163,8 @@ func Validate(t Terms) error {
 		return invalid("a STANDING envelope needs a rate")
 	case consumption == OneTime && t.Rate != nil:
 		return invalid("a ONE_TIME envelope carries no rate")
-	case t.Rate != nil && t.Rate.PeriodSeconds < 1:
-		return invalid("the rate period must be positive")
+	case t.Rate != nil && (t.Rate.PeriodSeconds < 1 || t.Rate.PeriodSeconds > seconds(MaxRatePeriod)):
+		return invalid("the rate period must be positive and at most %s", MaxRatePeriod)
 	}
 	if t.Rate != nil {
 		for _, l := range []*int64{t.Rate.MaxLinesPerPeriod, t.Rate.MaxOperationsPerPeriod, t.Rate.MaxActuationsPerDevicePerDay} {
@@ -169,8 +181,8 @@ func Validate(t Terms) error {
 	}
 	seen := map[string]bool{}
 	for _, c := range t.Conditions {
-		if c.Name == "" || c.MaxAgeSeconds < 1 || seen[c.Name] {
-			return invalid("each condition needs a unique name and a positive evidence age")
+		if c.Name == "" || c.MaxAgeSeconds < 1 || c.MaxAgeSeconds > seconds(MaxEvidenceAge) || seen[c.Name] {
+			return invalid("each condition needs a unique name and an evidence age of at most %s", MaxEvidenceAge)
 		}
 		seen[c.Name] = true
 	}
@@ -220,11 +232,11 @@ func validateBounds(b Bounds, points []string) error {
 			return invalid("a value bound names %q, which is not a scope point", point)
 		}
 		hasRange := vb.Min != nil || vb.Max != nil
-		if hasRange == (vb.Enum != nil) {
-			return invalid("the bound on %q must be exactly one of a range or an enum", point)
+		if hasRange == (len(vb.Enum) > 0) {
+			return invalid("the bound on %q must be exactly one of a range or a non-empty enum", point)
 		}
-		if vb.Enum != nil && (len(vb.Enum) == 0 || !isSet(vb.Enum)) {
-			return invalid("the enum on %q must be a non-empty set", point)
+		if !isSet(vb.Enum) {
+			return invalid("the enum on %q must be a set", point)
 		}
 		lo, hi, err := vb.rangeRats()
 		if err != nil {
@@ -265,7 +277,7 @@ func validateApprovers(t Terms) error {
 		return invalid("approvers need a set of authorities")
 	case a.StepUpMaxAgeSeconds < 1:
 		return invalid("the step-up age must be positive")
-	case time.Duration(a.StepUpMaxAgeSeconds)*time.Second > StepUpCeiling(t.Kind):
+	case a.StepUpMaxAgeSeconds > seconds(StepUpCeiling(t.Kind)):
 		return belowFloor("a %s approval may rest on a second factor at most %s old", t.Kind, StepUpCeiling(t.Kind))
 	}
 	switch a.SelfRule {
@@ -314,6 +326,67 @@ func parseDecimal(s string) (*big.Rat, error) {
 		return nil, fmt.Errorf("%q is not a plain decimal", s)
 	}
 	return r, nil
+}
+
+// seconds is d in whole seconds, for comparing a stored seconds count with a limit without
+// multiplying the stored count, which could overflow.
+func seconds(d time.Duration) int64 { return int64(d / time.Second) }
+
+// canonicalPrincipal reports whether p could be user-management's canonical spelling of a sign-in
+// name: non-empty, trimmed, no upper-case letter, and an ASCII domain (user-management stores the
+// IDNA form). It cannot prove p canonical; it refuses the spellings it can tell are not.
+func canonicalPrincipal(p string) bool {
+	if p == "" || p != strings.TrimSpace(p) || p != strings.ToLower(p) || !utf8.ValidString(p) {
+		return false
+	}
+	if at := strings.LastIndex(p, "@"); at >= 0 {
+		for _, r := range p[at+1:] {
+			if r > unicode.MaxASCII {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// invalidUTF8 names the first string in v that is not valid UTF-8, or returns "". The canonical
+// JSON replaces invalid bytes, so two different strings would otherwise share a digest.
+func invalidUTF8(v reflect.Value) string {
+	switch v.Kind() {
+	case reflect.String:
+		if !utf8.ValidString(v.String()) {
+			return fmt.Sprintf("%q", v.String())
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return invalidUTF8(v.Elem())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				if bad := invalidUTF8(v.Field(i)); bad != "" {
+					return bad
+				}
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if bad := invalidUTF8(v.Index(i)); bad != "" {
+				return bad
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if bad := invalidUTF8(iter.Key()); bad != "" {
+				return bad
+			}
+			if bad := invalidUTF8(iter.Value()); bad != "" {
+				return bad
+			}
+		}
+	}
+	return ""
 }
 
 func isSet(xs []string) bool {

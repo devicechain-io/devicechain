@@ -83,7 +83,10 @@ func TestPinnedCanonicalForm(t *testing.T) {
 
 // Every digest-covered field moves the digest.
 func TestDigestCoversEveryField(t *testing.T) {
-	base := mustDigest(t, intentTerms())
+	// Two approvers in the base, so the impact edit moves impact alone.
+	baseTerms := intentTerms()
+	baseTerms.Approvers.Required = 2
+	base := mustDigest(t, baseTerms)
 	edits := map[string]func(*Terms){
 		"token":           func(x *Terms) { x.Token = "env-2" },
 		"tenant":          func(x *Terms) { x.Tenant = "provider-b" },
@@ -92,7 +95,7 @@ func TestDigestCoversEveryField(t *testing.T) {
 		"subject ref":     func(x *Terms) { x.Subject.Ref = "lights@5" },
 		"subject digest":  func(x *Terms) { x.Subject.Digest = "sha256:ce" },
 		"proposer":        func(x *Terms) { x.Proposer.Principal = "bob@example.com" },
-		"impact":          func(x *Terms) { x.Impact, x.Approvers.Required = ImpactDestructive, 2 },
+		"impact":          func(x *Terms) { x.Impact = ImpactDestructive },
 		"origin class":    func(x *Terms) { x.OriginClassMax = control.ClassManual },
 		"target":          func(x *Terms) { x.Scope.Target.Ref = "lobby@4" },
 		"member digest":   func(x *Terms) { x.Scope.Target.MemberDigest = "sha256:de" },
@@ -111,10 +114,10 @@ func TestDigestCoversEveryField(t *testing.T) {
 		"approve by":      func(x *Terms) { x.Expiry.ApproveBy = t0.Add(time.Hour) },
 		"not before":      func(x *Terms) { x.Expiry.NotBefore = at(time.Hour) },
 		"expires at":      func(x *Terms) { x.Expiry.ExpiresAt = x.Expiry.ExpiresAt.Add(-time.Second) },
-		"required":        func(x *Terms) { x.Approvers.Required = 2 },
+		"required":        func(x *Terms) { x.Approvers.Required = 1 },
 		"authorities":     func(x *Terms) { x.Approvers.Authorities = []string{"intent:approve", "x"} },
 		"step-up":         func(x *Terms) { x.Approvers.StepUpMaxAgeSeconds = 899 },
-		"self rule":       func(x *Terms) { x.Approvers.SelfRule = SelfSoleAdminCoolingOff },
+		"self rule":       func(x *Terms) { x.Approvers.SelfRule, x.Approvers.Required = SelfSoleAdminCoolingOff, 1 },
 		"policy":          func(x *Terms) { x.Approvers.Policy.Version = "2" },
 		"conditions":      func(x *Terms) { x.Conditions[0].MaxAgeSeconds = 59 },
 		"evidence":        func(x *Terms) { x.Evidence.Required = []string{"plan", "shadow"} },
@@ -122,6 +125,7 @@ func TestDigestCoversEveryField(t *testing.T) {
 	}
 	for name, edit := range edits {
 		x := intentTerms()
+		x.Approvers.Required = 2
 		edit(&x)
 		if got := mustDigest(t, x); got == base {
 			t.Errorf("%s: the digest did not move", name)

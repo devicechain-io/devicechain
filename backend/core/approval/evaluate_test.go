@@ -29,21 +29,21 @@ func TestEvaluateAdmitsWithTheEarliestDeadline(t *testing.T) {
 	obs := now.Add(-10 * time.Second)
 
 	ans := allYes(env, obs, now.Add(5*time.Second))
-	d := Evaluate(env, stepRequest(), ans, now)
+	d := evaluate(env, stepRequest(), ans, now)
 	expect(t, d, Admit, "")
 	if !d.Deadline.Equal(now.Add(5 * time.Second)) {
 		t.Fatalf("deadline %s: the lease is the earliest bound", d.Deadline)
 	}
 
 	ans.LeaseDeadline = now.Add(time.Hour)
-	d = Evaluate(env, stepRequest(), ans, now)
+	d = evaluate(env, stepRequest(), ans, now)
 	if want := obs.Add(60 * time.Second); !d.Deadline.Equal(want) {
 		t.Fatalf("deadline %s, want the condition's evidence age %s", d.Deadline, want)
 	}
 
 	ans.Conditions = nil
 	env.Terms.Conditions = nil
-	d = Evaluate(env, stepRequest(), ans, now)
+	d = evaluate(env, stepRequest(), ans, now)
 	if want := t0.Add(2*time.Minute + ExecutorStepApprovalLife); !d.Deadline.Equal(want) {
 		t.Fatalf("deadline %s, want the step approval's life %s", d.Deadline, want)
 	}
@@ -53,7 +53,7 @@ func TestEvaluateAdmitsWithTheEarliestDeadline(t *testing.T) {
 		Approvals: []Approval{approvalBy("bob@example.com", "s-bob", 2*time.Minute)}}
 	intent.Terms.Conditions = nil
 	ans = allYes(intent, obs, t0.Add(60*24*time.Hour))
-	d = Evaluate(intent, intentRequest(), ans, now)
+	d = evaluate(intent, intentRequest(), ans, now)
 	expect(t, d, Admit, "")
 	if !d.Deadline.Equal(intent.Terms.Expiry.ExpiresAt) {
 		t.Fatalf("deadline %s, want the envelope's expiry", d.Deadline)
@@ -62,8 +62,8 @@ func TestEvaluateAdmitsWithTheEarliestDeadline(t *testing.T) {
 
 func intentRequest() Request {
 	return Request{EffectKind: "config.set", OriginClass: control.ClassSchedule, Lines: 50, Devices: 50,
-		Values: map[string]string{"brightness": "80.5", "mode": "night"}, OpenOperations: 2,
-		Usage: Usage{LinesThisPeriod: 500, OperationsThisPeriod: 10}}
+		Targets: devices(50), Values: map[string]string{"brightness": "80.5", "mode": "night"}, OpenOperations: 2,
+		Usage: Usage{LinesThisPeriod: 500, OperationsThisPeriod: 10, MaxActuationsOnDevice: 1}}
 }
 
 // A missing answer is a hold, never a pass; a definite no refuses.
@@ -89,7 +89,24 @@ func TestEvaluateAnswers(t *testing.T) {
 		}, Hold, CodeConditionStale},
 		{"condition false", func(_ *Envelope, a *Answers) {
 			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now}
-		}, Hold, CodeConditionUnmet},
+		}, Refuse, CodeConditionUnmet},
+		{"condition dated in the future", func(_ *Envelope, a *Answers) {
+			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: Yes, ObservedAt: now.Add(time.Second)}
+		}, Hold, CodeConditionStale},
+		{"condition answered out of range", func(_ *Envelope, a *Answers) {
+			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: Truth(99), ObservedAt: now}
+		}, Hold, CodeConditionStale},
+		{"grantee answered out of range", func(_ *Envelope, a *Answers) { a.Grantee = Truth(99) }, Hold, CodeAuthorityUnavailable},
+		{"approver answered out of range", func(_ *Envelope, a *Answers) { a.Approvers[bob] = Truth(99) }, Hold, CodeAuthorityUnavailable},
+		{"agent with the fence answered out of range", func(e *Envelope, a *Answers) {
+			agentTerms(&e.Terms)
+			a.FenceOpen = Truth(99)
+		}, Hold, CodeAuthorityUnavailable},
+		{"a definite no is not hidden by a missing answer", func(e *Envelope, a *Answers) {
+			agentTerms(&e.Terms)
+			a.FenceOpen = Unknown
+			a.Grantee = No
+		}, Refuse, CodeAuthorityRevoked},
 		{"no lease deadline", func(_ *Envelope, a *Answers) { a.LeaseDeadline = time.Time{} }, Hold, CodeAuthorityUnavailable},
 		{"lease already past", func(_ *Envelope, a *Answers) { a.LeaseDeadline = now }, Hold, CodeAuthorityUnavailable},
 		{"agent with the fence closed", func(e *Envelope, a *Answers) {
@@ -116,7 +133,11 @@ func TestEvaluateAnswers(t *testing.T) {
 			env := approvedStep()
 			ans := allYes(env, now, now.Add(5*time.Second))
 			c.edit(&env, &ans)
-			expect(t, Evaluate(env, stepRequest(), ans, now), c.outcome, c.code)
+			req := stepRequest()
+			if env.Terms.Proposer.Class == ProposerAgent {
+				req.OriginClass = control.ClassOptimization
+			}
+			expect(t, evaluate(env, req, ans, now), c.outcome, c.code)
 		})
 	}
 }
@@ -149,18 +170,18 @@ func TestEvaluateBounds(t *testing.T) {
 	env := Envelope{Terms: intentTerms(), State: StateActive,
 		Approvals: []Approval{approvalBy("bob@example.com", "s-bob", 2*time.Minute)}}
 	ans := allYes(env, now, now.Add(5*time.Second))
-	expect(t, Evaluate(env, intentRequest(), ans, now), Admit, "")
+	expect(t, evaluate(env, intentRequest(), ans, now), Admit, "")
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
 			req := intentRequest()
 			edit(&req)
-			expect(t, Evaluate(env, req, ans, now), Refuse, CodeOutsideEnvelope)
+			expect(t, evaluate(env, req, ans, now), Refuse, CodeOutsideEnvelope)
 		})
 	}
 	// The edges are inside.
 	req := intentRequest()
 	req.Values["brightness"] = "0"
-	expect(t, Evaluate(env, req, ans, now), Admit, "")
+	expect(t, evaluate(env, req, ans, now), Admit, "")
 }
 
 // Only people, bound to a sign-in, with a fresh second factor, inside the window, count; a
@@ -197,7 +218,7 @@ func TestEvaluateCountsApprovals(t *testing.T) {
 			if !c.count {
 				want, code = Refuse, CodeNotApproved
 			}
-			expect(t, Evaluate(env, stepRequest(), ans, now), want, code)
+			expect(t, evaluate(env, stepRequest(), ans, now), want, code)
 		})
 	}
 
@@ -207,15 +228,15 @@ func TestEvaluateCountsApprovals(t *testing.T) {
 	env.Terms.Conditions = nil
 	env.Approvals = []Approval{approvalBy("bob@example.com", "s1", time.Minute), approvalBy("bob@example.com", "s2", 2*time.Minute)}
 	ans := allYes(env, now, now.Add(time.Second))
-	expect(t, Evaluate(env, stepRequest(), ans, now), Refuse, CodeNotApproved)
+	expect(t, evaluate(env, stepRequest(), ans, now), Refuse, CodeNotApproved)
 	env.Approvals = append(env.Approvals, approvalBy("cy@example.com", "s3", 3*time.Minute))
 	ans = allYes(env, now, now.Add(time.Second))
-	expect(t, Evaluate(env, stepRequest(), ans, now), Admit, "")
+	expect(t, evaluate(env, stepRequest(), ans, now), Admit, "")
 
 	// Two approvals required: the proposer is excluded even when they approved.
 	env.Approvals = []Approval{approvalBy("ada@example.com", "s0", time.Minute), approvalBy("cy@example.com", "s3", 3*time.Minute)}
 	ans = allYes(env, now, now.Add(time.Second))
-	expect(t, Evaluate(env, stepRequest(), ans, now), Refuse, CodeNotApproved)
+	expect(t, evaluate(env, stepRequest(), ans, now), Refuse, CodeNotApproved)
 }
 
 // An approval given after approve-by never counts, even while the envelope has not expired.
@@ -225,9 +246,9 @@ func TestEvaluateRefusesALateApproval(t *testing.T) {
 	late := approvalBy("bob@example.com", "s-bob", 25*time.Hour)
 	env.Approvals = []Approval{late}
 	now := t0.Add(26 * time.Hour)
-	expect(t, Evaluate(env, intentRequest(), allYes(env, now, now.Add(time.Second)), now), Refuse, CodeNotApproved)
+	expect(t, evaluate(env, intentRequest(), allYes(env, now, now.Add(time.Second)), now), Refuse, CodeNotApproved)
 	env.Approvals[0] = approvalBy("bob@example.com", "s-bob", 23*time.Hour)
-	expect(t, Evaluate(env, intentRequest(), allYes(env, now, now.Add(time.Second)), now), Admit, "")
+	expect(t, evaluate(env, intentRequest(), allYes(env, now, now.Add(time.Second)), now), Admit, "")
 }
 
 // An executor-step approval stands for ExecutorStepApprovalLife after it is given.
@@ -236,15 +257,15 @@ func TestEvaluateExecutorStepApprovalLife(t *testing.T) {
 	env.Terms.Conditions = nil
 	given := env.Approvals[0].At
 	before := given.Add(ExecutorStepApprovalLife - time.Second)
-	expect(t, Evaluate(env, stepRequest(), allYes(env, before, before.Add(time.Hour)), before), Admit, "")
+	expect(t, evaluate(env, stepRequest(), allYes(env, before, before.Add(time.Hour)), before), Admit, "")
 	after := given.Add(ExecutorStepApprovalLife)
-	expect(t, Evaluate(env, stepRequest(), allYes(env, after, after.Add(time.Hour)), after), Refuse, CodeNotApproved)
+	expect(t, evaluate(env, stepRequest(), allYes(env, after, after.Add(time.Hour)), after), Refuse, CodeNotApproved)
 
 	// A standing intent's approval has no such life.
 	intent := Envelope{Terms: intentTerms(), State: StateActive, Approvals: env.Approvals}
 	intent.Terms.Conditions = nil
 	late := given.Add(7 * 24 * time.Hour)
-	expect(t, Evaluate(intent, intentRequest(), allYes(intent, late, late.Add(time.Hour)), late), Admit, "")
+	expect(t, evaluate(intent, intentRequest(), allYes(intent, late, late.Add(time.Hour)), late), Admit, "")
 }
 
 // The sole-administrator path: every condition is needed, and it counts as one approval.
@@ -268,7 +289,7 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 	if got := ExpectedConfirmation(env.Terms); got != "1 instance.upgrade" {
 		t.Fatalf("confirmation %q", got)
 	}
-	expect(t, Evaluate(env, stepRequest(), answers(env, intp(1)), now), Admit, "")
+	expect(t, evaluate(env, stepRequest(), answers(env, intp(1)), now), Admit, "")
 
 	cases := []struct {
 		name     string
@@ -296,12 +317,12 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 			if c.code == CodeAuthorityRevoked {
 				ans.Approvers[ApproverKey{"ada@example.com", "s-ada"}] = No
 			}
-			expect(t, Evaluate(env, stepRequest(), ans, now), c.outcome, c.code)
+			expect(t, evaluate(env, stepRequest(), ans, now), c.outcome, c.code)
 		})
 	}
 
 	// Validate refuses the rule where it can never apply, so Evaluate refuses those terms too.
 	env = selfEnv()
 	env.Terms.Impact = ImpactDestructive
-	expect(t, Evaluate(env, stepRequest(), answers(env, intp(1)), now), Refuse, CodeBelowFloor)
+	expect(t, evaluate(env, stepRequest(), answers(env, intp(1)), now), Refuse, CodeBelowFloor)
 }
