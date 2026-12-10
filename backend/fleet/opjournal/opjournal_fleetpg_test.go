@@ -1,0 +1,547 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build fleetpg
+
+package opjournal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-fleet/internal/pgtest"
+	"github.com/devicechain-io/dc-fleet/schema"
+	"github.com/devicechain-io/dc-microservice/ledger"
+)
+
+var (
+	ada = Actor{Issuer: "https://id.example", Subject: "ada", Incarnation: "inc-1", Sid: "sid-1"}
+	bob = Actor{Issuer: "https://id.example", Subject: "bob", Incarnation: "inc-7", Sid: "sid-9"}
+)
+
+// journal returns a migrated fleet schema holding project-a (instances i1, i2, and i-gone, which
+// is being deleted) and project-b (instance j1), and its environment for extra connections.
+func journal(t *testing.T) (*pgtest.Env, *gorm.DB) {
+	t.Helper()
+	env := pgtest.OpenArea(t, "fleet")
+	db := env.Gorm
+	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
+	for _, sql := range []string{
+		`INSERT INTO provider_projects (id) VALUES ('project-a'), ('project-b')`,
+		`INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid) VALUES ('c1', 'project-a', 'e1'), ('c2', 'project-b', 'e2')`,
+		`INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name, deleting) VALUES
+			('i1', 'project-a', 'c1', 'e1', 'one', false), ('i2', 'project-a', 'c1', 'e1', 'two', false),
+			('i-gone', 'project-a', 'c1', 'e1', 'gone', true), ('j1', 'project-b', 'c2', 'e2', 'other', false)`,
+	} {
+		require.NoError(t, db.Exec(sql).Error, sql)
+	}
+	return env, db
+}
+
+func request(instance string) NewOperation {
+	return NewOperation{Project: "project-a", Instance: instance, Action: "Upgrade",
+		Request: json.RawMessage(`{"release":"1.17.0", "areas":["b","a"], "budget": 1.50}`), Requester: ada, RequestID: "req-1"}
+}
+
+func move(op Operation, from, to State, actor Actor) Change {
+	return Change{Project: op.Project, Operation: op.ID, From: from, To: to, Actor: actor, RequestID: "req-2"}
+}
+
+func events(t *testing.T, s *Store, instance string) []Event {
+	t.Helper()
+	ev, err := s.Events(context.Background(), "project-a", instance, 0, 1000)
+	require.NoError(t, err)
+	return ev
+}
+
+func TestFleetPGJournalLifecycle(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+
+	op, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+	const canonical = `{"areas":["b","a"],"budget":1.5,"release":"1.17.0"}`
+	want, err := ledger.Digest(json.RawMessage(canonical))
+	require.NoError(t, err)
+	require.Equal(t, want, op.RequestDigest)
+	require.Equal(t, canonical, string(op.Request))
+	require.Equal(t, "c1", op.Cluster)
+
+	got, err := s.Get(ctx, "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateRequested, got.State)
+	require.Equal(t, ada, got.Requester)
+	require.Equal(t, want, got.RequestDigest)
+	// The stored bytes are the canonical bytes: reading back does not re-render them.
+	require.Equal(t, canonical, string(got.Request))
+	_, err = s.Get(ctx, "project-b", op.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	deadline := time.Date(2026, 12, 10, 8, 0, 0, 0, time.FixedZone("EST", -5*3600))
+	c := move(op, StateRequested, StateApproved, bob)
+	c.ExpiresAt, c.Reason, c.Detail = &deadline, "approved", json.RawMessage(`{"envelope":"env-1"}`)
+	op, err = s.Transition(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, StateApproved, op.State)
+	require.True(t, op.ExpiresAt.Equal(deadline))
+	require.Equal(t, time.UTC, op.ExpiresAt.Location())
+	_, err = s.Transition(ctx, move(op, StateApproved, StateDispatched, Actor{}))
+	require.NoError(t, err)
+	op, err = s.Transition(ctx, move(op, StateDispatched, StateSucceeded, Actor{}))
+	require.NoError(t, err)
+	got, err = s.Get(ctx, "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateSucceeded, got.State)
+	require.Nil(t, got.ExpiresAt)
+
+	ev := events(t, s, "i1")
+	require.Len(t, ev, 4)
+	for i, typ := range []State{StateRequested, StateApproved, StateDispatched, StateSucceeded} {
+		require.Equal(t, int64(i+1), ev[i].Seq)
+		require.Equal(t, typ, ev[i].Type)
+		require.Equal(t, op.ID, ev[i].Operation)
+	}
+	require.Equal(t, ada, ev[0].Actor)
+	require.Equal(t, bob, ev[1].Actor)
+	require.Equal(t, Actor{}, ev[2].Actor)
+	require.JSONEq(t, `{"envelope":"env-1"}`, string(ev[1].Detail))
+	require.JSONEq(t, `{}`, string(ev[0].Detail))
+	after, err := s.Events(ctx, "project-a", "i1", 2, 1)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	require.Equal(t, int64(3), after[0].Seq)
+	other, err := s.Events(ctx, "project-b", "i1", 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, other)
+
+	// A terminal operation frees the slot; the next one continues the instance's sequence.
+	next, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+	_, err = s.Transition(ctx, move(next, StateRequested, StateCancelled, ada))
+	require.NoError(t, err)
+	ev = events(t, s, "i1")
+	require.Len(t, ev, 6)
+	require.Equal(t, int64(6), ev[5].Seq)
+	require.Equal(t, StateCancelled, ev[5].Type)
+}
+
+func TestFleetPGJournalOneActivePerInstance(t *testing.T) {
+	env, db := journal(t)
+	ctx := context.Background()
+
+	const racers = 8
+	var wg sync.WaitGroup
+	results := make([]error, racers)
+	for i := range racers {
+		s := New(env.ConnectArea(t, "fleet"))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, results[i] = s.Request(ctx, request("i1"))
+		}()
+	}
+	wg.Wait()
+	admitted := 0
+	for _, err := range results {
+		if err == nil {
+			admitted++
+			continue
+		}
+		require.ErrorIs(t, err, ErrActiveOperation)
+	}
+	require.Equal(t, 1, admitted)
+	require.Len(t, events(t, New(db), "i1"), 1)
+
+	// Another instance is independent.
+	_, err := New(db).Request(ctx, request("i2"))
+	require.NoError(t, err)
+
+	// Every active state holds the slot.
+	s := New(db)
+	_, err = s.Request(ctx, request("i1"))
+	require.ErrorIs(t, err, ErrActiveOperation)
+	var active Operation
+	require.NoError(t, db.Raw(`SELECT id FROM provider_instance_operations WHERE instance_id = 'i1'`).Scan(&active.ID).Error)
+	active.Project = "project-a"
+	for _, step := range [][2]State{{StateRequested, StateApproved}, {StateApproved, StateDispatched}} {
+		_, err = s.Transition(ctx, move(active, step[0], step[1], Actor{}))
+		require.NoError(t, err)
+		_, err = s.Request(ctx, request("i1"))
+		require.ErrorIs(t, err, ErrActiveOperation, "while %s", step[1])
+	}
+
+	// Negative control: without the index the store itself would journal a second active
+	// operation, so the index is what holds the rule.
+	require.NoError(t, db.Exec(`DROP INDEX uix_provider_instance_operations_one_active`).Error)
+	_, err = s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+}
+
+func TestFleetPGJournalRefusals(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+
+	for name, tc := range map[string]struct {
+		edit func(*NewOperation)
+		want error
+	}{
+		"unknown instance":      {func(r *NewOperation) { r.Instance = "nope" }, ErrNotFound},
+		"another project's":     {func(r *NewOperation) { r.Instance = "j1" }, ErrNotFound},
+		"being deleted":         {func(r *NewOperation) { r.Instance = "i-gone" }, ErrInstanceDeleting},
+		"unknown action":        {func(r *NewOperation) { r.Action = "Scale" }, ErrInvalid},
+		"no project":            {func(r *NewOperation) { r.Project = "" }, ErrInvalid},
+		"no instance":           {func(r *NewOperation) { r.Instance = "" }, ErrInvalid},
+		"no request id":         {func(r *NewOperation) { r.RequestID = "" }, ErrInvalid},
+		"system requester":      {func(r *NewOperation) { r.Requester = Actor{} }, ErrInvalid},
+		"requester without sid": {func(r *NewOperation) { r.Requester.Sid = "" }, ErrInvalid},
+		"requester without inc": {func(r *NewOperation) { r.Requester.Incarnation = "" }, ErrInvalid},
+		"array request":         {func(r *NewOperation) { r.Request = json.RawMessage(`[1]`) }, ErrInvalid},
+		"null request":          {func(r *NewOperation) { r.Request = json.RawMessage(`null`) }, ErrInvalid},
+		"no request":            {func(r *NewOperation) { r.Request = nil }, ErrInvalid},
+		"array detail":          {func(r *NewOperation) { r.Detail = json.RawMessage(`[]`) }, ErrInvalid},
+		"null detail":           {func(r *NewOperation) { r.Detail = json.RawMessage(`null`) }, ErrInvalid},
+	} {
+		r := request("i1")
+		tc.edit(&r)
+		_, err := s.Request(ctx, r)
+		require.ErrorIs(t, err, tc.want, name)
+	}
+	var n int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operations`).Scan(&n).Error)
+	require.Zero(t, n)
+
+	op, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		c    Change
+		want error
+	}{
+		"skip approval":      {move(op, StateRequested, StateDispatched, Actor{}), ErrIllegalTransition},
+		"requested succeeds": {move(op, StateRequested, StateSucceeded, Actor{}), ErrIllegalTransition},
+		"stay":               {move(op, StateRequested, StateRequested, Actor{}), ErrIllegalTransition},
+		"stale from":         {move(op, StateApproved, StateDispatched, Actor{}), ErrStale},
+		"partial actor":      {move(op, StateRequested, StateApproved, Actor{Subject: "bob"}), ErrInvalid},
+		"other project":      {func() Change { c := move(op, StateRequested, StateApproved, bob); c.Project = "project-b"; return c }(), ErrNotFound},
+		"unknown operation":  {func() Change { c := move(op, StateRequested, StateApproved, bob); c.Operation = "nope"; return c }(), ErrNotFound},
+		"no project":         {func() Change { c := move(op, StateRequested, StateApproved, bob); c.Project = ""; return c }(), ErrInvalid},
+		"null detail": {func() Change {
+			c := move(op, StateRequested, StateApproved, bob)
+			c.Detail = json.RawMessage(`null`)
+			return c
+		}(), ErrInvalid},
+		"array detail": {func() Change {
+			c := move(op, StateRequested, StateApproved, bob)
+			c.Detail = json.RawMessage(`[]`)
+			return c
+		}(), ErrInvalid},
+	} {
+		_, err := s.Transition(ctx, tc.c)
+		require.ErrorIs(t, err, tc.want, name)
+	}
+	op2, err := s.Request(ctx, request("i2"))
+	require.NoError(t, err)
+	_, err = s.Transition(ctx, move(op2, StateRequested, StateApproved, bob))
+	require.NoError(t, err)
+	for _, to := range []State{StateSucceeded, StateFailed, StateRefused, StateRequested} {
+		_, err = s.Transition(ctx, move(op2, StateApproved, to, bob))
+		require.ErrorIs(t, err, ErrIllegalTransition, "APPROVED to %s", to)
+	}
+	_, err = s.Transition(ctx, move(op, StateRequested, StateRefused, bob))
+	require.NoError(t, err)
+	for _, to := range []State{StateRequested, StateApproved, StateCancelled, StateRefused} {
+		_, err = s.Transition(ctx, move(op, StateRefused, to, bob))
+		require.ErrorIs(t, err, ErrIllegalTransition, "out of REFUSED to %s", to)
+	}
+	require.Len(t, events(t, s, "i1"), 2)
+
+	// An operation on an instance that has since started deleting can still settle.
+	require.NoError(t, db.Exec(`INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name)
+		VALUES ('i3', 'project-a', 'c1', 'e1', 'three')`).Error)
+	late, err := s.Request(ctx, request("i3"))
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = true WHERE id = 'i3'`).Error)
+	_, err = s.Transition(ctx, move(late, StateRequested, StateCancelled, Actor{}))
+	require.NoError(t, err)
+
+	_, err = s.Events(ctx, "project-a", "i1", 0, 0)
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = s.Events(ctx, "project-a", "i1", 0, 1001)
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+// refused asserts the database refuses a statement and names why.
+func refused(t *testing.T, db *gorm.DB, want, sql string) {
+	t.Helper()
+	err := db.Exec(sql).Error
+	require.Error(t, err, sql)
+	require.Contains(t, err.Error(), want, sql)
+}
+
+func TestFleetPGJournalDatabaseGuards(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+	op, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+	id := "'" + op.ID + "'"
+
+	for column, value := range map[string]string{
+		"request": `'{"release":"9"}'`, "request_digest": `'sha256:` + string(make64('0')) + `'`, "action": `'Teardown'`,
+		"instance_id": `'i2'`, "requester_subject": `'eve'`, "requester_incarnation": `'inc-2'`, "requester_sid": `'sid-2'`,
+		"requester_issuer": `'https://other'`, "request_id": `'req-9'`, "created_at": `now()`, "project_id": `'project-b'`,
+		"cluster_id": `'c2'`, "id": `'other'`,
+	} {
+		refused(t, db, "immutable", `UPDATE provider_instance_operations SET `+column+` = `+value+` WHERE id = `+id)
+	}
+	refused(t, db, "not permitted", `DELETE FROM provider_instance_operations WHERE id = `+id)
+	refused(t, db, "not permitted", `TRUNCATE provider_instance_operations CASCADE`)
+	refused(t, db, "illegal", `UPDATE provider_instance_operations SET state = 'PAUSED' WHERE id = `+id)
+
+	refused(t, db, "not permitted", `UPDATE provider_instance_operation_events SET type = 'APPROVED'`)
+	refused(t, db, "not permitted", `DELETE FROM provider_instance_operation_events`)
+	refused(t, db, "not permitted", `TRUNCATE provider_instance_operation_events`)
+	refused(t, db, "does not follow", `INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+		VALUES ('i1', 3, `+id+`, 'APPROVED', now())`)
+	refused(t, db, "does not follow", `INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+		VALUES ('i1', 1, `+id+`, 'APPROVED', now())`)
+	refused(t, db, "ck_provider_instance_operation_events_actor_v1", `INSERT INTO provider_instance_operation_events
+		(instance_id, seq, operation_id, type, actor_subject, at) VALUES ('i1', 2, `+id+`, 'REQUESTED', 'bob',
+		(SELECT last_progress_at FROM provider_instance_operations WHERE id = `+id+`))`)
+	// An event must name an operation of its own instance.
+	refused(t, db, "does not match", `INSERT INTO provider_instance_operation_events
+		(instance_id, seq, operation_id, type, at) VALUES ('i2', 1, `+id+`, 'APPROVED', now())`)
+	// An operation's project and cluster are its instance's.
+	refused(t, db, "fk_provider_instance_operations_instance", `INSERT INTO provider_instance_operations (id, project_id,
+		cluster_id, instance_id, action, request, request_digest, state, requester_issuer, requester_subject,
+		requester_incarnation, requester_sid, request_id, created_at, last_progress_at)
+		VALUES ('x', 'project-b', 'c1', 'i2', 'Upgrade', '{}', 'sha256:`+string(make64('a'))+`', 'REQUESTED', 'i', 's', 'n', 'd', 'r', now(), now())`)
+
+	// The guarded columns stay writable where the store writes them, and a terminal row is frozen.
+	_, err = s.Transition(ctx, move(op, StateRequested, StateCancelled, ada))
+	require.NoError(t, err)
+	refused(t, db, "terminal", `UPDATE provider_instance_operations SET state_reason = 'x' WHERE id = `+id)
+	refused(t, db, "terminal", `UPDATE provider_instance_operations SET state = 'REQUESTED' WHERE id = `+id)
+}
+
+func make64(c byte) []byte {
+	b := make([]byte, 64)
+	for i := range b {
+		b[i] = c
+	}
+	return b
+}
+
+// A failed append rolls back the change it records.
+func TestFleetPGJournalAppendFailureRollsBack(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+	op, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+
+	require.NoError(t, db.Exec(`CREATE FUNCTION planted_append_failure() RETURNS trigger LANGUAGE plpgsql AS $fn$
+		BEGIN RAISE EXCEPTION 'planted append failure'; END $fn$`).Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER planted_append_failure BEFORE INSERT ON provider_instance_operation_events
+		FOR EACH ROW EXECUTE FUNCTION planted_append_failure()`).Error)
+
+	_, err = s.Transition(ctx, move(op, StateRequested, StateApproved, bob))
+	require.ErrorContains(t, err, "planted append failure")
+	got, err := s.Get(ctx, "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateRequested, got.State)
+	require.True(t, got.LastProgressAt.Equal(op.LastProgressAt))
+
+	_, err = s.Request(ctx, request("i2"))
+	require.ErrorContains(t, err, "planted append failure")
+	var n int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operations WHERE instance_id = 'i2'`).Scan(&n).Error)
+	require.Zero(t, n)
+
+	// Control: with the planted failure gone, the same change goes through.
+	require.NoError(t, db.Exec(`DROP TRIGGER planted_append_failure ON provider_instance_operation_events`).Error)
+	_, err = s.Transition(ctx, move(op, StateRequested, StateApproved, bob))
+	require.NoError(t, err)
+	require.Len(t, events(t, s, "i1"), 2)
+}
+
+// The store takes the instance before the operation. A holder that follows the same order
+// (instance, then operation) serializes with it; the inverted order deadlocks against that holder.
+func TestFleetPGJournalLockOrder(t *testing.T) {
+	env, db := journal(t)
+	ctx := context.Background()
+	op, err := New(db).Request(ctx, request("i1"))
+	require.NoError(t, err)
+
+	// holdInOrder locks the instance, waits until another session is blocked on a lock, then
+	// locks the operation and commits.
+	holdInOrder := func(t *testing.T, watch *gorm.DB) error {
+		holder := env.ConnectArea(t, "fleet")
+		return holder.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL deadlock_timeout = '200ms'`).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`SELECT 1 FROM provider_instances WHERE id = 'i1' FOR UPDATE`).Error; err != nil {
+				return err
+			}
+			waitForLockWaiter(t, watch)
+			return tx.Exec(`SELECT 1 FROM provider_instance_operations WHERE id = ? FOR UPDATE`, op.ID).Error
+		})
+	}
+
+	t.Run("store", func(t *testing.T) {
+		s := New(env.ConnectArea(t, "fleet"))
+		var holderErr error
+		done := make(chan struct{})
+		go func() { defer close(done); holderErr = holdInOrder(t, db) }()
+		waitForRowLock(t, db)
+		_, err := s.Transition(ctx, move(op, StateRequested, StateApproved, bob))
+		<-done
+		require.NoError(t, holderErr)
+		require.NoError(t, err)
+	})
+
+	t.Run("inverted order deadlocks (control)", func(t *testing.T) {
+		inverted := env.ConnectArea(t, "fleet")
+		var holderErr error
+		done := make(chan struct{})
+		go func() { defer close(done); holderErr = holdInOrder(t, db) }()
+		waitForRowLock(t, db)
+		err := inverted.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`SELECT 1 FROM provider_instance_operations WHERE id = ? FOR UPDATE`, op.ID).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`SELECT 1 FROM provider_instances WHERE id = 'i1' FOR UPDATE`).Error
+		})
+		<-done
+		require.True(t, isDeadlock(err) || isDeadlock(holderErr), "want a deadlock, got %v / %v", err, holderErr)
+	})
+}
+
+// waitForRowLock waits until some session holds a row lock on provider_instances.
+func waitForRowLock(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	waitFor(t, db, `SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+		WHERE c.relname = 'provider_instances' AND l.mode = 'RowShareLock' AND l.granted`)
+}
+
+// waitForLockWaiter waits until some session is waiting on a lock.
+func waitForLockWaiter(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	waitFor(t, db, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+}
+
+func waitFor(t *testing.T, db *gorm.DB, probe string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var n int64
+		require.NoError(t, db.Raw(probe).Scan(&n).Error)
+		if n > 0 {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for: %s", probe)
+}
+
+func isDeadlock(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "40P01"
+}
+
+// The database keeps an operation's state and its events in step: a change without its event does
+// not commit, an event must record the state its operation is in, and no state is journalled twice.
+func TestFleetPGJournalStateAndEventsMove(t *testing.T) {
+	_, db := journal(t)
+	s := New(db)
+	ctx := context.Background()
+	op, err := s.Request(ctx, request("i1"))
+	require.NoError(t, err)
+	id := "'" + op.ID + "'"
+	progress := `(SELECT last_progress_at FROM provider_instance_operations WHERE id = ` + id + `)`
+
+	refused(t, db, "with no event", `UPDATE provider_instance_operations SET state = 'APPROVED', last_progress_at = now() WHERE id = `+id)
+	refused(t, db, "does not match", `INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+		VALUES ('i1', 2, `+id+`, 'APPROVED', now())`)
+	refused(t, db, "does not match", `INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+		VALUES ('i1', 2, `+id+`, 'REQUESTED', now() - interval '1 hour')`)
+	refused(t, db, "does not match", `INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+		VALUES ('i1', 2, `+id+`, 'APPROVED', `+progress+`)`)
+	refused(t, db, "uix_provider_instance_operation_events_operation_type", `INSERT INTO provider_instance_operation_events
+		(instance_id, seq, operation_id, type, at) VALUES ('i1', 2, `+id+`, 'REQUESTED', `+progress+`)`)
+	refused(t, db, "starts REQUESTED", `INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id,
+		action, request, request_digest, state, requester_issuer, requester_subject, requester_incarnation, requester_sid,
+		request_id, created_at, last_progress_at) VALUES ('x', 'project-a', 'c1', 'i2', 'Upgrade', '{}',
+		'sha256:`+string(make64('a'))+`', 'APPROVED', 'i', 's', 'n', 'd', 'r', now(), now())`)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE provider_instance_operations SET state = 'SUCCEEDED', last_progress_at = now() WHERE id = ` + id).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+			VALUES ('i1', 2, ` + id + `, 'SUCCEEDED', ` + progress + `)`).Error
+	})
+	require.ErrorContains(t, err, "is illegal")
+
+	// Control: the same raw writes, paired and legal, commit.
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE provider_instance_operations SET state = 'APPROVED', last_progress_at = now() WHERE id = ` + id).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+			VALUES ('i1', 2, ` + id + `, 'APPROVED', ` + progress + `)`).Error
+	})
+	require.NoError(t, err)
+	got, err := s.Get(ctx, "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateApproved, got.State)
+	require.Len(t, events(t, s, "i1"), 2)
+}
+
+// The database's own checks name their tables through the trigger's schema: a session table of the
+// same name cannot stand in for the journal.
+func TestFleetPGJournalGuardsIgnoreTheSearchPath(t *testing.T) {
+	_, db := journal(t)
+	op, err := New(db).Request(context.Background(), request("i1"))
+	require.NoError(t, err)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		for _, sql := range []string{
+			`CREATE TEMP TABLE provider_instance_operation_events (instance_id text, seq bigint) ON COMMIT DROP`,
+			`INSERT INTO pg_temp.provider_instance_operation_events VALUES ('i1', 5)`,
+		} {
+			if err := tx.Exec(sql).Error; err != nil {
+				return err
+			}
+		}
+		// Control: an unqualified name in this session reaches the stand-in.
+		var head int64
+		if err := tx.Raw(`SELECT max(seq) FROM provider_instance_operation_events WHERE instance_id = 'i1'`).Scan(&head).Error; err != nil {
+			return err
+		}
+		require.Equal(t, int64(5), head)
+		return tx.Exec(`INSERT INTO fleet.provider_instance_operation_events (instance_id, seq, operation_id, type, at)
+			VALUES ('i1', 6, ?, 'REQUESTED', ?)`, op.ID, op.LastProgressAt).Error
+	})
+	require.ErrorContains(t, err, "seq 6 does not follow 1")
+}
+
+// A body the ledger can digest exactly is not refused for a number float64 cannot hold.
+func TestFleetPGJournalKeepsExactNumbers(t *testing.T) {
+	_, db := journal(t)
+	r := request("i1")
+	r.Request = json.RawMessage(`{"value":1e309}`)
+	r.Detail = json.RawMessage(`{"limit":123456789012345678901234567890}`)
+	op, err := New(db).Request(context.Background(), r)
+	require.NoError(t, err)
+	got, err := New(db).Get(context.Background(), "project-a", op.ID)
+	require.NoError(t, err)
+	require.Equal(t, string(op.Request), string(got.Request))
+}

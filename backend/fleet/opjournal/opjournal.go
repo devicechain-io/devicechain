@@ -1,0 +1,408 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package opjournal is the journal of operations against provider instances: one row per
+// requested step, and an append-only, gap-free event list per instance. It sits on the provider
+// inventory tables.
+//
+// The request is fixed when it is journalled: its action, target, canonical body, digest and
+// requester never change, which the database enforces. An instance has at most one active
+// operation. Every state change appends exactly one event in the same transaction; if the append
+// fails, the change rolls back.
+//
+// Lock order, shared with every writer of the provider tables: cluster, then instance, then
+// operation, then the append. Each write here locks the instance row FOR UPDATE first.
+//
+// Unserved: nothing here is part of a covered interface, and nothing calls it yet.
+package opjournal
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-microservice/ledger"
+)
+
+// State is an operation's state.
+type State string
+
+const (
+	StateRequested  State = "REQUESTED"
+	StateApproved   State = "APPROVED"
+	StateDispatched State = "DISPATCHED"
+	StateSucceeded  State = "SUCCEEDED"
+	StateFailed     State = "FAILED"
+	StateRefused    State = "REFUSED"
+	StateExpired    State = "EXPIRED"
+	StateCancelled  State = "CANCELLED"
+)
+
+// next lists the states each active state may move to. A state absent here is terminal. The
+// active states, REQUESTED, APPROVED and DISPATCHED, are the ones the one-active index covers.
+var next = map[State][]State{
+	StateRequested:  {StateApproved, StateRefused, StateExpired, StateCancelled},
+	StateApproved:   {StateDispatched, StateExpired, StateCancelled},
+	StateDispatched: {StateSucceeded, StateFailed},
+}
+
+func legal(from, to State) bool {
+	for _, s := range next[from] {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
+
+// Actions an operation may name. They are the provider executor's InstanceOperation actions.
+var actions = map[string]bool{"Bootstrap": true, "Upgrade": true, "AreaChange": true, "Restore": true, "Teardown": true}
+
+// Actor is a signed-in person: the issuer and subject of their identity token, the identity's
+// incarnation (core/auth.IdentityIncarnation, from the token's signed sep claim) and the session.
+// The zero Actor is the system.
+type Actor struct {
+	Issuer, Subject, Incarnation, Sid string
+}
+
+func (a Actor) person() bool {
+	return a.Issuer != "" && a.Subject != "" && a.Incarnation != "" && a.Sid != ""
+}
+
+func (a Actor) valid() bool { return a.person() || a == Actor{} }
+
+// Errors. Each is matched with errors.Is.
+var (
+	ErrInvalid           = errors.New("opjournal: invalid input")
+	ErrNotFound          = errors.New("opjournal: not found")
+	ErrInstanceDeleting  = errors.New("opjournal: the instance is being deleted")
+	ErrActiveOperation   = errors.New("opjournal: the instance already has an active operation")
+	ErrIllegalTransition = errors.New("opjournal: illegal transition")
+	ErrStale             = errors.New("opjournal: the operation is not in the expected state")
+)
+
+// Operation is one journalled operation.
+type Operation struct {
+	ID, Project, Cluster, Instance, Action string
+	// Request is the canonical request body; RequestDigest is its ledger digest.
+	Request        json.RawMessage
+	RequestDigest  string
+	State          State
+	StateReason    string
+	Requester      Actor
+	RequestID      string
+	CreatedAt      time.Time
+	LastProgressAt time.Time
+	ExpiresAt      *time.Time
+}
+
+// Event is one entry of an instance's journal. Type is the state the operation entered.
+type Event struct {
+	Instance  string
+	Seq       int64
+	Operation string
+	Type      State
+	Detail    json.RawMessage
+	Actor     Actor
+	RequestID string
+	At        time.Time
+}
+
+// Store journals operations in the fleet schema.
+type Store struct {
+	db    *gorm.DB
+	now   func() time.Time
+	newID func() (string, error)
+}
+
+// New returns a Store over db, the fleet area's connection.
+func New(db *gorm.DB) *Store {
+	return &Store{db: db, now: time.Now, newID: randomID}
+}
+
+func randomID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// NewOperation is a request to journal.
+type NewOperation struct {
+	Project, Instance, Action string
+	// Request is the request body, a JSON object. It is stored canonically and digested.
+	Request   json.RawMessage
+	Requester Actor
+	RequestID string
+	ExpiresAt *time.Time
+	Detail    json.RawMessage
+}
+
+// Request journals a new operation in REQUESTED, with its first event. It refuses an unknown
+// instance, one being deleted, and one that already has an active operation.
+func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error) {
+	if in.Project == "" || in.Instance == "" || !actions[in.Action] || !in.Requester.person() || in.RequestID == "" {
+		return Operation{}, fmt.Errorf("%w: a request needs a project, an instance, a known action, a person and a request id", ErrInvalid)
+	}
+	canonical, digest, err := canonicalObject(in.Request)
+	if err != nil {
+		return Operation{}, err
+	}
+	detail, err := detailObject(in.Detail)
+	if err != nil {
+		return Operation{}, err
+	}
+	id, err := s.newID()
+	if err != nil {
+		return Operation{}, err
+	}
+	at := s.stamp()
+	op := Operation{ID: id, Project: in.Project, Instance: in.Instance, Action: in.Action, Request: canonical,
+		RequestDigest: digest, State: StateRequested, Requester: in.Requester, RequestID: in.RequestID,
+		CreatedAt: at, LastProgressAt: at, ExpiresAt: utc(in.ExpiresAt)}
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		cluster, err := lockInstance(tx, in.Project, in.Instance, true)
+		if err != nil {
+			return err
+		}
+		op.Cluster = cluster
+		r := in.Requester
+		if err := tx.Exec(`INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id, action,
+			request, request_digest, state, requester_issuer, requester_subject, requester_incarnation, requester_sid,
+			request_id, created_at, last_progress_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			op.ID, op.Project, op.Cluster, op.Instance, op.Action, string(canonical), digest, string(StateRequested),
+			r.Issuer, r.Subject, r.Incarnation, r.Sid, op.RequestID, at, at, op.ExpiresAt).Error; err != nil {
+			if isUniqueViolation(err, "uix_provider_instance_operations_one_active") {
+				return ErrActiveOperation
+			}
+			return err
+		}
+		return appendEvent(tx, op.Instance, op.ID, StateRequested, detail, r, op.RequestID, at)
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return op, nil
+}
+
+// Change moves an operation from one state to the next.
+type Change struct {
+	Project, Operation string
+	// From is the state the caller read; the change is refused if the operation has moved on.
+	From, To State
+	Reason   string
+	// Actor is who made the change; the zero Actor is the system.
+	Actor     Actor
+	RequestID string
+	Detail    json.RawMessage
+	// ExpiresAt is the deadline of the state entered; nil clears it.
+	ExpiresAt *time.Time
+}
+
+// Transition applies c and appends its event, in one transaction.
+func (s *Store) Transition(ctx context.Context, c Change) (Operation, error) {
+	if !legal(c.From, c.To) {
+		return Operation{}, fmt.Errorf("%w: %s to %s", ErrIllegalTransition, c.From, c.To)
+	}
+	if c.Project == "" || c.Operation == "" || !c.Actor.valid() {
+		return Operation{}, fmt.Errorf("%w: a change needs a project, an operation and a whole actor", ErrInvalid)
+	}
+	detail, err := detailObject(c.Detail)
+	if err != nil {
+		return Operation{}, err
+	}
+	var op Operation
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The instance is read unlocked only to find the row to lock first.
+		var instance string
+		if err := tx.Raw(`SELECT instance_id FROM provider_instance_operations WHERE project_id = ? AND id = ?`,
+			c.Project, c.Operation).Scan(&instance).Error; err != nil {
+			return err
+		}
+		if instance == "" {
+			return ErrNotFound
+		}
+		if _, err := lockInstance(tx, c.Project, instance, false); err != nil {
+			return err
+		}
+		current, err := get(tx, c.Project, c.Operation, true)
+		if err != nil {
+			return err
+		}
+		if current.State != c.From {
+			return fmt.Errorf("%w: %s, not %s", ErrStale, current.State, c.From)
+		}
+		at := s.stamp()
+		expires := utc(c.ExpiresAt)
+		if err := tx.Exec(`UPDATE provider_instance_operations
+			SET state = ?, state_reason = ?, last_progress_at = ?, expires_at = ? WHERE id = ?`,
+			string(c.To), c.Reason, at, expires, c.Operation).Error; err != nil {
+			return err
+		}
+		if err := appendEvent(tx, instance, c.Operation, c.To, detail, c.Actor, c.RequestID, at); err != nil {
+			return err
+		}
+		current.State, current.StateReason, current.LastProgressAt, current.ExpiresAt = c.To, c.Reason, at, expires
+		op = current
+		return nil
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return op, nil
+}
+
+// Get returns one operation of the project.
+func (s *Store) Get(ctx context.Context, project, id string) (Operation, error) {
+	return get(s.db.WithContext(ctx), project, id, false)
+}
+
+// Events returns up to limit of the instance's events after seq after, in order.
+func (s *Store) Events(ctx context.Context, project, instance string, after int64, limit int) ([]Event, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("%w: limit %d", ErrInvalid, limit)
+	}
+	var rows []eventRow
+	err := s.db.WithContext(ctx).Raw(`SELECT e.instance_id, e.seq, e.operation_id, e.type, e.detail, e.actor_issuer,
+		e.actor_subject, e.actor_incarnation, e.actor_sid, e.request_id, e.at
+		FROM provider_instance_operation_events e
+		JOIN provider_instances i ON i.id = e.instance_id
+		WHERE i.project_id = ? AND e.instance_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
+		project, instance, after, limit).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	events := make([]Event, len(rows))
+	for i, r := range rows {
+		events[i] = Event{Instance: r.InstanceID, Seq: r.Seq, Operation: r.OperationID, Type: State(r.Type),
+			Detail: json.RawMessage(r.Detail), Actor: Actor{r.ActorIssuer, r.ActorSubject, r.ActorIncarnation, r.ActorSid},
+			RequestID: r.RequestID, At: r.At.UTC()}
+	}
+	return events, nil
+}
+
+type eventRow struct {
+	InstanceID, OperationID, Type, Detail                 string
+	ActorIssuer, ActorSubject, ActorIncarnation, ActorSid string
+	RequestID                                             string
+	Seq                                                   int64
+	At                                                    time.Time
+}
+
+type operationRow struct {
+	ID, ProjectID, ClusterID, InstanceID, Action, Request, RequestDigest, State, StateReason string
+	RequesterIssuer, RequesterSubject, RequesterIncarnation, RequesterSid, RequestID         string
+	CreatedAt, LastProgressAt                                                                time.Time
+	ExpiresAt                                                                                *time.Time
+}
+
+func get(tx *gorm.DB, project, id string, lock bool) (Operation, error) {
+	query := `SELECT id, project_id, cluster_id, instance_id, action, request, request_digest, state,
+		state_reason, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at,
+		last_progress_at, expires_at
+		FROM provider_instance_operations WHERE project_id = ? AND id = ?`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	var rows []operationRow
+	if err := tx.Raw(query, project, id).Scan(&rows).Error; err != nil {
+		return Operation{}, err
+	}
+	if len(rows) != 1 {
+		return Operation{}, ErrNotFound
+	}
+	r := rows[0]
+	return Operation{ID: r.ID, Project: r.ProjectID, Cluster: r.ClusterID, Instance: r.InstanceID, Action: r.Action,
+		Request: json.RawMessage(r.Request), RequestDigest: r.RequestDigest, State: State(r.State), StateReason: r.StateReason,
+		Requester: Actor{r.RequesterIssuer, r.RequesterSubject, r.RequesterIncarnation, r.RequesterSid},
+		RequestID: r.RequestID, CreatedAt: r.CreatedAt.UTC(), LastProgressAt: r.LastProgressAt.UTC(), ExpiresAt: utc(r.ExpiresAt)}, nil
+}
+
+// lockInstance takes the instance row FOR UPDATE and returns its cluster. A new request also
+// refuses an instance being deleted; a change to an existing operation does not, so that it can
+// still reach a terminal state.
+func lockInstance(tx *gorm.DB, project, instance string, refuseDeleting bool) (string, error) {
+	var rows []struct {
+		ClusterID string
+		Deleting  bool
+	}
+	if err := tx.Raw(`SELECT cluster_id, deleting FROM provider_instances WHERE project_id = ? AND id = ? FOR UPDATE`,
+		project, instance).Scan(&rows).Error; err != nil {
+		return "", err
+	}
+	if len(rows) != 1 {
+		return "", ErrNotFound
+	}
+	if refuseDeleting && rows[0].Deleting {
+		return "", ErrInstanceDeleting
+	}
+	return rows[0].ClusterID, nil
+}
+
+// appendEvent appends the instance's next event. The caller holds the instance row lock, so the
+// head read here cannot move before the insert.
+func appendEvent(tx *gorm.DB, instance, operation string, to State, detail string, actor Actor, requestID string, at time.Time) error {
+	var head int64
+	if err := tx.Raw(`SELECT coalesce(max(seq), 0) FROM provider_instance_operation_events WHERE instance_id = ?`,
+		instance).Scan(&head).Error; err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO provider_instance_operation_events (instance_id, seq, operation_id, type, detail,
+		actor_issuer, actor_subject, actor_incarnation, actor_sid, request_id, at)
+		VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
+		instance, head+1, operation, string(to), detail, actor.Issuer, actor.Subject, actor.Incarnation, actor.Sid,
+		requestID, at).Error
+}
+
+// canonicalObject returns the canonical bytes and ledger digest of a JSON object.
+func canonicalObject(raw json.RawMessage) (json.RawMessage, string, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		return nil, "", fmt.Errorf("%w: the request must be a JSON object", ErrInvalid)
+	}
+	canonical, err := ledger.Canonical(json.RawMessage(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	digest, err := ledger.Digest(json.RawMessage(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return canonical, digest, nil
+}
+
+// detailObject returns an event detail as text: a JSON object, or {} when absent.
+func detailObject(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "{}", nil
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		return "", fmt.Errorf("%w: an event detail must be a JSON object", ErrInvalid)
+	}
+	return string(raw), nil
+}
+
+func (s *Store) stamp() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
+
+func utc(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC().Truncate(time.Microsecond)
+	return &u
+}
+
+func isUniqueViolation(err error, constraint string) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == constraint
+}
