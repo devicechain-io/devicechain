@@ -12,6 +12,7 @@ import (
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/executor"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authv1 "k8s.io/api/authorization/v1"
@@ -35,9 +36,24 @@ func enrollmentFixture() *api.ExecutorEnrollment {
 	return &api.ExecutorEnrollment{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: api.ExecutorEnrollmentSpec{Owner: "owner", ExecutorImage: "registry/operator@sha256:" + strings.Repeat("a", 64), EscrowDelivery: "OwnerOffline", ProtocolVersion: executor.CompiledProtocolVersion,
 		ApprovedReleases: []api.ApprovedRelease{approvedReleaseFixture("v1.16.0")}}}
 }
+
+// unpublishedArea is the one area of the full profile the approval fixture names no image for, as
+// if the approved release predated it.
+const unpublishedArea = "ai-inference"
+
 func approvedReleaseFixture(release string) api.ApprovedRelease {
 	d := "sha256:" + strings.Repeat("c", 64)
-	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: []api.ApprovedImage{{Name: "operator", Digest: d}}}
+	images := []api.ApprovedImage{{Name: "operator", Digest: d}}
+	areas, err := functionalarea.ResolveProfileAreas("full", nil)
+	if err != nil {
+		panic(err)
+	}
+	for _, area := range areas {
+		if area != unpublishedArea {
+			images = append(images, api.ApprovedImage{Name: area, Digest: d})
+		}
+	}
+	return api.ApprovedRelease{Release: release, ChartDigest: d, Images: images}
 }
 func operationFixture(name string) *api.InstanceOperation {
 	return &api.InstanceOperation{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: api.InstanceOperationSpec{Instance: "executor-target", InstanceUID: "target", EnrollmentUID: "enrollment", Action: api.ActionUpgrade, ProtocolVersion: executor.CompiledProtocolVersion, Release: "v1.16.0"}}
@@ -358,16 +374,20 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 		}, 10*time.Second).Should(Equal("ReleaseNotAllowed"))
 		// A Bootstrap carries its closed block: accepted and recorded by digest, or refused when
 		// the digest it states is of other choices.
-		bootstrap := func(name, digest string) *api.InstanceOperation {
+		bootstrapWith := func(name, digest string, edit func(*api.InstanceOperationSpec)) *api.InstanceOperation {
 			op := operationFixture(name)
 			op.Spec.Action, op.Spec.Instance, op.Spec.InstanceUID = api.ActionBootstrap, "bootstrap-target", ""
 			op.Spec.EnrollmentUID = string(enrollment.UID)
 			op.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []api.AreaName{"mcp"}}
 			op.Spec.BootstrapDigest = digest
+			if edit != nil {
+				edit(&op.Spec)
+			}
 			Expect(k8sClient.Create(ctx, op)).To(Succeed())
 			DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), op)).To(Succeed()) })
 			return op
 		}
+		bootstrap := func(name, digest string) *api.InstanceOperation { return bootstrapWith(name, digest, nil) }
 		chosen := api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []api.AreaName{"mcp"}}.Digest()
 		for name, want := range map[string]string{"bootstrap-operation": "NotExecutableInThisBuild", "bootstrap-mismatch-operation": "BootstrapDigestMismatch"} {
 			digest := chosen
@@ -385,6 +405,30 @@ var _ = Describe("Executor admission and inert reconciliation", func() {
 			op.Status.InputDigest = "sha256:" + strings.Repeat("d", 64)
 			Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, op))).To(BeTrue())
 		}
+		// An area the approved release published no image for is refused, and no digest is
+		// recorded; nor can one be added to that terminal verdict afterwards.
+		unpublished := bootstrapWith("bootstrap-unpublished-area-operation", "", func(o *api.InstanceOperationSpec) {
+			o.Bootstrap.ExtraAreas = []api.AreaName{unpublishedArea}
+		})
+		Eventually(func() string {
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: unpublished.Name}, unpublished)).To(Succeed())
+			return unpublished.Status.Reason
+		}, 10*time.Second).Should(Equal("BootstrapInputInvalid"))
+		Expect(unpublished.Status.Message).To(ContainSubstring(unpublishedArea))
+		Expect(unpublished.Status.InputDigest).To(BeEmpty())
+		unpublished.Status.InputDigest = api.BootstrapInput{Profile: "default", Size: "base", ExtraAreas: []api.AreaName{unpublishedArea}}.Digest()
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, unpublished))).To(BeTrue())
+		// A request this executor skips (a later protocol) holds a status only its writer puts
+		// there: a digest recorded beside a verdict that is not terminal cannot be dropped either.
+		later := bootstrapWith("bootstrap-later-protocol-operation", "", func(o *api.InstanceOperationSpec) {
+			o.ProtocolVersion = executor.CompiledProtocolVersion + 1
+		})
+		later.Status = api.InstanceOperationStatus{Phase: api.OperationRunning, Reason: "Executable", InputDigest: chosen}
+		Expect(k8sClient.Status().Update(ctx, later)).To(Succeed())
+		later.Status.InputDigest = ""
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, later))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: later.Name}, later)).To(Succeed())
+		Expect(later.Status.InputDigest).To(Equal(chosen))
 		stale := makeOp("stale-target-operation", "old-target")
 		Eventually(func() string {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: stale.Name}, stale)).To(Succeed())
