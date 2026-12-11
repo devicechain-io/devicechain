@@ -8,12 +8,14 @@ title: dcctl 命令参考
 列出所有 `dcctl` 命令及其标志和默认值。本页由二进制文件中的命令定义自动生成，因此不会落后于实现；在终端中运行 `dcctl <命令> --help` 可看到相同的文本。
 
 :::note
-下面的命令和标志参考为自动生成，仅提供英文版本。
+部分说明和标志帮助以英文显示。
 :::
 
 ## dcctl {#dcctl}
 
 DeviceChain CLI.
+
+请在脚本中匹配 HTTP 状态码或 GraphQL 错误码。`dcctl` 会用固定描述替换服务器提供的错误文本。GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。
 
 ```
 dcctl [command]
@@ -2206,7 +2208,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ### Options
 
@@ -2229,7 +2231,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2263,7 +2265,7 @@ Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ### Options
 
@@ -2280,17 +2282,17 @@ Preview: the executor is installed and verified but executes no operations in th
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - 批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
-Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. An approval cannot be edited or removed; unenroll and enroll again to start over.
+批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。
 
 ```
 dcctl executor releases allow [flags]
@@ -2319,7 +2321,7 @@ Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ```
 dcctl executor status [flags]
@@ -2347,7 +2349,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ```
 dcctl executor unenroll [flags]
@@ -5057,6 +5059,8 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -5109,6 +5113,8 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+即使 MQTT 5 Preview 已关闭，`dcctl upgrade` 也会检查代理配置、Secret、Helm 历史记录和工作负载，以确认 Preview 状态。如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own
@@ -5286,26 +5292,17 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
+* [dcctl usage export](#dcctl-usage-export)	 - 以 CSV 或 JSON 格式导出租户的每日事件用量
 
 ## dcctl usage export {#dcctl-usage-export}
 
-Export daily tenant event usage as CSV or JSON
+以 CSV 或 JSON 格式导出租户的每日事件用量
 
 ### Synopsis
 
-Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
-tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
-event stored after its hour was finalized is not counted, so complete=true is not a guarantee
-that every stored event is included.
+每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。每个小时的汇总只计入定稿前存储的事件。
 
-An operator identity needs tenant:read on user-management and usage:read on event-management.
-Each export is published only after all selected tenants and days have been verified.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
-Export billing history before tenant purge. Purge erases usage and removes the tenant from
-the registry.
+运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。清除会删除用量数据，并从注册表中移除该租户。
 
 ```
 dcctl usage export [flags]
@@ -5356,8 +5353,7 @@ and the container image tag this binary deploys by default.
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
 
-The manifest: line of a released build shows the release artifact-list digest and the
-image count. An unstamped build reports none (not a release build).
+正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。未写入发行元数据的构建会显示 `none (not a release build)`。
 
 ```
 dcctl version [flags]
