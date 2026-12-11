@@ -173,23 +173,27 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return refuse(CodeAuthorityRevoked, "the proposer no longer stands")
 	}
 	standing, unknown, selfUnknown := tally(env, digest, ans, now)
-	if standing+unknown < t.Approvers.Required {
-		if selfUnknown && standing+unknown+1 >= t.Approvers.Required {
-			return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
-		}
+	possible := standing + unknown
+	needsEligibleCount := selfUnknown && possible == t.Approvers.Required-1
+	if possible < t.Approvers.Required && !needsEligibleCount {
 		if counted, _, _ := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now); counted >= t.Approvers.Required {
 			return refuse(CodeAuthorityRevoked, "an approver no longer stands")
 		}
 		return refuse(CodeNotApproved, "%d of %d required approvals stand", standing, t.Approvers.Required)
 	}
 	for _, c := range t.Conditions {
+		// Only fresh evidence is a definite no: a stale or future-dated No holds below, like
+		// any other answer that cannot be relied on.
 		a, ok := ans.Conditions[c.Name]
-		if ok && a.Holds.norm() == No {
+		if ok && a.Holds.norm() == No && fresh(c, a, now) {
 			return refuse(CodeConditionUnmet, "condition %s does not hold", c.Name)
 		}
 	}
 
 	// Second pass: every missing or stale answer holds.
+	if needsEligibleCount {
+		return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
+	}
 	if t.Expiry.NotBefore != nil && now.Before(*t.Expiry.NotBefore) {
 		return hold(CodeNotYetValid, "the approval starts at %s", t.Expiry.NotBefore.UTC().Format(time.RFC3339))
 	}
@@ -243,6 +247,13 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return hold(CodeAuthorityUnavailable, "the answers expired before they could be used")
 	}
 	return Decision{Outcome: Admit, Deadline: deadline}
+}
+
+// fresh reports whether a's evidence for c is dated, not in the future, and younger than c's
+// maximum age at now.
+func fresh(c Condition, a ConditionAnswer, now time.Time) bool {
+	return !a.ObservedAt.IsZero() && !a.ObservedAt.After(now) &&
+		now.Before(a.ObservedAt.Add(time.Duration(c.MaxAgeSeconds)*time.Second))
 }
 
 // needsMembershipAnswer reports whether target membership needs the caller's answer: a target

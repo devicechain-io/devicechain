@@ -9,7 +9,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
 // alertRoutingRemedy is what a reader does about an instance whose alerts go nowhere.
@@ -25,24 +26,24 @@ const alertRoutingRemedy = "run dcctl install (or dcctl upgrade) with --alert-we
 // With monitoring off no rule is rendered, so there is nothing to route and the answer is
 // Unknown rather than the False that would tell an operator to configure a receiver for
 // a stack they chose not to run.
-func alertRoutingVerdict(instance *corev1beta1.Instance) verdict {
+func alertRoutingVerdict(instance *dcv1.Instance) verdict {
 	if !instance.Spec.Monitoring {
-		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonMonitoringDisabled,
+		return verdict{metav1.ConditionUnknown, dcv1.ReasonMonitoringDisabled,
 			"the instance runs no monitoring stack, so no alert rules are rendered and there is nothing to route"}
 	}
-	raw, ok := instance.Annotations[corev1beta1.AnnotationAlertRouting]
+	raw, ok := instance.Annotations[dcv1beta1.AnnotationAlertRouting]
 	if !ok {
-		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingNotPublished,
+		return verdict{metav1.ConditionUnknown, dcv1.ReasonAlertRoutingNotPublished,
 			"no alert routing has been published for this instance; dcctl upgrade publishes it"}
 	}
-	routing, err := corev1beta1.ParseAlertRouting(raw)
+	routing, err := dcv1beta1.ParseAlertRouting(raw)
 	if err != nil {
-		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingUnreadable,
+		return verdict{metav1.ConditionUnknown, dcv1.ReasonAlertRoutingUnreadable,
 			fmt.Sprintf("annotation %s is unreadable. Run dcctl upgrade to publish it again",
-				corev1beta1.AnnotationAlertRouting)}
+				dcv1beta1.AnnotationAlertRouting)}
 	}
 	if !routing.Routed() {
-		return verdict{metav1.ConditionFalse, corev1beta1.ReasonAlertsNotRouted,
+		return verdict{metav1.ConditionFalse, dcv1.ReasonAlertsNotRouted,
 			"ALERTS NOT ROUTED: the alerting pipeline has no receiver, so every alert is dropped and nobody is told when " +
 				"something breaks; " + alertRoutingRemedy}
 	}
@@ -50,5 +51,5 @@ func alertRoutingVerdict(instance *corev1beta1.Instance) verdict {
 	if !routing.Watchdog {
 		msg += "; the Watchdog dead-man alert is not routed, so a silent alerting pipeline would go unnoticed (--alert-watchdog-webhook)"
 	}
-	return verdict{metav1.ConditionTrue, corev1beta1.ReasonAlertsRouted, msg}
+	return verdict{metav1.ConditionTrue, dcv1.ReasonAlertsRouted, msg}
 }
