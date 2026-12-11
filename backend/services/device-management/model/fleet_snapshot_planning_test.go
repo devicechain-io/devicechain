@@ -299,32 +299,29 @@ func snapshotPlannerBackgroundRecovery(f snapshotPlannerFixture, judge snapshotP
 	if sealed {
 		reason = FleetAbortExpiredUnstarted
 	}
-	type verdict struct {
-		From, Dispatch, Reason string
-		Lines                  int
-		Events                 int64
-		Usage                  snapshotPlannerUsage
-	}
 	from := FleetDispatchPlanning
 	if sealed {
 		from = FleetDispatchReady
 	}
-	judge(f.t, "the expiry worker recovers a stranded plan's charge",
-		verdict{from, FleetDispatchAborted, reason, 0, 1, baseline},
-		verdict{op.Dispatch, after.Dispatch, after.PauseReason, len(f.lines(after)), events, f.usage()})
-	// The tombstone ages out through retention like any closed operation's, and not before.
-	early, late := 0, 0
-	for _, at := range []time.Duration{0, fleetTombstoneRetention + time.Hour} {
+	observed := snapshotPlannerRecovery{From: op.Dispatch, Dispatch: after.Dispatch, Reason: after.PauseReason,
+		Lines: len(f.lines(after)), Events: events, Usage: f.usage()}
+	// The tombstone then ages out through retention like any closed operation's, and not before.
+	for i, at := range []time.Duration{0, fleetTombstoneRetention + time.Hour} {
 		require.NoError(f.t, f.api.RetainFleetOperations(f.ctx, now.Add(at)))
-		var n int64
-		require.NoError(f.t, f.db.Model(&FleetOperation{}).Where("id = ?", op.ID).Count(&n).Error)
-		if at == 0 {
-			early = int(n)
-		} else {
-			late = int(n)
-		}
+		require.NoError(f.t, f.db.Model(&FleetOperation{}).Where("id = ?", op.ID).Count(&observed.Retained[i]).Error)
 	}
-	judge(f.t, "retention deletes a dropped plan's tombstone only after it ages out", [2]int{1, 0}, [2]int{early, late})
+	judge(f.t, "the expiry worker recovers a stranded plan's charge and retention ages out its tombstone",
+		snapshotPlannerRecovery{From: from, Dispatch: FleetDispatchAborted, Reason: reason, Lines: 0, Events: 1,
+			Usage: baseline, Retained: [2]int64{1, 0}}, observed)
+}
+
+// snapshotPlannerRecovery is one judged verdict: the controls harness reads exactly one per test.
+type snapshotPlannerRecovery struct {
+	From, Dispatch, Reason string
+	Lines                  int
+	Events                 int64
+	Usage                  snapshotPlannerUsage
+	Retained               [2]int64
 }
 
 func TestSnapshotPlannerTransactions(t *testing.T) {
