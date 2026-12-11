@@ -1904,6 +1904,12 @@ jobs:
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
 
+      - name: LTS tooling self-tests
+        run: |
+          bash hack/lts.sh --self-test
+          bash hack/lts-backport.sh --self-test
+          bash hack/lts-upgrade-drill.sh --self-test
+
       # The loadtest gate's L3 negative control and positive test must drive
       # different tenants: the positive run's clean-tenant precheck would otherwise
       # count the negative run's tail. The self-test proves the check can fail.
