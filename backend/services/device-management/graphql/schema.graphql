@@ -10794,7 +10794,7 @@ type BulkChangeSnapshotCapabilities {
   maxKeys: Int!
   """Preview. Maximum canonical intent bytes in one snapshot plan."""
   maxIntentBytes: Int!
-  """Preview. Whether snapshot start is activated. A start still requires review and writer convergence."""
+  """Preview. Whether this build accepts a snapshot start. True only once every writer serving the tenant runs a build that drives the advertised protocol; a start still checks the reviewed plan and writer convergence again and can refuse."""
   startActivated: Boolean!
 }
 

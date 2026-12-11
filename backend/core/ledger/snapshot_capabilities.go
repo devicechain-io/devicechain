@@ -21,7 +21,9 @@ type SnapshotPlanCapabilities struct {
 }
 
 // CanStart is advisory. Use a nil capability when discovery is absent or fails,
-// including on an older responder. Start must still check review and convergence.
+// including on an older responder: a caller never keeps an earlier answer past an
+// error. StartActivated is true only once every writer serving the tenant drives the
+// advertised protocol; start still checks the reviewed plan and convergence itself.
 func (c *SnapshotPlanCapabilities) CanStart(kind string) bool {
 	return c != nil && c.ContractVersion == SnapshotPlanContractVersion && c.DriverProtocol == 2 &&
 		c.StartActivated && c.MaxTargets > 0 && c.MaxKeys == 1 && c.MaxIntentBytes > 0 &&

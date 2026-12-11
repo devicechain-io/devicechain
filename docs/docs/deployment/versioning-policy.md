@@ -206,6 +206,12 @@ In **v1.14** public dashboard share links join the preview tier: dashboard-manag
 operations. Promotion: **two minors after they joined (default)**. See
 [public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
 
+In **v1.16** snapshot bulk-change capability discovery joins the preview tier: device-management's
+`bulkChangeSnapshotCapabilities` query with its `BulkChangeSnapshotCapabilities` type. It reports the
+review contract version, driver protocol, supported kinds and limits separately from whether snapshot
+start is activated. It requires `fleet:operate`; scoped members are refused. Promotion: **two minors
+after it joined (default)**.
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.

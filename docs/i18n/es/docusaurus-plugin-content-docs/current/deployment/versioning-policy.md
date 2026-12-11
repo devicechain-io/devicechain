@@ -215,6 +215,13 @@ visor público `/dash/share.html` y las operaciones `sharedDashboard`, `sharedLa
 (predeterminada)**. Consulta
 [enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
 
+En **v1.16** el descubrimiento de capacidades de cambios masivos por instantánea entra en vista previa:
+la consulta `bulkChangeSnapshotCapabilities` de device-management con su tipo
+`BulkChangeSnapshotCapabilities`. Informa de la versión del contrato de revisión, el protocolo del
+controlador, los tipos admitidos y los límites por separado de si el inicio por instantánea está
+activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan. Promoción: **dos versiones
+menores después de entrar (predeterminada)**.
+
 ## Rutas de actualización admitidas {#upgrade-paths}
 
 - **Dentro de una versión menor** (`1.4.0` a `1.4.3`) y **a la siguiente versión menor** (`1.4.x` a `1.5.0`) son las rutas admitidas.
