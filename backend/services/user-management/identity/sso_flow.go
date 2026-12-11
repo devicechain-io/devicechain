@@ -902,8 +902,11 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	if time.Since(rec.Anchor) > SsoCodeTTL+10*time.Second {
 		return nil, ErrSsoCodeInvalid
 	}
-	// v1.14 wrote neither binding. Starting with v1.15 the callback writes both from
-	// the resolved link and identity. A partial binding is not a legacy code.
+	// v1.14 wrote neither binding; from v1.15 the callback copies both from the resolved
+	// link and identity, so a code carrying only one is not a legacy code. The one way a
+	// released callback writes such a code is an identity row with an empty session epoch,
+	// which no sign-in can mint for anyway; refusing it here also stops a reset that sets the
+	// epoch inside the code's minute from completing a code issued before it.
 	if (rec.LinkID == 0) != (rec.Epoch == "") {
 		return nil, ErrSsoCodeInvalid
 	}

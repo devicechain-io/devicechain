@@ -534,7 +534,7 @@ func (m *Manager) standingSession(ctx context.Context, sid auth.SessionID, id *i
 }
 
 // linkPredates reports whether link existed at anchor, the callback time a record WITHOUT a link
-// id (written by the previous release) was made at: the only link such a record can have rested
+// id (written by v1.14) was made at: the only link such a record can have rested
 // on. A link created after it is a relink.
 func linkPredates(link *iam.IdentityLink, anchor time.Time) bool {
 	return !link.CreatedAt.After(anchor)
