@@ -1714,13 +1714,21 @@ it there. Read the two together before reading either as an upgrade defect."
 install_with_instance_storage_overlap() (
   local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
   local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
-  local leader holder original probe raw attempt overlap_uid install_pid="" paused=0
+  local leader holder original probe raw attempt overlap_uid install_pid="" paused=0 pending
   if [[ "$(instance_storage_rendered "$repo_root")" != v1 ]]; then
     "$@"
     exit $?
   fi
   storage="$(k get crd "$crd" -o 'jsonpath={.spec.versions[?(@.storage==true)].name}')" || fail "could not read live Instance storage"
+  # A run that flipped storage and died before its overlap proofs leaves this marker naming the
+  # CRD it flipped. A retry would see v1 storage and take the plain path, going green with
+  # neither proof made, so it is refused instead: recreate the rig cluster to rerun the flip.
+  pending="$work/instance-storage-flip.pending"
   if [[ "$storage" != v1beta1 ]]; then
+    if [[ -s "$pending" && "$(cat "$pending")" == "$(k get crd "$crd" -o jsonpath='{.metadata.uid}')" ]]; then
+      fail "an earlier run flipped this cluster's Instance storage to v1 without finishing the overlap proof
+(the old leader's beta status write and the new leader's v1 observation); recreate the rig cluster to run it again"
+    fi
     "$@"
     exit $?
   fi
@@ -1732,6 +1740,7 @@ install_with_instance_storage_overlap() (
   original="$(k get "$beta" "$instance" -o jsonpath='{.spec.imageVersion}')" || fail "could not read the beta Instance"
   [[ -n "$leader" && -n "$original" ]] || fail "the baseline operator and seeded Instance must be ready for the flip"
   record_instance_storage_snapshot "$pod" "$ns" "$work" || fail "could not verify the rig's snapshot"
+  k get crd "$crd" -o jsonpath='{.metadata.uid}' >"$pending" || fail "could not record the pending storage flip"
 
   # Pause the rollout so a status write after the flip can only come from the old leader.
   trap 'if [[ -n "$install_pid" ]]; then kill "$install_pid" 2>/dev/null || true; wait "$install_pid" 2>/dev/null || true; fi
@@ -1777,6 +1786,7 @@ install_with_instance_storage_overlap() (
     fail "could not restore the seeded Instance's requested version through beta"
   k wait "$v1/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$original" ||
     fail "the new leader did not observe the beta edit through v1"
+  rm -f -- "$pending"
 )
 
 # assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the

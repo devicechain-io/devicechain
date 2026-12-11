@@ -243,3 +243,30 @@ func TestUpgradeTakesTheClaimBeforeItsFirstDeclarationWrite(t *testing.T) {
 		t.Fatal("the upgrade still announces a lock it could not take and carries on")
 	}
 }
+
+// Install asks the storage-flip receipt question again against the live CRD after its slow
+// preparation and before it records the install as applying and applies the CRD, so a
+// v1beta1-storage CRD that appeared after connectAndRefuse's read is not flipped unreceipted.
+// Read from the source: the helper's own tests cannot see where its caller puts it.
+func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
+	src, err := os.ReadFile("install.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	start := strings.Index(s, "func Install(")
+	if start < 0 {
+		t.Fatal("func Install not found")
+	}
+	body := s[start:]
+	prepare := strings.Index(body, "buildOperatorImageForInstall(ctx, st)")
+	recheck := strings.Index(body, "preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, true, true)")
+	applying := strings.Index(body, "markInstallApplying(ctx, typed")
+	operator := strings.Index(body, "installOperator(ctx, st)")
+	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {
+		t.Fatalf("install flow markers missing (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
+	}
+	if recheck < prepare || recheck > applying || applying > operator {
+		t.Fatalf("the receipt recheck must sit after preparation and before markInstallApplying and the operator apply (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
+	}
+}

@@ -339,6 +339,16 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 			return fmt.Errorf("settling the Alertmanager's routing: %w", err)
 		}
 	}
+	// 🔴 THE STORAGE-FLIP RECEIPT IS ASKED AGAIN against the CRD as it is NOW, just before
+	// the install is recorded as applying and the CRD apply that would flip it.
+	// connectAndRefuse judged the CRD minutes ago (credential settling and an image build sit
+	// between), and a v1beta1-storage CRD created in that gap, on a cluster that had none and
+	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is
+	// still a first install here. The apply itself carries no resourceVersion precondition,
+	// so this narrows the window to the record write; the cluster Lease covers the rest.
+	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, true, true); err != nil {
+		return err
+	}
 	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
 		return err
 	}

@@ -42,7 +42,7 @@ instance_storage_rendered() {
 
 # record_instance_storage_snapshot <etcd-pod> <operator-ns> <workdir>
 record_instance_storage_snapshot() (
-  local pod="$1" ns="$2" work="$3" crd=instances.core.devicechain.io node uid snapshot remote
+  local pod="$1" ns="$2" work="$3" crd=instances.core.devicechain.io node uid snapshot remote host
   umask 077
   node="$(k -n kube-system get pod "$pod" -o jsonpath='{.spec.nodeName}')" || fail "could not find the etcd node"
   uid="$(k get crd "$crd" -o jsonpath='{.metadata.uid}')" || fail "could not read the Instance CRD UID"
@@ -50,12 +50,20 @@ record_instance_storage_snapshot() (
   mkdir -p "$work" || fail "could not create $work"
   snapshot="$work/instance-storage-$(date +%s)-$$.db"
   remote="/var/lib/etcd/${snapshot##*/}"
-  trap 'MSYS_NO_PATHCONV=1 docker exec "$node" rm -rf -- "$remote" "$remote.restore" >/dev/null 2>&1 || true' EXIT
+  trap 'MSYS_NO_PATHCONV=1 docker exec "$node" rm -rf -- "$remote" "$remote.restore" "$remote.restore2" >/dev/null 2>&1 || true' EXIT
+  # docker is a native program on Windows: give it a native host path, since the in-node paths
+  # beside it must not be converted.
+  host="$snapshot"
+  if command -v cygpath >/dev/null 2>&1; then host="$(cygpath -m "$snapshot")"; fi
   MSYS_NO_PATHCONV=1 instance_storage_etcd "$pod" snapshot save "$remote" || fail "could not snapshot the kind control plane"
-  MSYS_NO_PATHCONV=1 docker cp "$node:$remote" "$snapshot" || fail "could not save the snapshot outside kind"
+  MSYS_NO_PATHCONV=1 docker cp "$node:$remote" "$host" || fail "could not save the snapshot outside kind"
   chmod 600 "$snapshot" || fail "could not restrict the saved snapshot"
-  MSYS_NO_PATHCONV=1 docker cp "$snapshot" "$node:$remote" || fail "could not return the saved snapshot for the restore check"
+  MSYS_NO_PATHCONV=1 docker cp "$host" "$node:$remote" || fail "could not return the saved snapshot for the restore check"
+  # etcd 3.5 images (kind's default node) ship etcdctl but not etcdutl; etcdctl's restore is
+  # deprecated there but still the same offline restore. Each gets its own scratch directory, so
+  # a failed first attempt cannot leave the second a directory that already exists.
   MSYS_NO_PATHCONV=1 k -n kube-system exec "$pod" -- etcdutl snapshot restore "$remote" --data-dir "$remote.restore" ||
+    MSYS_NO_PATHCONV=1 k -n kube-system exec "$pod" -- etcdctl snapshot restore "$remote" --data-dir "$remote.restore2" ||
     fail "the saved control-plane snapshot did not restore to a scratch directory"
   k -n "$ns" create configmap dc-instance-storage-snapshot --from-literal="snapshotRef=$snapshot" \
     --from-literal="crdUID=$uid" --from-literal=restoreVerified=true --dry-run=client -o yaml |
