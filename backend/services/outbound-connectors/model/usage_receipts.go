@@ -43,7 +43,8 @@ func NewDispatchReceipts(live *rdb.RdbManager) *DispatchReceipts {
 // WriteReceipts writes one tenant's receipts (the context's tenant), keyed by each dispatch's
 // logical idempotency key, all or none in one transaction so a failure is counted exactly. A
 // key already recorded keeps its first timestamp, so a redelivered or retried dispatch is one
-// receipt. The tenant scope and the erasure fence run on the write.
+// receipt. The tenant scope and the erasure fence run on the write, and so does the check that
+// the tenant was not erased since the receipts were admitted.
 func (r *DispatchReceipts) WriteReceipts(ctx context.Context, dispatchKeys []string) error {
 	if r == nil {
 		return usagereceipt.ErrUnavailable
@@ -66,6 +67,11 @@ func (r *DispatchReceipts) WriteReceipts(ctx context.Context, dispatchKeys []str
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Refuse receipts whose tenant was erased after they were admitted: the ordinary fence
+		// stops only an erasure still running.
+		if err := usagereceipt.RefuseErasedSinceAdmission(tx); err != nil {
+			return err
+		}
 		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "dispatch_key"}},
 			DoNothing: true,

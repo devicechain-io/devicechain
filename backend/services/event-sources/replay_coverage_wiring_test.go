@@ -9,17 +9,21 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-event-sources/coverage"
+	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-event-sources/processor"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -84,9 +88,13 @@ func (s startRecorder) Start(context.Context) error {
 func swapStartState(t *testing.T) {
 	t.Helper()
 	savedSources, savedHooks, savedNew, savedUse := EventSources, CoverageHooks, newCoverageHooks, useRecreateHook
+	savedMS := Microservice
+	Microservice = &core.Microservice{InstanceId: "inst-1", FunctionalArea: "event-sources"}
+	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
 	t.Cleanup(func() {
 		stopReplayCoverage()
 		EventSources, CoverageHooks, newCoverageHooks, useRecreateHook = savedSources, savedHooks, savedNew, savedUse
+		Microservice = savedMS
 	})
 	installed = nil
 	useRecreateHook = func(hook messaging.RecreateHook) { installed = hook }
@@ -134,6 +142,74 @@ func TestAFailedCensusStillStartsTheSources(t *testing.T) {
 	require.NoError(t, startEventSources(context.Background()), "a ledger failure stopped the service")
 	require.Equal(t, []string{"census:acme", "start:http1"}, log)
 	require.True(t, CoverageHooks.Blocked("acme"), "a tenant with no confirmed census was reported covered")
+}
+
+func TestLapsedReplayCoverageDoesNotInterruptIngest(t *testing.T) {
+	swapStartState(t)
+	gate := core.NewReadinessGate()
+	gate.MarkReadyWithoutAuthSurface()
+	Microservice.RegisterProbes(gate)
+	start := time.Now().UTC()
+	var age atomic.Int64
+	var log []string
+	ledger := &orderLedger{log: &log}
+	newCoverageHooks = func() *coverage.Hooks {
+		return coverage.NewWithLedger(ledger, listTenants{"acme"}, nil,
+			coverage.WithClock(func() time.Time { return start.Add(time.Duration(age.Load())) }))
+	}
+	decoded := make(chan string, 2)
+	source, err := processor.NewHttpEventSource("coverage-test", nil, Microservice.InstanceId, config.HttpIngest{},
+		processor.NewJsonDecoder(nil), func(string, []byte) {},
+		func(_ string, tenant string, _ *model.UnresolvedEvent, _ interface{}, _ string) error {
+			decoded <- tenant
+			return nil
+		},
+		func(string, string, []byte, error) error { return nil }, nil,
+		func(string, string, time.Time, bool, processor.Origin, int) bool { return true },
+		func(string, string) error { return nil }, nil)
+	require.NoError(t, err)
+	source.Port = 0
+	require.NoError(t, source.Initialize(t.Context()))
+	EventSources = []core.LifecycleComponent{source}
+	require.NoError(t, startEventSources(t.Context()))
+	t.Cleanup(func() {
+		stopReplayCoverage()
+		require.NoError(t, source.Stop(context.Background()))
+	})
+	ledger.mu.Lock()
+	ledger.err = errors.New("ledger unavailable")
+	ledger.mu.Unlock()
+
+	probe := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		Microservice.OpsMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	ingest := func() {
+		resp, err := client.Post("http://"+source.Addr()+"/inst-1/acme/events", "application/json",
+			strings.NewReader(`{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"t":"1"}}]}}`))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusAccepted, resp.StatusCode)
+		select {
+		case tenant := <-decoded:
+			require.Equal(t, "acme", tenant)
+		case <-time.After(5 * time.Second):
+			t.Fatal("accepted event never reached the decoded-event publisher")
+		}
+	}
+
+	age.Store(int64(rc.ReplicaLease - time.Nanosecond))
+	require.False(t, CoverageHooks.Blocked("acme"), "coverage lapsed before its lease")
+	ingest()
+
+	// Coverage lapses at the lease, and only replay may notice: liveness, readiness and ingest hold.
+	age.Store(int64(rc.ReplicaLease))
+	require.True(t, CoverageHooks.Blocked("acme"), "coverage outlived its lease")
+	require.Equal(t, http.StatusOK, probe("/healthz").Code)
+	require.Equal(t, http.StatusOK, probe("/readyz").Code)
+	ingest()
 }
 
 // WHILE REPLAY IS LOCKED nothing changes: the coverage settings are ignored, there are no hooks,

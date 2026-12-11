@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -105,6 +107,10 @@ func TestInternalAuthListenerIsStartedByTheRealLifecycleWiring(t *testing.T) {
 	// Production's own callbacks, in production's order.
 	cb := lifecycleCallbacks()
 	require.NoError(t, cb.Initializer.Postprocess(ctx), "initialize")
+	store := reflect.ValueOf(IdentityManager).Elem().FieldByName("refreshKV")
+	require.True(t, store.IsValid() && !store.IsNil(), "the production initializer left no refresh store")
+	require.Equal(t, reflect.TypeFor[*messaging.LeaderReadKV](), store.Elem().Type(),
+		"the production initializer must install leader reads")
 	// The public listener binds the chart's fixed port in production; a test needs its own.
 	GraphQLManager.Port = int32(publicPort)
 	stopped := false

@@ -121,10 +121,15 @@ func TestTheSignInBucketsLiveInTheIdentityAccountAndNowhereElse(t *testing.T) {
 	_, err = idJS.KeyValue(LockBucketName("test"))
 	require.ErrorIs(t, err, nats.ErrBucketNotFound)
 
-	// The service reads and writes through the login: a token written on one handle is read back.
-	entry, err := refresh.Get("jti-1")
+	// The service's leader read must use the identity login too.
+	leader, err := nmgr.KeyValueLeaderReads(kv.BucketRefreshTokens, refresh)
+	require.NoError(t, err)
+	entry, err := leader.LeaderGet("jti-1")
 	require.NoError(t, err)
 	require.Equal(t, "owner@example.com", string(entry.Value()))
+	require.NoError(t, leader.Delete("jti-1"))
+	_, err = leader.LeaderGet("jti-1")
+	require.ErrorIs(t, err, nats.ErrKeyNotFound)
 
 	// The replication sampler reads the identity account through its own context.
 	nmgr.streamMu.Lock()

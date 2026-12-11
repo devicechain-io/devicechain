@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -163,6 +164,30 @@ func TestOnePairAskedOnceAnsweredPerSession(t *testing.T) {
 	require.Equal(t, [][]pair{{p(ada)}}, u.requests)
 }
 
+func TestEachCallReadsFreshStanding(t *testing.T) {
+	var mu sync.Mutex
+	stands := map[pair]string{p(ada): incA}
+	c, u := serve(t, func(w http.ResponseWriter, asked []pair) {
+		mu.Lock()
+		defer mu.Unlock()
+		standing(stands)(w, asked)
+	})
+	sessions := []commitpoint.Session{ada}
+	out, err := c.SessionStanding(t.Context(), sessions)
+	require.NoError(t, err)
+	require.Equal(t, []commitpoint.SessionStanding{{Session: ada, Standing: true}}, out)
+
+	mu.Lock()
+	delete(stands, p(ada))
+	mu.Unlock()
+	out, err = c.SessionStanding(t.Context(), sessions)
+	require.NoError(t, err)
+	require.Equal(t, []commitpoint.SessionStanding{{Session: ada, Standing: false}}, out)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	require.Equal(t, [][]pair{{p(ada)}, {p(ada)}}, u.requests)
+}
+
 func TestChunksAtTheServersLimit(t *testing.T) {
 	var sessions []commitpoint.Session
 	stands := map[pair]string{}
@@ -246,6 +271,12 @@ func TestRefusals(t *testing.T) {
 				{Principal: bob.Subject, Sid: bob.Sid, Qualifies: true, Incarnation: str(incB)},
 			})
 		},
+		"qualifies with an empty incarnation": func(w http.ResponseWriter, _ []pair) {
+			writeRows(w, []row{
+				{Principal: ada.Subject, Sid: ada.Sid, Qualifies: true, Incarnation: str("")},
+				{Principal: bob.Subject, Sid: bob.Sid, Qualifies: true, Incarnation: str(incB)},
+			})
+		},
 		"does not qualify yet carries an incarnation": func(w http.ResponseWriter, _ []pair) {
 			writeRows(w, []row{
 				{Principal: ada.Subject, Sid: ada.Sid, Qualifies: false, Incarnation: str(incA)},
@@ -312,6 +343,64 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func transportClient(t *testing.T, rt roundTripFunc, opts ...Option) *Client {
+	t.Helper()
+	c, err := New("https://um/admin/graphql", issuer, func(context.Context) (string, error) { return token, nil }, opts...)
+	require.NoError(t, err)
+	c.http.Transport = rt
+	return c
+}
+
+func TestThePOSTCannotBeReplayedAndUsesTheDefaultDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		c := transportClient(t, func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodPost, req.Method)
+			require.NotNil(t, req.Body)
+			defer req.Body.Close()
+			require.Positive(t, req.ContentLength)
+			require.Nil(t, req.GetBody)
+			deadline, ok := req.Context().Deadline()
+			require.True(t, ok)
+			require.Equal(t, start.Add(5*time.Second), deadline)
+			w := httptest.NewRecorder()
+			standing(all)(w, []pair{p(ada)})
+			return w.Result(), nil
+		})
+		out, err := c.SessionStanding(t.Context(), []commitpoint.Session{ada})
+		require.NoError(t, err)
+		require.Equal(t, []commitpoint.SessionStanding{{Session: ada, Standing: true}}, out)
+	})
+}
+
+type brokenRead struct{ *strings.Reader }
+
+func (r brokenRead) Read(b []byte) (int, error) {
+	n, _ := r.Reader.Read(b)
+	if r.Len() == 0 {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, nil
+}
+
+func TestAReadErrorDiscardsAnOtherwiseCompleteAnswer(t *testing.T) {
+	c := transportClient(t, func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		w := httptest.NewRecorder()
+		standing(all)(w, []pair{p(ada)})
+		resp := w.Result()
+		resp.Body = io.NopCloser(brokenRead{strings.NewReader(w.Body.String())})
+		return resp, nil
+	})
+	out, err := c.SessionStanding(t.Context(), []commitpoint.Session{ada})
+	refused(t, out, err)
+	require.ErrorContains(t, err, "reading the answer failed")
+}
+
 func TestAMalformedSidNeverQualifies(t *testing.T) {
 	// user-management never lets a malformed sid qualify; an answer that says it does is
 	// refused rather than believed.
@@ -360,18 +449,26 @@ func TestTheReadIsCapped(t *testing.T) {
 	}
 }
 
-func TestAWellFormedAnswerAtTheCapStands(t *testing.T) {
-	// The counterweight to "over the read cap": an answer of exactly the cap is complete.
-	c, _ := serve(t, func(w http.ResponseWriter, _ []pair) {
-		head := `{"data":{"identitySessionStanding":[` +
-			`{"principal":"ada@example.com","sid":"` + sidAda + `","qualifies":true,"incarnation":"` + incA + `"}]},` +
-			`"extensions":{"pad":"`
-		tail := `"}}`
-		_, _ = io.WriteString(w, head+strings.Repeat("x", maxResponseBytes-len(head)-len(tail))+tail)
-	})
-	out, err := c.SessionStanding(context.Background(), []commitpoint.Session{ada})
-	require.NoError(t, err)
-	require.Equal(t, []commitpoint.SessionStanding{{Session: ada, Standing: true}}, out)
+func TestTheResponseByteBoundary(t *testing.T) {
+	for _, size := range []int{65_536, 65_537} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			c, _ := serve(t, func(w http.ResponseWriter, _ []pair) {
+				head := `{"data":{"identitySessionStanding":[` +
+					`{"principal":"ada@example.com","sid":"` + sidAda + `","qualifies":true,"incarnation":"` + incA + `"}]},` +
+					`"extensions":{"pad":"`
+				tail := `"}}`
+				_, _ = io.WriteString(w, head+strings.Repeat("x", size-len(head)-len(tail))+tail)
+			})
+			out, err := c.SessionStanding(t.Context(), []commitpoint.Session{ada})
+			if size == 65_536 {
+				require.NoError(t, err)
+				require.Equal(t, []commitpoint.SessionStanding{{Session: ada, Standing: true}}, out)
+			} else {
+				refused(t, out, err)
+				require.ErrorContains(t, err, "over 65536 bytes")
+			}
+		})
+	}
 }
 
 func TestARefusalInALaterRequestRefusesTheWholeCall(t *testing.T) {
@@ -413,6 +510,37 @@ func TestTimeout(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second)
 }
 
+func TestTheTimeoutCoversAllBatchesTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var sessions []commitpoint.Session
+		for i := range 11 {
+			s := ada
+			s.Subject = fmt.Sprintf("p%d@example.com", i)
+			sessions = append(sessions, s)
+		}
+		requests := 0
+		c := transportClient(t, func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			requests++
+			var body struct {
+				Variables struct{ Sessions []pair }
+			}
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(60 * time.Millisecond):
+				w := httptest.NewRecorder()
+				standing(nil)(w, body.Variables.Sessions)
+				return w.Result(), nil
+			}
+		}, WithTimeout(100*time.Millisecond))
+		out, err := c.SessionStanding(t.Context(), sessions)
+		refused(t, out, err)
+		require.Equal(t, 2, requests)
+	})
+}
+
 func TestTheCallersDeadlineIsKept(t *testing.T) {
 	release := make(chan struct{})
 	c, _ := serve(t, func(w http.ResponseWriter, asked []pair) {
@@ -445,14 +573,9 @@ func TestRefusedBeforeAsking(t *testing.T) {
 	foreign.Issuer = "https://elsewhere.example/um"
 	noSubject := ada
 	noSubject.Subject = ""
-	tooMany := make([]commitpoint.Session, maxSessions+1)
-	for i := range tooMany {
-		tooMany[i] = commitpoint.Session{Issuer: issuer, Subject: fmt.Sprintf("p%d@example.com", i), Incarnation: incA, Sid: sidAda}
-	}
 	for name, sessions := range map[string][]commitpoint.Session{
 		"another issuer": {ada, foreign},
 		"no subject":     {noSubject},
-		"too many":       tooMany,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, u := serve(t, standing(map[pair]string{p(ada): incA}))
@@ -461,6 +584,33 @@ func TestRefusedBeforeAsking(t *testing.T) {
 			require.Empty(t, u.requests)
 		})
 	}
+}
+
+func TestTheSessionCountBoundary(t *testing.T) {
+	sessions := make([]commitpoint.Session, 101)
+	stands := make(map[pair]string, len(sessions))
+	for i := range sessions {
+		s := ada
+		s.Subject = fmt.Sprintf("p%d@example.com", i)
+		sessions[i] = s
+		stands[p(s)] = s.Incarnation
+	}
+	allowed, requests := serve(t, standing(stands))
+	out, err := allowed.SessionStanding(t.Context(), sessions[:100])
+	require.NoError(t, err)
+	require.Len(t, out, 100)
+	for _, answer := range out {
+		require.True(t, answer.Standing)
+	}
+	requests.mu.Lock()
+	count := len(requests.requests)
+	requests.mu.Unlock()
+	require.Equal(t, 10, count)
+
+	over, requests := serve(t, standing(stands))
+	out, err = over.SessionStanding(t.Context(), sessions)
+	refused(t, out, err)
+	require.Empty(t, requests.requests)
 }
 
 func TestNoToken(t *testing.T) {

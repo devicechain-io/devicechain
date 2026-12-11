@@ -364,6 +364,8 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 		return fmt.Errorf("%s an area on instance %q keeps the images it runs (%s:%s); "+
 			"moving them is `dcctl upgrade`", opts.areaChangeGerund(), opts.Instance, installflow.RedactURL(inst.Spec.ImageRegistry), inst.Spec.ImageVersion)
 	}
+	st.ImageRegistryFromDeclaration = opts.ImageRegistry == ""
+	st.ImageVersionFromDeclaration = opts.ImageVersion == ""
 	if opts.ImageRegistry != "" {
 		st.ImageRegistry = opts.ImageRegistry
 	}

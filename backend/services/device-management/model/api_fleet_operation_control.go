@@ -718,6 +718,16 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 		}
 		aborted++
 	}
+	// Protocol-2 snapshot plans are never selected above (no build drives them); their
+	// stranded charge is released by the planner's own fenced drop.
+	dropped, err := api.expireFleetSnapshotPlans(ctx, seen, 100)
+	aborted += dropped
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return aborted, ctxErr
+		}
+		lastErr = err
+	}
 	return aborted, lastErr
 }
 

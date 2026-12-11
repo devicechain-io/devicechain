@@ -3,8 +3,9 @@
 
 // Package frontend implements the undeployed MQTT 5 Preview transport. It applies a
 // signed device grant to QoS 0 uplinks and live downlinks. JetStream holds the serving
-// lease and replica membership. QoS 1 and QoS 2 uplinks, retained publishes, aliases,
-// enhanced authentication, Will messages and persistent sessions are unsupported.
+// lease and replica membership. QoS 1 uplinks are staged for a future activation.
+// QoS 2 uplinks, retained publishes, aliases, enhanced authentication, Will messages
+// and persistent sessions are unsupported.
 package frontend
 
 import (
@@ -76,6 +77,10 @@ type Server struct {
 	auth Authorizer
 	ctx  context.Context
 	stop context.CancelFunc
+
+	// The Preview rollout must supply the separate queue connection and handoff readiness
+	// before serving. The current listener has only its APP connection.
+	qos1 *qos1Queue
 
 	Stats Stats
 
@@ -244,6 +249,9 @@ func (s *Server) renewServingLease(ctx context.Context) error {
 
 func (s *Server) probeRoute(ctx context.Context, probe func(context.Context) error) error {
 	err := probe(ctx)
+	if err == nil && s.qos1 != nil {
+		err = s.qos1.refresh(ctx, s.cfg.Instance, s.cfg.RawUplinks)
+	}
 	s.routeHealthy.Store(err == nil)
 	return err
 }
@@ -307,9 +315,9 @@ func (s *Server) routeReadyLocked() bool {
 		return false
 	}
 	if s.cfg.Instance == "" {
-		return true
+		return s.qos1 == nil
 	}
-	return s.routeHealthy.Load()
+	return s.routeHealthy.Load() && (s.qos1 == nil || s.qos1.admits(s.cfg.RawUplinks))
 }
 
 func (s *Server) serving() bool {
