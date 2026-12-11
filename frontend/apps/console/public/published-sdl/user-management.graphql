@@ -555,6 +555,8 @@ type TenantGovernance {
     # from. Unlike the ceilings above this is not a metered value; it is here because it
     # is the same per-tenant fact, on the same service-token read, with the same cache.
     purgeState: String!
+    """Creation time of this tenant, which changes when its token is reused."""
+    incarnation: String!
     """
     Token of the tier (the operator-defined packaging level) the tenant belongs to. Every
     tenant has exactly one.

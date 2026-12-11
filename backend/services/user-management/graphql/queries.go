@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -246,6 +247,10 @@ func (r *TenantGovernanceResolver) SubscriptionsPerTenant() (*int32, error) {
 // the cut and reclamation.
 func (r *TenantGovernanceResolver) PurgeState() string {
 	return string(r.t.PurgeState)
+}
+
+func (r *TenantGovernanceResolver) Incarnation() string {
+	return r.t.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 // TierToken resolves the tenant's ADR-065 tier token — the tenant's packaging

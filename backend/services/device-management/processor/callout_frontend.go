@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
@@ -45,10 +46,24 @@ type frontendTokenStatus interface {
 	DeviceTokenQuarantineStatus(context.Context, string) (*model.DeviceTokenTombstone, *model.TokenQuarantinedError, error)
 }
 
+type frontendIncarnationLookup func(context.Context, string) (time.Time, error)
+
 // ServeFrontend starts the staged MQTT 5 authorization and health subscriptions.
 // The APP broker administrator must already have provisioned the replay stream and
 // scoped NATS grant. The responder never creates the stream or handles plaintext.
 func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) error {
+	return c.serveFrontend(seed, frontendPublic, nil)
+}
+
+// ServeStampedFrontend serves both generations of the authorization door.
+func (c *CalloutResponder) ServeStampedFrontend(seed, frontendPublic string, lookup func(context.Context, string) (time.Time, error)) error {
+	if lookup == nil {
+		return errors.New("stamped MQTT 5 authorization requires a tenant incarnation lookup")
+	}
+	return c.serveFrontend(seed, frontendPublic, lookup)
+}
+
+func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup frontendIncarnationLookup) error {
 	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
 		return errors.New("invalid MQTT 5 listener curve public key")
 	}
@@ -93,10 +108,10 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) error {
 		return err
 	}
 
-	subscribe := func(subject string, probe bool, slots, pending, pendingBytes int) (*nats.Subscription, error) {
+	subscribe := func(subject string, probe bool, stamp frontendIncarnationLookup, slots, pending, pendingBytes int) (*nats.Subscription, error) {
 		budget := make(chan struct{}, slots)
 		sub, err := messaging.QueueSubscribeSynced(c.conn, subject, frontendAuthQueue, func(msg *nats.Msg) {
-			c.dispatchFrontend(msg, probe, budget, codec, frontendPublic, js, nonces, tokenStatus)
+			c.dispatchFrontend(msg, probe, budget, codec, frontendPublic, js, nonces, tokenStatus, stamp)
 		})
 		if err != nil {
 			return nil, err
@@ -106,16 +121,34 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) error {
 		}
 		return sub, nil
 	}
-	auth, err := subscribe(messaging.MQTT5AuthorizeSubject(c.instanceId), false, frontendAuthMaxInFlight, 64, 2<<20)
-	if err != nil {
-		return err
+	type routes struct {
+		auth, health string
+		stamp        frontendIncarnationLookup
 	}
-	// Health has independent capacity and can answer only after CONNECT interest exists.
-	health, err := subscribe(messaging.MQTT5HealthSubject(c.instanceId), true, 1, 4, 16<<10)
-	if err != nil {
-		return errors.Join(err, auth.Unsubscribe())
+	doors := []routes{{messaging.MQTT5AuthorizeSubject(c.instanceId), messaging.MQTT5HealthSubject(c.instanceId), nil}}
+	if lookup != nil {
+		doors = append(doors, routes{natsauth.MQTT5StampedAuthorizeSubject(c.instanceId), natsauth.MQTT5StampedHealthSubject(c.instanceId), lookup})
 	}
-	c.frontendSubs = []*nats.Subscription{auth, health}
+	var subs []*nats.Subscription
+	for _, door := range doors {
+		auth, err := subscribe(door.auth, false, door.stamp, frontendAuthMaxInFlight, 64, 2<<20)
+		if err == nil {
+			subs = append(subs, auth)
+			// Health has reserved capacity and waits for CONNECT interest.
+			var health *nats.Subscription
+			health, err = subscribe(door.health, true, door.stamp, 1, 4, 16<<10)
+			if err == nil {
+				subs = append(subs, health)
+			}
+		}
+		if err != nil {
+			for _, sub := range subs {
+				err = errors.Join(err, sub.Unsubscribe())
+			}
+			return err
+		}
+	}
+	c.frontendSubs = subs
 	return nil
 }
 
@@ -133,7 +166,7 @@ func checkFrontendReplayStore(cfg nats.StreamConfig, instance string) error {
 }
 
 func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget chan struct{}, codec *natsauth.XKeyCodec,
-	frontendPublic string, js nats.JetStreamContext, nonces string, tokenStatus frontendTokenStatus) {
+	frontendPublic string, js nats.JetStreamContext, nonces string, tokenStatus frontendTokenStatus, lookup frontendIncarnationLookup) {
 	if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
 		c.dropFrontend(frontendDropMalformed)
 		return
@@ -253,7 +286,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 			return
 		}
 		grantCtx, slot := withSlotRecorder(ctx)
-		if !respond(c.authorizeFrontend(grantCtx, req, tokenStatus)) && slot.id != "" && c.sessions != nil {
+		if !respond(c.authorizeFrontendGrant(grantCtx, req, tokenStatus, lookup)) && slot.id != "" && c.sessions != nil {
 			// A grant the listener never receives opens no session, so the client-id slot it
 			// recorded is released. A broker session evicted to make room for it stays evicted.
 			releaseCtx, stop := context.WithTimeout(c.base, messaging.MQTT5DoorWindow)
@@ -267,6 +300,11 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 
 func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.MQTT5DoorRequest,
 	tokenStatus frontendTokenStatus) frontendAuthReply {
+	return c.authorizeFrontendGrant(ctx, in, tokenStatus, nil)
+}
+
+func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messaging.MQTT5DoorRequest,
+	tokenStatus frontendTokenStatus, lookup frontendIncarnationLookup) frontendAuthReply {
 	if strings.HasSuffix(in.Username, ":"+X509Username) {
 		return frontendAuthReply{Error: genericAuthFailure}
 	}
@@ -275,6 +313,25 @@ func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.M
 	req.ConnectOptions.Username = in.Username
 	req.ConnectOptions.Password = string(in.Password)
 	req.ClientInformation.MQTT = in.ClientID
+	tenant, _, _ := strings.Cut(in.Username, ":")
+	var stamp time.Time
+	var options []natsauth.GrantOption
+	if lookup != nil {
+		var err error
+		stamp, err = lookup(ctx, tenant)
+		switch {
+		case errors.Is(err, governance.ErrNoTenantIncarnation):
+			return frontendAuthReply{Error: genericAuthFailure}
+		case err != nil || stamp.IsZero():
+			// The answer is unknown, e.g. a user-management pod that predates the incarnation
+			// field during a rolling upgrade, or one that is down. The grant goes out
+			// unstamped, exactly as the legacy door issues it: the listener opens a QoS 0
+			// session and never offers it QoS 1.
+			stamp, lookup = time.Time{}, nil
+		default:
+			options = append(options, natsauth.WithMQTT5TenantIncarnationFrom(&stamp))
+		}
+	}
 	checkToken := func(ctx context.Context, token string) error {
 		_, refusal, err := tokenStatus.DeviceTokenQuarantineStatus(ctx, token)
 		if err != nil {
@@ -285,9 +342,21 @@ func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.M
 		if refusal != nil && refusal.Draining {
 			return refusal
 		}
+		if lookup != nil {
+			current, err := lookup(ctx, tenant)
+			switch {
+			case err != nil && !errors.Is(err, governance.ErrNoTenantIncarnation):
+				// Unknown again (the re-check reached a user-management pod that predates the
+				// field, or one that failed): withdraw the stamp rather than the CONNECT, as
+				// the first lookup does. The grant is signed after this check.
+				stamp = time.Time{}
+			case err != nil || !current.Equal(stamp):
+				return errors.New("MQTT 5 tenant incarnation changed while authorizing device")
+			}
+		}
 		return nil
 	}
-	token, denial := c.authorizeWithin(ctx, req, true, "", &calloutObs{}, checkToken)
+	token, denial := c.authorizeWithin(ctx, req, true, "", &calloutObs{}, checkToken, options...)
 	if denial != "" {
 		return frontendAuthReply{Error: denial}
 	}

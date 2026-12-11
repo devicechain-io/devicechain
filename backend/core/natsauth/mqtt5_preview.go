@@ -41,8 +41,8 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 	for _, lane := range messaging.MQTT5Lanes() {
 		stream := messaging.MQTT5QueueStream(instance, generation, lane)
 		durable := messaging.MQTT5QueueDurable(instance, generation, lane)
-		listener.publish(messaging.MQTT5QueuePublishSubjects(instance, lane)...)
-		listener.api("STREAM.INFO." + stream)
+		listener.publish(messaging.MQTT5QueueAppendSubject(instance, lane, "*"))
+		listener.api("STREAM.INFO."+stream, "STREAM.MSG.GET."+stream)
 		worker.api("STREAM.INFO."+stream, "CONSUMER.INFO."+stream+"."+durable,
 			"CONSUMER.MSG.NEXT."+stream+"."+durable)
 		worker.publish("$JS.ACK." + stream + "." + durable + ".>")
@@ -50,6 +50,10 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 			"CONSUMER.CREATE."+stream+"."+durable, "CONSUMER.DURABLE.CREATE."+stream+"."+durable,
 			"CONSUMER.INFO."+stream+"."+durable)
 	}
+	retry := messaging.MQTT5RetryStream(instance, generation)
+	listener.publish(messaging.MQTT5RetrySubject(instance, generation, "*", "*"))
+	listener.api("STREAM.INFO."+retry, "STREAM.MSG.GET."+retry)
+	ops.api("STREAM.CREATE."+retry, "STREAM.UPDATE."+retry, "STREAM.INFO."+retry)
 	bucket := messaging.MQTT5WorkerBucket(instance, generation)
 	heartbeat := messaging.KvStreamName(bucket)
 	listener.api("STREAM.INFO."+heartbeat, "DIRECT.GET."+heartbeat+".>")
@@ -74,5 +78,11 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 		opsPermissions.Publish.Allow[i] = MQTT5OpsAPIPrefix + "." + strings.TrimPrefix(subject, jsAPI)
 	}
 	users[MQTT5OpsAccount] = map[string]Permissions{MQTT5OpsUser: opsPermissions}
+	// Only Preview activation adds authorization door permissions to the
+	// device-management login. The handoff has a separate APP publisher.
+	app := users[AppAccount]
+	if p, ok := app[LoginUser(calloutArea)]; ok && p.Publish != nil && p.Subscribe != nil {
+		app[LoginUser(calloutArea)] = mqtt5ResponderPermissions(instance, p)
+	}
 	return exports, nil
 }

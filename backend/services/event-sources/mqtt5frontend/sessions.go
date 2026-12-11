@@ -23,6 +23,8 @@ type observedOwner struct {
 	since    time.Time
 }
 
+const qos1MemberPrefix = "qos1-"
+
 // ServeSessionControl confirms the directed subscription before publishing any membership.
 //
 // It also hears every broker session kick and ends the sessions each one names, and it ends
@@ -34,6 +36,9 @@ type observedOwner struct {
 // broker responder's reply is still the one the requester reads.
 func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
 	s.member = rand.Text()
+	if s.qos1 != nil {
+		s.member = qos1MemberPrefix + s.member
+	}
 	if s.cfg.Instance != "" {
 		kicks, err := messaging.SubscribeSynced(s.nc, messaging.SessionKickSubject(s.cfg.Instance), s.observeBrokerKick)
 		if err != nil {
@@ -101,6 +106,7 @@ func (s *Server) watchBrokerConnection() {
 func (s *Server) dropServingLease() {
 	s.mu.Lock()
 	s.leaseUntil.Store(nil)
+	s.qos1FleetUntil.Store(nil)
 	if s.leaseTimer != nil {
 		s.leaseTimer.Stop()
 	}
@@ -109,6 +115,34 @@ func (s *Server) dropServingLease() {
 	for _, socket := range sockets {
 		socket.close()
 	}
+}
+
+// refreshQoS1Fleet runs after taking or renewing the common serving lease.
+// v1.15 registers an unversioned membership before becoming eligible and uses
+// the same owner CAS. A standby cannot become eligible while this lease holds.
+// Keep QoS 1 off until all the old memberships have aged out of the broker.
+func (s *Server) refreshQoS1Fleet(ctx context.Context, until time.Time) {
+	stream := messaging.KvStreamName(messaging.LockBucketName(s.cfg.Instance))
+	prefix := messaging.MQTT5MemberSubject(s.cfg.Instance, "")
+	info, err := s.js.StreamInfo(stream, nats.Context(ctx), &nats.StreamInfoRequest{SubjectsFilter: prefix + "*"})
+	if err != nil || messaging.CheckMQTT5ControlStore(info) != nil ||
+		info.State.Subjects[messaging.MQTT5MemberSubject(s.cfg.Instance, s.member)] == 0 {
+		s.qos1FleetUntil.Store(nil)
+		return
+	}
+	for subject := range info.State.Subjects {
+		member, ok := strings.CutPrefix(subject, prefix)
+		if !ok || !strings.HasPrefix(member, qos1MemberPrefix) {
+			s.qos1FleetUntil.Store(nil)
+			return
+		}
+	}
+	s.qos1FleetUntil.Store(&until)
+}
+
+func (s *Server) qos1FleetReady() bool {
+	until := s.qos1FleetUntil.Load()
+	return until != nil && time.Now().Before(*until) && s.serving()
 }
 
 func (s *Server) renewMembership(ctx context.Context) error {

@@ -17,6 +17,7 @@ func TestMQTT5FrontendPermissionsAreScopedToTransport(t *testing.T) {
 	locks := messaging.KvStreamName(messaging.LockBucketName(instance))
 	expectedPublish := append(messaging.MQTT5PublishSubjects(instance, false),
 		messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance),
 		messaging.MQTT5MemberSubject(instance, "*"), messaging.MQTT5OwnerSubject(instance),
 		messaging.MQTT5ControlReply(instance, "*"), messaging.MQTT5PresenceSubject(instance),
 		"$JS.API.STREAM.INFO."+locks, "$JS.API.DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(instance))
@@ -37,7 +38,8 @@ func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
 	require.NoError(t, err)
 	staged, err := MQTT5ResponderPermissions(instance)
 	require.NoError(t, err)
-	for _, subject := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance)} {
+	for _, subject := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance)} {
 		require.False(t, regular.subscribes(subject))
 		require.True(t, staged.subscribes(subject))
 		require.False(t, staged.publishes(subject))

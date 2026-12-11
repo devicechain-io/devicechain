@@ -1715,7 +1715,20 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return errors.New("MQTT 5 Preview requires the device auth callout")
 		}
 		CalloutResponder.WithFrontendDropCounter(MQTT5DoorDropped)
-		return CalloutResponder.ServeFrontend(seed, frontendPublic)
+		generation := os.Getenv("DC_MQTT5_PREVIEW_GENERATION")
+		if generation == "" {
+			return CalloutResponder.ServeFrontend(seed, frontendPublic)
+		}
+		if err := messaging.CheckMQTT5Generation(generation); err != nil {
+			return err
+		}
+		peer, err := servicePeers.UserManagement(auth.TenantRead)
+		if err != nil {
+			return err
+		}
+		return CalloutResponder.ServeStampedFrontend(seed, frontendPublic, func(ctx context.Context, tenant string) (time.Time, error) {
+			return governance.ReadTenantIncarnation(ctx, peer, tenant)
+		})
 	}); err != nil {
 		if CalloutResponder != nil {
 			err = errors.Join(err, CalloutResponder.Stop())

@@ -25,7 +25,7 @@ var ErrNotAuthorized = errors.New("not authorized")
 // Grant is what an authenticated connection may do: the subject patterns of its signed user JWT.
 type Grant struct {
 	Tenant            string
-	TenantIncarnation time.Time // required for QoS 1; the current door leaves it unset
+	TenantIncarnation time.Time // supplied by the stamped door for QoS 1
 	Pub               []string
 	Sub               []string
 	Expires           time.Time
@@ -55,6 +55,7 @@ type CalloutAuthorizer struct {
 	Account         string // the audience the grant must name ("APP")
 	Seal            *natsauth.XKeyCodec
 	ResponderPublic string // the preview responder's curve public key
+	Stamped         bool   // use the door that signs the tenant incarnation
 	Now             func() time.Time
 }
 
@@ -125,7 +126,12 @@ func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequ
 		return nil, "", err
 	}
 	subject := messaging.MQTT5AuthorizeSubject(a.Instance)
-	if req.Probe {
+	switch {
+	case a.Stamped && req.Probe:
+		subject = natsauth.MQTT5StampedHealthSubject(a.Instance)
+	case a.Stamped:
+		subject = natsauth.MQTT5StampedAuthorizeSubject(a.Instance)
+	case req.Probe:
 		subject = messaging.MQTT5HealthSubject(a.Instance)
 	}
 	if err := a.NC.PublishRequest(subject, req.Reply, sealed); err != nil {
@@ -204,7 +210,11 @@ func (a *CalloutAuthorizer) verify(token, userNkey string) (*Grant, error) {
 	case uc.Expires <= now().Unix():
 		return nil, errors.New("grant missing a current expiry")
 	}
-	return &Grant{Tenant: uc.Name, Pub: dropMqttInternal(uc.Permissions.Pub.Allow),
+	// The stamped door leaves the incarnation out when user-management could not answer for
+	// it (one that predates the field, mid-upgrade). The grant still opens a QoS 0 session;
+	// the listener offers QoS 1 only to a stamped grant.
+	incarnation := natsauth.MQTT5TenantIncarnation(uc.Tags)
+	return &Grant{Tenant: uc.Name, TenantIncarnation: incarnation, Pub: dropMqttInternal(uc.Permissions.Pub.Allow),
 		Sub: dropMqttInternal(uc.Permissions.Sub.Allow), Expires: time.Unix(uc.Expires, 0)}, nil
 }
 

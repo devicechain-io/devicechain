@@ -7,14 +7,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	frontend "github.com/devicechain-io/dc-event-sources/mqtt5frontend"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/eclipse/paho.golang/packets"
@@ -59,6 +62,11 @@ type previewDoorRig struct {
 // newPreviewDoorRig starts a responder on the Preview door. Each configure runs on the responder
 // before ServeFrontend.
 func newPreviewDoorRig(t *testing.T, configure ...func(*CalloutResponder, *nats.Conn)) *previewDoorRig {
+	t.Helper()
+	return previewDoorRigWithLookup(t, nil, configure...)
+}
+
+func previewDoorRigWithLookup(t *testing.T, lookup frontendIncarnationLookup, configure ...func(*CalloutResponder, *nats.Conn)) *previewDoorRig {
 	t.Helper()
 	data := newCountingResolveRig(t, false, nil)
 	require.NoError(t, data.db.AutoMigrate(&model.DeviceTokenTombstone{}))
@@ -135,7 +143,11 @@ func newPreviewDoorRig(t *testing.T, configure ...func(*CalloutResponder, *nats.
 	for _, c := range configure {
 		c(responder, service)
 	}
-	require.NoError(t, responder.ServeFrontend(responderSeed, listenerPublic))
+	if lookup == nil {
+		require.NoError(t, responder.ServeFrontend(responderSeed, listenerPublic))
+	} else {
+		require.NoError(t, responder.ServeStampedFrontend(responderSeed, listenerPublic, lookup))
+	}
 
 	return &previewDoorRig{
 		resolver: data, admin: admin, service: service, responder: responder, broker: broker,
@@ -144,6 +156,69 @@ func newPreviewDoorRig(t *testing.T, configure ...func(*CalloutResponder, *nats.
 			Seal: seal, ResponderPublic: responderPublic,
 		},
 	}
+}
+
+func TestMQTT5StampedDoorBindsTenantIncarnation(t *testing.T) {
+	legacy := newPreviewDoorRig(t)
+	legacy.authorizer.Stamped = true
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	require.Error(t, legacy.authorizer.Probe(ctx))
+
+	stamp := time.Date(2026, 12, 1, 0, 0, 0, 123, time.UTC)
+	rig := previewDoorRigWithLookup(t, func(_ context.Context, tenant string) (time.Time, error) {
+		if tenant != "acme" {
+			return time.Time{}, model.ErrCredentialNotResolved
+		}
+		return stamp, nil
+	})
+	rig.authorizer.Stamped = true
+	require.NoError(t, rig.authorizer.Probe(t.Context()))
+	grant, err := rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.NoError(t, err)
+	require.Equal(t, stamp, grant.TenantIncarnation)
+
+	rig.authorizer.Stamped = false
+	grant, err = rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.NoError(t, err)
+	require.True(t, grant.TenantIncarnation.IsZero())
+}
+
+// During a rolling upgrade the stamped door can reach a user-management pod that does not
+// serve the incarnation field yet. That unknown answer must cost the device QoS 1, not its
+// CONNECT; user-management's definite "no active incarnation" still refuses.
+func TestMQTT5StampedDoorDegradesOnUnknownIncarnation(t *testing.T) {
+	var answer atomic.Pointer[error]
+	unknown := errors.New(`Cannot query field "incarnation" on type "TenantGovernance"`)
+	answer.Store(&unknown)
+	rig := previewDoorRigWithLookup(t, func(context.Context, string) (time.Time, error) {
+		return time.Time{}, *answer.Load()
+	})
+	rig.authorizer.Stamped = true
+	require.NoError(t, rig.authorizer.Probe(t.Context()))
+	grant, err := rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.NoError(t, err)
+	require.True(t, grant.TenantIncarnation.IsZero(), "an unknown incarnation is not stamped")
+
+	// The first lookup answers and the re-check is unknown: the stamp is withdrawn, the
+	// CONNECT is not.
+	stamp := time.Date(2026, 12, 1, 0, 0, 0, 123, time.UTC)
+	var calls atomic.Int32
+	split := previewDoorRigWithLookup(t, func(context.Context, string) (time.Time, error) {
+		if calls.Add(1)%2 == 1 {
+			return stamp, nil
+		}
+		return time.Time{}, unknown
+	})
+	split.authorizer.Stamped = true
+	grant, err = split.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.NoError(t, err)
+	require.True(t, grant.TenantIncarnation.IsZero(), "an unknown re-check withdraws the stamp")
+
+	definite := governance.ErrNoTenantIncarnation
+	answer.Store(&definite)
+	_, err = rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.ErrorIs(t, err, frontend.ErrNotAuthorized)
 }
 
 func TestMQTT5DeviceConnect(t *testing.T) {
