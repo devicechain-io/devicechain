@@ -44,6 +44,8 @@ func delegatedAlarmContext(tenant string) context.Context {
 	return auth.WithClaims(core.WithTenant(context.Background(), tenant), &auth.Claims{
 		Tenant: tenant, TokenType: auth.TokenTypeAccess, Username: "proposer@example.com", SessionID: "login",
 		ScopeAnchors: []string{"customer:acme", "customer:globex"},
+		// Only a test can hold the staged grant: no role can carry it in this build.
+		Authorities: []string{string(auth.AlarmDelegatedAckPropose)},
 	})
 }
 
@@ -351,15 +353,159 @@ func TestDelegatedAlarmLedgerScopesCollisionsBeforePaging(t *testing.T) {
 	require.Equal(t, first.ID, r.submit(t, r.req, first.RequestId).ID)
 	changed := r.req
 	changed.Rationale = "revised terms"
-	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
+	again, err := r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
 	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed)
-	require.Nil(t, row)
+	require.Nil(t, again)
 	changed.Customer = "globex"
-	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
+	again, err = r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
 	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed)
-	require.Nil(t, row)
+	require.Nil(t, again)
 
 	legacy, err := r.api.AgentProposalByToken(r.operator, first.Token, nil)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.Nil(t, legacy, "the legacy reader never addresses a delegated row")
+}
+
+func TestDelegatedAlarmRequiresTheStagedProposeGrant(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	receipt := r.submit(t, r.req, "granted")
+	digest := r.preview(t, r.req).Digest
+
+	// The grant is staged: no role, service token or mint ceiling can carry it, so a real
+	// caller never reaches the policy seam or the ledger.
+	require.False(t, auth.ValidAuthority(string(auth.AlarmDelegatedAckPropose)))
+	require.False(t, auth.ValidServiceAuthority(string(auth.AlarmDelegatedAckPropose)))
+
+	var ledgerReads int
+	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:staged-grant-read", func(tx *gorm.DB) {
+		if tx.Statement.Table == "delegated_alarm_proposals" {
+			ledgerReads++
+		}
+	}))
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	for _, tc := range []struct {
+		name        string
+		authorities []string
+		edit        func(*auth.Claims)
+	}{
+		{"no grant", nil, nil},
+		{"every authority", []string{string(auth.AuthorityAll)}, nil},
+		{"review grant only", []string{string(auth.AlarmDelegatedAckReview)}, nil},
+		{"raw alarm write", []string{string(auth.AlarmWrite), string(auth.AlarmRead)}, nil},
+		{"grant on an agent token", []string{string(auth.AlarmDelegatedAckPropose)}, func(c *auth.Claims) {
+			c.Audience = []string{"mcp"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := *claims
+			other.Authorities = tc.authorities
+			if tc.edit != nil {
+				tc.edit(&other)
+			}
+			ctx := auth.WithClaims(r.ctx, &other)
+			preview, err := r.api.PreviewDelegatedAlarmACK(ctx, r.req)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Nil(t, preview)
+			row, err := r.api.SubmitDelegatedAlarmACK(ctx, r.req, "granted", digest)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Nil(t, row)
+			read, err := r.api.DelegatedAlarmProposalByToken(ctx, "acme", receipt.Token)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Nil(t, read)
+			rows, _, err := r.api.ListDelegatedAlarmProposals(ctx, "acme", rdb.Pagination{PageNumber: 1, PageSize: 10})
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Nil(t, rows)
+		})
+	}
+	require.Zero(t, ledgerReads, "a caller without the staged grant reached the ledger")
+
+	// The grant is checked before the policy seam, so an unset seam cannot mask it.
+	r.api.DelegatedAlarmAuthority = nil
+	other := *claims
+	other.Authorities = nil
+	_, err := r.api.SubmitDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req, "granted", digest)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	valve := seedAnchorDevice(t, r.api, r.operator, "tenant", "valve")
+	seedEdge(t, r.api, r.operator, "tenant", "valve-acme-edge", valve, r.relType, "customer", "acme")
+	second := r.alarm
+	second.ID, second.Token, second.OriginatorId = 0, "alarm-two", valve
+	require.NoError(t, r.api.RDB.DB(r.operator).Create(&second).Error)
+	both := r.req
+	both.AlarmTokens = []string{r.alarm.Token, second.Token}
+	both.Rationale = "pump alarm-one and valve alarm-two are a planned outage"
+	submitted := r.submit(t, both, "visibility")
+
+	read := func() (*DelegatedAlarmReceipt, DelegatedAlarmReceipt) {
+		t.Helper()
+		byToken, err := r.api.DelegatedAlarmProposalByToken(r.ctx, "acme", submitted.Token)
+		require.NoError(t, err)
+		rows, page, err := r.api.ListDelegatedAlarmProposals(r.ctx, "acme", rdb.Pagination{PageNumber: 1, PageSize: 10})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.EqualValues(t, 1, page.TotalRecords, "visibility narrows a receipt, never the count")
+		require.Equal(t, *byToken, rows[0], "the two readers disagree")
+		return byToken, rows[0]
+	}
+	tokens := func(receipt *DelegatedAlarmReceipt) []string {
+		out := []string{}
+		for _, target := range receipt.Terms.Targets {
+			out = append(out, target.AlarmToken)
+		}
+		return out
+	}
+	whole, _ := read()
+	require.Equal(t, []string{r.alarm.Token, second.Token}, tokens(whole))
+	require.False(t, whole.TargetsWithheld)
+	require.Equal(t, submitted.Digest, whole.Digest)
+	require.Equal(t, "visibility", whole.RequestId)
+	require.Equal(t, both.Rationale, whole.Terms.Rationale)
+	require.Equal(t, "acme", whole.Terms.Customer)
+
+	// The pump moves to Globex alone: its alarm keeps the historical Acme stamp, but the
+	// former customer no longer sees its target.
+	require.NoError(t, r.api.RDB.DB(r.operator).Where("token = ?", "acme-edge").Delete(&EntityRelationship{}).Error)
+	moved, _ := read()
+	require.Equal(t, []string{second.Token}, tokens(moved))
+	require.True(t, moved.TargetsWithheld)
+	require.Empty(t, moved.Digest, "the digest covers a withheld target")
+	require.Empty(t, moved.RequestId, "the request ID may quote a withheld target")
+	require.Empty(t, moved.Terms.Rationale, "the rationale may quote a withheld target")
+	seedEdge(t, r.api, r.operator, "tenant", "acme-edge-back", r.device, r.relType, "customer", "acme")
+	whole, _ = read()
+	require.False(t, whole.TargetsWithheld)
+
+	setAlarm := func(id uint, column string, value any) {
+		t.Helper()
+		require.NoError(t, r.api.RDB.DB(r.operator).Model(&Alarm{}).Where("id = ?", id).Update(column, value).Error)
+	}
+	// A cycle no longer stamped for Acme.
+	setAlarm(second.ID, "scope_anchors", rdb.Anchors{"customer:globex"})
+	restamped, _ := read()
+	require.Equal(t, []string{r.alarm.Token}, tokens(restamped))
+	setAlarm(second.ID, "scope_anchors", second.ScopeAnchors)
+	// A position the caller may no longer see.
+	setAlarm(r.alarm.ID, "position_derived", true)
+	withheld, _ := read()
+	require.Equal(t, []string{second.Token}, tokens(withheld))
+	setAlarm(r.alarm.ID, "position_derived", false)
+	// The same token on a recreated alarm is not the target that was submitted.
+	require.NoError(t, r.api.RDB.DB(r.operator).Unscoped().Delete(&Alarm{}, second.ID).Error)
+	recreated := second
+	recreated.ID = 0
+	require.NoError(t, r.api.RDB.DB(r.operator).Create(&recreated).Error)
+	replaced, _ := read()
+	require.Equal(t, []string{r.alarm.Token}, tokens(replaced))
+	require.True(t, replaced.TargetsWithheld)
+
+	// Losing the selected customer's anchor refuses the read outright.
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	narrowed := *claims
+	narrowed.ScopeAnchors = []string{"customer:globex"}
+	out, err := r.api.DelegatedAlarmProposalByToken(auth.WithClaims(r.ctx, &narrowed), "acme", submitted.Token)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	require.Nil(t, out)
 }
