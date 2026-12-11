@@ -151,11 +151,11 @@ type ssoCode struct {
 	// only if that link already existed at the code's anchor (linkPredates).
 	//
 	// 🔴 The ROLLING-UPGRADE WINDOW, documented because it cannot be closed from this side: the
-	// previous release shares this bucket. Its redeemer ignores link_id and epoch, and the codes
-	// its callback writes carry neither, with an anchor stamped after its own link read, so a
+	// v1.14 shares this bucket during its roll to v1.15. Its redeemer ignores link_id and
+	// epoch, and its callback writes neither. It stamps the anchor after its own link read, so a
 	// relink racing ITS callback passes linkPredates. Both need an older pod to hold one end of
-	// a 60-second code, so the window ends SsoCodeTTL (+10 s) after the last older pod stops: no
-	// code without these fields can be redeemed after that.
+	// a 60-second code, so the window ends SsoCodeTTL (+10 s) after the last v1.14 pod stops.
+	// Upgrading through v1.15 does not guarantee that this much time has elapsed.
 	LinkID uint `json:"link_id,omitempty"`
 	// Epoch is the identity's session epoch at the callback. A rotation in the minute before the
 	// code is redeemed (sign out everywhere, a password reset, a disable, a delete and re-create
@@ -164,7 +164,7 @@ type ssoCode struct {
 	// same rolling-upgrade window as LinkID's above, and it has the same bound. A rotation
 	// ("sign out everywhere", a reset, a disable) that lands between an older pod's callback and
 	// an upgraded pod's redemption does not end the sign-in, and the session it starts lives on
-	// as any session does, until it is ended or its ceiling passes; the previous release's
+	// as any session does, until it is ended or its ceiling passes; the v1.14
 	// redeemer ignores this field in the other direction. Refusing every code without an epoch
 	// would close one direction only, at the cost of failing each sign-in split across versions.
 	Epoch string `json:"epoch,omitempty"`
@@ -902,6 +902,14 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	if time.Since(rec.Anchor) > SsoCodeTTL+10*time.Second {
 		return nil, ErrSsoCodeInvalid
 	}
+	// v1.14 wrote neither binding; from v1.15 the callback copies both from the resolved
+	// link and identity, so a code carrying only one is not a legacy code. The one way a
+	// released callback writes such a code is an identity row with an empty session epoch,
+	// which no sign-in can mint for anyway; refusing it here also stops a reset that sets the
+	// epoch inside the code's minute from completing a code issued before it.
+	if (rec.LinkID == 0) != (rec.Epoch == "") {
+		return nil, ErrSsoCodeInvalid
+	}
 
 	conn, err := m.iam.IdpConnectionByID(ctx, rec.ConnectionID)
 	// The connection is judged again as it is NOW, as the callback judged it: a connection
@@ -924,7 +932,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// is not signed in by a code minted before the unlink.
 	// The session records WHICH link, so an unlink ends it even if the identity is linked again;
 	// and it is the link the callback resolved, so an unlink and relink since then starts none.
-	// A code written by the previous release names no link; it is completed only on a link
+	// A code written by v1.14 names no link; it is completed only on a link
 	// that already existed at its callback.
 	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
 	if err != nil || (rec.LinkID != 0 && link.ID != rec.LinkID) || (rec.LinkID == 0 && !linkPredates(link, rec.Anchor)) {

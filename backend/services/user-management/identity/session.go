@@ -89,8 +89,9 @@ type sessionRecord struct {
 	// Unlinking deletes that row and linking again creates another, so the sign-ins the
 	// removed link admitted stay ended even if the identity is relinked on the same
 	// connection, to the same external account or another. Zero for a password sign-in and
-	// for a single sign-on recorded by a build that predates it, which is admitted on any
-	// link the identity holds on the connection, as that build admitted it.
+	// for a single sign-on recorded by v1.14, which is admitted only on a link that
+	// predates the callback and within the session ceiling. An instance can finish
+	// upgrading to v1.15 and start its v1.16 rollout while such a session is still live.
 	LinkID uint      `json:"link_id,omitempty"`
 	Anchor time.Time `json:"anchor"`
 	// Amr is how a PASSWORD sign-in proved who the person is (auth.AmrPasswordOnly,
@@ -533,7 +534,7 @@ func (m *Manager) standingSession(ctx context.Context, sid auth.SessionID, id *i
 }
 
 // linkPredates reports whether link existed at anchor, the callback time a record WITHOUT a link
-// id (written by the previous release) was made at: the only link such a record can have rested
+// id (written by v1.14) was made at: the only link such a record can have rested
 // on. A link created after it is a relink.
 func linkPredates(link *iam.IdentityLink, anchor time.Time) bool {
 	return !link.CreatedAt.After(anchor)
