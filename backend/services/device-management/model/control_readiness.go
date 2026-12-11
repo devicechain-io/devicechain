@@ -39,10 +39,16 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	if err != nil {
 		return out, err
 	}
+	// A floor that cannot be read fails the evidence here, so it is reported against
+	// device-management rather than surfacing as a mismatched floor on command-delivery.
 	floor, err := api.ReadControlFloor(ctx)
-	if err == nil && floor.Tenant == tenant {
-		out.Floor = controljournal.FloorVersion(floor)
+	if err != nil {
+		return out, err
 	}
+	if floor.Tenant != tenant {
+		return out, controljournal.ErrStoreUnavailable
+	}
+	out.Floor = controljournal.FloorVersion(floor)
 	if api.RDB.EvidencePlacementOf(ctx) != placement {
 		return out, controljournal.ErrStoreUnavailable
 	}

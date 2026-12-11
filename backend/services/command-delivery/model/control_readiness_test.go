@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 )
@@ -27,13 +28,18 @@ func TestReadinessVerdictForHeldCommand(t *testing.T) {
 	}
 	good.Class = dispatchControlEffect(cmd).Class
 	require.True(t, currentReadinessVerdict(good, &cmd, floor, now))
+	// A read stamped by a pod clock slightly ahead of the store's is still current.
+	skewed := good
+	skewed.ReadAt = now.Add(controljournal.ReadinessClockSkew / 2)
+	require.True(t, currentReadinessVerdict(skewed, &cmd, floor, now))
 	for name, plant := range map[string]func(*commandControlVerdict){
-		"expired":          func(v *commandControlVerdict) { v.RefreshAfter = now },
-		"prior floor":      func(v *commandControlVerdict) { v.Generation-- },
-		"prior nonce":      func(v *commandControlVerdict) { v.DispatchNonce = sql.NullString{String: "prior", Valid: true} },
-		"prior status":     func(v *commandControlVerdict) { v.Status = CommandQueued.String() },
-		"different effect": func(v *commandControlVerdict) { v.Point = "other" },
-		"unknown":          func(v *commandControlVerdict) { v.Decision.Result = control.OutcomeUnknown },
+		"read in the future": func(v *commandControlVerdict) { v.ReadAt = now.Add(2 * controljournal.ReadinessClockSkew) },
+		"expired":            func(v *commandControlVerdict) { v.RefreshAfter = now },
+		"prior floor":        func(v *commandControlVerdict) { v.Generation-- },
+		"prior nonce":        func(v *commandControlVerdict) { v.DispatchNonce = sql.NullString{String: "prior", Valid: true} },
+		"prior status":       func(v *commandControlVerdict) { v.Status = CommandQueued.String() },
+		"different effect":   func(v *commandControlVerdict) { v.Point = "other" },
+		"unknown":            func(v *commandControlVerdict) { v.Decision.Result = control.OutcomeUnknown },
 	} {
 		t.Run(name, func(t *testing.T) {
 			verdict := good
@@ -81,6 +87,8 @@ func TestReadinessDispatchFloorRequiresRecentCorrectiveRead(t *testing.T) {
 	require.True(t, readinessFloorCurrent(floor, now))
 	require.False(t, readinessFloorCurrent(floor, now.Add(dispatchFloorFreshness)))
 	require.False(t, readinessFloorCurrent(floor, now.Add(-time.Second)))
+	// Stamps from other clocks slightly ahead of the store's are still current.
+	require.True(t, readinessFloorCurrent(floor, now.Add(-controljournal.ReadinessClockSkew/2)))
 	floor.SyncedAt = nil
 	require.False(t, readinessFloorCurrent(floor, now))
 }

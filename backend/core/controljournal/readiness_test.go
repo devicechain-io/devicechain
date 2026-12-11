@@ -78,8 +78,37 @@ func TestReadinessPathRequiresCommittedTenantShadowObservation(t *testing.T) {
 		require.Equal(t, want, found)
 	}
 	check(false)
+	ahead, beyond := base, base
+	aheadAt, beyondAt := now.Add(ReadinessClockSkew/2), now.Add(2*ReadinessClockSkew)
+	beyond.EffectID, beyond.InsertedAt = "beyond", &beyondAt
+	require.NoError(t, tx.Create(&beyond).Error)
+	check(false)
+	// A row stamped by a pod clock slightly ahead of the store's still counts.
+	ahead.EffectID, ahead.InsertedAt = "ahead", &aheadAt
+	require.NoError(t, tx.Create(&ahead).Error)
+	check(true)
+	require.NoError(t, tx.Where("effect_id = ?", "ahead").Delete(&Row{}).Error)
+	check(false)
 	require.NoError(t, tx.Create(&base).Error)
 	check(true)
+}
+
+func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
+	var j Journal
+	clock := time.Unix(1000, 0)
+	now := func() time.Time { return clock }
+	release, ok := j.admitReadiness(now)
+	require.True(t, ok)
+	_, ok = j.admitReadiness(now)
+	require.False(t, ok, "a second read while one runs")
+	release()
+	clock = clock.Add(readinessSpacing - time.Millisecond)
+	_, ok = j.admitReadiness(now)
+	require.False(t, ok, "a read before the spacing has passed")
+	clock = clock.Add(time.Millisecond)
+	release, ok = j.admitReadiness(now)
+	require.True(t, ok, "a read once the spacing has passed")
+	release()
 }
 
 func TestReadinessEvidenceRequiresUserManagementService(t *testing.T) {
@@ -135,6 +164,8 @@ func TestReadinessPolicyFloorMustBeCurrentShadow(t *testing.T) {
 	require.Equal(t, "9", readinessPolicyRevision(good, now))
 	require.Empty(t, readinessPolicyRevision(good, now.Add(2*policyRefreshInterval)))
 	require.Empty(t, readinessPolicyRevision(good, now.Add(-time.Second)))
+	// A sync stamped by a pod clock slightly ahead of the store's is still current.
+	require.Equal(t, "9", readinessPolicyRevision(good, now.Add(-ReadinessClockSkew/2)))
 	require.Empty(t, readinessPolicyRevision(Policy{}, now))
 	good.Effective = "ENFORCE"
 	require.Empty(t, readinessPolicyRevision(good, now))

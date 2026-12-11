@@ -108,7 +108,13 @@ func inspectArea(ctx context.Context, client querier, tenant, area string, endpo
 		}
 	}
 	if evidence == nil && endpoint.Configured() {
-		evidence, _ = readEvidence(ctx, client, endpoint.GraphQLURL(), tenant, false)
+		var err error
+		evidence, err = readEvidence(ctx, client, endpoint.GraphQLURL(), tenant, false)
+		if oldWriter(err) {
+			// The Service routed to a pod that predates the query: an old writer is live
+			// even though the census could not name it.
+			add("LIVE_OLD_WRITER", "service")
+		}
 	}
 	return evidence, blockers
 }

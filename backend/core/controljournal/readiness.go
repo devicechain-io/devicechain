@@ -125,8 +125,48 @@ func AuthorizeReadinessEvidence(ctx context.Context) (string, error) {
 	return tenant, nil
 }
 
+// ReadinessClockSkew is how far a stamp written by another clock (a pod's, or
+// another store's) may sit ahead of this store's statement time and still count
+// as current. Rows are stamped by pod clocks, and readiness compares them with
+// the store's own clock, so a zero tolerance would report ordinary NTP drift
+// between nodes as a stale floor or verdict on every read.
+const ReadinessClockSkew = 250 * time.Millisecond
+
+const (
+	// readinessBudget bounds one evidence read. It shares the shard's one-connection
+	// journal pool with the live SHADOW writer and the floor workers, whose own
+	// deadlines are a second, so a read must finish well inside one.
+	readinessBudget = 500 * time.Millisecond
+	// readinessSpacing is the least time between two reads in one process, so a
+	// caller that loops (or a peer that can mint the evidence subject) cannot keep
+	// the pool busy: reads use at most a third of it.
+	readinessSpacing = time.Second
+)
+
+// ErrReadinessBusy refuses an evidence read while another runs or the last one
+// finished less than readinessSpacing ago. The caller reports the evidence as
+// unavailable; it is never read as an empty store.
+var ErrReadinessBusy = errors.New("control admission readiness evidence is busy")
+
+// admitReadiness lets one evidence read run at a time, spaced readinessSpacing
+// apart. The returned release must be called when the read ends.
+func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool) {
+	if !j.readinessBusy.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	if now().UnixNano() < j.readinessNext.Load() {
+		j.readinessBusy.Store(false)
+		return nil, false
+	}
+	return func() {
+		j.readinessNext.Store(now().Add(readinessSpacing).UnixNano())
+		j.readinessBusy.Store(false)
+	}, true
+}
+
 // ReadReadiness uses the same routed, capped pool as the observational journal.
-// The transaction is read-only, including the owner's additional evidence.
+// The transaction is read-only, including the owner's additional evidence, and
+// is bounded by readinessBudget, a statement timeout and a lock timeout.
 func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardContract,
 	owner func(*gorm.DB, time.Time, *ReadinessEvidence) error,
 ) (ReadinessEvidence, error) {
@@ -134,11 +174,24 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 	if routed, ok := core.TenantFromContext(ctx); !ok || tenant == "" || routed != tenant || core.IsSystemContext(ctx) {
 		return out, core.ErrNoTenant
 	}
+	release, ok := j.admitReadiness(time.Now)
+	if !ok {
+		return out, ErrReadinessBusy
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, readinessBudget)
+	defer cancel()
 	db := j.EvidenceDB(ctx)
 	if db == nil || db.Dialector.Name() != "postgres" {
 		return out, ErrStoreUnavailable
 	}
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL statement_timeout = 450").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("SET LOCAL lock_timeout = 100").Error; err != nil {
+			return err
+		}
 		var now time.Time
 		if err := tx.Raw("SELECT statement_timestamp()").Scan(&now).Error; err != nil {
 			return err
@@ -162,7 +215,7 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 func readinessPolicyRevision(policy Policy, now time.Time) string {
 	age := now.Sub(policy.SyncedAt)
 	if _, err := control.ResolveV112Mode(policy.Requested, policy.Effective); err != nil ||
-		policy.Effective != control.ModeShadow || policy.Revision < 0 || age < 0 || age >= 2*policyRefreshInterval {
+		policy.Effective != control.ModeShadow || policy.Revision < 0 || age < -ReadinessClockSkew || age >= 2*policyRefreshInterval {
 		return ""
 	}
 	return strconv.FormatInt(policy.Revision, 10)
@@ -173,7 +226,7 @@ func readinessPolicyRevision(policy Policy, now time.Time) string {
 func ObservedPath(tx *gorm.DB, tenant string, now time.Time, stage Stage, kind control.Kind, baseline string) (bool, error) {
 	query := tx.Model(&Row{}).Select("1").Where(
 		"tenant_id = ? AND stage = ? AND inserted_at > ? AND inserted_at <= ? AND mode = ? AND action = ? AND baseline = ? AND result IN ?",
-		tenant, stage, now.Add(-retention), now, control.ModeShadow, control.ActionContinue, baseline,
+		tenant, stage, now.Add(-retention), now.Add(ReadinessClockSkew), control.ModeShadow, control.ActionContinue, baseline,
 		[]control.Outcome{control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse})
 	if kind != "" {
 		query = query.Where("kind = ?", kind)

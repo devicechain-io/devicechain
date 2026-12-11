@@ -64,8 +64,11 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 }
 
 func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
-	return floor.SyncedAt != nil && !floor.SyncedAt.After(now) &&
-		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(now)
+	// Both stamps come from other clocks (the floor worker's pod and DM's store), so
+	// they may sit up to ReadinessClockSkew ahead of this store's statement time.
+	ahead := now.Add(controljournal.ReadinessClockSkew)
+	return floor.SyncedAt != nil && !floor.SyncedAt.After(ahead) &&
+		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead)
 }
 
 var errReadinessVerdict = errors.New("missing or stale command verdict")
@@ -104,7 +107,7 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 
 func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor commandControlFloor, now time.Time) bool {
 	if floor.TenantId == "" || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
-		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.IsZero() || v.ReadAt.After(now) || !v.RefreshAfter.After(now) {
+		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.IsZero() || v.ReadAt.After(now.Add(controljournal.ReadinessClockSkew)) || !v.RefreshAfter.After(now) {
 		return false
 	}
 	switch v.Decision.Result {

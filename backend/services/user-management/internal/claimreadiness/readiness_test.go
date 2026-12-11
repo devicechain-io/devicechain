@@ -6,6 +6,7 @@ package claimreadiness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,4 +116,19 @@ func TestReadinessInventoryIncludesOldReplicaSetsAndOtherCredentialHolders(t *te
 	require.NoError(t, err)
 	require.Equal(t, []Writer{{Name: "candidate", IP: "10.1.1.1"}, {Name: "legacy", IP: "10.1.1.2"},
 		{Name: "also-legacy"}, {Name: "unknown-departure"}}, classifyPods("acme", pods)[controljournal.DeviceManagement])
+}
+
+func TestReadinessServiceFallbackNamesAnOldWriter(t *testing.T) {
+	old := queryFunc(func(context.Context, string, string, string, map[string]any, any) error {
+		return &svcclient.GraphQLError{Messages: []string{`Cannot query field "controlAdmissionReadinessEvidence" on type "Query".`}}
+	})
+	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
+	check := New(old, func(context.Context) (map[string][]Writer, error) {
+		return nil, errors.New("census not mounted")
+	}, endpoint, endpoint)
+	blockers := check(t.Context(), "acme", "1")
+	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
+		require.Contains(t, blockers, controljournal.ReadinessBlocker{Area: area, Code: "WRITER_INVENTORY_UNAVAILABLE"})
+		require.Contains(t, blockers, controljournal.ReadinessBlocker{Area: area, Code: "LIVE_OLD_WRITER", Subject: "service"})
+	}
 }

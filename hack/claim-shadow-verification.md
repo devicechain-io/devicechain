@@ -195,6 +195,12 @@ judge_readiness() {
 judge_readiness '[]'
 ```
 
+Each DM and CD process serves one evidence read at a time, at least a
+second apart, and bounds it to half a second, because the read shares the
+shard's journal connection with the live SHADOW writer. Leave more than a
+second between `readiness` calls; a refused read shows as missing evidence,
+never as a pass.
+
 Plant one row or catalog defect at a time on the target tenant's owning
 primary. Snapshot affected rows or definitions before changing them and
 restore them after each check. For a floor or verdict that the corrective
