@@ -52,8 +52,7 @@ import (
 type CachedApi struct {
 	*Api
 	caches *Caches
-	// fills joins concurrent fills of one per-type resolution on this replica, so a publish
-	// costs one decoder compile per replica rather than one per in-flight event.
+	// fills joins concurrent profile and event graph cache reads and refills on this replica.
 	fills singleflight.Group
 	// evictionWait bounds how long a committed write waits for the evictions it owes
 	// (evictAfterCommit); zero is DefaultEvictionWait. A field only so tests can shorten it.
@@ -275,7 +274,8 @@ func (capi *CachedApi) AnyScopedGroups(ctx context.Context) (bool, error) {
 // cachedAnyScopedGroups is the cache half of AnyScopedGroups (see readCache for the three
 // results).
 func (capi *CachedApi) cachedAnyScopedGroups(ctx context.Context, tenant string, memoryOnly bool) (value, answered, settled bool) {
-	cached, answered, settled := readScopeCache(ctx, capi.caches.ScopedGroupsExist, tenant, cloneBool, memoryOnly)
+	cached, answered, settled := readScopeCache(ctx, &capi.fills, capi.caches.ScopedGroupsExist,
+		heldKey{readScopedGroups, tenant}, cloneBool, memoryOnly)
 	if cached != nil {
 		value = *cached
 	}
@@ -331,13 +331,15 @@ func settleRead[T any](v *T, found bool, err error, memoryOnly bool) (*T, bool, 
 // loadAnyScopedGroups is the database half of AnyScopedGroups: it reads the database and
 // stores the answer in the cache.
 func (capi *CachedApi) loadAnyScopedGroups(ctx context.Context, tenant string) (bool, error) {
-	gen := capi.caches.ScopedGroupsExist.Generation()
-	exists, err := capi.Api.AnyScopedGroups(ctx)
+	exists, err := loadScopeCache(ctx, &capi.fills, capi.caches.ScopedGroupsExist,
+		heldKey{readScopedGroups, tenant}, cloneBool, func() (*bool, error) {
+			value, err := capi.Api.AnyScopedGroups(ctx)
+			return &value, err
+		})
 	if err != nil {
 		return false, err
 	}
-	storeScopeCache(ctx, capi.caches.ScopedGroupsExist, tenant, exists, gen)
-	return exists, nil
+	return *exists, nil
 }
 
 // MembershipsForEntity serves the resolve path's per-entity group-membership lookup
@@ -362,7 +364,8 @@ func (capi *CachedApi) MembershipsForEntity(ctx context.Context, entityType stri
 
 // cachedMemberships is the cache half of MembershipsForEntity (see readCache).
 func (capi *CachedApi) cachedMemberships(ctx context.Context, key string, memoryOnly bool) (value []GroupMembership, answered, settled bool) {
-	cached, answered, settled := readScopeCache(ctx, capi.caches.MembershipsByEntity, key, cloneMemberships, memoryOnly)
+	cached, answered, settled := readScopeCache(ctx, &capi.fills, capi.caches.MembershipsByEntity,
+		heldKey{readMemberships, key}, cloneMemberships, memoryOnly)
 	if cached != nil {
 		value = *cached
 	}
@@ -371,13 +374,15 @@ func (capi *CachedApi) cachedMemberships(ctx context.Context, key string, memory
 
 // loadMemberships is the database half of MembershipsForEntity.
 func (capi *CachedApi) loadMemberships(ctx context.Context, key, entityType string, entityId uint) ([]GroupMembership, error) {
-	gen := capi.caches.MembershipsByEntity.Generation()
-	memberships, err := capi.Api.MembershipsForEntity(ctx, entityType, entityId)
+	memberships, err := loadScopeCache(ctx, &capi.fills, capi.caches.MembershipsByEntity,
+		heldKey{readMemberships, key}, cloneMemberships, func() (*[]GroupMembership, error) {
+			value, err := capi.Api.MembershipsForEntity(ctx, entityType, entityId)
+			return &value, err
+		})
 	if err != nil {
 		return nil, err
 	}
-	storeScopeCache(ctx, capi.caches.MembershipsByEntity, key, memberships, gen)
-	return memberships, nil
+	return *memberships, nil
 }
 
 // cacheTenant is the tenant a cached READ is filed under, or false when the read must not
@@ -484,28 +489,21 @@ func (capi *CachedApi) TrackedRelationshipsForDevice(ctx context.Context,
 // loadRelationships is the database half of TrackedRelationshipsForDevice.
 func (capi *CachedApi) loadRelationships(ctx context.Context, key string,
 	deviceId uint) (*EntityRelationshipSearchResults, error) {
-	gen := capi.caches.RelationshipsBySource.Generation()
-	results, err := capi.Api.TrackedRelationshipsForDevice(ctx, deviceId)
-	if err != nil {
-		return nil, err
-	}
-	// Observed here, the one place both the cached API and the event read-ahead load from
-	// the database, so it fires once per load and a cache hit pays nothing.
-	if results != nil {
-		capi.ceilings.observeTracked(len(results.Results))
-	}
-	// Cache positive results only.
-	if results != nil {
-		storeScopeCache(ctx, capi.caches.RelationshipsBySource, key, *results, gen)
-	}
-	return results, nil
+	return loadScopeCache(ctx, &capi.fills, capi.caches.RelationshipsBySource,
+		heldKey{readRelationships, key}, cloneRelationshipResults, func() (*EntityRelationshipSearchResults, error) {
+			results, err := capi.Api.TrackedRelationshipsForDevice(ctx, deviceId)
+			if err == nil && results != nil {
+				capi.ceilings.observeTracked(len(results.Results))
+			}
+			return results, err
+		})
 }
 
 // cachedRelationships is the cache half of TrackedRelationshipsForDevice (see readCache).
 func (capi *CachedApi) cachedRelationships(ctx context.Context, key string,
 	memoryOnly bool) (*EntityRelationshipSearchResults, bool, bool) {
-	results, answered, settled := readScopeCache(ctx, capi.caches.RelationshipsBySource, key,
-		cloneRelationshipResults, memoryOnly)
+	results, answered, settled := readScopeCache(ctx, &capi.fills, capi.caches.RelationshipsBySource,
+		heldKey{readRelationships, key}, cloneRelationshipResults, memoryOnly)
 	if !answered {
 		return nil, false, settled
 	}
