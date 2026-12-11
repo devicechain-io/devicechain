@@ -252,11 +252,28 @@ describe('beginning an SSO link with a step-up', () => {
     '../../../backend/core/graphql/testdata/previous-release/user-management/schema.graphql'), 'utf8');
   const link = { identityToken: 'id', returnTo: '/', password: 'pw', mfaCode: '123456' };
 
+  // The arguments beginSsoLink binds in the document actually sent. Variables the document does
+  // not declare are ignored by the server, so checking the variables alone would pass a
+  // document that drops the step-up.
+  const boundArguments = (doc: unknown): Record<string, string> => {
+    const bound: Record<string, string> = {};
+    visit(parse(String(doc)), {
+      Field(node) {
+        if (node.name.value !== 'beginSsoLink') return;
+        for (const arg of node.arguments ?? []) {
+          if (arg.value.kind === Kind.VARIABLE) bound[arg.name.value] = arg.value.name.value;
+        }
+      },
+    });
+    return bound;
+  };
+
   it('sends the password and code to the current release', async () => {
     serve({ 'user-management': buildASTSchema(parse(sdl('user-management'))) });
     await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
     expect(gqlMock).toHaveBeenCalledTimes(1);
     expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
   });
 
   it('sends the password and code to the previous release, which takes the step-up', async () => {
@@ -264,6 +281,7 @@ describe('beginning an SSO link with a step-up', () => {
     await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
     expect(gqlMock).toHaveBeenCalledTimes(1);
     expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
   });
 
   it('propagates a refusal of the step-up', async () => {
