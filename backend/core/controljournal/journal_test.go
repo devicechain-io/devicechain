@@ -6,7 +6,9 @@ package controljournal
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -170,6 +172,174 @@ func TestAuditQueueSaturationAndRetryAreBounded(t *testing.T) {
 	defer cancel()
 	require.NoError(t, journal.Close(ctx))
 	require.False(t, journal.Try(row))
+}
+
+type postgresLockFixture struct{ gorm.Dialector }
+
+func (postgresLockFixture) Name() string { return "postgres" }
+
+// contendCapacityLock runs real transactions on the single SQLite connection, substituting the
+// PostgreSQL advisory-lock query (and the purge fence's table lock): busy decides, per tenant and per attempt for that tenant,
+// whether the lock is contended. Each contended attempt is signalled on the returned channel and
+// counted in attempts.
+func contendCapacityLock(t *testing.T, db *rdb.RdbManager, busy func(tenant string, attempt int) bool) (<-chan string, map[string]int) {
+	t.Helper()
+	db.Database.Dialector = postgresLockFixture{db.Database.Dialector}
+	contended := make(chan string, 1024)
+	attempts := map[string]int{}
+	require.NoError(t, db.Database.Callback().Row().Before("gorm:row").Register("test:capacity_lock", func(tx *gorm.DB) {
+		if !strings.HasPrefix(tx.Statement.SQL.String(), "SELECT pg_try_advisory_xact_lock(") {
+			return
+		}
+		tenant, _ := tx.Statement.Vars[0].(string)
+		attempts[tenant]++
+		tx.Statement.SQL.Reset()
+		tx.Statement.Vars = nil
+		if busy(tenant, attempts[tenant]) {
+			tx.Statement.SQL.WriteString("SELECT FALSE")
+			contended <- tenant
+			return
+		}
+		tx.Statement.SQL.WriteString("SELECT TRUE")
+	}))
+	// A journal over a live manager also fences captures against purges with a PostgreSQL table
+	// lock; SQLite's single connection already serializes it.
+	require.NoError(t, db.Database.Callback().Raw().Before("gorm:raw").Register("test:purge_fence", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), "LOCK TABLE purged_tenants") {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT 1")
+		}
+	}))
+	return contended, attempts
+}
+
+func TestJournalRetriesContendedCapacityLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		pool, err := db.Database.DB()
+		require.NoError(t, err)
+		contended, attempts := contendCapacityLock(t, db, func(_ string, attempt int) bool { return attempt <= 2 })
+		journal := &Journal{db: db, maxRows: 1}
+		row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}
+		done := make(chan struct{})
+		go func() {
+			journal.settle(t.Context(), journal.persistTurn(t.Context(), []Row{row}))
+			close(done)
+		}()
+		for range 2 {
+			select {
+			case <-contended:
+			case <-done:
+				t.Fatal("journal stopped before the lock could be acquired")
+			}
+			synctest.Wait()
+			require.Zero(t, pool.Stats().InUse, "capacity contention must roll back before waiting")
+		}
+		<-done
+		var receipt Row
+		require.NoError(t, db.Database.Take(&receipt).Error)
+		require.Equal(t, row.EffectID, receipt.EffectID)
+		require.Equal(t, 3, attempts["a"])
+	})
+}
+
+// A contended tenant's first attempt does not hold up the other groups of its batch: each is
+// written once before any retry, and the contended group is handed back to be retried.
+func TestJournalContendedTenantDoesNotDelayItsBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		_, attempts := contendCapacityLock(t, db, func(tenant string, _ int) bool { return tenant == "a" })
+		journal := &Journal{db: db, maxRows: 10}
+		started := time.Now()
+		// "a" sorts first, so it is the group that would hold the batch if retried in place.
+		pending := journal.persistTurn(t.Context(), []Row{
+			{TenantId: "a", Stage: StageCommandDispatch, EffectID: "a/nonce"},
+			{TenantId: "b", Stage: StageCommandDispatch, EffectID: "b/nonce"},
+		})
+		require.Zero(t, time.Since(started), "no group waited for another")
+		var receipts []Row
+		require.NoError(t, db.Database.Find(&receipts).Error)
+		require.Len(t, receipts, 1)
+		require.Equal(t, "b/nonce", receipts[0].EffectID)
+		require.Len(t, pending, 1)
+		require.Equal(t, "a", pending[0].tenant)
+		require.Equal(t, started.Add(dbTimeout), pending[0].deadline)
+		require.Equal(t, map[string]int{"a": 1, "b": 1}, attempts)
+	})
+}
+
+// A tenant whose first attempt is slow spends its own budget, not the next tenant's: each group
+// of a batch is given a budget of its own.
+func TestJournalSlowTenantDoesNotSpendTheNextTenantsBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		require.NoError(t, db.Database.Callback().Query().Before("gorm:query").Register("test:slow_policy", func(tx *gorm.DB) {
+			tenant, _ := core.TenantFromContext(tx.Statement.Context)
+			if _, policy := tx.Statement.Dest.(*Policy); policy && tenant == "a" {
+				time.Sleep(2 * dbTimeout) // more than the whole of a budget
+			}
+		}))
+		journal := &Journal{db: db, maxRows: 10}
+		started := time.Now()
+		pending := journal.persistTurn(t.Context(), []Row{
+			{TenantId: "a", Stage: StageCommandDispatch, EffectID: "a/nonce"},
+			{TenantId: "b", Stage: StageCommandDispatch, EffectID: "b/nonce"},
+		})
+		require.GreaterOrEqual(t, time.Since(started), 2*dbTimeout, "the slow tenant overran its budget")
+		require.Empty(t, pending)
+		var receipts []Row
+		require.NoError(t, db.Database.Find(&receipts).Error)
+		require.Len(t, receipts, 1, "the next tenant is written in a budget of its own")
+		require.Equal(t, "b/nonce", receipts[0].EffectID)
+	})
+}
+
+// A tenant whose capacity lock stays contended does not hold the writer: a later receipt for
+// another tenant is written while the contended one waits for its retry, and the contended
+// tenant keeps being retried until its own deadline.
+func TestJournalContendedTenantDoesNotHoldUpOtherTenants(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+		j := New(nil, db, StageCommandDispatch, nil)
+		// Cache the SQLite store before the fixture renames the dialect.
+		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "a")))
+		contended, attempts := contendCapacityLock(t, db, func(tenant string, _ int) bool { return tenant == "a" })
+		started := time.Now()
+		require.True(t, j.Try(Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "a/nonce"}))
+		select {
+		case tenant := <-contended:
+			require.Equal(t, "a", tenant)
+		case <-time.After(dbTimeout):
+			t.Fatal("the contended tenant's append never reached the capacity lock")
+		}
+		synctest.Wait()
+		require.True(t, j.Try(Row{TenantId: "b", Stage: StageCommandDispatch, EffectID: "b/nonce"}))
+		// Read while the writer is idle: no transaction is open, and no time has passed.
+		synctest.Wait()
+		require.Zero(t, time.Since(started), "the other tenant did not wait for the contended one")
+		var receipts []Row
+		require.NoError(t, db.Database.Find(&receipts).Error)
+		require.Len(t, receipts, 1, "the other tenant is written while the contended one waits")
+		require.Equal(t, "b/nonce", receipts[0].EffectID)
+		require.NoError(t, j.Close(context.Background()))
+		require.Equal(t, dbTimeout, time.Since(started), "the contended tenant is retried until its own deadline")
+		require.Greater(t, attempts["a"], 2, "the contended tenant is retried, not given up on")
+		require.Equal(t, 1, attempts["b"])
+	})
+}
+
+func TestJournalCapacityRetryStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		_, attempts := contendCapacityLock(t, db, func(string, int) bool { return true })
+		journal := &Journal{db: db, maxRows: 1}
+		started := time.Now()
+		journal.settle(t.Context(), journal.persistTurn(t.Context(),
+			[]Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}}))
+		require.Equal(t, dbTimeout, time.Since(started), "the retry is bounded by the group's own deadline")
+		require.Greater(t, attempts["a"], 2)
+	})
 }
 
 func TestDelayedReceiptCannotCrossCompletedPurge(t *testing.T) {
