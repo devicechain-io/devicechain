@@ -597,11 +597,29 @@ func TestStopWithAFullWalkPoolIsFreedByTheWalkGrace(t *testing.T) {
 	require.NoError(t, iproc.Start(context.Background()))
 
 	// Far more buckets than the pool holds (one per 256 sequences), each its own walk.
-	for i := 0; i < 200; i++ {
-		src, _ := envTestSource(uint64(i)*256 + 1)
-		iproc.resolved <- envTestItem(&ackCoord{src: src, remaining: 1}, 0, "dev")
-	}
+	// The feed runs beside the test and gives up when told to. Once the pool is full the loop stops
+	// reading, so a feed that sent in line would block on the full channel for good whenever a
+	// pause in the feed let the loop publish a short batch and wedge early (the loop collects what
+	// arrives within a few milliseconds), and the stop below, which bounds the real property,
+	// would never be reached.
+	var sent atomic.Int32
+	quit, fed := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(fed)
+		for i := 0; i < 200; i++ {
+			src, _ := envTestSource(uint64(i)*256 + 1)
+			select {
+			case iproc.resolved <- envTestItem(&ackCoord{src: src, remaining: 1}, 0, "dev"):
+				sent.Add(1)
+			case <-quit:
+				return
+			}
+		}
+	}()
 	time.Sleep(500 * time.Millisecond) // the pool is full and the loop is wedged behind it
+	close(quit)
+	<-fed // nothing sends on the channel once the stop closes it
+	require.Greater(t, int(sent.Load()), 16, "the feed must outrun the 16-walk pool for the pool to fill")
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- iproc.ExecuteStop(context.Background()) }()
