@@ -5,8 +5,10 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -171,24 +173,96 @@ func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, pe
 	return nil
 }
 
-// DelegatedAlarmProposalByToken reads a receipt within the caller's selected
-// customer and current membership.
-//
-// 🔴 NOT YET FIT TO SERVE AS IS. The stored terms name alarm and device tokens and raise
-// times as they were at submit. A caller who has since lost sight of a target (a
-// withheld position, a device transferred to another customer) must not read them back
-// here: the slice that serves these readers applies the preview's target visibility to
-// the returned terms, and to the count when it excludes receipts.
-func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, token string) (*DelegatedAlarmProposal, error) {
+// DelegatedAlarmReceipt is what a receipt read returns: the caller's own receipt with its
+// stored terms narrowed to the targets the caller can still see. A target is withheld when
+// its alarm or its source device has since left the selected customer's sight (a device
+// transferred away, a cycle no longer stamped for the customer, a withheld position, a
+// recreated alarm or device under the same token). Its stored facts are not returned, and
+// neither is the digest, which was computed over them.
+type DelegatedAlarmReceipt struct {
+	ID              uint
+	Token           string
+	RequestId       string
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+	Terms           delegatedAlarmTerms
+	Digest          string // empty when any target is withheld
+	WithheldTargets int
+}
+
+// delegatedAlarmVisibleReceipts re-applies the preview's target visibility to stored
+// receipts before anything leaves the model. Receipts are the caller's own submissions in
+// their current membership, so a receipt itself stays listed and counted; what it may
+// still say about each target is decided now, not at submit.
+func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delegatedAlarmCaller, rows []DelegatedAlarmProposal) ([]DelegatedAlarmReceipt, error) {
+	stored := make([]delegatedAlarmTerms, len(rows))
+	var tokens []string
+	for i, row := range rows {
+		if err := json.Unmarshal(row.Terms, &stored[i]); err != nil {
+			return nil, fmt.Errorf("delegated ACK receipt %s: %w", row.Token, err)
+		}
+		terms := stored[i]
+		if terms.Protocol != delegatedAlarmAckV1 || terms.Tenant != row.TenantId || terms.Tenant != caller.tenant ||
+			terms.Customer != row.Customer || terms.Customer != caller.customer ||
+			terms.Membership != row.Membership || terms.Membership != caller.grant.Membership {
+			return nil, fmt.Errorf("delegated ACK receipt %s: stored terms do not match the ledger row", row.Token)
+		}
+		for _, target := range terms.Targets {
+			tokens = append(tokens, target.AlarmToken)
+		}
+	}
+	slices.Sort(tokens)
+	tokens = slices.Compact(tokens)
+	visible, err := api.visibleDelegatedAlarmTargets(ctx, caller, tokens)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DelegatedAlarmReceipt, len(rows))
+	for i, row := range rows {
+		terms := stored[i]
+		kept := make([]delegatedAlarmTarget, 0, len(terms.Targets))
+		for _, target := range terms.Targets {
+			// The same alarm row from the same device row, not merely the same tokens.
+			if now, ok := visible[target.AlarmToken]; ok && now.AlarmID == target.AlarmID &&
+				now.DeviceID == target.DeviceID && now.DeviceToken == target.DeviceToken {
+				kept = append(kept, target)
+			}
+		}
+		withheld := len(terms.Targets) - len(kept)
+		terms.Targets = kept
+		out[i] = DelegatedAlarmReceipt{
+			ID: row.ID, Token: row.Token, RequestId: row.RequestId, CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt,
+			Terms: terms, WithheldTargets: withheld,
+		}
+		if withheld == 0 {
+			out[i].Digest = row.Digest
+		}
+	}
+	return out, nil
+}
+
+// DelegatedAlarmProposalByToken reads a receipt within the caller's selected customer and
+// current membership, with the stored targets narrowed to those the caller can see now.
+func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, token string) (*DelegatedAlarmReceipt, error) {
 	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
 	if err != nil {
 		return nil, err
 	}
-	return delegatedAlarmReceipt(caller.filterLedger(api.delegatedAlarmLedger(ctx, caller)).Where("token = ?", token))
+	row, err := delegatedAlarmReceipt(caller.filterLedger(api.delegatedAlarmLedger(ctx, caller)).Where("token = ?", token))
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, []DelegatedAlarmProposal{*row})
+	if err != nil {
+		return nil, err
+	}
+	return &out[0], nil
 }
 
-// ListDelegatedAlarmProposals uses the same scope for the count and the page.
-func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string, page rdb.Pagination) ([]DelegatedAlarmProposal, rdb.SearchResultsPagination, error) {
+// ListDelegatedAlarmProposals uses the same scope for the count and the page. Target
+// visibility narrows each receipt's terms and never removes a receipt, so the count and
+// the page agree without a second visibility pass over the count.
+func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string, page rdb.Pagination) ([]DelegatedAlarmReceipt, rdb.SearchResultsPagination, error) {
 	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
@@ -198,5 +272,9 @@ func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string
 	if err := db.Find(&rows).Error; err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}
-	return rows, pagination, nil
+	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, rows)
+	if err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	return out, pagination, nil
 }
