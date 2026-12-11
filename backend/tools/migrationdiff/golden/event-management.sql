@@ -53,7 +53,7 @@ ALTER TABLE ONLY "event-management".replay_receipts
 ALTER TABLE ONLY "event-management".rollup_levels
  ADD CONSTRAINT rollup_levels_pkey PRIMARY KEY (level);
 ALTER TABLE ONLY "event-management".tenant_usage_coverage_generations
- ADD CONSTRAINT tenant_usage_coverage_generations_pkey PRIMARY KEY (tenant_id);
+ ADD CONSTRAINT tenant_usage_coverage_generations_pkey PRIMARY KEY (tenant_id, epoch, generation);
 ALTER TABLE ONLY "event-management".tenant_usage_coverage_hours
  ADD CONSTRAINT tenant_usage_coverage_hours_pkey PRIMARY KEY (tenant_id, epoch, generation, hour);
 ALTER TABLE ONLY "event-management".tenant_usage_coverage_receipts

@@ -35,11 +35,12 @@ var _ = MigrationChain.Register(NewUsageCoverageSchema())
 
 var usageCoverageDDL = []string{
 	`CREATE TABLE IF NOT EXISTS "event-management".tenant_usage_coverage_generations (
-		tenant_id varchar(128) PRIMARY KEY,
+		tenant_id varchar(128) NOT NULL,
 		epoch timestamptz NOT NULL,
 		generation varchar(128) NOT NULL,
 		first_hour timestamptz NOT NULL,
-		sources text NOT NULL
+		sources text NOT NULL,
+		PRIMARY KEY (tenant_id, epoch, generation)
 	)`,
 	`CREATE TABLE IF NOT EXISTS "event-management".tenant_usage_coverage_receipts (
 		tenant_id varchar(128) NOT NULL,

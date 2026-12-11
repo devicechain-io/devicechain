@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -280,13 +281,18 @@ func TestReadUsageCertificateSnapshot(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`FROM "purged_tenants".*token IN`).
 		WillReturnRows(sqlmock.NewRows([]string{"token"}))
+	inventory, err := json.Marshal(usageCuts(day, "http"))
+	require.NoError(t, err)
 	mock.ExpectQuery(`FROM "tenant_usage_coverage_generations".*"tenant_id" =`).
-		WillReturnRows(sqlmock.NewRows([]string{"generation"}).AddRow("current"))
-	rows := sqlmock.NewRows([]string{"hour"})
+		WillReturnRows(sqlmock.NewRows([]string{"generation", "sources"}).AddRow("current", string(inventory)))
+	rows := sqlmock.NewRows([]string{"hour", "sources"})
 	for i := range 24 {
-		rows.AddRow(day.Add(time.Duration(i) * time.Hour))
+		h := day.Add(time.Duration(i) * time.Hour)
+		proof, err := json.Marshal(map[string]UsageSourceHour{"http": usageProof(h)})
+		require.NoError(t, err)
+		rows.AddRow(h, string(proof))
 	}
-	mock.ExpectQuery(`SELECT "hour" FROM "tenant_usage_coverage_hours".*"tenant_id" =`).WillReturnRows(rows)
+	mock.ExpectQuery(`SELECT "hour","sources" FROM "tenant_usage_coverage_hours".*"tenant_id" =`).WillReturnRows(rows)
 	mock.ExpectQuery(`SELECT COUNT\(DISTINCT\("device_token"\)\) FROM "tenant_usage_coverage_receipts".*"tenant_id" =`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(`SELECT count\(\*\) AS events, count\(DISTINCT device_token\) AS devices FROM "tenant_usage_coverage_receipts".*"tenant_id" =`).
@@ -351,5 +357,110 @@ func TestADayWithAnyReceiptLossIsNotComplete(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, certificate, "the control: the same day with no loss is certified")
 		})
+	}
+}
+
+func sealUsageDay(t *testing.T, api *Api, ctx context.Context, key UsageCoverageKey, day time.Time, sources ...string) {
+	t.Helper()
+	for i := range 24 {
+		h := day.Add(time.Duration(i) * time.Hour)
+		marks := map[string]UsageSourceHour{}
+		for _, source := range sources {
+			marks[source] = usageProof(h)
+		}
+		require.NoError(t, api.SealUsageHour(ctx, key, h, marks, h.Add(time.Hour)))
+	}
+}
+
+// TestALossLearnedLaterWithdrawsTheDay pins that a seal is not the last word on
+// loss: a loss reported after the hour was sealed, a loss reported before it was
+// sealed, and a seal that never reported a loss reason this build knows each keep
+// the day from being certified.
+func TestALossLearnedLaterWithdrawsTheDay(t *testing.T) {
+	t.Run("after the seal", func(t *testing.T) {
+		api, ctx, key, day := usageFixture(t)
+		cut := day.Add(-time.Minute)
+		require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http"}, usageCuts(cut, "http"), cut))
+		sealUsageDay(t, api, ctx, key, day, "http")
+		read, err := api.ReadUsageCertificate(ctx, day)
+		require.NoError(t, err)
+		require.NotNil(t, read, "the control: the clean day is certified")
+		hour := day.Add(5 * time.Hour)
+		require.NoError(t, api.ReportUsageReceiptLoss(ctx, key, hour, "http", usagereceipt.LostWriteFailed, 1))
+		read, err = api.ReadUsageCertificate(ctx, day)
+		require.NoError(t, err)
+		require.Nil(t, read, "a loss reported after the seal left the day certified")
+		require.NoError(t, api.SealUsageHour(ctx, key, hour, map[string]UsageSourceHour{"http": usageProof(hour)}, hour.Add(time.Hour)))
+		read, err = api.ReadUsageCertificate(ctx, day)
+		require.NoError(t, err)
+		require.Nil(t, read, "a clean re-seal must not clear a recorded loss")
+	})
+	t.Run("before the seal", func(t *testing.T) {
+		api, ctx, key, day := usageFixture(t)
+		cut := day.Add(-time.Minute)
+		require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http"}, usageCuts(cut, "http"), cut))
+		require.NoError(t, api.ReportUsageReceiptLoss(ctx, key, day.Add(2*time.Hour), "http", usagereceipt.LostTenantPurged, 3))
+		for i := range 24 {
+			h := day.Add(time.Duration(i) * time.Hour)
+			_ = api.SealUsageHour(ctx, key, h, map[string]UsageSourceHour{"http": usageProof(h)}, h.Add(time.Hour))
+		}
+		read, err := api.ReadUsageCertificate(ctx, day)
+		require.NoError(t, err)
+		require.Nil(t, read, "a loss reported before the seal was sealed over")
+	})
+	t.Run("a seal missing a loss reason", func(t *testing.T) {
+		api, ctx, key, day := usageFixture(t)
+		cut := day.Add(-time.Minute)
+		require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http"}, usageCuts(cut, "http"), cut))
+		sealUsageDay(t, api, ctx, key, day, "http")
+		// A seal written when the loss vocabulary was smaller: it reported every
+		// reason it knew of, but not tenant_purged.
+		old := usageProof(day)
+		delete(old.ReceiptsLost, usagereceipt.LostTenantPurged)
+		proof, err := json.Marshal(map[string]UsageSourceHour{"http": old})
+		require.NoError(t, err)
+		require.NoError(t, api.RDB.DB(ctx).Model(&tenantUsageCoverageHour{}).Where("hour = ?", day).
+			Update("sources", string(proof)).Error)
+		read, err := api.ReadUsageCertificate(ctx, day)
+		require.NoError(t, err)
+		require.Nil(t, read, "a seal that never reported a known loss reason was trusted")
+	})
+}
+
+// TestASuccessorCannotStartCoverageBeforeItsIncarnation pins that a reused
+// token's successor cannot open coverage with a cutover from before the erasure
+// that released the token completed, so it cannot certify its predecessor's hours.
+func TestASuccessorCannotStartCoverageBeforeItsIncarnation(t *testing.T) {
+	api, ctx, key, day := usageFixture(t)
+	epoch := day.Add(-48 * time.Hour)
+	completed := day.Add(-24 * time.Hour)
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Create(&rdb.PurgedTenant{Token: key.Tenant, Epoch: epoch, PlantedAt: epoch, CompletedAt: &completed}).Error)
+	successor := key
+	successor.Epoch = epoch
+	early := completed.Add(-time.Hour)
+	require.ErrorIs(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(early, "http"), early), ErrUsageCoverage)
+	require.ErrorIs(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(early, "http"), completed.Add(time.Hour)),
+		ErrUsageCoverage, "a source fenced before the incarnation")
+	late := completed.Add(time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(late, "http"), late))
+}
+
+// TestANewGenerationKeepsEarlierCertificates pins that changing the source
+// inventory starts a second generation without losing the first one's days.
+func TestANewGenerationKeepsEarlierCertificates(t *testing.T) {
+	api, ctx, first, day := usageFixture(t)
+	cut := day.Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, first, []string{"http"}, usageCuts(cut, "http"), cut))
+	sealUsageDay(t, api, ctx, first, day, "http")
+	second := first
+	second.Generation = "with-mqtt"
+	next := day.AddDate(0, 0, 1)
+	require.NoError(t, api.StartUsageCoverage(ctx, second, []string{"http", "mqtt"}, usageCuts(next.Add(-time.Minute), "http", "mqtt"), next.Add(-time.Minute)))
+	sealUsageDay(t, api, ctx, second, next, "http", "mqtt")
+	for _, d := range []time.Time{day, next} {
+		read, err := api.ReadUsageCertificate(ctx, d)
+		require.NoError(t, err)
+		require.NotNil(t, read, "day %s lost its certificate", d)
 	}
 }
