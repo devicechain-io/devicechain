@@ -311,15 +311,20 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// that failure would leave the cluster recorded `applying`, which every later
 	// bootstrap refuses, over a step whose only cluster write is an idempotent
 	// ConfigMap. It is a no-op on every published path.
+	if st.BuildImages {
+		if err := stillHoldsTheCluster(ctx, st, "preparing the local image registry"); err != nil {
+			return err
+		}
+	}
 	if err := buildOperatorImageForInstall(ctx, st); err != nil {
+		return err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
 		return err
 	}
 	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
 		return err
 	}
-	// Fenced here and before each irreversible write below: everything above this
-	// point is a read or a refusal, and everything below it changes a cluster that
-	// may no longer be ours. See stillHoldsTheCluster.
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {
 		return err
@@ -354,6 +359,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// A dcctl built from source, an unparseable record version, or a hand-edited record
 	// can still leave the release ordering unknown or misrepresented.
 	run.enter(installflow.StepInstallOperator)
+	if err := stillHoldsTheCluster(ctx, st, "applying the operator and CRDs"); err != nil {
+		return err
+	}
 	if err := installOperator(ctx, st); err != nil {
 		return err
 	}
@@ -369,6 +377,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		return err
 	}
 	if monitoringEnabled(st) {
+		if err := stillHoldsTheCluster(ctx, st, "publishing alert routing"); err != nil {
+			return err
+		}
 		// Read again from the cluster, not taken from the settle step above: a second dcctl
 		// run can have changed the routing during this apply. Best effort: the cluster is
 		// built, and an instance not patched now is patched by its next upgrade.
@@ -388,6 +399,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// connections the store does not have yet. Measured: the apply finished with the
 	// store still on the old value.
 	run.enter(installflow.StepInstallDatabaseLogin)
+	if err := stillHoldsTheCluster(ctx, st, "preparing the base database identity"); err != nil {
+		return err
+	}
 	c.doing("creating the base database identity")
 	if err := withProvisionerSession(ctx, st.KubeContext, outputs.Rdb, func(q instanceDBQuerier) error {
 		return storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections)
@@ -695,6 +709,9 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 			return nil, nil, c.fail("checking VolumeSnapshotClass "+class, err)
 		}
 		c.done()
+	}
+	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, prev.lastCompleted() == nil); err != nil {
+		return nil, nil, err
 	}
 	return dyn, typed, nil
 }
