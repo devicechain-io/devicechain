@@ -53,6 +53,13 @@ type FleetOperation struct {
 	TargetKind  string `gorm:"not null;size:16"`
 	TargetCount int32  `gorm:"not null"`
 
+	// Only the snapshot planner writes these fields. Its checkpoint and line range
+	// advance together under the operation fence.
+	SnapshotId     sql.NullInt64
+	PlanningCursor sql.NullInt32
+	PlanningCopied sql.NullInt32
+	PlanningDigest sql.NullString `gorm:"size:71"`
+
 	MaxPostsPerSecond     int32 `gorm:"not null"`
 	EffPostsPerSecond     int32 `gorm:"not null"`
 	FailureThreshold      sql.NullInt32
@@ -133,9 +140,10 @@ type FleetOperationLine struct {
 	OperationId int64  `gorm:"not null;type:bigint;uniqueIndex:uix_fleet_operation_lines_ordinal,priority:1;index:idx_fleet_operation_lines_settlement,priority:1"`
 	Ordinal     int32  `gorm:"not null;uniqueIndex:uix_fleet_operation_lines_ordinal,priority:2;index:idx_fleet_operation_lines_settlement,priority:3"`
 
-	TargetKey     string        `gorm:"not null;size:128;default:''"`
-	TargetId      sql.NullInt64 `gorm:"type:bigint;index:idx_fleet_operation_lines_tenant_target,priority:2"`
-	RefusedAtPlan bool          `gorm:"not null;default:false"`
+	TargetKey         string        `gorm:"not null;size:128;default:''"`
+	TargetId          sql.NullInt64 `gorm:"type:bigint;index:idx_fleet_operation_lines_tenant_target,priority:2"`
+	TargetIncarnation sql.NullInt64
+	RefusedAtPlan     bool `gorm:"not null;default:false"`
 
 	Posting    string         `gorm:"not null;size:24;check:chk_fleet_operation_lines_posting,posting IN ('PLANNED','POSTED','REFUSED','SKIPPED','CANCELLED','DISPATCHING','POSTING_UNKNOWN')"`
 	Settlement sql.NullString `gorm:"size:24;index:idx_fleet_operation_lines_settlement,priority:2;check:chk_fleet_operation_lines_settlement,settlement IS NULL OR (posting = 'POSTED' AND settlement IN ('CONFIRMED','FAILED','SUPERSEDED','AMBIGUOUS','RESOLVED_CONFIRMED','RESOLVED_FAILED'))"`

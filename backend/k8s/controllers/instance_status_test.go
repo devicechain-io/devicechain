@@ -265,6 +265,37 @@ func TestOperatorIgnoresStatusOnlyUpdates(t *testing.T) {
 	})
 }
 
+func TestOperatorRefreshesCertificateStatusOnBetaCAExpiryReplacement(t *testing.T) {
+	r := startStatusRig(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	inst := newInstance("ca-expiry-watch", func(i *dcv1beta1.Instance) {
+		i.Annotations = map[string]string{
+			dcv1beta1.AnnotationBrokerCertificateNotAfter: now.Add(365 * 24 * time.Hour).Format(time.RFC3339),
+			dcv1beta1.AnnotationBrokerCANotAfter:          now.Add(730 * 24 * time.Hour).Format(time.RFC3339),
+		}
+	})
+	if err := r.c.Create(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	live := r.await(t, inst.Name, "initial valid certificate status", func(i *dcv1beta1.Instance) bool {
+		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionTrue, dcv1beta1.ReasonCertificateValid)
+	})
+	generation := live.Generation
+	live.Annotations[dcv1beta1.AnnotationBrokerCANotAfter] = now.Add(-time.Hour).Format(time.RFC3339)
+	if err := r.c.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if live.Generation != generation {
+		t.Fatalf("replacing the CA expiry changed generation from %d to %d", generation, live.Generation)
+	}
+	// The next scheduled certificate check is an hour away. The annotation event
+	// through the v1 watch must refresh status within the fixture's 15-second wait.
+	r.await(t, inst.Name, "expired certificate status after the beta annotation update", func(i *dcv1beta1.Instance) bool {
+		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionFalse, dcv1beta1.ReasonCertificateExpired)
+	})
+}
+
 func TestOperatorWritesObservedStatus(t *testing.T) {
 	r := startStatusRig(t)
 	const (

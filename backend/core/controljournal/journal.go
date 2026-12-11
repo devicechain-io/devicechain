@@ -130,6 +130,7 @@ func readPolicyOn(ctx context.Context, db *gorm.DB) (control.Mode, int64, error)
 const (
 	queueSize       = 4096
 	writeBatch      = 64
+	pendingLimit    = queueSize / writeBatch // groups, with at most queueSize rows in total
 	dbTimeout       = time.Second
 	retryDelay      = 25 * time.Millisecond
 	receiptLifetime = 30 * time.Second
@@ -283,9 +284,20 @@ func (j *Journal) run(ctx context.Context) {
 			retryC = retry.C
 		}
 	}
+	retryGroups := func() {
+		retryC = nil
+		pending = j.retryPending(ctx, pending)
+		arm()
+	}
 	defer func() { j.settle(ctx, pending) }()
 	queue, dispatch, expanded := j.queue, j.dispatchRows, j.expanded
 	for queue != nil || dispatch != nil || expanded != nil {
+		// Dispatch can stay ready indefinitely, so check the timer before its fast path.
+		select {
+		case <-retryC:
+			retryGroups()
+		default:
+		}
 		var rows []Row
 		select {
 		case row, ok := <-dispatch:
@@ -318,13 +330,19 @@ func (j *Journal) run(ctx context.Context) {
 				j.pruneStores(ctx)
 				continue
 			case <-retryC:
-				retryC = nil
-				pending = j.retryPending(ctx, pending)
-				arm()
+				retryGroups()
 				continue
 			}
 		}
-		pending = append(pending, j.persistTurn(ctx, rows)...)
+		for _, group := range j.persistTurn(ctx, rows) {
+			if len(pending) >= pendingLimit {
+				for _, row := range group.rows {
+					j.metrics.drop(row.Stage, "queue_full")
+				}
+				continue
+			}
+			pending = append(pending, group)
+		}
 		arm()
 	}
 }

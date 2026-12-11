@@ -187,7 +187,7 @@ func ReconcileMQTT5Topology(ctx context.Context, js nats.JetStreamContext, insta
 		case err != nil:
 			return fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
 		}
-		if err := checkMQTT5QueueConfig(instance, generation, lane, info.Config); err != nil {
+		if err := CheckMQTT5QueueConfig(instance, generation, lane, info.Config); err != nil {
 			return err
 		}
 		if info.Created.IsZero() {
@@ -260,7 +260,7 @@ func ReconcileMQTT5Topology(ctx context.Context, js nats.JetStreamContext, insta
 			if err != nil {
 				return fmt.Errorf("raising MQTT 5 Preview %s queue limits: %w", ls.lane, err)
 			}
-			if err := checkMQTT5QueueConfig(instance, generation, ls.lane, info.Config); err != nil {
+			if err := CheckMQTT5QueueConfig(instance, generation, ls.lane, info.Config); err != nil {
 				return err
 			}
 			ls.stream = info
@@ -324,7 +324,7 @@ func markMQTT5Seal(ctx context.Context, js nats.JetStreamContext, instance, gene
 		if err != nil {
 			return fmt.Errorf("recording the %s mark on MQTT 5 Preview queue %s: %w", mark, cfg.Name, err)
 		}
-		if err := checkMQTT5QueueConfig(instance, generation, ls.lane, info.Config); err != nil {
+		if err := CheckMQTT5QueueConfig(instance, generation, ls.lane, info.Config); err != nil {
 			return err
 		}
 		if info.Config.Metadata[mqtt5QueueSealKey] != mark {

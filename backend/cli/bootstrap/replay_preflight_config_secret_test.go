@@ -517,6 +517,14 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 			s.InitContainers = append(s.InitContainers, corev1.Container{Name: "init", EnvFrom: []corev1.EnvFromSource{{
 				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config"}}}}})
 		}, "passes every entry of Secret dci-replay-run-config, its instance entry and the root key in it among them, to container init"},
+		{"a staged copy through secretKeyRef on a live Pod", keyFree, true, func(s *corev1.PodSpec) {
+			s.Containers[0].Env = append(s.Containers[0].Env, corev1.EnvVar{Name: "FULL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config-mount-0123456789abcdef"}, Key: "instance"}}})
+		}, "passes entry instance of Secret dci-replay-run-config-mount-0123456789abcdef, which holds the root key, to container event-management as FULL"},
+		{"a staged copy through envFrom on a live Pod", keyFree, true, func(s *corev1.PodSpec) {
+			s.InitContainers = append(s.InitContainers, corev1.Container{Name: "init", EnvFrom: []corev1.EnvFromSource{{
+				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config-mount-0123456789abcdef"}}}}})
+		}, "passes every entry of Secret dci-replay-run-config-mount-0123456789abcdef, its instance entry and the root key in it among them, to container init"},
 		{"the key-free entry through a second volume where the key is not used", keyFree, false,
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config",
 				Items: []corev1.KeyToPath{{Key: instanceRuntimeConfigKey, Path: "runtime"}}}}), ""},

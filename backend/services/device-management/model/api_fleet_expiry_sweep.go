@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,10 +46,23 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 	after := api.fleetExpiryCursor.after
 	api.fleetExpiryCursor.Unlock()
 	discover := func(where string, limit int) ([]string, error) {
+		// Protocol-1 expiries and protocol-2 snapshot plans are discovered separately and
+		// merged, so a tenant holding only a stranded plan still gets its charge back.
 		var tenants []string
-		err := fleetExpiryCandidates(api.RDB.DB(system).Model(&FleetOperation{}), now).
-			Where(where, after).Distinct("tenant_id").Order("tenant_id").Limit(limit).Pluck("tenant_id", &tenants).Error
-		return tenants, err
+		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates} {
+			var found []string
+			if err := candidates(api.RDB.DB(system).Model(&FleetOperation{}), now).
+				Where(where, after).Distinct("tenant_id").Order("tenant_id").Limit(limit).Pluck("tenant_id", &found).Error; err != nil {
+				return nil, err
+			}
+			tenants = append(tenants, found...)
+		}
+		slices.Sort(tenants)
+		tenants = slices.Compact(tenants)
+		if len(tenants) > limit {
+			tenants = tenants[:limit]
+		}
+		return tenants, nil
 	}
 	tenants, err := discover("tenant_id > ?", fleetExpiryTenantsPerPass)
 	if err != nil {
