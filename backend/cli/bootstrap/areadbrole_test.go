@@ -137,10 +137,10 @@ func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
 	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: pool}}) {
 		t.Errorf("the full profile requires area logins %v, want automation at %d", need.Areas, pool)
 	}
-	legacy := legacyInstanceLimit(t, functionalarea.ProfileFull)
-	if need.Instance != legacy-pool+migrateJobConnections || need.total() != legacy+migrateJobConnections {
+	allPools := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
+	if need.Instance != allPools-pool+migrateJobConnections || need.total() != allPools+migrateJobConnections {
 		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login and %d in all",
-			need, need.total(), legacy-pool+migrateJobConnections, legacy+migrateJobConnections)
+			need, need.total(), allPools-pool+migrateJobConnections, allPools+migrateJobConnections)
 	}
 	jobs := releaseHookJobs(st)
 	if len(jobs) != 2 || jobs[1].name != areaMigrateJobName(st.Instance, "automation") {
@@ -295,7 +295,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(need.Areas) != 0 || need.Instance != legacyInstanceLimit(t, functionalarea.ProfileFull) {
+	want := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
+	if len(need.Areas) != 0 || need.Instance != want {
 		t.Errorf("a non-relational area-bound area changed the need: %+v", need)
 	}
 }
