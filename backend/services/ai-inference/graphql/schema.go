@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	_ "embed"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
@@ -31,6 +32,9 @@ type SchemaResolver struct {
 	// Metrics counts inference outcomes and token spend. Nil-safe: a resolver built
 	// without a Microservice (unit tests) runs unmeasured.
 	Metrics *Metrics
+	// Receipts admits one usage receipt per tenant inference handed to a provider, best
+	// effort and off the request path (usagereceipt.Batcher). Nil captures nothing.
+	Receipts *usagereceipt.Batcher
 }
 
 // apiFrom returns the provider api from context (injected as a provider in main).

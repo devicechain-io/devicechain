@@ -115,6 +115,11 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
+	mustExec(t, db, `INSERT INTO "ai-inference".tenant_usage_ai_receipts (tenant_id, receipt_id)
+		VALUES (?, 'same-receipt-id')`, tenant)
+	mustExec(t, db, `INSERT INTO "outbound-connectors".tenant_usage_connector_receipts (tenant_id, dispatch_key)
+		VALUES (?, 'same-dispatch-key')`, tenant)
+
 	mustExec(t, db, `INSERT INTO "device-management".area_types (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+1, tenant, tenant+"-at")
 	mustExec(t, db, `INSERT INTO "device-management".areas (id, tenant_id, token, area_type_id)
