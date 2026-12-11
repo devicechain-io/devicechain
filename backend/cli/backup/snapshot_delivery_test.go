@@ -52,6 +52,7 @@ func subscribeGuarded(t *testing.T, nc *nats.Conn, subject string, handler func(
 		handler(m, fail)
 	})
 	require.NoError(t, err)
+	require.NoError(t, nc.Flush())
 	t.Cleanup(func() {
 		_ = sub.Unsubscribe()
 		mu.Lock()
