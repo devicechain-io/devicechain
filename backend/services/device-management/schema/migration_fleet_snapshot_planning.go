@@ -32,7 +32,7 @@ func (fleetSnapshotPlanningLine) TableName() string { return "fleet_operation_li
 // to the existing tenant-purged tables. Previous-release inserts can omit them.
 func NewFleetSnapshotPlanningSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270212000000",
+		ID: "20270213000000",
 		Migrate: func(tx *gorm.DB) error {
 			return tx.AutoMigrate(&fleetSnapshotPlanningHeader{}, &fleetSnapshotPlanningLine{})
 		},
