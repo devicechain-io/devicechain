@@ -1,0 +1,365 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type delegatedAlarmAuthorityStub struct {
+	grant DelegatedAlarmGrant
+	err   error
+}
+
+func (s *delegatedAlarmAuthorityStub) AuthorizeDelegatedAlarm(context.Context, string) (DelegatedAlarmGrant, error) {
+	return s.grant, s.err
+}
+
+type delegatedAlarmRig struct {
+	api       *Api
+	db        *gorm.DB
+	authority *delegatedAlarmAuthorityStub
+	ctx       context.Context
+	operator  context.Context
+	alarm     Alarm
+	device    uint
+	relType   uint
+	req       DelegatedAlarmACKRequest
+}
+
+func delegatedAlarmContext(tenant string) context.Context {
+	return auth.WithClaims(core.WithTenant(context.Background(), tenant), &auth.Claims{
+		Tenant: tenant, TokenType: auth.TokenTypeAccess, Username: "proposer@example.com", SessionID: "login",
+		ScopeAnchors: []string{"customer:acme", "customer:globex"},
+	})
+}
+
+func newDelegatedAlarmRig(t *testing.T) delegatedAlarmRig {
+	t.Helper()
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, db.AutoMigrate(&Alarm{}, &Device{}, &EntityRelationship{}, &EntityRelationshipType{}, &PendingAlarmEvent{}))
+	require.NoError(t, schema.NewDelegatedAlarmProposalsSchema().Migrate(db))
+	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, RegisterPositionWithholding(db))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	authority := &delegatedAlarmAuthorityStub{grant: DelegatedAlarmGrant{
+		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10,
+		Review: approval.Approvers{
+			Required: 1, Authorities: []string{"test-reviewer"}, StepUpMaxAgeSeconds: 300,
+			SelfRule: approval.SelfNever, Policy: approval.Policy{Source: "test", Version: "1"},
+		},
+	}}
+	api.DelegatedAlarmAuthority = authority
+	operator := core.WithTenant(context.Background(), "tenant")
+	relType := seedRelType(t, api, operator, "tenant", "tracked", true)
+	device := seedAnchorDevice(t, api, operator, "tenant", "pump")
+	seedEdge(t, api, operator, "tenant", "acme-edge", device, relType, "customer", "acme")
+	seedEdge(t, api, operator, "tenant", "globex-edge", device, relType, "customer", "globex")
+	alarm := Alarm{
+		OriginatorType: "device", OriginatorId: device, RaisedTime: time.Now().UTC().Truncate(time.Microsecond),
+		ScopeAnchors: rdb.Anchors{"customer:acme", "customer:globex"}, PositionDerived: new(bool),
+	}
+	alarm.Token = "alarm-one"
+	require.NoError(t, api.RDB.DB(operator).Create(&alarm).Error)
+	return delegatedAlarmRig{
+		api: api, db: db, authority: authority, ctx: delegatedAlarmContext("tenant"), operator: operator,
+		alarm: alarm, device: device, relType: relType,
+		req: DelegatedAlarmACKRequest{Customer: "acme", AlarmTokens: []string{alarm.Token}},
+	}
+}
+
+func (r delegatedAlarmRig) preview(t *testing.T, req DelegatedAlarmACKRequest) *DelegatedAlarmPreview {
+	t.Helper()
+	result, err := r.api.PreviewDelegatedAlarmACK(r.ctx, req)
+	require.NoError(t, err)
+	return result
+}
+
+func (r delegatedAlarmRig) submit(t *testing.T, req DelegatedAlarmACKRequest, id string) *DelegatedAlarmProposal {
+	t.Helper()
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, req, id, r.preview(t, req).Digest)
+	require.NoError(t, err)
+	return row
+}
+
+func TestDelegatedAlarmPreviewBindsReviewedFacts(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	second := r.alarm
+	second.ID, second.Token = 0, "alarm-two"
+	require.NoError(t, r.api.RDB.DB(r.operator).Create(&second).Error)
+
+	both := r.req
+	both.AlarmTokens = []string{second.Token, r.alarm.Token, second.Token}
+	preview := r.preview(t, both)
+	require.Len(t, preview.Terms.Targets, 2)
+	require.Equal(t, r.alarm.Token, preview.Terms.Targets[0].AlarmToken)
+	require.Equal(t, second.Token, preview.Terms.Targets[1].AlarmToken)
+	both.AlarmTokens = []string{r.alarm.Token, second.Token}
+	require.Equal(t, preview.Digest, r.preview(t, both).Digest)
+	require.NotEqual(t, preview.Digest, r.preview(t, r.req).Digest)
+
+	var total int64
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&DelegatedAlarmProposal{}).Count(&total).Error)
+	require.Zero(t, total, "preview must leave no receipt")
+	before := r.preview(t, r.req).Digest
+	other := r.req
+	other.Customer = "globex"
+	require.NotEqual(t, before, r.preview(t, other).Digest)
+	r.authority.grant.Review.Required++
+	require.NotEqual(t, before, r.preview(t, r.req).Digest)
+	r.authority.grant.Review.Required--
+	r.authority.grant.Review.Policy.Version = "2"
+	require.NotEqual(t, before, r.preview(t, r.req).Digest)
+	r.authority.grant.Review.Policy.Version = "1"
+
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&r.alarm).Update("raised_time", r.alarm.RaisedTime.Add(time.Minute)).Error)
+	afterCycle := r.preview(t, r.req).Digest
+	require.NotEqual(t, before, afterCycle)
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "stale-cycle", before)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+
+	require.NoError(t, r.api.RDB.DB(r.operator).Delete(&Device{Model: gorm.Model{ID: r.device}}).Error)
+	replacement := seedAnchorDevice(t, r.api, r.operator, "tenant", "pump")
+	seedEdge(t, r.api, r.operator, "tenant", "replacement-edge", replacement, r.relType, "customer", "acme")
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&r.alarm).Update("originator_id", replacement).Error)
+	require.NotEqual(t, afterCycle, r.preview(t, r.req).Digest)
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "stale-device", afterCycle)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+}
+
+func TestDelegatedAlarmDigestBindsTheCycleAndTheSession(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	before := r.preview(t, r.req).Digest
+
+	// A reactivation on the same row with the same event time is still a fresh cycle.
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&r.alarm).
+		Update("contributor_version", r.alarm.ContributorVersion+1).Error)
+	require.NotEqual(t, before, r.preview(t, r.req).Digest)
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "same-raise-time", before)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+
+	// A digest previewed in one console session does not submit from another.
+	current := r.preview(t, r.req).Digest
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	other := *claims
+	other.SessionID = "another-login"
+	row, err = r.api.SubmitDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req, "other-session", current)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+}
+
+func TestDelegatedAlarmRequestIDConflictIsNotMaskedByTheBudget(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = 1
+	r.submit(t, r.req, "shared-request")
+	globex := r.req
+	globex.Customer = "globex"
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, globex, "shared-request", r.preview(t, globex).Digest)
+	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed, "a spent budget hid the request-ID conflict")
+	require.Nil(t, row)
+}
+
+func TestDelegatedAlarmPreviewChecksAllTargetsUnderOneCustomer(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	modify := func(column string, value any) {
+		t.Helper()
+		require.NoError(t, r.api.RDB.DB(r.operator).Model(&Alarm{}).
+			Where("id = ?", r.alarm.ID).Update(column, value).Error)
+	}
+	refused := func(req DelegatedAlarmACKRequest) {
+		t.Helper()
+		out, err := r.api.PreviewDelegatedAlarmACK(r.ctx, req)
+		require.ErrorIs(t, err, errDelegatedAlarmTarget)
+		require.Nil(t, out)
+	}
+	first := r.preview(t, r.req)
+	mixed := r.req
+	mixed.AlarmTokens = []string{r.alarm.Token, "unknown"}
+	refused(mixed)
+	// Another anchor held by the same member does not supply the selected stamp.
+	modify("scope_anchors", rdb.Anchors{"customer:globex"})
+	refused(r.req)
+	modify("scope_anchors", r.alarm.ScopeAnchors)
+	modify("position_derived", true)
+	refused(r.req)
+	modify("position_derived", false)
+	require.Equal(t, first.Digest, r.preview(t, r.req).Digest)
+	// The alarm keeps its historical stamp and the device still belongs to Globex.
+	require.NoError(t, r.api.RDB.DB(r.operator).Where("token = ?", "acme-edge").Delete(&EntityRelationship{}).Error)
+	refused(r.req)
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "moved", first.Digest)
+	require.ErrorIs(t, err, errDelegatedAlarmTarget)
+	require.Nil(t, row)
+	other := r.req
+	other.Customer = "globex"
+	r.preview(t, other)
+
+	oversize := r.req
+	oversize.AlarmTokens = make([]string, MaxProposalAlarms+1)
+	for i := range oversize.AlarmTokens {
+		oversize.AlarmTokens[i] = r.alarm.Token
+	}
+	out, err := r.api.PreviewDelegatedAlarmACK(r.ctx, oversize)
+	require.ErrorContains(t, err, "names 1 to")
+	require.Nil(t, out)
+}
+
+func TestDelegatedAlarmPreviewRequiresACustomerConsoleSession(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.preview(t, r.req)
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	for _, tc := range []struct {
+		name string
+		edit func(*auth.Claims)
+	}{
+		{"tenant mismatch", func(c *auth.Claims) { c.Tenant = "other" }},
+		{"no selected anchor", func(c *auth.Claims) { c.ScopeAnchors = []string{"customer:globex"} }},
+		{"service token", func(c *auth.Claims) { c.TokenType = auth.TokenTypeService }},
+		{"service account", func(c *auth.Claims) { c.Username = auth.ServiceAccountSubject("bot") }},
+		{"OAuth client", func(c *auth.Claims) { c.ClientId = "oauth-client" }},
+		{"superuser", func(c *auth.Claims) { c.ActingAsSuperuser = true }},
+		{"missing session", func(c *auth.Claims) { c.SessionID = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := *claims
+			tc.edit(&other)
+			out, err := r.api.PreviewDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Nil(t, out)
+		})
+	}
+	r.authority.grant.Review.SelfRule = approval.SelfSoleAdminCoolingOff
+	out, err := r.api.PreviewDelegatedAlarmACK(r.ctx, r.req)
+	require.ErrorIs(t, err, actiongate.ErrPolicyUnavailable)
+	require.Nil(t, out)
+}
+
+func TestDelegatedAlarmSubmitReauthorizesAndReusesReceipt(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = 1
+	digest := r.preview(t, r.req).Digest
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "retry", "")
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+
+	type outcome struct {
+		row *DelegatedAlarmProposal
+		err error
+	}
+	results := make(chan outcome, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "retry", digest)
+			results <- outcome{row, err}
+		}()
+	}
+	close(start)
+	first, retry := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, retry.err, "the retry must succeed at the proposal limit")
+	require.NotEmpty(t, first.row.Token)
+	require.Equal(t, first.row, retry.row)
+	require.Equal(t, digest, first.row.Digest)
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "over-limit", digest)
+	require.ErrorContains(t, err, actiongate.ReasonClientRateExceeded)
+	require.Nil(t, row)
+
+	var receiptReads int
+	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:receipt-read", func(tx *gorm.DB) {
+		if tx.Statement.Table == "delegated_alarm_proposals" {
+			receiptReads++
+		}
+	}))
+	for _, refusal := range []error{auth.ErrForbidden, actiongate.ErrPolicyUnavailable} {
+		r.authority.err = refusal
+		row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "retry", digest)
+		require.ErrorIs(t, err, refusal)
+		require.Nil(t, row)
+	}
+	require.Zero(t, receiptReads)
+	r.authority.err = nil
+	r.api.DelegatedAlarmAuthority = nil
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "retry", digest)
+	require.ErrorIs(t, err, actiongate.ErrPolicyUnavailable)
+	require.Nil(t, row)
+	require.Zero(t, receiptReads)
+
+	var total int64
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&DelegatedAlarmProposal{}).Count(&total).Error)
+	require.EqualValues(t, 1, total)
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&PendingAlarmEvent{}).Count(&total).Error)
+	require.Zero(t, total)
+	var unchanged Alarm
+	require.NoError(t, r.api.RDB.DB(r.operator).First(&unchanged, r.alarm.ID).Error)
+	require.False(t, unchanged.Acknowledged)
+}
+
+func TestDelegatedAlarmLedgerScopesCollisionsBeforePaging(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	first := r.submit(t, r.req, "colliding-request")
+	old := r.submit(t, r.req, "older-page-member")
+	seed := func(tenant, customer, member, id, token string) {
+		t.Helper()
+		row := *first
+		row.ID, row.TenantId, row.Customer, row.Membership = 0, tenant, customer, member
+		row.RequestId, row.Token = id, token
+		require.NoError(t, r.api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&row).Error)
+	}
+	seed("other", "acme", "member", first.RequestId, first.Token)
+	seed("other", "acme", "member", "foreign-request", "foreign-token")
+	seed("tenant", "globex", "member", "customer-request", "customer-token")
+	seed("tenant", "acme", "another-member", first.RequestId, "member-token")
+	for _, token := range []string{"foreign-token", "customer-token", "member-token", "unknown"} {
+		row, err := r.api.DelegatedAlarmProposalByToken(r.ctx, "acme", token)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound, token)
+		require.Nil(t, row)
+	}
+	row, err := r.api.DelegatedAlarmProposalByToken(r.ctx, "acme", first.Token)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, row.ID)
+	for i, expected := range []*DelegatedAlarmProposal{old, first} {
+		rows, page, err := r.api.ListDelegatedAlarmProposals(r.ctx, "acme", rdb.Pagination{PageNumber: int32(i + 1), PageSize: 1})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, expected.Token, rows[0].Token)
+		require.EqualValues(t, 2, page.TotalRecords)
+		require.EqualValues(t, i+1, page.PageStart)
+		require.EqualValues(t, i+1, page.PageEnd)
+	}
+	require.Equal(t, first.ID, r.submit(t, r.req, first.RequestId).ID)
+	changed := r.req
+	changed.Rationale = "revised terms"
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
+	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed)
+	require.Nil(t, row)
+	changed.Customer = "globex"
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, changed, first.RequestId, r.preview(t, changed).Digest)
+	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed)
+	require.Nil(t, row)
+
+	legacy, err := r.api.AgentProposalByToken(r.operator, first.Token, nil)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Nil(t, legacy, "the legacy reader never addresses a delegated row")
+}

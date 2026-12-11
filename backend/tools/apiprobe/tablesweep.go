@@ -175,6 +175,10 @@ var tableSweepExemptions = map[string]string{
 		"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 		"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
 		"through agentProposals.",
+	"device-management.delegated_alarm_proposals": "the delegated alarm ACK ledger, written only by " +
+		"SubmitDelegatedAlarmACK, which no served operation calls yet; and the delegation authority it asks is " +
+		"unwired in this build, so every submit is refused with ErrPolicyUnavailable before the ledger is " +
+		"touched. The table's tenant column is proved by the purge coverage gate.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// These hold what DEVICES produce, not what a tenant creates. The load-test harness
