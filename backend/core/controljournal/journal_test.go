@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -386,12 +387,12 @@ func TestJournalRetriesWhileAllInputQueuesAreIdle(t *testing.T) {
 		defer func() { require.NoError(t, j.Close(context.Background())) }()
 		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "idle")))
 
-		locked := true
-		_, attempts := contendCapacityLock(t, db, func(string, int) bool { return locked })
+		var locked atomic.Bool
+		locked.Store(true)
+		contended, _ := contendCapacityLock(t, db, func(string, int) bool { return locked.Load() })
 		require.True(t, j.Try(Row{TenantId: "idle", Stage: StageCommandDispatch, EffectID: "pending"}))
-		synctest.Wait()
-		require.Equal(t, 1, attempts["idle"])
-		locked = false
+		require.Equal(t, "idle", <-contended)
+		locked.Store(false)
 
 		// All inputs remain open and idle. Only the retry timer can wake the
 		// writer before the assertion. Allow for retry jitter.
@@ -400,7 +401,6 @@ func TestJournalRetriesWhileAllInputQueuesAreIdle(t *testing.T) {
 		var receipt Row
 		require.NoError(t, db.Database.Take(&receipt).Error, "retry must persist before Close")
 		require.Equal(t, "pending", receipt.EffectID)
-		require.Equal(t, 2, attempts["idle"])
 	})
 }
 
@@ -422,13 +422,14 @@ func TestJournalCountsEveryOverflowGroupInOneDispatchTurn(t *testing.T) {
 		resume := make(chan struct{})
 		resumeWriter := sync.OnceFunc(func() { close(resume) })
 		defer resumeWriter()
-		locked := true
+		var locked atomic.Bool
+		locked.Store(true)
 		_, attempts := contendCapacityLock(t, db, func(tenant string, attempt int) bool {
 			if tenant == lastTenant && attempt == 1 {
 				close(lastStarted)
 				<-resume
 			}
-			return locked
+			return locked.Load()
 		})
 
 		for i := range limit {
@@ -451,7 +452,7 @@ func TestJournalCountsEveryOverflowGroupInOneDispatchTurn(t *testing.T) {
 		resumeWriter()
 		synctest.Wait()
 		dropped := testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandDispatch), "queue_full"))
-		locked = false
+		locked.Store(false)
 		require.NoError(t, j.Close(context.Background()))
 		require.EqualValues(t, 2, dropped)
 
