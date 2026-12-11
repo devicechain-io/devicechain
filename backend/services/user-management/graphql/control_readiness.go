@@ -48,11 +48,12 @@ func (r *AdminResolver) TenantControlAdmissionReadiness(ctx context.Context, arg
 	}
 	check, _ := ctx.Value(ContextClaimsReadinessKey).(claimreadiness.Check)
 	var blockers []controljournal.ReadinessBlocker
-	if check == nil {
+	if check != nil {
+		blockers = check(ctx, args.Tenant, policy.EffectiveRevision())
+	}
+	if blockers == nil {
 		blockers = controljournal.AssessReadiness(args.Tenant, policy.EffectiveRevision(), nil,
 			[]controljournal.ReadinessBlocker{{Area: "user-management", Code: "READINESS_EVIDENCE_UNAVAILABLE"}})
-	} else {
-		blockers = check(ctx, args.Tenant, policy.EffectiveRevision())
 	}
 	return &ControlAdmissionReadinessResolver{tenant: args.Tenant, mode: mode, blockers: blockers}, nil
 }

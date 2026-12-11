@@ -403,6 +403,10 @@ areaLoginWired; tests render the chart and hold all three together.
 automation
 {{- end -}}
 
+{{- define "devicechain.claimReadinessCensusName" -}}
+{{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
+{{- end -}}
+
 {{/*
 devicechain.deviceAffinityOn — "true" when device-state is enabled and its configuration says
 projection.deviceAffinity is "on", and empty otherwise. Only then does the chart render the affinity

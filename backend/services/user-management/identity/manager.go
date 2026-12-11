@@ -609,6 +609,18 @@ func (m *Manager) IssueServiceToken(subject string, authorities []string) (auth.
 	return issuer.IssueService(subject, authorities, uuid.NewString())
 }
 
+// IssueReadinessEvidenceToken uses the signer held by this user-management pod.
+// It is used only in-process and does not expose a mint endpoint.
+func (m *Manager) IssueReadinessEvidenceToken(tenant, area, writerUID string) (auth.IssuedToken, error) {
+	m.mu.RLock()
+	issuer := m.issuer
+	m.mu.RUnlock()
+	if issuer == nil {
+		return auth.IssuedToken{}, errors.New("readiness evidence signer is unavailable")
+	}
+	return issuer.IssueReadinessEvidence(tenant, area, writerUID, uuid.NewString())
+}
+
 // SelectTenant exchanges a valid identity token for a tenant-scoped token pair
 // (ADR-033). The identity must hold an (enabled) membership in the tenant, unless
 // it is a superuser — which may enter any tenant with full authority, marked

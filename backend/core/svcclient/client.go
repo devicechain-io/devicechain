@@ -280,7 +280,7 @@ func (c *Client) Query(ctx context.Context, baseURL, tenant, query string, varia
 	if _, scoped := auth.ScopeFromContext(ctx); scoped {
 		return fmt.Errorf("svcclient: %w (a service call on a scoped member's behalf)", auth.ErrScopeUnsupported)
 	}
-	return c.query(ctx, baseURL, tenant, query, variables, out)
+	return c.query(ctx, baseURL, tenant, query, variables, out, "")
 }
 
 // QueryOnBehalfOfScopedCaller is Query for the one call site that has decided, in
@@ -295,11 +295,23 @@ func (c *Client) Query(ctx context.Context, baseURL, tenant, query string, varia
 // every svcclient call that request made afterwards, including ones written later by
 // someone who never saw the decision. A method opens it for exactly the call it names.
 func (c *Client) QueryOnBehalfOfScopedCaller(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any) error {
-	return c.query(ctx, baseURL, tenant, query, variables, out)
+	return c.query(ctx, baseURL, tenant, query, variables, out, "")
+}
+
+// QueryWithServiceToken presents an explicitly issued service credential. An
+// empty token is an error so the call cannot fall back to the shared mint.
+func (c *Client) QueryWithServiceToken(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any, token string) error {
+	if _, scoped := auth.ScopeFromContext(ctx); scoped {
+		return fmt.Errorf("svcclient: %w (a service call on a scoped member's behalf)", auth.ErrScopeUnsupported)
+	}
+	if strings.TrimSpace(token) == "" {
+		return ErrServiceToken
+	}
+	return c.query(ctx, baseURL, tenant, query, variables, out, token)
 }
 
 // query is the call itself, with the scoped-caller decision already made by the caller.
-func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any) (err error) {
+func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any, token string) (err error) {
 	defer observeQuery(time.Now(), &err)
 	if auth.IsBoundServiceCaller(c.subject) {
 		return fmt.Errorf("%w: %s", ErrNoTenantPlane, c.subject)
@@ -307,9 +319,11 @@ func (c *Client) query(ctx context.Context, baseURL, tenant, query string, varia
 	if strings.TrimSpace(tenant) == "" {
 		return fmt.Errorf("svcclient: tenant is required")
 	}
-	token, err := c.serviceToken(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrServiceToken, err)
+	if token == "" {
+		token, err = c.serviceToken(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrServiceToken, err)
+		}
 	}
 
 	body, err := json.Marshal(struct {
