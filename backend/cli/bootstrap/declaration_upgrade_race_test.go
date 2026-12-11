@@ -32,7 +32,7 @@ func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 	}{
 		{"operator status", 1, []string{"10", "11"}, statusWrite},
 		{"editor spec and metadata", 1, []string{"10", "11"}, func(t *testing.T, obj *unstructured.Unstructured, _ string) {
-			withField(t, obj, []interface{}{"lwm2m-ingest"}, "spec", "extraFunctionalAreas")
+			withField(t, obj, map[string]interface{}{"name": "nightly", "version": "v1"}, "spec", "recovery", "backupPolicyRef")
 			withField(t, obj, "keep me", "metadata", "annotations", editorNote)
 		}},
 		{"persistent operator status", 4, []string{"10", "11", "12", "13"}, statusWrite},
@@ -91,7 +91,7 @@ func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 				return false, nil, nil
 			})
 
-			st := upgradingTo(base.Spec.ImageRegistry, newImage)
+			st := upgradingFrom(base, base.Spec.ImageRegistry, newImage)
 			st.InstanceUID = string(base.UID)
 			err = recordUpgradedVersion(t.Context(), dyn, instance, st)
 			if !slices.Equal(versions, tc.wantVersions) || lastConflict == nil {
