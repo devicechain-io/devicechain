@@ -446,6 +446,17 @@ var tableSweepExemptions = map[string]string{
 		"actually dispatched. It follows an ALARM, which follows a rule firing, which the drill does " +
 		"not do — so it is downstream of two things that are exempt above for their own reasons.",
 
+	// ---- usage receipts of actions the drill does not take -------------------
+	"outbound-connectors.tenant_usage_connector_receipts": "one row per REACT connector dispatch handed " +
+		"to a sender, written only by the dispatch executor. A dispatch follows a rule firing a connector " +
+		"action, and both seeded detection rules are authored disabled (detect_rules above), so no dispatch " +
+		"exists to record. The connector itself is seeded and read back; the purge coverage gate proves " +
+		"the table's tenant column.",
+	"ai-inference.tenant_usage_ai_receipts": "one row per tenant inference that resolved a provider and " +
+		"was about to call it. Providers are instance-wide records the drill does not register " +
+		"(ai-inference.secrets above), so no tenant inference reaches a provider and none is recorded. " +
+		"The purge coverage gate proves the table's tenant column.",
+
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +
 		"operator's catalogue can be one: every path that assigns system roles resolves them through " +

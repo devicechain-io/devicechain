@@ -38,7 +38,7 @@ func readAheadStoresWith(t *testing.T, opts ...messaging.CacheOption) (*CachedAp
 		MembershipsByEntity:     build("memberships"),
 		ScopedGroupsExist:       build("scoped"),
 	}
-	return capi, stores, ctx, deviceId
+	return capi, stores, WithEventScopeVersion(ctx, "initial"), deviceId
 }
 
 func totalGets(stores map[string]*msgtest.MemoryKV) int {
@@ -158,12 +158,14 @@ func TestReadsMemoryHoldsNeverLeaveIt(t *testing.T) {
 	tenant := "acme"
 	require.NoError(t, capi.caches.ProfileResolutionByType.Set(ctx, profileResolutionByTypeKey(tenant, 7),
 		NewProfileResolution(ProfileScope{}, []*MetricDefinition{{MetricKey: "temp"}})))
-	require.NoError(t, capi.caches.RelationshipsBySource.Set(ctx, relationshipsBySourceKey(tenant, deviceId),
-		&EntityRelationshipSearchResults{}))
-	require.NoError(t, capi.caches.ScopedGroupsExist.Set(ctx, tenant, true))
+	require.NoError(t, capi.caches.RelationshipsBySource.Set(ctx, eventScopeCacheKey(relationshipsBySourceKey(tenant, deviceId)),
+		eventScopeEntry[EntityRelationshipSearchResults]{Version: "initial"}))
+	require.NoError(t, capi.caches.ScopedGroupsExist.Set(ctx, eventScopeCacheKey(tenant),
+		eventScopeEntry[bool]{Version: "initial", Value: true}))
 	for _, tg := range targets {
 		require.NoError(t, capi.caches.MembershipsByEntity.Set(ctx,
-			membershipsByEntityKey(tenant, tg.Type, tg.Id), []GroupMembership{}))
+			eventScopeCacheKey(membershipsByEntityKey(tenant, tg.Type, tg.Id)),
+			eventScopeEntry[[]GroupMembership]{Version: "initial", Value: []GroupMembership{}}))
 	}
 	before := totalGets(stores)
 

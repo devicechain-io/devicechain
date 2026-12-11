@@ -31,6 +31,7 @@ type MembershipTarget struct {
 // for one round trip rather than three (see readAll). The api it returns answers each of those three lookups
 // ONCE from what was read ahead, and everything else as the CachedApi does. Given anything
 // else, or a context with no tenant, it returns api unchanged and reads nothing.
+// A caller without a current scope version reads only the profile ahead and uses SQL for the graph.
 //
 // 🔑 ONLY THE CACHES ARE READ AHEAD; THE DATABASE IS NOT. A lookup the caches could not
 // answer (a miss, or any cache error, as before) still goes to the database when the
@@ -65,16 +66,16 @@ func ReadAheadForEvent(ctx context.Context, api DeviceManagementApi, device *Dev
 	if !ok || capi == nil {
 		return api
 	}
-	tenant, ok := core.TenantFromContext(ctx)
+	tenant, ok := cacheTenant(ctx)
 	if !ok {
 		return api
 	}
-	r := &eventReads{DeviceManagementApi: capi, capi: capi, held: map[heldKey]heldRead{}}
-	r.readAll(ctx, []heldKey{
-		{readProfile, profileResolutionByTypeKey(tenant, device.DeviceTypeId)},
-		{readRelationships, relationshipsBySourceKey(tenant, device.ID)},
-		{readScopedGroups, tenant},
-	})
+	r := &eventReads{DeviceManagementApi: capi, capi: capi, held: map[heldKey]heldRead{}, scopeVersion: eventScopeVersion(ctx)}
+	keys := []heldKey{{readProfile, profileResolutionByTypeKey(tenant, device.DeviceTypeId)}}
+	if r.scopeVersion != "" {
+		keys = append(keys, heldKey{readRelationships, relationshipsBySourceKey(tenant, device.ID)}, heldKey{readScopedGroups, tenant})
+	}
+	r.readAll(ctx, keys)
 	return r
 }
 
@@ -88,10 +89,10 @@ func ReadAheadForEvent(ctx context.Context, api DeviceManagementApi, device *Dev
 // for every target it is given.
 func ReadMembershipsAhead(ctx context.Context, api DeviceManagementApi, targets []MembershipTarget) {
 	r, ok := api.(*eventReads)
-	if !ok {
+	if !ok || r.scopeVersion == "" || r.scopeVersion != eventScopeVersion(ctx) {
 		return
 	}
-	tenant, ok := core.TenantFromContext(ctx)
+	tenant, ok := cacheTenant(ctx)
 	if !ok {
 		return
 	}
@@ -206,7 +207,8 @@ type heldRead struct {
 // answered from what was read ahead for one event.
 type eventReads struct {
 	DeviceManagementApi
-	capi *CachedApi
+	capi         *CachedApi
+	scopeVersion string
 
 	mu   sync.Mutex
 	held map[heldKey]heldRead
@@ -244,7 +246,10 @@ func (r *eventReads) ProfileResolutionByDeviceType(ctx context.Context, deviceTy
 }
 
 func (r *eventReads) TrackedRelationshipsForDevice(ctx context.Context, deviceId uint) (*EntityRelationshipSearchResults, error) {
-	if tenant, ok := core.TenantFromContext(ctx); ok {
+	if r.scopeVersion == "" || r.scopeVersion != eventScopeVersion(ctx) {
+		return r.capi.Api.TrackedRelationshipsForDevice(ctx, deviceId)
+	}
+	if tenant, ok := cacheTenant(ctx); ok {
 		key := relationshipsBySourceKey(tenant, deviceId)
 		if h, ok := r.take(heldKey{readRelationships, key}); ok {
 			if h.answered {
@@ -257,7 +262,10 @@ func (r *eventReads) TrackedRelationshipsForDevice(ctx context.Context, deviceId
 }
 
 func (r *eventReads) AnyScopedGroups(ctx context.Context) (bool, error) {
-	if tenant, ok := core.TenantFromContext(ctx); ok {
+	if r.scopeVersion == "" || r.scopeVersion != eventScopeVersion(ctx) {
+		return r.capi.Api.AnyScopedGroups(ctx)
+	}
+	if tenant, ok := cacheTenant(ctx); ok {
 		if h, ok := r.take(heldKey{readScopedGroups, tenant}); ok {
 			if h.answered {
 				return h.value.(bool), nil
@@ -269,7 +277,10 @@ func (r *eventReads) AnyScopedGroups(ctx context.Context) (bool, error) {
 }
 
 func (r *eventReads) MembershipsForEntity(ctx context.Context, entityType string, entityId uint) ([]GroupMembership, error) {
-	if tenant, ok := core.TenantFromContext(ctx); ok {
+	if r.scopeVersion == "" || r.scopeVersion != eventScopeVersion(ctx) {
+		return r.capi.Api.MembershipsForEntity(ctx, entityType, entityId)
+	}
+	if tenant, ok := cacheTenant(ctx); ok {
 		key := membershipsByEntityKey(tenant, entityType, entityId)
 		if h, ok := r.take(heldKey{readMemberships, key}); ok {
 			if h.answered {

@@ -284,6 +284,8 @@ ALTER TABLE ONLY "device-management".entity_relationships
 ALTER TABLE ONLY "device-management".entity_relationships
  ADD CONSTRAINT entity_relationships_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".entity_relationships ALTER COLUMN id SET DEFAULT nextval('"device-management".entity_relationships_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".event_scope_versions
+ ADD CONSTRAINT event_scope_versions_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".facet_keys
  ADD CONSTRAINT facet_keys_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".facet_keys ALTER COLUMN id SET DEFAULT nextval('"device-management".facet_keys_id_seq'::regclass);
@@ -387,6 +389,11 @@ ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAU
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_facet_refs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_memberships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_groups DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_relationship_types DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_relationships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER open_device_token_incarnation AFTER UPDATE ON "device-management".device_token_incarnations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((new.generation > 0) AND (new.device_id IS NOT NULL) AND (new.opened_at IS NULL))) EXECUTE FUNCTION "device-management".open_device_token_incarnation();
 CREATE FUNCTION "device-management".alarm_position_stale() RETURNS trigger
  LANGUAGE plpgsql
@@ -515,6 +522,52 @@ CREATE FUNCTION "device-management".automation_review_policy_required(p_profile 
  AS $$
  SELECT EXISTS (SELECT 1 FROM "device-management".automation_review_policies
  WHERE device_profile_id = p_profile AND required)
+$$;
+CREATE FUNCTION "device-management".bump_event_scope_version() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ bumped text := COALESCE(pg_catalog.current_setting('devicechain.event_scope_bumped', true), '');
+ tenant varchar;
+ old_type bigint;
+ new_type bigint;
+BEGIN
+ -- Nested, so OLD.relationship_type_id is only planned on the table that has it.
+ IF TG_TABLE_NAME = 'entity_relationships' THEN
+ IF TG_OP <> 'INSERT' THEN
+ old_type := OLD.relationship_type_id;
+ END IF;
+ IF TG_OP <> 'DELETE' THEN
+ new_type := NEW.relationship_type_id;
+ END IF;
+ IF (old_type IS NULL OR EXISTS (
+ SELECT 1 FROM "device-management".entity_relationship_types t
+ WHERE t.id = old_type AND NOT t.tracked))
+ AND (new_type IS NULL OR EXISTS (
+ SELECT 1 FROM "device-management".entity_relationship_types t
+ WHERE t.id = new_type AND NOT t.tracked)) THEN
+ RETURN NULL;
+ END IF;
+ END IF;
+ FOREACH tenant IN ARRAY ARRAY[
+ CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_id END,
+ CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_id END]::varchar[]
+ LOOP
+ CONTINUE WHEN tenant IS NULL OR pg_catalog.strpos(bumped, '|' || tenant || '|') > 0;
+ IF TG_OP = 'DELETE' THEN
+ UPDATE "device-management".event_scope_versions
+ SET version = pg_catalog.gen_random_uuid()::text
+ WHERE tenant_id = tenant;
+ ELSE
+ INSERT INTO "device-management".event_scope_versions (tenant_id, version)
+ VALUES (tenant, pg_catalog.gen_random_uuid()::text)
+ ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version;
+ END IF;
+ bumped := bumped || '|' || tenant || '|';
+ PERFORM pg_catalog.set_config('devicechain.event_scope_bumped', bumped, true);
+ END LOOP;
+ RETURN NULL;
+END;
 $$;
 CREATE FUNCTION "device-management".dc_entity_attr_lock(p_type text, p_id bigint) RETURNS void
  LANGUAGE sql
@@ -2269,6 +2322,10 @@ CREATE TABLE "device-management".entity_relationships (
  relationship_type_id bigint NOT NULL,
  target_token character varying(128),
  membership_generation bigint
+);
+CREATE TABLE "device-management".event_scope_versions (
+ tenant_id character varying(128) NOT NULL,
+ version text NOT NULL
 );
 CREATE TABLE "device-management".facet_keys (
  id bigint NOT NULL,
