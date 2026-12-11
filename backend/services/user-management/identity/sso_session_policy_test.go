@@ -5,6 +5,7 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -274,6 +275,77 @@ func TestTenantUpdateDoesNotTouchSsoEnforced(t *testing.T) {
 func (e *ssoEnv) atAge(rec *sessionRecord, d time.Duration) {
 	at := rec.Anchor.Add(d)
 	e.m.now = func() time.Time { return at }
+}
+
+func TestV114SsoSessionSurvivesUntilItsCeiling(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	const ceiling = 7 * 24 * time.Hour
+	e.m.refreshTTL = ceiling
+	_, err := e.m.SetIdpSessionMaxAge(ctx, "acme-idp", int(ceiling/time.Second))
+	require.NoError(t, err)
+	got, _ := e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+	sid, rec := e.sessionOf(t, got.IdentityToken)
+	entry, err := e.m.refreshKV.Get(sessionKey(sid))
+	require.NoError(t, err)
+	_, err = e.m.refreshKV.Put(sessionKey(sid), stripLinkID(t, entry.Value()))
+	require.NoError(t, err)
+
+	e.atAge(rec, ceiling-time.Second)
+	pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+	pair, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.NoError(t, err)
+
+	e.atAge(rec, ceiling)
+	_, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// v115SsoSession freezes the SSO fields stored by v1.15.0's startSsoSession.
+type v115SsoSession struct {
+	Epoch          string      `json:"epoch,omitempty"`
+	Email          string      `json:"email"`
+	Method         string      `json:"method"`
+	ConnectionID   uint        `json:"connection_id,omitempty"`
+	ConnectionKind iam.IdpKind `json:"connection_kind,omitempty"`
+	LinkID         uint        `json:"link_id,omitempty"`
+	Anchor         time.Time   `json:"anchor"`
+}
+
+func TestV115SsoSessionRollingCompatibility(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	got, _ := e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+	sid, rec := e.sessionOf(t, got.IdentityToken)
+	conn := e.reloadConn(t, "acme-idp")
+	id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+	require.NoError(t, err)
+	want := v115SsoSession{
+		Epoch: id.SessionEpoch, Email: linkedEmail, Method: "sso", ConnectionID: conn.ID,
+		ConnectionKind: conn.Kind, LinkID: e.linkOf(t, linkedEmail).ID, Anchor: rec.Anchor,
+	}
+
+	t.Run("v1.16 to v1.15", func(t *testing.T) {
+		entry, err := e.m.refreshKV.Get(sessionKey(sid))
+		require.NoError(t, err)
+		var stored v115SsoSession
+		require.NoError(t, json.Unmarshal(entry.Value(), &stored))
+		require.Equal(t, want, stored)
+		require.WithinDuration(t, time.Now(), stored.Anchor, time.Minute)
+	})
+	t.Run("v1.15 to v1.16", func(t *testing.T) {
+		raw, err := json.Marshal(want)
+		require.NoError(t, err)
+		_, err = e.m.refreshKV.Put(sessionKey(sid), raw)
+		require.NoError(t, err)
+		pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+		require.NoError(t, err)
+		_, err = e.m.Refresh(ctx, pair.RefreshToken)
+		require.NoError(t, err)
+	})
 }
 
 func TestRefreshRefusedPastCeiling(t *testing.T) {

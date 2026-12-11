@@ -128,7 +128,7 @@ func TestJitRaceLoserIsHeldToTheLinkedRules(t *testing.T) {
 }
 
 // A login code is ended by a rotation of the identity's session epoch in the minute before it
-// is redeemed, as every sign-in of the identity is. A code from the previous release (neither
+// is redeemed, as every sign-in of the identity is. A code from v1.14 (neither
 // epoch nor link id) is not checked: that is the rolling-upgrade window ssoCode documents, which
 // closes one code lifetime after the last older pod stops.
 func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
@@ -139,7 +139,7 @@ func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
 	}{
 		{"control", false, false, false},
 		{"revoked", true, false, true},
-		{"previous release's code", true, true, false},
+		{"v1.14 code", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newSsoEnv(t)
@@ -152,7 +152,7 @@ func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
 				require.NoError(t, err)
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(entry.Value(), &fields))
-				// The previous release writes neither field.
+				// v1.14 writes neither field.
 				require.NotEmpty(t, fields["epoch"], "a new code carries the epoch")
 				require.NotZero(t, fields["link_id"], "a new code carries the link")
 				delete(fields, "epoch")
@@ -223,8 +223,7 @@ func TestLegacySsoCodeExpiresByAnchorEvenWhileItIsStored(t *testing.T) {
 	}
 }
 
-// stripLinkID rewrites a stored JSON record without its link_id, as the previous release
-// writes it during a rolling upgrade.
+// stripLinkID rewrites a stored session without its link_id, as v1.14 wrote it.
 func stripLinkID(t *testing.T, raw []byte) []byte {
 	t.Helper()
 	var fields map[string]any
@@ -236,7 +235,7 @@ func stripLinkID(t *testing.T, raw []byte) []byte {
 	return out
 }
 
-// A single sign-on recorded by the previous release (no link id) is held to the connection
+// A single sign-on recorded by v1.14 (no link id) is held to the connection
 // check its build made, but a link created AFTER the sign-in began cannot be the one it rested
 // on: an unlink and relink ends it as it ends a new record.
 func TestSsoSessionWithoutLinkIDIsEndedByARelink(t *testing.T) {
@@ -271,11 +270,22 @@ func TestSsoSessionWithoutLinkIDIsEndedByARelink(t *testing.T) {
 	}
 }
 
-// A login code written by the previous release (no link id) is not completed on a link
-// created after its callback.
-func TestSsoCodeWithoutLinkIDIsNotCompletedOnALaterLink(t *testing.T) {
-	for name, relink := range map[string]bool{"control": false, "relinked": true} {
-		t.Run(name, func(t *testing.T) {
+// A login code with exactly one of link_id and epoch is a shape no released callback wrote
+// (v1.14 wrote neither, v1.15 writes both) and is refused. A v1.14 code, with neither, is still
+// completed on the link that existed at its callback and refused on a link made after it.
+func TestSsoCodeWithMissingBindings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing []string
+		relink  bool
+		ok      bool
+	}{
+		{"link_id only missing", []string{"link_id"}, false, false},
+		{"epoch only missing", []string{"epoch"}, false, false},
+		{"v1.14 code", []string{"link_id", "epoch"}, false, true},
+		{"v1.14 code on a replacement link", []string{"link_id", "epoch"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newSsoEnv(t)
 			ctx := context.Background()
 			e.linkedPat(t)
@@ -283,22 +293,87 @@ func TestSsoCodeWithoutLinkIDIsNotCompletedOnALaterLink(t *testing.T) {
 			require.NotEmpty(t, l.Code)
 			entry, err := e.m.ssoCodesKV.Get(l.Code)
 			require.NoError(t, err)
-			_, err = e.m.ssoCodesKV.Put(l.Code, stripLinkID(t, entry.Value()))
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(entry.Value(), &fields))
+			require.NotEmpty(t, fields["epoch"])
+			require.NotZero(t, fields["link_id"])
+			for _, missing := range tc.missing {
+				delete(fields, missing)
+			}
+			raw, err := json.Marshal(fields)
 			require.NoError(t, err)
-			if relink {
-				ok, err := e.m.UnlinkIdentity(ctx, linkedEmail, "acme-idp")
+			_, err = e.m.ssoCodesKV.Put(l.Code, raw)
+			require.NoError(t, err)
+			if tc.relink {
+				unlinked, err := e.m.UnlinkIdentity(ctx, linkedEmail, "acme-idp")
 				require.NoError(t, err)
-				require.True(t, ok)
+				require.True(t, unlinked)
 				require.NoError(t, e.m.LinkIdentity(ctx, linkedEmail, "acme-idp", "sub-new"))
 			}
-			_, err = e.m.CompleteSso(ctx, l.Code, verifier)
-			if relink {
-				require.ErrorIs(t, err, ErrSsoCodeInvalid, "an older build's code completed on a link made after its callback")
-			} else {
+			sessions := &refreshKVStub{}
+			e.m.SetSessionStore(sessions)
+			got, err := e.m.CompleteSso(ctx, l.Code, verifier)
+			if tc.ok {
 				require.NoError(t, err)
+				require.NotEmpty(t, got.IdentityToken)
+				return
 			}
+			require.ErrorIs(t, err, ErrSsoCodeInvalid)
+			require.Nil(t, got)
+			require.Empty(t, sessions.entries, "a refused code wrote a session")
 		})
 	}
+}
+
+// v115LoginCode freezes the login fields written by v1.15.0's callback.
+type v115LoginCode struct {
+	Kind          string    `json:"kind"`
+	ConnectionID  uint      `json:"connection_id"`
+	Email         string    `json:"email"`
+	CodeChallenge string    `json:"code_challenge"`
+	Anchor        time.Time `json:"anchor"`
+	LinkID        uint      `json:"link_id,omitempty"`
+	Epoch         string    `json:"epoch,omitempty"`
+}
+
+func TestV115LoginCodeRollingCompatibility(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	conn := e.reloadConn(t, "acme-idp")
+	link := e.linkOf(t, linkedEmail)
+	id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+	require.NoError(t, err)
+
+	t.Run("v1.15 to v1.16", func(t *testing.T) {
+		verifier, challenge := verifierPair()
+		raw, err := json.Marshal(v115LoginCode{
+			Kind: "login", ConnectionID: conn.ID, Email: linkedEmail, CodeChallenge: challenge,
+			Anchor: time.Now().UTC(), LinkID: link.ID, Epoch: id.SessionEpoch,
+		})
+		require.NoError(t, err)
+		code, err := randomKey()
+		require.NoError(t, err)
+		_, err = e.m.ssoCodesKV.Create(code, raw)
+		require.NoError(t, err)
+		got, err := e.m.CompleteSso(ctx, code, verifier)
+		require.NoError(t, err)
+		require.NotEmpty(t, got.IdentityToken)
+	})
+	t.Run("v1.16 to v1.15", func(t *testing.T) {
+		got, verifier, _, _ := e.signIn(t, "acme-idp", "sub-pat", linkedEmail)
+		entry, err := e.m.ssoCodesKV.Get(got.Code)
+		require.NoError(t, err)
+		var rec v115LoginCode
+		require.NoError(t, json.Unmarshal(entry.Value(), &rec))
+		require.Equal(t, "login", rec.Kind)
+		require.Equal(t, conn.ID, rec.ConnectionID)
+		require.Equal(t, linkedEmail, rec.Email)
+		require.True(t, verifyPKCE(verifier, rec.CodeChallenge))
+		require.WithinDuration(t, time.Now(), rec.Anchor, 70*time.Second)
+		require.Equal(t, link.ID, rec.LinkID)
+		require.Equal(t, id.SessionEpoch, rec.Epoch)
+	})
 }
 
 // An identity token whose single sign-on has ended (here: its link was removed) changes

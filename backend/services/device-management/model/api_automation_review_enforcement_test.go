@@ -1046,6 +1046,80 @@ func TestProtectedPublishChecksTheRecordedIncarnation(t *testing.T) {
 	require.Zero(t, standing.calls, "an incarnation-bound approval was checked by email")
 }
 
+// v115ReviewApproval freezes the stored fields of v1.15.0's ReviewApproval.
+type v115ReviewApproval struct {
+	actiongate.Approval
+	PolicyRevision int    `json:"policyRevision"`
+	Incarnation    string `json:"incarnation,omitempty"`
+}
+
+func TestV115ReviewApprovalRollingCompatibility(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	protectReviewRig(t, r, DefaultReviewPolicySettings())
+	r.changeRule(t, "author")
+	approved := approveRigReview(t, r, r.run(t), "reviewer")
+
+	var stored []v115ReviewApproval
+	require.NoError(t, json.Unmarshal(approved.Approvals, &stored))
+	require.Len(t, stored, 1)
+	require.Equal(t, "reviewer", stored[0].Sub)
+	require.Equal(t, "inc:reviewer", stored[0].Incarnation)
+	require.NotZero(t, stored[0].At)
+	require.Contains(t, stored[0].Amr, auth.AmrMFA)
+	require.NotNil(t, stored[0].MfaTime)
+
+	raw, err := actiongate.Canonical(stored)
+	require.NoError(t, err)
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(approved).Update("approvals", datatypes.JSON(raw)).Error)
+	standing := &fakePrincipalStanding{}
+	r.api.PrincipalStanding = standing
+	_, err = publishRigReview(r, approved)
+	require.NoError(t, err)
+	require.Equal(t, [][]PrincipalIncarnation{{{Principal: "reviewer", Incarnation: "inc:reviewer"}}}, standing.boundAsked)
+	require.Zero(t, standing.calls)
+}
+
+func TestPendingV114ApprovalCanStillQualifyAfterSevenDays(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	settings := DefaultReviewPolicySettings()
+	settings.RequiredApprovals = 2
+	settings.ApprovalTtlSeconds = 7 * 24 * 60 * 60
+	view := protectReviewRig(t, r, settings)
+	r.changeRule(t, "author")
+	row := r.run(t)
+
+	// A v1.14 pod wrote just the first approval. Its age exceeds even the longest
+	// approval TTL, which starts only when the second approver makes the review approved.
+	at := reviewNow().UTC().Add(-8 * 24 * time.Hour)
+	mfa := at.Add(-time.Minute)
+	_, first := reviewIdentity("first")
+	raw, err := actiongate.Canonical([]v115ReviewApproval{{
+		Approval:       actiongate.Approval{Sub: first.Principal, Amr: first.Amr, MfaTime: &mfa, At: at},
+		PolicyRevision: int(view.Stored.Revision),
+	}})
+	require.NoError(t, err)
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(row).Update("approvals", datatypes.JSON(raw)).Error)
+
+	row = approveRigReview(t, r, row, "second")
+	require.Equal(t, ReviewStateApproved, row.State)
+	require.NotNil(t, row.ApprovedAt)
+	require.NotNil(t, row.ExpiresAt)
+	require.WithinDuration(t, reviewNow(), *row.ApprovedAt, time.Minute)
+	require.Equal(t, 7*24*time.Hour, row.ExpiresAt.Sub(*row.ApprovedAt))
+	approvals := storedReviewApprovals(t, r, row.Token)
+	require.Len(t, approvals, 2)
+	require.Equal(t, "first", approvals[0].Sub)
+	require.Empty(t, approvals[0].Incarnation, "the later writer carried the old approval forward")
+	require.Equal(t, "inc:second", approvals[1].Incarnation)
+
+	standing := &fakePrincipalStanding{}
+	r.api.PrincipalStanding = standing
+	_, err = publishRigReview(r, row)
+	require.NoError(t, err)
+	require.Equal(t, 1, standing.calls)
+	require.Equal(t, [][]PrincipalIncarnation{{{Principal: "second", Incarnation: "inc:second"}}}, standing.boundAsked)
+}
+
 // 🔴 APPROVALS RECORDED WITHOUT AN INCARNATION KEEP TODAY'S CHECK. An approval made before this
 // release, or through an older device-management pod during the rolling upgrade, carries none;
 // it is checked by email, exactly as before, and only it is.
