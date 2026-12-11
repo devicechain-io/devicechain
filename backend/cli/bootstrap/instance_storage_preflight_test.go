@@ -173,11 +173,24 @@ func TestInstanceSnapshotReceiptRejectsMissingEvidence(t *testing.T) {
 			// install or upgrade of an existing, healthy instance goes on.
 			var stderr bytes.Buffer
 			ctx := withRun(t.Context(), &installRun{con: console{out: io.Discard, err: &stderr}})
-			if err := preflightInstanceStorage(ctx, storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false); err != nil {
+			dyn := storagePreflightDynamic(t, betaStorageCRD())
+			typed.ClearActions()
+			if err := preflightInstanceStorage(ctx, dyn, typed, testClaimNS, false); err != nil {
 				t.Fatalf("preflight refused a healthy instance over its snapshot receipt: %v", err)
 			}
 			if !strings.Contains(stderr.String(), "Warning:") || !strings.Contains(stderr.String(), instanceSnapshotReceipt) {
 				t.Fatalf("preflight did not report the missing receipt: %q", stderr.String())
+			}
+			if actions := dyn.Actions(); len(actions) != 1 || !actions[0].Matches("get", "customresourcedefinitions") {
+				t.Fatalf("expected only a CRD read, got %v", actions)
+			}
+			for _, action := range typed.Actions() {
+				if !action.Matches("get", "configmaps") && !action.Matches("create", "selfsubjectaccessreviews") {
+					t.Errorf("preflight made an unexpected cluster request: %s %s", action.GetVerb(), action.GetResource())
+				}
+			}
+			if _, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(ctx, instanceStorageCheckpoint, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Errorf("expected no checkpoint ConfigMap after preflight, got %v", err)
 			}
 		})
 	}
@@ -281,6 +294,41 @@ func TestUpgradeClaimRefusesLossAndUnconfirmedLeaseBeforeFirstWrite(t *testing.T
 				t.Fatalf("upgrade reached its write boundary with claim=%v, err=%v; want %v", claim, err, want)
 			}
 		})
+	}
+}
+
+func TestUpgradeStopsBeforeHelmAfterLeaseLoss(t *testing.T) {
+	ctx := t.Context()
+	typed := kubefake.NewClientset()
+	claim, err := AcquireClaim(ctx, typed, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { claim.Release(context.Background()) })
+	st := &State{Claim: claim}
+	if err := stillHoldsTheCluster(ctx, st, "applying the instance infrastructure"); err != nil {
+		t.Fatalf("the acquired claim cannot pass the pre-apply fence: %v", err)
+	}
+
+	leases := typed.CoordinationV1().Leases(testClaimNS)
+	lease, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Spec.HolderIdentity = new("new-holder")
+	if _, err := leases.Update(ctx, lease, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	err = stillHoldsTheCluster(ctx, st, "applying the instance release")
+	if !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("the pre-Helm fence returned %v, want ErrClaimLost", err)
+	}
+	dyn := storagePreflightDynamic(t, betaStorageCRD())
+	if err := finishUpgradePhase(ctx, dyn, "prod", st, claim, err); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("upgrade finalization returned %v, want ErrClaimLost", err)
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Errorf("upgrade finalization touched the declaration after Lease loss: %v", dyn.Actions())
 	}
 }
 

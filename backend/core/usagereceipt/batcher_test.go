@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -164,6 +165,73 @@ func TestAdmitDoesNotWaitForAnotherTenantsBatch(t *testing.T) {
 	b.Flush(context.Background())
 	require.False(t, blocked, "tenant A's admission waited for tenant B's batch")
 	require.Equal(t, map[string][]int{tenantA: {1}, tenantB: {1}}, store.calls)
+}
+
+func TestConcurrentAdmissionsOnDistinctShardsProceedIndependently(t *testing.T) {
+	store := newBlockingStore()
+	close(store.release)
+	b := NewBatcher(store, nil, "test")
+	b.SetLinger(time.Hour)
+	const tenantB = "b"
+	tenantA := "a"
+	for b.shardFor(tenantA) == b.shardFor(tenantB) {
+		tenantA += "a"
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	b.now = func() time.Time {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return time.Now()
+	}
+	bDone, aDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		b.Admit(tenantB, "for-b")
+		close(bDone)
+	}()
+	<-entered // B is inside Admit with its shard locked.
+	go func() {
+		b.Admit(tenantA, "for-a")
+		close(aDone)
+	}()
+	blocked := false
+	select {
+	case <-aDone:
+	case <-time.After(2 * time.Second):
+		blocked = true
+	}
+	close(release)
+	<-bDone
+	<-aDone
+	b.Flush(t.Context())
+	require.False(t, blocked, "tenant A's admission waited for tenant B's admission")
+	require.Equal(t, map[string][]int{tenantA: {1}, tenantB: {1}}, store.calls)
+}
+
+func TestBatchDrainRotatesPastABusyShard(t *testing.T) {
+	b := NewBatcher(nil, nil, "test")
+	at := time.Unix(1, 0)
+	busy := make(map[string]time.Time, 2*BatchMax)
+	for i := range 2 * BatchMax {
+		busy[strconv.Itoa(i)] = at
+	}
+	b.mu.Lock()
+	b.pending[0].tenants = map[string]map[string]time.Time{"busy": busy}
+	b.pending[1].tenants = map[string]map[string]time.Time{"quiet": {"one": at}}
+	b.n.Store(2*BatchMax + 1)
+	first, nFirst := b.takeLocked(BatchMax)
+	second, nSecond := b.takeLocked(BatchMax)
+	b.mu.Unlock()
+
+	require.Equal(t, BatchMax, nFirst)
+	require.Len(t, first, 1)
+	require.Len(t, first["busy"].keys, BatchMax)
+	require.Equal(t, BatchMax, nSecond)
+	require.Contains(t, second, "quiet", "the busy shard must not starve the next shard")
+	require.Equal(t, []string{"one"}, second["quiet"].keys)
+	require.Len(t, busy, 1, "the quiet shard was served while the busy shard still had work")
 }
 
 // TestALingeringReceiptIsWrittenWithoutAFullBatch pins the linger and the de-duplication of a

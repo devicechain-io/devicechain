@@ -246,6 +246,54 @@ func TestEffectPermitHandoffClaimBlocksRelease(t *testing.T) {
 	require.NoError(t, store.release(ctx, lease, result))
 }
 
+func TestEffectPermitRejectsPriorHandoffReference(t *testing.T) {
+	store, ctx, first := pendingPermitTestLease(t)
+	finish := func(lease permitLease) permitEvidence {
+		result := permitEvidence{Kind: permitDeviceResult, Lease: lease}
+		require.NoError(t, store.handoff(ctx, lease, func(_ context.Context, attempt string) error {
+			result.Reference = attempt
+			return nil
+		}))
+		require.NotEmpty(t, result.Reference)
+		return result
+	}
+	prior := finish(first)
+	require.NoError(t, store.release(ctx, first, prior))
+
+	second := first
+	second.EffectID = "next-effect"
+	row := testPermitReceipt(permitRequest{Scope: second.Scope, Device: second.Device, EffectID: second.EffectID}, permitExposed)
+	row.HandoffState = permitHandoffPending
+	require.NoError(t, store.rdb.DB(ctx).Create(&row).Error)
+	current := finish(second)
+	stale := current
+	stale.Reference = prior.Reference
+	require.ErrorIs(t, store.release(ctx, second, stale), errPermitEvidence)
+	require.NotEqual(t, prior.Reference, current.Reference)
+	var stored effectPermit
+	require.NoError(t, permitReceipt(store.rdb.DB(ctx), second.Scope, second.EffectID).Take(&stored).Error)
+	require.Equal(t, permitExposed, stored.State)
+	require.NoError(t, store.release(ctx, second, current))
+}
+
+func TestEffectPermitHandoffRejectsRetokenedDevice(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	require.NoError(t, store.rdb.DB(ctx).Exec("UPDATE devices SET token = ? WHERE tenant_id = ? AND id = ?",
+		"renamed", lease.Scope.Tenant, lease.Device.ID).Error)
+	deliveries := 0
+	err := store.handoff(ctx, lease, func(context.Context, string) error {
+		deliveries++
+		return nil
+	})
+	require.ErrorIs(t, err, errPermitIdentity)
+	require.Zero(t, deliveries)
+	var row effectPermit
+	require.NoError(t, permitReceipt(store.rdb.DB(ctx), lease.Scope, lease.EffectID).Take(&row).Error)
+	require.Equal(t, permitExposed, row.State)
+	require.Equal(t, permitHandoffPending, row.HandoffState)
+	require.Empty(t, row.HandoffRef)
+}
+
 func TestEffectPermitHandoffClaimLocksReceipt(t *testing.T) {
 	store, ctx, lease := pendingPermitTestLease(t)
 	var locks []clause.Expression

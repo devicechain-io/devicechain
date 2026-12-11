@@ -21,6 +21,7 @@ import (
 func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 	const instance, oldImage, newImage = "prod", "v1.15.0", "v1.16.0"
 	const editorNote = "editor.example.com/note"
+	const editorLabel = "editor.example.com/owner"
 	statusWrite := func(t *testing.T, obj *unstructured.Unstructured, rv string) {
 		withField(t, obj, "v1.15."+rv, "status", "version", "running")
 	}
@@ -34,12 +35,14 @@ func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 		{"editor spec and metadata", 1, []string{"10", "11"}, func(t *testing.T, obj *unstructured.Unstructured, _ string) {
 			withField(t, obj, map[string]interface{}{"name": "nightly", "version": "v1"}, "spec", "recovery", "backupPolicyRef")
 			withField(t, obj, "keep me", "metadata", "annotations", editorNote)
+			withField(t, obj, "operations", "metadata", "labels", editorLabel)
 		}},
 		{"persistent operator status", 4, []string{"10", "11", "12", "13"}, statusWrite},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := atVersion(t, "localhost:5000", oldImage)
 			base.ResourceVersion = "10"
+			base.Labels = map[string]string{"environment": "production"}
 			base.Status.Version = &dcv1beta1.ObservedVersion{Running: oldImage}
 			before, err := instanceToUnstructured(base)
 			if err != nil {
@@ -131,6 +134,9 @@ func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 			}
 			if got, want := after.GetAnnotations()[editorNote], lastConcurrent.GetAnnotations()[editorNote]; got != want {
 				t.Errorf("editor annotation = %q, want %q", got, want)
+			}
+			if got, want := after.GetLabels(), lastConcurrent.GetLabels(); !reflect.DeepEqual(got, want) {
+				t.Errorf("stored labels = %v, want %v", got, want)
 			}
 		})
 	}
