@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"errors"
 	"go/ast"
+	"go/token"
 	"slices"
 	"strings"
 	"testing"
@@ -222,6 +223,63 @@ func TestUpgradeCannotEndWithoutRecordingHowItEnded(t *testing.T) {
 			"a separate release defer runs FIRST, deletes the Lease, and CheckHeld then reads "+
 			"this run as fenced — the phase write is skipped on every upgrade, silently", n)
 	}
+}
+
+func TestUpgradeStopsOnDeclarationRevalidationError(t *testing.T) {
+	want := []string{"recordUpgradedVersion", "finishUpgradePhase", "upgradeRollout"}
+	if got := callsWithin(t, "Upgrade", want...); !slices.Equal(got, want) {
+		t.Fatalf("Upgrade calls %v, want %v in that order", got, want)
+	}
+
+	isIdent := func(expr ast.Expr, name string) bool {
+		id, ok := expr.(*ast.Ident)
+		return ok && id.Name == name
+	}
+	_, files := packageFiles(t)
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Name.Name != "Upgrade" || fd.Body == nil {
+				continue
+			}
+			for _, stmt := range fd.Body.List {
+				branch, ok := stmt.(*ast.IfStmt)
+				if !ok {
+					continue
+				}
+				init, ok := branch.Init.(*ast.AssignStmt)
+				if !ok || len(init.Lhs) != 1 || len(init.Rhs) != 1 {
+					continue
+				}
+				call, ok := init.Rhs[0].(*ast.CallExpr)
+				if !ok || !isIdent(call.Fun, "recordUpgradedVersion") {
+					continue
+				}
+				errID, ok := init.Lhs[0].(*ast.Ident)
+				cond, compares := branch.Cond.(*ast.BinaryExpr)
+				if !ok || !compares || cond.Op != token.NEQ || !isIdent(cond.X, errID.Name) || !isIdent(cond.Y, "nil") {
+					t.Fatal("Upgrade must check the declaration revalidation error")
+				}
+				released := false
+				for _, stmt := range branch.Body.List {
+					switch s := stmt.(type) {
+					case *ast.ExprStmt:
+						c, ok := s.X.(*ast.CallExpr)
+						if ok && isIdent(c.Fun, "giveBackUpgradeClaim") && len(c.Args) == 2 && isIdent(c.Args[1], "upgradeClaim") {
+							released = true
+						}
+					case *ast.ReturnStmt:
+						if released && len(s.Results) == 1 && isIdent(s.Results[0], errID.Name) {
+							return
+						}
+						t.Fatal("Upgrade must release the claim before returning the declaration revalidation error")
+					}
+				}
+				t.Fatal("Upgrade falls through after declaration revalidation fails")
+			}
+		}
+	}
+	t.Fatal("Upgrade has no declaration revalidation error branch")
 }
 
 // 🔴 THE PHASE BECAME A PARAMETER, SO SOMETHING HAS TO WATCH WHAT EACH CALLER

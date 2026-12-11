@@ -4,14 +4,20 @@
 package controljournal
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestAssessReadiness(t *testing.T) {
@@ -109,6 +115,31 @@ func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
 	release, ok = j.admitReadiness(now)
 	require.True(t, ok, "a read once the spacing has passed")
 	release()
+}
+
+type readinessTransactionBeginner struct {
+	gorm.ConnPool
+	options *sql.TxOptions
+	err     error
+}
+
+func (p *readinessTransactionBeginner) BeginTx(_ context.Context, options *sql.TxOptions) (*sql.Tx, error) {
+	p.options = options
+	return nil, p.err
+}
+
+func TestReadReadinessRequestsReadOnlyTransaction(t *testing.T) {
+	pool := &readinessTransactionBeginner{err: errors.New("begin refused by test pool")}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	j := &Journal{db: &rdb.RdbManager{Database: db}}
+	ctx := core.WithTenant(t.Context(), "acme")
+	_, err = j.ReadReadiness(ctx, "acme", GuardContract{}, func(*gorm.DB, time.Time, *ReadinessEvidence) error {
+		t.Fatal("readiness ran without a transaction")
+		return nil
+	})
+	require.ErrorIs(t, err, pool.err)
+	require.Equal(t, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, pool.options)
 }
 
 func TestReadinessEvidenceRequiresUserManagementService(t *testing.T) {

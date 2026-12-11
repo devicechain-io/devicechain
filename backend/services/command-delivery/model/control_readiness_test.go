@@ -92,3 +92,36 @@ func TestReadinessDispatchFloorRequiresRecentCorrectiveRead(t *testing.T) {
 	floor.SyncedAt = nil
 	require.False(t, readinessFloorCurrent(floor, now))
 }
+
+func TestReadinessRequiresCurrentVerdictForSentCommand(t *testing.T) {
+	api, commands, keys, clock, _, _ := heldDispatchFixture(t, 1)
+	db := api.RDB.DB(core.WithTenant(t.Context(), "A"))
+	cmd := commands[0]
+	cmd.Status = CommandSent.String()
+	cmd.DispatchNonce = sql.NullString{String: "current", Valid: true}
+	require.NoError(t, db.Model(cmd).UpdateColumns(map[string]any{
+		"status": cmd.Status, "dispatch_nonce": cmd.DispatchNonce,
+	}).Error)
+	key := keys[0].tenant
+	floor := commandControlFloor{TenantId: key.tenant, Generation: 2, ObservedAt: *clock, SyncedAt: clock}
+	effect := dispatchControlEffect(*cmd)
+	verdict := commandControlVerdict{
+		TenantId: key.tenant, CommandId: cmd.ID, Token: cmd.Token, CreatedAt: cmd.CreatedAt,
+		Status: cmd.Status, Device: cmd.DeviceToken, Point: cmd.Name, Generation: floor.Generation,
+		Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
+		DispatchNonce: sql.NullString{String: "prior", Valid: true},
+		ReadAt:        *clock, RefreshAfter: clock.Add(time.Second),
+		Decision: control.Decision{Result: control.OutcomeAdmitted},
+	}
+	current, err := readinessVerdicts(db, key, floor, *clock)
+	require.NoError(t, err)
+	require.False(t, current, "a sent command still needs a verdict")
+	require.NoError(t, db.Create(&verdict).Error)
+	current, err = readinessVerdicts(db, key, floor, *clock)
+	require.NoError(t, err)
+	require.False(t, current, "a verdict from a prior dispatch must not count")
+	require.NoError(t, db.Model(&verdict).UpdateColumn("dispatch_nonce", cmd.DispatchNonce).Error)
+	current, err = readinessVerdicts(db, key, floor, *clock)
+	require.NoError(t, err)
+	require.True(t, current)
+}
