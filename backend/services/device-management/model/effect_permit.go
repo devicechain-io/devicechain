@@ -30,6 +30,7 @@ var (
 	errPermitOwner          = errors.New("effect permit owner or generation has changed")
 	errPermitState          = errors.New("effect permit state does not allow this operation")
 	errPermitEvidence       = errors.New("effect permit requires evidence for this operation")
+	errPermitNotDelivered   = errors.New("effect permit handoff did not deliver")
 )
 
 type permitScope struct {
@@ -337,7 +338,10 @@ const permitFinishTimeout = 5 * time.Second
 
 // handoff commits an exclusive claim before calling deliver. Deliver must do
 // the handoff synchronously and return only when it can no longer initiate a
-// send. A crash or failed finish leaves the claim blocking, even across restart.
+// send. Deliver may wrap errPermitNotDelivered only when it can verify that
+// nothing was sent or queued and no later send is possible. Cancellation or an
+// ambiguous transport failure alone is insufficient. A crash or failed finish
+// leaves the claim blocking, even across restart.
 //
 // The claim mints an attempt reference that deliver must send with the effect.
 // Only a device result echoing that reference can release a finished handoff,
@@ -366,8 +370,12 @@ func (s permitStore) handoff(ctx context.Context, lease permitLease, deliver fun
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), permitFinishTimeout)
 	defer cancel()
 	finishErr := s.change(finishCtx, lease, false, func(row effectPermit) (map[string]any, error) {
-		if row.State != permitExposed || row.HandoffState != permitHandoffStarted {
+		if row.State != permitExposed || row.HandoffState != permitHandoffStarted || row.HandoffRef != attempt {
 			return nil, errPermitState
+		}
+		if errors.Is(deliveryErr, errPermitNotDelivered) {
+			return map[string]any{"handoff_state": permitHandoffFinished, "state": permitReleased,
+				"evidence_kind": permitFencedDelivery, "evidence_ref": attempt}, nil
 		}
 		return map[string]any{"handoff_state": permitHandoffFinished}, nil
 	})

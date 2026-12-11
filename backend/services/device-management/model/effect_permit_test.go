@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestEffectPermitReplayDecision(t *testing.T) {
@@ -244,6 +246,22 @@ func TestEffectPermitHandoffClaimBlocksRelease(t *testing.T) {
 	require.NoError(t, store.release(ctx, lease, result))
 }
 
+func TestEffectPermitHandoffClaimLocksReceipt(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	var locks []clause.Expression
+	// SQLite ignores row locks. Observe the clause before the dialect builds
+	// the SELECT. The PostgreSQL test exercises the actual lock wait.
+	require.NoError(t, store.rdb.Database.Callback().Query().Before("gorm:query").Register("test:observe_permit_receipt_lock", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*effectPermit); ok {
+			locks = append(locks, tx.Statement.Clauses["FOR"].Expression)
+		}
+	}))
+	require.NoError(t, store.handoff(ctx, lease, func(context.Context, string) error {
+		require.Equal(t, []clause.Expression{clause.Locking{Strength: "UPDATE"}}, locks)
+		return nil
+	}))
+}
+
 func TestEffectPermitHandoffFinishesAfterCancellation(t *testing.T) {
 	store, ctx, lease := pendingPermitTestLease(t)
 	handoffCtx, cancel := context.WithCancel(ctx)
@@ -256,4 +274,26 @@ func TestEffectPermitHandoffFinishesAfterCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, store.release(ctx, lease, permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: attempt}),
 		"a canceled worker's handoff is still recorded as finished")
+}
+
+func TestEffectPermitCanceledHandoffRecordsNonDelivery(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	handoffCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var attempt string
+	err := store.handoff(handoffCtx, lease, func(ctx context.Context, ref string) error {
+		attempt = ref
+		cancel()
+		// The adapter observed cancellation before either sending or queueing.
+		return errors.Join(errPermitNotDelivered, ctx.Err())
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, errPermitNotDelivered)
+	var row effectPermit
+	require.NoError(t, permitReceipt(store.rdb.DB(ctx), lease.Scope, lease.EffectID).Take(&row).Error)
+	require.Equal(t, permitReleased, row.State)
+	require.Equal(t, permitHandoffFinished, row.HandoffState)
+	require.Equal(t, permitFencedDelivery, row.EvidenceKind)
+	require.NotEmpty(t, attempt)
+	require.Equal(t, attempt, row.EvidenceRef)
 }
