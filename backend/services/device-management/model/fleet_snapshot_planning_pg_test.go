@@ -249,15 +249,15 @@ func TestFleetPGSnapshotPlanForegroundErasure(t *testing.T) {
 }
 
 // The v1.15.0 bulk worker's background selections, snapshotted as SQL with that build's
-// SupportedDriverProtocol (1) bound as a literal. Never point these at the live helpers: a
+// SupportedDriverProtocol (1) bound as a literal (fleetDrivableScope). Never point these at the live helpers: a
 // v1.15 pod overlapping a rolling upgrade runs exactly these, whatever this build's ceiling
 // becomes. Sources: v1.15.0 model/fleet_protocol.go fleetDrivableScope,
 // api_fleet_expiry_sweep.go fleetExpiryCandidates, api_fleet_driver_loop.go
 // fleetDriverCandidates and api_fleet_operation_drive.go DriveFleetOperation.
-const prevReleaseFleetDrivable = "driver_protocol >= 1 AND driver_protocol <= 1"
-
 func prevReleaseFleetSelections(db *gorm.DB, token string, now time.Time) (expiry, driver, drive []int64, err error) {
-	ops := func() *gorm.DB { return db.Model(&FleetOperation{}).Where(prevReleaseFleetDrivable) }
+	ops := func() *gorm.DB {
+		return db.Model(&FleetOperation{}).Where("driver_protocol >= 1 AND driver_protocol <= 1")
+	}
 	if err = ops().Where("(dispatch = ? AND expires_at IS NOT NULL AND expires_at <= ?) OR (dispatch = ? AND created_at <= ?)",
 		FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter)).
 		Where("token = ?", token).Pluck("id", &expiry).Error; err != nil {
