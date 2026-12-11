@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dc "github.com/devicechain-io/dc-k8s/api/v1"
 )
 
 const (

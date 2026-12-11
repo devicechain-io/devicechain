@@ -456,6 +456,8 @@ edit:
 
 The project-scoped fleet provider serves inventory and observe-only adoption plans. Its contract is at `/provider/v1/openapi.yaml`. Each inventory item reports `desiredGeneration`, `ready`, `stale` and, when an observation exists, `observedAt` and `observationAgeSeconds`. `ready` is `Unknown` when there is no current readiness observation for the declared generation, and the stock provider treats an observation older than 45 seconds as stale. Adoption planning understands the Instance's recorded release when it is the release the provider was built from, and the previous release's catalog (`v1.14.0`). The Preview exposes no executable actions.
 
+To try the Preview, build the standalone `fleet-provider` command from the source tree and follow the README beside it. It is not among the release's artifacts and is not yet packaged for installation.
+
 A request carries an identity token from the provider's configured issuer, and the identity needs a project grant such as `inventory:read` or `adoption:plan`. A token without a `sid` claim is refused with HTTP 401, including when a custom verifier's actor omits it. A grant names the identity's current incarnation, so grant access again after the account is deleted and re-created, disabled and re-enabled, signed out everywhere, or has its password or second factor set or reset. A token issued before the change keeps its earlier incarnation and works until it expires.
 
 ### Reading the OPERATION column {#phase}

@@ -224,6 +224,11 @@ before.
 
 <a id="zero-downtime-upgrades"></a>
 
+:::caution Two more things for a chart-only install
+- **With `instance.existingSecret`, create any `instance.configMountSecret` copy yourself.** The chart does not stage it, and `dcctl upgrade` does not apply to a chart-only install. Leave the value empty unless you have made a versioned copy named `dci-<instance.id>-config-mount-` followed by 16 lowercase hex characters.
+- **Remove `DC_POD_UID`, and event-management's `DC_REPLAY_WRITER_ROLLOUT`, from `extraEnv` before you upgrade.** The chart sets both itself, and a release that sets either fails to render and names the entry.
+:::
+
 ## Rolling upgrades {#rolling-upgrades}
 
 Upgrading is **two commands** — one for the cluster, then one for each instance on it — and
