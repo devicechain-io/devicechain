@@ -817,12 +817,8 @@ func upgradeImages(st *State) string {
 //     instance, and the flagless re-run rolls the moved half BACK. That is the defect
 //     this function exists to remove, merely narrowed.
 //
-// It writes only the image source and the area delta — the latter changes only under
-// `dcctl enable-area`, the one caller that adds to it. Everything else in the
-// declaration is the instance's SHAPE, which this verb does not change (see Upgrade), and
-// WriteInstanceCR refuses a move of the immutable fields anyway — so a spec rebuilt
-// from anything but the live one would turn a flag typo into a refusal about the
-// cluster binding.
+// It records the planned image source, area changes, and settings requested by
+// this run. The rest of the spec comes from the same live read used for the update.
 // It takes the dynamic client rather than a kube context for the reason
 // writeInstanceCR is split from WriteInstanceCR one file over: the refusals here —
 // a declaration that vanished mid-run, a spec whose immutable half moved — are the
@@ -857,8 +853,8 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		return nil
 	}
 
-	// Every conflict needs a fresh read for both the carried fields and the
-	// resourceVersion. Reusing either would retry a stale declaration.
+	// Every conflict needs a fresh read for the plan inputs, carried fields, and
+	// resourceVersion. The write must use the same read that passes the plan check.
 	var wrote bool
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var err error
@@ -908,23 +904,18 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	if err := checkRecoveryDeclaration(inst, false); err != nil {
 		return false, err
 	}
-	// Re-derive what this run changes from THIS read, never from the hydration-time plan: a
-	// retry after a conflict must keep what the concurrent writer changed. An image flag
-	// the run was not given means "stay", so the fresh declaration's image stays; an area
-	// change is applied as a delta (add or remove the one area) on the fresh list.
-	if st.ImageRegistryFromDeclaration {
-		st.ImageRegistry = inst.Spec.ImageRegistry
+	// The skipped-minor check, other prechecks, and Helm values all use the original
+	// plan. Check its inputs even when there would be no declaration update.
+	planned := st.upgradeInputs
+	if planned == nil {
+		return false, fmt.Errorf("the upgrade for instance %q has no declaration plan. Re-run to plan the upgrade", instance)
 	}
-	if st.ImageVersionFromDeclaration {
-		st.ImageVersion = inst.Spec.ImageVersion
+	if inst.Spec.ImageRegistry != planned.imageRegistry || inst.Spec.ImageVersion != planned.imageVersion ||
+		inst.Spec.Profile != planned.profile || !slices.Equal(inst.Spec.ExtraFunctionalAreas, planned.extraAreas) {
+		return false, fmt.Errorf("the image source or enabled areas in the declaration for instance %q changed while this upgrade was starting. "+
+			"Re-run to plan from the new declaration", instance)
 	}
-	var freshAreas []string
-	areasMove := false
-	if st.AreaChange != nil {
-		freshAreas = applyAreaDelta(inst.Spec.ExtraFunctionalAreas, st.AreaChange)
-		areasMove = !slices.Equal(inst.Spec.ExtraFunctionalAreas, freshAreas)
-		st.EnableAreas = freshAreas
-	}
+	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
 		!(st.MqttDeviceUplinksChange && !sameBoolPtr(inst.Spec.MQTTDeviceUplinks, st.MqttDeviceUplinks)) &&
 		!(st.MqttFailClosedChange && !sameBoolPtr(inst.Spec.MQTTFailClosed, st.MqttFailClosed)) &&
@@ -946,10 +937,10 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	// move, as the version is: a run that dies half-way leaves the area declared, and
 	// the re-run finishes it rather than forgetting it.
 	//
-	// 🔴 ONLY UNDER enable-area. A plain upgrade leaves the field as it read it, so no
-	// State that failed to carry the delta across can write an instance's areas away.
+	// Only enable-area and disable-area record a new delta. Helm renders the area set
+	// already resolved from this same planned delta.
 	if areasMove {
-		spec.ExtraFunctionalAreas = append([]string(nil), freshAreas...)
+		spec.ExtraFunctionalAreas = slices.Clone(st.EnableAreas)
 	}
 	// 🔴 THE FAIL-CLOSED CHOICE IS WRITTEN WITH THE VERSION, BEFORE THE MOVE, for the reason the
 	// area delta is: a run that dies half-way leaves the choice declared and the flagless re-run
@@ -1350,22 +1341,3 @@ var (
 // because the servers' StatefulSet is gone (deleted to grow its volume): the renewal skipped the
 // restart, and the published date means "the Secret's certificate, once the broker serves it".
 func brokerExpiryUnverified(st *State) bool { return len(st.OrphanedClaims) > 0 }
-
-// applyAreaDelta applies one area change to the areas a declaration carries now: the areas it adds
-// are appended when missing, and the area it removes is taken out. Everything else the fresh
-// declaration lists is kept, in its order.
-func applyAreaDelta(current []string, c *AreaChange) []string {
-	out := make([]string, 0, len(current)+len(c.Added))
-	for _, a := range current {
-		if c.Removed != "" && a == c.Removed {
-			continue
-		}
-		out = append(out, a)
-	}
-	for _, a := range c.Added {
-		if !slices.Contains(out, a) {
-			out = append(out, a)
-		}
-	}
-	return out
-}

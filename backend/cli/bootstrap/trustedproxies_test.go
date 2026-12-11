@@ -216,7 +216,7 @@ func TestTrustedProxiesLifeAcrossBootstrapAndUpgrades(t *testing.T) {
 		require.NoError(t, applyUpgradeDeclaration(st, declared, UpgradeOptions{Options: Options{Instance: "prod"}}))
 		require.NoError(t, applyTrustedProxies(t.Context(), st, typed, declared.Spec.TrustedProxies,
 			declared.Spec.TrustedProxiesExplicit, override))
-		up := upgradingTo("ghcr.io/devicechain-io", "v1.3.0")
+		up := upgradingFrom(declared, "ghcr.io/devicechain-io", "v1.3.0")
 		up.TrustedProxies, up.TrustedProxiesExplicit, up.TrustedProxiesChange = st.TrustedProxies, st.TrustedProxiesExplicit, st.TrustedProxiesChange
 		require.NoError(t, recordUpgradedVersion(t.Context(), dyn, "prod", up))
 		return st

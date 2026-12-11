@@ -17,9 +17,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 )
 
-// upgradingTo is the State an upgrade reaches recordUpgradedVersion with: the
-// image source already settled by applyUpgradeDeclaration from the declaration
-// plus any flags.
+// upgradingTo is a test State with the image target already settled.
 func upgradingTo(registry, version string) *State {
 	return &State{
 		Instance:      "prod",
@@ -28,6 +26,12 @@ func upgradingTo(registry, version string) *State {
 		DcctlVersion:  "v0.17.0",
 		Values:        map[string]string{},
 	}
+}
+
+func upgradingFrom(before *dcv1beta1.Instance, registry, version string) *State {
+	st := upgradingTo(registry, version)
+	st.upgradeInputs = upgradeInputsFrom(before.Spec)
+	return st
 }
 
 // atVersion puts a declaration in the cluster recording the images it was built on.
@@ -65,14 +69,15 @@ func atVersion(t *testing.T, registry, version string) *dcv1beta1.Instance {
 // would actually see. What matters is that the SECOND run inherits the version the
 // FIRST one moved to.
 func TestASecondUpgradeInheritsTheVersionTheFirstOneMovedTo(t *testing.T) {
-	obj, err := instanceToUnstructured(atVersion(t, "ghcr.io/devicechain-io", "v1.2.0"))
+	before := atVersion(t, "ghcr.io/devicechain-io", "v1.2.0")
+	obj, err := instanceToUnstructured(before)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dyn := declarationClient(obj)
 
 	// Run one: an explicit --version, the way an operator upgrades.
-	first := upgradingTo("ghcr.io/devicechain-io", "v1.3.0")
+	first := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.3.0")
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", first); err != nil {
 		t.Fatalf("recording the version this upgrade moved to: %v", err)
 	}
@@ -108,7 +113,7 @@ func TestRecordingAVersionLeavesTheRestOfTheDeclarationAlone(t *testing.T) {
 	}
 	dyn := declarationClient(obj)
 
-	if err := recordUpgradedVersion(t.Context(), dyn, "prod", upgradingTo("localhost:5000", "my-build-2")); err != nil {
+	if err := recordUpgradedVersion(t.Context(), dyn, "prod", upgradingFrom(before, "localhost:5000", "my-build-2")); err != nil {
 		t.Fatalf("recording the version: %v", err)
 	}
 
@@ -131,8 +136,8 @@ func TestUpgradeRebuildsAfterConcurrentDeclarationEdit(t *testing.T) {
 		edit    func(*testing.T, *unstructured.Unstructured)
 		refusal string
 	}{
-		{name: "carried field", edit: func(t *testing.T, obj *unstructured.Unstructured) {
-			withField(t, obj, []interface{}{"lwm2m-ingest"}, "spec", "extraFunctionalAreas")
+		{name: "carried recovery policy", edit: func(t *testing.T, obj *unstructured.Unstructured) {
+			withField(t, obj, map[string]interface{}{"name": "nightly", "version": "v1"}, "spec", "recovery", "backupPolicyRef")
 		}},
 		{name: "unknown field", edit: func(t *testing.T, obj *unstructured.Unstructured) {
 			withField(t, obj, "keep", "spec", "futureSetting")
@@ -145,7 +150,8 @@ func TestUpgradeRebuildsAfterConcurrentDeclarationEdit(t *testing.T) {
 		}, refusal: "carries no resourceVersion"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before, err := instanceToUnstructured(atVersion(t, "localhost:5000", "v1.15.0"))
+			inst := atVersion(t, "localhost:5000", "v1.15.0")
+			before, err := instanceToUnstructured(inst)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +183,7 @@ func TestUpgradeRebuildsAfterConcurrentDeclarationEdit(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			st := upgradingTo("localhost:5000", "v1.16.0")
+			st := upgradingFrom(inst, "localhost:5000", "v1.16.0")
 			st.InstanceUID = string(before.GetUID())
 			err = recordUpgradedVersion(t.Context(), dyn, "prod", st)
 			after := readBack(t, dyn, "prod")
@@ -193,8 +199,9 @@ func TestUpgradeRebuildsAfterConcurrentDeclarationEdit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(after.Spec.ExtraFunctionalAreas, []string{"lwm2m-ingest"}) || after.Spec.ImageVersion != "v1.16.0" {
-				t.Fatalf("want the concurrent area edit and the new image, got areas %v and image %q", after.Spec.ExtraFunctionalAreas, after.Spec.ImageVersion)
+			if after.Spec.Recovery == nil || after.Spec.Recovery.BackupPolicyRef == nil ||
+				after.Spec.Recovery.BackupPolicyRef.Name != "nightly" || after.Spec.ImageVersion != "v1.16.0" {
+				t.Fatalf("want the concurrent recovery policy edit and the new image, got recovery %v and image %q", after.Spec.Recovery, after.Spec.ImageVersion)
 			}
 			if !slices.Equal(versions, []string{"10", "11"}) {
 				t.Fatalf("update resourceVersions = %v, want [10 11]", versions)
@@ -213,7 +220,8 @@ func TestUpgradeDeclarationRetriesOnlyConflictsAndStops(t *testing.T) {
 		{"forbidden", apierrors.NewForbidden(instanceGVR.GroupResource(), "prod", errors.New("no permission")), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obj, err := instanceToUnstructured(atVersion(t, "localhost:5000", "v1.15.0"))
+			inst := atVersion(t, "localhost:5000", "v1.15.0")
+			obj, err := instanceToUnstructured(inst)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +231,7 @@ func TestUpgradeDeclarationRetriesOnlyConflictsAndStops(t *testing.T) {
 				attempts++
 				return true, nil, tc.err
 			})
-			err = recordUpgradedVersion(t.Context(), dyn, "prod", upgradingTo("localhost:5000", "v1.16.0"))
+			err = recordUpgradedVersion(t.Context(), dyn, "prod", upgradingFrom(inst, "localhost:5000", "v1.16.0"))
 			if !errors.Is(err, tc.err) || attempts != tc.attempts {
 				t.Fatalf("got %d attempts and error %v, want %d attempts and %v", attempts, err, tc.attempts, tc.err)
 			}
@@ -265,93 +273,5 @@ func TestAVanishedDeclarationIsRefusedRatherThanRecreated(t *testing.T) {
 	}
 	if readBack(t, dyn, "prod") != nil {
 		t.Error("a declaration was created for an instance that had none")
-	}
-}
-
-// raceOnce runs recordUpgradedVersion against a declaration whose first GET returns the
-// state the plan was made from, while a concurrent edit has already landed: the first
-// write conflicts and the retry reads the edit.
-func raceOnce(t *testing.T, st *State, start []string, edit func(*dcv1beta1.Instance)) *dcv1beta1.Instance {
-	t.Helper()
-	base := atVersion(t, "localhost:5000", "v1.15.0")
-	base.Spec.ExtraFunctionalAreas = start
-	before, err := instanceToUnstructured(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before.SetResourceVersion("10")
-	edited := base.DeepCopy()
-	edit(edited)
-	concurrent, err := instanceToUnstructured(edited)
-	if err != nil {
-		t.Fatal(err)
-	}
-	concurrent.SetResourceVersion("11")
-	dyn := declarationClient(before)
-	firstRead := true
-	dyn.PrependReactor("get", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
-		if !firstRead {
-			return false, nil, nil
-		}
-		firstRead = false
-		if err := dyn.Tracker().Update(instanceGVR, concurrent, ""); err != nil {
-			t.Fatal(err)
-		}
-		return true, before.DeepCopy(), nil
-	})
-	var attempted []string
-	dyn.PrependReactor("update", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		rv := a.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetResourceVersion()
-		attempted = append(attempted, rv)
-		if rv != "11" {
-			return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("stale resourceVersion"))
-		}
-		return false, nil, nil
-	})
-	st.InstanceUID = string(before.GetUID())
-	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(attempted, []string{"10", "11"}) {
-		t.Fatalf("update resourceVersions = %v, want [10 11]", attempted)
-	}
-	return readBack(t, dyn, "prod")
-}
-
-func TestAnAreaChangeRetryKeepsAreasAddedConcurrently(t *testing.T) {
-	st := upgradingTo("localhost:5000", "v1.15.0")
-	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
-	st.AreaChange = &AreaChange{Requested: []string{"sparkplug-ingest"}, Added: []string{"sparkplug-ingest"}}
-	st.EnableAreas = []string{"sparkplug-ingest"}
-	after := raceOnce(t, st, nil, func(i *dcv1beta1.Instance) { i.Spec.ExtraFunctionalAreas = []string{"lwm2m-ingest"} })
-	if !slices.Equal(after.Spec.ExtraFunctionalAreas, []string{"lwm2m-ingest", "sparkplug-ingest"}) {
-		t.Fatalf("areas = %v, want the concurrent area and the added one", after.Spec.ExtraFunctionalAreas)
-	}
-}
-
-func TestAnAreaRemovalRetryKeepsAreasAddedConcurrently(t *testing.T) {
-	st := upgradingTo("localhost:5000", "v1.15.0")
-	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
-	st.AreaChange = &AreaChange{Requested: []string{"sparkplug-ingest"}, Removed: "sparkplug-ingest"}
-	st.EnableAreas = nil
-	// The planned declaration carried sparkplug-ingest; the concurrent edit also added lwm2m-ingest.
-	after := raceOnce(t, st, []string{"sparkplug-ingest"}, func(i *dcv1beta1.Instance) {
-		i.Spec.ExtraFunctionalAreas = []string{"sparkplug-ingest", "lwm2m-ingest"}
-	})
-	if !slices.Equal(after.Spec.ExtraFunctionalAreas, []string{"lwm2m-ingest"}) {
-		t.Fatalf("areas = %v, want only the concurrently added one", after.Spec.ExtraFunctionalAreas)
-	}
-}
-
-func TestAFlaglessUpgradeRetryKeepsAConcurrentImageEdit(t *testing.T) {
-	st := upgradingTo("localhost:5000", "v1.15.0")
-	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
-	st.BrokerMaxConnectionsChange, st.BrokerMaxConnections = true, 500
-	after := raceOnce(t, st, nil, func(i *dcv1beta1.Instance) {
-		i.Spec.ImageRegistry, i.Spec.ImageVersion = "registry.example/dc", "v1.15.1"
-	})
-	if after.Spec.ImageRegistry != "registry.example/dc" || after.Spec.ImageVersion != "v1.15.1" || after.Spec.BrokerMaxConnections != 500 {
-		t.Fatalf("got image %s:%s, brokerMaxConnections %d; want the concurrent image kept and the change written",
-			after.Spec.ImageRegistry, after.Spec.ImageVersion, after.Spec.BrokerMaxConnections)
 	}
 }

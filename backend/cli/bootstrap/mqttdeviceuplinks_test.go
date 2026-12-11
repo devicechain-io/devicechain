@@ -129,7 +129,7 @@ func TestDeviceUplinksOnSurvivesPlainUpgrades(t *testing.T) {
 			t.Fatalf("upgrade %d with no flag rendered device uplinks OFF over an instance installed with it on", i)
 		}
 		// A plain version move writes the declaration; it must not write the choice away.
-		st := upgradingTo("ghcr.io/devicechain-io", "v1.3."+string(rune('0'+i)))
+		st := upgradingFrom(readBack(t, dyn, "prod"), "ghcr.io/devicechain-io", "v1.3."+string(rune('0'+i)))
 		if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
 			t.Fatal(err)
 		}
