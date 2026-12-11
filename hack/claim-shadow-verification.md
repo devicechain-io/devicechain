@@ -143,6 +143,80 @@ before step 3 and exercise the same mutation on that pod in step 4.
    additive schema for this rehearsal and return the instance to the
    candidate images before running Harborpulse.
 
+## v1.15 to v1.16 readiness drill
+
+Repeat the mixed-pod setup above with v1.15.0 as the starting version. Use
+a fresh cluster and the candidate built from the worktree. Keep the
+v1.15 DM and CD templates for the negative controls. Port-forward the
+candidate user-management Pod's GraphQL port and use an identity token
+with `tenant:read`. Use a separate tenant for a control read to verify
+that planted data defects stay scoped to their tenant.
+
+For the target tenant, exercise a direct SHARED write, a bulk attribute
+post, command enqueue, campaign firing, and dispatch. Record the effects
+and journal rows. Place a hold before pulling a command and before writing
+its SHARED configuration key. Keep a second command in `HELD` under the
+ordinary delivery window gate so it has a live verdict during every probe.
+Check that each held effect's evaluated verdict and baseline result are
+visible. For a hold that yields `WOULD_REFUSE`, require `SHADOW / CONTINUE`
+on the winning receipt and verify the actual pull and desired revision.
+
+Use the same judge before and during every defect. In a clean run the
+ledger is the sole blocker. Its driver still lacks ControlClaims and the
+policy continues to serve SHADOW. The judge compares the extra blockers
+exactly, so the permanent ledger blocker cannot make a missed defect pass.
+
+```bash
+# Set admin_url to the candidate Pod's /admin/graphql URL, tenant to the
+# target tenant token, and identity_token to the operator's identity token.
+readiness() {
+  jq -n --arg tenant "$tenant" '{
+    query: "query($tenant:String!){tenantControlAdmissionReadiness(tenant:$tenant){tenant effectiveMode ready blockers{area code subject}}}",
+    variables: {tenant:$tenant}
+  }' | curl -fsS "$admin_url" -H "Authorization: Bearer $identity_token" \
+    -H 'Content-Type: application/json' --data-binary @-
+}
+
+judge_readiness() {
+  readiness | jq -e --arg tenant "$tenant" --argjson expected "$1" '
+    (.errors // [] | length) == 0 and
+    (.data.tenantControlAdmissionReadiness |
+      .tenant == $tenant and .effectiveMode == "SHADOW" and .ready == false and
+      ([.blockers[] | select(.area == "core" and .code == "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | length) == 1 and
+      ([.blockers[] | select(.code != "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | sort_by(.area,.code,.subject))
+        == ($expected | sort_by(.area,.code,.subject)))'
+}
+
+judge_readiness '[]'
+```
+
+Plant one row or catalog defect at a time on the target tenant's owning
+primary. Snapshot affected rows or definitions before changing them and
+restore them after each check. For a floor or verdict that the corrective
+worker is refreshing, repeat the plant and probe until both occur within
+one refresh interval. A probe that never observes the planted blocker
+fails the drill. Before moving on, require `judge_readiness '[]'` again.
+
+| Defect | Expected extra blocker `area / code / subject` |
+| --- | --- |
+| Start the temporary v1.15 DM deployment and pin a successful SHARED write to it. | `device-management / LIVE_OLD_WRITER / <old pod name>` |
+| Stop that clone, start the v1.15 CD clone, and pin a successful command write to it. | `command-delivery / LIVE_OLD_WRITER / <old pod name>` |
+| Remove the tenant's retained DIRECT `attribute_observation` rows from the DM journal. | `device-management / PATH_OBSERVATION_MISSING / shared_attribute` |
+| Remove the tenant's `command_dispatch` journal rows. | `command-delivery / PATH_OBSERVATION_MISSING / command_dispatch` |
+| Set the DM policy projection's `synced_at` more than 60 seconds in the past. | `device-management / POLICY_FLOOR_STALE / <empty>` |
+| Set the current CD floor's `synced_at` more than two seconds in the past and preserve its version tuple. | `command-delivery / CLAIM_FLOOR_STALE / <empty>` |
+| Expire the `HELD` command's verdict by setting its `refresh_after` in the past while leaving the floor fresh. | `command-delivery / COMMAND_VERDICT_STALE / <empty>` |
+| Drop DM's `dc_enforce_control_write` trigger. Recreate and disable it using its original definition. | `device-management / DATABASE_GUARD_MISSING / <empty>` |
+| Enable CD's `dc_enforce_dispatch_control` trigger with both SHADOW constraints still installed. Disable it after the probe. | `command-delivery / DATABASE_GUARD_INCORRECT / <empty>` |
+
+With each defect present, repeat the held pull or SHARED write through the
+applicable writer. First capture the readiness result when the effect
+would repopulate an intentionally removed observation. Check the same
+successful baseline effects and compare the authoritative policy
+revision and the two stores' NULL activation epochs before and after the
+readiness queries. Run both binary roll directions with the guards and
+policies retained.
+
 ## v2.0 activation criteria
 
 Close OTA assignment and every other known writer bypass. Verify R10

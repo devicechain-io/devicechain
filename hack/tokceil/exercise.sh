@@ -410,12 +410,16 @@ cmd_skew() {
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh
   enforce_legs K4-enforce "$tag" "$head_images"
+  if ! git -C "$root" show "$baseline:hack/tokceil/exempt.json" >"$out/baseline-exempt.json" 2>/dev/null; then
+    cp "$root/hack/tokceil/exempt.json" "$out/baseline-exempt.json"
+  fi
   jq -s --arg baseline "$baseline" --argjson grants "$baseline_has_grants" --argjson mode "$baseline_has_mode" \
-    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" --arg k2share "$k2_share_links" '
+    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" \
+    --slurpfile bexempt "$out/baseline-exempt.json" --arg k2share "$k2_share_links" '
       {required_legs: ["K0", "K1-observe", "K1-enforce", "K2", "K3", "K4-fresh", "K4-refresh",
                        "K4-enforce", "N1", "N2", "N3"],
        skew: {$baseline, baseline_has_grants: $grants, baseline_has_mode: $mode, s9: $s9[0],
-              baseline_sites: $bsites[0], k2_share_links: $k2share}, legs: .}
+              baseline_sites: $bsites[0], baseline_exemptions: $bexempt[0], k2_share_links: $k2share}, legs: .}
   ' "$out"/{K0,K1-observe,K1-enforce,K2-checked,K3,K4-fresh,K4-refresh,K4-enforce,N1,N2,N3}.leg.json >"$out/record.json"
   exercise_judge "$out/record.json"
 }

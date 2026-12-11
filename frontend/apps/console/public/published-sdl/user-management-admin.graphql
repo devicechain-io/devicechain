@@ -1779,6 +1779,11 @@ type Query {
         """The tenant whose policy to read."""
         tenant: String!
     ): ControlAdmissionPolicy!
+    """Read the tenant's current evidence for future claims enforcement. Requires tenant:read."""
+    tenantControlAdmissionReadiness(
+        """The tenant whose admission readiness to examine."""
+        tenant: String!
+    ): TenantControlAdmissionReadiness!
     """Read the instance default for control admission. Requires settings:read."""
     instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
@@ -1905,6 +1910,28 @@ type Query {
     first, for a superuser to approve or reject. Requires user:read.
     """
     ssoLinkRequests: [SsoLinkRequest!]!
+}
+
+"""A read-only assessment of a tenant's claims admission prerequisites."""
+type TenantControlAdmissionReadiness {
+    """The tenant examined."""
+    tenant: String!
+    """The mode currently applied by the tenant's writers."""
+    effectiveMode: String!
+    """True when every readiness prerequisite is satisfied."""
+    ready: Boolean!
+    """Unsatisfied or unverified prerequisites."""
+    blockers: [ControlAdmissionReadinessBlocker!]!
+}
+
+"""One prerequisite that was unsatisfied or could not be verified."""
+type ControlAdmissionReadinessBlocker {
+    """The service or core component that owns the prerequisite."""
+    area: String!
+    """A machine-readable reason for the blocker."""
+    code: String!
+    """The affected writer pod or observation path, when applicable."""
+    subject: String!
 }
 
 """

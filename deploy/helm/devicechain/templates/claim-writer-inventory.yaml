@@ -1,0 +1,29 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if .Values.serviceAccount.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.instance.id }}-claim-writer-inventory
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.instance.id }}-claim-writer-inventory
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "devicechain.serviceAccountName" . }}
+    namespace: {{ include "devicechain.instanceNamespace" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.instance.id }}-claim-writer-inventory
+{{- end }}

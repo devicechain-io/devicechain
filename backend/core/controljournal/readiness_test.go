@@ -1,0 +1,141 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package controljournal
+
+import (
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAssessReadiness(t *testing.T) {
+	ledger := ReadinessBlocker{Area: "core", Code: "LEDGER_CONTROL_CLAIMS_UNAVAILABLE"}
+	for _, tc := range []struct {
+		name, area string
+		change     func(*ReadinessEvidence)
+		want       ReadinessBlocker
+	}{
+		{name: "clean observations still cannot activate"},
+		{"missing guard", DeviceManagement, func(e *ReadinessEvidence) { e.Guard = GuardMissing },
+			ReadinessBlocker{Area: DeviceManagement, Code: "DATABASE_GUARD_MISSING"}},
+		{"incorrect guard", CommandDelivery, func(e *ReadinessEvidence) { e.Guard = GuardIncorrect },
+			ReadinessBlocker{Area: CommandDelivery, Code: "DATABASE_GUARD_INCORRECT"}},
+		{"missing shared attribute", DeviceManagement, func(e *ReadinessEvidence) { e.Paths = []string{BulkAttribute} },
+			ReadinessBlocker{Area: DeviceManagement, Code: "PATH_OBSERVATION_MISSING", Subject: SharedAttribute}},
+		{"stale policy floor", DeviceManagement, func(e *ReadinessEvidence) { e.PolicyRevision = "2" },
+			ReadinessBlocker{Area: DeviceManagement, Code: "POLICY_FLOOR_STALE"}},
+		{"stale claim floor", CommandDelivery, func(e *ReadinessEvidence) { e.FloorCurrent = false },
+			ReadinessBlocker{Area: CommandDelivery, Code: "CLAIM_FLOOR_STALE"}},
+		{"different claim floor", CommandDelivery, func(e *ReadinessEvidence) { e.Floor = "older generation" },
+			ReadinessBlocker{Area: CommandDelivery, Code: "CLAIM_FLOOR_STALE"}},
+		{"stale command verdict", CommandDelivery, func(e *ReadinessEvidence) { e.VerdictsCurrent = false },
+			ReadinessBlocker{Area: CommandDelivery, Code: "COMMAND_VERDICT_STALE"}},
+		{"wrong tenant", CommandDelivery, func(e *ReadinessEvidence) { e.Tenant = "another" },
+			ReadinessBlocker{Area: CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := map[string]ReadinessEvidence{
+				DeviceManagement: {Tenant: "acme", Guard: GuardDormant, Paths: []string{SharedAttribute, BulkAttribute}, PolicyRevision: "3", Floor: "floor"},
+				CommandDelivery: {Tenant: "acme", Guard: GuardDormant, PolicyRevision: "3", Floor: "floor",
+					Paths:        []string{string(StageCommandEnqueue), string(StageCommandDispatch), string(StageCampaignFiring)},
+					FloorCurrent: true, VerdictsCurrent: true},
+			}
+			want := []ReadinessBlocker{ledger}
+			if tc.change != nil {
+				owner := evidence[tc.area]
+				tc.change(&owner)
+				evidence[tc.area] = owner
+				want = append(want, tc.want)
+			}
+			require.Equal(t, want, AssessReadiness("acme", "3", evidence, nil))
+		})
+	}
+}
+
+func TestReadinessPathRequiresCommittedTenantShadowObservation(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &Row{})
+	now := time.Now().UTC()
+	base := Row{TenantId: "acme", Stage: StageAttributeObservation, EffectID: "effect", Point: "shared",
+		Kind: control.KindDirect, Mode: control.ModeShadow, Action: control.ActionContinue, Baseline: BaselineCommitted,
+		Decision: control.Decision{Result: control.OutcomeWouldRefuse}, InsertedAt: &now}
+	other, missing, old, refused := base, base, base, base
+	other.TenantId = "other"
+	missing.EffectID, missing.Decision.Result = "unknown", control.OutcomeUnknown
+	at := now.Add(-retention - time.Second)
+	old.EffectID, old.InsertedAt = "old", &at
+	refused.EffectID, refused.Action = "refused", "REFUSE"
+	require.NoError(t, db.WithContext(core.WithSystemContext(t.Context())).Create(&[]Row{other, missing, old, refused}).Error)
+	tx := db.WithContext(core.WithTenant(t.Context(), "acme"))
+	check := func(want bool) {
+		found, err := ObservedPath(tx, "acme", now, StageAttributeObservation, control.KindDirect, BaselineCommitted)
+		require.NoError(t, err)
+		require.Equal(t, want, found)
+	}
+	check(false)
+	require.NoError(t, tx.Create(&base).Error)
+	check(true)
+}
+
+func TestReadinessEvidenceRequiresUserManagementService(t *testing.T) {
+	for _, tc := range []struct {
+		tokenType, subject string
+		allowed            bool
+	}{
+		{auth.TokenTypeService, "user-management", true},
+		{auth.TokenTypeService, "command-delivery", false},
+		{auth.TokenTypeIdentity, "user-management", false},
+	} {
+		claims := &auth.Claims{TokenType: tc.tokenType, Authorities: []string{string(auth.TenantRead)}}
+		claims.Subject = tc.subject
+		ctx := core.WithTenant(auth.WithClaims(t.Context(), claims), "acme")
+		tenant, err := AuthorizeReadinessEvidence(ctx)
+		if tc.allowed {
+			require.NoError(t, err)
+			require.Equal(t, "acme", tenant)
+		} else {
+			require.Error(t, err)
+		}
+	}
+}
+
+func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
+	good := guardCatalog{TriggerPresent: true, TriggerCorrect: true, ConstraintPresent: true,
+		ConstraintCorrect: true, EpochPresent: true, EpochCorrect: true, StampsPresent: true, StampsCorrect: true}
+	require.Equal(t, GuardDormant, good.status(true))
+	for _, tc := range []struct {
+		name, want string
+		plant      func(*guardCatalog)
+	}{
+		{"missing trigger", GuardMissing, func(g *guardCatalog) { g.TriggerPresent = false }},
+		{"wrong trigger", GuardIncorrect, func(g *guardCatalog) { g.TriggerCorrect = false }},
+		{"missing shadow constraint", GuardMissing, func(g *guardCatalog) { g.ConstraintPresent = false }},
+		{"wrong shadow constraint", GuardIncorrect, func(g *guardCatalog) { g.ConstraintCorrect = false }},
+		{"missing activation epoch", GuardMissing, func(g *guardCatalog) { g.EpochPresent = false }},
+		{"wrong activation epoch", GuardIncorrect, func(g *guardCatalog) { g.EpochCorrect = false }},
+		{"missing dispatch stamps", GuardMissing, func(g *guardCatalog) { g.StampsPresent = false }},
+		{"wrong dispatch stamps", GuardIncorrect, func(g *guardCatalog) { g.StampsCorrect = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := good
+			tc.plant(&catalog)
+			require.Equal(t, tc.want, catalog.status(true))
+		})
+	}
+}
+
+func TestReadinessPolicyFloorMustBeCurrentShadow(t *testing.T) {
+	now := time.Now()
+	good := Policy{Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: 9, SyncedAt: now}
+	require.Equal(t, "9", readinessPolicyRevision(good, now))
+	require.Empty(t, readinessPolicyRevision(good, now.Add(2*policyRefreshInterval)))
+	require.Empty(t, readinessPolicyRevision(good, now.Add(-time.Second)))
+	require.Empty(t, readinessPolicyRevision(Policy{}, now))
+	good.Effective = "ENFORCE"
+	require.Empty(t, readinessPolicyRevision(good, now))
+}

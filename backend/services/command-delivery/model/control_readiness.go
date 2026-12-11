@@ -1,0 +1,116 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"gorm.io/gorm"
+)
+
+func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
+	guard := controljournal.GuardContract{
+		Schema: controljournal.CommandDelivery, Table: "commands",
+		Trigger: "dc_enforce_dispatch_control", Function: "dc_require_dispatch_control",
+		Source: dispatchGuardFunctionSource, TriggerType: 23, DispatchStamps: true,
+	}
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
+		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			for _, path := range []struct {
+				stage    controljournal.Stage
+				baseline string
+			}{
+				{controljournal.StageCommandEnqueue, controljournal.BaselineCommitted},
+				{controljournal.StageCampaignFiring, string(ElementDispatched)},
+				{controljournal.StageCommandDispatch, controljournal.BaselineCommitted},
+			} {
+				found, err := controljournal.ObservedPath(tx, tenant, now, path.stage, "", path.baseline)
+				if err != nil {
+					return err
+				}
+				if found {
+					out.Paths = append(out.Paths, string(path.stage))
+				}
+			}
+			incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil {
+				return err
+			}
+			key := dispatchEpoch(tenant, placement, incarnation)
+			var floor commandControlFloor
+			err = floorAt(tx.Where("tenant_id = ?", tenant), key).Take(&floor).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			out.Floor = controljournal.FloorVersion(control.ClaimFloor{
+				Tenant: floor.TenantId, Group: placement.Group, Placement: floor.PlacementEpoch,
+				Incarnation: floor.SourceEpoch, Presence: floor.Presence, Generation: floor.Generation,
+				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
+			})
+			out.FloorCurrent = readinessFloorCurrent(floor, now)
+			out.VerdictsCurrent, err = readinessVerdicts(tx, key, floor, now)
+			return err
+		})
+	if err == nil && api.RDB.EvidencePlacementOf(ctx) != placement {
+		err = controljournal.ErrStoreUnavailable
+	}
+	return out, err
+}
+
+func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
+	return floor.SyncedAt != nil && !floor.SyncedAt.After(now) &&
+		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(now)
+}
+
+var errReadinessVerdict = errors.New("missing or stale command verdict")
+
+func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandControlFloor, now time.Time) (bool, error) {
+	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+	var commands []Command
+	err := tx.Select("id", "token", "created_at", "device_token", "name", "status", "dispatch_nonce",
+		"origin_class", "control_kind", "control_writer", "batch_id").
+		Where("tenant_id = ? AND status IN ?", key.tenant, active).
+		FindInBatches(&commands, 128, func(_ *gorm.DB, _ int) error {
+			ids := make([]uint, 0, len(commands))
+			for _, cmd := range commands {
+				ids = append(ids, cmd.ID)
+			}
+			var rows []commandControlVerdict
+			if err := floorAt(tx.Where("tenant_id = ? AND command_id IN ?", key.tenant, ids), key).Find(&rows).Error; err != nil {
+				return err
+			}
+			verdicts := make(map[uint]commandControlVerdict, len(rows))
+			for _, verdict := range rows {
+				verdicts[verdict.CommandId] = verdict
+			}
+			for _, cmd := range commands {
+				if !currentReadinessVerdict(verdicts[cmd.ID], &cmd, floor, now) {
+					return errReadinessVerdict
+				}
+			}
+			return nil
+		}).Error
+	if errors.Is(err, errReadinessVerdict) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor commandControlFloor, now time.Time) bool {
+	if floor.TenantId == "" || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
+		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.IsZero() || v.ReadAt.After(now) || !v.RefreshAfter.After(now) {
+		return false
+	}
+	switch v.Decision.Result {
+	case control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse:
+		return true
+	default:
+		return false
+	}
+}
