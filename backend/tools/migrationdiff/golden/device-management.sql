@@ -389,6 +389,11 @@ ALTER TABLE ONLY "device-management".semantic_contexts ALTER COLUMN id SET DEFAU
 ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_facet_refs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_memberships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_groups DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_relationship_types DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
+CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_relationships DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE CONSTRAINT TRIGGER open_device_token_incarnation AFTER UPDATE ON "device-management".device_token_incarnations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((new.generation > 0) AND (new.device_id IS NOT NULL) AND (new.opened_at IS NULL))) EXECUTE FUNCTION "device-management".open_device_token_incarnation();
 CREATE FUNCTION "device-management".alarm_position_stale() RETURNS trigger
  LANGUAGE plpgsql
@@ -522,22 +527,45 @@ CREATE FUNCTION "device-management".bump_event_scope_version() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 DECLARE
- tenants varchar[];
+ bumped text := COALESCE(pg_catalog.current_setting('devicechain.event_scope_bumped', true), '');
+ tenant varchar;
+ old_type bigint;
+ new_type bigint;
 BEGIN
- IF TG_OP = 'INSERT' THEN
- SELECT array_agg(DISTINCT tenant_id) INTO tenants FROM new_scope_rows;
- ELSIF TG_OP = 'DELETE' THEN
- SELECT array_agg(DISTINCT tenant_id) INTO tenants FROM old_scope_rows;
- ELSE
- SELECT array_agg(DISTINCT tenant_id) INTO tenants
- FROM (SELECT tenant_id FROM old_scope_rows UNION ALL SELECT tenant_id FROM new_scope_rows) changed;
+ -- Nested, so OLD.relationship_type_id is only planned on the table that has it.
+ IF TG_TABLE_NAME = 'entity_relationships' THEN
+ IF TG_OP <> 'INSERT' THEN
+ old_type := OLD.relationship_type_id;
  END IF;
+ IF TG_OP <> 'DELETE' THEN
+ new_type := NEW.relationship_type_id;
+ END IF;
+ IF (old_type IS NULL OR EXISTS (
+ SELECT 1 FROM "device-management".entity_relationship_types t
+ WHERE t.id = old_type AND NOT t.tracked))
+ AND (new_type IS NULL OR EXISTS (
+ SELECT 1 FROM "device-management".entity_relationship_types t
+ WHERE t.id = new_type AND NOT t.tracked)) THEN
+ RETURN NULL;
+ END IF;
+ END IF;
+ FOREACH tenant IN ARRAY ARRAY[
+ CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_id END,
+ CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_id END]::varchar[]
+ LOOP
+ CONTINUE WHEN tenant IS NULL OR pg_catalog.strpos(bumped, '|' || tenant || '|') > 0;
+ IF TG_OP = 'DELETE' THEN
+ UPDATE "device-management".event_scope_versions
+ SET version = pg_catalog.gen_random_uuid()::text
+ WHERE tenant_id = tenant;
+ ELSE
  INSERT INTO "device-management".event_scope_versions (tenant_id, version)
- SELECT tenant_id, pg_catalog.gen_random_uuid()::text
- FROM pg_catalog.unnest(tenants) AS affected(tenant_id)
- WHERE tenant_id IS NOT NULL
- ORDER BY tenant_id
+ VALUES (tenant, pg_catalog.gen_random_uuid()::text)
  ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version;
+ END IF;
+ bumped := bumped || '|' || tenant || '|';
+ PERFORM pg_catalog.set_config('devicechain.event_scope_bumped', bumped, true);
+ END LOOP;
  RETURN NULL;
 END;
 $$;
@@ -2764,21 +2792,6 @@ CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "de
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
-CREATE TRIGGER event_scope_delete AFTER DELETE ON "device-management".entity_group_facet_refs REFERENCING OLD TABLE AS old_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_delete AFTER DELETE ON "device-management".entity_group_memberships REFERENCING OLD TABLE AS old_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_delete AFTER DELETE ON "device-management".entity_groups REFERENCING OLD TABLE AS old_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_delete AFTER DELETE ON "device-management".entity_relationship_types REFERENCING OLD TABLE AS old_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_delete AFTER DELETE ON "device-management".entity_relationships REFERENCING OLD TABLE AS old_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_insert AFTER INSERT ON "device-management".entity_group_facet_refs REFERENCING NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_insert AFTER INSERT ON "device-management".entity_group_memberships REFERENCING NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_insert AFTER INSERT ON "device-management".entity_groups REFERENCING NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_insert AFTER INSERT ON "device-management".entity_relationship_types REFERENCING NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_insert AFTER INSERT ON "device-management".entity_relationships REFERENCING NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_update AFTER UPDATE ON "device-management".entity_group_facet_refs REFERENCING OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_update AFTER UPDATE ON "device-management".entity_group_memberships REFERENCING OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_update AFTER UPDATE ON "device-management".entity_groups REFERENCING OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_update AFTER UPDATE ON "device-management".entity_relationship_types REFERENCING OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
-CREATE TRIGGER event_scope_update AFTER UPDATE ON "device-management".entity_relationships REFERENCING OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
 CREATE UNIQUE INDEX idx_device_credential_lookup ON "device-management".device_credentials USING btree (tenant_id, credential_type, credential_id) WHERE (deleted_at IS NULL);

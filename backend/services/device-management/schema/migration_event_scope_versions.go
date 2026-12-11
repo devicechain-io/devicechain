@@ -61,15 +61,25 @@ AS $$
 DECLARE
     bumped text := COALESCE(pg_catalog.current_setting('devicechain.event_scope_bumped', true), '');
     tenant varchar;
+    old_type bigint;
+    new_type bigint;
 BEGIN
-    IF TG_TABLE_NAME = 'entity_relationships'
-        AND (TG_OP = 'INSERT' OR EXISTS (
-            SELECT 1 FROM "device-management".entity_relationship_types t
-            WHERE t.id = OLD.relationship_type_id AND NOT t.tracked))
-        AND (TG_OP = 'DELETE' OR EXISTS (
-            SELECT 1 FROM "device-management".entity_relationship_types t
-            WHERE t.id = NEW.relationship_type_id AND NOT t.tracked)) THEN
-        RETURN NULL;
+    -- Nested, so OLD.relationship_type_id is only planned on the table that has it.
+    IF TG_TABLE_NAME = 'entity_relationships' THEN
+        IF TG_OP <> 'INSERT' THEN
+            old_type := OLD.relationship_type_id;
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
+            new_type := NEW.relationship_type_id;
+        END IF;
+        IF (old_type IS NULL OR EXISTS (
+                SELECT 1 FROM "device-management".entity_relationship_types t
+                WHERE t.id = old_type AND NOT t.tracked))
+            AND (new_type IS NULL OR EXISTS (
+                SELECT 1 FROM "device-management".entity_relationship_types t
+                WHERE t.id = new_type AND NOT t.tracked)) THEN
+            RETURN NULL;
+        END IF;
     END IF;
 
     FOREACH tenant IN ARRAY ARRAY[
