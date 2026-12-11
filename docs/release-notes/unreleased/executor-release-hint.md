@@ -12,4 +12,4 @@ section: whats-new
 
 ## zh-CN
 
-- **批准执行器版本时的提示更加精确。** 只有当集群拒绝 `spec.approvedReleases` 字段本身（说明其 ExecutorEnrollment 定义早于已批准版本功能）时，`dcctl` 才会建议先运行本版本的 `dcctl install`。其他字段或重复字段被拒绝时，现在会按原样报告,不再附带该建议。
+- **批准执行器版本时的提示更加精确。** 只有当集群拒绝 `spec.approvedReleases` 字段本身（说明其 ExecutorEnrollment 定义早于已批准版本功能）时，`dcctl` 才会建议先运行本版本的 `dcctl install`。其他字段或重复字段被拒绝时，现在会按原样报告，不再附带该建议。
