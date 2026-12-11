@@ -487,15 +487,27 @@ func TestQoS1AppendWaitDoesNotExpireSameSocketDownlinkAck(t *testing.T) {
 	require.Equal(t, byte(packets.PINGRESP), cp.Type)
 	require.Zero(t, srv.Stats.DownlinkAckDropped.Load(), "an acknowledgement the reader could not read is not a stalled device")
 
-	// The deadline still holds once the reader is free: an unacknowledged downlink closes.
+	// The deadline still holds once the reader is free, even for a device that keeps sending
+	// quick QoS 1 uplinks: only real waiting is credited, so an unacknowledged downlink closes.
 	require.NoError(t, app.Publish(commands, []byte("again")))
 	cp, err = packets.ReadPacket(socket)
 	require.NoError(t, err)
 	require.Equal(t, byte(packets.PUBLISH), cp.Type)
-	for {
-		if _, err = packets.ReadPacket(socket); err != nil {
+	sent := time.Now()
+	closed := false
+	for id := uint16(20); time.Since(sent) < 10*ackTimeout; id++ {
+		p := &packets.Publish{QoS: 1, PacketID: id, Topic: SubjectToTopic(qos1Subject), Payload: []byte("tick"),
+			Properties: &packets.Properties{}}
+		if _, err := p.WriteTo(socket); err != nil {
+			closed = true
 			break
 		}
+		if _, err := packets.ReadPacket(socket); err != nil {
+			closed = true
+			break
+		}
+		time.Sleep(ackTimeout / 6)
 	}
+	require.True(t, closed, "quick uplinks must not hold off the downlink deadline")
 	require.EqualValues(t, 1, srv.Stats.DownlinkAckDropped.Load())
 }

@@ -329,7 +329,7 @@ func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messag
 			// session and never offers it QoS 1.
 			stamp, lookup = time.Time{}, nil
 		default:
-			options = append(options, natsauth.WithMQTT5TenantIncarnation(stamp))
+			options = append(options, natsauth.WithMQTT5TenantIncarnationFrom(&stamp))
 		}
 	}
 	checkToken := func(ctx context.Context, token string) error {
@@ -344,7 +344,13 @@ func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messag
 		}
 		if lookup != nil {
 			current, err := lookup(ctx, tenant)
-			if err != nil || !current.Equal(stamp) {
+			switch {
+			case err != nil && !errors.Is(err, governance.ErrNoTenantIncarnation):
+				// Unknown again (the re-check reached a user-management pod that predates the
+				// field, or one that failed): withdraw the stamp rather than the CONNECT, as
+				// the first lookup does. The grant is signed after this check.
+				stamp = time.Time{}
+			case err != nil || !current.Equal(stamp):
 				return errors.New("MQTT 5 tenant incarnation changed while authorizing device")
 			}
 		}

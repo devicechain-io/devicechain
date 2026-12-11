@@ -12,7 +12,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -52,29 +51,32 @@ type conn struct {
 
 	// The reader cannot see a downlink PUBACK while it waits on a QoS 1 append, so that wait
 	// does not count against the downlink acknowledgement deadline (watchDownlinkAcks).
-	appendSince   atomic.Int64 // UnixNano the reader started waiting on an append; 0 if not waiting
-	appendBlocked atomic.Int64 // total nanoseconds of finished append waits
+	bmu         sync.Mutex
+	blockSince  time.Time     // when the reader started waiting on an append; zero if not
+	blockedDone time.Duration // total of the finished append waits
 }
 
-// readerBlocked is the total time the reader has spent waiting on QoS 1 appends, the current
-// wait included.
-func (c *conn) readerBlocked(now time.Time) time.Duration {
-	total := c.appendBlocked.Load()
-	if since := c.appendSince.Load(); since != 0 {
-		total += max(0, now.UnixNano()-since)
+// readerBlocked reports the total time the reader has spent waiting on QoS 1 appends, the
+// current wait included, and whether it is waiting now.
+func (c *conn) readerBlocked(now time.Time) (time.Duration, bool) {
+	c.bmu.Lock()
+	defer c.bmu.Unlock()
+	if c.blockSince.IsZero() {
+		return c.blockedDone, false
 	}
-	return time.Duration(total)
+	return c.blockedDone + max(0, now.Sub(c.blockSince)), true
 }
 
 // blockReader marks the reader as waiting on a QoS 1 append until the returned func runs.
 func (c *conn) blockReader() func() {
-	start := time.Now().UnixNano()
-	c.appendSince.Store(start)
+	c.bmu.Lock()
+	c.blockSince = time.Now()
+	c.bmu.Unlock()
 	return func() {
-		// Clear the open wait before adding it to the total: a reading in between sees less,
-		// never the same wait twice.
-		c.appendSince.Store(0)
-		c.appendBlocked.Add(max(0, time.Now().UnixNano()-start))
+		c.bmu.Lock()
+		c.blockedDone += max(0, time.Since(c.blockSince))
+		c.blockSince = time.Time{}
+		c.bmu.Unlock()
 	}
 }
 

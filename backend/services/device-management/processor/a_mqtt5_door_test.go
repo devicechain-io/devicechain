@@ -200,6 +200,21 @@ func TestMQTT5StampedDoorDegradesOnUnknownIncarnation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, grant.TenantIncarnation.IsZero(), "an unknown incarnation is not stamped")
 
+	// The first lookup answers and the re-check is unknown: the stamp is withdrawn, the
+	// CONNECT is not.
+	stamp := time.Date(2026, 12, 1, 0, 0, 0, 123, time.UTC)
+	var calls atomic.Int32
+	split := previewDoorRigWithLookup(t, func(context.Context, string) (time.Time, error) {
+		if calls.Add(1)%2 == 1 {
+			return stamp, nil
+		}
+		return time.Time{}, unknown
+	})
+	split.authorizer.Stamped = true
+	grant, err = split.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.NoError(t, err)
+	require.True(t, grant.TenantIncarnation.IsZero(), "an unknown re-check withdraws the stamp")
+
 	definite := governance.ErrNoTenantIncarnation
 	answer.Store(&definite)
 	_, err = rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)

@@ -31,6 +31,12 @@ func WithMQTT5TenantIncarnation(incarnation time.Time) GrantOption {
 	return func(g *grantOptions) { g.tenantIncarnation = incarnation }
 }
 
+// WithMQTT5TenantIncarnationFrom reads the incarnation when the grant is signed, so a check
+// that runs after the options are built can still withdraw the stamp (zero signs none).
+func WithMQTT5TenantIncarnationFrom(incarnation *time.Time) GrantOption {
+	return func(g *grantOptions) { g.tenantIncarnation = *incarnation }
+}
+
 func MQTT5TenantIncarnation(tags []string) time.Time {
 	var incarnation time.Time
 	for _, tag := range tags {

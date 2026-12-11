@@ -182,18 +182,15 @@ func (c *conn) sendDownlink(out downlink) {
 	c.flushLocked()
 }
 
-// downlinkReaderGrace is how long the reader gets, after a QoS 1 append wait ends, to read the
-// acknowledgements that arrived while it waited.
-const downlinkReaderGrace = 250 * time.Millisecond
-
 // watchDownlinkAcks closes a stalled live session. Time the reader spent waiting on a QoS 1
-// append moves every outstanding deadline back: a device that acknowledged in time is not
-// closed because the listener could not read its PUBACK.
+// append moves every outstanding deadline back by exactly that time, and no deadline is judged
+// while the reader is waiting: a device that acknowledged in time is not closed because the
+// listener could not read its PUBACK. Only real waiting is credited, so a device cannot hold
+// the deadline off with a stream of quick uplinks.
 func (c *conn) watchDownlinkAcks() {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var seen time.Duration
-	var waited time.Time
 	for {
 		select {
 		case <-c.done:
@@ -201,15 +198,14 @@ func (c *conn) watchDownlinkAcks() {
 		case now := <-tick.C:
 			d := &c.down
 			d.mu.Lock()
-			if blocked := c.readerBlocked(now); blocked > seen {
+			blocked, waiting := c.readerBlocked(now)
+			if blocked > seen {
 				for id, due := range d.inflight {
 					d.inflight[id] = due.Add(blocked - seen)
 				}
-				seen, waited = blocked, now
+				seen = blocked
 			}
-			if now.Sub(waited) < downlinkReaderGrace {
-				// The reader is waiting, or has only just stopped: what it has not read yet
-				// may be the acknowledgement.
+			if waiting {
 				d.mu.Unlock()
 				continue
 			}
