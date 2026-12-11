@@ -6,8 +6,10 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -96,8 +98,24 @@ const (
 
 type permitEvidence struct {
 	Kind      permitEvidenceKind
+	Lease     permitLease // identity carried by the evidence source, including the attempt generation
 	Reference string
 }
+
+func (e permitEvidence) matches(lease permitLease) bool {
+	return strings.TrimSpace(e.Reference) != "" && e.Lease.EffectID == lease.EffectID &&
+		e.Lease.Owner == lease.Owner && e.Lease.Generation == lease.Generation && e.Lease.Device == lease.Device &&
+		e.Lease.Scope.Tenant == lease.Scope.Tenant && e.Lease.Scope.Placement == lease.Scope.Placement &&
+		e.Lease.Scope.Incarnation.Known && e.Lease.Scope.Incarnation.Epoch.Equal(lease.Scope.Incarnation.Epoch)
+}
+
+type permitHandoffState string
+
+const (
+	permitHandoffPending  permitHandoffState = "pending"
+	permitHandoffStarted  permitHandoffState = "started"
+	permitHandoffFinished permitHandoffState = "finished"
+)
 
 // effectPermit is tenant-scoped by the normal GORM callbacks and swept with the
 // tenant. It has no FK to devices so withdrawal cannot erase possible exposure.
@@ -114,6 +132,8 @@ type effectPermit struct {
 	State            permitDecision
 	Owner            string
 	Generation       int64
+	HandoffState     permitHandoffState
+	HandoffRef       string
 	EvidenceKind     permitEvidenceKind
 	EvidenceRef      string
 	CreatedAt        time.Time
@@ -127,9 +147,8 @@ func (effectPermit) AuditExempt() bool { return true }
 // and incarnation while allowing two acquisitions to race on the permit index.
 // Release only locks the receipt, so a withdrawn device can still be resolved.
 // Keep this transaction outside attribute, control and device-token writers.
-// Exclusion starts when the reservation commits. No caller may hand off an
-// effect until a fresh consume has committed. Exclusion ends when release
-// commits, with evidence appropriate to the recorded exposure state.
+// Exclusion starts when the reservation commits. Delivery must go through
+// handoff after consume commits. Exclusion ends when release commits.
 type permitStore struct{ rdb *rdb.RdbManager }
 
 func (s permitStore) transaction(ctx context.Context, scope permitScope, work func(*gorm.DB) error) error {
@@ -143,7 +162,7 @@ func (s permitStore) transaction(ctx context.Context, scope permitScope, work fu
 	if !scope.Placement.Known || scope.Placement.Group < 0 || s.rdb.EvidencePlacementOf(ctx) != scope.Placement {
 		return errPermitPlacement
 	}
-	ctx, seen := rdb.ObserveTenantIncarnation(ctx)
+	ctx, seen := rdb.ObserveFreshTenantIncarnation(ctx)
 	return s.rdb.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := rdb.CheckTenantFence(ctx, tx, tenant); err != nil {
 			return err
@@ -199,6 +218,14 @@ func acquirePermitOn(tx *gorm.DB, req permitRequest, owner string) (permitResult
 		return replayPermit(req, prior)
 	}
 	if err := lockPermitDevice(tx, req.Scope, req.Device); err != nil {
+		// A concurrent acquisition could have committed after our first read,
+		// with a withdrawal or token change winning the race for the device lock.
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errPermitIdentity) {
+			result, replayErr := loadPermitReplay(tx, req)
+			if !errors.Is(replayErr, gorm.ErrRecordNotFound) {
+				return result, replayErr
+			}
+		}
 		return permitResult{}, err
 	}
 	row := effectPermit{
@@ -301,15 +328,57 @@ func (s permitStore) consume(ctx context.Context, lease permitLease) error {
 		if row.State != permitReserved {
 			return nil, errPermitState
 		}
-		return map[string]any{"state": permitExposed}, nil
+		return map[string]any{"state": permitExposed, "handoff_state": permitHandoffPending}, nil
 	})
+}
+
+// permitFinishTimeout bounds recording a finished handoff after deliver returns.
+const permitFinishTimeout = 5 * time.Second
+
+// handoff commits an exclusive claim before calling deliver. Deliver must do
+// the handoff synchronously and return only when it can no longer initiate a
+// send. A crash or failed finish leaves the claim blocking, even across restart.
+//
+// The claim mints an attempt reference that deliver must send with the effect.
+// Only a device result echoing that reference can release a finished handoff,
+// so a delayed result from an earlier attempt cannot release a later one even
+// if the adapter attributes it to the later lease.
+func (s permitStore) handoff(ctx context.Context, lease permitLease, deliver func(ctx context.Context, attempt string) error) error {
+	if deliver == nil {
+		return errPermitState
+	}
+	attempt, err := newPermitAttempt()
+	if err != nil {
+		return err
+	}
+	if err := s.change(ctx, lease, true, func(row effectPermit) (map[string]any, error) {
+		if row.State != permitExposed || row.HandoffState != permitHandoffPending {
+			return nil, errPermitState
+		}
+		return map[string]any{"handoff_state": permitHandoffStarted, "handoff_ref": attempt}, nil
+	}); err != nil {
+		return err
+	}
+	deliveryErr := deliver(ctx, attempt)
+	// The finish is recorded even when the caller's context ended during deliver:
+	// deliver has returned, so it can no longer send, and leaving the claim
+	// started would block the device with nothing able to release it.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), permitFinishTimeout)
+	defer cancel()
+	finishErr := s.change(finishCtx, lease, false, func(row effectPermit) (map[string]any, error) {
+		if row.State != permitExposed || row.HandoffState != permitHandoffStarted {
+			return nil, errPermitState
+		}
+		return map[string]any{"handoff_state": permitHandoffFinished}, nil
+	})
+	return errors.Join(deliveryErr, finishErr)
 }
 
 // Recover transfers a reservation that is proven unexposed. The durable state
 // rules out a committed consume and rotating the generation fences the old
 // worker before the new one can consume. Evidence names the abandoned attempt.
 func (s permitStore) recover(ctx context.Context, lease permitLease, owner string, evidence permitEvidence) (permitLease, error) {
-	if !permitIdentifier(owner) || evidence.Kind != permitUnexposed || strings.TrimSpace(evidence.Reference) == "" {
+	if !permitIdentifier(owner) || evidence.Kind != permitUnexposed || !evidence.matches(lease) {
 		return permitLease{}, errPermitEvidence
 	}
 	err := s.change(ctx, lease, true, func(row effectPermit) (map[string]any, error) {
@@ -327,24 +396,37 @@ func (s permitStore) recover(ctx context.Context, lease permitLease, owner strin
 }
 
 // Release closes the reservation and preserves its original decision for replay.
-// After consume, only a conclusive device result or proof that no delivery can
-// still occur may close it. Callers will supply verifiable references when wired.
-// A transport claim, send acknowledgement, timeout or age is insufficient.
+// The receipt lock serializes release with the handoff claim. Release can fence
+// a pending handoff locally. A finished handoff requires a conclusive device
+// result from the delivery adapter, carrying the identity from that result.
 func (s permitStore) release(ctx context.Context, lease permitLease, evidence permitEvidence) error {
-	if strings.TrimSpace(evidence.Reference) == "" {
-		return errPermitEvidence
-	}
 	return s.change(ctx, lease, false, func(row effectPermit) (map[string]any, error) {
-		if !permitCanRelease(row.State, evidence.Kind) {
+		if !evidence.matches(lease) {
+			return nil, errPermitEvidence
+		}
+		if !permitCanRelease(row, evidence.Kind) {
 			return nil, errPermitState
+		}
+		if evidence.Kind == permitDeviceResult && (row.HandoffRef == "" || evidence.Reference != row.HandoffRef) {
+			return nil, errPermitEvidence
 		}
 		return map[string]any{"state": permitReleased, "evidence_kind": evidence.Kind, "evidence_ref": evidence.Reference}, nil
 	})
 }
 
-func permitCanRelease(state permitDecision, evidence permitEvidenceKind) bool {
-	return (state == permitReserved && evidence == permitUnexposed) ||
-		(state == permitExposed && (evidence == permitDeviceResult || evidence == permitFencedDelivery))
+// newPermitAttempt returns a reference that names one handoff attempt.
+func newPermitAttempt() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "attempt-" + hex.EncodeToString(b[:]), nil
+}
+
+func permitCanRelease(row effectPermit, evidence permitEvidenceKind) bool {
+	return (row.State == permitReserved && evidence == permitUnexposed) ||
+		(row.State == permitExposed && row.HandoffState == permitHandoffPending && evidence == permitFencedDelivery) ||
+		(row.State == permitExposed && row.HandoffState == permitHandoffFinished && evidence == permitDeviceResult)
 }
 
 func (s permitStore) change(ctx context.Context, lease permitLease, live bool, change func(effectPermit) (map[string]any, error)) error {

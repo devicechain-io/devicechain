@@ -357,7 +357,8 @@ if [ "$MODE" = "verify" ]; then
     exit 1
   fi
   printf '%s\n' "$permit_pg_out"
-  for permit_test in Contention Recovery EffectIdentityRace IdentityStorageAndPurge; do
+  for permit_test in Contention Recovery EffectIdentityRace IdentityStorageAndPurge \
+      ConcurrentConsumeSucceedsOnce HandoffFence ReplayAfterDeviceChange; do
     if ! grep -q -- "--- PASS: TestEffectPermitPostgres$permit_test (" <<<"$permit_pg_out"; then
       echo "device-management's effect permit PostgreSQL suite did not pass $permit_test" >&2
       exit 1
