@@ -27,6 +27,5 @@
   "linkSsoStepUpMfaExplain": "请输入密码和身份验证器应用中的验证码以关联账户。",
   "linkSsoPasswordLabel": "密码",
   "linkSsoMfaCodeLabel": "身份验证器验证码",
-  "linkSsoErrorStepUpFailed": "密码或验证码不正确。",
-  "linkSsoErrorUpgradeInProgress": "服务正在升级。请稍后重新尝试关联。"
+  "linkSsoErrorStepUpFailed": "密码或验证码不正确。"
 }
