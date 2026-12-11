@@ -178,16 +178,19 @@ func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, pe
 // its alarm or its source device has since left the selected customer's sight (a device
 // transferred away, a cycle no longer stamped for the customer, a withheld position, a
 // recreated alarm or device under the same token). Its stored facts are not returned, and
-// neither is the digest, which was computed over them.
+// neither is anything else that could carry them: the digest computed over them, and the
+// caller-written rationale and request ID, which may quote a target. Only the fact that
+// something was withheld is said, never how many: a receipt that names fewer alarms than
+// it covers would otherwise misstate what a review would decide.
 type DelegatedAlarmReceipt struct {
 	ID              uint
 	Token           string
-	RequestId       string
+	RequestId       string // empty when any target is withheld
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
-	Terms           delegatedAlarmTerms
-	Digest          string // empty when any target is withheld
-	WithheldTargets int
+	Terms           delegatedAlarmTerms // Rationale empty when any target is withheld
+	Digest          string              // empty when any target is withheld
+	TargetsWithheld bool
 }
 
 // delegatedAlarmVisibleReceipts re-applies the preview's target visibility to stored
@@ -198,8 +201,9 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 	stored := make([]delegatedAlarmTerms, len(rows))
 	var tokens []string
 	for i, row := range rows {
-		if err := json.Unmarshal(row.Terms, &stored[i]); err != nil {
-			return nil, fmt.Errorf("delegated ACK receipt %s: %w", row.Token, err)
+		// The parser's detail may quote a stored target value, so it is not passed on.
+		if json.Unmarshal(row.Terms, &stored[i]) != nil {
+			return nil, fmt.Errorf("delegated ACK receipt %s: stored terms are unreadable", row.Token)
 		}
 		terms := stored[i]
 		if terms.Protocol != delegatedAlarmAckV1 || terms.Tenant != row.TenantId || terms.Tenant != caller.tenant ||
@@ -228,14 +232,16 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 				kept = append(kept, target)
 			}
 		}
-		withheld := len(terms.Targets) - len(kept)
+		withheld := len(kept) != len(terms.Targets)
 		terms.Targets = kept
 		out[i] = DelegatedAlarmReceipt{
-			ID: row.ID, Token: row.Token, RequestId: row.RequestId, CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt,
-			Terms: terms, WithheldTargets: withheld,
+			ID: row.ID, Token: row.Token, CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt,
+			Terms: terms, TargetsWithheld: withheld,
 		}
-		if withheld == 0 {
-			out[i].Digest = row.Digest
+		if withheld {
+			out[i].Terms.Rationale = ""
+		} else {
+			out[i].RequestId, out[i].Digest = row.RequestId, row.Digest
 		}
 	}
 	return out, nil

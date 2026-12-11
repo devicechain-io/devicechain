@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 const delegatedAlarmAckV1 actiongate.Kind = "DELEGATED_ALARM_ACK_V1"
@@ -210,45 +212,56 @@ func (api *Api) visibleDelegatedAlarmChunk(ctx context.Context, caller delegated
 	// the original claims for the alarm position-withholding callback.
 	claims := *caller.claims
 	claims.ScopeAnchors = nil
-	alarms, err := api.AlarmsByToken(auth.WithClaims(ctx, &claims), tokens)
-	if err != nil {
-		return err
-	}
-	stamped := make([]*Alarm, 0, len(alarms))
-	deviceIDs := make([]uint, 0, len(alarms))
-	for _, alarm := range alarms {
-		if alarm.OriginatorType != string(entity.TypeDevice) || alarm.RaisedTime.IsZero() ||
-			!slices.Contains(alarm.ScopeAnchors, stamp) {
-			continue
-		}
-		stamped = append(stamped, alarm)
-		deviceIDs = append(deviceIDs, alarm.OriginatorId)
-	}
-	if len(stamped) == 0 {
-		return nil
-	}
+	alarmCtx := auth.WithClaims(ctx, &claims)
 	// The Device scope rule uses current tracked edges. Narrow it to exactly the
 	// selected customer so a second anchor in the same membership cannot qualify.
 	deviceClaims := *caller.claims
 	deviceClaims.ScopeAnchors = []string{stamp}
-	var devices []Device
-	if err := api.RDB.DB(auth.WithClaims(ctx, &deviceClaims)).Select("id", "token").
-		Where("id IN ?", deviceIDs).Find(&devices).Error; err != nil {
-		return err
-	}
-	deviceTokens := make(map[uint]string, len(devices))
-	for _, device := range devices {
-		deviceTokens[device.ID] = device.Token
-	}
-	for _, alarm := range stamped {
-		deviceToken, owned := deviceTokens[alarm.OriginatorId]
-		if !owned {
-			continue
+	deviceCtx := auth.WithClaims(ctx, &deviceClaims)
+	// Both reads see one snapshot. Otherwise a cycle stamped for the customer and a device
+	// that belonged to it could be observed at two different moments, neither of which made
+	// the target visible.
+	read := func(tx *gorm.DB) error {
+		alarms := make([]*Alarm, 0, len(tokens))
+		if err := rdb.FindByKeys(tx.WithContext(alarmCtx), &alarms, "token", tokens); err != nil {
+			return err
 		}
-		visible[alarm.Token] = delegatedAlarmTarget{
-			AlarmToken: alarm.Token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(), ContributorVersion: alarm.ContributorVersion,
-			DeviceToken: deviceToken, DeviceID: alarm.OriginatorId,
+		stamped := make([]*Alarm, 0, len(alarms))
+		deviceIDs := make([]uint, 0, len(alarms))
+		for _, alarm := range alarms {
+			if alarm.OriginatorType != string(entity.TypeDevice) || alarm.RaisedTime.IsZero() ||
+				!slices.Contains(alarm.ScopeAnchors, stamp) {
+				continue
+			}
+			stamped = append(stamped, alarm)
+			deviceIDs = append(deviceIDs, alarm.OriginatorId)
 		}
+		if len(stamped) == 0 {
+			return nil
+		}
+		var devices []Device
+		if err := tx.WithContext(deviceCtx).Select("id", "token").Where("id IN ?", deviceIDs).Find(&devices).Error; err != nil {
+			return err
+		}
+		deviceTokens := make(map[uint]string, len(devices))
+		for _, device := range devices {
+			deviceTokens[device.ID] = device.Token
+		}
+		for _, alarm := range stamped {
+			deviceToken, owned := deviceTokens[alarm.OriginatorId]
+			if !owned {
+				continue
+			}
+			visible[alarm.Token] = delegatedAlarmTarget{
+				AlarmToken: alarm.Token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(), ContributorVersion: alarm.ContributorVersion,
+				DeviceToken: deviceToken, DeviceID: alarm.OriginatorId,
+			}
+		}
+		return nil
 	}
-	return nil
+	db := api.RDB.DB(alarmCtx)
+	if db.Dialector.Name() != "postgres" {
+		return db.Transaction(read)
+	}
+	return db.Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }

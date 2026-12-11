@@ -436,6 +436,7 @@ func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
 	require.NoError(t, r.api.RDB.DB(r.operator).Create(&second).Error)
 	both := r.req
 	both.AlarmTokens = []string{r.alarm.Token, second.Token}
+	both.Rationale = "pump alarm-one and valve alarm-two are a planned outage"
 	submitted := r.submit(t, both, "visibility")
 
 	read := func() (*DelegatedAlarmReceipt, DelegatedAlarmReceipt) {
@@ -458,8 +459,10 @@ func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
 	}
 	whole, _ := read()
 	require.Equal(t, []string{r.alarm.Token, second.Token}, tokens(whole))
-	require.Zero(t, whole.WithheldTargets)
+	require.False(t, whole.TargetsWithheld)
 	require.Equal(t, submitted.Digest, whole.Digest)
+	require.Equal(t, "visibility", whole.RequestId)
+	require.Equal(t, both.Rationale, whole.Terms.Rationale)
 	require.Equal(t, "acme", whole.Terms.Customer)
 
 	// The pump moves to Globex alone: its alarm keeps the historical Acme stamp, but the
@@ -467,11 +470,13 @@ func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
 	require.NoError(t, r.api.RDB.DB(r.operator).Where("token = ?", "acme-edge").Delete(&EntityRelationship{}).Error)
 	moved, _ := read()
 	require.Equal(t, []string{second.Token}, tokens(moved))
-	require.Equal(t, 1, moved.WithheldTargets)
+	require.True(t, moved.TargetsWithheld)
 	require.Empty(t, moved.Digest, "the digest covers a withheld target")
+	require.Empty(t, moved.RequestId, "the request ID may quote a withheld target")
+	require.Empty(t, moved.Terms.Rationale, "the rationale may quote a withheld target")
 	seedEdge(t, r.api, r.operator, "tenant", "acme-edge-back", r.device, r.relType, "customer", "acme")
 	whole, _ = read()
-	require.Zero(t, whole.WithheldTargets)
+	require.False(t, whole.TargetsWithheld)
 
 	setAlarm := func(id uint, column string, value any) {
 		t.Helper()
@@ -494,7 +499,7 @@ func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
 	require.NoError(t, r.api.RDB.DB(r.operator).Create(&recreated).Error)
 	replaced, _ := read()
 	require.Equal(t, []string{r.alarm.Token}, tokens(replaced))
-	require.Equal(t, 1, replaced.WithheldTargets)
+	require.True(t, replaced.TargetsWithheld)
 
 	// Losing the selected customer's anchor refuses the read outright.
 	claims, _ := auth.ClaimsFromContext(r.ctx)
