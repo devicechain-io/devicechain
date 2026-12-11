@@ -945,3 +945,30 @@ func TestThePrecheckRefusesBeforeAnythingMovesAndAReadOnlyRunOpensNoSession(t *t
 		t.Errorf("a rehearsal does not say what the real run checks:\n%s", out)
 	}
 }
+
+// 🔴 NO SESSION BEFORE THE LOCK. A session on the shared store converges the provisioner role first
+// (a CREATE or ALTER ROLE as the database superuser), so the disable's login check is asked only
+// once the lock is held: the precheck that runs before it opens none, whether or not it is a
+// rehearsal, and Upgrade asks the login half after taking the lock.
+func TestTheDisablePrecheckBeforeTheLockOpensNoSessionAndTheLoginHalfFollowsTheLock(t *testing.T) {
+	savedLogin := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = savedLogin })
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+		t.Error("a session was opened before the cluster lock was held")
+		return nil
+	}
+	st := cleanupState()
+	st.DryRun = false
+	captureStdout(t, func() {
+		if err := precheckAreaRemoval(t.Context(), fake.NewSimpleClientset(), st); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	upgrade, _ := upgradeFuncDecl(t)
+	pos := disableCallPositions(t, upgrade)
+	if len(pos["takeUpgradeClaim"]) != 1 || len(pos["precheckAreaRemovalLogin"]) != 1 ||
+		pos["takeUpgradeClaim"][0] > pos["precheckAreaRemovalLogin"][0] {
+		t.Errorf("Upgrade does not ask the disable's login check after taking the lock: %v", pos)
+	}
+}
