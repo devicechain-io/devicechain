@@ -575,8 +575,8 @@ func (j *Journal) dropGroup(rows []Row) {
 }
 
 // nextRetry is how long to wait before retrying pending: retryDelay with jitter, so replicas
-// contending for one tenant's lock do not retry in step, and never past the earliest deadline,
-// so a group is dropped when its budget ends rather than at the next poll.
+// contending for one tenant's lock do not retry in step. The earliest deadline caps the wait
+// so the last lock probe can run as soon as the group's budget ends.
 func nextRetry(pending []pendingGroup, now time.Time) time.Duration {
 	wait := retryDelay/2 + rand.N(retryDelay)
 	for _, p := range pending {
@@ -585,14 +585,22 @@ func nextRetry(pending []pendingGroup, now time.Time) time.Duration {
 	return wait
 }
 
-// retryPending gives each pending group one more append within its own deadline, dropping the
-// groups whose deadline has passed, and returns those still contended.
+// retryPending gives each pending group one more append and returns those still contended.
 func (j *Journal) retryPending(ctx context.Context, pending []pendingGroup) []pendingGroup {
-	now := time.Now()
 	var still []pendingGroup
 	for _, p := range pending {
-		if ctx.Err() != nil || !now.Before(p.deadline) {
+		if ctx.Err() != nil {
 			j.dropGroup(p.rows)
+			continue
+		}
+		if !time.Now().Before(p.deadline) {
+			// The last poll may have missed a release just before the deadline. Give one
+			// append a short, fixed grace period to reach the nonblocking capacity lock.
+			attemptCtx, cancel := context.WithDeadline(core.WithTenant(ctx, p.tenant), p.deadline.Add(retryDelay))
+			if attemptCtx.Err() != nil || j.append(attemptCtx, p.tenant, p.rows) != nil {
+				j.dropGroup(p.rows)
+			}
+			cancel()
 			continue
 		}
 		attemptCtx, cancel := context.WithDeadline(ctx, p.deadline)
@@ -735,6 +743,13 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 				return err
 			}
 			if count+int64(len(eligible)) > j.maxRows {
+				var err error
+				eligible, err = newReceipts(tx, tenant, eligible)
+				if err != nil {
+					return err
+				}
+			}
+			if len(eligible) > 0 && count+int64(len(eligible)) > j.maxRows {
 				if err := prune(tx.Where("tenant_id = ?", tenant), now); err != nil {
 					return err
 				}
@@ -753,6 +768,40 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&eligible).Error
 	})
+}
+
+type receiptKey struct {
+	Stage    Stage
+	EffectID string
+	Attempt  int64
+	Point    string
+}
+
+// newReceipts filters stored keys and repeated keys in the batch, keeping the first
+// new receipt for each key in the original order. The caller holds the tenant capacity lock.
+func newReceipts(tx *gorm.DB, tenant string, rows []Row) ([]Row, error) {
+	keys := make([][]any, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, []any{row.Stage, row.EffectID, row.Attempt, row.Point})
+	}
+	var stored []receiptKey
+	if err := tx.Model(&Row{}).Select("stage", "effect_id", "attempt", "point").Where("tenant_id = ?", tenant).
+		Where("(stage, effect_id, attempt, point) IN ?", keys).Find(&stored).Error; err != nil {
+		return nil, err
+	}
+	seen := make(map[receiptKey]bool, len(rows))
+	for _, key := range stored {
+		seen[key] = true
+	}
+	fresh := rows[:0]
+	for _, row := range rows {
+		key := receiptKey{row.Stage, row.EffectID, row.Attempt, row.Point}
+		if !seen[key] {
+			seen[key] = true
+			fresh = append(fresh, row)
+		}
+	}
+	return fresh, nil
 }
 
 // A completed purge is the durable incarnation boundary for reuse of a token.
