@@ -163,17 +163,7 @@ func (m *Manager) ssoLinkCookieSecure() bool {
 }
 
 // linkBrowserBound is whether a link state's return arrived in the browser that began it.
-//
-// 🔴 COEXISTENCE SHIM -- REMOVE IN v1.16. A "link" state was written by a release that did not
-// bind links (v1.14 and earlier), whose pods share the state bucket during a rolling upgrade;
-// it is completed as that release would have completed it (finishLink still refuses it for an
-// invitation password, which was never stepped up). This release writes only ssoKindBoundLink,
-// so the window closes SsoStateTTL after the last older pod stops serving beginSsoLink. v1.16
-// refuses a "link" state.
 func linkBrowserBound(st ssoState, browserSecret string) bool {
-	if st.Kind == ssoKindLink {
-		return true
-	}
 	return st.CodeChallenge != "" && browserSecret != "" && verifyPKCE(browserSecret, st.CodeChallenge)
 }
 
@@ -520,8 +510,7 @@ func (m *Manager) finishLink(ctx context.Context, conn *iam.IdpConnection, st ss
 		return finish(SsoOutcomeRefusedSystemRole, c.Email, nil)
 	}
 	// An invitation password links only after the step-up at the begin, judged on the identity
-	// as it is NOW: a begin without one (a release that did not ask for it, or an identity whose
-	// password came from an invitation meanwhile) links nothing.
+	// as it is NOW: the password may have come from an invitation since the link began.
 	if id.PasswordFromInvitation && !st.StepUp {
 		return finish(SsoOutcomeRefusedLinkStepUp, c.Email, nil)
 	}
