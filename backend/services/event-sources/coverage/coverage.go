@@ -201,8 +201,20 @@ func New(client *rc.Client, tenants Tenants, routes []rc.Route) *Hooks {
 
 // NewWithLedger is New over any Ledger. It never returns nil: pass a ledger only when there is
 // one (a nil *replaycoverage.Client in a Ledger is not a nil Ledger; use New for that).
-func NewWithLedger(ledger Ledger, tenants Tenants, routes []rc.Route) *Hooks {
-	return newHooks(ledger, tenants, routes)
+func NewWithLedger(ledger Ledger, tenants Tenants, routes []rc.Route, opts ...Option) *Hooks {
+	h := newHooks(ledger, tenants, routes)
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// Option customizes the hooks before any census runs.
+type Option func(*Hooks)
+
+// WithClock sets the clock used to age the last confirmed census.
+func WithClock(now func() time.Time) Option {
+	return func(h *Hooks) { h.now = now }
 }
 
 // clock is the wall clock with its monotonic reading stripped. The lease is the ledger's, counted

@@ -273,7 +273,7 @@ if [ "$MODE" = "verify" ]; then
       go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 1 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 14 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 41 19 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 41 22 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1

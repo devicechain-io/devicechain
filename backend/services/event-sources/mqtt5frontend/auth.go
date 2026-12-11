@@ -24,11 +24,12 @@ var ErrNotAuthorized = errors.New("not authorized")
 
 // Grant is what an authenticated connection may do: the subject patterns of its signed user JWT.
 type Grant struct {
-	Tenant      string
-	Pub         []string
-	Sub         []string
-	Expires     time.Time
-	SuffixLimit int
+	Tenant            string
+	TenantIncarnation time.Time // required for QoS 1; the current door leaves it unset
+	Pub               []string
+	Sub               []string
+	Expires           time.Time
+	SuffixLimit       int
 }
 
 // Authorizer decides a CONNECT.

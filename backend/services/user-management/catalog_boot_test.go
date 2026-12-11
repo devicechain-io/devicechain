@@ -6,6 +6,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/url"
 	"strconv"
 	"testing"
@@ -27,6 +30,51 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
+
+// Keep the initializer wiring checked in the default suite, where there is no Postgres.
+// The integration suite also runs the initializer and checks the store on the live manager.
+func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	require.NoError(t, err)
+	selector := func(e ast.Expr, receiver, member string) bool {
+		s, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		id, ok := s.X.(*ast.Ident)
+		return ok && id.Name == receiver && s.Sel.Name == member
+	}
+	var wrapper *ast.Object
+	var initialized bool
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "afterMicroserviceInitialized" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Rhs) == 1 && len(n.Lhs) == 2 {
+					call, isCall := n.Rhs[0].(*ast.CallExpr)
+					out, isIdent := n.Lhs[0].(*ast.Ident)
+					if isCall && isIdent && selector(call.Fun, "NatsManager", "KeyValueLeaderReads") {
+						require.True(t, selector(call.Args[0], "identity", "RefreshBucket"))
+						wrapper = out.Obj
+					}
+				}
+			case *ast.CallExpr:
+				if selector(n.Fun, "IdentityManager", "Initialize") {
+					store, ok := n.Args[1].(*ast.Ident)
+					require.True(t, ok && wrapper != nil && store.Obj == wrapper,
+						"the production initializer must pass the wrapped refresh store to identity")
+					initialized = true
+				}
+			}
+			return true
+		})
+	}
+	require.True(t, initialized, "the production initializer did not initialize identity")
+}
 
 func startCatalogBootNats(t *testing.T) (string, uint32) {
 	t.Helper()

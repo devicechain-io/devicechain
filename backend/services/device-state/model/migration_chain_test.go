@@ -91,15 +91,17 @@ func TestInactivityAlarmSyncRetriesBoundedBatches(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	// Let trigger installation succeed. The backfill must set a transaction-local
-	// timeout before each attempt. Simulate two transient errors and a fatal one.
+	// Let trigger installation and the first batch succeed. Simulate two transient
+	// errors and a fatal one while opening the following batches.
 	fatal := errors.New("fatal backfill error")
-	results := []error{nil, &pgconn.PgError{Code: "55P03"}, &pgconn.PgError{Code: "40P01"}, fatal}
+	results := []error{nil, nil, &pgconn.PgError{Code: "55P03"}, &pgconn.PgError{Code: "40P01"}, fatal}
 	attempts := 0
+	var timeoutTx *sql.Tx
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:alarm_sync", func(tx *gorm.DB) {
 		switch tx.Statement.SQL.String() {
 		case `SET LOCAL lock_timeout = '5s'`:
 			require.IsType(t, (*sql.Tx)(nil), tx.Statement.ConnPool)
+			timeoutTx = tx.Statement.ConnPool.(*sql.Tx)
 			require.Less(t, attempts, len(results))
 			_ = tx.AddError(results[attempts])
 			attempts++
@@ -110,6 +112,12 @@ func TestInactivityAlarmSyncRetriesBoundedBatches(t *testing.T) {
 		}
 		tx.Statement.SQL.Reset()
 		tx.Statement.SQL.WriteString("SELECT 1")
+	}))
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:alarm_sync", func(tx *gorm.DB) {
+		require.Same(t, timeoutTx, tx.Statement.ConnPool, "the batch needs its own transaction-local timeout")
+		require.Contains(t, tx.Statement.SQL.String(), "WITH candidates AS MATERIALIZED")
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString("SELECT 1 WHERE ? = -1")
 	}))
 
 	require.ErrorIs(t, newInactivityAlarmTimeSync(5, 0).Migrate(db), fatal)
