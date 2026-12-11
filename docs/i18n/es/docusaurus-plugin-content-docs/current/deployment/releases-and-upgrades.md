@@ -240,8 +240,8 @@ correspondiéndole a usted reproducirlas, como hasta ahora.
 <a id="zero-downtime-upgrades"></a>
 
 :::caution Dos cosas más para una instalación solo con el chart
-- **Con `instance.existingSecret`, cree usted mismo cualquier copia de `instance.configMountSecret`.** El chart no la prepara, y `dcctl upgrade` no se aplica a una instalación solo con el chart. Deje el valor vacío salvo que haya creado una copia versionada llamada `dci-<instance.id>-config-mount-` seguida de 16 caracteres hexadecimales en minúscula.
-- **Elimine `DC_POD_UID`, y `DC_REPLAY_WRITER_ROLLOUT` de event-management, de `extraEnv` antes de actualizar.** El chart establece ambas por sí mismo, y una versión que establezca cualquiera de ellas no se renderiza y nombra la entrada.
+- **Con `instance.existingSecret`, crea tú mismo cualquier copia de `instance.configMountSecret`.** El chart no la prepara, y `dcctl upgrade` no se aplica a una instalación solo con el chart. Deja el valor vacío salvo que hayas creado una copia versionada llamada `dci-<instance.id>-config-mount-` seguida de 16 caracteres hexadecimales en minúscula.
+- **Elimina `DC_POD_UID`, y `DC_REPLAY_WRITER_ROLLOUT` de event-management, de `extraEnv` antes de actualizar.** El chart establece ambas por sí mismo, y una versión que establezca cualquiera de ellas no se renderiza y nombra la entrada.
 :::
 
 ## Actualizaciones progresivas {#rolling-upgrades}
@@ -877,7 +877,7 @@ Estas notas son de la versión en desarrollo y crecen hasta su publicación.
   puertos públicos, de operaciones y de `extraPorts` siguen abiertos como antes; una entrada
   `extraPorts` personalizada para el puerto TCP 8082 admite cualquier origen en ese puerto.
 - **Active los enlaces públicos de paneles después de la actualización, para tenants concretos.**
-  Los enlaces están desactivados por defecto. Actívelos solo cuando la actualización a v1.14 haya
+  Los enlaces están desactivados por defecto. Actívalos solo cuando la actualización a v1.14 haya
   terminado en todos los pods, no en la misma actualización, porque un pod v1.13 de
   dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces
   sin avisar. Después actívelos para tenants concretos: con `dcctl`, defina
