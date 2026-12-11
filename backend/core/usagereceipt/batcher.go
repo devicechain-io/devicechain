@@ -43,6 +43,14 @@ const (
 	LostTenantPurged = "tenant_purged"
 )
 
+// LossReasons is every reason a Batcher counts a receipt lost under: the whole label set of
+// a service's receipts-lost counter. A reader that certifies usage as complete for a period
+// must have seen every one of them, each at zero for that period; a reason it was not told
+// about is a loss it cannot rule out. Add a new reason here as well as above.
+func LossReasons() []string {
+	return []string{LostQueueFull, LostWriteFailed, LostTenantPurged}
+}
+
 const (
 	// BatchMax caps one batch, and so one write: a write starts as soon as this many receipts
 	// are pending, and never carries more. Every tenant's share of a batch is therefore one

@@ -19,11 +19,44 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // These run the event-scope version triggers on a real server (the migration chain, as
 // newPostgresRdbManager runs it). DC_IT_PGHOST, DC_IT_PGPORT, DC_IT_PGUSER and
 // DC_IT_PGPASSWORD select it (defaults localhost:5432, postgres/postgres).
+
+func TestCurrentDeviceTokensReadsEachTenantsScopeVersionOnPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	prefix := fmt.Sprintf("scope-lookup-%d", time.Now().UnixNano())
+	tenants := []struct {
+		name, version string
+		deviceID      uint
+	}{
+		{name: prefix + "-a", version: "version-a"},
+		{name: prefix + "-b", version: "version-b"},
+	}
+	for i := range tenants {
+		tenant := &tenants[i]
+		ctx := core.WithTenant(t.Context(), tenant.name)
+		_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
+		require.NoError(t, err)
+		device, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev", DeviceTypeToken: "sensor"})
+		require.NoError(t, err)
+		tenant.deviceID = device.ID
+		require.NoError(t, api.RDB.Database.Exec(`INSERT INTO "device-management".event_scope_versions
+			(tenant_id, version) VALUES (?, ?)`, tenant.name, tenant.version).Error)
+	}
+	ids := []uint{tenants[0].deviceID, tenants[1].deviceID}
+	for _, tenant := range tenants {
+		ctx := core.WithTenant(t.Context(), tenant.name)
+		tokens, err := api.CurrentDeviceTokens(ctx, tenant.name, ids)
+		require.NoError(t, err, "lookup for %s", tenant.name)
+		require.Equal(t, map[uint]CurrentDeviceToken{
+			tenant.deviceID: {Token: "dev", ScopeVersion: tenant.version},
+		}, tokens)
+	}
+}
 
 type scopeGraph struct {
 	tenant                      string

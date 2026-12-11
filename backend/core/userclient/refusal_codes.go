@@ -186,6 +186,7 @@ var knownRefusalCodes = map[string]bool{
 	"QUERY_TOO_COSTLY":                                 true,
 	"QUOTA_EXCEEDED":                                   true,
 	"RATE_LIMITED":                                     true,
+	"READINESS_EVIDENCE_UNAVAILABLE":                   true,
 	"READ_ONLY":                                        true,
 	"REFERENCE_VIOLATION":                              true,
 	"REJECTED":                                         true,

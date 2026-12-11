@@ -25,12 +25,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/deadletters"
 	"github.com/devicechain-io/dc-user-management/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/placement"
 	"github.com/devicechain-io/dc-user-management/purge"
 	"github.com/devicechain-io/dc-user-management/schema"
@@ -626,6 +628,12 @@ func registerAdminHandler() {
 	adminProviders := map[gqlcore.ContextKey]interface{}{
 		graphql.ContextAdminKey:    AdminService,
 		graphql.ContextAdminSsoKey: IdentityManager,
+	}
+	if Microservice.FunctionalArea != "" {
+		infra := Microservice.InstanceConfiguration.Infrastructure
+		peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
+		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(peers.Client(auth.TenantRead),
+			claimreadiness.InClusterInventory(Microservice.InstanceId), infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint())
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }

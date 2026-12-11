@@ -201,7 +201,7 @@ func TestPlanCorrelationFansPerAnchor(t *testing.T) {
 		Name:       "many in area",
 		Type:       rules.TypeCorrelation,
 		AnchorType: "area",
-		When:       rules.Condition{CEL: `anchors["area"] == "zone-b"`},
+		When:       rules.Condition{CEL: `anchors["area"] == "zone-b" && "gateway" in anchors && anchors["gateway"] == "gw-1"`},
 		Count:      3,
 		Window:     rules.Duration(5 * time.Minute),
 	}
@@ -214,6 +214,9 @@ func TestPlanCorrelationFansPerAnchor(t *testing.T) {
 		{AnchorType: "gateway", AnchorToken: "gw-1"},
 	}
 	res := planEv(reg, 1, "acme", ev)
+	if res.EvalErrors != 0 {
+		t.Fatalf("correlation anchor evaluation reported %d errors", res.EvalErrors)
+	}
 	if len(res.Events) != 2 {
 		t.Fatalf("correlation should fan one event per matching anchor (2); got %d", len(res.Events))
 	}

@@ -300,6 +300,22 @@ func hydrateUpgradeState(
 	return st, nil
 }
 
+type upgradeDeclarationInputs struct {
+	imageRegistry string
+	imageVersion  string
+	profile       string
+	extraAreas    []string
+}
+
+func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
+	return &upgradeDeclarationInputs{
+		imageRegistry: spec.ImageRegistry,
+		imageVersion:  spec.ImageVersion,
+		profile:       spec.Profile,
+		extraAreas:    slices.Clone(spec.ExtraFunctionalAreas),
+	}
+}
+
 // applyUpgradeDeclaration settles everything an upgrade takes from the declaration,
 // separated from the cluster reads around it so the assembly can be exercised without
 // one — which is what lets a test render the chart from these values and let the
@@ -364,8 +380,6 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 		return fmt.Errorf("%s an area on instance %q keeps the images it runs (%s:%s); "+
 			"moving them is `dcctl upgrade`", opts.areaChangeGerund(), opts.Instance, installflow.RedactURL(inst.Spec.ImageRegistry), inst.Spec.ImageVersion)
 	}
-	st.ImageRegistryFromDeclaration = opts.ImageRegistry == ""
-	st.ImageVersionFromDeclaration = opts.ImageVersion == ""
 	if opts.ImageRegistry != "" {
 		st.ImageRegistry = opts.ImageRegistry
 	}
@@ -528,6 +542,7 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// different instance — it failed to render at all, several minutes in, with a
 	// schema error naming a value the operator never typed.
 	st.Values["ingressHost"] = ingressHostFor(st)
+	st.upgradeInputs = upgradeInputsFrom(inst.Spec)
 	return nil
 }
 

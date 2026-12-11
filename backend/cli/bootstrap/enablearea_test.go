@@ -78,9 +78,10 @@ func TestEnablingAnAreaDeploysItAlongsideTheProfile(t *testing.T) {
 // recording it would have it pruned by the next `dcctl upgrade` — Helm deletes what
 // leaves the manifest. Written as the two-run sequence, as the version's own test is.
 func TestAnEnabledAreaSurvivesTheNextUpgrade(t *testing.T) {
-	dyn := declaring(t, atVersion(t, "ghcr.io/devicechain-io", "v1.2.0"))
+	before := atVersion(t, "ghcr.io/devicechain-io", "v1.2.0")
+	dyn := declaring(t, before)
 
-	first := upgradingTo("ghcr.io/devicechain-io", "v1.2.0")
+	first := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.2.0")
 	first.EnableAreas = []string{"update-management"}
 	first.AreaChange = &AreaChange{Requested: first.EnableAreas, Added: first.EnableAreas}
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", first); err != nil {
@@ -110,7 +111,7 @@ func TestAPlainUpgradeLeavesTheDeclaredAreasAlone(t *testing.T) {
 	before.Spec.ExtraFunctionalAreas = []string{"lwm2m-ingest"}
 	dyn := declaring(t, before)
 
-	st := upgradingTo("ghcr.io/devicechain-io", "v1.3.0") // EnableAreas deliberately empty
+	st := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.3.0") // EnableAreas deliberately empty
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestAnEnableAreaWithNothingNewWritesNothing(t *testing.T) {
 	dyn := declaring(t, before)
 	at := readBack(t, dyn, "prod").Annotations[dcv1beta1.AnnotationLastAppliedAt]
 
-	st := upgradingTo("ghcr.io/devicechain-io", "v1.2.0")
+	st := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.2.0")
 	st.EnableAreas = []string{"mcp"}
 	st.AreaChange = &AreaChange{Requested: []string{"mcp"}}
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {

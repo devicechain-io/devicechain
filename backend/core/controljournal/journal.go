@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -159,6 +160,11 @@ type Journal struct {
 	policyMu     sync.Mutex
 	policyNext   map[policyCapture]time.Time
 	policyWG     sync.WaitGroup
+
+	// readinessBusy and readinessNext admit one readiness evidence read at a
+	// time (admitReadiness).
+	readinessBusy atomic.Bool
+	readinessNext atomic.Int64
 
 	mu     sync.RWMutex
 	closed bool
