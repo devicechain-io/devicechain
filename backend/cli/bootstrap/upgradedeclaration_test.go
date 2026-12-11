@@ -267,3 +267,85 @@ func TestAVanishedDeclarationIsRefusedRatherThanRecreated(t *testing.T) {
 		t.Error("a declaration was created for an instance that had none")
 	}
 }
+
+// raceOnce runs recordUpgradedVersion against a declaration whose first GET returns the
+// state the plan was made from, while a concurrent edit has already landed: the first
+// write conflicts and the retry reads the edit.
+func raceOnce(t *testing.T, st *State, start []string, edit func(*dcv1beta1.Instance)) *dcv1beta1.Instance {
+	t.Helper()
+	base := atVersion(t, "localhost:5000", "v1.15.0")
+	base.Spec.ExtraFunctionalAreas = start
+	before, err := instanceToUnstructured(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.SetResourceVersion("10")
+	edited := base.DeepCopy()
+	edit(edited)
+	concurrent, err := instanceToUnstructured(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrent.SetResourceVersion("11")
+	dyn := declarationClient(before)
+	firstRead := true
+	dyn.PrependReactor("get", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if !firstRead {
+			return false, nil, nil
+		}
+		firstRead = false
+		if err := dyn.Tracker().Update(instanceGVR, concurrent, ""); err != nil {
+			t.Fatal(err)
+		}
+		return true, before.DeepCopy(), nil
+	})
+	dyn.PrependReactor("update", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetResourceVersion() != "11" {
+			return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("stale resourceVersion"))
+		}
+		return false, nil, nil
+	})
+	st.InstanceUID = string(before.GetUID())
+	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
+		t.Fatal(err)
+	}
+	return readBack(t, dyn, "prod")
+}
+
+func TestAnAreaChangeRetryKeepsAreasAddedConcurrently(t *testing.T) {
+	st := upgradingTo("localhost:5000", "v1.15.0")
+	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
+	st.AreaChange = &AreaChange{Requested: []string{"sparkplug-ingest"}, Added: []string{"sparkplug-ingest"}}
+	st.EnableAreas = []string{"sparkplug-ingest"}
+	after := raceOnce(t, st, nil, func(i *dcv1beta1.Instance) { i.Spec.ExtraFunctionalAreas = []string{"lwm2m-ingest"} })
+	if !slices.Equal(after.Spec.ExtraFunctionalAreas, []string{"lwm2m-ingest", "sparkplug-ingest"}) {
+		t.Fatalf("areas = %v, want the concurrent area and the added one", after.Spec.ExtraFunctionalAreas)
+	}
+}
+
+func TestAnAreaRemovalRetryKeepsAreasAddedConcurrently(t *testing.T) {
+	st := upgradingTo("localhost:5000", "v1.15.0")
+	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
+	st.AreaChange = &AreaChange{Requested: []string{"sparkplug-ingest"}, Removed: "sparkplug-ingest"}
+	st.EnableAreas = nil
+	// The planned declaration carried sparkplug-ingest; the concurrent edit also added lwm2m-ingest.
+	after := raceOnce(t, st, []string{"sparkplug-ingest"}, func(i *dcv1beta1.Instance) {
+		i.Spec.ExtraFunctionalAreas = []string{"sparkplug-ingest", "lwm2m-ingest"}
+	})
+	if !slices.Equal(after.Spec.ExtraFunctionalAreas, []string{"lwm2m-ingest"}) {
+		t.Fatalf("areas = %v, want only the concurrently added one", after.Spec.ExtraFunctionalAreas)
+	}
+}
+
+func TestAFlaglessUpgradeRetryKeepsAConcurrentImageEdit(t *testing.T) {
+	st := upgradingTo("localhost:5000", "v1.15.0")
+	st.ImageRegistryFromDeclaration, st.ImageVersionFromDeclaration = true, true
+	st.BrokerMaxConnectionsChange, st.BrokerMaxConnections = true, 500
+	after := raceOnce(t, st, nil, func(i *dcv1beta1.Instance) {
+		i.Spec.ImageRegistry, i.Spec.ImageVersion = "registry.example/dc", "v1.15.1"
+	})
+	if after.Spec.ImageRegistry != "registry.example/dc" || after.Spec.ImageVersion != "v1.15.1" || after.Spec.BrokerMaxConnections != 500 {
+		t.Fatalf("got image %s:%s, brokerMaxConnections %d; want the concurrent image kept and the change written",
+			after.Spec.ImageRegistry, after.Spec.ImageVersion, after.Spec.BrokerMaxConnections)
+	}
+}
