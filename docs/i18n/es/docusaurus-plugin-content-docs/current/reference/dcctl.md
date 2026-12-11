@@ -2282,11 +2282,11 @@ Preview. En esta versión se instala y verifica el ejecutor. La ejecución de op
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
+Approve this dcctl's release for Bootstrap and Upgrade (Preview)
 
 ### Synopsis
 
@@ -5292,11 +5292,11 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - Exportar el uso diario de eventos por tenant en CSV o JSON
+* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
 
 ## dcctl usage export {#dcctl-usage-export}
 
-Exportar el uso diario de eventos por tenant en CSV o JSON
+Export daily tenant event usage as CSV or JSON
 
 ### Synopsis
 

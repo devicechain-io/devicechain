@@ -2282,11 +2282,11 @@ Preview。此版本会安装并验证执行器，暂不支持执行操作。
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - 批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
+Approve this dcctl's release for Bootstrap and Upgrade (Preview)
 
 ### Synopsis
 
@@ -5292,11 +5292,11 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - 以 CSV 或 JSON 格式导出租户的每日事件用量
+* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
 
 ## dcctl usage export {#dcctl-usage-export}
 
-以 CSV 或 JSON 格式导出租户的每日事件用量
+Export daily tenant event usage as CSV or JSON
 
 ### Synopsis
 
