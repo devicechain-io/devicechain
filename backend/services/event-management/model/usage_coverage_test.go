@@ -464,3 +464,23 @@ func TestANewGenerationKeepsEarlierCertificates(t *testing.T) {
 		require.NotNil(t, read, "day %s lost its certificate", d)
 	}
 }
+
+// TestALossInAnOverlappingGenerationWithdrawsTheDay pins that a day sealed whole
+// by one generation is still withdrawn when another generation covering the same
+// hours records a loss for one of them.
+func TestALossInAnOverlappingGenerationWithdrawsTheDay(t *testing.T) {
+	api, ctx, first, day := usageFixture(t)
+	cut := day.Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, first, []string{"http"}, usageCuts(cut, "http"), cut))
+	second := first
+	second.Generation = "zz-with-mqtt"
+	require.NoError(t, api.StartUsageCoverage(ctx, second, []string{"http", "mqtt"}, usageCuts(cut, "http", "mqtt"), cut))
+	sealUsageDay(t, api, ctx, first, day, "http")
+	read, err := api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.NotNil(t, read, "the control: the first generation certifies the day")
+	require.NoError(t, api.ReportUsageReceiptLoss(ctx, second, day.Add(7*time.Hour), "mqtt", usagereceipt.LostQueueFull, 1))
+	read, err = api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, read, "a loss in an overlapping generation was masked")
+}

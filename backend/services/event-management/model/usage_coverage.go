@@ -180,6 +180,12 @@ func (a *Api) StartUsageCoverage(ctx context.Context, key UsageCoverageKey, inve
 // the completion of the erasure that released its token, or the zero time for a
 // first incarnation. A key whose epoch is not the token's newest completed
 // erasure has no incarnation here.
+//
+// 🔴 PRECONDITION FOR ACTIVATION. This is the area's fence lift, which the purge
+// coordinator stamps just BEFORE it releases the token; a crash between the two
+// leaves a gap in which no successor exists yet. This area cannot see the
+// release, so a caller that wires coverage must take its cutover from the
+// successor's own creation (after the release), never from an earlier instant.
 func usageIncarnationBegan(tx *gorm.DB, key UsageCoverageKey) (time.Time, error) {
 	if key.Epoch.IsZero() {
 		return time.Time{}, nil
@@ -533,8 +539,11 @@ func (a *Api) ReadUsageCertificate(ctx context.Context, day time.Time) (*UsageCe
 		if err != nil {
 			return err
 		}
-		// One generation must seal the whole day on its own; generations are
-		// tried in name order so the answer does not depend on row order.
+		// One generation must seal the whole day on its own, and no generation
+		// may hold a withdrawn seal for any hour of it: generations can overlap,
+		// and a loss recorded against one is a loss for the day whichever other
+		// generation also sealed it. Generations are tried in name order so the
+		// answer does not depend on row order.
 		var generations []tenantUsageCoverageGeneration
 		if err := tx.Where("epoch = ?", epoch).Order("generation").Find(&generations).Error; err != nil {
 			return err
@@ -551,19 +560,17 @@ func (a *Api) ReadUsageCertificate(ctx context.Context, day time.Time) (*UsageCe
 				Select("hour", "sources").Order("hour").Find(&hours).Error; err != nil {
 				return err
 			}
-			if len(hours) != 24 {
-				continue
-			}
-			whole := true
+			whole := len(hours) == 24
 			for i, hour := range hours {
-				if !hour.Hour.Equal(day.Add(time.Duration(i)*time.Hour)) || !usageSealHolds(inventory, hour.Sources) {
+				if !usageSealHolds(inventory, hour.Sources) {
+					return nil // a withdrawn hour withdraws the day in every generation
+				}
+				if !hour.Hour.Equal(day.Add(time.Duration(i) * time.Hour)) {
 					whole = false
-					break
 				}
 			}
-			if whole {
+			if whole && key.Generation == "" {
 				key = candidate
-				break
 			}
 		}
 		if key.Generation == "" {
