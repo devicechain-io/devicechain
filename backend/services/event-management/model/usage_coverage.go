@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -65,16 +67,22 @@ type UsageSourcePosition struct {
 
 // UsageSourceHour is a final source watermark for the named generation and
 // half-open UTC hour. Accepted counts distinct durable receipt IDs observed at
-// admission. ReceiptsLost is the sum of loss counter deltas across all writers
-// of the source during that hour. A missing, discontinuous or reset counter
-// yields nil. A best-effort receipt count alone supplies neither observation.
+// admission. A best-effort receipt count alone supplies neither observation.
+//
+// ReceiptsLost is the hour's receipts-lost counter, by reason: for each reason
+// in usagereceipt.LossReasons (queue_full, write_failed, tenant_purged), the sum
+// of that reason's counter deltas across all writers of the source during the
+// hour. A missing, discontinuous or reset counter is not reported, and a reason
+// not reported is unknown. The hour is sealed only when every reason is reported
+// and every one is zero, so a day with any receipt loss, or with loss that was
+// never observed, is never certified complete.
 type UsageSourceHour struct {
 	ClosedThrough time.Time // exclusive endpoint of the hour this source fenced
 	Accepted      *int64
 	// ReceiptDigest is SHA-256 over the distinct receipt IDs in byte order,
 	// each prefixed by its big-endian uint64 byte length (see writeField).
 	ReceiptDigest [sha256.Size]byte
-	ReceiptsLost  *int64
+	ReceiptsLost  map[string]int64
 }
 
 type tenantUsageCoverageGeneration struct {
@@ -344,8 +352,11 @@ func (a *Api) SealUsageHour(ctx context.Context, key UsageCoverageKey, hour time
 }
 
 func checkUsageSourceHour(tx *gorm.DB, key UsageCoverageKey, hour time.Time, source string, mark UsageSourceHour) error {
-	if !mark.ClosedThrough.Equal(hour.Add(time.Hour)) || mark.Accepted == nil || mark.ReceiptsLost == nil || *mark.ReceiptsLost != 0 {
+	if !mark.ClosedThrough.Equal(hour.Add(time.Hour)) || mark.Accepted == nil {
 		return ErrUsageCoverage
+	}
+	if err := checkUsageReceiptLoss(mark.ReceiptsLost); err != nil {
+		return err
 	}
 	rows, err := coverageRows(tx, key).Model(&tenantUsageCoverageReceipt{}).
 		Where("hour = ? AND source = ?", hour, source).Select("receipt, outcome").Order("receipt").Rows()
@@ -372,6 +383,28 @@ func checkUsageSourceHour(tx *gorm.DB, key UsageCoverageKey, hour time.Time, sou
 	}
 	if count != *mark.Accepted || !bytes.Equal(digest.Sum(nil), mark.ReceiptDigest[:]) {
 		return ErrUsageCoverage
+	}
+	return nil
+}
+
+// checkUsageReceiptLoss refuses an hour unless every receipts-lost reason was
+// reported at zero. A reason outside the known set is refused too: it is a loss
+// counter this build cannot interpret, so it cannot be ruled out.
+func checkUsageReceiptLoss(lost map[string]int64) error {
+	known := usagereceipt.LossReasons()
+	for _, reason := range known {
+		n, reported := lost[reason]
+		if !reported {
+			return fmt.Errorf("%w: receipts lost as %q were not reported", ErrUsageCoverage, reason)
+		}
+		if n != 0 {
+			return fmt.Errorf("%w: %d receipts lost as %q", ErrUsageCoverage, n, reason)
+		}
+	}
+	for reason := range lost {
+		if !slices.Contains(known, reason) {
+			return fmt.Errorf("%w: unknown receipt loss reason %q", ErrUsageCoverage, reason)
+		}
 	}
 	return nil
 }

@@ -8,20 +8,30 @@ import (
 	"gorm.io/gorm"
 )
 
-// This snapshot installs empty evidence tables. Every table carries tenant_id as
-// the leading key, so the existing tenant-purge catalog can classify and sweep it.
-// The migration creates no capture rules and needs only the area's usual privileges.
-var _ = MigrationChain.Register(&gormigrate.Migration{
-	ID: "20261211120000",
-	Migrate: func(db *gorm.DB) error {
-		for _, stmt := range usageCoverageDDL {
-			if err := db.Exec(stmt).Error; err != nil {
-				return err
+// NewUsageCoverageSchema installs the empty usage-coverage evidence tables. The
+// DDL is this migration's own snapshot, not the live structs, and every statement
+// is IF NOT EXISTS, so a replay from the top converges.
+//
+// Every table carries a varchar tenant_id as the leading key, so the tenant-purge
+// catalog of a pod of the previous release classifies it as a direct tenant table
+// and sweeps it during a rolling upgrade. No pod of the previous release reads or
+// writes these tables, and nothing in this release does outside tests. The
+// migration creates no routines and needs only the area's usual privileges.
+func NewUsageCoverageSchema() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "20270214120000",
+		Migrate: func(db *gorm.DB) error {
+			for _, stmt := range usageCoverageDDL {
+				if err := db.Exec(stmt).Error; err != nil {
+					return err
+				}
 			}
-		}
-		return nil
-	},
-})
+			return nil
+		},
+	}
+}
+
+var _ = MigrationChain.Register(NewUsageCoverageSchema())
 
 var usageCoverageDDL = []string{
 	`CREATE TABLE IF NOT EXISTS "event-management".tenant_usage_coverage_generations (

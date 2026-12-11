@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -27,9 +28,18 @@ func usageProof(hour time.Time, ids ...string) UsageSourceHour {
 	for _, id := range ids {
 		writeField(digest, []byte(id))
 	}
-	n, lost := int64(len(ids)), int64(0)
+	n := int64(len(ids))
 	return UsageSourceHour{ClosedThrough: hour.Add(time.Hour), Accepted: &n,
-		ReceiptDigest: [sha256.Size]byte(digest.Sum(nil)), ReceiptsLost: &lost}
+		ReceiptDigest: [sha256.Size]byte(digest.Sum(nil)), ReceiptsLost: noReceiptLoss()}
+}
+
+// noReceiptLoss reports every receipts-lost reason at zero.
+func noReceiptLoss() map[string]int64 {
+	lost := map[string]int64{}
+	for _, reason := range usagereceipt.LossReasons() {
+		lost[reason] = 0
+	}
+	return lost
 }
 
 func usageFixture(t *testing.T) (*Api, context.Context, UsageCoverageKey, time.Time) {
@@ -139,23 +149,36 @@ func TestUsageCoverageRejectsUnknownEvidenceAndLoss(t *testing.T) {
 	require.NoError(t, api.AdmitUsageReceipt(ctx, key, "http", "known", day))
 	require.NoError(t, api.SettleUsageReceipt(ctx, key, "http", "known", usageResult(UsageTerminal, "")))
 	good := usageProof(day, "known")
-	lost := int64(1)
 	zero := int64(0)
 	wrongCount := good
 	wrongCount.Accepted = &zero
-	unknownLoss, knownLoss := good, good
+	unknownLoss := good
 	unknownLoss.ReceiptsLost = nil
-	knownLoss.ReceiptsLost = &lost
-	for name, marks := range map[string]map[string]UsageSourceHour{
+	cases := map[string]map[string]UsageSourceHour{
 		"missing source":    {"http": good},
 		"substitute source": {"http": good, "other": usageProof(day)},
 		"same count":        {"http": usageProof(day, "different"), "mqtt": usageProof(day)},
 		"wrong count":       {"http": wrongCount, "mqtt": usageProof(day)},
 		"unseen receipt":    {"http": usageProof(day, "known", "unseen"), "mqtt": usageProof(day)},
 		"unknown loss":      {"http": unknownLoss, "mqtt": usageProof(day)},
-		"known loss":        {"http": knownLoss, "mqtt": usageProof(day)},
 		"stale watermark":   {"http": good, "mqtt": usageProof(day.Add(-time.Hour))},
-	} {
+	}
+	// Every receipts-lost reason is consulted: one lost receipt under any of them,
+	// or a reason that was never reported, keeps the hour (and so the day) open.
+	for _, reason := range usagereceipt.LossReasons() {
+		lost, unreported := good, good
+		lost.ReceiptsLost = noReceiptLoss()
+		lost.ReceiptsLost[reason] = 1
+		unreported.ReceiptsLost = noReceiptLoss()
+		delete(unreported.ReceiptsLost, reason)
+		cases["lost as "+reason] = map[string]UsageSourceHour{"http": lost, "mqtt": usageProof(day)}
+		cases["unreported "+reason] = map[string]UsageSourceHour{"http": unreported, "mqtt": usageProof(day)}
+	}
+	unknownReason := good
+	unknownReason.ReceiptsLost = noReceiptLoss()
+	unknownReason.ReceiptsLost["not_a_reason"] = 0
+	cases["unknown loss reason"] = map[string]UsageSourceHour{"http": unknownReason, "mqtt": usageProof(day)}
+	for name, marks := range cases {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, api.SealUsageHour(ctx, key, day, marks, day.Add(time.Hour)), ErrUsageCoverage)
 		})
@@ -299,4 +322,34 @@ func TestUsageCoverageWriteLocksBeforeReadingEpoch(t *testing.T) {
 	mock.ExpectRollback()
 	require.ErrorIs(t, api.AdmitUsageReceipt(ctx, key, "mqtt", "receipt", now), lockErr)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestADayWithAnyReceiptLossIsNotComplete pins the day-level contract: a day
+// whose hours are otherwise fully proved is not certified while any hour reports
+// a lost receipt, under any reason, and is certified once that hour's counters
+// are reported at zero.
+func TestADayWithAnyReceiptLossIsNotComplete(t *testing.T) {
+	for _, reason := range usagereceipt.LossReasons() {
+		t.Run(reason, func(t *testing.T) {
+			api, ctx, key, day := usageFixture(t)
+			cut := day.Add(-time.Minute)
+			require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http"}, usageCuts(cut, "http"), cut))
+			closed := day.AddDate(0, 0, 1).Add(time.Hour)
+			last := day.Add(23 * time.Hour)
+			for h := day; h.Before(last); h = h.Add(time.Hour) {
+				require.NoError(t, api.SealUsageHour(ctx, key, h, map[string]UsageSourceHour{"http": usageProof(h)}, closed))
+			}
+			lossy := usageProof(last)
+			lossy.ReceiptsLost[reason] = 1
+			require.ErrorIs(t, api.SealUsageHour(ctx, key, last, map[string]UsageSourceHour{"http": lossy}, closed), ErrUsageCoverage)
+			certificate, err := api.ReadUsageCertificate(ctx, day)
+			require.NoError(t, err)
+			require.Nil(t, certificate, "a day with a receipt lost as %s was certified complete", reason)
+
+			require.NoError(t, api.SealUsageHour(ctx, key, last, map[string]UsageSourceHour{"http": usageProof(last)}, closed))
+			certificate, err = api.ReadUsageCertificate(ctx, day)
+			require.NoError(t, err)
+			require.NotNil(t, certificate, "the control: the same day with no loss is certified")
+		})
+	}
 }
