@@ -5,58 +5,78 @@ package model
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-type connectorReceipt struct {
+// ConnectorUsageReceipt is one REACT connector dispatch handed to a sender: the tenant, the
+// dispatch's logical idempotency key, and the database instant its receipt was written. It
+// only grows in this release; it is registered append-only so its growth is observed.
+type ConnectorUsageReceipt struct {
 	TenantId    string
 	DispatchKey string
 	AdmittedAt  *time.Time `gorm:"default:(-)"`
 }
 
-func (connectorReceipt) TableName() string { return "tenant_usage_connector_receipts" }
+func (ConnectorUsageReceipt) TableName() string { return "tenant_usage_connector_receipts" }
 
 // AuditExempt keeps the receipt as the only per-dispatch record.
-func (connectorReceipt) AuditExempt() bool { return true }
+func (ConnectorUsageReceipt) AuditExempt() bool { return true }
 
-// receiptRowsPerInsert bounds one statement: two bound parameters a row, far under the
-// 65535-parameter limit, and short enough that one statement holds its locks briefly.
-const receiptRowsPerInsert = 500
+// DispatchReceipts writes connector usage receipts through the receipt pools
+// (usagereceipt.Pools), never the live pool the dispatch path resolves connectors on. It is the
+// Store behind the service's usagereceipt.Batcher.
+type DispatchReceipts struct {
+	pools *usagereceipt.Pools
+}
 
-// RecordDispatchReceipts writes the receipts of one tenant's REACT dispatches, keyed by each
-// dispatch's logical idempotency key. A key already recorded for the tenant keeps its first
-// database timestamp, so a redelivered or retried dispatch is one receipt, dated by its first
-// write. The tenant scope and the erasure fence run on every statement.
-//
-// It is called from the processor's best-effort batcher (processor.DispatchReceipts), never
-// on the send path: a failed write is counted there as lost receipts and delivery is
-// unaffected.
-func (api *Api) RecordDispatchReceipts(ctx context.Context, dispatchKeys []string) error {
-	if api == nil || api.RDB == nil {
-		return errors.New("connector receipt store is unavailable")
+// NewDispatchReceipts builds the receipt store over the service's live database manager.
+func NewDispatchReceipts(live *rdb.RdbManager) *DispatchReceipts {
+	return &DispatchReceipts{pools: usagereceipt.NewPools(live)}
+}
+
+// WriteReceipts writes one tenant's receipts (the context's tenant), keyed by each dispatch's
+// logical idempotency key, all or none in one transaction so a failure is counted exactly. A
+// key already recorded keeps its first timestamp, so a redelivered or retried dispatch is one
+// receipt. The tenant scope and the erasure fence run on the write.
+func (r *DispatchReceipts) WriteReceipts(ctx context.Context, dispatchKeys []string) error {
+	if r == nil {
+		return usagereceipt.ErrUnavailable
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return core.ErrNoTenant
 	}
-	rows := make([]connectorReceipt, 0, len(dispatchKeys))
+	rows := make([]ConnectorUsageReceipt, 0, len(dispatchKeys))
 	for _, key := range dispatchKeys {
 		if key != "" {
-			rows = append(rows, connectorReceipt{TenantId: tenant, DispatchKey: key})
+			rows = append(rows, ConnectorUsageReceipt{TenantId: tenant, DispatchKey: key})
 		}
 	}
-	for start := 0; start < len(rows); start += receiptRowsPerInsert {
-		chunk := rows[start:min(start+receiptRowsPerInsert, len(rows))]
-		if err := api.RDB.DB(ctx).Clauses(clause.OnConflict{
+	if len(rows) == 0 {
+		return nil
+	}
+	db, err := r.pools.DB(ctx)
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "dispatch_key"}},
 			DoNothing: true,
-		}).Create(&chunk).Error; err != nil {
-			return err
-		}
+		}).CreateInBatches(&rows, usagereceipt.BatchMax).Error
+	})
+}
+
+// Close closes the receipt pools; call it after the batcher has been flushed.
+func (r *DispatchReceipts) Close() error {
+	if r == nil {
+		return nil
 	}
-	return nil
+	return r.pools.Close()
 }

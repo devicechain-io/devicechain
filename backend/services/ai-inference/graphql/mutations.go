@@ -5,16 +5,14 @@ package graphql
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
-	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 )
 
@@ -143,9 +141,9 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
 	}
-	// The usage receipt is best effort: a failed write is counted and logged, and the call
-	// goes ahead exactly as it would have without it (recordInferenceReceipt).
-	recordInferenceReceipt(ctx, r.Metrics)
+	// The usage receipt: an in-memory admission, written later off this path and counted as
+	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.
+	r.Receipts.Admit(tenant, rand.Text())
 	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, args.Request)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
@@ -153,36 +151,4 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 	}
 	r.Metrics.recordCall(outcomeServed)
 	return result, nil
-}
-
-// receiptWriteTimeout bounds the receipt write. A provider call takes seconds; the write is
-// one indexed insert, so this only matters when the database is hung, and then it caps the
-// delay the receipt can add to the call rather than letting it wait on the request deadline.
-const receiptWriteTimeout = 500 * time.Millisecond
-
-// recordInferenceReceipt commits one usage receipt for a tenant inference that resolved a
-// provider and is about to call it. It is BEST EFFORT and never fails the call: a receipt store
-// that is missing, slow, down or behind the erasure fence leaves the inference exactly as it was
-// before receipts existed, and the loss is counted on ai_inference_usage_receipts_lost_total by
-// reason. Metering must not be able to take the feature down. The cost on the call path is one
-// insert (measured well under a millisecond), against a provider call of seconds, which is why
-// this one is written inline rather than batched like the connector receipts.
-func recordInferenceReceipt(ctx context.Context, metrics *Metrics) {
-	api, _ := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
-	if api == nil || api.RDB == nil {
-		metrics.recordReceiptLost(receiptLostWriteFailed)
-		log.Warn().Msg("Inference usage receipt store is unavailable; the call proceeds and the receipt is counted as lost.")
-		return
-	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptWriteTimeout)
-	defer cancel()
-	err := api.RecordInferenceReceipt(writeCtx)
-	switch {
-	case err == nil:
-	case errors.Is(err, rdb.ErrTenantPurged):
-		metrics.recordReceiptLost(receiptLostTenantPurged)
-	default:
-		metrics.recordReceiptLost(receiptLostWriteFailed)
-		log.Warn().Err(err).Msg("Could not write an inference usage receipt; the call proceeds and the receipt is counted as lost.")
-	}
 }

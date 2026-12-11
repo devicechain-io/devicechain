@@ -6,15 +6,17 @@ package processor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/devicechain-io/dc-outbound-connectors/schema"
@@ -49,7 +51,7 @@ func (l *lossCount) get(reason string) int {
 
 // receiptExecutor is the publish test executor over a database that also holds the receipt
 // table and the erasure fence, with the real batcher wired the way the service wires it.
-func receiptExecutor(t *testing.T) (*Executor, *model.Api, *DispatchReceipts, *lossCount, *gorm.DB) {
+func receiptExecutor(t *testing.T) (*Executor, *model.Api, *usagereceipt.Batcher, *lossCount, *gorm.DB) {
 	t.Helper()
 	e, api, _ := newPublishTestExecutor(t)
 	db := api.RDB.Database
@@ -61,7 +63,7 @@ func receiptExecutor(t *testing.T) (*Executor, *model.Api, *DispatchReceipts, *l
 	require.NoError(t, systemDB.AutoMigrate(&rdb.PurgedTenant{}))
 	require.NoError(t, schema.NewUsageConnectorReceiptsMigration().Migrate(systemDB))
 	lost := &lossCount{}
-	receipts := NewDispatchReceipts(api, lost.record)
+	receipts := usagereceipt.NewBatcher(model.NewDispatchReceipts(api.RDB), lost.record, "connector dispatch")
 	return e.WithReceipts(receipts), api, receipts, lost, systemDB
 }
 
@@ -126,7 +128,7 @@ func TestEachSendPathAdmitsOneReceiptPerLogicalDispatch(t *testing.T) {
 			require.NoError(t, db.Raw(`SELECT date(admitted_at) FROM tenant_usage_connector_receipts
 				WHERE tenant_id = ? AND dispatch_key = ?`, "acme", req.IdempotencyKey).Scan(&day).Error)
 			require.Equal(t, "2001-01-01", day, "the redelivery kept the first admission")
-			require.Zero(t, lost.get(receiptLostWriteFailed))
+			require.Zero(t, lost.get(usagereceipt.LostWriteFailed))
 		})
 	}
 }
@@ -154,8 +156,8 @@ func TestAReceiptThatCannotBeWrittenNeverStopsADelivery(t *testing.T) {
 			require.Equal(t, outcomeSent, res.outcome, res.err)
 			receipts.Flush(context.Background())
 			require.Equal(t, 1, sends)
-			require.Equal(t, 1, lost.get(receiptLostTenantPurged))
-			require.Zero(t, lost.get(receiptLostWriteFailed), "the fence is not a database fault")
+			require.Equal(t, 1, lost.get(usagereceipt.LostTenantPurged))
+			require.Zero(t, lost.get(usagereceipt.LostWriteFailed), "the fence is not a database fault")
 			require.NoError(t, db.Delete(&rdb.PurgedTenant{}, "token = ?", "acme").Error)
 
 			// The table is gone: delivered, counted as write_failed.
@@ -166,98 +168,57 @@ func TestAReceiptThatCannotBeWrittenNeverStopsADelivery(t *testing.T) {
 			require.Equal(t, outcomeSent, res.outcome, res.err)
 			receipts.Flush(context.Background())
 			require.Equal(t, 2, sends)
-			require.Equal(t, 1, lost.get(receiptLostWriteFailed))
+			require.Equal(t, 1, lost.get(usagereceipt.LostWriteFailed))
 		})
 	}
 }
 
-// blockingStore holds every write until released, counting the calls by tenant.
-type blockingStore struct {
-	release chan struct{}
-	mu      sync.Mutex
-	calls   map[string][]int
-	started chan struct{}
+// TestALocallyRefusedDispatchIsNotReceipted pins what a receipt counts: a send that was
+// attempted. A destination the egress boundary refuses never left this service, so it is not
+// a dispatch to bill.
+func TestALocallyRefusedDispatchIsNotReceipted(t *testing.T) {
+	e, api, receipts, _, db := receiptExecutor(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	seedMQTT(t, api, ctx, "pager", "")
+	e.send = func(context.Context, connectorspec.Target, []byte, string) error { return egress.ErrBlocked }
+	req := requestFor(connectorwire.ConnectorKindPublish)
+	require.Equal(t, outcomeBlocked, e.Execute(ctx, req).outcome)
+	receipts.Flush(context.Background())
+	require.Zero(t, receiptRows(t, db, "acme", req.IdempotencyKey))
 }
 
-func newBlockingStore() *blockingStore {
-	return &blockingStore{release: make(chan struct{}), calls: map[string][]int{}, started: make(chan struct{}, 64)}
-}
+// slowStore is a receipt store whose every write takes far longer than any send here.
+type slowStore struct{ delay time.Duration }
 
-func (s *blockingStore) RecordDispatchReceipts(ctx context.Context, keys []string) error {
-	tenant, _ := core.TenantFromContext(ctx)
-	s.mu.Lock()
-	s.calls[tenant] = append(s.calls[tenant], len(keys))
-	s.mu.Unlock()
-	s.started <- struct{}{}
+func (s slowStore) WriteReceipts(ctx context.Context, _ []string) error {
 	select {
-	case <-s.release:
+	case <-time.After(s.delay):
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// TestAdmitDoesNotWaitForTheDatabase pins that the receipt write is off the send path: with
-// the store hung, a full batch still returns from Admit at once, the batch is written as one
-// statement group per tenant, and what piles up beyond the bound is dropped and counted rather
-// than held.
-func TestAdmitDoesNotWaitForTheDatabase(t *testing.T) {
-	store := newBlockingStore()
-	lost := &lossCount{}
-	r := NewDispatchReceipts(store, lost.record)
-
+// TestASlowReceiptWriteDoesNotDelayADispatch pins that a dispatch never waits for its receipt:
+// with every receipt write taking two seconds, a burst of dispatches is sent at the speed of
+// the sender alone.
+func TestASlowReceiptWriteDoesNotDelayADispatch(t *testing.T) {
+	e, api, _, _, _ := receiptExecutor(t)
+	slow := usagereceipt.NewBatcher(slowStore{delay: 2 * time.Second}, nil, "connector dispatch")
+	slow.SetLinger(time.Millisecond)
+	e.WithReceipts(slow)
+	ctx := core.WithTenant(context.Background(), "acme")
+	seedMQTT(t, api, ctx, "pager", "")
+	e.send = func(context.Context, connectorspec.Target, []byte, string) error { return nil }
 	start := time.Now()
-	for i := range receiptBatchMax {
-		tenant := "a"
-		if i%2 == 1 {
-			tenant = "b"
-		}
-		r.Admit(tenant, "k"+strconv.Itoa(i))
+	for i := range 20 {
+		req := requestFor(connectorwire.ConnectorKindPublish)
+		req.IdempotencyKey = fmt.Sprintf("idem-%d", i)
+		require.Equal(t, outcomeSent, e.Execute(ctx, req).outcome)
+		time.Sleep(2 * time.Millisecond) // let the linger start a write that then hangs
 	}
-	<-store.started // the full batch started a write, which is now hung
-	for i := range receiptPendingMax + 1 {
-		r.Admit("a", "more-"+strconv.Itoa(i))
-	}
-	require.Less(t, time.Since(start), 2*time.Second, "Admit must never wait on the store")
-	require.Equal(t, 1, lost.get(receiptLostQueueFull), "beyond the bound one receipt is dropped and counted")
-
-	close(store.release)
-	r.Flush(context.Background())
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	require.Equal(t, receiptBatchMax/2, store.calls["b"][0], "one write per tenant per batch")
-	total := 0
-	for _, calls := range store.calls {
-		for _, n := range calls {
-			total += n
-		}
-	}
-	require.Equal(t, receiptBatchMax+receiptPendingMax, total, "every admitted receipt within the bound was written")
-}
-
-// TestALingeringReceiptIsWrittenWithoutAFullBatch pins the linger: a lone receipt is written
-// on the timer, not held until a batch fills or the service stops.
-func TestALingeringReceiptIsWrittenWithoutAFullBatch(t *testing.T) {
-	store := newBlockingStore()
-	close(store.release)
-	r := NewDispatchReceipts(store, nil)
-	r.linger = 10 * time.Millisecond
-	r.Admit("a", "k1")
-	r.Admit("a", "k1") // the same logical dispatch is admitted once
-	select {
-	case <-store.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a lone receipt was never written")
-	}
-	r.Flush(context.Background())
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	require.Equal(t, []int{1}, store.calls["a"])
-}
-
-// TestANilBatcherCapturesNothing pins that an executor without receipts sends as before.
-func TestANilBatcherCapturesNothing(t *testing.T) {
-	var r *DispatchReceipts
-	r.Admit("a", "k")
-	r.Flush(context.Background())
+	require.Less(t, time.Since(start), time.Second, "dispatches waited on a slow receipt write")
+	drain, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	slow.Flush(drain)
 }

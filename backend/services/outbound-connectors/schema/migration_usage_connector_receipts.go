@@ -4,6 +4,7 @@
 package schema
 
 import (
+	"errors"
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
@@ -42,6 +43,9 @@ func NewUsageConnectorReceiptsMigration() *gormigrate.Migration {
 				return nil
 			}
 			return tx.Migrator().CreateTable(&connectorReceiptSnapshot{})
+		},
+		Rollback: func(*gorm.DB) error {
+			return errors.New("connector dispatch usage receipts cannot be rolled back without losing billable usage")
 		},
 	}
 }

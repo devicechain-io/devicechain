@@ -20,9 +20,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/aiwire"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
-	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/glebarez/sqlite"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/prometheus/client_golang/prometheus"
@@ -78,7 +78,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		factsErr                                   error
 		providerErr                                error
 		noGrant, denyConsent, rateLimited, timeout bool
-		fenced, receiptUnavailable                 bool
+		fenced, receiptUnavailable, receiptHung    bool
 		receiptLost                                string
 		wantErr                                    error
 		code, outcome                              string
@@ -91,8 +91,12 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		{name: "rate limited", rateLimited: true, wantErr: inference.ErrRateLimited, code: aiwire.CodeRateLimited, outcome: outcomeRateLimited},
 		// A receipt that cannot be written never changes the call: it is served exactly as it
 		// would be without receipts, and the receipt is counted as lost by reason.
-		{name: "erasure fence refuses the receipt, not the call", fenced: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: receiptLostTenantPurged},
-		{name: "receipt write failure does not block inference", receiptUnavailable: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: receiptLostWriteFailed},
+		{name: "erasure fence refuses the receipt, not the call", fenced: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: usagereceipt.LostTenantPurged},
+		{name: "receipt write failure does not block inference", receiptUnavailable: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: usagereceipt.LostWriteFailed},
+		// A receipt write that HANGS (a lock, a stalled database) is the case that would
+		// delay a call if the write were on its path: the call is served at once and the
+		// receipt is counted as lost when the stop's drain deadline passes.
+		{name: "a hung receipt write does not delay inference", receiptHung: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: usagereceipt.LostWriteFailed},
 		{name: "timed out", timeout: true, wantErr: inference.ErrTimedOut, code: aiwire.CodeTimedOut, outcome: outcomeTimedOut, factsCalls: 1, providerCalls: 1},
 		{name: "success", outcome: outcomeServed, factsCalls: 1, providerCalls: 1},
 	} {
@@ -103,6 +107,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1) // receipts are written from the batcher's goroutine into this in-memory database
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 			require.NoError(t, rdb.RegisterTenantScoping(db))
 			require.NoError(t, rdb.RegisterTokenGrammar(db))
@@ -141,13 +146,6 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			client := &http.Client{Transport: wireTransport(func(req *http.Request) (*http.Response, error) {
 				providerCalls++
 				assert.Equal(t, endpoint+"/v1/messages", req.URL.String())
-				if !tc.fenced && !tc.receiptUnavailable {
-					var receipts int
-					err := systemDB.Raw(`SELECT count(*) FROM tenant_usage_ai_receipts
-						WHERE tenant_id = ? AND date(admitted_at) = CURRENT_DATE`, "wire-tenant").Scan(&receipts).Error
-					assert.NoError(t, err, "receipt must already exist at the provider boundary")
-					assert.Equal(t, 1, receipts, "one receipt dated by the database clock")
-				}
 				if tc.timeout {
 					<-req.Context().Done()
 					return nil, fmt.Errorf("call %s: %w", endpoint, req.Context().Err())
@@ -168,11 +166,20 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			resolver := inference.NewResolver(api, facts, wireRate(!tc.rateLimited), inference.Bounds{
 				MaxPromptBytes: 1000, MaxOutputTokens: 100, Timeout: 20 * time.Millisecond,
 			}, client)
-			schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{Inference: resolver, Metrics: metrics})
+			var store usagereceipt.Store = model.NewInferenceReceipts(api.RDB)
+			if tc.receiptHung {
+				store = usagereceipt.StoreFunc(func(ctx context.Context, _ []string) error {
+					<-ctx.Done()
+					return ctx.Err()
+				})
+			}
+			receipts := usagereceipt.NewBatcher(store, metrics.RecordReceiptsLost, "inference")
+			receipts.SetLinger(time.Millisecond)
+			schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{Inference: resolver, Metrics: metrics, Receipts: receipts})
 			ctx := auth.WithClaims(core.WithTenant(context.Background(), "wire-tenant"), &auth.Claims{
 				TokenType: auth.TokenTypeService, Authorities: []string{string(auth.AIInfer)},
 			})
-			ctx = context.WithValue(ctx, gqlcore.ContextApiKey, api)
+			start := time.Now()
 			resp := schema.Exec(ctx, `mutation ($request: InferenceRequest!) {
 				inferRuleCandidate(request: $request) { candidate model provider }
 			}`, "", map[string]any{"request": map[string]any{"prompt": "draft a rule"}})
@@ -195,6 +202,14 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			}
 			assert.Equal(t, tc.factsCalls, facts.calls)
 			assert.Equal(t, tc.providerCalls, providerCalls)
+			assert.Less(t, time.Since(start), time.Second, "the call waited on its receipt")
+			drain, cancelDrain := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancelDrain()
+			if tc.receiptHung {
+				drain, cancelDrain = context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancelDrain()
+			}
+			receipts.Flush(drain)
 			if !tc.receiptUnavailable {
 				wantReceipts := tc.providerCalls
 				if tc.receiptLost != "" {
@@ -204,7 +219,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 				require.NoError(t, systemDB.Raw("SELECT count(*) FROM tenant_usage_ai_receipts").Scan(&receipts).Error)
 				assert.Equal(t, wantReceipts, receipts, "only the tenant provider admission writes a receipt")
 			}
-			for _, reason := range []string{receiptLostWriteFailed, receiptLostTenantPurged} {
+			for _, reason := range []string{usagereceipt.LostWriteFailed, usagereceipt.LostTenantPurged} {
 				want := 0.0
 				if reason == tc.receiptLost {
 					want = 1

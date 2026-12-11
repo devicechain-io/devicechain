@@ -317,8 +317,8 @@ var exemptions = []Exemption{
 	},
 
 	// ---- usage meters: coverage bookkeeping, listed AHEAD of its tables ------
-	// The daily usage report's registered-device and accepted-command meters add two
-	// tenant-free bookkeeping tables in a LATER release than this one. A user-management
+	// The daily usage report's registered-device, accepted-command, AI-call and connector-
+	// dispatch meters add four tenant-free bookkeeping tables in a LATER release than this one. A user-management
 	// pod of this release, still running beside the release that creates them, classifies
 	// the live catalog on every purge pass and would refuse every tenant purge with
 	// ErrUnclassified, so the exemptions ship first. The per-tenant totals beside them
