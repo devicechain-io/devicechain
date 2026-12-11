@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -168,6 +169,91 @@ func TestFlushHonoursItsDeadlineAgainstAHungStore(t *testing.T) {
 	b.Admit("a", "after")
 	b.Flush(context.Background())
 	require.Equal(t, BatchMax+10, lost.get(LostWriteFailed), "a batcher whose stop timed out still writes later receipts")
+}
+
+func TestFlushReturnsWhileAWriteIgnoresCancellation(t *testing.T) {
+	for _, name := range []string{"background write", "write started by Flush"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan context.Context, 1)
+				release := make(chan struct{})
+				releaseStore := sync.OnceFunc(func() { close(release) })
+				defer releaseStore()
+				lost := &lossCount{}
+				var written []string
+				b := NewBatcher(StoreFunc(func(ctx context.Context, keys []string) error {
+					if keys[0] == "stalled" {
+						started <- ctx
+						<-release
+						return errors.New("late write failure")
+					}
+					written = append(written, keys...)
+					return nil
+				}), lost.record, "test")
+
+				b.SetLinger(time.Hour)
+				if name == "background write" {
+					b.SetLinger(time.Millisecond)
+				}
+				b.Admit("a", "stalled")
+				var writeCtx context.Context
+				if name == "background write" {
+					writeCtx = <-started
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				flushed := make(chan struct{})
+				go func() {
+					b.Flush(ctx)
+					close(flushed)
+				}()
+				if writeCtx == nil {
+					writeCtx = <-started
+				}
+				b.Admit("b", "queued")
+				select {
+				case <-flushed:
+				case <-time.After(time.Second):
+					t.Fatal("Flush waited for a store that ignored cancellation")
+				}
+				require.Error(t, writeCtx.Err())
+				require.Equal(t, 2, lost.get(LostWriteFailed), "the in-flight and queued receipts are counted")
+
+				b.Admit("b", "after")
+				releaseStore()
+				b.Flush(context.Background())
+				require.Equal(t, []string{"after"}, written, "only new admissions are written after the abandoned call returns")
+				require.Equal(t, 2, lost.get(LostWriteFailed), "a late result does not count the same receipt twice")
+			})
+		})
+	}
+}
+
+func TestAStalledTenantLeavesTimeForTheNextTenant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lost := &lossCount{}
+		var attempts []string
+		var written string
+		b := NewBatcher(StoreFunc(func(ctx context.Context, _ []string) error {
+			tenant, _ := core.TenantFromContext(ctx)
+			attempts = append(attempts, tenant)
+			if len(attempts) == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			if ctx.Err() == nil {
+				written = tenant
+			}
+			return ctx.Err()
+		}), lost.record, "test")
+		b.Admit("a", "k1")
+		b.Admit("b", "k2")
+		b.Flush(context.Background())
+
+		require.ElementsMatch(t, []string{"a", "b"}, attempts)
+		require.Equal(t, attempts[1], written, "the next tenant had time to write")
+		require.Equal(t, 1, lost.get(LostWriteFailed), "only the stalled tenant's receipt was lost")
+	})
 }
 
 // TestLossIsCountedByReason pins the reasons: the erasure fence is not a database fault.

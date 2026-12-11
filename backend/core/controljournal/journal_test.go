@@ -6,6 +6,7 @@ package controljournal
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func journalDB(t *testing.T) *rdb.RdbManager {
@@ -326,6 +328,90 @@ func TestJournalContendedTenantDoesNotHoldUpOtherTenants(t *testing.T) {
 		require.Equal(t, dbTimeout, time.Since(started), "the contended tenant is retried until its own deadline")
 		require.Greater(t, attempts["a"], 2, "the contended tenant is retried, not given up on")
 		require.Equal(t, 1, attempts["b"])
+	})
+}
+
+func TestJournalRetriesWhileDispatchQueueStaysBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		db.Database.Logger = db.Database.Logger.LogMode(logger.Silent)
+		require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+		j := New(nil, db, StageCommandDispatch, nil)
+		defer func() { require.NoError(t, j.Close(context.Background())) }()
+		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "contended")))
+
+		started := time.Now()
+		deadline := started.Add(dbTimeout)
+		contended, _ := contendCapacityLock(t, db, func(tenant string, _ int) bool {
+			if tenant == "traffic" {
+				time.Sleep(2 * retryDelay)
+				return false
+			}
+			return time.Now().Before(started.Add(dbTimeout / 4))
+		})
+		target := Row{TenantId: "contended", Stage: StageCommandDispatch, EffectID: "released-lock"}
+		require.True(t, j.Try(target))
+		select {
+		case tenant := <-contended:
+			require.Equal(t, target.TenantId, tenant)
+		case <-time.After(dbTimeout):
+			t.Fatal("the first attempt never reached the capacity lock")
+		}
+
+		// Every dispatch batch takes long enough for this backlog to stay ready past
+		// the retry deadline, even if the writer gives every turn to dispatch.
+		const traffic = writeBatch * (int(dbTimeout/(2*retryDelay)) + 2)
+		require.True(t, j.TryWork(StageCommandDispatch, traffic, func(_ context.Context, emit func(Row)) {
+			for range traffic {
+				emit(Row{TenantId: "traffic", Stage: StageCommandDispatch, EffectID: "busy"})
+			}
+		}))
+		time.Sleep(dbTimeout / 2)
+		require.Positive(t, len(j.dispatchRows), "dispatch should still be backlogged")
+		ctx, cancel := context.WithDeadline(t.Context(), deadline)
+		defer cancel()
+		var receipt Row
+		require.NoError(t, db.Database.WithContext(ctx).Where("effect_id = ?", target.EffectID).Take(&receipt).Error,
+			"the released lock's receipt must be visible while dispatch is backlogged")
+		require.True(t, time.Now().Before(deadline), "the receipt must be written before its retry deadline")
+	})
+}
+
+func TestJournalBoundsPendingGroupsAndCountsLostRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		db.Database.Logger = db.Database.Logger.LogMode(logger.Silent)
+		require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+		j := New(nil, db, StageCommandEnqueue, nil)
+		defer func() { require.NoError(t, j.Close(context.Background())) }()
+		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "0")))
+		j.metrics = &metrics{
+			dropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dropped"}, []string{"stage", "reason"}),
+		}
+		release := time.Now().Add(2 * retryDelay)
+		contendCapacityLock(t, db, func(string, int) bool {
+			return time.Now().Before(release)
+		})
+
+		// Expansion emits one group per tenant. Each overflow row must be counted
+		// under its own stage, even when its group has mixed stages.
+		const limit = queueSize / writeBatch
+		require.True(t, j.TryWork(StageCommandEnqueue, 2*(limit+1), func(_ context.Context, emit func(Row)) {
+			for i := range limit + 1 {
+				tenant := strconv.Itoa(i)
+				emit(Row{TenantId: tenant, Stage: StageCommandEnqueue, EffectID: "enqueue"})
+				emit(Row{TenantId: tenant, Stage: StageCommandDispatch, EffectID: "dispatch"})
+			}
+		}))
+		require.NoError(t, j.Close(context.Background()))
+		var stored int64
+		require.NoError(t, db.Database.Model(&Row{}).Count(&stored).Error)
+		require.EqualValues(t, 2*limit, stored, "only the retained groups should be written when the locks clear")
+		require.NoError(t, db.Database.Model(&Row{}).Where("tenant_id = ?", strconv.Itoa(limit)).Count(&stored).Error)
+		require.Zero(t, stored, "overflow should drop the new group")
+		for _, stage := range []Stage{StageCommandEnqueue, StageCommandDispatch} {
+			require.EqualValues(t, 1, testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(stage), "queue_full")))
+		}
 	})
 }
 

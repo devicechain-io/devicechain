@@ -14,9 +14,9 @@
 //
 // The cost of that is stated so nothing downstream assumes more: a receipt not yet written is
 // lost if the process is killed (at most Linger of admissions; a graceful stop drains with
-// Flush), and every loss the counter records is an action with no receipt. A usage figure built
-// from these rows is a LOWER BOUND, and whoever reads it as complete must also consult the loss
-// counter.
+// Flush). The loss counter includes writes whose result is still unknown when the drain
+// deadline passes. A usage figure built from these rows is a LOWER BOUND, and whoever reads
+// it as complete must also consult the loss counter.
 package usagereceipt
 
 import (
@@ -59,7 +59,10 @@ const (
 )
 
 // Store writes one tenant's receipts; the tenant is the context's. A Store must write all of
-// keys or none of them, so a failure is counted exactly.
+// keys or none of them, so a failure is counted exactly. The context also carries the instant
+// the receipts were admitted (WithAdmittedAt), and a Store must refuse the write, inside its
+// transaction, with RefuseErasedSinceAdmission: the tenant at that token may have been erased
+// since.
 type Store interface {
 	WriteReceipts(ctx context.Context, keys []string) error
 }
@@ -78,18 +81,16 @@ type Batcher struct {
 	lost   func(reason string, n int)
 	what   string
 	linger time.Duration
+	now    func() time.Time
 
-	// ctx is every background write's parent; Flush cancels it when its own deadline passes,
-	// so a write stalled on the database cannot outlive the drain.
-	ctx    context.Context
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	pending map[string]map[string]time.Time // tenant -> key -> first admitted
+	n       int
+	timer   *time.Timer
 
-	mu       sync.Mutex
-	pending  map[string]map[string]struct{} // tenant -> keys
-	n        int
-	timer    *time.Timer
-	flushing bool
-	idle     chan struct{} // closed while no background write runs
+	idle     chan struct{} // non-nil while a writer runs, closed when it exits
+	cancel   context.CancelFunc
+	inFlight int // receipts whose result the writer still needs to account for
 }
 
 // NewBatcher builds a batcher over store. lost is told how many receipts were lost and why;
@@ -98,18 +99,19 @@ func NewBatcher(store Store, lost func(reason string, n int), what string) *Batc
 	if lost == nil {
 		lost = func(string, int) {}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	idle := make(chan struct{})
-	close(idle)
-	return &Batcher{store: store, lost: lost, what: what, linger: Linger, ctx: ctx, cancel: cancel,
-		pending: map[string]map[string]struct{}{}, idle: idle}
+	return &Batcher{store: store, lost: lost, what: what, linger: Linger, now: time.Now,
+		pending: map[string]map[string]time.Time{}}
 }
 
 // SetLinger overrides Linger; for tests.
 func (b *Batcher) SetLinger(d time.Duration) { b.linger = d }
 
 // Admit records one receipt. It never blocks on I/O and never fails the caller. The same key
-// admitted twice for a tenant before it is written is one receipt.
+// admitted twice for a tenant before it is written is one receipt, admitted the first time.
+//
+// The admission instant is kept with the receipt, and binds it to the tenant incarnation that
+// held the token then: a receipt whose tenant is erased before it is written is refused and
+// counted as LostTenantPurged, never written for the token's next holder.
 func (b *Batcher) Admit(tenant, key string) {
 	if b == nil || tenant == "" || key == "" {
 		return
@@ -126,10 +128,10 @@ func (b *Batcher) Admit(tenant, key string) {
 		return
 	}
 	if keys == nil {
-		keys = map[string]struct{}{}
+		keys = map[string]time.Time{}
 		b.pending[tenant] = keys
 	}
-	keys[key] = struct{}{}
+	keys[key] = b.now()
 	b.n++
 	b.scheduleLocked()
 	b.mu.Unlock()
@@ -138,7 +140,7 @@ func (b *Batcher) Admit(tenant, key string) {
 // scheduleLocked starts a write now when a batch is full, or arms the linger timer. While a
 // write runs it does neither: the write re-schedules what accumulated when it ends.
 func (b *Batcher) scheduleLocked() {
-	if b.flushing || b.n == 0 {
+	if b.idle != nil || b.n == 0 {
 		return
 	}
 	if b.n >= BatchMax {
@@ -158,37 +160,57 @@ func (b *Batcher) onLinger() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.timer = nil
-	if !b.flushing && b.n > 0 {
+	if b.idle == nil && b.n > 0 {
 		b.startLocked()
 	}
 }
 
 // startLocked takes one batch and writes it on a goroutine of its own.
 func (b *Batcher) startLocked() {
+	pending := b.n
 	batch := b.takeLocked(BatchMax)
-	parent := b.ctx
-	b.flushing = true
+	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
+	b.cancel = cancel
+	b.inFlight = pending - b.n
 	b.idle = make(chan struct{})
 	go func() {
-		b.write(parent, batch)
+		b.write(ctx, batch)
+		cancel()
 		b.mu.Lock()
-		b.flushing = false
 		close(b.idle)
+		b.idle = nil
+		b.cancel = nil
 		b.scheduleLocked()
 		b.mu.Unlock()
 	}()
 }
 
+// tenantBatch is one tenant's share of a batch: its keys, and the earliest instant any of them
+// was admitted. The write is checked against the earliest, so a share holding receipts from
+// both sides of an erasure is refused whole rather than let the older ones through.
+type tenantBatch struct {
+	keys     []string
+	admitted time.Time
+}
+
 // takeLocked removes up to max pending receipts, by tenant.
-func (b *Batcher) takeLocked(max int) map[string][]string {
-	batch := map[string][]string{}
+func (b *Batcher) takeLocked(max int) map[string]*tenantBatch {
+	batch := map[string]*tenantBatch{}
 	taken := 0
 	for tenant, keys := range b.pending {
-		for k := range keys {
+		for k, at := range keys {
 			if taken == max {
 				return batch
 			}
-			batch[tenant] = append(batch[tenant], k)
+			share := batch[tenant]
+			if share == nil {
+				share = &tenantBatch{admitted: at}
+				batch[tenant] = share
+			}
+			share.keys = append(share.keys, k)
+			if at.Before(share.admitted) {
+				share.admitted = at
+			}
 			delete(keys, k)
 			b.n--
 			taken++
@@ -198,34 +220,47 @@ func (b *Batcher) takeLocked(max int) map[string][]string {
 	return batch
 }
 
-// write commits one batch under one WriteTimeout, one Store call per tenant, counting what it
-// could not write. Once the deadline (or parent) is gone, the rest is counted without calling
-// the store.
-func (b *Batcher) write(parent context.Context, batch map[string][]string) {
-	ctx, cancel := context.WithTimeout(parent, WriteTimeout)
-	defer cancel()
-	for tenant, keys := range batch {
-		if ctx.Err() != nil {
-			b.lost(LostWriteFailed, len(keys))
-			continue
+// write shares the remaining batch time among the remaining tenants. A tenant that finishes
+// early leaves its unused time for the others.
+func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
+	deadline, _ := ctx.Deadline()
+	tenants := len(batch)
+	for tenant, share := range batch {
+		keys := share.keys
+		err := ctx.Err()
+		attempted := err == nil
+		if attempted {
+			tenantCtx, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(tenants))
+			err = b.store.WriteReceipts(WithAdmittedAt(core.WithTenant(tenantCtx, tenant), share.admitted), keys)
+			cancel()
 		}
-		err := b.store.WriteReceipts(core.WithTenant(ctx, tenant), keys)
+		tenants--
+
+		b.mu.Lock()
+		if b.inFlight == 0 { // Flush already counted the abandoned batch.
+			b.mu.Unlock()
+			return
+		}
+		b.inFlight -= len(keys)
+		b.mu.Unlock()
 		switch {
 		case err == nil:
 		case errors.Is(err, rdb.ErrTenantPurged):
 			b.lost(LostTenantPurged, len(keys))
 		default:
 			b.lost(LostWriteFailed, len(keys))
-			log.Warn().Err(err).Str("tenant", tenant).Int("receipts", len(keys)).
-				Msgf("Could not write %s usage receipts; the actions went ahead unaffected and the receipts are counted as lost.", b.what)
+			if attempted {
+				log.Warn().Err(err).Str("tenant", tenant).Int("receipts", len(keys)).
+					Msgf("Could not write %s usage receipts; the actions went ahead unaffected and the receipts are counted as lost.", b.what)
+			}
 		}
 	}
 }
 
-// Flush writes every pending receipt and waits for the background write, all within ctx. When
-// ctx ends first, the background write is cancelled and whatever is left is counted as lost, so
-// a stalled database cannot hold a stop past its deadline. Call it once admissions have
-// stopped; receipts admitted after it are still written, unless ctx had already ended.
+// Flush drains receipts until ctx ends. At that point it cancels the active write and counts
+// all outstanding receipts as lost. A store that ignores cancellation can keep the single
+// writer occupied, but Flush returns and the writer can resume with new admissions once that
+// call returns. Call Flush once admissions have stopped.
 func (b *Batcher) Flush(ctx context.Context) {
 	if b == nil {
 		return
@@ -236,30 +271,32 @@ func (b *Batcher) Flush(ctx context.Context) {
 			b.timer.Stop()
 			b.timer = nil
 		}
+		if ctx.Err() != nil {
+			if b.cancel != nil {
+				b.cancel()
+			}
+			lost := b.n + b.inFlight
+			clear(b.pending)
+			b.n = 0
+			b.inFlight = 0
+			b.mu.Unlock()
+			if lost > 0 {
+				b.lost(LostWriteFailed, lost)
+			}
+			return
+		}
+		if b.idle == nil {
+			if b.n == 0 {
+				b.mu.Unlock()
+				return
+			}
+			b.startLocked()
+		}
 		idle := b.idle
 		b.mu.Unlock()
 		select {
 		case <-idle:
 		case <-ctx.Done():
-			b.mu.Lock()
-			b.cancel()
-			// Later writes get a fresh parent: a service stopped past its deadline and
-			// started again must not count every receipt it ever admits as lost.
-			b.ctx, b.cancel = context.WithCancel(context.Background())
-			b.mu.Unlock()
-			<-idle
 		}
-		b.mu.Lock()
-		if b.flushing { // another write started between the two locks
-			b.mu.Unlock()
-			continue
-		}
-		if b.n == 0 {
-			b.mu.Unlock()
-			return
-		}
-		batch := b.takeLocked(BatchMax)
-		b.mu.Unlock()
-		b.write(ctx, batch)
 	}
 }
