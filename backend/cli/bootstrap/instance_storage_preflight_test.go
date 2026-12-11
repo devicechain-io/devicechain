@@ -4,8 +4,10 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -148,7 +150,11 @@ func TestInstanceStoragePreflightDistinguishesMissingCRDFromFreshInstall(t *test
 	}
 }
 
-func TestInstanceStoragePreflightRejectsMissingSnapshotEvidence(t *testing.T) {
+func TestInstanceSnapshotReceiptRejectsMissingEvidence(t *testing.T) {
+	crd, err := readInstanceStorageCRD(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range []string{"receipt", "crdUID", "snapshotRef", "restoreVerified"} {
 		t.Run(key, func(t *testing.T) {
 			typed := kubefake.NewClientset()
@@ -157,10 +163,21 @@ func TestInstanceStoragePreflightRejectsMissingSnapshotEvidence(t *testing.T) {
 				delete(cm.Data, key)
 				typed = kubefake.NewClientset(cm)
 			}
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false)
+			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+			err := checkInstanceSnapshotReceipt(t.Context(), typed, testClaimNS, crd)
 			if err == nil || !strings.Contains(err.Error(), "control-plane snapshot") ||
 				!strings.Contains(err.Error(), instanceSnapshotReceipt) {
-				t.Fatalf("preflight=%v, want an actionable snapshot refusal", err)
+				t.Fatalf("receipt check=%v, want an actionable snapshot finding", err)
+			}
+			// This release moves no storage: a missing receipt is reported, and the
+			// install or upgrade of an existing, healthy instance goes on.
+			var stderr bytes.Buffer
+			ctx := withRun(t.Context(), &installRun{con: console{out: io.Discard, err: &stderr}})
+			if err := preflightInstanceStorage(ctx, storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false); err != nil {
+				t.Fatalf("preflight refused a healthy instance over its snapshot receipt: %v", err)
+			}
+			if !strings.Contains(stderr.String(), "Warning:") || !strings.Contains(stderr.String(), instanceSnapshotReceipt) {
+				t.Fatalf("preflight did not report the missing receipt: %q", stderr.String())
 			}
 		})
 	}
@@ -220,14 +237,19 @@ func TestInstanceStoragePreflightRejectsFailedAccessReview(t *testing.T) {
 
 func TestInstallPreflightRefusalHandsBackNoWriteClients(t *testing.T) {
 	dyn := storagePreflightDynamic(t, betaStorageCRD())
-	typed := kubefake.NewClientset()
+	typed := kubefake.NewClientset(storageSnapshotReceipt())
+	allowExecutorReviews(typed, func(review *authorizationv1.SelfSubjectAccessReview) bool {
+		return review.Spec.ResourceAttributes.Resource != "instances"
+	})
 	orig := installClients
 	t.Cleanup(func() { installClients = orig })
 	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 	st := &State{OperatorNamespace: testClaimNS}
 	gotDyn, gotTyped, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere())
-	if err == nil || !strings.Contains(err.Error(), "control-plane snapshot") || gotDyn != nil || gotTyped != nil {
-		t.Fatalf("install preflight returned write clients or omitted snapshot refusal: %v", err)
+	// An installer that cannot prove its Instance permissions is refused, and gets no
+	// write clients back.
+	if err == nil || !strings.Contains(err.Error(), "RBAC") || gotDyn != nil || gotTyped != nil {
+		t.Fatalf("install preflight returned write clients or omitted the permission refusal: %v", err)
 	}
 }
 

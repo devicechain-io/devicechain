@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fatih/color"
+
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,21 +74,22 @@ func readInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, newInsta
 	return &crd, nil
 }
 
-// The snapshot owner records the restore verification in the operator namespace.
-// Kubernetes exposes no portable API for verifying the snapshot artifact itself.
+// preflightInstanceStorage refuses an install or upgrade whose live Instance CRD or
+// installer permissions could not carry the storage migration.
+//
+// 🔴 THE SNAPSHOT RECEIPT IS ADVISORY IN THIS RELEASE. Nothing here moves the storage
+// marker or rewrites an Instance, so no release that only fences and preflights needs a
+// control-plane snapshot to be safe — and no cluster holds the receipt yet, so requiring
+// it would refuse every upgrade of every existing instance, scripted rigs and the upgrade
+// gate included, over a hand-written ConfigMap. It is checked and reported now, a release
+// ahead of the step that rewrites storage, which is where it becomes a refusal.
 func preflightInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, operatorNS string, newInstall bool) error {
 	crd, err := readInstanceStorageCRD(ctx, dyn, newInstall)
 	if err != nil || crd == nil {
 		return err
 	}
-
-	snapshot, err := typed.CoreV1().ConfigMaps(operatorNS).Get(ctx, instanceSnapshotReceipt, metav1.GetOptions{})
-	remedy := fmt.Sprintf("have the snapshot owner verify recovery from an off-cluster Kubernetes control-plane snapshot, then record its snapshotRef, crdUID and restoreVerified=true in ConfigMap %s/%s", operatorNS, instanceSnapshotReceipt)
-	if err != nil {
-		return fmt.Errorf("Instance storage preflight: cannot read the control-plane snapshot receipt: %w. Check ConfigMap read access and %s", err, remedy)
-	}
-	if snapshot.Data["crdUID"] != string(crd.UID) || strings.TrimSpace(snapshot.Data["snapshotRef"]) == "" || snapshot.Data["restoreVerified"] != "true" {
-		return fmt.Errorf("Instance storage preflight: no verified control-plane snapshot receipt for the live Instance CRD UID %s; %s", crd.UID, remedy)
+	if err := checkInstanceSnapshotReceipt(ctx, typed, operatorNS, crd); err != nil {
+		fmt.Fprintln(out(ctx).stderr(), color.YellowString("Warning: %v. A later release that migrates Instance storage will require it.", err))
 	}
 
 	for _, verb := range []string{"list", "get", "update"} {
@@ -113,6 +116,22 @@ func preflightInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed 
 		Verb: "patch", Group: apiextensionsv1.GroupName, Version: "v1",
 		Resource: "customresourcedefinitions", Subresource: "status", Name: instanceCRDName,
 	}, "the CRD "+instanceCRDName+"/status")
+}
+
+// checkInstanceSnapshotReceipt reads the snapshot owner's record of a verified restore,
+// kept in the operator namespace. Kubernetes exposes no portable API for verifying the
+// snapshot artifact itself.
+func checkInstanceSnapshotReceipt(ctx context.Context, typed kubernetes.Interface, operatorNS string,
+	crd *apiextensionsv1.CustomResourceDefinition) error {
+	snapshot, err := typed.CoreV1().ConfigMaps(operatorNS).Get(ctx, instanceSnapshotReceipt, metav1.GetOptions{})
+	remedy := fmt.Sprintf("have the snapshot owner verify recovery from an off-cluster Kubernetes control-plane snapshot, then record its snapshotRef, crdUID and restoreVerified=true in ConfigMap %s/%s", operatorNS, instanceSnapshotReceipt)
+	if err != nil {
+		return fmt.Errorf("Instance storage preflight: cannot read the control-plane snapshot receipt: %w. Check ConfigMap read access and %s", err, remedy)
+	}
+	if snapshot.Data["crdUID"] != string(crd.UID) || strings.TrimSpace(snapshot.Data["snapshotRef"]) == "" || snapshot.Data["restoreVerified"] != "true" {
+		return fmt.Errorf("Instance storage preflight: no verified control-plane snapshot receipt for the live Instance CRD UID %s; %s", crd.UID, remedy)
+	}
+	return nil
 }
 
 func requireInstanceStorageAccess(ctx context.Context, typed kubernetes.Interface, resource authorizationv1.ResourceAttributes, target string) error {
