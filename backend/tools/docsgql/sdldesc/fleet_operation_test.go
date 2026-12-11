@@ -97,7 +97,7 @@ func TestBulkChangeRenamePreservesV19Contract(t *testing.T) {
 
 // servedBulkChangeOperations are the operations serving bulk changes added to Query and Mutation.
 var servedBulkChangeOperations = []string{
-	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
+	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal", "bulkChangeSnapshotCapabilities",
 	"createBulkChange", "startBulkChange", "pauseBulkChange", "resumeBulkChange", "abortBulkChange",
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }

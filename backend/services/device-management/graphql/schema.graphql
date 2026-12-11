@@ -7301,6 +7301,8 @@ type Query {
     ): ControlAdmission!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     bulkChangeReadiness: BulkChangeReadiness!
+    """Preview. Snapshot bulk change capabilities of the answering build. Requires fleet:operate. A missing answer leaves snapshot bulk changes unavailable."""
+    bulkChangeSnapshotCapabilities: BulkChangeSnapshotCapabilities!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     fleetOperationReadiness: FleetOperationReadiness! @deprecated(reason: "Use bulkChangeReadiness.")
     """Preview. One bulk change by token. Null when the tenant has none. Needs device:read."""
@@ -10777,6 +10779,24 @@ enum BulkChangeEnforcement {
 }
 
 # Bulk changes (Preview)
+
+"""Preview. Bounded snapshot bulk change planning capabilities and start activation of the answering build."""
+type BulkChangeSnapshotCapabilities {
+  """Preview. Version of the snapshot review contract."""
+  contractVersion: Int!
+  """Preview. Driver protocol required by a snapshot plan."""
+  driverProtocol: Int!
+  """Preview. Change kinds supported by the snapshot planner."""
+  supportedKinds: [String!]!
+  """Preview. Maximum snapshot members in one plan, subject to available admission capacity."""
+  maxTargets: Int!
+  """Preview. Maximum configuration keys in one snapshot plan."""
+  maxKeys: Int!
+  """Preview. Maximum canonical intent bytes in one snapshot plan."""
+  maxIntentBytes: Int!
+  """Preview. Whether snapshot start is activated. A start still requires review and writer convergence."""
+  startActivated: Boolean!
+}
 
 """Preview. Whether a bulk change's signed point-in-time evidence file can be downloaded."""
 type BulkChangeEvidenceExport {

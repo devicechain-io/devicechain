@@ -23,7 +23,10 @@ func TestSnapshotPlannerIsDormant(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
-	calls := map[bool][]string{}
+	calls := map[string]map[bool][]string{
+		"planFleetSnapshot":       {},
+		"reviewFleetSnapshotPlan": {},
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") {
@@ -36,14 +39,18 @@ func TestSnapshotPlannerIsDormant(t *testing.T) {
 			if !ok {
 				return true
 			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "planFleetSnapshot" {
-				test := strings.HasSuffix(name, "_test.go")
-				calls[test] = append(calls[test], fset.Position(call.Pos()).String())
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if positions, tracked := calls[sel.Sel.Name]; tracked {
+					test := strings.HasSuffix(name, "_test.go")
+					positions[test] = append(positions[test], fset.Position(call.Pos()).String())
+				}
 			}
 			return true
 		})
 	}
 	// The scanner must see the callers it is meant to see, or an empty answer proves nothing.
-	require.NotEmpty(t, calls[true], "the scan found no test caller of planFleetSnapshot")
-	require.Empty(t, calls[false], "planFleetSnapshot has a production caller")
+	for name, positions := range calls {
+		require.NotEmpty(t, positions[true], "the scan found no test caller of %s", name)
+		require.Empty(t, positions[false], "%s has a production caller", name)
+	}
 }
