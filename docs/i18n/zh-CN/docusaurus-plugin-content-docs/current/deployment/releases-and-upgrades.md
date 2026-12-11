@@ -186,6 +186,11 @@ chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，�
 
 <a id="zero-downtime-upgrades"></a>
 
+:::caution 仅用 chart 安装的实例还需注意两点
+- **使用 `instance.existingSecret` 时，请自行创建所需的 `instance.configMountSecret` 副本。** chart 不会代为准备它，而 `dcctl upgrade` 也不适用于仅用 chart 安装的实例。除非你已创建名为 `dci-<instance.id>-config-mount-` 加 16 位小写十六进制字符的带版本副本，否则请将该值留空。
+- **升级前，请从 `extraEnv` 中移除 `DC_POD_UID` 以及 event-management 的 `DC_REPLAY_WRITER_ROLLOUT`。** chart 会自行设置这两个变量；若发布配置设置了其中任何一个，渲染将失败并指出该条目。
+:::
+
 ## 滚动升级 {#rolling-upgrades}
 
 升级是**两个命令**：先升级集群，再升级其上每个实例。

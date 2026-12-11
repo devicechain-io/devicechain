@@ -19,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dc "github.com/devicechain-io/dc-k8s/api/v1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 )
 
