@@ -160,6 +160,10 @@ func (c *conn) connect() (time.Duration, bool) {
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
+	if s.qos1 != nil && grant.TenantIncarnation.IsZero() {
+		s.Stats.AuthUnavailable.Add(1)
+		return refuse(packets.ConnackServerUnavailable, "")
+	}
 	// MQTT No Local compares ClientIDs, including when the same ID reconnects on another replica.
 	origin := sha256.Sum256([]byte(in.ClientID))
 	c.origin = hex.EncodeToString(origin[:])
@@ -172,6 +176,10 @@ func (c *conn) connect() (time.Duration, bool) {
 	zero, one, mps := byte(0), byte(1), s.cfg.MaxPacketSize
 	p.MaximumQOS, p.RetainAvailable, p.WildcardSubAvailable = &zero, &zero, &one
 	p.SubIDAvailable, p.SharedSubAvailable, p.MaximumPacketSize = &one, &zero, &mps
+	if s.qos1 != nil {
+		p.MaximumQOS = &one
+		p.ReceiveMaximum = new(uint16(1))
+	}
 	if in.Properties != nil && in.Properties.SessionExpiryInterval != nil && *in.Properties.SessionExpiryInterval != 0 {
 		var noSession uint32
 		p.SessionExpiryInterval = &noSession
@@ -286,7 +294,7 @@ func (c *conn) readLoop(deadline time.Duration) {
 		case packets.AUTH:
 			c.disconnect(0x8C) // Bad authentication method: no enhanced auth
 			return
-		default: // CONNECT again, PUBREC/PUBREL/PUBCOMP (only QoS 0 uplinks are supported)
+		default: // CONNECT again, PUBREC/PUBREL/PUBCOMP (no QoS 2 uplinks)
 			c.disconnect(packets.DisconnectProtocolError)
 			return
 		}
@@ -301,7 +309,7 @@ func (c *conn) grantExpired() bool {
 func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	s := c.s
 	switch {
-	case p.QoS > 0:
+	case p.QoS > 1 || (p.QoS == 1 && s.qos1 == nil):
 		c.disconnect(packets.DisconnectQoSNotSupported)
 		return false
 	case p.Retain:
@@ -314,22 +322,18 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	subject, err := authorizedSubject(p.Topic, c.grant.Pub, false)
 	switch {
 	case errors.Is(err, errGrant):
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackNotAuthorized) // also a DISCONNECT reason
-		return false
+		return c.denyPublish(p, packets.PubackNotAuthorized)
 	case err != nil:
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackTopicNameInvalid) // also a DISCONNECT reason
-		return false
+		return c.denyPublish(p, packets.PubackTopicNameInvalid)
 	case s.cfg.Instance != "" && !Allowed(s.publishSubjects, subject):
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackNotAuthorized)
-		return false
+		return c.denyPublish(p, packets.PubackNotAuthorized)
 	}
 	if s.cfg.Instance != "" {
-		const framingBytes = 256
-		charge := len(p.Payload) + len(p.Topic) + len(properties)*2 + framingBytes
+		charge := len(p.Payload) + len(p.Topic) + len(properties)*2 + publishFramingBytes
 		if !c.chargePublish(charge) {
+			if p.QoS == 1 {
+				return c.publishAck(p.PacketID, packets.PubackQuotaExceeded)
+			}
 			s.Stats.Publish0Failed.Add(1)
 			return true
 		}
@@ -341,12 +345,24 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	if len(properties) != 0 {
 		msg.Header.Set(propertiesHeader, encodeForwardedProperties(properties))
 	}
+	if p.QoS == 1 {
+		return c.appendQoS1(p, msg)
+	}
 	if !s.nc.IsConnected() || s.nc.PublishMsg(msg) != nil {
 		s.Stats.Publish0Failed.Add(1)
 	} else {
 		s.Stats.Published0.Add(1)
 	}
 	return true
+}
+
+func (c *conn) denyPublish(p *packets.Publish, reason byte) bool {
+	c.s.Stats.Denied.Add(1)
+	if p.QoS == 1 {
+		return c.publishAck(p.PacketID, reason)
+	}
+	c.disconnect(reason)
+	return false
 }
 
 func (c *conn) onSubscribe(in *packets.Subscribe) {
