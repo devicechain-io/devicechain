@@ -22,7 +22,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
-	"gorm.io/gorm"
 )
 
 func TestInactivityAlarmTriggerHotPathOnPostgres(t *testing.T) {
