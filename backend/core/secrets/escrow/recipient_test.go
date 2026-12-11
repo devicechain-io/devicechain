@@ -213,6 +213,52 @@ func TestRecipientOpenRefusesASubstitutedRootKey(t *testing.T) {
 	}
 }
 
+// TestRecipientSealRefusesANoncanonicalRecipientKey seals to equivalent but
+// noncanonical encodings of a real owner's public key (top bit set; u + p). Each
+// agrees with the owner on the X25519 shared secret but would salt the HKDF
+// differently from the opener, so a seal that succeeded would be unopenable. The
+// seal must refuse, and the canonical encoding must still round-trip.
+func TestRecipientSealRefusesANoncanonicalRecipientKey(t *testing.T) {
+	// The top-bit case is the one current X25519 code would otherwise accept: the
+	// shared secret is unchanged, only the HKDF salt moves. The u >= p cases are
+	// refused here by the encoding check before the curve ever sees them.
+	owner, recipient, binding, _ := sealForTest(t, testKey(), "prod")
+	canonical, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(recipient, recipientKeyPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(raw []byte) string { return recipientKeyPrefix + base64.RawURLEncoding.EncodeToString(raw) }
+	topBit := bytes.Clone(canonical)
+	topBit[recipientKeySize-1] |= 0x80
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"top bit set", topBit},
+		{"u at or above p", append([]byte{0xee}, append(bytes.Repeat([]byte{0xff}, recipientKeySize-2), 0x7f)...)},
+		{"p itself", append([]byte{0xed}, append(bytes.Repeat([]byte{0xff}, recipientKeySize-2), 0x7f)...)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if sealed, err := SealForRecipient(testKey(), encode(tt.raw), binding); err == nil || sealed != nil {
+				t.Fatal("sealed to a noncanonical recipient key")
+			}
+		})
+	}
+	sealed, err := SealForRecipient(testKey(), encode(canonical), binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := OpenForRecipient(sealed, owner, binding, Fingerprint(testKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero(key)
+	edge := append([]byte{0xec}, append(bytes.Repeat([]byte{0xff}, recipientKeySize-2), 0x7f)...)
+	if !canonicalX25519(edge) {
+		t.Fatal("p - 1 is canonical")
+	}
+}
+
 func sealForTest(t *testing.T, rootKey []byte, instance string) (*ecdh.PrivateKey, string, RecipientBinding, []byte) {
 	t.Helper()
 	owner, recipient, err := GenerateRecipientKey()
