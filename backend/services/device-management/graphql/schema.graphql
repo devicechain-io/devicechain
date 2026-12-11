@@ -7256,6 +7256,11 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """Read claims readiness evidence on behalf of user-management's service identity."""
+    controlAdmissionReadinessEvidence(
+        """Check this writer's evidence protocol without reading its store."""
+        probeOnly: Boolean!
+    ): ControlAdmissionReadinessEvidence!
     """
     Preview. Discover the bindings on a device's active published profile version.
     Returns null when there is no live device with that token and an active profile.
@@ -8787,6 +8792,26 @@ type Query {
         """Alarm tokens, at most two hundred."""
         tokens: [String!]!
     ): [AlarmSuppressionStatus!]!
+}
+
+"""Evidence for the platform's observe-only control admission readiness check."""
+type ControlAdmissionReadinessEvidence {
+    """Tenant whose store was examined."""
+    tenant: String!
+    """Identity of the probed Kubernetes pod, when available."""
+    writerUID: String!
+    """Catalog status of this store's dormant claim guard."""
+    guard: String!
+    """Write paths with retained committed SHADOW observations."""
+    paths: [String!]!
+    """Locally observed policy revision, or empty when unavailable or stale."""
+    policyRevision: String!
+    """Identity of the current claim floor, or empty when unavailable."""
+    floor: String!
+    """Whether the command floor has a fresh corrective observation. Applies to command-delivery."""
+    floorCurrent: Boolean!
+    """Whether live dispatch effects have current verdicts. Applies to command-delivery."""
+    verdictsCurrent: Boolean!
 }
 
 """One facet value on an existing device, asset, area or customer, addressed by token.

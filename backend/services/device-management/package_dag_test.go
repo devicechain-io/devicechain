@@ -88,6 +88,8 @@ var frozenPackageEdges = []string{
 	"model -> internal/intentseam",
 	"model -> internal/selector",
 	"model -> model/identity",
+	// The readiness check compares the installed claim guard with the migration's own source text.
+	"model -> schema",
 	"processor -> config",
 	"processor -> model",
 	"processor -> proto",

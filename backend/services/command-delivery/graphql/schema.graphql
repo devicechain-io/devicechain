@@ -1209,6 +1209,11 @@ type CampaignRetryResult {
 }
 
 type Query {
+    """Read claims readiness evidence on behalf of user-management's service identity."""
+    controlAdmissionReadinessEvidence(
+        """Check this writer's evidence protocol without reading its store."""
+        probeOnly: Boolean!
+    ): ControlAdmissionReadinessEvidence!
     """(Preview: may change in a minor release.) Read a command proposal; agents see only their own client's rows."""
     agentProposal("""(Preview: may change in a minor release.) Proposal token.""" token: String!): AgentProposal!
     """(Preview: may change in a minor release.) List command proposals; agents see only their own client's rows."""
@@ -1342,6 +1347,26 @@ type Query {
         """Maximum elements to return, 1 to 1000. Absent or out of range means 200."""
         limit: Int
     ): [CampaignElement!]!
+}
+
+"""Evidence for the platform's observe-only control admission readiness check."""
+type ControlAdmissionReadinessEvidence {
+    """Tenant whose store was examined."""
+    tenant: String!
+    """Identity of the probed Kubernetes pod, when available."""
+    writerUID: String!
+    """Catalog status of this store's dormant claim guard."""
+    guard: String!
+    """Write paths with retained committed SHADOW observations."""
+    paths: [String!]!
+    """Locally observed policy revision, or empty when unavailable or stale."""
+    policyRevision: String!
+    """Identity of the current claim floor, or empty when unavailable."""
+    floor: String!
+    """Whether this floor has a fresh corrective observation."""
+    floorCurrent: Boolean!
+    """Whether live dispatch effects have current verdicts."""
+    verdictsCurrent: Boolean!
 }
 
 """A command the HTTP pull channel handed to a device."""

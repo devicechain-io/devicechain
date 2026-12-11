@@ -123,6 +123,11 @@ chart 也列在 [Artifact Hub](https://artifacthub.io/packages/helm/devicechain/
 
 `dcctl upgrade` 不适用：它从集群读回实例声明和配置文档，而仅用 chart 的安装没有这两者。
 
+运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
+每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
+将这些连接加到所有可能同时运行的 Pod 的业务连接池容量中，包括滚动更新期间并行运行的新旧 Pod。
+开始升级前，请确认登录角色的连接上限和服务器的 `max_connections` 都能容纳这一峰值。
+
 下方 release 名为 `dc`，因为上面的 `helm install` 选择此名。
 通过 `dcctl bootstrap` 安装的实例，其 release 按实例命名：`devicechain` 安装为 `dc-devicechain`。
 针对这些实例执行任何 `helm` 命令时，应使用该名称。

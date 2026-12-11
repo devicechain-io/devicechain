@@ -455,6 +455,11 @@ var rawSQLAllowList = []siteEntry{
 			"equate pp.tenant and pa.tenant with the row's own tenant. It deletes only that tenant's rows, and only derived " +
 			"health counters. Raw because the anti-join and the re-checked bounded subquery have no gorm form.",
 	},
+	{
+		Path: "backend/services/event-management/model/usage_coverage.go", Func: "Api.usageCoverageWrite", Count: 1,
+		Why: "a fixed LOCK TABLE statement that reads and writes no rows. Starting coverage can have no generation row " +
+			"to lock yet, so the table lock makes the erasure sweep wait and the subsequent epoch read and insert stay tenant scoped.",
+	},
 
 	{
 		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "invalidateDeletedX509Successors", Count: 1,
