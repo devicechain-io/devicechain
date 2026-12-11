@@ -487,7 +487,7 @@ EOF
   expect "credentials: a failed run still returns its own status" 5 rig_fails_redacts
   expect "credentials: ...and is redacted too" 1 grep -rqF "$pw" "$sec"
   printf '{"identity":{"password":"%s"}}\n' "$pw" >"$sec/work/receipt.json"
-  masks() { GITHUB_ACTIONS=true mask_secrets "$sec/work" | grep -qxF "::add-mask::$pw"; }
+  masks() { grep -qxF "::add-mask::$pw" <<<"$(GITHUB_ACTIONS=true mask_secrets "$sec/work")"; }
   expect "credentials: on Actions every written password is masked" 0 masks
   no_mask_off_actions() { [[ -z "$(GITHUB_ACTIONS='' mask_secrets "$sec/work")" ]]; }
   expect "credentials: nothing is printed off Actions" 0 no_mask_off_actions
