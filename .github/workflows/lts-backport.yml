@@ -146,4 +146,7 @@ jobs:
 
       - name: What happened
         if: always() && steps.pr.outputs.skip != 'true'
-        run: echo "backport status for #${PR_NUMBER}: ${{ steps.pick.outputs.status || 'not reached' }}"
+        env:
+          STATUS: ${{ steps.pick.outputs.status || 'not reached' }}
+        run: |
+          echo "backport status for #${PR_NUMBER}: ${STATUS}"
