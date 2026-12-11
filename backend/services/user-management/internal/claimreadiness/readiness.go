@@ -94,9 +94,17 @@ func inspectArea(ctx context.Context, client querier, tenant, area string, endpo
 		case err != nil || probe.WriterUID != writer.UID:
 			add("WRITER_UNVERIFIED", writer.Name)
 		case evidence == nil:
+			// A writer that answered the probe but not the full read is unverified: another
+			// replica or the Service may still supply the store evidence, but the failure must
+			// not vanish from the assessment because they did.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-			evidence, _ = readEvidence(readCtx, client, url, tenant, false)
+			full, err := readEvidence(readCtx, client, url, tenant, false)
 			cancel()
+			if err != nil {
+				add("WRITER_UNVERIFIED", writer.Name)
+				continue
+			}
+			evidence = full
 		}
 	}
 	if evidence == nil && endpoint.Configured() {

@@ -601,11 +601,6 @@ spec:
           resources:
             {{- include "devicechain.areaResources" (dict "area" $area "areaCfg" $areaCfg "root" $root) | nindent 12 }}
           volumeMounts:
-            {{- if and (eq $area "user-management") $root.Values.serviceAccount.create }}
-            - name: claim-writer-inventory
-              mountPath: /var/run/devicechain/claim-readiness
-              readOnly: true
-            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -636,25 +631,6 @@ spec:
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
       volumes:
-        {{- if and (eq $area "user-management") $root.Values.serviceAccount.create }}
-        - name: claim-writer-inventory
-          projected:
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  expirationSeconds: 3600
-              - configMap:
-                  name: kube-root-ca.crt
-                  optional: true
-                  items:
-                    - key: ca.crt
-                      path: ca.crt
-              - downwardAPI:
-                  items:
-                    - path: namespace
-                      fieldRef:
-                        fieldPath: metadata.namespace
-        {{- end }}
         {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
         at the same path, and never the instance document: that one carries every shared credential
         (the service-auth secret, the database owner's password, the broker logins).

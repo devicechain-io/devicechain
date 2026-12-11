@@ -24,24 +24,37 @@ func (q queryFunc) Query(ctx context.Context, url, tenant, query string, vars ma
 }
 
 func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
-	peer := queryFunc(func(_ context.Context, url, tenant, _ string, _ map[string]any, out any) error {
+	// The fake answers as the resolvers do: a probe carries only the writer's identity, and only
+	// a full read carries store evidence (without one). A census that sent every read as a probe
+	// would find no store evidence and report blockers on this healthy rollout.
+	peer := queryFunc(func(_ context.Context, url, tenant, _ string, vars map[string]any, out any) error {
 		if strings.Contains(url, "127.0.0.2") {
 			return &svcclient.GraphQLError{Messages: []string{`Cannot query field "controlAdmissionReadinessEvidence" on type "Query".`}}
 		}
-		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": controljournal.ReadinessEvidence{
-			Tenant: tenant, WriterUID: url, Guard: controljournal.GuardDormant, PolicyRevision: "1", Floor: "shared",
-			FloorCurrent: true, VerdictsCurrent: true, Paths: []string{controljournal.SharedAttribute, controljournal.BulkAttribute,
-				string(controljournal.StageCommandEnqueue), string(controljournal.StageCommandDispatch), string(controljournal.StageCampaignFiring)},
-		}})
+		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: url, Paths: []string{}}
+		if vars["probe"] != true {
+			if strings.Contains(url, "127.0.0.5") {
+				return context.DeadlineExceeded
+			}
+			evidence = controljournal.ReadinessEvidence{
+				Tenant: tenant, Guard: controljournal.GuardDormant, PolicyRevision: "1", Floor: "shared",
+				FloorCurrent: true, VerdictsCurrent: true, Paths: []string{controljournal.SharedAttribute, controljournal.BulkAttribute,
+					string(controljournal.StageCommandEnqueue), string(controljournal.StageCommandDispatch), string(controljournal.StageCampaignFiring)},
+			}
+		}
+		data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": evidence})
 		if err != nil {
 			return err
 		}
 		return json.Unmarshal(data, out)
 	})
 	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
-	for _, plant := range []string{"", "old", "wrong UID"} {
+	for _, plant := range []string{"", "old", "wrong UID", "full read fails"} {
 		check := New(peer, func(context.Context) (map[string][]Writer, error) {
 			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql"}}
+			if plant == "full read fails" {
+				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql"}}, dm...)
+			}
 			if plant == "old" {
 				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod"})
 			}
@@ -60,6 +73,9 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 		}
 		if plant == "wrong UID" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_UNVERIFIED", Subject: "dm-replaced"}}, want...)
+		}
+		if plant == "full read fails" {
+			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_UNVERIFIED", Subject: "dm-slow"}}, want...)
 		}
 		require.Equal(t, want, check(t.Context(), "acme", "1"))
 	}

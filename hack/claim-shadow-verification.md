@@ -162,9 +162,12 @@ visible. For a hold that yields `WOULD_REFUSE`, require `SHADOW / CONTINUE`
 on the winning receipt and verify the actual pull and desired revision.
 
 Use the same judge before and during every defect. In a clean run the
-ledger is the sole blocker. Its driver still lacks ControlClaims and the
-policy continues to serve SHADOW. The judge compares the extra blockers
-exactly, so the permanent ledger blocker cannot make a missed defect pass.
+permanent blockers are the ledger's, because its driver still lacks
+ControlClaims, and one `WRITER_INVENTORY_UNAVAILABLE` per area, because this
+release does not mount the census credential (see the activation criteria).
+The policy continues to serve SHADOW. Store evidence still arrives through
+each area's Service. The judge compares the extra blockers exactly, so the
+permanent blockers cannot make a missed defect pass.
 
 ```bash
 # Set admin_url to the candidate Pod's /admin/graphql URL, tenant to the
@@ -183,8 +186,10 @@ judge_readiness() {
     (.data.tenantControlAdmissionReadiness |
       .tenant == $tenant and .effectiveMode == "SHADOW" and .ready == false and
       ([.blockers[] | select(.area == "core" and .code == "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | length) == 1 and
-      ([.blockers[] | select(.code != "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | sort_by(.area,.code,.subject))
-        == ($expected | sort_by(.area,.code,.subject)))'
+      ([.blockers[] | select(.code == "WRITER_INVENTORY_UNAVAILABLE") | .area] | sort)
+        == ["command-delivery", "device-management"] and
+      ([.blockers[] | select(.code != "LEDGER_CONTROL_CLAIMS_UNAVAILABLE" and .code != "WRITER_INVENTORY_UNAVAILABLE")]
+        | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))'
 }
 
 judge_readiness '[]'
@@ -199,8 +204,6 @@ fails the drill. Before moving on, require `judge_readiness '[]'` again.
 
 | Defect | Expected extra blocker `area / code / subject` |
 | --- | --- |
-| Start the temporary v1.15 DM deployment and pin a successful SHARED write to it. | `device-management / LIVE_OLD_WRITER / <old pod name>` |
-| Stop that clone, start the v1.15 CD clone, and pin a successful command write to it. | `command-delivery / LIVE_OLD_WRITER / <old pod name>` |
 | Remove the tenant's retained DIRECT `attribute_observation` rows from the DM journal. | `device-management / PATH_OBSERVATION_MISSING / shared_attribute` |
 | Remove the tenant's `command_dispatch` journal rows. | `command-delivery / PATH_OBSERVATION_MISSING / command_dispatch` |
 | Set the DM policy projection's `synced_at` more than 60 seconds in the past. | `device-management / POLICY_FLOOR_STALE / <empty>` |
@@ -217,7 +220,32 @@ revision and the two stores' NULL activation epochs before and after the
 readiness queries. Run both binary roll directions with the guards and
 policies retained.
 
+The two `LIVE_OLD_WRITER` defects (a v1.15 DM clone and a v1.15 CD clone,
+each pinned to a successful write) wait for the census credential below. Run
+them in the release that mounts it.
+
 ## v2.0 activation criteria
+
+Before the readiness result can gate ENFORCE:
+
+- Give the writer census its own credential. Listing pods through the
+  release's shared ServiceAccount would grant every workload that mounts its
+  token namespace-wide pod list, so the census needs a dedicated
+  user-management ServiceAccount. Its Role and RoleBinding must be optional,
+  because an installer identity that cannot create RBAC must still be able to
+  upgrade. Then restore the two `LIVE_OLD_WRITER` controls above.
+- Discover writer credentials beyond `DC_RDB_USER`. A relabeled DM or CD clone
+  can write through the mounted instance document, so the census must count
+  an area's pods by the stores they can reach, not only by the login Secret
+  they name. Plant a relabeled old clone next to a correctly labeled candidate
+  as the negative control.
+- Bind the evidence queries to an identity a peer cannot choose. They trust
+  the service token's subject, and the shared-secret mint accepts a
+  caller-chosen subject, so any holder of the shared secret can read a
+  tenant's readiness evidence as user-management. The evidence is read-only
+  and that holder can already mint `tenant:read`, so this release discloses
+  nothing new, but evidence that gates ENFORCE must come from an area-bound
+  user-management credential.
 
 Close OTA assignment and every other known writer bypass. Verify R10
 conversion makes a live hold tenant-owned when the placer loses access.

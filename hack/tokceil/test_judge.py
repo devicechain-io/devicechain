@@ -64,6 +64,16 @@ class JudgeRecords(unittest.TestCase):
         self.refresh["samples"][-2:] = FIXTURE["never_minted_refresh_final"]
         self.expect("GAP", "refresh", "event-sources {tenant:read}")
 
+    def test_user_management_readiness_mint_is_required(self):
+        # The claims readiness query made user-management's tenant:read mint drivable, so the
+        # pair is no longer exempt: a run where the issuer never mints it is not clean.
+        for leg in self.record["legs"]:
+            for sample in leg["samples"]:
+                if sample["area"] == "user-management":
+                    sample["mints"] = []
+                    sample["checks"] = [c for c in sample["checks"] if c[0] != "user-management"]
+        self.expect("GAP", "user-management {tenant:read} has no successful mint")
+
     def test_missing_within_for_a_required_caller(self):
         for sample in self.fresh["samples"][:3]:
             sample["checks"][0][0] = "device-state"

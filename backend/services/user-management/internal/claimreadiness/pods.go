@@ -65,6 +65,11 @@ type container struct {
 	}
 }
 
+// InClusterInventory lists the instance's writer pods with the credential mounted at censusMount.
+// The chart does not mount one in this release: granting pod list to the release's shared
+// ServiceAccount would widen every workload's access, so the census waits for a dedicated
+// user-management account. Until then every call fails and each area reports
+// WRITER_INVENTORY_UNAVAILABLE, which keeps the tenant not ready.
 func InClusterInventory(instance string) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
 		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")

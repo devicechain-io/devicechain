@@ -3,6 +3,7 @@
     {"caller":"event-sources","grant":"device:read","file":"backend/services/event-sources/main.go","func":"run","kind":"direct"},
     {"caller":"event-sources","grant":"tenant:read","file":"backend/services/event-sources/main.go","func":"run","kind":"forwarder"},
     {"caller":"event-sources","grant":"tenant:read","file":"backend/services/event-sources/main.go","func":"run","kind":"area"},
+    {"caller":"user-management","grant":"tenant:read","file":"backend/services/user-management/main.go","func":"run","kind":"area"},
     {"caller":"device-state","grant":"tenant:read","file":"backend/services/device-state/main.go","func":"run","kind":"area"}
   ],
   "clean": {
@@ -11,9 +12,9 @@
         "name":"fresh", "mode":"observe", "start":0,
         "workflows":{"stored event":true},
         "samples":[
-          {"at":0,"uid":"old","area":"user-management","started":-10,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",80],["event-sources","wildcard",9]]},
-          {"at":2,"uid":"old","area":"user-management","started":-10,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",81],["event-sources","wildcard",9]]},
-          {"at":5,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",1]]},
+          {"at":0,"uid":"old","area":"user-management","started":-10,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",80],["event-sources","wildcard",9]],"mints":[]},
+          {"at":2,"uid":"old","area":"user-management","started":-10,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",81],["event-sources","wildcard",9]],"mints":[]},
+          {"at":5,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",1],["user-management","within_ceiling",1]],"mints":[["user-management","tenant:read","ok",1]]},
           {"at":5,"uid":"source","area":"event-sources","started":1,"restarts":0,"mints":[["event-sources","device:read","ok",1],["event-sources","tenant:read","ok",1]]},
           {"at":5,"uid":"area-bound","area":"automation","started":1,"restarts":0,"mints":[["automation","tenant:read","ok",5],["automation","tenant:read","error",3]]}
         ]
@@ -22,9 +23,9 @@
         "name":"refresh", "mode":"observe", "start":10,
         "workflows":{"stored event":true},
         "samples":[
-          {"at":10,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",1]]},
+          {"at":10,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",1],["user-management","within_ceiling",1]],"mints":[["user-management","tenant:read","ok",1]]},
           {"at":10,"uid":"source","area":"event-sources","started":1,"restarts":0,"mints":[["event-sources","device:read","ok",1],["event-sources","tenant:read","ok",1]]},
-          {"at":15,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",3]]},
+          {"at":15,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",3],["user-management","within_ceiling",2]],"mints":[["user-management","tenant:read","ok",2]]},
           {"at":15,"uid":"source","area":"event-sources","started":1,"restarts":0,"mints":[["event-sources","device:read","ok",2],["event-sources","tenant:read","ok",2]]}
         ]
       }
@@ -36,7 +37,7 @@
     ["other","unknown_caller",1]
   ],
   "never_minted_refresh_final": [
-    {"at":15,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",2]]},
+    {"at":15,"uid":"new","area":"user-management","started":3,"restarts":0,"mode":"observe","checks":[["event-sources","within_ceiling",2],["user-management","within_ceiling",2]],"mints":[["user-management","tenant:read","ok",2]]},
     {"at":15,"uid":"source","area":"event-sources","started":1,"restarts":0,"mints":[["event-sources","device:read","ok",2],["event-sources","tenant:read","ok",1]]}
   ],
   "dropped_final_sample": {"uid":"old","at":2},
