@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -170,6 +172,53 @@ func TestSsoCodeIsEndedByASessionRevoke(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestLegacySsoCodeExpiresByAnchorEvenWhileItIsStored(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"inside", 70*time.Second - time.Nanosecond},
+		{"outside", 70*time.Second + time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSsoEnv(t)
+			e.linkedPat(t)
+			link := e.linkOf(t, linkedEmail)
+			require.NotNil(t, link)
+			// Both anchors follow the creation of the link on synctest's clock.
+			require.NoError(t, e.db().Model(link).UpdateColumn("created_at", time.Unix(1, 0)).Error)
+			conn := e.reloadConn(t, "acme-idp")
+			verifier, challenge := verifierPair()
+			code, err := randomKey()
+			require.NoError(t, err)
+
+			// Keep the code present independently of its age on the redemption clock.
+			codes, sessions := &codesKVStub{}, &refreshKVStub{}
+			e.m.SetSsoStores(e.m.ssoStateKV, codes)
+			e.m.SetSessionStore(sessions)
+			synctest.Test(t, func(t *testing.T) {
+				raw, err := json.Marshal(ssoCode{
+					Kind: ssoKindLogin, ConnectionID: conn.ID, Email: linkedEmail,
+					CodeChallenge: challenge, Anchor: time.Now().Add(-tc.age).UTC(),
+				})
+				require.NoError(t, err)
+				_, err = codes.Create(code, raw)
+				require.NoError(t, err)
+				result, err := e.m.CompleteSso(t.Context(), code, verifier)
+				if tc.name == "inside" {
+					require.NoError(t, err)
+					require.NotEmpty(t, result.IdentityToken)
+					require.Len(t, sessions.entries, 2, "the session and its index were stored")
+				} else {
+					require.ErrorIs(t, err, ErrSsoCodeInvalid)
+					require.Nil(t, result)
+					require.Empty(t, sessions.entries, "expired code wrote a session")
+				}
+			})
 		})
 	}
 }
