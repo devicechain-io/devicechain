@@ -4,49 +4,42 @@
 package schema
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
-func TestEventScopeVersionMigrationInstallsAllGraphTriggersOnReplay(t *testing.T) {
-	db, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=localhost"}), &gorm.Config{
-		DryRun: true, DisableAutomaticPing: true,
-	})
-	require.NoError(t, err)
-	var statements []string
-	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:event-scope-ddl", func(tx *gorm.DB) {
-		statements = append(statements, tx.Statement.SQL.String())
-	}))
-	var migrationIndex = -1
-	for i, migration := range Migrations {
+// The behaviour runs on a real server in model/event_scope_version_integration_test.go
+// (-tags integration). These pin the statements so a change to them is a deliberate one.
+func TestEventScopeVersionMigrationStatements(t *testing.T) {
+	var found bool
+	for _, migration := range Migrations {
 		if migration.ID == "20270211000000" {
-			migrationIndex = i
+			found = true
 		}
 	}
-	require.Greater(t, migrationIndex, 0, "scope-version migration must be registered")
-	migration := Migrations[migrationIndex]
-	for range 2 {
-		statements = nil
-		require.NoError(t, migration.Migrate(db))
-		require.Len(t, statements, 17)
-		require.Contains(t, statements[0], "tenant_id varchar(128) PRIMARY KEY")
-		require.Contains(t, statements[1], "SECURITY INVOKER")
-		for _, table := range []string{
-			"entity_relationships", "entity_relationship_types", "entity_group_memberships",
-			"entity_groups", "entity_group_facet_refs",
-		} {
-			for _, trigger := range []struct{ name, op, rows string }{
-				{"insert", "INSERT", "NEW TABLE AS new_scope_rows"},
-				{"update", "UPDATE", "OLD TABLE AS old_scope_rows NEW TABLE AS new_scope_rows"},
-				{"delete", "DELETE", "OLD TABLE AS old_scope_rows"},
-			} {
-				require.Contains(t, statements, "CREATE OR REPLACE TRIGGER event_scope_"+trigger.name+
-					" AFTER "+trigger.op+` ON "device-management".`+table+"\nREFERENCING "+trigger.rows+
-					` FOR EACH STATEMENT EXECUTE FUNCTION "device-management".bump_event_scope_version();`)
-			}
-		}
+	require.True(t, found, "scope-version migration must be registered")
+
+	require.Contains(t, eventScopeVersionsTable, "tenant_id varchar(128) PRIMARY KEY")
+	require.Contains(t, bumpEventScopeVersion, "SECURITY INVOKER")
+	require.NotContains(t, bumpEventScopeVersion, "SECURITY DEFINER")
+	// A delete never creates a version row (the purge), an insert or update does.
+	require.Contains(t, bumpEventScopeVersion, "IF TG_OP = 'DELETE' THEN\n            UPDATE")
+	require.Contains(t, bumpEventScopeVersion, "ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version")
+	require.Contains(t, bumpEventScopeVersion, "set_config('devicechain.event_scope_bumped', bumped, true)")
+
+	require.Equal(t, []string{
+		"entity_relationships", "entity_relationship_types", "entity_group_memberships",
+		"entity_groups", "entity_group_facet_refs",
+	}, eventScopeGraphTables)
+	for _, table := range eventScopeGraphTables {
+		ddl := eventScopeVersionTrigger(table)
+		require.Len(t, ddl, 2)
+		require.Equal(t, `DROP TRIGGER IF EXISTS event_scope_version ON "device-management".`+table, ddl[0])
+		require.Contains(t, ddl[1], "CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR UPDATE OR DELETE ON \"device-management\"."+table+"\n")
+		require.Contains(t, ddl[1], "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW")
+		require.Contains(t, eventScopeVersionSeed, `SELECT tenant_id FROM "device-management".`+table+"\n")
 	}
+	require.True(t, strings.HasSuffix(eventScopeVersionSeed, "ON CONFLICT (tenant_id) DO NOTHING"))
 }
