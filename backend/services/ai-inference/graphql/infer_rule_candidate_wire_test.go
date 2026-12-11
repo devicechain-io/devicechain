@@ -26,6 +26,7 @@ import (
 	"github.com/glebarez/sqlite"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -78,6 +79,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		providerErr                                error
 		noGrant, denyConsent, rateLimited, timeout bool
 		fenced, receiptUnavailable                 bool
+		receiptLost                                string
 		wantErr                                    error
 		code, outcome                              string
 		factsCalls, providerCalls                  int
@@ -87,8 +89,10 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		{name: "no grant", noGrant: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable},
 		{name: "consent denied", denyConsent: true, wantErr: inference.ErrConsentRequired, outcome: outcomeConsentRequired, factsCalls: 1},
 		{name: "rate limited", rateLimited: true, wantErr: inference.ErrRateLimited, code: aiwire.CodeRateLimited, outcome: outcomeRateLimited},
-		{name: "erasure fence blocks receipt", fenced: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable, factsCalls: 1},
-		{name: "receipt write failure blocks inference", receiptUnavailable: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable, factsCalls: 1},
+		// A receipt that cannot be written never changes the call: it is served exactly as it
+		// would be without receipts, and the receipt is counted as lost by reason.
+		{name: "erasure fence refuses the receipt, not the call", fenced: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: receiptLostTenantPurged},
+		{name: "receipt write failure does not block inference", receiptUnavailable: true, outcome: outcomeServed, factsCalls: 1, providerCalls: 1, receiptLost: receiptLostWriteFailed},
 		{name: "timed out", timeout: true, wantErr: inference.ErrTimedOut, code: aiwire.CodeTimedOut, outcome: outcomeTimedOut, factsCalls: 1, providerCalls: 1},
 		{name: "success", outcome: outcomeServed, factsCalls: 1, providerCalls: 1},
 	} {
@@ -155,8 +159,9 @@ func TestInferRuleCandidateWire(t *testing.T) {
 					`{"model":"wire-model","content":[{"type":"text","text":"CANDIDATE"}]}`))}, nil
 			})}
 			metrics := &Metrics{
-				calls:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "ai_inference_calls_total", Help: "calls"}, []string{"outcome"}),
-				tokens: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "ai_inference_tokens_total", Help: "tokens"}, []string{"direction"}),
+				calls:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "ai_inference_calls_total", Help: "calls"}, []string{"outcome"}),
+				tokens:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "ai_inference_tokens_total", Help: "tokens"}, []string{"direction"}),
+				receiptsLost: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "ai_inference_usage_receipts_lost_total", Help: "lost"}, []string{"reason"}),
 			}
 			registry := prometheus.NewRegistry()
 			registry.MustRegister(metrics.calls)
@@ -191,9 +196,20 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			assert.Equal(t, tc.factsCalls, facts.calls)
 			assert.Equal(t, tc.providerCalls, providerCalls)
 			if !tc.receiptUnavailable {
+				wantReceipts := tc.providerCalls
+				if tc.receiptLost != "" {
+					wantReceipts = 0
+				}
 				var receipts int
 				require.NoError(t, systemDB.Raw("SELECT count(*) FROM tenant_usage_ai_receipts").Scan(&receipts).Error)
-				assert.Equal(t, tc.providerCalls, receipts, "only the tenant provider admission writes a receipt")
+				assert.Equal(t, wantReceipts, receipts, "only the tenant provider admission writes a receipt")
+			}
+			for _, reason := range []string{receiptLostWriteFailed, receiptLostTenantPurged} {
+				want := 0.0
+				if reason == tc.receiptLost {
+					want = 1
+				}
+				assert.Equal(t, want, testutil.ToFloat64(metrics.receiptsLost.WithLabelValues(reason)), reason)
 			}
 			families, err := registry.Gather()
 			require.NoError(t, err)

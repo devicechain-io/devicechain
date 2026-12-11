@@ -49,8 +49,10 @@ const UnknownCallerLabel = "other"
 // its authority outright: every peer service holds that secret.
 //
 // "event-management" holds UsageRead one release ahead of its first mint site, for the same
-// reason: the usage report will pull source-area totals under it. A user-management one release
-// older than that event-management must already admit the grant for pulls during the roll.
+// reason: the daily usage report will pull registered-device and accepted-command totals from
+// device-management and command-delivery under it, and a user-management one release older
+// than that event-management must already admit the grant, or every pull minted against it
+// during the roll is refused and both figures stay unavailable.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},

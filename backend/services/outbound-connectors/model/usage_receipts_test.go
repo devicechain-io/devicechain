@@ -32,8 +32,8 @@ func TestDispatchReceiptKeepsFirstDatabaseStampPerTenantAndKey(t *testing.T) {
 	first := core.WithTenant(context.Background(), "first")
 	second := core.WithTenant(context.Background(), "second")
 	systemDB := db.WithContext(core.WithSystemContext(context.Background()))
-	require.NoError(t, api.RecordDispatchReceipt(first, "logical-key"))
-	require.NoError(t, api.RecordDispatchReceipt(second, "logical-key"))
+	require.NoError(t, api.RecordDispatchReceipts(first, []string{"logical-key"}))
+	require.NoError(t, api.RecordDispatchReceipts(second, []string{"logical-key", "logical-key"}))
 
 	var currentRows int
 	require.NoError(t, systemDB.Raw("SELECT count(*) FROM tenant_usage_connector_receipts WHERE date(admitted_at) = CURRENT_DATE").
@@ -44,7 +44,7 @@ func TestDispatchReceiptKeepsFirstDatabaseStampPerTenantAndKey(t *testing.T) {
 	// has the same logical key as another tenant's receipt.
 	require.NoError(t, systemDB.Exec("UPDATE tenant_usage_connector_receipts SET admitted_at = '2001-01-01' WHERE tenant_id = ?", "first").Error)
 	require.NoError(t, schema.NewUsageConnectorReceiptsMigration().Migrate(systemDB))
-	require.NoError(t, api.RecordDispatchReceipt(first, "logical-key"))
+	require.NoError(t, api.RecordDispatchReceipts(first, []string{"logical-key"}))
 	var day string
 	require.NoError(t, systemDB.Raw("SELECT date(admitted_at) FROM tenant_usage_connector_receipts WHERE tenant_id = ?", "first").
 		Scan(&day).Error)

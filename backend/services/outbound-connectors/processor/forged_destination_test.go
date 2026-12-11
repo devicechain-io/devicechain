@@ -18,9 +18,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 // newRealPublishExecutor builds an executor exactly as the service does — the real
@@ -28,7 +30,8 @@ import (
 // egress allowances.
 func newRealPublishExecutor(t *testing.T, allow ...string) (*Executor, *model.Api) {
 	t.Helper()
-	db := newReceiptTestDB(t)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))

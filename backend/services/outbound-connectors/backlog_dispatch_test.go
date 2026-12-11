@@ -21,10 +21,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-outbound-connectors/config"
-	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/devicechain-io/dc-outbound-connectors/processor"
 )
 
@@ -123,8 +121,7 @@ func TestDispatchBacklogIsSentOnce(t *testing.T) {
 	guard := egress.NewGuard([]netip.Prefix{
 		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
 	})
-	api := model.NewApi(&rdb.RdbManager{Database: newDispatchTestDB(t)}, nil)
-	executor := processor.NewExecutor(processor.NewSecretResolver(nil), api, guard,
+	executor := processor.NewExecutor(processor.NewSecretResolver(nil), nil, guard,
 		time.Duration(cfg.SendTimeoutMs)*time.Millisecond)
 	consumer := newTestDispatchConsumer(reader, dead, deadletter.NewProducer(ms), executor, cfg)
 	require.NoError(t, consumer.Start(context.Background()))

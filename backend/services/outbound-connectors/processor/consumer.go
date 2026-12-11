@@ -13,7 +13,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-outbound-connectors/internal/tenantflight"
 	"github.com/rs/zerolog/log"
 )
@@ -460,9 +459,6 @@ func (c *DispatchConsumer) handle(ctx context.Context, msg messaging.Message) {
 	switch {
 	case res.err == nil:
 		c.metrics.recordOutcome(action, outcomeSent)
-		c.ack(msg)
-	case errors.Is(res.err, rdb.ErrTenantPurged):
-		c.metrics.recordOutcome(action, outcomeTenantDeleted)
 		c.ack(msg)
 	case res.retryable:
 		// Transient: redeliver until the cap, then dead-letter so a permanently-failing send cannot

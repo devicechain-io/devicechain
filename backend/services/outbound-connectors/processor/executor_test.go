@@ -14,16 +14,10 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
-	"github.com/devicechain-io/dc-microservice/egress"
 )
 
 func newTestExecutor(store *fakeSecretStore) *Executor {
-	return newTestExecutorWithGuard(NewSecretResolver(store), loopbackGuard(), 10*time.Second)
-}
-
-func newTestExecutorWithGuard(store *SecretResolver, guard *egress.Guard, timeout time.Duration) *Executor {
-	e := NewExecutor(store, nil, guard, timeout)
-	e.recordDispatch = func(context.Context, string) error { return nil }
+	e := NewExecutor(NewSecretResolver(store), nil, loopbackGuard(), 10*time.Second)
 	return e
 }
 

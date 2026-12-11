@@ -17,7 +17,6 @@ import (
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/devicechain-io/dc-outbound-connectors/publish"
-	"github.com/devicechain-io/dc-outbound-connectors/schema"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +30,8 @@ var publishTestRootKey = []byte("0123456789abcdef0123456789abcdef")
 // the api (to seed connectors), and a pointer to the last captured send.
 func newPublishTestExecutor(t *testing.T) (*Executor, *model.Api, *capturedSend) {
 	t.Helper()
-	db := newReceiptTestDB(t)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))
@@ -46,21 +46,6 @@ func newPublishTestExecutor(t *testing.T) (*Executor, *model.Api, *capturedSend)
 	e := NewExecutor(NewSecretResolver(store), api, loopbackGuard(), 10*time.Second)
 	e.send = cap.fn
 	return e, api, cap
-}
-
-func newReceiptTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		NowFunc: func() time.Time { return time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC) },
-	})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, rdb.RegisterTenantFence(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
-	require.NoError(t, schema.NewUsageConnectorReceiptsMigration().Migrate(db))
-	return db
 }
 
 type capturedSend struct {
