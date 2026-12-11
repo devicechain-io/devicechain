@@ -124,7 +124,7 @@ Desde el menú de usuario puedes:
   entonces puedas iniciar sesión a través de él. Necesita un inicio de sesión reciente con
   contraseña, así que no se ofrece si entraste mediante el inicio de sesión único. Consulta
   [vínculos](../concepts/single-sign-on.md#linking).
-- **Cerrar sesión.**
+- **Cerrar sesión.** Tras cerrar sesión, la siguiente renovación del token, selección de tenant o comprobación de estado de la sesión de la API detecta que el inicio de sesión ha terminado, también en instalaciones replicadas.
 
 Los operadores de la instancia ven además **Consola de administración** y, si la instancia lo
 ofrece, **Métricas**.

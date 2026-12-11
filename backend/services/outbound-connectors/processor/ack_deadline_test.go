@@ -187,6 +187,53 @@ func TestSendIsCappedByAckDeadline(t *testing.T) {
 		"without an AckDeadline the send must keep its own %v timeout, got %v", maxSend, got)
 }
 
+func TestThrottledDispatchUsesRenewedAckDeadline(t *testing.T) {
+	endpoint, hits := countingServer(t)
+	body, err := connectorwire.MarshalConnectorDispatchRequest(&connectorwire.ConnectorDispatchRequest{
+		Kind: connectorwire.ConnectorKindHTTPCall, Tenant: "acme",
+		HTTPCall: &connectorwire.HTTPCallDispatch{URL: endpoint.URL, TimeoutMs: connectorwire.MaxTimeoutMs},
+	})
+	require.NoError(t, err)
+	msg, broker := capacityMessageOn(t, 10*time.Second, body)
+	require.Equal(t, 1, unackedOn(t, broker))
+	initial := msg.AckDeadline()
+	dead := &fakeWriter{}
+	c := newTestConsumer(dead, &fakeSecretStore{})
+	rec := &deadlineRecordingTransport{next: c.executor.client.Transport}
+	c.executor.client = &http.Client{Transport: rec}
+	require.True(t, c.inFlight.TryAcquire("acme"))
+	require.True(t, c.inFlight.TryAcquire("other"))
+	defer c.inFlight.Release("acme")
+	procCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	c.procCtx = procCtx
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		messaging.Process(msg, func(m messaging.Message) { c.handle(context.Background(), m) })
+	}()
+	defer func() {
+		stop()
+		<-done
+	}()
+
+	require.Eventually(t, func() bool { return msg.AckDeadline().After(initial) }, 4*time.Second, 5*time.Millisecond,
+		"a delivery waiting for tenant-flight admission must renew its ack deadline")
+	require.Zero(t, hits.Load(), "the delivery sent before it had capacity")
+	c.inFlight.Release("other")
+	select {
+	case <-done:
+	case <-procCtx.Done():
+		t.Fatal("the delivery did not complete after capacity was released")
+	}
+
+	require.EqualValues(t, 1, hits.Load())
+	require.True(t, rec.had, "the HTTP request carried no deadline")
+	require.Equal(t, msg.AckDeadline().Add(-sendMargin), rec.deadline,
+		"the request must use the deadline renewed during tenant-flight admission")
+	require.Empty(t, dead.written())
+	require.Eventually(t, func() bool { return unackedOn(t, broker) == 0 }, 5*time.Second, 20*time.Millisecond)
+}
+
 // The rate wait ends early enough for a resolve and a send to finish before redelivery, and only
 // a message carrying an AckDeadline is capped.
 func TestRateWaitIsCappedByAckDeadline(t *testing.T) {
