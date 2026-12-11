@@ -105,6 +105,20 @@ func MQTT5QueueDurable(instance, generation string, lane MQTT5Lane) string {
 	return MQTT5QueueStream(instance, generation, lane) + "-handoff"
 }
 
+// MQTT5QueueDeliveryID identifies one accepted record across handoff retries. Use the tenant
+// from the queue subject and the JetStream stream sequence, which stays fixed across reader
+// deletion and redelivery. An MQTT packet identifier can be reused for another publish.
+func MQTT5QueueDeliveryID(tenant, generation string, lane MQTT5Lane, sequence uint64) string {
+	if tenant == "" || strings.Contains(tenant, ".") || CheckMQTT5Generation(generation) != nil ||
+		lane < 0 || lane >= MQTT5LaneCount || sequence == 0 {
+		return ""
+	}
+	return tenant + ".mqtt5-g" + generation + "." + lane.String() + "." + strconv.FormatUint(sequence, 10)
+}
+
+// MQTT5HeaderTenantIncarnation is the authenticated tenant's creation time in RFC3339Nano.
+const MQTT5HeaderTenantIncarnation = "Devicechain-Mqtt5-Tenant-Incarnation"
+
 // MQTT5WorkerBucket is the handoff workers' heartbeat bucket for one activation generation.
 func MQTT5WorkerBucket(instance, generation string) string {
 	return instance + "_mqtt5-workers-g" + generation
@@ -261,13 +275,15 @@ func MQTT5QueueReaderConfig(instance, generation string, lane MQTT5Lane) *nats.C
 
 var errMQTT5Queue = errors.New("MQTT 5 Preview queue does not hold the durable-acceptance contract")
 
-// checkMQTT5QueueConfig refuses any drift that could let the broker remove or replace an
+// CheckMQTT5QueueConfig refuses any drift that could let the broker remove or replace an
 // accepted record before a reader ACKs it.
-func checkMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats.StreamConfig) error {
+func CheckMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats.StreamConfig) error {
 	bad := func(what string) error {
 		return fmt.Errorf("%w: stream %s %s", errMQTT5Queue, cfg.Name, what)
 	}
 	switch {
+	case cfg.Name != MQTT5QueueStream(instance, generation, lane):
+		return bad("has the wrong stream name")
 	case cfg.Metadata[mqtt5QueueOwnerKey] != instance || cfg.Metadata[mqtt5QueueGenerationKey] != generation:
 		return bad("is not owned by this instance's activation generation")
 	case cfg.Retention != nats.WorkQueuePolicy:
