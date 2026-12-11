@@ -10,6 +10,15 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
+// EventScopeVersion is a tenant's graph version (event_scope_versions). The graph tables'
+// deferred trigger moves it whenever a write could change an event's tracked relationships,
+// memberships or the scoped-groups gate; CurrentDeviceTokens reads it in the same statement
+// as the device tokens. Nothing in Go writes it.
+type EventScopeVersion struct {
+	TenantId string `gorm:"primaryKey;size:128"`
+	Version  string `gorm:"not null"`
+}
+
 type eventScopeVersionKey struct{}
 
 // WithEventScopeVersion binds the graph reads of one event to the version read with
