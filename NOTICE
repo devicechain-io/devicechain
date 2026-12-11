@@ -528,11 +528,11 @@ SOFTWARE.
 
 
 github.com/clipperhouse/stringish@v0.1.1 (utf8/LICENSE)
-golang.org/x/crypto@v0.59.0 (LICENSE)
+golang.org/x/crypto@v0.60.0 (LICENSE)
 golang.org/x/exp@v0.0.0-20260410095643-746e56fc9e2f (LICENSE)
 golang.org/x/exp@v0.0.0-20261014143641-f0251eb4aa3e (LICENSE)
 golang.org/x/mod@v0.43.0 (LICENSE)
-golang.org/x/net@v0.63.0 (LICENSE)
+golang.org/x/net@v0.64.0 (LICENSE)
 golang.org/x/sync@v0.25.0 (LICENSE)
 golang.org/x/sys@v0.50.0 (LICENSE)
 golang.org/x/telemetry@v0.0.0-20261116191925-e77a43154acb (LICENSE)
@@ -1019,11 +1019,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-golang.org/x/crypto@v0.59.0 (PATENTS)
+golang.org/x/crypto@v0.60.0 (PATENTS)
 golang.org/x/exp@v0.0.0-20260410095643-746e56fc9e2f (PATENTS)
 golang.org/x/exp@v0.0.0-20261014143641-f0251eb4aa3e (PATENTS)
 golang.org/x/mod@v0.43.0 (PATENTS)
-golang.org/x/net@v0.63.0 (PATENTS)
+golang.org/x/net@v0.64.0 (PATENTS)
 golang.org/x/sync@v0.25.0 (PATENTS)
 golang.org/x/sys@v0.50.0 (PATENTS)
 golang.org/x/telemetry@v0.0.0-20261116191925-e77a43154acb (PATENTS)

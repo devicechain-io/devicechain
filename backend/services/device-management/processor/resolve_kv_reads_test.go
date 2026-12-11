@@ -7,11 +7,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
@@ -23,8 +23,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -78,6 +80,7 @@ var resolveRigTables = []any{&model.Device{}, &model.DeviceType{}, &model.Device
 	&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
 	&model.DetectionRule{}, &model.DetectionRuleScopeRef{}, &model.EntityRelationship{},
 	&model.EntityRelationshipType{}, &model.GeoFenceSetVersion{}, &model.EntityGroupFacetRef{},
+	&model.DeviceTokenIncarnation{},
 	&model.EntityGroupMembership{}, &model.DeviceCredential{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}}
 
 // buildResolveRig seeds the rig into db. extraMetrics declares that many more metrics on
@@ -85,6 +88,7 @@ var resolveRigTables = []any{&model.Device{}, &model.DeviceType{}, &model.Device
 func buildResolveRig(t testing.TB, db *gorm.DB, scoped bool, extraMetrics int,
 	wrap func(field string, kv *msgtest.MemoryKV) *messaging.Cache) *resolveRig {
 	t.Helper()
+	require.NoError(t, db.Exec(`CREATE TABLE event_scope_versions (tenant_id text PRIMARY KEY, version text NOT NULL)`).Error)
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -173,14 +177,18 @@ func buildResolveRig(t testing.TB, db *gorm.DB, scoped bool, extraMetrics int,
 	api.CacheEvictor = rig.capi
 	rig.rez = NewEventResolver(1, rig.capi, config.AuthModeDisabled, EventTimePolicy{},
 		nil, nil, nil, nil, nil, nil)
+	var inbound InboundEventsProcessor
+	WithDeviceGenerationCheck(api, 16, time.Minute)(&inbound)
+	rig.rez.deviceGeneration = inbound.deviceGeneration
 
-	if err := db.Callback().Query().After("gorm:query").Register("test:count-sql", func(tx *gorm.DB) {
+	countSQL := func(tx *gorm.DB) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.sql = append(rig.sql, tx.Statement.SQL.String())
-	}); err != nil {
-		t.Fatalf("register sql counter: %v", err)
 	}
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count-query", countSQL))
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("test:count-row", countSQL))
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:count-raw", countSQL))
 	return rig
 }
 
@@ -239,6 +247,16 @@ func (r *resolveRig) statements() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.sql...)
+}
+
+// A fully warm resolve must make exactly the existing batched device read. Check
+// the statement itself so a graph query cannot take its place in the count.
+func (r *resolveRig) requireOnlyCurrentDeviceRead() {
+	r.t.Helper()
+	statements := r.statements()
+	require.Len(r.t, statements, 1, "warm event SQL: %v", statements)
+	require.Contains(r.t, statements[0], "event_scope_versions")
+	require.Contains(r.t, statements[0], "FROM `devices`")
 }
 
 func (r *resolveRig) resolve(event *esmodel.UnresolvedEvent) *resolvedevent.ResolvedEvent {
@@ -328,9 +346,7 @@ func TestAWarmMeasurementEventCostsFourKvReads(t *testing.T) {
 			t.Errorf("cache %s was written %d times on a warm event", name, kv.Puts)
 		}
 	}
-	if stmts := rig.statements(); len(stmts) != 0 {
-		t.Errorf("a warm event reached the database %d times: %v", len(stmts), stmts)
-	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // In a tenant with rule-scoped groups, the membership reads add one per target — the
@@ -356,6 +372,7 @@ func TestAWarmMeasurementEventInARuleScopedTenantAddsOneReadPerTarget(t *testing
 		t.Errorf("key-value reads per warm scoped measurement event = %d, want 6 (gets by cache: %v)",
 			got, rig.gets())
 	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // A location event never read metric definitions, and it still costs four reads: folding
@@ -376,6 +393,7 @@ func TestAWarmLocationEventStillCostsFourKvReads(t *testing.T) {
 	if got := rig.totalGets(); got != 4 {
 		t.Errorf("key-value reads per warm location event = %d, want 4 (gets by cache: %v)", got, rig.gets())
 	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // A COLD measurement event reads the profile's active-version pointer once. Two reads of

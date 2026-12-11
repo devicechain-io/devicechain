@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
+	"github.com/stretchr/testify/require"
 )
 
 // A review found the terminal classification had NO test: replacing the
@@ -26,6 +29,28 @@ import (
 // exactly production's default configuration.
 func blockedExecutor(store *fakeSecretStore) *Executor {
 	return NewExecutor(NewSecretResolver(store), nil, egress.NewGuard(nil), 5*time.Second)
+}
+
+func TestHandleBlockedDestinationDeadLettersOnFirstDelivery(t *testing.T) {
+	srv, hits := countingServer(t)
+	dead, index := &fakeWriter{}, &fakeWriter{}
+	c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), blockedExecutor(&fakeSecretStore{}),
+		nil, 5*time.Second, nil, 1, nil, core.NewReadPacer(nil, "test"))
+	ack := &countingAcker{}
+	msg := withDispatchOrigin(httpDispatch(t, srv.URL, ack), 5)
+
+	c.handle(context.Background(), msg)
+
+	require.Zero(t, hits.Load())
+	require.Equal(t, 1, ack.n)
+	copies := dead.written()
+	require.Len(t, copies, 1)
+	require.Equal(t, msg.Value, copies[0].Value)
+	require.Equal(t, outcomeBlocked, copies[0].Headers[deadletter.HeaderDeadReason])
+	letter := indexEnvelope(t, index)
+	require.Equal(t, deadletter.KindConnectorDispatch, letter.Kind)
+	require.Equal(t, deadletter.ReasonUnprocessable, letter.Reason)
+	require.Equal(t, uint64(5), letter.Sequence)
 }
 
 // TestABlockedDestinationIsTerminalNotRetryable pins the classification. Left in the

@@ -267,11 +267,13 @@ if [ "$MODE" = "verify" ]; then
   echo "==> Running the fleet module's real-Postgres suite"
   ( cd "$ROOT/backend/fleet" && set -o pipefail &&
       export DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" &&
+      go build -tags fleetpg ./... &&
+      go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 11 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./provider | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 1 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 14 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 37 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | "$ROOT/hack/check-fleetpg-count.sh" TestFleetPG 41 19 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1

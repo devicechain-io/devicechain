@@ -173,23 +173,28 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return refuse(CodeAuthorityRevoked, "the proposer no longer stands")
 	}
 	standing, unknown, selfUnknown := tally(env, digest, ans, now)
-	if standing+unknown < t.Approvers.Required {
-		if selfUnknown && standing+unknown+1 >= t.Approvers.Required {
-			return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
-		}
-		if counted, _, _ := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now); counted >= t.Approvers.Required {
+	possible := standing + unknown
+	needsEligibleCount := selfUnknown && possible == t.Approvers.Required-1
+	if possible < t.Approvers.Required && !needsEligibleCount {
+		counted, _, selfCouldStand := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now)
+		if counted >= t.Approvers.Required || (selfCouldStand && counted == t.Approvers.Required-1) {
 			return refuse(CodeAuthorityRevoked, "an approver no longer stands")
 		}
 		return refuse(CodeNotApproved, "%d of %d required approvals stand", standing, t.Approvers.Required)
 	}
 	for _, c := range t.Conditions {
+		// Only fresh evidence is a definite no: a stale or future-dated No holds below, like
+		// any other answer that cannot be relied on.
 		a, ok := ans.Conditions[c.Name]
-		if ok && a.Holds.norm() == No {
+		if ok && a.Holds.norm() == No && fresh(c, a, now) {
 			return refuse(CodeConditionUnmet, "condition %s does not hold", c.Name)
 		}
 	}
 
 	// Second pass: every missing or stale answer holds.
+	if needsEligibleCount {
+		return hold(CodeAuthorityUnavailable, "the eligible-approver count did not answer")
+	}
 	if t.Expiry.NotBefore != nil && now.Before(*t.Expiry.NotBefore) {
 		return hold(CodeNotYetValid, "the approval starts at %s", t.Expiry.NotBefore.UTC().Format(time.RFC3339))
 	}
@@ -243,6 +248,13 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return hold(CodeAuthorityUnavailable, "the answers expired before they could be used")
 	}
 	return Decision{Outcome: Admit, Deadline: deadline}
+}
+
+// fresh reports whether a's evidence for c is dated, not in the future, and younger than c's
+// maximum age at now.
+func fresh(c Condition, a ConditionAnswer, now time.Time) bool {
+	return !a.ObservedAt.IsZero() && !a.ObservedAt.After(now) &&
+		now.Before(a.ObservedAt.Add(time.Duration(c.MaxAgeSeconds)*time.Second))
 }
 
 // needsMembershipAnswer reports whether target membership needs the caller's answer: a target
@@ -384,17 +396,18 @@ func countable(t Terms, digest string, a Approval, ans Answers, now time.Time) (
 	if a.TermsDigest != digest || !locallyValid(t, a, now) {
 		return Unknown, false, false
 	}
+	answer = ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm()
 	if a.Principal == t.Proposer.Principal {
 		switch selfAdmitted(t, a, ans) {
 		case No:
 			return Unknown, false, false
 		case Unknown:
-			return Unknown, false, true
+			return Unknown, false, answer != No
 		}
 	} else if a.SelfApproved {
 		return Unknown, false, false // only the proposer approves their own request
 	}
-	return ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm(), true, false
+	return answer, true, false
 }
 
 // Counted returns, in their order, the approvals in env that stand under ans at now: locally

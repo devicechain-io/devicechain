@@ -154,6 +154,8 @@ READERS = [
         "backend/broker/dc-nats-server/go.mod",
         # executor_apiserver_test.go installs the release CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
+        # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
+        "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
         "hack/harborpulse-rig.sh",  # valuesoverlay_test.go: the rig's --values heredoc
     ], NONTEST, "bootstrap/*_test.go"),
     # internal/installtui/audit_test.go: the dependency license audit reads the repository NOTICE
@@ -903,13 +905,12 @@ MIGRATION_ROOTS = [
     ("backend/cli/bootstrap", False, False),
     (F6S_MIGRATION_ROOT, False, False),
 ]
-# Non-Go inputs the jobs read directly: the operand image they build and launch
-# (deploy/images/timescaledb/build.sh, standalone.sh) and the fleet module, whose tagged
-# real-Postgres suite the script runs (a build-tagged file is invisible to the import graph, so
-# the whole module is an input). hack/** (migration-diff.sh,
+# Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
+# real-Postgres suite runs outside MIGRATION_ROOTS. That suite exercises core/approval through
+# fleet/commitpoint. hack/** (migration-diff.sh,
 # check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
 # go.mod/go.sum already run everything, so they need no row here.
-MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**"]
+MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**"]
 
 # ---------------------------------------------------------------------------------------------
 # The `image-smoke` legs: one ko build per image module, so what can change one.
@@ -1884,6 +1885,7 @@ def self_test():
         ("deploy/helm/devicechain/templates/mqtt-exposure.yaml", "backend/services/event-sources", "processor"),
         ("deploy/helm/devicechain/templates/gateway.yaml", "backend/services/event-sources", "processor"),
         ("README.md", "backend/cli", "bootstrap"),
+        ("backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml", "backend/cli", "bootstrap"),
     ]:
         s = select(reader_ws, [path])
         expect(not s.full and pkg in s.readers.get(module, {}),
@@ -2012,6 +2014,7 @@ def self_test():
                 expect(mig("backend/core/rdb/sub/sub.go"), "a package under a recursive root runs them")
                 expect(mig("backend/core/rdb/testdata/fixture.sql"), "a fixture under a root package runs them")
                 expect(mig("deploy/images/timescaledb/build.sh"), "the operand image runs them")
+                expect(mig("backend/core/approval/evaluate.go"), "an approval change runs the fleet Postgres suite in migrations")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.

@@ -192,9 +192,8 @@ func TestPlanScopedByProfileVersion(t *testing.T) {
 	}
 }
 
-// A correlation rule fans one event per matching anchor on the resolved event, keyed by the
-// anchor token with the source device as the distinct member; an event with no anchor of the
-// rule's type contributes nothing.
+// A correlation rule feeds each anchor series with the source device as its member and
+// evaluates the CEL condition against that series' anchor.
 func TestPlanCorrelationFansPerAnchor(t *testing.T) {
 	base := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
 	corr := rules.Rule{
@@ -202,6 +201,7 @@ func TestPlanCorrelationFansPerAnchor(t *testing.T) {
 		Name:       "many in area",
 		Type:       rules.TypeCorrelation,
 		AnchorType: "area",
+		When:       rules.Condition{CEL: `anchors["area"] == "zone-b"`},
 		Count:      3,
 		Window:     rules.Duration(5 * time.Minute),
 	}
@@ -217,12 +217,15 @@ func TestPlanCorrelationFansPerAnchor(t *testing.T) {
 	if len(res.Events) != 2 {
 		t.Fatalf("correlation should fan one event per matching anchor (2); got %d", len(res.Events))
 	}
-	got := map[string]string{}
+	matchBySeries := map[string]bool{}
 	for _, e := range res.Events {
-		got[e.Key.Series] = e.Member
+		if e.Member != "d1" {
+			t.Fatalf("series %q has member %q, want d1", e.Key.Series, e.Member)
+		}
+		matchBySeries[e.Key.Series] = e.Match
 	}
-	if got["zone-a"] != "d1" || got["zone-b"] != "d1" {
-		t.Fatalf("each anchor series should carry the device as member; got %+v", got)
+	if match, ok := matchBySeries["zone-a"]; !ok || match || !matchBySeries["zone-b"] {
+		t.Fatalf("want zone-a=false and zone-b=true, got %v", matchBySeries)
 	}
 
 	// An event with no matching anchor contributes nothing.
@@ -255,6 +258,33 @@ func TestPlanRawCELThresholdMetricScopedFeed(t *testing.T) {
 	hot := planEv(reg, 2, "acme", measured("acme", "d1", "p@1", base, map[string]string{"temperature": "90"}))
 	if len(hot.Events) != 1 || !hot.Events[0].Match {
 		t.Fatalf("temperature event should fan one matching event; got %+v", hot.Events)
+	}
+}
+
+func TestPlanRawCELThresholdFeedsEitherReferencedMetric(t *testing.T) {
+	base := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+	raw := rules.Rule{
+		ID:   ComposeRuleID("acme", "raw-either"),
+		Name: "hot or dry",
+		Type: rules.TypeThreshold,
+		When: rules.Condition{CEL: `("t" in m && m["t"] > 80.0) || ("h" in m && m["h"] < 10.0)`},
+	}
+	reg := NewRuleRegistry([]ScopedRule{compileScoped(t, "acme", "p@1", raw)})
+	for i, sample := range []struct {
+		metric string
+		value  string
+		want   int
+	}{
+		{metric: "h", value: "5", want: 1},
+		{metric: "t", value: "90", want: 1},
+		{metric: "battery", value: "40", want: 0},
+	} {
+		t.Run(sample.metric, func(t *testing.T) {
+			res := planEv(reg, uint64(i+1), "acme", measured("acme", "d1", "p@1", base, map[string]string{sample.metric: sample.value}))
+			if len(res.Events) != sample.want || (sample.want == 1 && !res.Events[0].Match) || res.EvalErrors != 0 {
+				t.Fatalf("want %d matching events and no CEL errors, got %+v", sample.want, res)
+			}
+		})
 	}
 }
 

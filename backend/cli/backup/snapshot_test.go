@@ -42,18 +42,18 @@ func TestSnapshotProtocol(t *testing.T) {
 	for _, tc := range []string{"success", "api error", "malformed", "status error", "no completion", "empty archive", "write error"} {
 		t.Run(tc, func(t *testing.T) {
 			nc := protocolServer(t)
-			_, err := nc.Subscribe("$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg) {
+			subscribeGuarded(t, nc, "$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg, fail func(string, ...any)) {
 				var req struct {
 					Deliver     string `json:"deliver_subject"`
 					Check       bool   `json:"jsck"`
 					NoConsumers bool   `json:"no_consumers"`
 				}
 				if err := json.Unmarshal(m.Data, &req); err != nil {
-					t.Error(err)
+					fail("%v", err)
 					return
 				}
 				if !req.Check || req.NoConsumers {
-					t.Errorf("snapshot did not check messages and preserve consumers: %s", m.Data)
+					fail("snapshot did not check messages and preserve consumers: %s", m.Data)
 				}
 				if tc == "api error" {
 					m.Respond([]byte(`{"error":{"description":"snapshot failed"}}`))
@@ -76,9 +76,6 @@ func TestSnapshotProtocol(t *testing.T) {
 					nc.Publish(req.Deliver, nil)
 				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			if err := nc.Flush(); err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +87,7 @@ func TestSnapshotProtocol(t *testing.T) {
 				w = brokenWriter{}
 			}
 			var metadata []byte
-			err = snapshot(ctx, nc, "test", w, &metadata)
+			err := snapshot(ctx, nc, "test", w, &metadata)
 			if tc == "success" {
 				if err != nil || out.String() != "native archive bytes" {
 					t.Fatalf("snapshot failed: %q %v", out.String(), err)

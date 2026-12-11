@@ -101,6 +101,7 @@ Para rechazar imágenes sin firmar en la admisión en lugar de a mano, exige la 
 - **Origen, no idoneidad.** Una firma dice que el flujo de trabajo de versiones de DeviceChain produjo el artefacto. No dice que el código esté libre de defectos; para eso están las puertas de la versión y tus propias pruebas.
 - **El SBOM se genera a partir de la variante `amd64` de la imagen.** La variante `arm64` se construye con el mismo código y las mismas dependencias, pero la atestación cubre el índice multiarquitectura completo y se produjo desde una sola plataforma.
 - **La procedencia nombra al constructor, no el contenido.** Te permite confirmar el commit y el flujo de trabajo; no sustituye leer el SBOM.
+- **La publicación y la aprobación del manifiesto de replay se firman por separado.** Una versión publica un manifiesto de replay firmado, y el responsable de la versión lo aprueba en un segundo paso firmado. El replay de eventos fallidos sigue bloqueado en esta versión: el manifiesto es trabajo preparatorio para una versión posterior y nada en él activa el replay.
 - **La verificación confía en la infraestructura pública de Sigstore** (la autoridad certificadora y el registro de transparencia) y en los tokens de identidad de GitHub. Si no puedes alcanzarlos desde donde verificas, verifica donde puedas y lleva los digests contigo.
 
 Para informar de un problema con una firma, o de una vulnerabilidad en cualquier cosa verificada aquí, consulta la [política de seguridad](https://github.com/devicechain-io/devicechain/security/policy).

@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
@@ -37,6 +38,10 @@ var (
 	SecretStore       secrets.SecretStore
 	Api               *model.Api
 	InferenceResolver *inference.Resolver
+	// Receipts is the process's best-effort usage-receipt batcher and ReceiptStore what it
+	// writes through: the receipt pools, never the live pool (usagereceipt.Pools).
+	Receipts     *usagereceipt.Batcher
+	ReceiptStore *model.InferenceReceipts
 )
 
 func main() {
@@ -157,7 +162,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		// advisory lock. It is initialized before the secret store, which reads from the
 		// same database.
 		Rdb: &service.RdbSpec{
-			AppendOnly: nil, // Audit journal only.
+			AppendOnly: []any{&model.InferenceUsageReceipt{}}, // and the audit journal
 			Migrations: schema.Migrations,
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Config:     Configuration.RdbConfiguration,
@@ -192,6 +197,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// same series (see runInference).
 			metrics = graphql.NewMetrics(Microservice)
 
+			// Usage receipts, best effort and off the request path, written through pools of
+			// their own (usagereceipt). Built once per process; drained and closed on stop.
+			ReceiptStore = model.NewInferenceReceipts(RdbManager)
+			Receipts = usagereceipt.NewBatcher(ReceiptStore, metrics.RecordReceiptsLost, "inference")
+
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},
@@ -202,6 +212,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					Area:      string(Microservice.FunctionalArea),
 					Inference: InferenceResolver,
 					Metrics:   metrics,
+					Receipts:  Receipts,
 				}
 			},
 			Providers:   func() map[gqlcore.ContextKey]interface{} { return providers },
@@ -258,9 +269,21 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	return Svc.Start(ctx)
 }
 
+// receiptDrainTimeout bounds how long a stop waits to write the usage receipts still pending.
+const receiptDrainTimeout = 10 * time.Second
+
 // beforeMicroserviceStopped stops components in reverse dependency order.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	return Svc.Stop(ctx)
+	err := Svc.Stop(ctx)
+	// The GraphQL server has stopped admitting calls, so drain the receipts they admitted,
+	// bounded so a stalled database cannot hold the stop.
+	drain, cancel := context.WithTimeout(ctx, receiptDrainTimeout)
+	Receipts.Flush(drain)
+	cancel()
+	if closeErr := ReceiptStore.Close(); closeErr != nil {
+		log.Warn().Err(closeErr).Msg("Could not close the usage receipt pools.")
+	}
+	return err
 }
 
 // beforeMicroserviceTerminated terminates components in reverse dependency order.
