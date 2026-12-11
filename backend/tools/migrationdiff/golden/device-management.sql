@@ -2224,6 +2224,8 @@ CREATE TABLE "device-management".effect_permits (
  evidence_kind text NOT NULL,
  evidence_ref text NOT NULL,
  created_at timestamp with time zone NOT NULL,
+ handoff_state text DEFAULT ''::text NOT NULL,
+ handoff_ref text DEFAULT ''::text NOT NULL,
  CONSTRAINT effect_permits_request_hash CHECK ((octet_length(request_hash) = 32)),
  CONSTRAINT effect_permits_state CHECK ((((state = 'contended'::text) AND ((owner)::text = ''::text) AND (generation = 0)) OR ((state = ANY (ARRAY['reserved'::text, 'exposed'::text, 'released'::text])) AND ((owner)::text <> ''::text) AND (generation > 0))))
 );
