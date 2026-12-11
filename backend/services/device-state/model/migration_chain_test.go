@@ -4,6 +4,8 @@
 package model
 
 import (
+	"database/sql"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -60,5 +63,38 @@ func TestInactivityAlarmSyncMigrationSQL(t *testing.T) {
     ELSIF NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2 THEN
         NEW.inactivity_alarm_time := NEW.inactivity_alarm_time_v2;`)
 	require.Contains(t, inactivityAlarmSyncBackfill, "SET inactivity_alarm_time_v2 = inactivity_alarm_time\n    WHERE")
+	require.Contains(t, inactivityAlarmSyncBackfill, `ORDER BY tenant_id COLLATE "C", device_token COLLATE "C", id FOR UPDATE SKIP LOCKED`)
 	require.Contains(t, inactivityAlarmSyncPending, "WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2")
+}
+
+func TestInactivityAlarmSyncRetriesBoundedBatches(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	// Let trigger installation succeed. The backfill must set a transaction-local
+	// timeout before each attempt. Simulate two transient errors and a fatal one.
+	fatal := errors.New("fatal backfill error")
+	results := []error{nil, &pgconn.PgError{Code: "55P03"}, &pgconn.PgError{Code: "40P01"}, fatal}
+	attempts := 0
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:alarm_sync", func(tx *gorm.DB) {
+		switch tx.Statement.SQL.String() {
+		case `SET LOCAL lock_timeout = '5s'`:
+			require.IsType(t, (*sql.Tx)(nil), tx.Statement.ConnPool)
+			require.Less(t, attempts, len(results))
+			_ = tx.AddError(results[attempts])
+			attempts++
+		case inactivityAlarmSyncFunction, inactivityAlarmSyncTrigger:
+			require.Equal(t, 1, attempts, "install once before backfilling")
+		default:
+			t.Fatalf("unexpected migration statement %q", tx.Statement.SQL.String())
+		}
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString("SELECT 1")
+	}))
+
+	require.ErrorIs(t, newInactivityAlarmTimeSync(5, 0).Migrate(db), fatal)
+	require.Equal(t, len(results), attempts)
 }

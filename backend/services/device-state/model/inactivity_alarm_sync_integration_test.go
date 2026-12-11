@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -88,6 +91,88 @@ func TestTheAlarmSyncRidesOutARowAWriterHolds(t *testing.T) {
 	// Re-runnable: a second run finds nothing to do.
 	if err := NewInactivityAlarmTimeSyncSchema().Migrate(db); err != nil {
 		t.Fatalf("second run: %v", err)
+	}
+}
+
+func TestTheAlarmSyncLocksInV115BatchOrder(t *testing.T) {
+	const batchOrder = `ORDER BY tenant_id COLLATE "C", device_token COLLATE "C", id`
+	for _, tc := range []struct {
+		name     string
+		lockRows string
+		deadlock bool
+	}{
+		{"writer order", inactivityAlarmSyncLockRows, false},
+		{"id order", strings.Replace(inactivityAlarmSyncLockRows, batchOrder, "ORDER BY id", 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newPostgresProjectionApi(t, "alarmsyncorder")
+			// IDs increase in the reverse of the bytewise order used by v1.15.
+			seedUnbridgedRows(t, api, "sensor-a", "sensor-B")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			db, err := api.RDB.Database.DB()
+			require.NoError(t, err)
+			writer, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer writer.Rollback()
+			backfill, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer backfill.Rollback()
+
+			_, err = writer.ExecContext(ctx, `SET LOCAL deadlock_timeout = '30s'`)
+			require.NoError(t, err)
+			_, err = backfill.ExecContext(ctx, `SET LOCAL deadlock_timeout = '100ms'`)
+			require.NoError(t, err)
+			var writerPID, backfillPID int
+			require.NoError(t, writer.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID))
+			require.NoError(t, backfill.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&backfillPID))
+
+			// Fetch one lock at a time from the backfill's actual candidate query.
+			// Force the wait that SKIP LOCKED can still make while following an update
+			// chain, so the negative control does not depend on that executor race.
+			candidates := strings.Replace(inactivityAlarmSyncCandidates, "?", "-1", 1)
+			lockRows := strings.Replace(tc.lockRows, " SKIP LOCKED", "", 1)
+			_, err = backfill.ExecContext(ctx, `DECLARE alarm_batch NO SCROLL CURSOR FOR
+				WITH candidates AS MATERIALIZED (`+candidates+`) `+lockRows)
+			require.NoError(t, err)
+			var id int64
+			require.NoError(t, backfill.QueryRowContext(ctx, `FETCH NEXT FROM alarm_batch`).Scan(&id))
+
+			writerDone := make(chan error, 1)
+			go func() {
+				// v1.15's heartbeat shape locks existing rows through one ordered
+				// upsert, with no reference to the replacement column.
+				_, err := writer.ExecContext(ctx, `INSERT INTO "device-state".device_states
+					(created_at, updated_at, tenant_id, device_token)
+					VALUES (now(), now(), 'bt', 'sensor-B'), (now(), now(), 'bt', 'sensor-a')
+					ON CONFLICT (tenant_id, device_token) DO UPDATE SET updated_at = EXCLUDED.updated_at`)
+				if err == nil {
+					err = writer.Commit()
+				}
+				writerDone <- err
+			}()
+			require.Eventually(t, func() bool {
+				var blocked bool
+				err := db.QueryRowContext(ctx, `SELECT $1 = ANY(pg_blocking_pids($2))`, backfillPID, writerPID).Scan(&blocked)
+				return err == nil && blocked
+			}, 5*time.Second, 10*time.Millisecond, "the v1.15 batch must wait on the first backfill lock")
+
+			err = backfill.QueryRowContext(ctx, `FETCH NEXT FROM alarm_batch`).Scan(&id)
+			if tc.deadlock {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, "40P01", pgErr.Code)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, backfill.Rollback())
+			require.NoError(t, <-writerDone)
+
+			require.NoError(t, NewInactivityAlarmTimeSyncSchema().Migrate(api.RDB.Database.WithContext(ctx)))
+			for _, token := range []string{"sensor-a", "sensor-B"} {
+				require.True(t, bridgedAlarmTime(t, api, token), "legacy value must reach %s", token)
+			}
+		})
 	}
 }
 

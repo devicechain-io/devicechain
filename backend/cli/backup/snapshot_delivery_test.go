@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,25 +20,71 @@ import (
 
 const snapshotTestMetadata = `{"config":{"name":"test"}}`
 
+// subscribeGuarded subscribes handler on subject. Handlers run on the
+// connection's goroutine, so they must never call t.* themselves: one still
+// running when the test returns would panic with "Fail in goroutine after Test
+// has completed". They report through fail instead; the reports are replayed
+// from a cleanup, after the subscription is removed and any in-flight handler
+// has finished (cleanups run before the connection's own, which protocolServer
+// registered first).
+func subscribeGuarded(t *testing.T, nc *nats.Conn, subject string, handler func(m *nats.Msg, fail func(format string, args ...any))) {
+	t.Helper()
+	var (
+		mu      sync.Mutex
+		stopped bool
+		errs    []string
+		wg      sync.WaitGroup
+	)
+	fail := func(format string, args ...any) {
+		mu.Lock()
+		errs = append(errs, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	sub, err := nc.Subscribe(subject, func(m *nats.Msg) {
+		mu.Lock()
+		if stopped {
+			mu.Unlock()
+			return
+		}
+		wg.Add(1)
+		mu.Unlock()
+		defer wg.Done()
+		handler(m, fail)
+	})
+	require.NoError(t, err)
+	require.NoError(t, nc.Flush())
+	t.Cleanup(func() {
+		_ = sub.Unsubscribe()
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+		wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range errs {
+			t.Error(e)
+		}
+	})
+}
+
 func serveSnapshotDelivery(t *testing.T, nc *nats.Conn, metadata []byte, deliver func(string) error) {
 	t.Helper()
-	_, err := nc.Subscribe("$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg) {
+	subscribeGuarded(t, nc, "$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg, fail func(string, ...any)) {
 		var req struct {
 			Deliver string `json:"deliver_subject"`
 		}
 		if err := json.Unmarshal(m.Data, &req); err != nil {
-			t.Error(err)
+			fail("%v", err)
 			return
 		}
 		if err := m.Respond(metadata); err != nil {
-			t.Error(err)
+			fail("%v", err)
 			return
 		}
 		if err := deliver(req.Deliver); err != nil {
-			t.Error(err)
+			fail("%v", err)
 		}
 	})
-	require.NoError(t, err)
 	require.NoError(t, nc.Flush())
 }
 

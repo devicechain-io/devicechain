@@ -90,6 +90,15 @@ func TestEvaluateAnswers(t *testing.T) {
 		{"condition false", func(_ *Envelope, a *Answers) {
 			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now}
 		}, Refuse, CodeConditionUnmet},
+		{"condition false on stale evidence", func(_ *Envelope, a *Answers) {
+			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now.Add(-60 * time.Second)}
+		}, Hold, CodeConditionStale},
+		{"condition false on undated evidence", func(_ *Envelope, a *Answers) {
+			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No}
+		}, Hold, CodeConditionStale},
+		{"condition false on evidence dated in the future", func(_ *Envelope, a *Answers) {
+			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now.Add(time.Second)}
+		}, Hold, CodeConditionStale},
 		{"condition dated in the future", func(_ *Envelope, a *Answers) {
 			a.Conditions["enrollment-verified"] = ConditionAnswer{Holds: Yes, ObservedAt: now.Add(time.Second)}
 		}, Hold, CodeConditionStale},
@@ -290,6 +299,28 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 		t.Fatalf("confirmation %q", got)
 	}
 	expect(t, evaluate(env, stepRequest(), answers(env, intp(1)), now), Admit, "")
+
+	t.Run("a false condition wins over a missing eligible count", func(t *testing.T) {
+		env := selfEnv()
+		env.Terms.Conditions = stepTerms().Conditions
+		ans := answers(env, intp(1))
+		expect(t, evaluate(env, stepRequest(), ans, now), Admit, "")
+
+		ans.EligibleApprovers = nil
+		expect(t, evaluate(env, stepRequest(), ans, now), Hold, CodeAuthorityUnavailable)
+		ans.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: now}
+		expect(t, evaluate(env, stepRequest(), ans, now), Refuse, CodeConditionUnmet)
+
+		// A No that cannot be relied on is no definite answer: the missing count still holds.
+		for name, observed := range map[string]time.Time{
+			"stale": now.Add(-time.Hour), "undated": {}, "future-dated": now.Add(time.Second),
+		} {
+			t.Run(name, func(t *testing.T) {
+				ans.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: observed}
+				expect(t, evaluate(env, stepRequest(), ans, now), Hold, CodeAuthorityUnavailable)
+			})
+		}
+	})
 
 	cases := []struct {
 		name     string
