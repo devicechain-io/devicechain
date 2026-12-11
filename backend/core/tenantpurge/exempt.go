@@ -317,8 +317,8 @@ var exemptions = []Exemption{
 	},
 
 	// ---- usage meters: coverage bookkeeping, listed AHEAD of its tables ------
-	// The daily usage report's registered-device and accepted-command meters add two
-	// tenant-free bookkeeping tables in a LATER release than this one. A user-management
+	// The daily usage report's registered-device, accepted-command, AI-call and connector-
+	// dispatch meters add four tenant-free bookkeeping tables in a LATER release than this one. A user-management
 	// pod of this release, still running beside the release that creates them, classifies
 	// the live catalog on every purge pass and would refuse every tenant purge with
 	// ErrUnclassified, so the exemptions ship first. The per-tenant totals beside them
@@ -334,6 +334,16 @@ var exemptions = []Exemption{
 		Reason: "a single instance-wide row holding the first UTC day the command admission " +
 			"counter covers and the last day it has sealed: two dates. It names no tenant; the " +
 			"counts live in tenant_usage_commands, which carries tenant_id and is swept.",
+	},
+	{
+		Schema: "ai-inference", Name: "usage_ai_coverage", Class: ClassExempt,
+		Reason: "instance-wide UTC dates for the first covered AI admission day and the last sealed day. " +
+			"The dates carry no tenant usage; tenant_usage_ai_receipts carries tenant_id and is swept.",
+	},
+	{
+		Schema: "outbound-connectors", Name: "usage_connector_coverage", Class: ClassExempt,
+		Reason: "instance-wide UTC dates for the first covered REACT dispatch day and the last sealed day. " +
+			"The dates carry no tenant usage; tenant_usage_connector_receipts carries tenant_id and is swept.",
 	},
 
 	// ---- event-processing: the DETECT engine's own state --------------------

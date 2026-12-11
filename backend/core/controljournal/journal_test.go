@@ -332,13 +332,51 @@ func TestJournalContendedTenantDoesNotHoldUpOtherTenants(t *testing.T) {
 func TestJournalCapacityRetryStopsAtDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := journalDB(t)
-		_, attempts := contendCapacityLock(t, db, func(string, int) bool { return true })
-		journal := &Journal{db: db, maxRows: 1}
 		started := time.Now()
+		finalAttempts := 0
+		_, attempts := contendCapacityLock(t, db, func(string, int) bool {
+			if !time.Now().Before(started.Add(dbTimeout)) {
+				finalAttempts++
+			}
+			return true
+		})
+		journal := &Journal{db: db, maxRows: 1}
 		journal.settle(t.Context(), journal.persistTurn(t.Context(),
 			[]Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}}))
 		require.Equal(t, dbTimeout, time.Since(started), "the retry is bounded by the group's own deadline")
 		require.Greater(t, attempts["a"], 2)
+		require.Equal(t, 1, finalAttempts)
+	})
+}
+
+func TestJournalRetriesCapacityAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		started := time.Now()
+		deadline := started.Add(dbTimeout)
+		_, attempts := contendCapacityLock(t, db, func(string, int) bool {
+			return time.Now().Before(deadline.Add(-time.Millisecond))
+		})
+		var writeDeadline time.Time
+		require.NoError(t, db.Database.Callback().Create().Before("gorm:create").Register("test:final_write_deadline", func(tx *gorm.DB) {
+			writeDeadline, _ = tx.Statement.Context.Deadline()
+		}))
+		j := &Journal{db: db, maxRows: 1}
+		row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "command/nonce"}
+		pending := j.persistTurn(t.Context(), []Row{row})
+		// The lock clears after this poll, with less than one minimum retry interval left.
+		time.Sleep(dbTimeout - retryDelay/4)
+		pending = j.retryPending(t.Context(), pending)
+		require.Len(t, pending, 1)
+		j.settle(t.Context(), pending)
+
+		var receipt Row
+		require.NoError(t, db.Database.Take(&receipt).Error)
+		require.Equal(t, row.EffectID, receipt.EffectID)
+		require.Equal(t, 3, attempts[row.TenantId])
+		require.Equal(t, deadline, time.Now())
+		require.True(t, writeDeadline.After(deadline) && !writeDeadline.After(deadline.Add(retryDelay)),
+			"the final write has at most one retry interval to complete, got deadline %s", writeDeadline)
 	})
 }
 
@@ -373,6 +411,47 @@ func TestRetentionUsesInsertionTimeAndCapsDurableRows(t *testing.T) {
 	require.NoError(t, db.Database.Find(&rows).Error)
 	require.Len(t, rows, 1)
 	require.Equal(t, "new", rows[0].EffectID)
+}
+
+func TestRetentionCapacityCountsOnlyNewKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed bool
+	}{
+		{"stored duplicate", true},
+		{"duplicate in batch", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := journalDB(t)
+			require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+			j := &Journal{db: db, maxRows: 2, metrics: &metrics{
+				dropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dropped"}, []string{"stage", "reason"}),
+			}}
+			ctx := core.WithTenant(t.Context(), "a")
+			first := Row{TenantId: "a", Stage: StageCommandEnqueue, EffectID: "command", Point: "first", Baseline: "original"}
+			if tc.seed {
+				require.NoError(t, db.DB(ctx).Create(&first).Error)
+			}
+			duplicate, winner, excess := first, first, first
+			duplicate.Baseline = "replay"
+			winner.Point, excess.Point = "winner", "excess"
+			batch := []Row{duplicate, winner}
+			var dropped float64
+			if !tc.seed {
+				batch = []Row{first, duplicate, winner, excess}
+				dropped = 1
+			}
+			require.NoError(t, j.append(ctx, first.TenantId, batch))
+
+			var rows []Row
+			require.NoError(t, db.DB(ctx).Order("point").Find(&rows).Error)
+			require.Len(t, rows, 2)
+			require.Equal(t, first.Point, rows[0].Point)
+			require.Equal(t, first.Baseline, rows[0].Baseline)
+			require.Equal(t, winner.Point, rows[1].Point)
+			require.Equal(t, dropped, testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(first.Stage), "retention_limit")))
+		})
+	}
 }
 
 func TestRetentionCapacityAndAppendPruneAreTenantLocal(t *testing.T) {

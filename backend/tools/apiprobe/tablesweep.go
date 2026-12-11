@@ -369,6 +369,10 @@ var tableSweepExemptions = map[string]string{
 		"making another. The seed leaves no key with two live rows, so there is nothing to collapse and it is empty; " +
 		"device-management's drain removes each row once the key's group membership and configuration are " +
 		"repaired, so a row that stays means that repair is failing, which is a finding this bucket should report.",
+	"device-management.effect_permits": "the automation-to-device effect permit receipts. Nothing in the served " +
+		"path reserves a permit yet: automation delivery is gated off and only tests call the primitive, so no " +
+		"API request can write a row and empty is the only state an instance can be in. A row here means " +
+		"something reserved a device permit, which this release has no caller to do.",
 	"device-management.agent_effect_outboxes": "the agent-execution outbox: a row lives from the commit of an " +
 		"approved agent proposal's execution until the effect relay has published its event and the broker " +
 		"has acknowledged it. Only an executed agent proposal writes one and the seed proposes nothing " +
@@ -445,6 +449,17 @@ var tableSweepExemptions = map[string]string{
 	"notification-management.notification_states": "escalation state for a notification the policy has " +
 		"actually dispatched. It follows an ALARM, which follows a rule firing, which the drill does " +
 		"not do — so it is downstream of two things that are exempt above for their own reasons.",
+
+	// ---- usage receipts of actions the drill does not take -------------------
+	"outbound-connectors.tenant_usage_connector_receipts": "one row per REACT connector dispatch handed " +
+		"to a sender, written only by the dispatch executor. A dispatch follows a rule firing a connector " +
+		"action, and both seeded detection rules are authored disabled (detect_rules above), so no dispatch " +
+		"exists to record. The connector itself is seeded and read back; the purge coverage gate proves " +
+		"the table's tenant column.",
+	"ai-inference.tenant_usage_ai_receipts": "one row per tenant inference that resolved a provider and " +
+		"was about to call it. Providers are instance-wide records the drill does not register " +
+		"(ai-inference.secrets above), so no tenant inference reaches a provider and none is recorded. " +
+		"The purge coverage gate proves the table's tenant column.",
 
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +

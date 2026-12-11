@@ -115,6 +115,11 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
+	mustExec(t, db, `INSERT INTO "ai-inference".tenant_usage_ai_receipts (tenant_id, receipt_id)
+		VALUES (?, 'same-receipt-id')`, tenant)
+	mustExec(t, db, `INSERT INTO "outbound-connectors".tenant_usage_connector_receipts (tenant_id, dispatch_key)
+		VALUES (?, 'same-dispatch-key')`, tenant)
+
 	mustExec(t, db, `INSERT INTO "device-management".area_types (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+1, tenant, tenant+"-at")
 	mustExec(t, db, `INSERT INTO "device-management".areas (id, tenant_id, token, area_type_id)
@@ -122,6 +127,11 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".effect_permits
+	               (tenant_id, tenant_epoch, effect_id, device_id, device_token, device_generation, request_hash,
+	                writer, point, state, owner, generation, evidence_kind, evidence_ref, created_at)
+	             VALUES (?, TIMESTAMPTZ '0001-01-01 00:00:00+00', 'drill-effect', ?, ?, 0, decode(repeat('ab', 32), 'hex'),
+	                     'command', 'handoff', 'exposed', 'drill-worker', 1, '', '', now())`, tenant, base+3, tenant+"-dev")
 	mustExec(t, db, `INSERT INTO "device-management".device_token_tombstones
 	               (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
 	             VALUES (?, 'shared-token', now(), false, false, '')`, tenant)

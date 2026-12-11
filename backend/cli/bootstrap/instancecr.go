@@ -464,6 +464,14 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	if err != nil {
 		return err
 	}
+	return writeValidatedInstanceDecl(ctx, dyn, id, existing, spec, dcctlVersion, phase, mark, hold...)
+}
+
+// writeValidatedInstanceDecl writes against the snapshot its caller used to prepare
+// the spec. An upgrade can retry a conflict by fetching that snapshot and rebuilding
+// the spec together. A bootstrap supplies a fixed spec and does not retry.
+func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
+	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...bool) error {
 	recovery := len(hold) == 1 && hold[0]
 	if err := checkRecoveryDeclaration(existing, recovery); err != nil {
 		return err
@@ -546,16 +554,12 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	// Update a compare-and-swap: a declaration that changed underneath us is
 	// refused with a Conflict rather than overwritten.
 	//
-	// Its job is narrower than it was in the design's first draft. Mutual
-	// exclusion between two dcctl runs is the claim Lease's (claim.go); what is
-	// left for the precondition to catch is a HUMAN editing the CR during a run,
-	// which the Lease knows nothing about. A conflict here refuses — it does not
-	// re-read and retry, because a retry loop against a concurrent editor is how
-	// the edit gets silently reverted.
+	// The claim Lease excludes other dcctl runs. The precondition also protects
+	// writes from other clients, including the operator and direct CR edits.
 	if _, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
 			return fmt.Errorf("the declaration for instance %q changed while this run was writing it; "+
-				"something else is editing it — re-run once you know what", id)
+				"something else is editing it — re-run once you know what: %w", id, err)
 		}
 		return fmt.Errorf("updating the instance declaration %q: %w", id, err)
 	}

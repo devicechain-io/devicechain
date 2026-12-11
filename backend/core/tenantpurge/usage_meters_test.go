@@ -64,3 +64,38 @@ func TestUsageMeterTablesAreClassifiedAheadOfTheirMigrations(t *testing.T) {
 		require.Equal(t, table, unclassified.Entries[0].Table)
 	}
 }
+
+func TestAIAndConnectorCoverageTablesAreClassifiedAheadOfTheirMigrations(t *testing.T) {
+	for _, tt := range []struct {
+		schema, coverage, receipts string
+	}{
+		{"ai-inference", "usage_ai_coverage", "tenant_usage_ai_receipts"},
+		{"outbound-connectors", "usage_connector_coverage", "tenant_usage_connector_receipts"},
+	} {
+		t.Run(tt.schema, func(t *testing.T) {
+			plan, err := classify([]column{
+				col(tt.schema, tt.coverage, "first_day", "date"),
+				col(tt.schema, tt.coverage, "sealed_through", "date"),
+				col(tt.schema, tt.receipts, "tenant_id", "character varying"),
+			}, nil, nil)
+			require.NoError(t, err)
+			require.NoError(t, checkClassified(plan))
+			coverage := classOf(t, plan, tt.schema, tt.coverage)
+			require.Equal(t, ClassExempt, coverage.Class)
+			require.NotEmpty(t, coverage.Reason)
+			receipt := classOf(t, plan, tt.schema, tt.receipts)
+			require.Equal(t, ClassDirect, receipt.Class)
+			require.Equal(t, "tenant_id", receipt.Column)
+
+			for _, table := range []Table{
+				{Schema: "event-management", Name: tt.coverage},
+				{Schema: tt.schema, Name: tt.coverage + "_v2"},
+			} {
+				plan, err := classify([]column{col(table.Schema, table.Name, "first_day", "date")}, nil, nil)
+				require.NoError(t, err)
+				var unclassified *ErrUnclassified
+				require.ErrorAs(t, checkClassified(plan), &unclassified, table.String())
+			}
+		})
+	}
+}

@@ -1,0 +1,131 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Match complete help passages so an edit to their English source requires review.
+// Commands, examples, and flag definitions come from the same Cobra rendering.
+var referenceTranslations = []struct {
+	english, spanish, chinese string
+}{
+	{
+		english: `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
+error text with fixed descriptions. GraphQL refusals with an unknown or missing code
+use a generic description.`,
+		spanish: "En tus scripts, comprueba el estado HTTP o los códigos de error de GraphQL. " +
+			"`dcctl` sustituye el texto de error del servidor por descripciones fijas. " +
+			"Si GraphQL rechaza una solicitud con un código desconocido o sin código, usa una descripción genérica.",
+		chinese: "请在脚本中匹配 HTTP 状态码或 GraphQL 错误码。`dcctl` 会用固定描述替换服务器提供的错误文本。" +
+			"GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。",
+	},
+	{
+		english: `For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
+forward the existing Helm values. If you use instance.existingSecret, keep the external
+configuration Secret and its checksum current. Create any versioned mount copy yourself
+before setting instance.configMountSecret.`,
+		spanish: "Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. " +
+			"Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. " +
+			"Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.",
+		chinese: "如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。" +
+			"如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。" +
+			"如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。",
+	},
+	{
+		english: `Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,
+Helm history and workloads for Preview state. If a required read fails, the upgrade
+stops before making changes. Restore access to the resource named in the error and retry.`,
+		spanish: "Aunque MQTT 5 Preview esté desactivado, `dcctl upgrade` comprueba la configuración del broker, los Secrets, " +
+			"el historial de Helm y las cargas de trabajo para determinar el estado de Preview. " +
+			"Si falla una lectura necesaria, la actualización se detiene antes de aplicar cambios. " +
+			"Restablece el acceso al recurso indicado en el error y vuelve a intentarlo.",
+		chinese: "即使 MQTT 5 Preview 已关闭，`dcctl upgrade` 也会检查代理配置、Secret、Helm 历史记录和工作负载，以确认 Preview 状态。" +
+			"如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。",
+	},
+	{
+		english: "Export daily tenant event usage as CSV or JSON",
+		spanish: "Exportar el uso diario de eventos por tenant en CSV o JSON",
+		chinese: "以 CSV 或 JSON 格式导出租户的每日事件用量",
+	},
+	{
+		english: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
+range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
+tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
+when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
+event stored after its hour was finalized is not counted, so complete=true is not a guarantee
+that every stored event is included.
+
+An operator identity needs tenant:read on user-management and usage:read on event-management.
+Each export is published only after all selected tenants and days have been verified.
+If purge has started for any selected tenant before or during collection, the export fails.
+An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+Export billing history before tenant purge. Purge erases usage and removes the tenant from
+the registry.`,
+		spanish: "Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. " +
+			"`--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. " +
+			"Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. " +
+			"Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Cada agregado cuenta los eventos almacenados hasta su cierre.\n\n" +
+			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
+			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
+			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
+			"Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.",
+		chinese: "每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。" +
+			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
+			"一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。每个小时的汇总只计入定稿前存储的事件。\n\n" +
+			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
+			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
+			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +
+			"清除会删除用量数据，并从注册表中移除该租户。",
+	},
+	{
+		english: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
+		spanish: "Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)",
+		chinese: "批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）",
+	},
+	{
+		english: "Preview: the executor is installed and verified but executes no operations in this release",
+		spanish: "Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.",
+		chinese: "Preview。此版本会安装并验证执行器，暂不支持执行操作。",
+	},
+	{
+		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
+			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
+		spanish: "Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. " +
+			"El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
+			"Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.",
+		chinese: "批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。" +
+			"执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。" +
+			"批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。",
+	},
+	{
+		english: `The manifest: line of a released build shows the release artifact-list digest and the
+image count. An unstamped build reports none (not a release build).`,
+		spanish: "En una compilación publicada, la línea `manifest:` muestra el resumen criptográfico de la lista de artefactos de la versión " +
+			"y el número de imágenes. Una compilación sin los metadatos de publicación muestra `none (not a release build)`.",
+		chinese: "正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。" +
+			"未写入发行元数据的构建会显示 `none (not a release build)`。",
+	},
+}
+
+func translateReferenceBody(locale, body string) (string, error) {
+	if locale == "" {
+		return body, nil
+	}
+	for _, prose := range referenceTranslations {
+		source := escapeMDX(prose.english)
+		if !strings.Contains(body, source) {
+			return "", fmt.Errorf("dcctl reference translation for %s has no matching English help: %q", locale, prose.english)
+		}
+		translated := prose.spanish
+		if locale == "zh-CN" {
+			translated = prose.chinese
+		}
+		body = strings.ReplaceAll(body, source, escapeMDX(translated))
+	}
+	return body, nil
+}

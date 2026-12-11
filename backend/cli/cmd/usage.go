@@ -37,6 +37,7 @@ that every stored event is included.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
+If purge has started for any selected tenant before or during collection, the export fails.
 An error exits with status 1, leaves stdout empty, and preserves an existing output file.
 Export billing history before tenant purge. Purge erases usage and removes the tenant from
 the registry.`,
