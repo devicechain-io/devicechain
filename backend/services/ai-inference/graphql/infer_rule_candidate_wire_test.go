@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/aiwire"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/glebarez/sqlite"
@@ -76,6 +77,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		factsErr                                   error
 		providerErr                                error
 		noGrant, denyConsent, rateLimited, timeout bool
+		fenced, receiptUnavailable                 bool
 		wantErr                                    error
 		code, outcome                              string
 		factsCalls, providerCalls                  int
@@ -85,19 +87,35 @@ func TestInferRuleCandidateWire(t *testing.T) {
 		{name: "no grant", noGrant: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable},
 		{name: "consent denied", denyConsent: true, wantErr: inference.ErrConsentRequired, outcome: outcomeConsentRequired, factsCalls: 1},
 		{name: "rate limited", rateLimited: true, wantErr: inference.ErrRateLimited, code: aiwire.CodeRateLimited, outcome: outcomeRateLimited},
+		{name: "erasure fence blocks receipt", fenced: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable, factsCalls: 1},
+		{name: "receipt write failure blocks inference", receiptUnavailable: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable, factsCalls: 1},
 		{name: "timed out", timeout: true, wantErr: inference.ErrTimedOut, code: aiwire.CodeTimedOut, outcome: outcomeTimedOut, factsCalls: 1, providerCalls: 1},
 		{name: "success", outcome: outcomeServed, factsCalls: 1, providerCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+				NowFunc: func() time.Time { return time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC) },
+			})
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 			require.NoError(t, rdb.RegisterTenantScoping(db))
 			require.NoError(t, rdb.RegisterTokenGrammar(db))
+			require.NoError(t, rdb.RegisterTenantFence(db))
+			systemDB := db.WithContext(core.WithSystemContext(context.Background()))
+			require.NoError(t, systemDB.AutoMigrate(&rdb.PurgedTenant{}))
 			for _, migration := range aischema.Migrations {
 				require.NoError(t, migration.Migrate(db))
+			}
+			if tc.fenced {
+				now := time.Now().UTC()
+				require.NoError(t, systemDB.Create(&rdb.PurgedTenant{
+					Token: "wire-tenant", Epoch: now, PlantedAt: now,
+				}).Error)
+			}
+			if tc.receiptUnavailable {
+				require.NoError(t, db.Migrator().DropTable("tenant_usage_ai_receipts"))
 			}
 			key, err := secrets.NewInstanceKeyProvider([]byte("0123456789abcdef0123456789abcdef"))
 			require.NoError(t, err)
@@ -119,6 +137,13 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			client := &http.Client{Transport: wireTransport(func(req *http.Request) (*http.Response, error) {
 				providerCalls++
 				assert.Equal(t, endpoint+"/v1/messages", req.URL.String())
+				if !tc.fenced && !tc.receiptUnavailable {
+					var receipts int
+					err := systemDB.Raw(`SELECT count(*) FROM tenant_usage_ai_receipts
+						WHERE tenant_id = ? AND date(admitted_at) = CURRENT_DATE`, "wire-tenant").Scan(&receipts).Error
+					assert.NoError(t, err, "receipt must already exist at the provider boundary")
+					assert.Equal(t, 1, receipts, "one receipt dated by the database clock")
+				}
 				if tc.timeout {
 					<-req.Context().Done()
 					return nil, fmt.Errorf("call %s: %w", endpoint, req.Context().Err())
@@ -142,6 +167,7 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			ctx := auth.WithClaims(core.WithTenant(context.Background(), "wire-tenant"), &auth.Claims{
 				TokenType: auth.TokenTypeService, Authorities: []string{string(auth.AIInfer)},
 			})
+			ctx = context.WithValue(ctx, gqlcore.ContextApiKey, api)
 			resp := schema.Exec(ctx, `mutation ($request: InferenceRequest!) {
 				inferRuleCandidate(request: $request) { candidate model provider }
 			}`, "", map[string]any{"request": map[string]any{"prompt": "draft a rule"}})
@@ -164,6 +190,11 @@ func TestInferRuleCandidateWire(t *testing.T) {
 			}
 			assert.Equal(t, tc.factsCalls, facts.calls)
 			assert.Equal(t, tc.providerCalls, providerCalls)
+			if !tc.receiptUnavailable {
+				var receipts int
+				require.NoError(t, systemDB.Raw("SELECT count(*) FROM tenant_usage_ai_receipts").Scan(&receipts).Error)
+				assert.Equal(t, tc.providerCalls, receipts, "only the tenant provider admission writes a receipt")
+			}
 			families, err := registry.Gather()
 			require.NoError(t, err)
 			require.Len(t, families, 1)

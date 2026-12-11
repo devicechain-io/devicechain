@@ -24,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
 	"github.com/devicechain-io/dc-outbound-connectors/processor"
+	"github.com/devicechain-io/dc-outbound-connectors/schema"
 )
 
 // ackingBroker accepts MQTT connections, answers CONNECT with CONNACK and a QoS 1 PUBLISH
@@ -90,13 +91,8 @@ func ackingBroker(t *testing.T) (string, *atomic.Int32) {
 func TestEgressAllowanceReachesThePublishPath(t *testing.T) {
 	broker, published := ackingBroker(t)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
+	db := newDispatchTestDB(t)
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))
-	require.NoError(t, rdb.CreateTenantTokenIndex(db, &model.Connector{}))
-	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
 	kek, err := secrets.NewInstanceKeyProvider([]byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
 	store := secrets.NewStore(db, kek)
@@ -132,4 +128,22 @@ func TestEgressAllowanceReachesThePublishPath(t *testing.T) {
 	infra.Egress.AllowedDestinations = []string{"127.0.0.1/8"}
 	_, err = newExecutor(infra, processor.NewSecretResolver(store), api, time.Second)
 	assert.Error(t, err)
+}
+
+func newDispatchTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1) // every worker uses the same in-memory database
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, rdb.RegisterTenantFence(db))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
+	systemDB := db.WithContext(core.WithSystemContext(context.Background()))
+	for _, migration := range schema.Migrations {
+		require.NoError(t, migration.Migrate(systemDB), migration.ID)
+	}
+	return db
 }

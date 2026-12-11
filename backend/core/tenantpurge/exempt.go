@@ -335,6 +335,16 @@ var exemptions = []Exemption{
 			"counter covers and the last day it has sealed: two dates. It names no tenant; the " +
 			"counts live in tenant_usage_commands, which carries tenant_id and is swept.",
 	},
+	{
+		Schema: "ai-inference", Name: "usage_ai_coverage", Class: ClassExempt,
+		Reason: "instance-wide UTC dates for the first covered AI admission day and the last sealed day. " +
+			"The dates carry no tenant usage; tenant_usage_ai_receipts carries tenant_id and is swept.",
+	},
+	{
+		Schema: "outbound-connectors", Name: "usage_connector_coverage", Class: ClassExempt,
+		Reason: "instance-wide UTC dates for the first covered REACT dispatch day and the last sealed day. " +
+			"The dates carry no tenant usage; tenant_usage_connector_receipts carries tenant_id and is swept.",
+	},
 
 	// ---- event-processing: the DETECT engine's own state --------------------
 	// detect_stream_topology was listed one release AHEAD of the migration that creates it,

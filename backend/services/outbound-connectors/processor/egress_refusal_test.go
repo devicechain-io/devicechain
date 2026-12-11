@@ -25,7 +25,7 @@ import (
 // blockedExecutor builds an executor over the real guard with no allowances, which is
 // exactly production's default configuration.
 func blockedExecutor(store *fakeSecretStore) *Executor {
-	return NewExecutor(NewSecretResolver(store), nil, egress.NewGuard(nil), 5*time.Second)
+	return newTestExecutorWithGuard(NewSecretResolver(store), egress.NewGuard(nil), 5*time.Second)
 }
 
 // TestABlockedDestinationIsTerminalNotRetryable pins the classification. Left in the
@@ -63,7 +63,7 @@ func TestAnOrdinaryUnreachableEndpointIsStillRetryable(t *testing.T) {
 	// follows comes from the network rather than from the boundary, and the classification
 	// under test is the one for a real endpoint being down.
 	guard := egress.NewGuard([]netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")})
-	e := NewExecutor(NewSecretResolver(&fakeSecretStore{}), nil, guard, 200*time.Millisecond)
+	e := newTestExecutorWithGuard(NewSecretResolver(&fakeSecretStore{}), guard, 200*time.Millisecond)
 
 	res := e.Execute(context.Background(), &connectorwire.ConnectorDispatchRequest{
 		Kind: connectorwire.ConnectorKindHTTPCall, Tenant: "acme", IdempotencyKey: "idem-2",
@@ -97,7 +97,7 @@ func TestTheExecutorUsesTheGuardItWasGiven(t *testing.T) {
 		Payload: `{}`, HTTPCall: &connectorwire.HTTPCallDispatch{URL: srv.URL},
 	}
 
-	allowed := NewExecutor(NewSecretResolver(&fakeSecretStore{}), nil,
+	allowed := newTestExecutorWithGuard(NewSecretResolver(&fakeSecretStore{}),
 		egress.NewGuard([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}), 5*time.Second)
 	res := allowed.Execute(context.Background(), req)
 	if res.outcome != outcomeSent || hits.Load() != 1 {
@@ -105,7 +105,7 @@ func TestTheExecutorUsesTheGuardItWasGiven(t *testing.T) {
 			res.outcome, hits.Load(), res.err)
 	}
 
-	refused := NewExecutor(NewSecretResolver(&fakeSecretStore{}), nil, egress.NewGuard(nil), 5*time.Second)
+	refused := newTestExecutorWithGuard(NewSecretResolver(&fakeSecretStore{}), egress.NewGuard(nil), 5*time.Second)
 	res = refused.Execute(context.Background(), req)
 	if res.outcome != outcomeBlocked || hits.Load() != 1 {
 		t.Fatalf("through a guard with no allowances: outcome %q, %d request(s); want blocked, still 1",

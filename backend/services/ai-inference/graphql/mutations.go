@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-ai-inference/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/rs/zerolog/log"
 )
 
@@ -140,6 +141,10 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
 	}
+	if err := recordInferenceReceipt(ctx); err != nil {
+		r.Metrics.recordCall(outcomeUnavailable)
+		return nil, tenantSafeError(err)
+	}
 	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, args.Request)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
@@ -147,4 +152,15 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 	}
 	r.Metrics.recordCall(outcomeServed)
 	return result, nil
+}
+
+func recordInferenceReceipt(ctx context.Context) error {
+	api, _ := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	if api == nil || api.RDB == nil {
+		return errors.New("inference receipt store is unavailable")
+	}
+	if err := api.RecordInferenceReceipt(ctx); err != nil {
+		return fmt.Errorf("record inference receipt: %w", err)
+	}
+	return nil
 }

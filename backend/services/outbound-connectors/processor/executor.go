@@ -62,13 +62,15 @@ type Executor struct {
 	// send performs the bounded single-message publish. NewExecutor builds it over the same egress
 	// guard as client; it is a field so a test can inject a fake sink.
 	send func(ctx context.Context, t connectorspec.Target, payload []byte, idempotencyKey string) error
+	// recordDispatch commits a local admission before either sender runs.
+	recordDispatch func(context.Context, string) error
 	// defaultTimeout bounds a send whose action specified no timeout.
 	defaultTimeout time.Duration
 }
 
 // NewExecutor builds the executor over a secret resolver, the connector store (for publish
-// resolution), the egress guard every tenant delivery dials through, and the fallback send timeout.
-// A nil connectors store disables publish execution.
+// resolution and both paths' receipts), the egress guard, and the fallback send timeout.
+// A missing store prevents both send paths from starting.
 //
 // The one guard builds BOTH delivery paths — the webhook HTTP client and the publish sender — so
 // the operator's allowed destinations reach every path or none. A nil guard is a guard with no
@@ -83,6 +85,7 @@ func NewExecutor(resolver *SecretResolver, connectors *model.Api, guard *egress.
 		client:         &http.Client{Transport: guard.Transport()},
 		defaultTimeout: defaultTimeout,
 		send:           publish.NewSender(guard).Send,
+		recordDispatch: connectors.RecordDispatchReceipt,
 	}
 }
 
@@ -194,6 +197,9 @@ func (e *Executor) executeHTTPCall(ctx context.Context, req *connectorwire.Conne
 	sendCtx, cancel := sendContext(ctx, e.effectiveSendTimeout(h.TimeoutMs))
 	defer cancel()
 
+	if err := e.recordDispatch(sendCtx, req.IdempotencyKey); err != nil {
+		return execOutcome{outcome: outcomeRetry, retryable: true, err: fmt.Errorf("record dispatch receipt: %w", err)}
+	}
 	err := httpsink.Send(sendCtx, e.client, httpsink.Request{
 		URL:            h.URL,
 		Method:         h.Method,
@@ -361,8 +367,12 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 
 	sendCtx, cancel := sendContext(ctx, e.effectiveSendTimeout(p.TimeoutMs))
 	defer cancel()
+	if err := e.recordDispatch(sendCtx, req.IdempotencyKey); err != nil {
+		return execOutcome{outcome: outcomeRetry, retryable: true, err: fmt.Errorf("record dispatch receipt: %w", err)}
+	}
 	// The idempotency key is FORWARDED where the protocol carries metadata (a Kafka header, an
-	// SNS/SQS attribute) so a downstream consumer can deduplicate on it; nothing here deduplicates.
+	// SNS/SQS attribute) so a downstream consumer can deduplicate on it. The receipt deduplicates
+	// bookkeeping only.
 	// At-least-once redelivery is otherwise the contract.
 	if err := e.send(sendCtx, target, []byte(req.Payload), req.IdempotencyKey); err != nil {
 		// A destination the egress guard refused is TERMINAL, and it is checked FIRST: the address
