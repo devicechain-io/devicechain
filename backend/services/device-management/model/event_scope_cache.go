@@ -6,8 +6,11 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"golang.org/x/sync/singleflight"
 )
 
 // EventScopeVersion is a tenant's graph version (event_scope_versions). The graph tables'
@@ -41,12 +44,36 @@ type eventScopeEntry[T any] struct {
 // so the v1.15 KV purge still finds both forms.
 func eventScopeCacheKey(key string) string { return key + "|event" }
 
-func readScopeCache[T any](ctx context.Context, cache *messaging.Cache, key string,
+// A cache key carries its tenant. The read kind distinguishes keys in different buckets,
+// and the live version keeps events admitted after a graph change out of older flights.
+func eventScopeFlightKey(k heldKey, version string) string {
+	return strconv.Itoa(int(k.kind)) + "|" + k.key + "|" + version
+}
+
+func readScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache *messaging.Cache, k heldKey,
 	clone func(*T) *T, memoryOnly bool) (*T, bool, bool) {
 	version := eventScopeVersion(ctx)
 	if version == "" {
-		return readCache(ctx, cache, key, clone, memoryOnly)
+		return readCache(ctx, cache, k.key, clone, memoryOnly)
 	}
+	entry, settled := readScopeEntry[T](ctx, cache, k.key, version, true)
+	if !settled && !memoryOnly {
+		// Read-ahead shares the KV read on a cold key. SQL is deferred until the
+		// resolver uses the lookup, so speculative reads never start a refill.
+		out, _, _ := fills.Do("scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
+			entry, _ := readScopeEntry[T](ctx, cache, k.key, version, false)
+			return entry, nil
+		})
+		entry, settled = out.(*eventScopeEntry[T]), true
+	}
+	if entry == nil {
+		return nil, false, settled
+	}
+	return clone(&entry.Value), true, true
+}
+
+func readScopeEntry[T any](ctx context.Context, cache *messaging.Cache, key, version string,
+	memoryOnly bool) (*eventScopeEntry[T], bool) {
 	entry, answered, settled := readSharedCache(ctx, cache, eventScopeCacheKey(key),
 		func(data []byte) (*eventScopeEntry[T], error) {
 			entry := new(eventScopeEntry[T])
@@ -54,9 +81,51 @@ func readScopeCache[T any](ctx context.Context, cache *messaging.Cache, key stri
 			return entry, err
 		}, memoryOnly)
 	if !answered || entry.Version != version {
-		return nil, false, settled
+		return nil, settled
 	}
-	return clone(&entry.Value), true, true
+	return entry, true
+}
+
+func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache *messaging.Cache, k heldKey,
+	clone func(*T) *T, load func() (*T, error)) (*T, error) {
+	refill := func() (*T, error) {
+		gen := cache.Generation()
+		value, err := load()
+		if err == nil && value != nil {
+			storeScopeCache(ctx, cache, k.key, *value, gen)
+		}
+		return value, err
+	}
+	version := eventScopeVersion(ctx)
+	if version == "" {
+		return refill()
+	}
+	flightKey := "scope-load|" + eventScopeFlightKey(k, version)
+	loadOnce := func() (any, error) {
+		// A caller whose read-ahead missed may arrive after the flight completed.
+		// Check memory again for its version without a second KV round trip.
+		if entry, _ := readScopeEntry[T](ctx, cache, k.key, version, true); entry != nil {
+			return &entry.Value, nil
+		}
+		return refill()
+	}
+	out, err, shared := fills.Do(flightKey, loadOnce)
+	// As with profile fills, a live waiter can retry under its own context if
+	// the leader's context ended. Keep retries bounded.
+	for attempt := 0; attempt < 3 && shared && ctx.Err() == nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)); attempt++ {
+		out, err, shared = fills.Do(flightKey, loadOnce)
+	}
+	if err != nil {
+		return nil, err
+	}
+	value := out.(*T)
+	if value != nil {
+		// The flight and the cache can both share this value. Give every caller
+		// its own copy, just as on a cache hit.
+		return clone(value), nil
+	}
+	return nil, nil
 }
 
 func storeScopeCache[T any](ctx context.Context, cache *messaging.Cache, key string, value T, generation uint64) {

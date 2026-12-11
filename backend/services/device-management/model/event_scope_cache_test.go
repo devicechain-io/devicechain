@@ -4,13 +4,110 @@
 package model
 
 import (
+	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type heldScopeGet struct {
+	*msgtest.MemoryKV
+	release <-chan struct{}
+}
+
+func (kv *heldScopeGet) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	<-kv.release
+	return kv.MemoryKV.Get(context.WithoutCancel(ctx), key)
+}
+
+func TestColdEventScopeReadsShareTheBucketLookup(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release}
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+	ctx := WithEventScopeVersion(t.Context(), "v1")
+	const events = 16
+	miss := make(chan bool, events)
+	var ready sync.WaitGroup
+	ready.Add(events)
+	for range events {
+		go func() {
+			ready.Done()
+			_, answered, settled := capi.cachedAnyScopedGroups(ctx, "acme", false)
+			miss <- !answered && settled
+		}()
+	}
+	ready.Wait()
+	time.Sleep(250 * time.Millisecond) // Leave the cold lookup open for the other readers.
+	close(release)
+	for range events {
+		require.True(t, <-miss)
+	}
+	require.Equal(t, 1, kv.Gets, "one KV GET for concurrent misses of the same graph key and version")
+}
+
+func TestEventScopeRefillsShareOnlyTheirVersion(t *testing.T) {
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: msgtest.NewMemoryKV().NewCache()})
+	key := heldKey{readScopedGroups, "acme"}
+	old := WithEventScopeVersion(t.Context(), "before-revocation")
+	current := WithEventScopeVersion(t.Context(), "after-revocation")
+	started, release := make(chan struct{}), make(chan struct{})
+	var oldLoads atomic.Int32
+	load := func(ctx context.Context, loadFromDB func() (*bool, error), results chan<- bool) {
+		value, err := loadScopeCache(ctx, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, loadFromDB)
+		if err != nil || value == nil {
+			t.Errorf("graph refill returned %v, %v", value, err)
+			results <- false
+			return
+		}
+		results <- *value
+	}
+	const events = 16
+	previous := make(chan bool, events)
+	var ready sync.WaitGroup
+	ready.Add(events)
+	for range events {
+		go func() {
+			ready.Done()
+			load(old, func() (*bool, error) {
+				if oldLoads.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				value := true
+				return &value, nil
+			}, previous)
+		}()
+	}
+	ready.Wait()
+	<-started
+	time.Sleep(250 * time.Millisecond) // Leave the old refill open for the other old readers.
+	fresh := make(chan bool, 1)
+	go load(current, func() (*bool, error) {
+		value := false
+		return &value, nil
+	}, fresh)
+	var scoped bool
+	select {
+	case scoped = <-fresh:
+		close(release)
+	case <-time.After(2 * time.Second):
+		close(release)
+		scoped = <-fresh
+	}
+	for range events {
+		require.True(t, <-previous)
+	}
+	require.False(t, scoped, "the new version must not receive the old scoped-group gate")
+	require.EqualValues(t, 1, oldLoads.Load(), "all waits under the old version share one load")
+}
 
 func TestEventScopeCacheOnlyAnswersForCurrentVersion(t *testing.T) {
 	for _, tier := range []struct {
