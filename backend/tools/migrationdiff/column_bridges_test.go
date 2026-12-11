@@ -18,6 +18,7 @@ func TestDeviceStateColumnBridgeBackfillAndReplay(t *testing.T) {
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
 	require.NoError(t, tx.Exec(`DROP TRIGGER sync_inactivity_alarm_time ON "device-state".device_states`).Error)
+	require.NoError(t, tx.Exec(`DROP TRIGGER sync_inactivity_alarm_time_insert ON "device-state".device_states`).Error)
 	// Straddle a backfill batch boundary and include both a real timestamp and NULL.
 	require.NoError(t, tx.Exec(`INSERT INTO "device-state".device_states
 		(tenant_id, device_token, inactivity_alarm_time, inactivity_alarm_time_v2)
@@ -36,6 +37,14 @@ func TestDeviceStateColumnBridgeBackfillAndReplay(t *testing.T) {
 	require.Equal(t, 1001, atTime)
 	require.Equal(t, 1, cleared)
 
+	require.NoError(t, migration.Migrate(tx))
+	// Replay the remainder of the chain before exercising the overlapping writers.
+	for _, next := range devicestate.Migrations {
+		if next.ID > migration.ID {
+			require.NoError(t, next.Migrate(tx))
+		}
+	}
+
 	// The v1.15 and v1.16 conflict arms each name only their own column.
 	require.NoError(t, tx.Exec(`INSERT INTO "device-state".device_states (tenant_id, device_token, inactivity_alarm_time)
 		VALUES ('device-state-bridge', '1', '2026-12-10 13:00:00Z')
@@ -48,7 +57,6 @@ func TestDeviceStateColumnBridgeBackfillAndReplay(t *testing.T) {
 	require.NoError(t, tx.Exec(`INSERT INTO "device-state".device_states (tenant_id, device_token, inactivity_alarm_time_v2)
 		VALUES ('device-state-bridge', '1', NULL), ('device-state-bridge', 'new', '2026-12-10 14:00:00Z')
 		ON CONFLICT (tenant_id, device_token) DO UPDATE SET inactivity_alarm_time_v2 = excluded.inactivity_alarm_time_v2`).Error)
-	require.NoError(t, migration.Migrate(tx))
 	var clearVisible, insertVisible bool
 	require.NoError(t, tx.Raw(`SELECT
 		bool_and(inactivity_alarm_time IS NULL) FILTER (WHERE device_token = '1'),

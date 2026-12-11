@@ -7,12 +7,84 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/presence"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestInactivityAlarmTriggerHotPathOnPostgres(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmguards")
+	db := api.RDB.Database
+	calls := func(tx *gorm.DB) int64 {
+		var n int64
+		require.NoError(t, tx.Raw(`SELECT COALESCE((
+			SELECT calls FROM pg_stat_xact_user_functions
+			WHERE schemaname = 'device-state' AND funcname = 'sync_inactivity_alarm_time'
+		), 0)`).Row().Scan(&n))
+		return n
+	}
+
+	const size = 64
+	measure := func(phase string, at time.Time, session uint64, heartbeatCalls, foldedCalls int64) (int64, int64) {
+		heartbeats := make([]ProjectionUpdate, size)
+		claims := make([]ProjectionUpdate, size)
+		for i := range heartbeats {
+			token := fmt.Sprintf("d%02d", i)
+			heartbeats[i] = ProjectionUpdate{Tenant: "bt", DeviceToken: token, OccurredAt: at}
+			claims[i] = claim("bt", token, at.Add(time.Second), presence.ClaimConnected, session)
+		}
+		run := func(path string, updates []ProjectionUpdate, wantCalls, wantStatements int64) int64 {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec(`SET LOCAL track_functions = 'pl'`).Error)
+			prior := calls(tx)
+			counter := rdbtest.NewStatementCounter("")
+			counted := tx.Session(&gorm.Session{Logger: counter})
+			require.NoError(t, api.MergeProjectionBatchTx(counted, updates))
+			all, _ := counter.Counts()
+			delta := calls(tx) - prior
+			require.NoError(t, tx.Commit().Error)
+			t.Logf("%s %s: %d statements/%d events = %.6f statements/event, %d bridge calls",
+				phase, path, all, len(updates), float64(all)/float64(len(updates)), delta)
+			require.Equal(t, wantStatements, all, path)
+			require.Equal(t, wantCalls, delta, path)
+			return all
+		}
+		// Each batch reads the tenant erasure fence once. Transaction control and the
+		// instrumentation SQL above are outside the application statement count.
+		return run("heartbeat", heartbeats, heartbeatCalls, 2), run("folded", claims, foldedCalls, 4)
+	}
+
+	// Use the pre-optimization trigger to calibrate the server counter. Seed existing rows
+	// outside the measurement window so the heartbeat and folded upserts both conflict.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DROP TRIGGER sync_inactivity_alarm_time_insert ON "device-state".device_states`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(inactivityAlarmSyncTrigger).Error
+	}))
+	seed := make([]ProjectionUpdate, size)
+	for i := range seed {
+		seed[i] = ProjectionUpdate{Tenant: "bt", DeviceToken: fmt.Sprintf("d%02d", i), OccurredAt: sweepT0}
+	}
+	require.NoError(t, api.MergeProjectionBatch(context.Background(), seed))
+	beforeHeartbeat, beforeFolded := measure("before", sweepT0.Add(time.Minute), 1, size, 3*size)
+
+	migration := newInactivityAlarmTriggerGuards()
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	afterHeartbeat, afterFolded := measure("after", sweepT0.Add(2*time.Minute), 2, 0, 0)
+	require.Equal(t, beforeHeartbeat, afterHeartbeat)
+	require.Equal(t, beforeFolded, afterFolded)
+}
 
 // seedUnbridgedRows writes rows whose two alarm-time columns differ, as a v1.15 writer left them
 // before the mirror existed. The trigger is installed by the chain, so the seed runs with it
