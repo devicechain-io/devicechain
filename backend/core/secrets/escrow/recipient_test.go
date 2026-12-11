@@ -283,6 +283,15 @@ func TestRecipientSealRefusesANoncanonicalRecipientKey(t *testing.T) {
 	}
 }
 
+func TestParseRecipientKeyRejectsFieldModulus(t *testing.T) {
+	modulus := bytes.Repeat([]byte{0xff}, recipientKeySize)
+	modulus[0], modulus[recipientKeySize-1] = 0xed, 0x7f
+	key, err := parseRecipientKey(recipientKeyPrefix + base64.RawURLEncoding.EncodeToString(modulus))
+	if key != nil || err == nil || err.Error() != "escrow: recipient key is not a canonical X25519 encoding" {
+		t.Fatalf("parsing the field modulus: got key %v, error %v; want a canonical-encoding error and no key", key, err)
+	}
+}
+
 func sealForTest(t *testing.T, rootKey []byte, instance string) (*ecdh.PrivateKey, string, RecipientBinding, []byte) {
 	t.Helper()
 	owner, recipient, err := GenerateRecipientKey()

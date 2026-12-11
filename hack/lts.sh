@@ -331,8 +331,29 @@ moves_latest=false' at_ref "" cmd_release_tag v1.2.1
   expect_out "release-tag: ordinary stable publication is unchanged under main's none" $'line=1.3
 moves_latest=true' at_ref refs/heads/main cmd_release_tag v1.3.0
   expect "policy: an unreadable ref fails closed" 1 at_ref refs/heads/nope cmd_policy
+  # Run the workflow's actual shell block with the stale tag checked out and a local origin.
   # shellcheck disable=SC2031 # the real repo_root: at_ref only rebinds it inside its subshell
-  expect "release.yml reads the policy from the default branch" 0 grep -q 'DC_LTS_POLICY_REF=' "$repo_root/.github/workflows/release.yml"
+  local workflow="$repo_root/.github/workflows/release.yml" lts_script="$repo_root/hack/lts.sh"
+  awk '
+    /^      - name: Validate LTS release provenance$/ { step = 1; next }
+    step && /^        run: \|$/ { body = 1; next }
+    body && /^          / { print substr($0, 11); next }
+    step && /^      - / { exit }
+  ' "$workflow" >"$tmp/release-step"
+  expect "release workflow has a provenance run block" 0 test -s "$tmp/release-step"
+  mkdir -p "$d/hack"
+  cp "$lts_script" "$d/hack/lts.sh"
+  git clone -q --bare --branch main "$d" "$tmp/origin"
+  gd remote add origin ../origin
+  gd checkout -q --detach v1.2.1
+  : >"$tmp/release-output"
+  release_workflow() {
+    (cd "$d" && DEFAULT_BRANCH=main GITHUB_REF_NAME=v1.2.1 GITHUB_OUTPUT="$tmp/release-output" \
+      bash "$tmp/release-step") >"$tmp/release-log" 2>&1
+  }
+  expect "release workflow refuses withdrawn LTS" 1 release_workflow
+  expect "release workflow refuses for the withdrawn designation" 0 grep -Fq 'has no active designation (current-lts: none)' "$tmp/release-log"
+  expect "withdrawn LTS produces no release outputs" 1 test -s "$tmp/release-output"
 
   rm -rf "$tmp"
   if ((fails > 0)); then
