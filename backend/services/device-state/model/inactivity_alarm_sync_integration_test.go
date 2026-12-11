@@ -385,3 +385,40 @@ func TestTheAlarmSyncStopsWaitingWhenCancelled(t *testing.T) {
 		t.Fatalf("the migration slept through its cancellation (%v)", waited)
 	}
 }
+
+func TestTheAlarmSyncPassAdvancesPastAFullyLockedPage(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmsyncpage")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := api.RDB.Database.WithContext(ctx)
+	const pageSize = 1000
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL session_replication_role = replica`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO "device-state".device_states
+			(created_at, updated_at, tenant_id, device_token, inactivity_alarm_time, inactivity_alarm_time_v2)
+			SELECT now(), now(), 'bt', n::text, ?, NULL
+			FROM generate_series(1, ?) n ORDER BY n`, sweepT0, pageSize+1).Error
+	}))
+
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	var locked []int64
+	require.NoError(t, writer.Raw(`SELECT id FROM "device-state".device_states
+		WHERE tenant_id = 'bt' ORDER BY id LIMIT ? FOR UPDATE`, pageSize).Scan(&locked).Error)
+	require.Len(t, locked, pageSize)
+
+	done, err := inactivityAlarmSyncBackfillPass(db)
+	require.NoError(t, err)
+	require.False(t, done, "the locked page still needs repair")
+	// The row no writer holds is the only one the pass can repair; find it by id, not by token.
+	var repaired, unrepairedLocked int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-state".device_states
+		WHERE tenant_id = 'bt' AND inactivity_alarm_time_v2 IS NOT NULL`).Scan(&repaired).Error)
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-state".device_states
+		WHERE id IN ? AND inactivity_alarm_time_v2 IS NOT NULL`, locked).Scan(&unrepairedLocked).Error)
+	require.Zero(t, unrepairedLocked, "locked rows are skipped, not waited for")
+	require.EqualValues(t, 1, repaired, "the first unlocked row after the locked page must be repaired")
+}

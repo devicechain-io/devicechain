@@ -65,7 +65,37 @@ func parseRecipientKey(recipient string) (*ecdh.PublicKey, error) {
 	if err != nil {
 		return nil, errors.New("escrow: invalid recipient key encoding")
 	}
+	if !canonicalX25519(raw) {
+		return nil, errors.New("escrow: recipient key is not a canonical X25519 encoding")
+	}
 	return ecdh.X25519().NewPublicKey(raw)
+}
+
+// canonicalX25519 reports whether raw is the canonical encoding of an X25519
+// u-coordinate: the top bit clear and the value below p = 2^255 - 19.
+//
+// 🔴 A NONCANONICAL ENCODING WOULD SEAL AN ARTIFACT NOBODY CAN OPEN. X25519 masks
+// the top bit and reduces mod p (RFC 7748 section 5), so an equivalent encoding
+// agrees on the shared secret; but the recipient bytes also salt the HKDF, and the
+// opener salts it with its own canonical public key. The two sides would derive
+// different AES keys, and the seal would succeed over an artifact that cannot be
+// opened. Rejecting it here, where the recipient value is parsed, keeps both sides
+// on the same bytes.
+func canonicalX25519(raw []byte) bool {
+	if len(raw) != recipientKeySize || raw[recipientKeySize-1]&0x80 != 0 {
+		return false
+	}
+	// Little-endian p is ed ff .. ff 7f. With the top bit clear, raw >= p exactly
+	// when its top byte is 7f, every middle byte is ff and its low byte is >= ed.
+	if raw[recipientKeySize-1] != 0x7f || raw[0] < 0xed {
+		return true
+	}
+	for _, b := range raw[1 : recipientKeySize-1] {
+		if b != 0xff {
+			return true
+		}
+	}
+	return false
 }
 
 // SealForRecipient seals a root key to the enrolled owner for one operation.

@@ -56,10 +56,11 @@ func phaseOf(t *testing.T, dyn *dynamicfake.FakeDynamicClient) string {
 // Bootstrapping is the specific lie: it names a verb that is not running, over an
 // instance that is running fine.
 func TestAnUpgradeDeclaresItselfUpgradingAndNotBootstrapping(t *testing.T) {
-	dyn := declaring(t, atVersion(t, "ghcr.io/devicechain-io", "v1.2.0"))
+	before := atVersion(t, "ghcr.io/devicechain-io", "v1.2.0")
+	dyn := declaring(t, before)
 
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod",
-		upgradingTo("ghcr.io/devicechain-io", "v1.3.0")); err != nil {
+		upgradingFrom(before, "ghcr.io/devicechain-io", "v1.3.0")); err != nil {
 		t.Fatalf("recording the version this upgrade moved to: %v", err)
 	}
 
