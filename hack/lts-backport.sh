@@ -99,6 +99,9 @@ cmd_prepare() {
 self_test() {
   local fails=0 tmp
   tmp="$(mktemp -d)"
+  # cmd_prepare commits (cherry-pick) with whatever identity git finds; a CI runner has none, so the
+  # self-test supplies one rather than depending on the machine it runs on.
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
   gc() { git -C "$tmp/r" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
   git init -q "$tmp/r"
   gc checkout -q -b main
