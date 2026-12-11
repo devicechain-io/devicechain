@@ -127,6 +127,18 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !verdict.Write {
 		return ctrl.Result{RequeueAfter: reverifyInterval}, nil
 	}
+	// The request above came from the cache, which can still show the request pending after a
+	// decision has been written (the next reconcile is queued by that very write, or by an
+	// enrollment event). Deciding again would attempt a second status write that can only
+	// conflict, counted and logged as a refusal that happened twice. Confirm against the API
+	// server that the request is still undecided before deciding it.
+	var live api.InstanceOperation
+	if err := r.Reader.Get(ctx, req.NamespacedName, &live); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if Terminal(live.Status.Phase) {
+		return ctrl.Result{}, nil
+	}
 	decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
 	now := metav1.Now()
 	// A recorded input digest is kept whatever this verdict computed: the definition refuses a
