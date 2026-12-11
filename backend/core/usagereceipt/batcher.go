@@ -59,7 +59,10 @@ const (
 )
 
 // Store writes one tenant's receipts; the tenant is the context's. A Store must write all of
-// keys or none of them, so a failure is counted exactly.
+// keys or none of them, so a failure is counted exactly. The context also carries the instant
+// the receipts were admitted (WithAdmittedAt), and a Store must refuse the write, inside its
+// transaction, with RefuseErasedSinceAdmission: the tenant at that token may have been erased
+// since.
 type Store interface {
 	WriteReceipts(ctx context.Context, keys []string) error
 }
@@ -78,9 +81,10 @@ type Batcher struct {
 	lost   func(reason string, n int)
 	what   string
 	linger time.Duration
+	now    func() time.Time
 
 	mu      sync.Mutex
-	pending map[string]map[string]struct{} // tenant -> keys
+	pending map[string]map[string]time.Time // tenant -> key -> first admitted
 	n       int
 	timer   *time.Timer
 
@@ -95,15 +99,19 @@ func NewBatcher(store Store, lost func(reason string, n int), what string) *Batc
 	if lost == nil {
 		lost = func(string, int) {}
 	}
-	return &Batcher{store: store, lost: lost, what: what, linger: Linger,
-		pending: map[string]map[string]struct{}{}}
+	return &Batcher{store: store, lost: lost, what: what, linger: Linger, now: time.Now,
+		pending: map[string]map[string]time.Time{}}
 }
 
 // SetLinger overrides Linger; for tests.
 func (b *Batcher) SetLinger(d time.Duration) { b.linger = d }
 
 // Admit records one receipt. It never blocks on I/O and never fails the caller. The same key
-// admitted twice for a tenant before it is written is one receipt.
+// admitted twice for a tenant before it is written is one receipt, admitted the first time.
+//
+// The admission instant is kept with the receipt, and binds it to the tenant incarnation that
+// held the token then: a receipt whose tenant is erased before it is written is refused and
+// counted as LostTenantPurged, never written for the token's next holder.
 func (b *Batcher) Admit(tenant, key string) {
 	if b == nil || tenant == "" || key == "" {
 		return
@@ -120,10 +128,10 @@ func (b *Batcher) Admit(tenant, key string) {
 		return
 	}
 	if keys == nil {
-		keys = map[string]struct{}{}
+		keys = map[string]time.Time{}
 		b.pending[tenant] = keys
 	}
-	keys[key] = struct{}{}
+	keys[key] = b.now()
 	b.n++
 	b.scheduleLocked()
 	b.mu.Unlock()
@@ -177,16 +185,32 @@ func (b *Batcher) startLocked() {
 	}()
 }
 
+// tenantBatch is one tenant's share of a batch: its keys, and the earliest instant any of them
+// was admitted. The write is checked against the earliest, so a share holding receipts from
+// both sides of an erasure is refused whole rather than let the older ones through.
+type tenantBatch struct {
+	keys     []string
+	admitted time.Time
+}
+
 // takeLocked removes up to max pending receipts, by tenant.
-func (b *Batcher) takeLocked(max int) map[string][]string {
-	batch := map[string][]string{}
+func (b *Batcher) takeLocked(max int) map[string]*tenantBatch {
+	batch := map[string]*tenantBatch{}
 	taken := 0
 	for tenant, keys := range b.pending {
-		for k := range keys {
+		for k, at := range keys {
 			if taken == max {
 				return batch
 			}
-			batch[tenant] = append(batch[tenant], k)
+			share := batch[tenant]
+			if share == nil {
+				share = &tenantBatch{admitted: at}
+				batch[tenant] = share
+			}
+			share.keys = append(share.keys, k)
+			if at.Before(share.admitted) {
+				share.admitted = at
+			}
 			delete(keys, k)
 			b.n--
 			taken++
@@ -198,15 +222,16 @@ func (b *Batcher) takeLocked(max int) map[string][]string {
 
 // write shares the remaining batch time among the remaining tenants. A tenant that finishes
 // early leaves its unused time for the others.
-func (b *Batcher) write(ctx context.Context, batch map[string][]string) {
+func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
 	deadline, _ := ctx.Deadline()
 	tenants := len(batch)
-	for tenant, keys := range batch {
+	for tenant, share := range batch {
+		keys := share.keys
 		err := ctx.Err()
 		attempted := err == nil
 		if attempted {
 			tenantCtx, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(tenants))
-			err = b.store.WriteReceipts(core.WithTenant(tenantCtx, tenant), keys)
+			err = b.store.WriteReceipts(WithAdmittedAt(core.WithTenant(tenantCtx, tenant), share.admitted), keys)
 			cancel()
 		}
 		tenants--

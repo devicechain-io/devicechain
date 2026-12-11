@@ -42,7 +42,8 @@ func NewInferenceReceipts(live *rdb.RdbManager) *InferenceReceipts {
 
 // WriteReceipts writes one tenant's receipts (the context's tenant), all or none in one
 // transaction so a failure is counted exactly. The tenant scope and the erasure fence run on
-// the write.
+// the write, and so does the check that the tenant was not erased since the receipts were
+// admitted.
 func (r *InferenceReceipts) WriteReceipts(ctx context.Context, receiptIDs []string) error {
 	if r == nil {
 		return usagereceipt.ErrUnavailable
@@ -65,6 +66,11 @@ func (r *InferenceReceipts) WriteReceipts(ctx context.Context, receiptIDs []stri
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Refuse receipts whose tenant was erased after they were admitted: the ordinary fence
+		// stops only an erasure still running.
+		if err := usagereceipt.RefuseErasedSinceAdmission(tx); err != nil {
+			return err
+		}
 		return tx.CreateInBatches(&rows, usagereceipt.BatchMax).Error
 	})
 }
