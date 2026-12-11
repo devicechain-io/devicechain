@@ -9,6 +9,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -46,7 +47,8 @@ func (b RecipientBinding) additionalData(header []byte) []byte {
 }
 
 // GenerateRecipientKey generates an owner encryption key and its versioned public
-// enrollment value. The private key belongs in owner-local storage.
+// enrollment value. Nothing in this package stores the private key: whoever holds
+// it must keep it encrypted at rest, and this slice ships no writer for it.
 func GenerateRecipientKey() (private *ecdh.PrivateKey, recipient string, err error) {
 	private, err = ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -99,12 +101,24 @@ func SealForRecipient(rootKey []byte, recipient string, binding RecipientBinding
 	return aead.Seal(append(header, nonce...), nonce, rootKey, binding.additionalData(header)), nil
 }
 
-// OpenForRecipient opens a sealed root key for the expected operation binding.
-// The caller owns the returned key and must verify its fingerprint against the
-// deployed root key before acknowledging collection.
-func OpenForRecipient(sealed []byte, owner *ecdh.PrivateKey, binding RecipientBinding) ([]byte, error) {
+// OpenForRecipient opens a sealed root key for the expected operation binding and
+// returns it only if its Fingerprint is wantFingerprint, the deployed root key's
+// fingerprint taken from a source the owner trusts independently of the artifact.
+//
+// 🔴 THE FINGERPRINT CHECK IS NOT OPTIONAL, because sealing needs only the public
+// recipient value. Anyone who has seen it can seal a key of their own choosing under
+// the right binding, and the AEAD will authenticate it: it proves who the artifact is
+// FOR, never who made it. An owner who escrowed a substitute would hold a key that
+// opens nothing. So the check lives here, not with each caller, and the call fails
+// without an expected fingerprint rather than returning an unverified key.
+//
+// The caller owns the returned key and must zero it when done.
+func OpenForRecipient(sealed []byte, owner *ecdh.PrivateKey, binding RecipientBinding, wantFingerprint string) ([]byte, error) {
 	if owner == nil || owner.Curve() != ecdh.X25519() || !binding.valid() {
 		return nil, errors.New("escrow: recipient open needs an X25519 key and a complete operation binding")
+	}
+	if wantFingerprint == "" {
+		return nil, errors.New("escrow: recipient open needs the deployed root key's fingerprint")
 	}
 	if len(sealed) < recipientHeaderSize || string(sealed[:len(recipientMagic)]) != recipientMagic {
 		return nil, errors.New("escrow: invalid sealed recipient artifact header")
@@ -130,6 +144,10 @@ func OpenForRecipient(sealed []byte, owner *ecdh.PrivateKey, binding RecipientBi
 	rootKey, err := aead.Open(nil, nonce, ciphertext, binding.additionalData(header))
 	if err != nil {
 		return nil, errors.New("escrow: cannot authenticate sealed recipient artifact")
+	}
+	if subtle.ConstantTimeCompare([]byte(Fingerprint(rootKey)), []byte(wantFingerprint)) != 1 {
+		zero(rootKey)
+		return nil, errors.New("escrow: sealed recipient artifact holds a root key other than the deployed one")
 	}
 	return rootKey, nil
 }

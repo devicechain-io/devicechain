@@ -30,7 +30,7 @@ func TestOpenRecipientVersion1ReferenceArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := RecipientBinding{Instance: "prod", OperationUID: "operation-a", Generation: 42}
-	key, err := OpenForRecipient(sealed, owner, binding)
+	key, err := OpenForRecipient(sealed, owner, binding, Fingerprint(bytes.Repeat([]byte{4}, RootKeySize)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestRecipientEscrowRoundTripsTheV1PassphraseArtifact(t *testing.T) {
 	if bytes.Contains(sealed, rootKey) {
 		t.Fatal("sealed artifact contains the plaintext root key")
 	}
-	recovered, err := OpenForRecipient(sealed, owner, binding)
+	recovered, err := OpenForRecipient(sealed, owner, binding, v1.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestRecipientOpenAuthenticatesOwnerAndOperation(t *testing.T) {
 		{"ambiguous concatenation", owner, RecipientBinding{"pro", "doperation-a", binding.Generation}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if key, err := OpenForRecipient(sealed, tt.key, tt.binding); err == nil || key != nil {
+			if key, err := OpenForRecipient(sealed, tt.key, tt.binding, Fingerprint(testKey())); err == nil || key != nil {
 				t.Fatal("open returned root-key material under the wrong identity")
 			}
 		})
@@ -166,23 +166,50 @@ func TestRecipientOpenRefusesModifiedWireData(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			modified := bytes.Clone(sealed)
 			modified[tt.offset] ^= 1
-			if key, err := OpenForRecipient(modified, owner, binding); err == nil || key != nil {
+			if key, err := OpenForRecipient(modified, owner, binding, Fingerprint(testKey())); err == nil || key != nil {
 				t.Fatal("open returned root-key material from a modified artifact")
 			}
 		})
 	}
 	future := bytes.Clone(sealed)
 	future[len(recipientMagic)]++
-	if _, err := OpenForRecipient(future, owner, binding); err == nil || !strings.Contains(err.Error(), "unsupported sealed recipient artifact version") {
+	if _, err := OpenForRecipient(future, owner, binding, Fingerprint(testKey())); err == nil || !strings.Contains(err.Error(), "unsupported sealed recipient artifact version") {
 		t.Fatalf("future version should be rejected before decryption, got %v", err)
 	}
 	for i := range len(sealed) {
-		if key, err := OpenForRecipient(sealed[:i], owner, binding); err == nil || key != nil {
+		if key, err := OpenForRecipient(sealed[:i], owner, binding, Fingerprint(testKey())); err == nil || key != nil {
 			t.Fatalf("open accepted truncation at byte %d", i)
 		}
 	}
-	if key, err := OpenForRecipient(append(bytes.Clone(sealed), 0), owner, binding); err == nil || key != nil {
+	if key, err := OpenForRecipient(append(bytes.Clone(sealed), 0), owner, binding, Fingerprint(testKey())); err == nil || key != nil {
 		t.Fatal("open accepted trailing data")
+	}
+}
+
+// TestRecipientOpenRefusesASubstitutedRootKey is the forgery the fingerprint exists
+// for: sealing needs only the public recipient, so a third party can seal a key of
+// its own under the right binding and the AEAD will authenticate it. Open must refuse
+// it, return no key material, and still open the genuine artifact.
+func TestRecipientOpenRefusesASubstitutedRootKey(t *testing.T) {
+	owner, recipient, binding, genuine := sealForTest(t, testKey(), "prod")
+	substitute := bytes.Repeat([]byte{9}, RootKeySize)
+	forged, err := SealForRecipient(substitute, recipient, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err := OpenForRecipient(forged, owner, binding, Fingerprint(testKey())); err == nil || key != nil {
+		t.Fatal("open returned a substituted root key")
+	}
+	if key, err := OpenForRecipient(genuine, owner, binding, ""); err == nil || key != nil {
+		t.Fatal("open returned a root key without an expected fingerprint")
+	}
+	key, err := OpenForRecipient(genuine, owner, binding, Fingerprint(testKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zero(key)
+	if !bytes.Equal(key, testKey()) {
+		t.Fatal("genuine artifact returned the wrong root key")
 	}
 }
 
