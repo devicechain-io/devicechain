@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,6 +108,68 @@ func TestEventScopeRefillsShareOnlyTheirVersion(t *testing.T) {
 	}
 	require.False(t, scoped, "the new version must not receive the old scoped-group gate")
 	require.EqualValues(t, 1, oldLoads.Load(), "all waits under the old version share one load")
+}
+
+func TestAGraphRefillWaiterKeepsItsOwnContext(t *testing.T) {
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: msgtest.NewMemoryKV().NewCache()})
+	key := heldKey{readScopedGroups, "acme"}
+	version := WithEventScopeVersion(t.Context(), "v1")
+	leaderCtx, cancelLeader := context.WithCancel(version)
+	started, release := make(chan struct{}), make(chan struct{})
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := loadScopeCache(leaderCtx, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool,
+			func() (*bool, error) {
+				close(started)
+				<-release
+				// A driver need not wrap the context's error: the flight must still name it.
+				return nil, errors.New("conn closed")
+			})
+		leaderDone <- err
+	}()
+	<-started
+
+	var waiterLoads atomic.Int32
+	waiterLoad := func() (*bool, error) {
+		waiterLoads.Add(1)
+		value := true
+		return &value, nil
+	}
+	// A waiter whose own event ends stops waiting while the flight is still held.
+	gone, cancelGone := context.WithCancel(version)
+	goneDone := make(chan error, 1)
+	go func() {
+		_, err := loadScopeCache(gone, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, waiterLoad)
+		goneDone <- err
+	}()
+	// A waiter that stays live joins the same flight.
+	type result struct {
+		value *bool
+		err   error
+	}
+	liveDone := make(chan result, 1)
+	go func() {
+		value, err := loadScopeCache(version, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, waiterLoad)
+		liveDone <- result{value, err}
+	}()
+	time.Sleep(100 * time.Millisecond) // Let both waiters join the held flight.
+	cancelGone()
+	select {
+	case err := <-goneDone:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("a waiter whose context ended kept waiting on the leader's refill")
+	}
+
+	// The leader's event ends and its load fails: the live waiter must not inherit that.
+	cancelLeader()
+	close(release)
+	require.Error(t, <-leaderDone)
+	live := <-liveDone
+	require.NoError(t, live.err, "a cancelled leader poisoned a live waiter")
+	require.NotNil(t, live.value)
+	require.True(t, *live.value)
+	require.EqualValues(t, 1, waiterLoads.Load(), "the live waiter retried once, under its own context")
 }
 
 func TestEventScopeCacheOnlyAnswersForCurrentVersion(t *testing.T) {

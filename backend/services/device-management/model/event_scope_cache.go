@@ -60,11 +60,16 @@ func readScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 	if !settled && !memoryOnly {
 		// Read-ahead shares the KV read on a cold key. SQL is deferred until the
 		// resolver uses the lookup, so speculative reads never start a refill.
-		out, _, _ := fills.Do("scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
+		out, _, _ := joinScopeFlight(ctx, fills, "scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
 			entry, _ := readScopeEntry[T](ctx, cache, k.key, version, false)
 			return entry, nil
 		})
-		entry, settled = out.(*eventScopeEntry[T]), true
+		// A caller that stopped waiting holds no read: a settled miss, so its lookup goes
+		// to the load path, which returns its context's error.
+		entry, settled = nil, true
+		if out != nil {
+			entry = out.(*eventScopeEntry[T])
+		}
 	}
 	if entry == nil {
 		return nil, false, settled
@@ -94,6 +99,11 @@ func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 		if err == nil && value != nil {
 			storeScopeCache(ctx, cache, k.key, *value, gen)
 		}
+		if err != nil && ctx.Err() != nil {
+			// Name the leader's ended context whatever the driver wrapped it in, so a
+			// joiner whose own context is live retries rather than inheriting the failure.
+			err = errors.Join(err, ctx.Err())
+		}
 		return value, err
 	}
 	version := eventScopeVersion(ctx)
@@ -109,12 +119,12 @@ func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 		}
 		return refill()
 	}
-	out, err, shared := fills.Do(flightKey, loadOnce)
+	out, err, shared := joinScopeFlight(ctx, fills, flightKey, loadOnce)
 	// As with profile fills, a live waiter can retry under its own context if
 	// the leader's context ended. Keep retries bounded.
 	for attempt := 0; attempt < 3 && shared && ctx.Err() == nil &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)); attempt++ {
-		out, err, shared = fills.Do(flightKey, loadOnce)
+		out, err, shared = joinScopeFlight(ctx, fills, flightKey, loadOnce)
 	}
 	if err != nil {
 		return nil, err
@@ -126,6 +136,20 @@ func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 		return clone(value), nil
 	}
 	return nil, nil
+}
+
+// joinScopeFlight leads or joins the flight for key and waits for it under the caller's
+// OWN context: an event that ends stops waiting at once, and the flight carries on for the
+// callers still waiting. singleflight forgets a key when its flight returns, so the group
+// holds only flights in progress, never one entry per tenant or key served.
+func joinScopeFlight(ctx context.Context, fills *singleflight.Group, key string,
+	fn func() (any, error)) (any, error, bool) {
+	select {
+	case r := <-fills.DoChan(key, fn):
+		return r.Val, r.Err, r.Shared
+	case <-ctx.Done():
+		return nil, ctx.Err(), false
+	}
 }
 
 func storeScopeCache[T any](ctx context.Context, cache *messaging.Cache, key string, value T, generation uint64) {
