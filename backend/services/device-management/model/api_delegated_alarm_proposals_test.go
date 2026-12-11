@@ -45,7 +45,7 @@ func delegatedAlarmContext(tenant string) context.Context {
 		Tenant: tenant, TokenType: auth.TokenTypeAccess, Username: "proposer@example.com", SessionID: "login",
 		ScopeAnchors: []string{"customer:acme", "customer:globex"},
 		// Only a test can hold the staged grant: no role can carry it in this build.
-		Authorities: []string{string(auth.AlarmDelegatedAckPropose)},
+		Authorities: []string{string(auth.AlarmDelegatedAckPropose), string(auth.AlarmRead)},
 	})
 }
 
@@ -508,4 +508,41 @@ func TestDelegatedAlarmReceiptReadsReapplyTargetVisibility(t *testing.T) {
 	out, err := r.api.DelegatedAlarmProposalByToken(auth.WithClaims(r.ctx, &narrowed), "acme", submitted.Token)
 	require.ErrorIs(t, err, auth.ErrForbidden)
 	require.Nil(t, out)
+}
+
+func TestDelegatedAlarmReceiptReadsRequireAlarmRead(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	req := r.req
+	req.Rationale = "alarm-one on the pump is a planned outage"
+	submitted := r.submit(t, req, "needs-alarm-read")
+
+	// The same membership's fresh claims, with alarm:read alone gone: the propose grant and
+	// the customer anchor are still held.
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	noRead := *claims
+	noRead.Authorities = []string{string(auth.AlarmDelegatedAckPropose)}
+	ctx := auth.WithClaims(r.ctx, &noRead)
+
+	byToken, err := r.api.DelegatedAlarmProposalByToken(ctx, "acme", submitted.Token)
+	require.NoError(t, err)
+	rows, page, err := r.api.ListDelegatedAlarmProposals(ctx, "acme", rdb.Pagination{PageNumber: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 1, page.TotalRecords)
+	for name, receipt := range map[string]DelegatedAlarmReceipt{"by token": *byToken, "list": rows[0]} {
+		require.Empty(t, receipt.Terms.Targets, name)
+		require.True(t, receipt.TargetsWithheld, name)
+		require.Empty(t, receipt.Digest, name)
+		require.Empty(t, receipt.RequestId, name)
+		require.Empty(t, receipt.Terms.Rationale, name)
+	}
+	preview, err := r.api.PreviewDelegatedAlarmACK(ctx, r.req)
+	require.ErrorIs(t, err, errDelegatedAlarmTarget)
+	require.Nil(t, preview)
+
+	// Positive control: the same read with alarm:read back returns the whole receipt.
+	whole, err := r.api.DelegatedAlarmProposalByToken(r.ctx, "acme", submitted.Token)
+	require.NoError(t, err)
+	require.Len(t, whole.Terms.Targets, 1)
+	require.Equal(t, submitted.Digest, whole.Digest)
 }

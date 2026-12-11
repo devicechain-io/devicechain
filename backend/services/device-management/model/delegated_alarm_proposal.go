@@ -73,7 +73,9 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	if err != nil {
 		return nil, err
 	}
-	preview, encoded, err := api.buildDelegatedAlarmPreview(ctx, caller, req)
+	// A cheap refusal before any lock. It is repeated once the counters are locked, because
+	// the wait for them can be long enough for an alarm to clear and re-raise.
+	preview, _, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +88,15 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		membership := caller.grant.Membership
 		if err := actiongate.LockCounters(tx, "delegated-alarm-ack-v1", caller.tenant, membership, caller.principal); err != nil {
 			return err
+		}
+		// The terms recorded are the terms as they stand under the lock, never as they stood
+		// before the wait for it.
+		locked, lockedEncoded, err := api.buildDelegatedAlarmPreview(ctx, caller, req, tx)
+		if err != nil {
+			return err
+		}
+		if !actiongate.DigestEqual(digest, locked.Digest) {
+			return errDelegatedAlarmDigest
 		}
 		lookup := func() (*DelegatedAlarmProposal, error) {
 			return delegatedAlarmReceipt(caller.filterLedger(tx).Where("request_id = ?", requestID))
@@ -115,7 +126,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 			return errDelegatedAlarmRequestUsed
 		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		if err := checkDelegatedAlarmBudget(tx, membership, now, preview.Terms.ProposalsPerHour); err != nil {
+		if err := checkDelegatedAlarmBudget(tx, membership, now, locked.Terms.ProposalsPerHour); err != nil {
 			return err
 		}
 		token, err := uuid.NewRandom()
@@ -126,7 +137,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 			CreatedAt: now, ExpiresAt: now.Add(time.Duration(caller.grant.TTLSeconds) * time.Second),
 			TenantId: caller.tenant, Customer: caller.customer, Membership: membership,
 			Token: "dap_" + token.String(), RequestId: requestID,
-			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(encoded),
+			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(lockedEncoded),
 		}
 		// Customer is intentionally outside the idempotency key. A retry naming
 		// a different customer must conflict without reading its other receipt.
@@ -217,7 +228,7 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 	}
 	slices.Sort(tokens)
 	tokens = slices.Compact(tokens)
-	visible, err := api.visibleDelegatedAlarmTargets(ctx, caller, tokens)
+	visible, err := api.visibleDelegatedAlarmTargets(ctx, caller, tokens, nil)
 	if err != nil {
 		return nil, err
 	}
