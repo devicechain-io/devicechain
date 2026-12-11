@@ -61,8 +61,12 @@ var rootCmd = &cobra.Command{
  / /_/ /  __/ |/ / / /__/  __/ /___/ / / / /_/ / / / / /
 /_____/\___/|___/_/\___/\___/\____/_/ /_/\__,_/_/_/ /_/ 
                                                         
-Command line interface for interacting with DeviceChain components`),
+Command line interface for interacting with DeviceChain components`) + "\n\n" + scriptErrorHelp,
 }
+
+const scriptErrorHelp = `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
+error text with fixed descriptions. GraphQL refusals with an unknown or missing code
+use a generic description.`
 
 // Execute adds all child commands to the root command and sets flags appropriately.
 // This is called by main.main(). It only needs to happen once to the rootCmd.
