@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DeviceTokenIncarnation survives quarantine expiry. Its cutoff belongs to the
@@ -51,21 +52,32 @@ func (api *Api) DeviceTokenGeneration(ctx context.Context, device *Device) (Devi
 	return api.deviceTokenGeneration(ctx, device.TenantId, device.Token, device.ID)
 }
 
-// CurrentDeviceTokens reads, with ONE statement, which of a tenant's devices still exist and
-// the token each holds now, keyed by device ID. A device absent from the answer no longer
+type CurrentDeviceToken struct {
+	Token        string
+	ScopeVersion string
+}
+
+// CurrentDeviceTokens reads, with ONE statement, which of a tenant's devices still exist,
+// the token each holds and the tenant's scope version. A device absent from the answer no longer
 // exists. The resolver asks it for every device whose events wait on the same read
 // (processor.deviceCurrentReads), so its cost is per read, not per event.
-func (api *Api) CurrentDeviceTokens(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
-	var rows []Device
+func (api *Api) CurrentDeviceTokens(ctx context.Context, tenant string, ids []uint) (map[uint]CurrentDeviceToken, error) {
+	var rows []struct {
+		ID uint
+		CurrentDeviceToken
+	}
 	if len(ids) > 0 {
-		if err := api.RDB.DB(ctx).Select("id", "token").Where("tenant_id = ? AND id IN ?", tenant, ids).
+		db := api.RDB.DB(ctx).Model(&Device{})
+		versions := clause.Table{Name: db.NamingStrategy.TableName("EventScopeVersion")}
+		if err := db.Select(`id, token, COALESCE((SELECT version FROM ? WHERE tenant_id = ?), 'initial') AS scope_version`, versions, tenant).
+			Where("tenant_id = ? AND id IN ?", tenant, ids).
 			Find(&rows).Error; err != nil {
 			return nil, err
 		}
 	}
-	tokens := make(map[uint]string, len(rows))
+	tokens := make(map[uint]CurrentDeviceToken, len(rows))
 	for _, row := range rows {
-		tokens[row.ID] = row.Token
+		tokens[row.ID] = row.CurrentDeviceToken
 	}
 	return tokens, nil
 }

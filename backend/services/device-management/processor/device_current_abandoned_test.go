@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +30,7 @@ func newStubbornRead() *stubbornRead {
 	return &stubbornRead{first: make(chan struct{}), held: map[uint]string{1: "tok"}, entered: make(chan int, 16)}
 }
 
-func (s *stubbornRead) read(_ context.Context, _ string, ids []uint) (map[uint]string, error) {
+func (s *stubbornRead) read(_ context.Context, _ string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 	s.mu.Lock()
 	s.calls++
 	n := s.calls
@@ -36,18 +38,18 @@ func (s *stubbornRead) read(_ context.Context, _ string, ids []uint) (map[uint]s
 	s.entered <- n
 	if n == 1 {
 		<-s.first // the context is not consulted
-		out := map[uint]string{}
+		out := map[uint]model.CurrentDeviceToken{}
 		for _, id := range ids {
-			out[id] = "tok"
+			out[id] = model.CurrentDeviceToken{Token: "tok"}
 		}
 		return out, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := map[uint]string{}
+	out := map[uint]model.CurrentDeviceToken{}
 	for _, id := range ids {
 		if token, ok := s.held[id]; ok {
-			out[id] = token
+			out[id] = model.CurrentDeviceToken{Token: token}
 		}
 	}
 	return out, nil
@@ -129,8 +131,8 @@ func TestAReadThatIgnoresItsDeadlineIsAbandonedAndItsLateAnswerDiscarded(t *test
 // deadline is an hour away. The control does not move the clock.
 func TestAResultInHandAfterTheDeadlineIsNotUsed(t *testing.T) {
 	for _, late := range []bool{true, false} {
-		read := func(_ context.Context, _ string, ids []uint) (map[uint]string, error) {
-			return map[uint]string{ids[0]: "tok"}, nil
+		read := func(_ context.Context, _ string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
+			return map[uint]model.CurrentDeviceToken{ids[0]: {Token: "tok"}}, nil
 		}
 		reads := newDeviceCurrentReads(read)
 		reads.timeout = time.Hour
@@ -151,7 +153,7 @@ func TestAResultInHandAfterTheDeadlineIsNotUsed(t *testing.T) {
 				mu.Unlock()
 			}
 		}
-		ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+		ok, err := reads.checkToken(context.Background(), tenantDevice("acme", 1, "tok"))
 		if late {
 			require.ErrorIs(t, err, errDeviceCurrentReadTimedOut)
 			require.False(t, ok)
@@ -169,14 +171,14 @@ func TestAbandonedReadsAcrossTenantsAreCapped(t *testing.T) {
 	release := map[string]chan struct{}{"t1": make(chan struct{}), "t2": make(chan struct{})}
 	var mu sync.Mutex
 	called := map[string]int{}
-	read := func(_ context.Context, tenant string, ids []uint) (map[uint]string, error) {
+	read := func(_ context.Context, tenant string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 		mu.Lock()
 		called[tenant]++
 		mu.Unlock()
 		if ch, stall := release[tenant]; stall {
 			<-ch // ignores its context
 		}
-		return map[uint]string{ids[0]: "tok"}, nil
+		return map[uint]model.CurrentDeviceToken{ids[0]: {Token: "tok"}}, nil
 	}
 	reads := newDeviceCurrentReads(read)
 	reads.timeout = 20 * time.Millisecond

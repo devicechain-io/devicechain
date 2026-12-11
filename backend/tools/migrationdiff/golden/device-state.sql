@@ -286,7 +286,8 @@ CREATE TABLE "device-state".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
-CREATE TRIGGER sync_inactivity_alarm_time BEFORE INSERT OR UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2 ON "device-state".device_states FOR EACH ROW EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
+CREATE TRIGGER sync_inactivity_alarm_time BEFORE UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2 ON "device-state".device_states FOR EACH ROW WHEN (((new.inactivity_alarm_time IS DISTINCT FROM old.inactivity_alarm_time) OR (new.inactivity_alarm_time_v2 IS DISTINCT FROM old.inactivity_alarm_time_v2))) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
+CREATE TRIGGER sync_inactivity_alarm_time_insert BEFORE INSERT ON "device-state".device_states FOR EACH ROW WHEN ((new.inactivity_alarm_time IS DISTINCT FROM new.inactivity_alarm_time_v2)) EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();
 CREATE UNIQUE INDEX idx_device_state_tenant_token ON "device-state".device_states USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device-state".dropped_measurements USING btree (tenant_id, device_token, name, reason);
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);

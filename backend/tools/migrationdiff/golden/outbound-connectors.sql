@@ -22,6 +22,8 @@ ALTER TABLE ONLY "outbound-connectors".purged_tenants
 ALTER TABLE ONLY "outbound-connectors".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "outbound-connectors".secrets ALTER COLUMN id SET DEFAULT nextval('"outbound-connectors".secrets_id_seq'::regclass);
+ALTER TABLE ONLY "outbound-connectors".tenant_usage_connector_receipts
+ ADD CONSTRAINT tenant_usage_connector_receipts_pkey PRIMARY KEY (tenant_id, dispatch_key);
 CREATE INDEX "idx_outbound-connectors_connector_versions_deleted_at" ON "outbound-connectors".connector_versions USING btree (deleted_at);
 CREATE INDEX "idx_outbound-connectors_connector_versions_tenant_id" ON "outbound-connectors".connector_versions USING btree (tenant_id);
 CREATE INDEX "idx_outbound-connectors_connectors_deleted_at" ON "outbound-connectors".connectors USING btree (deleted_at);
@@ -143,6 +145,11 @@ CREATE TABLE "outbound-connectors".secrets (
  wrapped_dek bytea NOT NULL,
  kek_version bigint NOT NULL,
  alg character varying(32) NOT NULL
+);
+CREATE TABLE "outbound-connectors".tenant_usage_connector_receipts (
+ tenant_id character varying(128) NOT NULL,
+ dispatch_key character varying(128) NOT NULL,
+ admitted_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
 );
 CREATE UNIQUE INDEX uix_connector_versions_connector_version ON "outbound-connectors".connector_versions USING btree (connector_id, version);
 CREATE UNIQUE INDEX uix_connectors_tenant_token ON "outbound-connectors".connectors USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

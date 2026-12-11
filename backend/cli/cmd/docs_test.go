@@ -18,6 +18,49 @@ var docsRoot = filepath.Join("..", "..", "..", "docs")
 
 const regenerate = "regenerate with: cd backend/cli && go run . docs --out ../../docs"
 
+func TestOperatorHelp(t *testing.T) {
+	usageCmd := newUsageCommand()
+	exportCmd, _, err := usageCmd.Find([]string{"export"})
+	if err != nil || exportCmd == usageCmd {
+		t.Fatalf("find usage export: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		cmd  *cobra.Command
+		want []string
+	}{
+		{
+			name: "script errors",
+			cmd:  rootCmd,
+			want: []string{"Match HTTP status or GraphQL error codes in scripts", "replaces server-supplied error text with fixed descriptions"},
+		},
+		{
+			name: "MQTT 5 Preview readback",
+			cmd:  upgradeCmd,
+			want: []string{"Even with MQTT 5 Preview off", "broker configuration, Secrets, Helm history and workloads", "If a required read fails, the upgrade stops before making changes"},
+		},
+		{
+			name: "chart-only upgrade",
+			cmd:  upgradeCmd,
+			want: []string{"installed directly with the Helm chart, use 'helm upgrade'", "keep the external configuration Secret and its checksum current", "Create any versioned mount copy yourself before setting instance.configMountSecret"},
+		},
+		{
+			name: "usage export purge",
+			cmd:  exportCmd,
+			want: []string{"If purge has started for any selected tenant before or during collection, the export fails", "leaves stdout empty, and preserves an existing output file"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			help := strings.Join(strings.Fields(tc.cmd.Long), " ")
+			for _, want := range tc.want {
+				if !strings.Contains(help, want) {
+					t.Errorf("%s help is missing %q", tc.cmd.CommandPath(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestV110GraduatedHelp(t *testing.T) {
 	for _, c := range []*cobra.Command{testCmd, productCmd} {
 		t.Run(c.Name(), func(t *testing.T) {

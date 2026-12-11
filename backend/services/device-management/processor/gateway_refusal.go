@@ -49,7 +49,7 @@ type GatewayNoticer interface {
 	Notice(tenant, gateway string, n messaging.GatewayNotice) error
 }
 
-type deviceGenerationCheck func(context.Context, *model.Device, time.Time) (bool, error)
+type deviceGenerationCheck func(context.Context, *model.Device, time.Time) (bool, string, error)
 
 var errStaleDeviceIncarnation = errors.New("event was admitted before this device incarnation opened")
 

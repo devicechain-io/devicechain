@@ -275,7 +275,7 @@ func (capi *CachedApi) AnyScopedGroups(ctx context.Context) (bool, error) {
 // cachedAnyScopedGroups is the cache half of AnyScopedGroups (see readCache for the three
 // results).
 func (capi *CachedApi) cachedAnyScopedGroups(ctx context.Context, tenant string, memoryOnly bool) (value, answered, settled bool) {
-	cached, answered, settled := readCache(ctx, capi.caches.ScopedGroupsExist, tenant, cloneBool, memoryOnly)
+	cached, answered, settled := readScopeCache(ctx, capi.caches.ScopedGroupsExist, tenant, cloneBool, memoryOnly)
 	if cached != nil {
 		value = *cached
 	}
@@ -336,7 +336,7 @@ func (capi *CachedApi) loadAnyScopedGroups(ctx context.Context, tenant string) (
 	if err != nil {
 		return false, err
 	}
-	_ = capi.caches.ScopedGroupsExist.SetIfUnchanged(ctx, tenant, exists, gen)
+	storeScopeCache(ctx, capi.caches.ScopedGroupsExist, tenant, exists, gen)
 	return exists, nil
 }
 
@@ -345,15 +345,8 @@ func (capi *CachedApi) loadAnyScopedGroups(ctx context.Context, tenant string) (
 // must not query on every event). A lookup without a tenant in context bypasses the
 // cache and goes straight to the DB.
 //
-// Like the sibling read-through cache here (ProfileResolutionByType), this is
-// cache-aside: a mutation evicts post-commit, but a read that missed and is repopulating
-// across that commit can re-store the pre-commit value, so worst-case staleness is TTL-
-// bounded, not the eviction instant. Another replica drops its in-process copy on the eviction
-// broadcast (see InitializeCaches), so a lost message is bounded by the same time. That is the
-// accepted posture for these caches. ADR-062's arming invariant must therefore not depend
-// on sub-TTL visibility of a just-registered group@v. Nothing in the tree provides a
-// margin for it today: a rule scoped to a new group can miss that group's members for up
-// to the TTL on the events of a replica still holding the old membership.
+// Event resolution checks the graph cache entries against the scope version from
+// the current-device batch. Other callers use the cache-aside entries and their TTL.
 func (capi *CachedApi) MembershipsForEntity(ctx context.Context, entityType string, entityId uint) ([]GroupMembership, error) {
 	tenant, hasTenant := cacheTenant(ctx)
 	if !hasTenant {
@@ -369,7 +362,7 @@ func (capi *CachedApi) MembershipsForEntity(ctx context.Context, entityType stri
 
 // cachedMemberships is the cache half of MembershipsForEntity (see readCache).
 func (capi *CachedApi) cachedMemberships(ctx context.Context, key string, memoryOnly bool) (value []GroupMembership, answered, settled bool) {
-	cached, answered, settled := readCache(ctx, capi.caches.MembershipsByEntity, key, cloneMemberships, memoryOnly)
+	cached, answered, settled := readScopeCache(ctx, capi.caches.MembershipsByEntity, key, cloneMemberships, memoryOnly)
 	if cached != nil {
 		value = *cached
 	}
@@ -383,7 +376,7 @@ func (capi *CachedApi) loadMemberships(ctx context.Context, key, entityType stri
 	if err != nil {
 		return nil, err
 	}
-	_ = capi.caches.MembershipsByEntity.SetIfUnchanged(ctx, key, memberships, gen)
+	storeScopeCache(ctx, capi.caches.MembershipsByEntity, key, memberships, gen)
 	return memberships, nil
 }
 
@@ -503,7 +496,7 @@ func (capi *CachedApi) loadRelationships(ctx context.Context, key string,
 	}
 	// Cache positive results only.
 	if results != nil {
-		_ = capi.caches.RelationshipsBySource.SetIfUnchanged(ctx, key, results, gen)
+		storeScopeCache(ctx, capi.caches.RelationshipsBySource, key, *results, gen)
 	}
 	return results, nil
 }
@@ -511,7 +504,7 @@ func (capi *CachedApi) loadRelationships(ctx context.Context, key string,
 // cachedRelationships is the cache half of TrackedRelationshipsForDevice (see readCache).
 func (capi *CachedApi) cachedRelationships(ctx context.Context, key string,
 	memoryOnly bool) (*EntityRelationshipSearchResults, bool, bool) {
-	results, answered, settled := readCache(ctx, capi.caches.RelationshipsBySource, key,
+	results, answered, settled := readScopeCache(ctx, capi.caches.RelationshipsBySource, key,
 		cloneRelationshipResults, memoryOnly)
 	if !answered {
 		return nil, false, settled

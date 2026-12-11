@@ -1474,7 +1474,7 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 		// ProcessedTime is the trusted receipt stamp carried by both old and
 		// new sources: broker append for captured MQTT, server receipt for HTTP.
 		// A device's own OccurredTime cannot establish when it was admitted.
-		current, err := rez.deviceGeneration(ctx, device, unrez.ProcessedTime)
+		current, scopeVersion, err := rez.deviceGeneration(ctx, device, unrez.ProcessedTime)
 		if err != nil {
 			return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
 		}
@@ -1485,6 +1485,7 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 			}
 			return nil, uint(resolvedevent.FailureReason_Invalid), errStaleDeviceIncarnation
 		}
+		ctx = model.WithEventScopeVersion(ctx, scopeVersion)
 	}
 	// A disabled device's events are refused here, on every path that resolved it — a
 	// credential, a trusted token, a transport-authenticated event — and after the device

@@ -6,8 +6,6 @@ package processor
 import (
 	"context"
 	"errors"
-	"github.com/devicechain-io/dc-microservice/resolvedevent"
-	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/config"
@@ -15,6 +13,7 @@ import (
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 )
 
 // These run the resolver over production's caches — the in-process tier ON — and count
@@ -37,9 +36,7 @@ func TestAWarmEventWithinTheLocalTtlAsksNoKeyValueStore(t *testing.T) {
 		t.Errorf("key-value reads for a warm event within the in-process TTL = %d, want 0 (gets by cache: %v)",
 			got, rig.gets())
 	}
-	if stmts := rig.statements(); len(stmts) != 0 {
-		t.Errorf("a warm event reached the database %d times: %v", len(stmts), stmts)
-	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // The same in a rule-scoped tenant, where the store would otherwise be asked for the
@@ -57,15 +54,16 @@ func TestAWarmEventWithinTheLocalTtlAsksNoKeyValueStoreInARuleScopedTenant(t *te
 		t.Errorf("key-value reads for a warm scoped event within the in-process TTL = %d, want 0 (gets by cache: %v)",
 			got, rig.gets())
 	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // 🔑 THE DEFAULT AUTH MODE, WHICH IS WHAT PRODUCTION RUNS. A credentialed event takes its
 // device from the credential it presents, and so never asks the device-by-token cache. Its
 // key-value reads are the other three (profile, tracked relationships, the scoped-groups
 // gate), and within the in-process TTL those are answered from memory; and within the
-// credential cache's 5 s so is the credential, so a warm credentialed event asks nothing
-// at all. A revocation is still seen on the next event: the last step checks it.
-func TestAWarmCredentialedEventAsksNoKeyValueStoreAndNoDatabase(t *testing.T) {
+// credential cache's 5 s so is the credential, so the only SQL is the batched current-device
+// check. A revocation is still seen on the next event: the last step checks it.
+func TestAWarmCredentialedEventAsksNoKeyValueStoreAndOnlyTheCurrentDeviceRead(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
 	secret := "s3cret-0123456789"
 	if _, err := rig.api.CreateDeviceCredential(rig.ctx, &model.DeviceCredentialCreateRequest{
@@ -76,6 +74,7 @@ func TestAWarmCredentialedEventAsksNoKeyValueStoreAndNoDatabase(t *testing.T) {
 	}
 	rez := NewEventResolver(1, rig.capi, config.AuthModeRequired, EventTimePolicy{}, nil, nil, nil, nil, nil, nil)
 	rez.SecretTransit = testSecretTransit(t)
+	rez.deviceGeneration = rig.rez.deviceGeneration
 	event := func() *esmodel.UnresolvedEvent {
 		e := tempEvent("21")
 		presentSealed(t, rig.ctx, e, string(model.CredentialMqttBasic), "cred-1", secret)
@@ -99,16 +98,7 @@ func TestAWarmCredentialedEventAsksNoKeyValueStoreAndNoDatabase(t *testing.T) {
 		t.Errorf("key-value reads for a warm credentialed event within the in-process TTL = %d, want 0 "+
 			"(gets by cache: %v)", got, rig.gets())
 	}
-	var credentialReads int
-	for _, s := range rig.statements() {
-		if strings.Contains(s, "device_credentials") {
-			credentialReads++
-		}
-	}
-	if credentialReads != 0 {
-		t.Errorf("the warm credentialed event read its credential from the database %d times, want 0 "+
-			"(statements: %v)", credentialReads, rig.statements())
-	}
+	rig.requireOnlyCurrentDeviceRead()
 
 	// Revoked through the plain Api, as the GraphQL mutation does: the next event is refused.
 	if _, err := rig.api.UpdateDeviceCredential(rig.ctx, "c-1",

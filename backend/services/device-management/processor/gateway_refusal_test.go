@@ -58,7 +58,6 @@ func viaGateway(gateway, child string) *esmodel.UnresolvedEvent {
 func TestQueuedDirectMeasurementCannotResolveToTheReplacement(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
 	db := rig.db.WithContext(rig.ctx)
-	require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
 	var previous model.Device
 	require.NoError(t, db.Where("token = ?", "dev").Take(&previous).Error)
 	queued := tempEvent("21.5")
@@ -76,7 +75,7 @@ func TestQueuedDirectMeasurementCannotResolveToTheReplacement(t *testing.T) {
 		TenantId: replacement.TenantId, Token: replacement.Token, Generation: 1,
 		DeviceId: &replacement.ID, OpenedAt: &opened,
 	}).Error)
-	rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+	rig.rez.deviceGeneration = withoutScopeVersion(rig.api.EventInDeviceGeneration)
 
 	for _, broker := range []bool{true, false} {
 		queued.BrokerAsserted = broker
@@ -123,9 +122,9 @@ func TestAGatewayPublishQueuedPastTheFirstCutCannotResolveToTheSuccessor(t *test
 	rig := gatewayRig(t, config.AuthModeRequired)
 	firstCut := time.Now().Add(-time.Minute)
 	successorOpened := firstCut.Add(30 * time.Second)
-	rig.rez.deviceGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, error) {
+	rig.rez.deviceGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, string, error) {
 		require.Equal(t, "c", child.Token)
-		return captured.After(successorOpened), nil
+		return captured.After(successorOpened), "", nil
 	}
 	queued := viaGateway("gw", "c")
 	queued.OccurredTime = firstCut.Add(time.Second)
