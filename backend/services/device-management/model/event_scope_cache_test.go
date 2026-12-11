@@ -4,13 +4,239 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type heldScopeGet struct {
+	*msgtest.MemoryKV
+	release <-chan struct{}
+	// honourCancel ends a held GET when its caller's context does, as a real bucket does.
+	honourCancel bool
+}
+
+func (kv *heldScopeGet) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	if kv.honourCancel {
+		select {
+		case <-kv.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else {
+		<-kv.release
+	}
+	return kv.MemoryKV.Get(context.WithoutCancel(ctx), key)
+}
+
+func TestColdEventScopeReadsShareTheBucketLookup(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release}
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+	ctx := WithEventScopeVersion(t.Context(), "v1")
+	const events = 16
+	miss := make(chan bool, events)
+	var ready sync.WaitGroup
+	ready.Add(events)
+	for range events {
+		go func() {
+			ready.Done()
+			_, answered, settled := capi.cachedAnyScopedGroups(ctx, "acme", false)
+			miss <- !answered && settled
+		}()
+	}
+	ready.Wait()
+	time.Sleep(250 * time.Millisecond) // Leave the cold lookup open for the other readers.
+	close(release)
+	for range events {
+		require.True(t, <-miss)
+	}
+	require.Equal(t, 1, kv.Gets, "one KV GET for concurrent misses of the same graph key and version")
+}
+
+func TestAColdBucketReadIsSharedOnlyWithinItsVersion(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release}
+	// Another replica filled the bucket under the version before a revocation; this
+	// replica holds nothing in memory.
+	older := WithEventScopeVersion(t.Context(), "before-revocation")
+	filler := messaging.NewCacheOver(kv.MemoryKV)
+	storeScopeCache(older, filler, "acme", true, filler.Generation())
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+
+	type read struct{ value, answered bool }
+	reader := func(ctx context.Context) <-chan read {
+		done := make(chan read, 1)
+		go func() {
+			value, answered, _ := capi.cachedAnyScopedGroups(ctx, "acme", false)
+			done <- read{value, answered}
+		}()
+		return done
+	}
+	before := reader(older)
+	time.Sleep(100 * time.Millisecond) // Hold the older event's GET open.
+	after := reader(WithEventScopeVersion(t.Context(), "after-revocation"))
+	time.Sleep(100 * time.Millisecond) // Give the newer event the chance to join it.
+	close(release)
+	require.Equal(t, read{true, true}, <-before)
+	require.False(t, (<-after).answered, "an event admitted after the revocation took the older version's entry")
+}
+
+func TestALiveReaderAsksTheBucketWhenTheReadLeaderEnded(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release, honourCancel: true}
+	version := WithEventScopeVersion(t.Context(), "v1")
+	filler := messaging.NewCacheOver(kv.MemoryKV)
+	storeScopeCache(version, filler, "acme", true, filler.Generation())
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+
+	leader, endLeader := context.WithCancel(version)
+	leaderDone := make(chan bool, 1)
+	go func() {
+		_, answered, _ := capi.cachedAnyScopedGroups(leader, "acme", false)
+		leaderDone <- answered
+	}()
+	time.Sleep(100 * time.Millisecond) // The leader's GET is open.
+	type read struct{ value, answered bool }
+	liveDone := make(chan read, 1)
+	go func() {
+		value, answered, _ := capi.cachedAnyScopedGroups(version, "acme", false)
+		liveDone <- read{value, answered}
+	}()
+	time.Sleep(100 * time.Millisecond) // The live reader joined it.
+	endLeader()
+	require.False(t, <-leaderDone)
+	close(release)
+	require.Equal(t, read{true, true}, <-liveDone, "a live reader was sent to SQL past a valid bucket entry")
+}
+
+func TestEventScopeRefillsShareOnlyTheirVersion(t *testing.T) {
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: msgtest.NewMemoryKV().NewCache()})
+	key := heldKey{readScopedGroups, "acme"}
+	old := WithEventScopeVersion(t.Context(), "before-revocation")
+	current := WithEventScopeVersion(t.Context(), "after-revocation")
+	started, release := make(chan struct{}), make(chan struct{})
+	var oldLoads atomic.Int32
+	load := func(ctx context.Context, loadFromDB func() (*bool, error), results chan<- bool) {
+		value, err := loadScopeCache(ctx, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, loadFromDB)
+		if err != nil || value == nil {
+			t.Errorf("graph refill returned %v, %v", value, err)
+			results <- false
+			return
+		}
+		results <- *value
+	}
+	const events = 16
+	previous := make(chan bool, events)
+	var ready sync.WaitGroup
+	ready.Add(events)
+	for range events {
+		go func() {
+			ready.Done()
+			load(old, func() (*bool, error) {
+				if oldLoads.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				value := true
+				return &value, nil
+			}, previous)
+		}()
+	}
+	ready.Wait()
+	<-started
+	time.Sleep(250 * time.Millisecond) // Leave the old refill open for the other old readers.
+	fresh := make(chan bool, 1)
+	go load(current, func() (*bool, error) {
+		value := false
+		return &value, nil
+	}, fresh)
+	var scoped bool
+	select {
+	case scoped = <-fresh:
+		close(release)
+	case <-time.After(2 * time.Second):
+		close(release)
+		scoped = <-fresh
+	}
+	for range events {
+		require.True(t, <-previous)
+	}
+	require.False(t, scoped, "the new version must not receive the old scoped-group gate")
+	require.EqualValues(t, 1, oldLoads.Load(), "all waits under the old version share one load")
+}
+
+func TestAGraphRefillWaiterKeepsItsOwnContext(t *testing.T) {
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: msgtest.NewMemoryKV().NewCache()})
+	key := heldKey{readScopedGroups, "acme"}
+	version := WithEventScopeVersion(t.Context(), "v1")
+	leaderCtx, cancelLeader := context.WithCancel(version)
+	started, release := make(chan struct{}), make(chan struct{})
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := loadScopeCache(leaderCtx, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool,
+			func() (*bool, error) {
+				close(started)
+				<-release
+				// A driver need not wrap the context's error: the flight must still name it.
+				return nil, errors.New("conn closed")
+			})
+		leaderDone <- err
+	}()
+	<-started
+
+	var waiterLoads atomic.Int32
+	waiterLoad := func() (*bool, error) {
+		waiterLoads.Add(1)
+		value := true
+		return &value, nil
+	}
+	// A waiter whose own event ends stops waiting while the flight is still held.
+	gone, cancelGone := context.WithCancel(version)
+	goneDone := make(chan error, 1)
+	go func() {
+		_, err := loadScopeCache(gone, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, waiterLoad)
+		goneDone <- err
+	}()
+	// A waiter that stays live joins the same flight.
+	type result struct {
+		value *bool
+		err   error
+	}
+	liveDone := make(chan result, 1)
+	go func() {
+		value, err := loadScopeCache(version, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, waiterLoad)
+		liveDone <- result{value, err}
+	}()
+	time.Sleep(100 * time.Millisecond) // Let both waiters join the held flight.
+	cancelGone()
+	select {
+	case err := <-goneDone:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("a waiter whose context ended kept waiting on the leader's refill")
+	}
+
+	// The leader's event ends and its load fails: the live waiter must not inherit that.
+	cancelLeader()
+	close(release)
+	require.Error(t, <-leaderDone)
+	live := <-liveDone
+	require.NoError(t, live.err, "a cancelled leader poisoned a live waiter")
+	require.NotNil(t, live.value)
+	require.True(t, *live.value)
+	require.EqualValues(t, 1, waiterLoads.Load(), "the live waiter retried once, under its own context")
+}
 
 func TestEventScopeCacheOnlyAnswersForCurrentVersion(t *testing.T) {
 	for _, tier := range []struct {

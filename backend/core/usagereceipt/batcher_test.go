@@ -6,7 +6,9 @@ package usagereceipt
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,8 +16,16 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test"
 	"github.com/stretchr/testify/require"
 )
+
+var receiptLogs *test.LogSink
+
+func TestMain(m *testing.M) {
+	receiptLogs = test.InstallLogSink()
+	os.Exit(m.Run())
+}
 
 // lossCount records what a batcher reported lost, by reason.
 type lossCount struct {
@@ -109,6 +119,51 @@ func TestAdmitDoesNotWaitForTheStore(t *testing.T) {
 			require.LessOrEqual(t, n, BatchMax, "tenant %s: one write never carries more than a batch", tenant)
 		}
 	}
+}
+
+func TestAdmitDoesNotWaitForAnotherTenantsBatch(t *testing.T) {
+	store := newBlockingStore()
+	close(store.release)
+	b := NewBatcher(store, nil, "test")
+	b.SetLinger(time.Hour)
+	const tenantB = "b"
+	shardB := b.shardFor(tenantB)
+	tenantA := "a"
+	for b.shardFor(tenantA) == shardB {
+		tenantA += "a"
+	}
+	b.Admit(tenantB, "for-b")
+
+	// Hold B's shard so the scheduler cannot finish taking its batch.
+	shardB.mu.Lock()
+	building := make(chan struct{})
+	built := make(chan struct{})
+	go func() {
+		b.mu.Lock()
+		close(building)
+		b.startLocked()
+		b.mu.Unlock()
+		close(built)
+	}()
+	<-building
+
+	admitted := make(chan struct{})
+	go func() {
+		b.Admit(tenantA, "for-a")
+		close(admitted)
+	}()
+	var blocked bool
+	select {
+	case <-admitted:
+	case <-time.After(time.Second):
+		blocked = true
+	}
+	shardB.mu.Unlock()
+	<-built
+	<-admitted
+	b.Flush(context.Background())
+	require.False(t, blocked, "tenant A's admission waited for tenant B's batch")
+	require.Equal(t, map[string][]int{tenantA: {1}, tenantB: {1}}, store.calls)
 }
 
 // TestALingeringReceiptIsWrittenWithoutAFullBatch pins the linger and the de-duplication of a
@@ -256,6 +311,28 @@ func TestAStalledTenantLeavesTimeForTheNextTenant(t *testing.T) {
 	})
 }
 
+func TestTenantShareRedistributesUnusedBatchTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var tenants []string
+		var budgets []time.Duration
+		b := NewBatcher(StoreFunc(func(ctx context.Context, _ []string) error {
+			tenant, _ := core.TenantFromContext(ctx)
+			deadline, _ := ctx.Deadline()
+			tenants = append(tenants, tenant)
+			budgets = append(budgets, time.Until(deadline))
+			return nil
+		}), nil, "test")
+		b.SetLinger(time.Hour)
+		for _, tenant := range []string{"a", "b", "c"} {
+			b.Admit(tenant, "receipt")
+		}
+		b.Flush(t.Context())
+
+		require.ElementsMatch(t, []string{"a", "b", "c"}, tenants)
+		require.Equal(t, []time.Duration{WriteTimeout / 3, WriteTimeout / 2, WriteTimeout}, budgets)
+	})
+}
+
 // TestLossIsCountedByReason pins the reasons: the erasure fence is not a database fault.
 func TestLossIsCountedByReason(t *testing.T) {
 	lost := &lossCount{}
@@ -271,6 +348,43 @@ func TestLossIsCountedByReason(t *testing.T) {
 	b.Flush(context.Background())
 	require.Equal(t, 2, lost.get(LostTenantPurged))
 	require.Equal(t, 1, lost.get(LostWriteFailed))
+}
+
+func TestFailedShareWarningsAreRateLimitedWithoutLosingCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := receiptLogs.Capture(t)
+		warnings := func() int { return strings.Count(logs.String(), "Could not write rate-test usage receipts") }
+		lost := &lossCount{}
+		b := NewBatcher(StoreFunc(func(ctx context.Context, _ []string) error {
+			if tenant, _ := core.TenantFromContext(ctx); tenant == "erased" {
+				return rdb.ErrTenantPurged
+			}
+			return errors.New("database unavailable")
+		}), lost.record, "rate-test")
+		b.Admit("erased", "k1")
+		b.Flush(context.Background())
+		require.Zero(t, warnings())
+
+		b.Admit("a", "k1")
+		b.Admit("a", "k2")
+		b.Admit("b", "k1")
+		b.Flush(context.Background())
+		require.Equal(t, 1, warnings(), "only one failed share warns across tenants")
+		require.Equal(t, 3, lost.get(LostWriteFailed))
+
+		time.Sleep(writeWarningInterval - time.Nanosecond)
+		b.Admit("c", "k1")
+		b.Flush(context.Background())
+		require.Equal(t, 1, warnings(), "another batch inside the interval is still suppressed")
+		require.Equal(t, 4, lost.get(LostWriteFailed))
+
+		time.Sleep(time.Nanosecond)
+		b.Admit("c", "k2")
+		b.Flush(context.Background())
+		require.Equal(t, 2, warnings(), "warnings resume at the interval boundary")
+		require.Equal(t, 5, lost.get(LostWriteFailed))
+		require.Equal(t, 1, lost.get(LostTenantPurged))
+	})
 }
 
 // TestANilBatcherCapturesNothing pins that a service built without receipts acts as before.

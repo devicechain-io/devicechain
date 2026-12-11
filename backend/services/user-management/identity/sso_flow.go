@@ -52,18 +52,11 @@ import (
 // Kinds of state record and login code. Every redeemer checks its record's kind FIRST.
 const (
 	ssoKindLogin     = "login"
-	ssoKindLink      = "link"
 	ssoKindAuthorize = "authorize" // the MCP authorize page's sign-in; resumed only by ResumeAuthorizeSso
-	// ssoKindBoundLink is a link bound to the browser that began it, the only link state this
-	// release writes. A kind of its own, not "link", because pods of the previous release share
-	// the state bucket during a rolling upgrade: they complete a "link" state with neither the
-	// browser check nor the step-up, and refuse a kind they do not know. A bound link that
-	// returns to one of them therefore fails closed instead of completing unbound.
+	// ssoKindBoundLink is a link bound to the browser that began it. v1.15 pods read
+	// and write this same kind in the shared state bucket during a rolling upgrade.
 	ssoKindBoundLink = "link_bound"
 )
-
-// isLinkKind is whether a state is a link's: bound, or the previous release's.
-func isLinkKind(kind string) bool { return kind == ssoKindBoundLink || kind == ssoKindLink }
 
 // Outcomes, as counted on devicechain_usermanagement_sso_logins_total and written to the
 // audit journal. Every refusal has a name of its own.
@@ -481,7 +474,7 @@ func consumeEntry(kv nats.KeyValue, entry nats.KeyValueEntry) (bool, error) {
 // other change means another return got there first.
 func consumeState(kv nats.KeyValue, entry nats.KeyValueEntry, st ssoState) (bool, error) {
 	ok, err := consumeEntry(kv, entry)
-	if err != nil || ok || !isLinkKind(st.Kind) || st.BrowserRefused {
+	if err != nil || ok || st.Kind != ssoKindBoundLink || st.BrowserRefused {
 		return ok, err
 	}
 	again, found, err := peekKV(kv, entry.Key())
@@ -597,6 +590,14 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
+	// Reject unsupported state kinds before processing provider data.
+	switch st.Kind {
+	case ssoKindLogin, ssoKindAuthorize, ssoKindBoundLink:
+	default:
+		spend()
+		m.countSso("unknown", SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
+	}
 	conn, err := m.iam.IdpConnectionByToken(ctx, connectionToken)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		// A store failure judges nothing, so it spends nothing: the same return can be tried
@@ -609,7 +610,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// A link's return in a browser that did not begin it is refused before ANYTHING spends the
 	// state, the checks of the path included: otherwise a stranger holding the state's address
 	// could void the link by delivering it at an unknown or another connection's path.
-	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
+	if st.Kind == ssoKindBoundLink && !linkBrowserBound(st, linkSecret) {
 		return m.refuseLinkBrowser(ctx, entry, st, conn, known)
 	}
 	if !known {
@@ -709,7 +710,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		// Same identity resolution; they differ in the record written (its kind, and for
 		// authorize the pending request) and in who may redeem it.
 		return m.finishLogin(ctx, conn, st, claims, returnTo, finish)
-	case ssoKindLink, ssoKindBoundLink:
+	case ssoKindBoundLink:
 		return m.finishLink(ctx, conn, st, claims, returnTo, finish)
 	}
 	// An unknown-kind state is not completable.
