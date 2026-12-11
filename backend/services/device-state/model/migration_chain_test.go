@@ -67,6 +67,23 @@ func TestInactivityAlarmSyncMigrationSQL(t *testing.T) {
 	require.Contains(t, inactivityAlarmSyncPending, "WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2")
 }
 
+func TestInactivityAlarmTriggerGuardsMigrationSQL(t *testing.T) {
+	migration := newInactivityAlarmTriggerGuards()
+	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID }))
+	require.Greater(t, migration.ID, NewInactivityAlarmTimeSyncSchema().ID)
+	t.Run("insert", func(t *testing.T) {
+		require.Contains(t, inactivityAlarmInsertTrigger, "BEFORE INSERT ON ")
+		require.Contains(t, inactivityAlarmInsertTrigger,
+			"WHEN (NEW.inactivity_alarm_time IS DISTINCT FROM NEW.inactivity_alarm_time_v2)")
+	})
+	t.Run("update", func(t *testing.T) {
+		require.Contains(t, inactivityAlarmUpdateTrigger, "CREATE OR REPLACE TRIGGER sync_inactivity_alarm_time\nBEFORE UPDATE OF")
+		require.Contains(t, inactivityAlarmUpdateTrigger,
+			"WHEN (NEW.inactivity_alarm_time IS DISTINCT FROM OLD.inactivity_alarm_time\n"+
+				"    OR NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2)")
+	})
+}
+
 func TestInactivityAlarmSyncRetriesBoundedBatches(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
