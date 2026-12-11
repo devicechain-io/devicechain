@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func newSnapshotPlannerPG(t *testing.T, n int, complete bool) snapshotPlannerFixture {
@@ -67,6 +70,32 @@ func TestFleetPGSnapshotPlanAbandonedRecovery(t *testing.T) {
 
 func TestFleetPGSnapshotPlanSealedRecovery(t *testing.T) {
 	snapshotPlannerBackgroundRecovery(newSnapshotPlannerPG(t, 2, true), f6sResult, true)
+}
+
+func TestFleetPGSnapshotPlanHoldsSourceLockThroughChunk(t *testing.T) {
+	f := newSnapshotPlannerPG(t, 1, true)
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	lockSource := func() error {
+		// Starting from the pool forces a second connection when the planner's
+		// transaction is still open. This lock would allow a mere KEY SHARE.
+		return f.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var snap FleetTargetSnapshot
+			return tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE", Options: "NOWAIT"}).First(&snap, f.snap.ID).Error
+		})
+	}
+
+	var duringChunk error
+	op, err := f.plan(fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error {
+		duringChunk = lockSource()
+		return nil
+	}})
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
+	require.NoError(t, lockSource(), "the source row must be lockable after the planner commits")
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, duringChunk, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code, "the source row must still be locked at the chunk's commit boundary")
 }
 
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {

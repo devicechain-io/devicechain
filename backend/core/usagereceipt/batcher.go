@@ -22,7 +22,9 @@ package usagereceipt
 import (
 	"context"
 	"errors"
+	"hash/maphash"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -64,6 +66,9 @@ const (
 	PendingMax = 8192
 	// WriteTimeout bounds one batch's write, every tenant in it together.
 	WriteTimeout = 5 * time.Second
+
+	pendingShards        = 64
+	writeWarningInterval = time.Minute
 )
 
 // Store writes one tenant's receipts; the tenant is the context's. A Store must write all of
@@ -91,14 +96,24 @@ type Batcher struct {
 	linger time.Duration
 	now    func() time.Time
 
-	mu      sync.Mutex
-	pending map[string]map[string]time.Time // tenant -> key -> first admitted
-	n       int
-	timer   *time.Timer
+	seed    maphash.Seed
+	pending [pendingShards]pendingShard
+	n       atomic.Int64 // total pending across shards, excluding the active write
+
+	mu        sync.Mutex // scheduler and active write; never taken by Admit
+	timer     *time.Timer
+	nextShard int
 
 	idle     chan struct{} // non-nil while a writer runs, closed when it exits
 	cancel   context.CancelFunc
 	inFlight int // receipts whose result the writer still needs to account for
+
+	nextWriteFailedWarning time.Time // owned by the single writer
+}
+
+type pendingShard struct {
+	mu      sync.Mutex
+	tenants map[string]map[string]time.Time // tenant -> key -> first admitted
 }
 
 // NewBatcher builds a batcher over store. lost is told how many receipts were lost and why;
@@ -107,8 +122,7 @@ func NewBatcher(store Store, lost func(reason string, n int), what string) *Batc
 	if lost == nil {
 		lost = func(string, int) {}
 	}
-	return &Batcher{store: store, lost: lost, what: what, linger: Linger, now: time.Now,
-		pending: map[string]map[string]time.Time{}}
+	return &Batcher{store: store, lost: lost, what: what, linger: Linger, now: time.Now, seed: maphash.MakeSeed()}
 }
 
 // SetLinger overrides Linger; for tests.
@@ -124,34 +138,58 @@ func (b *Batcher) Admit(tenant, key string) {
 	if b == nil || tenant == "" || key == "" {
 		return
 	}
-	b.mu.Lock()
-	keys := b.pending[tenant]
+	shard := b.shardFor(tenant)
+	shard.mu.Lock()
+	keys := shard.tenants[tenant]
 	if _, dup := keys[key]; dup {
-		b.mu.Unlock()
+		shard.mu.Unlock()
 		return
 	}
-	if b.n >= PendingMax {
-		b.mu.Unlock()
-		b.lost(LostQueueFull, 1)
-		return
+	var n int64
+	for {
+		n = b.n.Load()
+		if n >= PendingMax {
+			shard.mu.Unlock()
+			b.lost(LostQueueFull, 1)
+			return
+		}
+		if b.n.CompareAndSwap(n, n+1) {
+			break
+		}
 	}
 	if keys == nil {
 		keys = map[string]time.Time{}
-		b.pending[tenant] = keys
+		if shard.tenants == nil {
+			shard.tenants = map[string]map[string]time.Time{}
+		}
+		shard.tenants[tenant] = keys
 	}
 	keys[key] = b.now()
-	b.n++
-	b.scheduleLocked()
-	b.mu.Unlock()
+	shard.mu.Unlock()
+
+	// Wake the scheduler on empty-to-pending and when a batch fills. The writer
+	// also rechecks pending work when it finishes. Admission never builds a batch.
+	if n == 0 || n+1 == BatchMax {
+		go func() {
+			b.mu.Lock()
+			b.scheduleLocked()
+			b.mu.Unlock()
+		}()
+	}
+}
+
+func (b *Batcher) shardFor(tenant string) *pendingShard {
+	return &b.pending[maphash.String(b.seed, tenant)%pendingShards]
 }
 
 // scheduleLocked starts a write now when a batch is full, or arms the linger timer. While a
 // write runs it does neither: the write re-schedules what accumulated when it ends.
 func (b *Batcher) scheduleLocked() {
-	if b.idle != nil || b.n == 0 {
+	n := b.n.Load()
+	if b.idle != nil || n == 0 {
 		return
 	}
-	if b.n >= BatchMax {
+	if n >= BatchMax {
 		if b.timer != nil {
 			b.timer.Stop()
 			b.timer = nil
@@ -160,26 +198,28 @@ func (b *Batcher) scheduleLocked() {
 		return
 	}
 	if b.timer == nil {
-		b.timer = time.AfterFunc(b.linger, b.onLinger)
-	}
-}
-
-func (b *Batcher) onLinger() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.timer = nil
-	if b.idle == nil && b.n > 0 {
-		b.startLocked()
+		var timer *time.Timer
+		timer = time.AfterFunc(b.linger, func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.timer != timer {
+				return // a flush or full batch stopped this timer
+			}
+			b.timer = nil
+			if b.idle == nil && b.n.Load() > 0 {
+				b.startLocked()
+			}
+		})
+		b.timer = timer
 	}
 }
 
 // startLocked takes one batch and writes it on a goroutine of its own.
 func (b *Batcher) startLocked() {
-	pending := b.n
-	batch := b.takeLocked(BatchMax)
+	batch, n := b.takeLocked(BatchMax)
 	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
 	b.cancel = cancel
-	b.inFlight = pending - b.n
+	b.inFlight = n
 	b.idle = make(chan struct{})
 	go func() {
 		b.write(ctx, batch)
@@ -201,14 +241,34 @@ type tenantBatch struct {
 	admitted time.Time
 }
 
-// takeLocked removes up to max pending receipts, by tenant.
-func (b *Batcher) takeLocked(max int) map[string]*tenantBatch {
+// takeLocked removes up to max pending receipts, holding only one shard lock at a time.
+func (b *Batcher) takeLocked(max int) (map[string]*tenantBatch, int) {
 	batch := map[string]*tenantBatch{}
 	taken := 0
-	for tenant, keys := range b.pending {
+	for range b.pending {
+		shard := &b.pending[b.nextShard]
+		b.nextShard = (b.nextShard + 1) % pendingShards
+		shard.mu.Lock()
+		n := shard.take(batch, max-taken)
+		if n > 0 {
+			b.n.Add(-int64(n))
+		}
+		shard.mu.Unlock()
+		taken += n
+		if taken == max {
+			break
+		}
+	}
+	return batch, taken
+}
+
+// take moves one shard's pending receipts into the batch. Its caller holds the shard lock.
+func (s *pendingShard) take(batch map[string]*tenantBatch, max int) int {
+	taken := 0
+	for tenant, keys := range s.tenants {
 		for k, at := range keys {
 			if taken == max {
-				return batch
+				return taken
 			}
 			share := batch[tenant]
 			if share == nil {
@@ -220,12 +280,11 @@ func (b *Batcher) takeLocked(max int) map[string]*tenantBatch {
 				share.admitted = at
 			}
 			delete(keys, k)
-			b.n--
 			taken++
 		}
-		delete(b.pending, tenant)
+		delete(s.tenants, tenant)
 	}
-	return batch
+	return taken
 }
 
 // write shares the remaining batch time among the remaining tenants. A tenant that finishes
@@ -257,7 +316,8 @@ func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
 			b.lost(LostTenantPurged, len(keys))
 		default:
 			b.lost(LostWriteFailed, len(keys))
-			if attempted {
+			if now := time.Now(); attempted && !now.Before(b.nextWriteFailedWarning) {
+				b.nextWriteFailedWarning = now.Add(writeWarningInterval)
 				log.Warn().Err(err).Str("tenant", tenant).Int("receipts", len(keys)).
 					Msgf("Could not write %s usage receipts; the actions went ahead unaffected and the receipts are counted as lost.", b.what)
 			}
@@ -283,9 +343,7 @@ func (b *Batcher) Flush(ctx context.Context) {
 			if b.cancel != nil {
 				b.cancel()
 			}
-			lost := b.n + b.inFlight
-			clear(b.pending)
-			b.n = 0
+			lost := b.discardPendingLocked() + b.inFlight
 			b.inFlight = 0
 			b.mu.Unlock()
 			if lost > 0 {
@@ -294,7 +352,7 @@ func (b *Batcher) Flush(ctx context.Context) {
 			return
 		}
 		if b.idle == nil {
-			if b.n == 0 {
+			if b.n.Load() == 0 {
 				b.mu.Unlock()
 				return
 			}
@@ -307,4 +365,23 @@ func (b *Batcher) Flush(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
+}
+
+func (b *Batcher) discardPendingLocked() int {
+	dropped := 0
+	for i := range b.pending {
+		shard := &b.pending[i]
+		shard.mu.Lock()
+		n := 0
+		for _, keys := range shard.tenants {
+			n += len(keys)
+		}
+		clear(shard.tenants)
+		if n > 0 {
+			b.n.Add(-int64(n))
+		}
+		shard.mu.Unlock()
+		dropped += n
+	}
+	return dropped
 }

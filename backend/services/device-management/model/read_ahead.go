@@ -46,9 +46,10 @@ type MembershipTarget struct {
 //     until the scoped-groups answer says the tenant has a scoped group
 //     (ReadMembershipsAhead is called after it).
 //
-// Each cache read counts in the cache's own metrics exactly as the same read made by the
-// lookup itself would, and a lookup the read could not answer goes to the database without
-// asking the cache again, so it is counted once (TestAColdEventAsksEachCacheOncePerLookup).
+// A lookup the read could not answer may recheck memory before loading from the database,
+// and never asks the bucket a second time (TestAColdEventAsksEachCacheOncePerLookup).
+// Concurrent events can share the bucket read and, when needed, the SQL refill for each
+// graph key at the same version.
 // The one difference: an event that ends before it uses a read — a measurement that fails
 // validation, or one whose profile read fails — has still made, and counted, the
 // relationships and scoped-group cache reads its lookups would never have made.
@@ -197,7 +198,7 @@ type heldKey struct {
 }
 
 // heldRead is one cache read made ahead. answered is false for a miss or a cache error:
-// the lookup then goes straight to the database, without asking the cache a second time.
+// the lookup then uses the database load path, without asking the bucket a second time.
 type heldRead struct {
 	value    any
 	answered bool

@@ -147,6 +147,13 @@ An instance installed with `helm install` rather than `dcctl bootstrap` is upgra
 `dcctl upgrade` does not apply to it. That command reads an instance's declaration and its
 configuration document back out of the cluster, and a chart-only install has neither.
 
+Before running `helm upgrade`, check the PostgreSQL connection budget for the rollout.
+Starting with v1.16, budget one additional connection per AI inference or outbound connector
+pod per PostgreSQL shard group for usage receipts. Add these connections to the live pool
+capacity of all pods that can run concurrently, including old and new pods during the
+rollout. Make sure the login connection limits and the server's `max_connections` both
+have room for the resulting peak before starting the upgrade.
+
 The release name below is `dc` because that is the name the `helm install` above chose. An
 instance installed by `dcctl bootstrap` carries a release named after the instance —
 `devicechain` installs as `dc-devicechain` — so any `helm` command aimed at one of those

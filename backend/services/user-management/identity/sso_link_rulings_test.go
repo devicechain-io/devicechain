@@ -6,10 +6,8 @@ package identity
 import (
 	"context"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,31 +66,6 @@ func (e *ssoEnv) invitedMember(t *testing.T, email, password string) {
 	require.NoError(t, e.store.SetInvitedPasswordHash(ctx, id, mem, string(hash)))
 }
 
-// rewriteState rewrites the stored state record of a begun link through edit.
-func (e *ssoEnv) rewriteState(t *testing.T, b *linkBegin, edit func(map[string]any)) {
-	t.Helper()
-	u, err := url.Parse(b.AuthorizationURL)
-	require.NoError(t, err)
-	key := u.Query().Get("state")
-	entry, err := e.m.ssoStateKV.Get(key)
-	require.NoError(t, err)
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal(entry.Value(), &fields))
-	edit(fields)
-	raw, err := json.Marshal(fields)
-	require.NoError(t, err)
-	_, err = e.m.ssoStateKV.Put(key, raw)
-	require.NoError(t, err)
-}
-
-// asPreviousRelease makes a begun link's state what the previous release writes: no browser
-// binding and no step-up.
-func asPreviousRelease(fields map[string]any) {
-	fields["kind"] = ssoKindLink
-	delete(fields, "code_challenge")
-	delete(fields, "step_up")
-}
-
 // stateKeys lists the state bucket's keys; an empty bucket is the store's ErrNoKeysFound, and
 // any other error fails the test rather than reading as "nothing written".
 func stateKeys(t *testing.T, kv nats.KeyValue) []string {
@@ -103,48 +76,6 @@ func stateKeys(t *testing.T, kv nats.KeyValue) []string {
 	}
 	require.NoError(t, err)
 	return keys
-}
-
-// previousReleaseCompletes is the previous release's callback dispatch (v1.14.0,
-// identity/sso_flow.go, HandleSsoCallback's final switch): the state kinds it carries on to a
-// finalizer. Any other kind it refuses as an invalid state.
-func previousReleaseCompletes(kind string) bool {
-	switch kind {
-	case "login", "authorize", "link":
-		return true
-	}
-	return false
-}
-
-// 🔴 Both directions of the rolling upgrade, on the previous release's state shapes. A link this
-// release begins is of a kind the previous release refuses, so its return to an older pod fails
-// closed instead of completing with neither the browser check nor the step-up (that release's
-// finalizer has neither). A "link" state an older pod wrote completes here unbound (the shim),
-// except for an invitation password (TestInvitationPasswordLinkWithoutAStepUpIsRefusedAtTheReturn).
-func TestABoundLinkIsOfAKindThePreviousReleaseRefuses(t *testing.T) {
-	e := newSsoEnv(t)
-	ctx := context.Background()
-	e.createMember(t, linkedEmail, "pw-1")
-	token := e.passwordSignIn(t, linkedEmail, "pw-1")
-	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
-	require.NoError(t, err)
-	u, err := url.Parse(b.AuthorizationURL)
-	require.NoError(t, err)
-	entry, err := e.m.ssoStateKV.Get(u.Query().Get("state"))
-	require.NoError(t, err)
-	var stored struct{ Kind string }
-	require.NoError(t, json.Unmarshal(entry.Value(), &stored))
-	require.Equal(t, ssoKindBoundLink, stored.Kind)
-	require.False(t, previousReleaseCompletes(stored.Kind), "a pod of the previous release would complete this link unbound")
-	// Guards the stand-in itself: one that refused every kind would pass the line above.
-	require.True(t, previousReleaseCompletes(ssoKindLink), "control: the previous release completes its own links")
-
-	// A bound state is never taken for the previous release's: without its challenge it binds
-	// nothing, and completes in no browser.
-	e.rewriteState(t, b, func(f map[string]any) { delete(f, "code_challenge") })
-	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
-	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkBrowser)
-	require.Nil(t, e.linkOf(t, linkedEmail))
 }
 
 // A return in the wrong browser redeems nothing at the provider and leaves the link for the
@@ -263,20 +194,6 @@ func TestLinkCookieOverPlainHttpIsNotHostPrefixed(t *testing.T) {
 	require.Equal(t, ssoLinkSecureCookie, e.m.SsoLinkCookieName())
 }
 
-// 🔴 The rolling-upgrade window: a link begun on a pod of the previous release has no browser
-// binding, and is completed as that release completes it. Remove with the shim in v1.16.
-func TestLinkBegunByThePreviousReleaseStillCompletes(t *testing.T) {
-	e := newSsoEnv(t)
-	ctx := context.Background()
-	e.createMember(t, linkedEmail, "pw-1")
-	token := e.passwordSignIn(t, linkedEmail, "pw-1")
-	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
-	require.NoError(t, err)
-	e.rewriteState(t, b, asPreviousRelease)
-	l := e.linkReturn(t, b, nil, "sub-pat", linkedEmail)
-	require.True(t, l.Linked, "a previous release's begin completes during the upgrade: %+v", l)
-}
-
 // withMfa gives the environment what a second factor needs, as main builds it.
 func (e *ssoEnv) withMfa(t *testing.T) {
 	t.Helper()
@@ -374,38 +291,23 @@ func TestOperatorPasswordLinksWithoutAStepUp(t *testing.T) {
 	require.True(t, l.Linked, "%+v", l)
 }
 
-// The step-up is judged again at the provider's return, on the identity as it is then: a begin
-// that did not step up (the previous release's, or one made before the password came from an
-// invitation) links nothing for an invitation password.
+// The step-up is judged again at the provider's return, in case the identity's password
+// came from an invitation after the link began.
 func TestInvitationPasswordLinkWithoutAStepUpIsRefusedAtTheReturn(t *testing.T) {
-	t.Run("previous release's begin", func(t *testing.T) {
-		e := newSsoEnv(t)
-		ctx := context.Background()
-		e.invitedMember(t, linkedEmail, "pw-inv")
-		token := e.passwordSignIn(t, linkedEmail, "pw-inv")
-		b, err := e.beginLink(ctx, token, SsoLinkReauth{Password: "pw-inv"})
-		require.NoError(t, err)
-		e.rewriteState(t, b, asPreviousRelease)
-		l := e.linkReturn(t, b, nil, "sub-pat", linkedEmail)
-		e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkStepUp)
-		require.Equal(t, "link_step_up_required", l.Error)
-		require.Nil(t, e.linkOf(t, linkedEmail))
-	})
-	t.Run("password came from an invitation meanwhile", func(t *testing.T) {
-		e := newSsoEnv(t)
-		ctx := context.Background()
-		e.createMember(t, linkedEmail, "pw-1")
-		token := e.passwordSignIn(t, linkedEmail, "pw-1")
-		b, err := e.beginLink(ctx, token, SsoLinkReauth{})
-		require.NoError(t, err)
-		// Flip the column alone, as a concurrent redemption would, without rotating the epoch
-		// (the rotation would end the session and refuse the link for another reason).
-		require.NoError(t, e.db().Model(&iam.Identity{}).Where("email = ?", linkedEmail).
-			Update("password_from_invitation", true).Error)
-		l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
-		e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkStepUp)
-		require.Nil(t, e.linkOf(t, linkedEmail))
-	})
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, linkedEmail, "pw-1")
+	token := e.passwordSignIn(t, linkedEmail, "pw-1")
+	b, err := e.beginLink(ctx, token, SsoLinkReauth{})
+	require.NoError(t, err)
+	// Flip the column alone, as a concurrent redemption would, without rotating the epoch
+	// (the rotation would end the session and refuse the link for another reason).
+	require.NoError(t, e.db().Model(&iam.Identity{}).Where("email = ?", linkedEmail).
+		Update("password_from_invitation", true).Error)
+	l := e.linkReturn(t, b, b.Cookie, "sub-pat", linkedEmail)
+	e.refused(t, l, "acme-idp", SsoOutcomeRefusedLinkStepUp)
+	require.Equal(t, "link_step_up_required", l.Error)
+	require.Nil(t, e.linkOf(t, linkedEmail))
 }
 
 // refusingCreateKV fails every state write, as a full or unreachable bucket would.

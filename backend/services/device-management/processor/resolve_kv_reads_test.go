@@ -182,6 +182,10 @@ func buildResolveRig(t testing.TB, db *gorm.DB, scoped bool, extraMetrics int,
 	rig.rez.deviceGeneration = inbound.deviceGeneration
 
 	countSQL := func(tx *gorm.DB) {
+		// GORM builds nested subqueries through the same callbacks in dry-run mode.
+		if tx.DryRun {
+			return
+		}
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.sql = append(rig.sql, tx.Statement.SQL.String())
