@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
@@ -184,6 +185,42 @@ func TestExecutePublishSendFailureRetryable(t *testing.T) {
 	assert.True(t, res.retryable)
 	assert.Equal(t, outcomeRetry, res.outcome)
 	assert.True(t, cap.called)
+}
+
+func TestHandlePublishRetriesAfterVersionQueryFailure(t *testing.T) {
+	e, api, sent := newPublishTestExecutor(t)
+	seedMQTT(t, api, core.WithTenant(context.Background(), "acme"), "pager", "")
+	queries := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:version_query_failure", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.ConnectorVersion); ok {
+			queries++
+			if queries == 1 {
+				_ = tx.AddError(errors.New("connector versions temporarily unavailable"))
+			}
+		}
+	}))
+	dead, index := &fakeWriter{}, &fakeWriter{}
+	c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), e, nil, 5*time.Second, nil, 1,
+		nil, core.NewReadPacer(nil, "test"))
+	req := publishReq("pager")
+	firstAck, retryAck := &countingAcker{}, &countingAcker{}
+	first := withDispatchOrigin(wireMsg(t, dispatchSubject, 1, req, firstAck), 5)
+
+	c.handle(context.Background(), first)
+	require.Equal(t, 1, queries)
+	require.False(t, sent.called)
+	require.Zero(t, firstAck.n, "a failed version query must leave the dispatch for redelivery")
+	require.Empty(t, dead.written())
+	require.Empty(t, index.written())
+
+	retry := withDispatchOrigin(messaging.NewConsumedMessage(first.Subject, first.Value, 2, nil, retryAck), 5)
+	c.handle(context.Background(), retry)
+	require.Equal(t, 2, queries)
+	require.True(t, sent.called)
+	require.Equal(t, req.Payload, sent.payload)
+	require.Equal(t, 1, retryAck.n)
+	require.Empty(t, dead.written())
+	require.Empty(t, index.written())
 }
 
 // TestExecutePublishNoStoreUnsupported: an executor with no connector store treats publish
