@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -236,6 +237,78 @@ func TestAGraphRefillWaiterKeepsItsOwnContext(t *testing.T) {
 	require.NotNil(t, live.value)
 	require.True(t, *live.value)
 	require.EqualValues(t, 1, waiterLoads.Load(), "the live waiter retried once, under its own context")
+}
+
+func TestGraphRefillSharesDatabaseFailureWithoutRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kv := msgtest.NewMemoryKV()
+		capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: kv.NewCache()})
+		key := heldKey{readScopedGroups, "acme"}
+		ctx := WithEventScopeVersion(context.Background(), "v1")
+		unavailable := errors.New("database unavailable")
+		release := make(chan struct{})
+		var loads atomic.Int32
+		load := func() (*bool, error) {
+			loads.Add(1)
+			<-release
+			return nil, unavailable
+		}
+		const callers = 3
+		results := make(chan error, callers)
+		for range callers {
+			go func() {
+				_, err := loadScopeCache(ctx, &capi.fills, capi.caches.ScopedGroupsExist, key, cloneBool, load)
+				results <- err
+			}()
+		}
+		synctest.Wait() // All callers have joined before the database answers.
+		close(release)
+		for range callers {
+			require.ErrorIs(t, <-results, unavailable)
+		}
+		require.EqualValues(t, 1, loads.Load(), "live callers must share the database failure")
+		require.Zero(t, kv.Puts)
+	})
+}
+
+func TestConcurrentGraphRefillReturnsIndependentMemberships(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		capi := NewCachedApi(nil, &Caches{MembershipsByEntity: msgtest.NewMemoryKV().NewCache()})
+		key := heldKey{readMemberships, "acme|device|1"}
+		ctx := WithEventScopeVersion(context.Background(), "v1")
+		release := make(chan struct{})
+		var loads atomic.Int32
+		load := func() (*[]GroupMembership, error) {
+			loads.Add(1)
+			<-release
+			return &[]GroupMembership{{GroupToken: "original"}}, nil
+		}
+		type result struct {
+			memberships *[]GroupMembership
+			err         error
+		}
+		results := make(chan result, 2)
+		for range 2 {
+			go func() {
+				memberships, err := loadScopeCache(ctx, &capi.fills, capi.caches.MembershipsByEntity, key, cloneMemberships, load)
+				results <- result{memberships, err}
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		first, second := <-results, <-results
+		for _, got := range []result{first, second} {
+			require.NoError(t, got.err)
+			require.NotNil(t, got.memberships)
+			require.Len(t, *got.memberships, 1)
+		}
+		require.EqualValues(t, 1, loads.Load())
+		(*first.memberships)[0].GroupToken = "edited"
+		require.Equal(t, "original", (*second.memberships)[0].GroupToken)
+		cached, found, _ := readScopeCache(ctx, &capi.fills, capi.caches.MembershipsByEntity, key, cloneMemberships, true)
+		require.True(t, found)
+		require.Equal(t, "original", (*cached)[0].GroupToken)
+	})
 }
 
 func TestEventScopeCacheOnlyAnswersForCurrentVersion(t *testing.T) {

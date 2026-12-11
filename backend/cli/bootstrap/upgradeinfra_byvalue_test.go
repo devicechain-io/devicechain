@@ -83,8 +83,27 @@ func TestTheUpgradePlansBeforeItWritesAndAppliesBeforeTheServices(t *testing.T) 
 	if upgrade == nil {
 		t.Fatal("upgrade.go declares no Upgrade")
 	}
+	var claimBound bool
+	ast.Inspect(upgrade.Body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		field, ok := assign.Lhs[0].(*ast.SelectorExpr)
+		if !ok || field.Sel.Name != "Claim" {
+			return true
+		}
+		state, isState := field.X.(*ast.Ident)
+		claim, isClaim := assign.Rhs[0].(*ast.Ident)
+		claimBound = claimBound || (isState && state.Name == "st" && isClaim && claim.Name == "c")
+		return true
+	})
+	if !claimBound {
+		t.Error("Upgrade must attach the acquired claim to the State used by its write fences")
+	}
 	first := map[string]token.Pos{}
 	count := map[string]int{}
+	var releaseFence token.Pos
 	ast.Inspect(upgrade.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -94,6 +113,11 @@ func TestTheUpgradePlansBeforeItWritesAndAppliesBeforeTheServices(t *testing.T) 
 			count[id.Name]++
 			if _, seen := first[id.Name]; !seen {
 				first[id.Name] = call.Pos()
+			}
+			if id.Name == "stillHoldsTheCluster" && len(call.Args) == 3 {
+				if step, ok := call.Args[2].(*ast.BasicLit); ok && step.Value == `"applying the instance release"` {
+					releaseFence = call.Pos()
+				}
 			}
 		}
 		return true
@@ -117,5 +141,8 @@ func TestTheUpgradePlansBeforeItWritesAndAppliesBeforeTheServices(t *testing.T) 
 		t.Errorf("want renewBrokerCertificate < applyUpgradeInfra < upgradeRollout, got %s, %s, %s",
 			fset.Position(first["renewBrokerCertificate"]), fset.Position(first["applyUpgradeInfra"]),
 			fset.Position(first["upgradeRollout"]))
+	}
+	if !(first["applyUpgradeInfra"] < releaseFence && releaseFence < first["upgradeRollout"]) {
+		t.Error("Upgrade must confirm the claim again after infrastructure apply and before the Helm rollout")
 	}
 }

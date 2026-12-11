@@ -290,4 +290,16 @@ describe('beginning an SSO link with a step-up', () => {
     await expect(beginSsoLink(link)).rejects.toBe(error);
     expect(gqlMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['password', 'mfaCode'])('propagates unsupported step-up arguments without retrying (%s)', async (argument) => {
+    const message = `Unknown argument "${argument}" on field "Mutation.beginSsoLink".`;
+    const error = new GraphQLRequestError(message, 200, [{ message }]);
+    gqlMock.mockRejectedValueOnce(error).mockResolvedValueOnce({
+      beginSsoLink: { authorizationUrl: 'https://idp/authorize' },
+    });
+    await expect(beginSsoLink(link)).rejects.toBe(error);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+    expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
+  });
 });
