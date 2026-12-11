@@ -293,6 +293,61 @@ func TestQoS1FullQueueRefusesInBand(t *testing.T) {
 	require.Equal(t, []byte("kept"), stored.Data)
 }
 
+func TestQoS1MapsStorageExhaustionToQuotaPUBACK(t *testing.T) {
+	_, app := qos1Broker(t, false)
+	_, preview := qos1Broker(t, true)
+	js := qos1Topology(t, preview, 100, 1)
+	target := qos1Target(t, qos1Subject)
+	var calls atomic.Int32
+	observed := &observedQueueJS{JetStreamContext: js}
+	observed.publish = func(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+		if calls.Add(1) == 1 {
+			return nil, &nats.APIError{ErrorCode: 10047, Description: "insufficient storage resources available"}
+		}
+		return &nats.PubAck{Stream: target.Stream, Sequence: 1}, nil
+	}
+	queue := &qos1Queue{js: observed, generation: qos1Generation, handoffReady: func() bool { return true }}
+	srv, addr := qos1Listener(t, app, queue, qos1Auth{Tenant: qos1Tenant, TenantIncarnation: qos1Stamp, Pub: []string{qos1Subject}})
+	require.NoError(t, srv.probeRoute(t.Context(), qos1Probe))
+	socket := qos1Connect(t, addr, packets.ConnackSuccess)
+
+	qos1Publish(t, socket, 41, qos1Subject, "storage exhausted")
+	qos1Ack(t, socket, 41, packets.PubackQuotaExceeded)
+	qos1Publish(t, socket, 42, qos1Subject, "storage recovered")
+	qos1Ack(t, socket, 42, packets.PubackSuccess)
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestQoS1RefusesExpiredQueueSample(t *testing.T) {
+	_, app := qos1Broker(t, false)
+	_, preview := qos1Broker(t, true)
+	js := qos1Topology(t, preview, 100, 1)
+	target := qos1Target(t, qos1Subject)
+	var calls atomic.Int32
+	observed := &observedQueueJS{JetStreamContext: js}
+	observed.publish = func(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+		calls.Add(1)
+		return &nats.PubAck{Stream: target.Stream, Sequence: 1}, nil
+	}
+	queue := &qos1Queue{js: observed, generation: qos1Generation, handoffReady: func() bool { return true }}
+	srv, addr := qos1Listener(t, app, queue, qos1Auth{Tenant: qos1Tenant, TenantIncarnation: qos1Stamp, Pub: []string{qos1Subject}})
+	require.NoError(t, srv.probeRoute(t.Context(), qos1Probe))
+	socket := qos1Connect(t, addr, packets.ConnackSuccess)
+
+	sample := queue.sample.Load()
+	require.NotNil(t, sample)
+	expired := *sample
+	expired.validUntil = time.Now().Add(-time.Second)
+	queue.sample.Store(&expired)
+	if srv.RouteReady() {
+		t.Error("an expired queue sample must stop new sessions")
+	}
+	qos1Publish(t, socket, 1, qos1Subject, "sample expired")
+	_, err := packets.ReadPacket(socket)
+	require.Zero(t, calls.Load(), "an expired sample must prevent any queue append")
+	require.ErrorIs(t, err, io.EOF, "the established device must see no PUBACK")
+}
+
 func TestQoS1RequiresLiveHandoffAndTenantStamp(t *testing.T) {
 	_, app := qos1Broker(t, false)
 	_, preview := qos1Broker(t, true)

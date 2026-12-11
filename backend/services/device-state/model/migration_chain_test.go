@@ -63,6 +63,7 @@ func TestInactivityAlarmSyncMigrationSQL(t *testing.T) {
     ELSIF NEW.inactivity_alarm_time_v2 IS DISTINCT FROM OLD.inactivity_alarm_time_v2 THEN
         NEW.inactivity_alarm_time := NEW.inactivity_alarm_time_v2;`)
 	require.Contains(t, inactivityAlarmSyncBackfill, "SET inactivity_alarm_time_v2 = inactivity_alarm_time\n    WHERE")
+	require.Contains(t, inactivityAlarmSyncCandidates, "ORDER BY id LIMIT 1000")
 	require.Contains(t, inactivityAlarmSyncBackfill, `ORDER BY tenant_id COLLATE "C", device_token COLLATE "C", id FOR UPDATE SKIP LOCKED`)
 	require.Contains(t, inactivityAlarmSyncPending, "WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2")
 }
