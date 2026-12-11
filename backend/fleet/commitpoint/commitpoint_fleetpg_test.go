@@ -7,9 +7,12 @@ package commitpoint
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,6 +208,7 @@ func TestFleetPGCommitAdmitsAndDispatchesOnce(t *testing.T) {
 		`"operation":"` + f.op.ID + `","project":"project-a","requestDigest":"` + f.op.RequestDigest +
 		`","termsDigest":"` + f.digest + `"}`
 	require.Equal(t, want, string(r.Dispatch.Record))
+	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(want))), r.Dispatch.RecordDigest)
 	var stored struct{ Record, RecordDigest string }
 	require.NoError(t, f.db.Raw(`SELECT record, record_digest FROM provider_instance_operation_dispatches WHERE operation_id = ?`,
 		f.op.ID).Scan(&stored).Error)
@@ -361,7 +365,11 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 		"backdated":         func(tm *approval.Terms) { tm.Expiry.RequestedAt = tm.Expiry.RequestedAt.Add(-time.Hour) },
 		"postdated":         func(tm *approval.Terms) { tm.Expiry.RequestedAt = tm.Expiry.RequestedAt.Add(time.Microsecond) },
 		"another step":      func(tm *approval.Terms) { tm.Subject.Ref = "other/1" },
-		"nothing shown":     func(tm *approval.Terms) { tm.Evidence.ShownDigest = "" },
+		"another step with this operation's prefix": func(tm *approval.Terms) {
+			tm.Subject.Ref = tm.Token + "-other/1"
+		},
+		"nothing shown":          func(tm *approval.Terms) { tm.Evidence.ShownDigest = "" },
+		"malformed shown digest": func(tm *approval.Terms) { tm.Evidence.ShownDigest = "sha256:incorrect" },
 		"two authorities": func(tm *approval.Terms) {
 			tm.Approvers.Authorities = []string{stepapproval.AuthorityApprove, stepapproval.AuthorityApproveDestructive}
 		},
@@ -372,8 +380,16 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 			f.clock = t0.Add(2 * time.Minute)
 			expectDecision(t, f.commit(t), approval.Refuse, approval.CodeInvalidEnvelope)
 			f.requireNothingDispatched(t)
+			require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
 		})
 	}
+
+	t.Run("below floor", func(t *testing.T) {
+		f := setup(t, "Upgrade")
+		f.terms.Approvers.StepUpMaxAgeSeconds = 301
+		expectDecision(t, f.commit(t), approval.Refuse, approval.CodeBelowFloor)
+		f.requireNothingDispatched(t)
+	})
 
 	t.Run("not the rule's terms end the operation", func(t *testing.T) {
 		f := setup(t, "Upgrade")
@@ -398,6 +414,35 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 		f.clock = f.terms.Expiry.ExpiresAt.Add(time.Second)
 		expectDecision(t, f.commit(t), approval.Refuse, approval.CodeEnvelopeExpired)
 		require.Equal(t, opjournal.StateExpired, f.state(t))
+	})
+
+	t.Run("expired terms approved by a signed-out approver leave it waiting", func(t *testing.T) {
+		f := setup(t, "Upgrade")
+		f.clock = t0.Add(time.Minute)
+		f.approve(t, bob)
+		f.clock = f.terms.Expiry.ExpiresAt.Add(time.Second)
+		f.standing.stands[bob] = false
+		r := f.commit(t)
+		expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+		require.Nil(t, r.Dispatch)
+		f.requireNothingDispatched(t)
+		require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
+	})
+
+	t.Run("the request deadline arrives during standing", func(t *testing.T) {
+		deadline := t0.Add(10 * time.Minute)
+		f := setupExpiring(t, "Upgrade", &deadline)
+		f.clock = t0.Add(time.Minute)
+		f.approve(t, bob)
+		f.clock = deadline.Add(-time.Second)
+		f.standing.advance = func() { f.clock = deadline }
+		r := f.commit(t)
+		expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+		require.Nil(t, r.Dispatch)
+		require.Equal(t, opjournal.StateExpired, f.state(t))
+		require.Equal(t, [][]Session{{bob}, {ada}}, f.standing.asked)
+		require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
+		require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_dispatches`))
 	})
 
 	t.Run("no approval yet leaves the operation waiting", func(t *testing.T) {
@@ -622,7 +667,44 @@ func TestFleetPGApproveRefusals(t *testing.T) {
 	stepUp := f.clock.Add(-30 * time.Second)
 	require.ErrorIs(t, f.c.Approve(ctx, "project-a", f.op.ID, Approval{Approver: bob, TermsDigest: f.digest, StepUpAt: &stepUp,
 		Confirmation: "x"}), ErrAlreadyApproved)
+	require.ErrorIs(t, f.c.Approve(ctx, "project-a", f.op.ID, Approval{Approver: bob, TermsDigest: f.digest, StepUpAt: &stepUp,
+		SelfApproved: true}), ErrAlreadyApproved)
 	require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals`))
+	var stored approvalRow
+	require.NoError(t, f.db.Raw(`SELECT at, step_up_at, self_approved, confirmation FROM provider_instance_operation_approvals`).Scan(&stored).Error)
+	require.False(t, stored.SelfApproved)
+	require.Empty(t, stored.Confirmation)
+	require.True(t, stored.At.Equal(f.clock))
+	require.NotNil(t, stored.StepUpAt)
+	require.True(t, stored.StepUpAt.Equal(stepUp))
+}
+
+func TestFleetPGCancelledCommitKeepsTheRevokedCode(t *testing.T) {
+	for _, duringCommit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during_commit=%t", duringCommit), func(t *testing.T) {
+			f := setup(t, "Upgrade")
+			f.clock = t0.Add(time.Minute)
+			f.approve(t, bob)
+			f.clock = t0.Add(2 * time.Minute)
+			cancel := func() {
+				_, err := f.journal.Transition(t.Context(), opjournal.Change{Project: "project-a", Operation: f.op.ID,
+					From: opjournal.StateRequested, To: opjournal.StateCancelled, Actor: ada})
+				require.NoError(t, err)
+			}
+			if duringCommit {
+				f.c.asked = cancel
+			} else {
+				cancel()
+			}
+			r := f.commit(t)
+			expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeRevoked)
+			require.Nil(t, r.Dispatch)
+			require.Equal(t, opjournal.StateCancelled, f.state(t))
+			require.Equal(t, int64(2), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
+			require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
+			require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_dispatches`))
+		})
+	}
 }
 
 // A committer bound to the provider's issuer decides only on its sign-ins: an approval written
@@ -852,6 +934,134 @@ func TestFleetPGCommitLapsesWhileWriting(t *testing.T) {
 	f.clock = t0.Add(3 * time.Minute)
 	f.c.written = func() { f.clock = f.clock.Add(f.c.answerLife - time.Microsecond) }
 	expectDecision(t, f.commit(t), approval.Admit, "")
+}
+
+func TestFleetPGTightenedApprovalLapsesWhileWriting(t *testing.T) {
+	journalDeadline := t0.Add(time.Hour)
+	f := setupExpiring(t, "Upgrade", &journalDeadline)
+	f.clock = t0.Add(time.Minute)
+	f.approve(t, bob)
+	approvalDeadline := f.clock.Add(10 * time.Minute)
+	f.clock = approvalDeadline.Add(-time.Microsecond)
+	tight := settings.Resolve(nil, map[string]string{"approvalExpiry": "10m"})
+	wrote := false
+	f.c.written = func() {
+		wrote = true
+		f.clock = approvalDeadline
+	}
+	r, err := f.c.Commit(t.Context(), "project-a", f.op.ID, f.terms, tight)
+	require.NoError(t, err)
+	require.True(t, wrote, "the still-live approval did not reach the write boundary")
+	expectDecision(t, r, approval.Refuse, approval.CodeAuthorityUnavailable)
+	require.Nil(t, r.Dispatch)
+	f.requireNothingDispatched(t)
+	require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
+}
+
+func TestFleetPGZeroRowConsumptionRollsBackTheDispatch(t *testing.T) {
+	f := setup(t, "Teardown")
+	grant(t, f.db, bob, stepapproval.AuthorityApproveDestructive)
+	grant(t, f.db, cy, stepapproval.AuthorityApproveDestructive)
+	f.clock = t0.Add(time.Minute)
+	f.approve(t, bob)
+	f.approve(t, cy)
+	f.clock = t0.Add(2 * time.Minute)
+	require.NoError(t, f.db.Exec(`CREATE FUNCTION skip_cy_consumption() RETURNS trigger
+		LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$`).Error)
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER skip_cy_consumption BEFORE UPDATE OF consumed_at
+		ON provider_instance_operation_approvals FOR EACH ROW WHEN (OLD.approver_subject = 'cy')
+		EXECUTE FUNCTION skip_cy_consumption()`).Error)
+	r, err := f.c.Commit(t.Context(), "project-a", f.op.ID, f.terms, eff)
+	require.ErrorContains(t, err, "consuming the approval by cy/sid-3 touched 0 rows")
+	require.Nil(t, r.Dispatch)
+	f.requireNothingDispatched(t)
+	require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
+}
+
+func TestFleetPGApprovalIsStampedAfterTheOperationLock(t *testing.T) {
+	f := setup(t, "Upgrade")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	locker := f.env.ConnectArea(t, "fleet").WithContext(ctx).Begin()
+	require.NoError(t, locker.Error)
+	defer locker.Rollback()
+	_, err := f.journal.LockIn(locker, "project-a", f.op.ID)
+	require.NoError(t, err)
+
+	var clock atomic.Int64
+	clock.Store(t0.UnixNano())
+	c := f.committer(f.env.ConnectArea(t, "fleet"))
+	c.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Approve(ctx, "project-a", f.op.ID, Approval{Approver: bob, TermsDigest: f.digest})
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := f.db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+		return err == nil && waiting == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	want := t0.Add(time.Minute)
+	clock.Store(want.UnixNano())
+	require.NoError(t, locker.Commit().Error)
+	require.NoError(t, <-done)
+	var stored approvalRow
+	require.NoError(t, f.db.Raw(`SELECT at FROM provider_instance_operation_approvals`).Scan(&stored).Error)
+	require.True(t, stored.At.Equal(want), "stored approval time %s, want %s", stored.At, want)
+}
+
+func TestFleetPGSoleAdminUsesTheLockedGrantSet(t *testing.T) {
+	f := setup(t, "Upgrade")
+	require.NoError(t, f.db.Exec(`DELETE FROM provider_project_grants`).Error)
+	grant(t, f.db, ada, stepapproval.AuthorityApprove)
+	f.clock = t0.Add(approval.CoolingOff + time.Minute)
+	stepUp := f.clock.Add(-30 * time.Second)
+	require.NoError(t, f.c.Approve(t.Context(), "project-a", f.op.ID, Approval{
+		Approver: ada, TermsDigest: f.digest, StepUpAt: &stepUp, SelfApproved: true,
+		Confirmation: approval.ExpectedConfirmation(f.terms),
+	}))
+	f.clock = f.clock.Add(time.Minute)
+
+	locked, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// The first clock read after standing occurs immediately after readGrants under the lock.
+	f.c.asked = func() {
+		pause := sync.OnceFunc(func() {
+			close(locked)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		})
+		f.c.now = func() time.Time { pause(); return f.clock }
+	}
+	type outcome struct {
+		result Result
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		r, err := f.c.Commit(ctx, "project-a", f.op.ID, f.terms, eff)
+		done <- outcome{r, err}
+	}()
+	select {
+	case <-locked:
+	case early := <-done:
+		t.Fatalf("commit returned before reading grants: %+v", early)
+	case <-ctx.Done():
+		t.Fatal("commit did not reach the locked grant read")
+	}
+	grant(t, f.env.ConnectArea(t, "fleet").WithContext(ctx), cy, stepapproval.AuthorityApprove)
+	release()
+	got := <-done
+	require.NoError(t, got.err)
+	expectDecision(t, got.result, approval.Admit, "")
+	require.Equal(t, int64(2), f.count(t, `SELECT count(*) FROM provider_project_grants`))
+	require.Equal(t, opjournal.StateDispatched, f.state(t))
 }
 
 // An approval written straight to the table while a cancellation of its operation is still

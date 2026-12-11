@@ -204,6 +204,19 @@ func TestDecide(t *testing.T) {
 			i.Instance = nil
 			i.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
 		}, api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"teardown with a block digest", func(i *DecideInput) {
+			i.Operation.Spec.Action = api.ActionTeardown
+			i.Operation.Spec.Release = ""
+			i.Operation.Spec.BootstrapDigest = "sha256:" + strings.Repeat("a", 64)
+			i.Registry = Registry{api.ActionTeardown: func(context.Context, *api.InstanceOperation) error { return nil }}
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
+		{"install with a block digest", func(i *DecideInput) {
+			i.Operation.Spec.Action = api.ActionInstall
+			i.Operation.Spec.Instance, i.Operation.Spec.InstanceUID, i.Operation.Spec.Release = "", "", ""
+			i.Instance = nil
+			i.Operation.Spec.BootstrapDigest = "sha256:" + strings.Repeat("a", 64)
+			i.Registry = Registry{api.ActionInstall: func(context.Context, *api.InstanceOperation) error { return nil }}
+		}, api.OperationRefused, "BootstrapInputInvalid", ""},
 	}
 	for _, terminal := range []api.OperationPhase{api.OperationRefused, api.OperationSucceeded, api.OperationFailed} {
 		phase := terminal
