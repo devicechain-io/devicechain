@@ -37,6 +37,14 @@ import (
 // original receipt in that same transaction, even across midnight. Expired
 // archives and unobserved receipts cannot be inferred from today's event store.
 // These methods are the evidence store and have no production caller.
+//
+// 🔴 PRECONDITIONS FOR WIRING ONTO INGEST, none of which this dormant shape meets:
+// admission and settlement must be batch operations that join the persistence
+// worker's grouped transaction (persist_batch.go) rather than one transaction
+// per receipt; they must not serialize a tenant's ingest on the generation row
+// lock, and a seal must not hold that lock while it hashes a whole hour; the
+// coverage start must not take a table lock that a concurrent purge of another
+// tenant can refuse; and sealers must bound their "now" by the database clock.
 
 var ErrUsageCoverage = errors.New("event usage coverage could not be proved")
 
@@ -199,7 +207,9 @@ func usageIncarnationBegan(tx *gorm.DB, key UsageCoverageKey) (time.Time, error)
 	if result.RowsAffected != 1 || fence.CompletedAt == nil {
 		return time.Time{}, fmt.Errorf("%w: no completed erasure starts this incarnation", ErrUsageCoverage)
 	}
-	return *fence.CompletedAt, nil
+	// The completion is stamped on user-management's clock and the cutover on the
+	// caller's, so the same skew margin the receipt erasure check allows applies.
+	return fence.CompletedAt.Add(usagereceipt.ErasureSkew), nil
 }
 
 func usageEvidenceName(value string, maxBytes int) bool { return value != "" && len(value) <= maxBytes }
@@ -283,7 +293,8 @@ func (a *Api) AdmitUsageReceipt(ctx context.Context, key UsageCoverageKey, sourc
 		return ErrUsageCoverage
 	}
 	hour := usageHourStart(receivedAt)
-	return a.usageCoverageWrite(ctx, key, false, func(tx *gorm.DB, current tenantUsageCoverageGeneration) error {
+	refused := false
+	err := a.usageCoverageWrite(ctx, key, false, func(tx *gorm.DB, current tenantUsageCoverageGeneration) error {
 		var sources map[string]UsageSourceCutover
 		if err := json.Unmarshal([]byte(current.Sources), &sources); err != nil {
 			return err
@@ -306,12 +317,24 @@ func (a *Api) AdmitUsageReceipt(ctx context.Context, key UsageCoverageKey, sourc
 			return err
 		}
 		if sealed != 0 {
-			return fmt.Errorf("%w: new admission after seal", ErrUsageCoverage)
+			// The hour was sealed without this receipt: whatever sealed it was
+			// wrong, so the refusal is recorded against the seal and withdraws it.
+			refused = true
+			return recordUsageLoss(tx, key, hour, source, usageAdmittedAfterSeal, 1)
 		}
 		return tx.Create(&tenantUsageCoverageReceipt{TenantId: key.Tenant, Epoch: key.Epoch, Generation: key.Generation,
 			Source: source, Receipt: receipt, Hour: hour}).Error
 	})
+	if err == nil && refused {
+		return fmt.Errorf("%w: new admission after seal; the hour is withdrawn", ErrUsageCoverage)
+	}
+	return err
 }
+
+// usageAdmittedAfterSeal is the withdrawal recorded when a receipt arrives for an
+// hour already sealed. It is deliberately not a usagereceipt loss reason, so a
+// seal carrying it never holds.
+const usageAdmittedAfterSeal = "admitted_after_seal"
 
 type UsageReceiptOutcome string
 
@@ -372,10 +395,36 @@ func (a *Api) SealUsageHour(ctx context.Context, key UsageCoverageKey, hour time
 	if !hour.Equal(usageHourStart(hour)) || hour.IsZero() || now.Before(hour.Add(time.Hour)) {
 		return fmt.Errorf("%w: hour is open or invalid", ErrUsageCoverage)
 	}
-	return a.usageCoverageWrite(ctx, key, false, func(tx *gorm.DB, current tenantUsageCoverageGeneration) error {
+	hour = hour.UTC()
+	withdrawn := false
+	err := a.usageCoverageWrite(ctx, key, false, func(tx *gorm.DB, current tenantUsageCoverageGeneration) error {
 		var sources map[string]UsageSourceCutover
 		if err := json.Unmarshal([]byte(current.Sources), &sources); err != nil {
 			return err
+		}
+		// A loss observed here is a fact about the hour, not about this attempt:
+		// it is recorded so that a retry with reset counters cannot seal over it.
+		for source, mark := range watermarks {
+			for reason, n := range mark.ReceiptsLost {
+				if n > 0 && usageEvidenceName(source, 128) && usageEvidenceName(reason, 128) {
+					withdrawn = true
+					if err := recordUsageLoss(tx, key, hour, source, reason, n); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if withdrawn {
+			return nil
+		}
+		var existing tenantUsageCoverageHour
+		found := coverageRows(tx, key).Where("hour = ?", hour).Limit(1).Find(&existing)
+		if found.Error != nil {
+			return found.Error
+		}
+		if found.RowsAffected == 1 && !usageSealHolds(sources, existing.Sources) {
+			withdrawn = true
+			return nil
 		}
 		if hour.Before(current.FirstHour) || len(sources) != len(watermarks) || len(sources) == 0 {
 			return fmt.Errorf("%w: hour or source inventory is not covered", ErrUsageCoverage)
@@ -390,8 +439,12 @@ func (a *Api) SealUsageHour(ctx context.Context, key UsageCoverageKey, hour time
 			return err
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tenantUsageCoverageHour{TenantId: key.Tenant,
-			Epoch: key.Epoch, Generation: key.Generation, Hour: hour.UTC(), Sources: string(proof)}).Error
+			Epoch: key.Epoch, Generation: key.Generation, Hour: hour, Sources: string(proof)}).Error
 	})
+	if err == nil && withdrawn {
+		return fmt.Errorf("%w: the hour is withdrawn by a recorded loss", ErrUsageCoverage)
+	}
+	return err
 }
 
 func checkUsageSourceHour(tx *gorm.DB, key UsageCoverageKey, hour time.Time, source string, mark UsageSourceHour) error {
@@ -444,6 +497,15 @@ func (a *Api) ReportUsageReceiptLoss(ctx context.Context, key UsageCoverageKey, 
 	}
 	hour = hour.UTC()
 	return a.usageCoverageWrite(ctx, key, false, func(tx *gorm.DB, _ tenantUsageCoverageGeneration) error {
+		return recordUsageLoss(tx, key, hour, source, reason, lost)
+	})
+}
+
+// recordUsageLoss merges a loss into the hour's seal row, creating a row that
+// holds only the loss when the hour is not sealed. A seal carrying any loss, or a
+// reason that is not a receipts-lost reason, never holds again.
+func recordUsageLoss(tx *gorm.DB, key UsageCoverageKey, hour time.Time, source, reason string, lost int64) error {
+	{
 		var seal tenantUsageCoverageHour
 		found := coverageRows(tx, key).Clauses(clause.Locking{Strength: "UPDATE"}).Where("hour = ?", hour).Limit(1).Find(&seal)
 		if found.Error != nil {
@@ -459,7 +521,9 @@ func (a *Api) ReportUsageReceiptLoss(ctx context.Context, key UsageCoverageKey, 
 		if mark.ReceiptsLost == nil {
 			mark.ReceiptsLost = map[string]int64{}
 		}
-		mark.ReceiptsLost[reason] += lost
+		if total := mark.ReceiptsLost[reason] + lost; total > mark.ReceiptsLost[reason] {
+			mark.ReceiptsLost[reason] = total
+		}
 		marks[source] = mark
 		proof, err := json.Marshal(marks)
 		if err != nil {
@@ -471,7 +535,7 @@ func (a *Api) ReportUsageReceiptLoss(ctx context.Context, key UsageCoverageKey, 
 		}
 		return tx.Create(&tenantUsageCoverageHour{TenantId: key.Tenant, Epoch: key.Epoch, Generation: key.Generation,
 			Hour: hour, Sources: string(proof)}).Error
-	})
+	}
 }
 
 // usageSealHolds re-checks a stored seal against the generation's inventory
@@ -531,7 +595,10 @@ func (a *Api) ReadUsageCertificate(ctx context.Context, day time.Time) (*UsageCe
 	if !ok {
 		return nil, core.ErrNoTenant
 	}
-	day = usageDayStart(day)
+	if day.IsZero() || !day.Equal(usageDayStart(day)) {
+		return nil, fmt.Errorf("%w: a day is named by its UTC midnight", ErrUsageCoverage)
+	}
+	day = day.UTC()
 	end := day.AddDate(0, 0, 1)
 	var certificate *UsageCertificate
 	err := a.RDB.DB(core.WithoutSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
@@ -539,42 +606,72 @@ func (a *Api) ReadUsageCertificate(ctx context.Context, day time.Time) (*UsageCe
 		if err != nil {
 			return err
 		}
-		// One generation must seal the whole day on its own, and no generation
-		// may hold a withdrawn seal for any hour of it: generations can overlap,
-		// and a loss recorded against one is a loss for the day whichever other
-		// generation also sealed it. Generations are tried in name order so the
-		// answer does not depend on row order.
+		// A newer generation supersedes the older ones from its first hour, so
+		// exactly one generation governs a whole day: the latest to start at or
+		// before its midnight. A day in which another generation starts is not
+		// governed by any one inventory, and a day in which any other generation
+		// holds evidence (a seal, a withdrawal or a receipt) has usage outside the
+		// governing inventory; neither is certified.
 		var generations []tenantUsageCoverageGeneration
 		if err := tx.Where("epoch = ?", epoch).Order("generation").Find(&generations).Error; err != nil {
 			return err
 		}
-		var key UsageCoverageKey
-		for _, current := range generations {
-			var inventory map[string]UsageSourceCutover
-			if err := json.Unmarshal([]byte(current.Sources), &inventory); err != nil {
-				return err
-			}
-			candidate := UsageCoverageKey{Tenant: tenant, Epoch: epoch, Generation: current.Generation}
-			var hours []tenantUsageCoverageHour
-			if err := coverageRows(tx, candidate).Where("hour >= ? AND hour < ?", day, end).
-				Select("hour", "sources").Order("hour").Find(&hours).Error; err != nil {
-				return err
-			}
-			whole := len(hours) == 24
-			for i, hour := range hours {
-				if !usageSealHolds(inventory, hour.Sources) {
-					return nil // a withdrawn hour withdraws the day in every generation
+		var governing *tenantUsageCoverageGeneration
+		for i := range generations {
+			g := &generations[i]
+			if g.FirstHour.After(day) {
+				if g.FirstHour.Before(end) {
+					return nil // superseded within the day
 				}
-				if !hour.Hour.Equal(day.Add(time.Duration(i) * time.Hour)) {
-					whole = false
-				}
+				continue
 			}
-			if whole && key.Generation == "" {
-				key = candidate
+			if governing != nil && g.FirstHour.Equal(governing.FirstHour) {
+				return nil // two inventories claim the same hours
+			}
+			if governing == nil || g.FirstHour.After(governing.FirstHour) {
+				governing = g
 			}
 		}
-		if key.Generation == "" {
+		if governing == nil {
 			return nil
+		}
+		for _, g := range generations {
+			if g.Generation == governing.Generation {
+				continue
+			}
+			other := UsageCoverageKey{Tenant: tenant, Epoch: epoch, Generation: g.Generation}
+			var evidence int64
+			if err := coverageRows(tx, other).Model(&tenantUsageCoverageHour{}).
+				Where("hour >= ? AND hour < ?", day, end).Count(&evidence).Error; err != nil {
+				return err
+			}
+			if evidence == 0 {
+				if err := coverageRows(tx, other).Model(&tenantUsageCoverageReceipt{}).
+					Where("hour >= ? AND hour < ?", day, end).Count(&evidence).Error; err != nil {
+					return err
+				}
+			}
+			if evidence != 0 {
+				return nil
+			}
+		}
+		var inventory map[string]UsageSourceCutover
+		if err := json.Unmarshal([]byte(governing.Sources), &inventory); err != nil {
+			return err
+		}
+		key := UsageCoverageKey{Tenant: tenant, Epoch: epoch, Generation: governing.Generation}
+		var hours []tenantUsageCoverageHour
+		if err := coverageRows(tx, key).Where("hour >= ? AND hour < ?", day, end).
+			Select("hour", "sources").Order("hour").Find(&hours).Error; err != nil {
+			return err
+		}
+		if len(hours) != 24 {
+			return nil
+		}
+		for i, hour := range hours {
+			if !hour.Hour.Equal(day.Add(time.Duration(i)*time.Hour)) || !usageSealHolds(inventory, hour.Sources) {
+				return nil
+			}
 		}
 		stored := coverageRows(tx, key).Model(&tenantUsageCoverageReceipt{}).
 			Where("hour >= ? AND hour < ? AND outcome = ?", day, end, UsageStored)

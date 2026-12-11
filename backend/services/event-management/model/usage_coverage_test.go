@@ -121,7 +121,6 @@ func TestUsageCoverageLatePersistReplayAndRetention(t *testing.T) {
 	require.NoError(t, api.SealUsageHour(ctx, key, hour, marks, closed), "retry the committed seal")
 	require.NoError(t, api.AdmitUsageReceipt(ctx, key, "http", "late", received))
 	require.ErrorIs(t, api.AdmitUsageReceipt(ctx, key, "http", "late", midnight), ErrUsageCoverage)
-	require.ErrorIs(t, api.AdmitUsageReceipt(ctx, key, "http", "unseen", received), ErrUsageCoverage)
 	require.NoError(t, api.SettleUsageReceipt(ctx, key, "http", "late", func(*gorm.DB) (UsageReceiptOutcome, string, error) {
 		t.Fatal("durable outcome retried the effect")
 		return "", "", nil
@@ -140,6 +139,13 @@ func TestUsageCoverageLatePersistReplayAndRetention(t *testing.T) {
 	after, err := api.ReadUsageCertificate(ctx, day)
 	require.NoError(t, err)
 	require.Equal(t, certificate, after)
+
+	// A receipt arriving for the sealed hour proves the seal wrong: it is refused
+	// and the refusal withdraws the hour, and with it the day.
+	require.ErrorIs(t, api.AdmitUsageReceipt(ctx, key, "http", "unseen", received), ErrUsageCoverage)
+	after, err = api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, after, "a receipt refused after the seal left the day certified")
 }
 
 func TestUsageCoverageRejectsUnknownEvidenceAndLoss(t *testing.T) {
@@ -166,13 +172,12 @@ func TestUsageCoverageRejectsUnknownEvidenceAndLoss(t *testing.T) {
 	}
 	// Every receipts-lost reason is consulted: one lost receipt under any of them,
 	// or a reason that was never reported, keeps the hour (and so the day) open.
+	// (A nonzero loss is recorded and withdraws the hour for good; those cases
+	// run on fixtures of their own in TestADayWithAnyReceiptLossIsNotComplete.)
 	for _, reason := range usagereceipt.LossReasons() {
-		lost, unreported := good, good
-		lost.ReceiptsLost = noReceiptLoss()
-		lost.ReceiptsLost[reason] = 1
+		unreported := good
 		unreported.ReceiptsLost = noReceiptLoss()
 		delete(unreported.ReceiptsLost, reason)
-		cases["lost as "+reason] = map[string]UsageSourceHour{"http": lost, "mqtt": usageProof(day)}
 		cases["unreported "+reason] = map[string]UsageSourceHour{"http": unreported, "mqtt": usageProof(day)}
 	}
 	unknownReason := good
@@ -260,7 +265,11 @@ func TestUsageCoveragePurgeAndTokenReuse(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Where("generation = ?", old.Generation).Delete(&tenantUsageCoverageGeneration{}).Error)
 	successor := old
 	successor.Epoch = epoch
-	require.NoError(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(lift, "http"), lift))
+	inSkew := lift.Add(usagereceipt.ErasureSkew / 2)
+	require.ErrorIs(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(inSkew, "http"), inSkew), ErrUsageCoverage,
+		"a cutover inside the clock-skew margin of the erasure's completion")
+	began := lift.Add(usagereceipt.ErasureSkew + time.Second)
+	require.NoError(t, api.StartUsageCoverage(ctx, successor, []string{"http"}, usageCuts(began, "http"), began))
 	read, err = api.ReadUsageCertificate(ctx, day)
 	require.NoError(t, err)
 	require.Nil(t, read, "matching generation names cannot resurrect old seals")
@@ -352,8 +361,17 @@ func TestADayWithAnyReceiptLossIsNotComplete(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, certificate, "a day with a receipt lost as %s was certified complete", reason)
 
-			require.NoError(t, api.SealUsageHour(ctx, key, last, map[string]UsageSourceHour{"http": usageProof(last)}, closed))
+			// The loss was recorded: a retry whose counters were reset (a restarted
+			// writer reports zero) cannot seal over it.
+			require.ErrorIs(t, api.SealUsageHour(ctx, key, last, map[string]UsageSourceHour{"http": usageProof(last)}, closed), ErrUsageCoverage)
 			certificate, err = api.ReadUsageCertificate(ctx, day)
+			require.NoError(t, err)
+			require.Nil(t, certificate, "a clean retry sealed over a recorded loss")
+
+			clean, cctx, ckey, cday := usageFixture(t)
+			require.NoError(t, clean.StartUsageCoverage(cctx, ckey, []string{"http"}, usageCuts(cut, "http"), cut))
+			sealUsageDay(t, clean, cctx, ckey, cday, "http")
+			certificate, err = clean.ReadUsageCertificate(cctx, cday)
 			require.NoError(t, err)
 			require.NotNil(t, certificate, "the control: the same day with no loss is certified")
 		})
@@ -390,7 +408,7 @@ func TestALossLearnedLaterWithdrawsTheDay(t *testing.T) {
 		read, err = api.ReadUsageCertificate(ctx, day)
 		require.NoError(t, err)
 		require.Nil(t, read, "a loss reported after the seal left the day certified")
-		require.NoError(t, api.SealUsageHour(ctx, key, hour, map[string]UsageSourceHour{"http": usageProof(hour)}, hour.Add(time.Hour)))
+		require.ErrorIs(t, api.SealUsageHour(ctx, key, hour, map[string]UsageSourceHour{"http": usageProof(hour)}, hour.Add(time.Hour)), ErrUsageCoverage)
 		read, err = api.ReadUsageCertificate(ctx, day)
 		require.NoError(t, err)
 		require.Nil(t, read, "a clean re-seal must not clear a recorded loss")
@@ -472,15 +490,41 @@ func TestALossInAnOverlappingGenerationWithdrawsTheDay(t *testing.T) {
 	api, ctx, first, day := usageFixture(t)
 	cut := day.Add(-time.Minute)
 	require.NoError(t, api.StartUsageCoverage(ctx, first, []string{"http"}, usageCuts(cut, "http"), cut))
-	second := first
-	second.Generation = "zz-with-mqtt"
-	require.NoError(t, api.StartUsageCoverage(ctx, second, []string{"http", "mqtt"}, usageCuts(cut, "http", "mqtt"), cut))
 	sealUsageDay(t, api, ctx, first, day, "http")
 	read, err := api.ReadUsageCertificate(ctx, day)
 	require.NoError(t, err)
 	require.NotNil(t, read, "the control: the first generation certifies the day")
+	// A later generation records a loss against an hour of the day.
+	second := first
+	second.Generation = "zz-with-mqtt"
+	next := day.AddDate(0, 0, 1).Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, second, []string{"http", "mqtt"}, usageCuts(next, "http", "mqtt"), next))
 	require.NoError(t, api.ReportUsageReceiptLoss(ctx, second, day.Add(7*time.Hour), "mqtt", usagereceipt.LostQueueFull, 1))
 	read, err = api.ReadUsageCertificate(ctx, day)
 	require.NoError(t, err)
-	require.Nil(t, read, "a loss in an overlapping generation was masked")
+	require.Nil(t, read, "a loss in another generation was masked")
+}
+
+// TestAGenerationStartingMidDayLeavesTheDayUncertified is the superseding case:
+// a second inventory that begins inside a day (and holds an unsettled receipt,
+// so it cannot seal) must not let the older inventory certify that day alone,
+// whose sources it never covered after the change.
+func TestAGenerationStartingMidDayLeavesTheDayUncertified(t *testing.T) {
+	api, ctx, first, day := usageFixture(t)
+	cut := day.Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, first, []string{"http"}, usageCuts(cut, "http"), cut))
+	sealUsageDay(t, api, ctx, first, day, "http")
+	second := first
+	second.Generation = "b-http-mqtt"
+	mid := day.Add(9*time.Hour + 30*time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, second, []string{"http", "mqtt"}, usageCuts(mid, "http", "mqtt"), mid))
+	read, err := api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, read, "a quiet superseding inventory still ends the older one's coverage mid-day")
+	require.NoError(t, api.AdmitUsageReceipt(ctx, second, "mqtt", "queued", day.Add(10*time.Hour)))
+	read, err = api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, read, "the superseded inventory certified a day it stopped covering")
+	_, err = api.ReadUsageCertificate(ctx, day.Add(time.Hour))
+	require.ErrorIs(t, err, ErrUsageCoverage, "a day is named by its UTC midnight")
 }
