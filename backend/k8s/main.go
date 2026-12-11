@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
+	dcv1alpha1 "github.com/devicechain-io/dc-k8s/api/v1alpha1"
 	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/controllers"
 	"github.com/devicechain-io/dc-k8s/executor"
@@ -43,7 +44,7 @@ func init() {
 
 func main() {
 	managerOptions := manageropts.BindManagerFlags(flag.CommandLine)
-	executorMode := flag.Bool("executor", false, "Run the Preview executor controllers.")
+	modes := manageropts.BindModeFlags(flag.CommandLine)
 	managerOptions.Scheme = scheme
 	managerOptions.Cache = controllers.CacheOptions()
 	opts := zap.Options{
@@ -52,7 +53,16 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
-	if *executorMode {
+	components, err := modes.Controllers()
+	if err != nil {
+		setupLog.Error(err, "invalid manager mode")
+		os.Exit(1)
+	}
+	if modes.FleetManager {
+		utilruntime.Must(dcv1alpha1.AddToScheme(scheme))
+		managerOptions.LeaderElectionID = "dc-fleet-manager"
+	}
+	if modes.Executor {
 		managerOptions.LeaderElectionID = "dc-executor"
 		managerOptions.LeaderElectionNamespace = os.Getenv("POD_NAMESPACE")
 		if managerOptions.LeaderElectionNamespace == "" {
@@ -67,7 +77,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := registerComponents(*executorMode, managerRegistrar{mgr}); err != nil {
+	if err := registerComponents(components, managerRegistrar{mgr}); err != nil {
 		setupLog.Error(err, "unable to register manager components")
 		os.Exit(1)
 	}
@@ -94,8 +104,8 @@ type registrar interface {
 	Register(name string) error
 }
 
-func registerComponents(mode bool, r registrar) error {
-	for _, name := range manageropts.ControllersFor(mode) {
+func registerComponents(components []string, r registrar) error {
+	for _, name := range components {
 		if err := r.Register(name); err != nil {
 			return fmt.Errorf("registering %s: %w", name, err)
 		}
@@ -110,6 +120,8 @@ func (r managerRegistrar) Register(name string) error {
 	switch name {
 	case "executor":
 		return executor.SetupExecutor(mgr, executor.Options{})
+	case "fleet-manager":
+		return controllers.SetupFleetManagerObserver(mgr)
 	case "instance":
 		return (&controllers.InstanceReconciler{
 			Client: mgr.GetClient(),

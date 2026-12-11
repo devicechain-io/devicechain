@@ -15,6 +15,7 @@ import (
 
 	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/internal/manageropts"
 )
 
 type recordingRegistrar struct {
@@ -30,7 +31,7 @@ func TestManagerSchemeRegistersBothInstanceVersions(t *testing.T) {
 	}
 }
 
-func TestMainPassesExecutorModeToRegistration(t *testing.T) {
+func TestMainPassesSelectedComponentsToRegistration(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -53,13 +54,9 @@ func TestMainPassesExecutorModeToRegistration(t *testing.T) {
 			if len(call.Args) != 2 {
 				t.Fatal("wrong registration arguments")
 			}
-			arg, ok := call.Args[0].(*ast.StarExpr)
-			if !ok {
-				t.Fatal("startup must pass the executor flag")
-			}
-			flag, ok := arg.X.(*ast.Ident)
-			if !ok || flag.Name != "executorMode" {
-				t.Fatal("startup passed the wrong mode")
+			components, ok := call.Args[0].(*ast.Ident)
+			if !ok || components.Name != "components" {
+				t.Fatal("startup must register the selected components")
 			}
 			found = true
 			return true
@@ -80,14 +77,19 @@ func (r *recordingRegistrar) Register(name string) error {
 
 func TestRegisterComponents(t *testing.T) {
 	for _, tc := range []struct {
-		mode bool
+		mode manageropts.Modes
 		want []string
 	}{
-		{true, []string{"executor"}},
-		{false, []string{"instance", "snapshot-retention"}},
+		{manageropts.Modes{Executor: true}, []string{"executor"}},
+		{manageropts.Modes{}, []string{"instance", "snapshot-retention"}},
+		{manageropts.Modes{FleetManager: true}, []string{"fleet-manager"}},
 	} {
+		components, err := tc.mode.Controllers()
+		if err != nil {
+			t.Fatal(err)
+		}
 		r := &recordingRegistrar{}
-		if err := registerComponents(tc.mode, r); err != nil {
+		if err := registerComponents(components, r); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(r.names, tc.want) {
@@ -95,7 +97,7 @@ func TestRegisterComponents(t *testing.T) {
 		}
 	}
 	r := &recordingRegistrar{fail: "instance"}
-	if err := registerComponents(false, r); err == nil || len(r.names) != 1 {
+	if err := registerComponents([]string{"instance", "snapshot-retention"}, r); err == nil || len(r.names) != 1 {
 		t.Fatalf("registration must stop on error: %v, %v", r.names, err)
 	}
 }

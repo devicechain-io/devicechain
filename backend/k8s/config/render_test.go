@@ -43,6 +43,9 @@ func TestRenderOperatorContents(t *testing.T) {
 	if strings.Contains(s, "image: controller:latest") {
 		t.Error("placeholder image was not overridden")
 	}
+	if strings.Contains(s, "fleetmanagers.core.devicechain.io") || strings.Contains(s, "--fleet-manager") {
+		t.Error("default operator manifests must leave FleetManager uninstalled and inactive")
+	}
 }
 
 // TestRenderOperatorLeaderElection checks the production deployment and its
