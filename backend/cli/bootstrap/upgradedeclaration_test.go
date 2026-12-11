@@ -299,8 +299,11 @@ func raceOnce(t *testing.T, st *State, start []string, edit func(*dcv1beta1.Inst
 		}
 		return true, before.DeepCopy(), nil
 	})
+	var attempted []string
 	dyn.PrependReactor("update", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		if a.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetResourceVersion() != "11" {
+		rv := a.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetResourceVersion()
+		attempted = append(attempted, rv)
+		if rv != "11" {
 			return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("stale resourceVersion"))
 		}
 		return false, nil, nil
@@ -308,6 +311,9 @@ func raceOnce(t *testing.T, st *State, start []string, edit func(*dcv1beta1.Inst
 	st.InstanceUID = string(before.GetUID())
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(attempted, []string{"10", "11"}) {
+		t.Fatalf("update resourceVersions = %v, want [10 11]", attempted)
 	}
 	return readBack(t, dyn, "prod")
 }

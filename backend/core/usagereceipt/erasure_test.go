@@ -140,6 +140,27 @@ func TestRefuseErasedSinceAdmission(t *testing.T) {
 	})
 }
 
+func TestReceiptUsesNewestCompletedErasure(t *testing.T) {
+	db := erasureArea(t)
+	tenant := core.WithTenant(t.Context(), "reused")
+	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	firstCompleted := first.Add(time.Second)
+	admittedBetween := firstCompleted.Add(ErasureSkew + time.Second)
+	second := admittedBetween.Add(time.Second)
+	secondCompleted := second.Add(time.Second)
+	erase(t, db, "reused", first, &firstCompleted)
+	erase(t, db, "reused", second, &secondCompleted)
+
+	store := erasureStore(db)
+	err := store.WriteReceipts(WithAdmittedAt(tenant, admittedBetween), []string{"old"})
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
+	require.Zero(t, written(t, db, "reused"))
+
+	admittedAfter := secondCompleted.Add(ErasureSkew + time.Second)
+	require.NoError(t, store.WriteReceipts(WithAdmittedAt(tenant, admittedAfter), []string{"new"}))
+	require.EqualValues(t, 1, written(t, db, "reused"))
+}
+
 // TestAShareIsCheckedAgainstItsEarliestAdmission pins that a tenant's share of a batch carries
 // the earliest admission of its receipts, so a later receipt cannot carry an older one past an
 // erasure that completed between them.

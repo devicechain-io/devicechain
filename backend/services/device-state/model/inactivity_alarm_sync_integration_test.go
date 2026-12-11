@@ -254,6 +254,42 @@ func TestTheAlarmSyncRetriesAfterAnInStatementLockTimeout(t *testing.T) {
 	require.True(t, bridgedAlarmTime(t, api, "held"))
 }
 
+func TestTheAlarmSyncRepairsAtMost1000RowsPerTransaction(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmsyncbatchsize")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := api.RDB.Database.WithContext(ctx)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL session_replication_role = replica`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO "device-state".device_states
+			(created_at, updated_at, tenant_id, device_token, inactivity_alarm_time)
+			SELECT now(), now(), 'bt', 'sensor-' || n, ? FROM generate_series(1, 1001) AS seeds(n)`, sweepT0).Error
+	}))
+	require.NoError(t, db.Exec(`CREATE TABLE "device-state".alarm_repair_log (tenant_id varchar(128) NOT NULL, repair_xid bigint NOT NULL)`).Error)
+	require.NoError(t, db.Exec(`CREATE FUNCTION "device-state".record_alarm_repair() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			INSERT INTO "device-state".alarm_repair_log (tenant_id, repair_xid) VALUES (NEW.tenant_id, txid_current());
+			RETURN NEW;
+		END;
+		$$`).Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER record_alarm_repair AFTER UPDATE OF inactivity_alarm_time_v2
+		ON "device-state".device_states FOR EACH ROW
+		WHEN (OLD.inactivity_alarm_time_v2 IS DISTINCT FROM NEW.inactivity_alarm_time_v2)
+		EXECUTE FUNCTION "device-state".record_alarm_repair()`).Error)
+
+	require.NoError(t, NewInactivityAlarmTimeSyncSchema().Migrate(db))
+	var repairs []int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-state".alarm_repair_log GROUP BY repair_xid ORDER BY count(*) DESC`).Scan(&repairs).Error)
+	require.Equal(t, []int64{1000, 1}, repairs, "repairs must commit in two bounded transactions")
+	var mismatches int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-state".device_states
+		WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2`).Scan(&mismatches).Error)
+	require.Zero(t, mismatches)
+}
+
 func TestTheAlarmSyncLocksInBytewiseOrderUnderICU(t *testing.T) {
 	api := newPostgresProjectionApi(t, "alarmsynccollation")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

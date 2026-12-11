@@ -240,6 +240,28 @@ func TestAStalledTenantLeavesTimeForTheNextTenant(t *testing.T) {
 	})
 }
 
+func TestTenantShareRedistributesUnusedBatchTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var tenants []string
+		var budgets []time.Duration
+		b := NewBatcher(StoreFunc(func(ctx context.Context, _ []string) error {
+			tenant, _ := core.TenantFromContext(ctx)
+			deadline, _ := ctx.Deadline()
+			tenants = append(tenants, tenant)
+			budgets = append(budgets, time.Until(deadline))
+			return nil
+		}), nil, "test")
+		b.SetLinger(time.Hour)
+		for _, tenant := range []string{"a", "b", "c"} {
+			b.Admit(tenant, "receipt")
+		}
+		b.Flush(t.Context())
+
+		require.ElementsMatch(t, []string{"a", "b", "c"}, tenants)
+		require.Equal(t, []time.Duration{WriteTimeout / 3, WriteTimeout / 2, WriteTimeout}, budgets)
+	})
+}
+
 // TestLossIsCountedByReason pins the reasons: the erasure fence is not a database fault.
 func TestLossIsCountedByReason(t *testing.T) {
 	lost := &lossCount{}
