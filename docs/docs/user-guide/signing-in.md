@@ -116,7 +116,7 @@ From the user menu you can:
   existing account to your organization's identity provider, so you can sign in through it from
   then on. It needs a recent password sign-in, so it is not offered when you signed in through
   single sign-on. See [linking](/concepts/single-sign-on#linking).
-- **Sign out.**
+- **Sign out.** After you sign out, the next token refresh, tenant selection or API session-standing check sees that the sign-in has ended, including on replicated installs.
 
 Instance operators also see **Admin console**, and, where the instance offers it, **Metrics**.
 
