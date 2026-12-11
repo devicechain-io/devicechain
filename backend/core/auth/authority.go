@@ -246,6 +246,13 @@ const (
 	// operator performs, not a change to the device or its profile.
 	AlarmRead  Authority = "alarm:read"
 	AlarmWrite Authority = "alarm:write"
+	// Delegated alarm ACK grants are named ahead of the workflow. They require an explicit
+	// console grant and confer no raw write. 🔴 They are NOT in the grantable vocabulary yet:
+	// a role carrying them must not be creatable while a pod that predates them can still
+	// assign, re-validate or mint it. They become grantable one release after every pod
+	// enforces their ceiling.
+	AlarmDelegatedAckPropose Authority = "alarm:propose-delegated-ack"
+	AlarmDelegatedAckReview  Authority = "alarm:review-delegated-ack"
 
 	// Command delivery (command-delivery).
 	CommandRead  Authority = "command:read"
@@ -640,7 +647,25 @@ func ReservedServiceAuthorities() []string {
 // ValidServiceAuthority includes capabilities reserved to inter-service tokens.
 // The mint ceiling separately limits which caller may name each capability.
 func ValidServiceAuthority(s string) bool {
-	return slices.Contains(reservedServiceAuthorities, Authority(s)) || ValidAuthority(s)
+	return slices.Contains(reservedServiceAuthorities, Authority(s)) || (ValidAuthority(s) && !IsDelegatedAlarmAckAuthority(s))
+}
+
+// stagedAuthorities are named and checked ahead of their workflow but not yet grantable:
+// ValidAuthority refuses them, so no served path can define a role carrying one.
+var stagedAuthorities = []Authority{AlarmDelegatedAckPropose, AlarmDelegatedAckReview}
+
+// StagedAuthorities returns the authorities that are declared but not yet grantable.
+func StagedAuthorities() []string {
+	out := make([]string, len(stagedAuthorities))
+	for i, a := range stagedAuthorities {
+		out[i] = string(a)
+	}
+	return out
+}
+
+// IsDelegatedAlarmAckAuthority identifies the console-only delegated ACK grants.
+func IsDelegatedAlarmAckAuthority(s string) bool {
+	return s == string(AlarmDelegatedAckPropose) || s == string(AlarmDelegatedAckReview)
 }
 
 // TiersOf returns the set of tiers an authority belongs to. It reports ok=false for

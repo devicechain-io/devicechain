@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -345,6 +346,19 @@ func requireAssignable(a actor, roles []iam.Role) error {
 		if missing := a.held.missingFrom(r.Authorities); missing != "" {
 			return refuse(CodeEscalation, "you cannot assign role %q: it grants %q, which you do not hold", r.Token, missing)
 		}
+		if err := requireDelegatedAlarmGrantCeiling(a, r.Authorities); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Delegating ACK is itself an alarm administration operation. The grantee receives
+// the narrow grant alone. Existing role and membership ceilings still apply.
+func requireDelegatedAlarmGrantCeiling(a actor, authorities []string) error {
+	if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) &&
+		(!a.held.has(string(auth.AlarmWrite)) || !a.held.has(string(auth.RoleWrite))) {
+		return refuse(CodeEscalation, "granting delegated alarm acknowledgement requires alarm:write and role:write")
 	}
 	return nil
 }
@@ -945,7 +959,7 @@ func requireDefinable(a actor, authorities []string) error {
 	if missing := a.held.missingFrom(authorities); missing != "" {
 		return refuse(CodeEscalation, "you cannot grant %q, which you do not hold", missing)
 	}
-	return nil
+	return requireDelegatedAlarmGrantCeiling(a, authorities)
 }
 
 // CreateTenantRole defines a role owned by the caller's tenant.

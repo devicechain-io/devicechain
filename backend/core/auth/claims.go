@@ -3,7 +3,12 @@
 
 package auth
 
-import "github.com/golang-jwt/jwt/v5"
+import (
+	"slices"
+	"strings"
+
+	"github.com/golang-jwt/jwt/v5"
+)
 
 // Token type values carried in the "typ" claim. Access tokens authorize
 // tenant-scoped data-plane calls; refresh tokens are exchanged at the
@@ -146,8 +151,8 @@ type SessionEpoch string
 // methods' positional strings are expected.
 type SessionID string
 
-// HasAuthority reports whether the claims grant the required authority. A subject
-// holding the super-authority AuthorityAll ("*") passes every check.
+// HasAuthority reports whether the claims grant the required authority. A subject holding
+// the super-authority AuthorityAll ("*") passes checks for ordinary authorities.
 //
 // 🔴 IT IS NOT AN AUTHORIZATION. It answers "does the token name this authority?" and
 // nothing else: not the tier (ADR-065), and not the scope (ADR-081). Gate on Authorize,
@@ -159,6 +164,12 @@ type SessionID string
 // subject holds "*" is a human acting directly, not an agent asking, and must not pass a gate that
 // exists for agents. Any ":propose"-shaped string is treated this way, defined or not.
 func (c *Claims) HasAuthority(required Authority) bool {
+	if IsDelegatedAlarmAckAuthority(string(required)) {
+		// These tenant role grants are explicit and usable only on a person's own console token.
+		return c.TokenType == TokenTypeAccess && !c.ActingAsSuperuser && !IsAgentOrigin(c) &&
+			!strings.HasPrefix(c.Username, ServiceAccountSubjectPrefix) && !strings.HasPrefix(c.Subject, ServiceAccountSubjectPrefix) &&
+			slices.Contains(c.Authorities, string(required))
+	}
 	proposal := looksLikeProposal(string(required))
 	for _, held := range c.Authorities {
 		if (held == string(AuthorityAll) && !proposal) || held == string(required) {
