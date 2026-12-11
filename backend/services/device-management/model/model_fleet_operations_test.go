@@ -97,6 +97,8 @@ func TestFleetOperationModelsMatchTheMigration(t *testing.T) {
 	require.NoError(t, schema.NewFleetOperationsSchema().Migrate(migrated))
 	// The columns appended to these tables since, in chain order.
 	require.NoError(t, schema.NewFleetOperationPurgedLineCountSchema().Migrate(migrated))
+	require.NoError(t, schema.NewFleetSnapshotPlanningSchema().Migrate(migrated))
+	require.NoError(t, schema.NewFleetSnapshotPlanningSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(fleetModels...))
 

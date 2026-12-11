@@ -1,0 +1,327 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type snapshotPlannerFixture struct {
+	t    *testing.T
+	api  *Api
+	ctx  context.Context
+	db   *gorm.DB
+	req  *FleetOperationCreateRequest
+	snap FleetTargetSnapshot
+}
+
+func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, complete bool) snapshotPlannerFixture {
+	t.Helper()
+	db := api.RDB.DB(ctx)
+	now, err := fleetDBNow(db)
+	require.NoError(t, err)
+	snap := FleetTargetSnapshot{Token: "snapshot", GroupId: 1, GroupToken: "group",
+		DeviceCount: int32(n), CompletedAt: sql.NullTime{Time: now, Valid: complete}, ExpiresAt: now.Add(time.Hour)}
+	require.NoError(t, db.Create(&snap).Error)
+	members := make([]FleetTargetSnapshotMember, n)
+	for i := range members {
+		// These rows deliberately have no corresponding devices. The planner must
+		// preserve the stored IDs and incarnations even when a token is reused.
+		members[i] = FleetTargetSnapshotMember{SnapshotId: int64(snap.ID), Ordinal: int32(i + 1),
+			DeviceId: int64(1000 + i), DeviceIncarnation: int64(2000 + i), DeviceToken: fmt.Sprintf("d%d", 1+i)}
+	}
+	if n > 0 {
+		require.NoError(t, db.CreateInBatches(&members, 32).Error)
+	}
+	return snapshotPlannerFixture{t, api, ctx, db, setReq("plan"), snap}
+}
+
+func (f snapshotPlannerFixture) plan(hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
+	// Each call is a fresh API instance with the same durable store.
+	return NewApi(f.api.RDB).planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", hooks)
+}
+
+func (f snapshotPlannerFixture) op() *FleetOperation {
+	f.t.Helper()
+	op, err := f.api.fleetOperationByToken(f.ctx, f.req.Token)
+	require.NoError(f.t, err)
+	return op
+}
+
+func (f snapshotPlannerFixture) lines(op *FleetOperation) []FleetOperationLine {
+	f.t.Helper()
+	var lines []FleetOperationLine
+	require.NoError(f.t, f.db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+	return lines
+}
+
+type snapshotPlannerUsage struct{ Reserved, Actual, Retained int64 }
+
+func (f snapshotPlannerFixture) usage() snapshotPlannerUsage {
+	f.t.Helper()
+	var u snapshotPlannerUsage
+	var err error
+	require.NoError(f.t, f.db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").
+		Where("dispatch = ?", FleetDispatchPlanning).Scan(&u.Reserved).Error)
+	u.Actual, err = fleetUnpostedLines(f.db)
+	require.NoError(f.t, err)
+	u.Retained, err = fleetRetainedLines(f.db)
+	require.NoError(f.t, err)
+	return u
+}
+
+type snapshotPlannerJudge func(t *testing.T, assertion string, expected, observed any)
+
+func snapshotPlanErrorCode(err error) string {
+	var fe *FleetOperationError
+	if errors.As(err, &fe) {
+		return fe.Code
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+var errSnapshotTestInterrupted = errors.New("connection lost during planning")
+
+func snapshotPlannerReplay(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	op, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(f.t, err)
+	require.Equal(f.t, int32(2), op.DriverProtocol)
+	require.NoError(f.t, f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID))
+	require.NoError(f.t, f.api.purgeFleetTargetSnapshot(f.ctx, f.snap.ID))
+	replay, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(f.t, err)
+	f.req.ConfigSet.Key = "changed"
+	_, intentChange := f.plan(fleetSnapshotPlanHooks{})
+	f.req.ConfigSet.Key = "site"
+	f.snap.ID++
+	_, sourceChange := f.plan(fleetSnapshotPlanHooks{})
+	type verdict struct {
+		SameID, SameDigest             bool
+		IntentConflict, SourceConflict string
+		Usage                          snapshotPlannerUsage
+	}
+	n := int64(f.snap.DeviceCount)
+	judge(f.t, "snapshot-bound replay", verdict{true, true, FleetCodeConflict, FleetCodeConflict, snapshotPlannerUsage{0, n, n}},
+		verdict{op.ID == replay.ID, op.ContractDigest == replay.ContractDigest, snapshotPlanErrorCode(intentChange), snapshotPlanErrorCode(sourceChange), f.usage()})
+}
+
+func snapshotPlannerAfterCommit(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return errSnapshotTestInterrupted }})
+	require.ErrorIs(f.t, err, errSnapshotTestInterrupted)
+	prefix := f.op()
+	require.NotNil(f.t, prefix)
+	lines := f.lines(prefix)
+	charged := f.usage()
+	ready, resumeErr := f.plan(fleetSnapshotPlanHooks{})
+	total := int64(f.snap.DeviceCount)
+	ordered := false
+	if ready != nil {
+		all := f.lines(ready)
+		ordered = len(all) == int(total)
+		for i, l := range all {
+			ordered = ordered && l.Ordinal == int32(i+1) && l.TargetId.Valid && l.TargetId.Int64 == int64(1000+i) &&
+				l.TargetIncarnation.Valid && l.TargetIncarnation.Int64 == int64(2000+i) && l.TargetKey == fmt.Sprintf("d%d", i+1)
+		}
+	}
+	type verdict struct {
+		Cursor, Copied   int32
+		Prefix           int
+		Pending, Sealed  snapshotPlannerUsage
+		Resumed, Ordered bool
+	}
+	judge(f.t, "restart preserves checkpoint, frozen identities and charge",
+		verdict{fleetSnapshotPlanChunk, fleetSnapshotPlanChunk, fleetSnapshotPlanChunk, snapshotPlannerUsage{total, 0, total},
+			snapshotPlannerUsage{0, total, total}, true, true},
+		verdict{prefix.PlanningCursor.Int32, prefix.PlanningCopied.Int32, len(lines), charged, f.usage(),
+			resumeErr == nil && ready != nil && ready.ID == prefix.ID && ready.Dispatch == FleetDispatchReady && ready.ContractDigest != "", ordered})
+}
+
+func snapshotPlannerRollback(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	_, interrupted := f.plan(fleetSnapshotPlanHooks{beforeCommit: func(*gorm.DB) error { return errSnapshotTestInterrupted }})
+	op := f.op()
+	require.NotNil(f.t, op)
+	lines, pending := f.lines(op), f.usage()
+	replayed, retryErr := f.plan(fleetSnapshotPlanHooks{})
+	type verdict struct {
+		RolledBack, DigestStillSeed bool
+		Cursor, Copied              int32
+		Lines                       int
+		Dispatch                    string
+		Pending, Sealed             snapshotPlannerUsage
+		Recovered                   bool
+	}
+	n := int64(f.snap.DeviceCount)
+	judge(f.t, "range and checkpoint roll back together",
+		verdict{true, true, 0, 0, 0, FleetDispatchPlanning, snapshotPlannerUsage{n, 0, n}, snapshotPlannerUsage{0, n, n}, true},
+		verdict{errors.Is(interrupted, errSnapshotTestInterrupted), op.PlanningDigest.String == op.RequestDigest,
+			op.PlanningCursor.Int32, op.PlanningCopied.Int32, len(lines), op.Dispatch, pending, f.usage(),
+			retryErr == nil && replayed != nil && replayed.ID == op.ID && replayed.Dispatch == FleetDispatchReady})
+}
+
+func snapshotPlannerDuplicate(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return errSnapshotTestInterrupted }})
+	require.ErrorIs(f.t, err, errSnapshotTestInterrupted)
+	op := f.op()
+	require.NotNil(f.t, op)
+	duplicate := FleetOperationLine{OperationId: int64(op.ID), Ordinal: fleetSnapshotPlanChunk + 1, Posting: FleetPostingPlanned,
+		TargetId: sql.NullInt64{Int64: 9999, Valid: true}, TargetIncarnation: sql.NullInt64{Int64: 9999, Valid: true}}
+	require.NoError(f.t, f.db.Create(&duplicate).Error)
+	_, err = f.plan(fleetSnapshotPlanHooks{})
+	current := f.op()
+	require.NotNil(f.t, current)
+	type verdict struct {
+		Refused, SameCheckpoint bool
+		Lines                   int
+	}
+	judge(f.t, "duplicate ordinal refuses the whole range", verdict{true, true, fleetSnapshotPlanChunk + 1},
+		verdict{err != nil, op.PlanningDigest == current.PlanningDigest && op.PlanningCursor == current.PlanningCursor &&
+			op.PlanningCopied == current.PlanningCopied && op.Dispatch == current.Dispatch, len(f.lines(current))})
+}
+
+func snapshotPlannerIncomplete(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	_, err := f.plan(fleetSnapshotPlanHooks{})
+	type verdict struct {
+		Code     string
+		NoHeader bool
+		Usage    snapshotPlannerUsage
+	}
+	judge(f.t, "incomplete snapshot leaves no reservation", verdict{FleetCodeSnapshotIncomplete, true, snapshotPlannerUsage{}},
+		verdict{snapshotPlanErrorCode(err), f.op() == nil, f.usage()})
+}
+
+func snapshotPlannerVerification(f snapshotPlannerFixture, judge snapshotPlannerJudge, changeSource bool) {
+	_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return errSnapshotTestInterrupted }})
+	require.ErrorIs(f.t, err, errSnapshotTestInterrupted)
+	op := f.op()
+	require.NotNil(f.t, op)
+	if changeSource {
+		require.NoError(f.t, f.db.Model(&FleetTargetSnapshotMember{}).Where("snapshot_id = ? AND ordinal = 1", f.snap.ID).
+			Update("device_incarnation", 9999).Error)
+	} else {
+		require.NoError(f.t, f.db.Model(&FleetOperationLine{}).Where("operation_id = ? AND ordinal = 1", op.ID).
+			Update("target_incarnation", 9999).Error)
+	}
+	_, err = f.plan(fleetSnapshotPlanHooks{})
+	current := f.op()
+	require.NotNil(f.t, current)
+	source := "durable copy"
+	if changeSource {
+		source = "snapshot source"
+	}
+	judge(f.t, "seal independently verifies the "+source, FleetCodeSnapshotIncomplete+"/PLANNING/",
+		snapshotPlanErrorCode(err)+"/"+current.Dispatch+"/"+current.ContractDigest)
+}
+
+func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
+	oversized, err := f.plan(fleetSnapshotPlanHooks{})
+	foreign := core.WithTenant(f.ctx, "foreign")
+	_, foreignErr := f.api.planFleetSnapshot(foreign, f.snap.ID, f.req, "creator", fleetSnapshotPlanHooks{})
+	scoped := auth.WithClaims(f.ctx, &auth.Claims{ScopeAnchors: []string{"group:group"}})
+	_, scopedErr := f.api.planFleetSnapshot(scoped, f.snap.ID, f.req, "creator", fleetSnapshotPlanHooks{})
+	require.NoError(f.t, f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID))
+	_, expiredErr := f.plan(fleetSnapshotPlanHooks{})
+	foreignOp, errScope := f.api.fleetOperationByToken(foreign, f.req.Token)
+	require.NoError(f.t, errScope)
+	type verdict struct {
+		TooLarge, Foreign, Scoped, Expired string
+		NoHeader                           bool
+	}
+	judge(f.t, "oversized, out-of-scope and expired snapshots never reserve",
+		verdict{FleetCodeOperationTooLarge, FleetCodeSnapshotNotFound, FleetCodeSnapshotNotFound, FleetCodeSnapshotNotFound, true},
+		verdict{snapshotPlanErrorCode(err), snapshotPlanErrorCode(foreignErr), snapshotPlanErrorCode(scopedErr),
+			snapshotPlanErrorCode(expiredErr), oversized == nil && f.op() == nil && foreignOp == nil})
+}
+
+func snapshotPlannerCheckExpiry(f snapshotPlannerFixture, judge snapshotPlannerJudge, racingErr error, baseline snapshotPlannerUsage) {
+	op := f.op()
+	require.NotNil(f.t, op)
+	require.NoError(f.t, f.api.expireFleetSnapshotPlan(f.ctx, op.ID))
+	_, againErr := f.plan(fleetSnapshotPlanHooks{})
+	var events int64
+	require.NoError(f.t, f.db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = ?", op.ID, fleetEventExpire).Count(&events).Error)
+	type verdict struct {
+		Dispatch              string
+		Prefix                int
+		Events                int64
+		Expired, RetryExpired bool
+		Usage                 snapshotPlannerUsage
+	}
+	judge(f.t, "expiry releases the exact charge once and fences resume",
+		verdict{FleetDispatchAborted, 0, 1, true, true, baseline},
+		verdict{op.Dispatch, len(f.lines(op)), events, errors.Is(racingErr, errFleetSnapshotPlanExpired),
+			errors.Is(againErr, errFleetSnapshotPlanExpired), f.usage()})
+}
+
+func TestSnapshotPlannerTransactions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		count    int
+		complete bool
+		check    func(snapshotPlannerFixture, snapshotPlannerJudge)
+	}{
+		{"replay", 2, true, snapshotPlannerReplay},
+		{"after-commit", fleetSnapshotPlanChunk + 3, true, snapshotPlannerAfterCommit},
+		{"rollback", fleetSnapshotPlanChunk + 3, true, snapshotPlannerRollback},
+		{"duplicate", fleetSnapshotPlanChunk + 3, true, snapshotPlannerDuplicate},
+		{"incomplete", 2, false, snapshotPlannerIncomplete},
+		{"source-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, true) }},
+		{"durable-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, false) }},
+		{"refusals", fleetSnapshotPlanCap + 1, true, snapshotPlannerRefusals},
+		{"expiry", fleetSnapshotPlanChunk + 3, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) {
+			_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID) }})
+			snapshotPlannerCheckExpiry(f, j, err, snapshotPlannerUsage{})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx := fleetFixture(t, 1)
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetTargetSnapshot{}, &FleetTargetSnapshotMember{}))
+			tc.check(seedSnapshotPlanner(t, api, ctx, tc.count, tc.complete), func(t *testing.T, assertion string, expected, observed any) {
+				t.Helper()
+				require.Equal(t, expected, observed, assertion)
+			})
+		})
+	}
+}
+
+func TestSnapshotPlanKeepsProtocolOneCeiling(t *testing.T) {
+	require.Equal(t, ledger.DriverProtocol(1), ledger.SupportedDriverProtocol)
+	require.Equal(t, ledger.DriverProtocol(2), ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true}))
+}
+
+func TestSnapshotPlanPostingFences(t *testing.T) {
+	t.Run("before-start", func(t *testing.T) {
+		e := postFixture(t, "v1", false)
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(e.op).Update("dispatch", FleetDispatchReady).Error)
+		require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
+		require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+		_, present := attrOf(t, e)
+		require.False(t, present)
+	})
+	t.Run("foreground-erasure", func(t *testing.T) {
+		e := postFixture(t, "v1", false)
+		db := e.api.RDB.DB(e.ctx)
+		require.NoError(t, db.Model(e.op).Update("driver_protocol", 2).Error)
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return redactFleetDeviceOnTx(tx, e.dev.ID)
+		}))
+		line := e.reload(t)
+		require.True(t, line.RedactedAt.Valid)
+		require.Empty(t, line.TargetKey)
+		require.Equal(t, "TARGET_ERASED", line.Code)
+	})
+}
