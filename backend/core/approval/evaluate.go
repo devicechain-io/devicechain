@@ -182,8 +182,10 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return refuse(CodeNotApproved, "%d of %d required approvals stand", standing, t.Approvers.Required)
 	}
 	for _, c := range t.Conditions {
+		// Only fresh evidence is a definite no: a stale or future-dated No holds below, like
+		// any other answer that cannot be relied on.
 		a, ok := ans.Conditions[c.Name]
-		if ok && a.Holds.norm() == No {
+		if ok && a.Holds.norm() == No && fresh(c, a, now) {
 			return refuse(CodeConditionUnmet, "condition %s does not hold", c.Name)
 		}
 	}
@@ -245,6 +247,13 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 		return hold(CodeAuthorityUnavailable, "the answers expired before they could be used")
 	}
 	return Decision{Outcome: Admit, Deadline: deadline}
+}
+
+// fresh reports whether a's evidence for c is dated, not in the future, and younger than c's
+// maximum age at now.
+func fresh(c Condition, a ConditionAnswer, now time.Time) bool {
+	return !a.ObservedAt.IsZero() && !a.ObservedAt.After(now) &&
+		now.Before(a.ObservedAt.Add(time.Duration(c.MaxAgeSeconds)*time.Second))
 }
 
 // needsMembershipAnswer reports whether target membership needs the caller's answer: a target
