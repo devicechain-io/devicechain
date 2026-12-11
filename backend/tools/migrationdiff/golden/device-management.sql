@@ -18,6 +18,7 @@ ALTER SEQUENCE "device-management".control_claim_events_id_seq OWNED BY "device-
 ALTER SEQUENCE "device-management".control_claims_id_seq OWNED BY "device-management".control_claims.id;
 ALTER SEQUENCE "device-management".customer_types_id_seq OWNED BY "device-management".customer_types.id;
 ALTER SEQUENCE "device-management".customers_id_seq OWNED BY "device-management".customers.id;
+ALTER SEQUENCE "device-management".delegated_alarm_proposals_id_seq OWNED BY "device-management".delegated_alarm_proposals.id;
 ALTER SEQUENCE "device-management".detection_rule_scope_refs_id_seq OWNED BY "device-management".detection_rule_scope_refs.id;
 ALTER SEQUENCE "device-management".detection_rules_id_seq OWNED BY "device-management".detection_rules.id;
 ALTER SEQUENCE "device-management".device_aliases_id_seq OWNED BY "device-management".device_aliases.id;
@@ -156,6 +157,9 @@ ALTER TABLE ONLY "device-management".customers
 ALTER TABLE ONLY "device-management".customers
  ADD CONSTRAINT customers_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customers ALTER COLUMN id SET DEFAULT nextval('"device-management".customers_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".delegated_alarm_proposals
+ ADD CONSTRAINT delegated_alarm_proposals_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".delegated_alarm_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".delegated_alarm_proposals_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".detection_rule_scope_refs
  ADD CONSTRAINT detection_rule_scope_refs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".detection_rule_scope_refs ALTER COLUMN id SET DEFAULT nextval('"device-management".detection_rule_scope_refs_id_seq'::regclass);
@@ -912,6 +916,7 @@ CREATE INDEX idx_automation_review_break_glass_txid ON "device-management".autom
 CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".device_configuration_reports USING btree (tenant_id, created_at);
 CREATE INDEX idx_control_claim_heads_pending ON "device-management".control_claim_heads USING btree (tenant_id) WHERE ((published_generation < generation) OR (published_coverage_epoch < coverage_epoch));
 CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
+CREATE INDEX idx_delegated_alarm_proposal_list ON "device-management".delegated_alarm_proposals USING btree (tenant_id, membership, customer, id);
 CREATE INDEX idx_device_certificate_renewals_device ON "device-management".device_certificate_renewals USING btree (device_id, tenant_id, id DESC);
 CREATE INDEX idx_device_certificate_renewals_fingerprint ON "device-management".device_certificate_renewals USING btree (tenant_id, trust_anchor_id, predecessor_fingerprint);
 CREATE INDEX idx_device_certificate_renewals_predecessor ON "device-management".device_certificate_renewals USING btree (predecessor_credential_id);
@@ -1095,6 +1100,12 @@ CREATE SEQUENCE "device-management".customer_types_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".customers_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".delegated_alarm_proposals_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -1856,6 +1867,20 @@ CREATE TABLE "device-management".customers (
  description character varying(1024),
  metadata jsonb,
  customer_type_id bigint
+);
+CREATE TABLE "device-management".delegated_alarm_proposals (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(64) NOT NULL,
+ membership character varying(128) NOT NULL,
+ customer character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ principal character varying(320) NOT NULL,
+ session_id character varying(64) NOT NULL,
+ digest character varying(80) NOT NULL,
+ terms jsonb NOT NULL
 );
 CREATE TABLE "device-management".detection_rule_scope_refs (
  id bigint NOT NULL,
@@ -2851,6 +2876,8 @@ CREATE UNIQUE INDEX uix_customer_types_tenant_token ON "device-management".custo
 CREATE UNIQUE INDEX uix_customers_tenant_token ON "device-management".customers USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_dcr_device_revision ON "device-management".device_configuration_revisions USING btree (device_id, revision);
 CREATE UNIQUE INDEX uix_dcs_device ON "device-management".device_configuration_states USING btree (device_id);
+CREATE UNIQUE INDEX uix_delegated_alarm_proposal_request ON "device-management".delegated_alarm_proposals USING btree (tenant_id, membership, request_id);
+CREATE UNIQUE INDEX uix_delegated_alarm_proposal_token ON "device-management".delegated_alarm_proposals USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uix_detection_rules_tenant_token ON "device-management".detection_rules USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_aliases_device_scheme ON "device-management".device_aliases USING btree (device_id, scheme);
 CREATE UNIQUE INDEX uix_device_aliases_tenant_scheme_value ON "device-management".device_aliases USING btree (tenant_id, scheme, value);
