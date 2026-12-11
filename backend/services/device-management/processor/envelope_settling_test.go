@@ -56,12 +56,26 @@ func settleRetry(op func(context.Context) error, deadline time.Time, gap time.Du
 	}
 }
 
+// settleAttempt bounds one request; settleWindow bounds the retries of one call. A request sent
+// while a group changes leader can be lost with no reply, so one long attempt would spend the
+// whole window on a single lost request and report the group as never serving; several short
+// attempts send a fresh request each time.
+const (
+	settleAttempt = 1500 * time.Millisecond
+	settleWindow  = 15 * time.Second
+)
+
 func retryWhileGroupSettles(t testing.TB, what string, deadline time.Time, op func(context.Context) error) {
 	t.Helper()
-	// Polling the kill/recovery state retains its original deadline, with at most
-	// five seconds of settling tolerance per metadata call.
-	deadline = minDeadline(deadline, time.Now().Add(5*time.Second))
-	require.NoError(t, settleRetry(op, deadline, 50*time.Millisecond), what)
+	// Polling the kill/recovery state retains its original deadline, with at most settleWindow
+	// of settling tolerance per metadata call.
+	deadline = minDeadline(deadline, time.Now().Add(settleWindow))
+	attempt := func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, settleAttempt)
+		defer cancel()
+		return op(ctx)
+	}
+	require.NoError(t, settleRetry(attempt, deadline, 50*time.Millisecond), what)
 }
 
 func minDeadline(a, b time.Time) time.Time {
@@ -157,4 +171,19 @@ func TestEnvelopeGroupNotServingYet(t *testing.T) {
 	for _, err := range []error{nil, nats.ErrConsumerNotFound, errors.New("permission denied")} {
 		require.False(t, jsGroupNotServingYet(err), "%v", err)
 	}
+}
+
+// A request lost while a group changes leader gets no reply. The call must send a fresh one
+// rather than spend its whole window waiting on the lost request.
+func TestEnvelopeSettlingRetriesALostRequest(t *testing.T) {
+	calls := 0
+	retryWhileGroupSettles(t, "lost request", time.Now().Add(time.Minute), func(ctx context.Context) error {
+		calls++
+		if calls == 1 {
+			<-ctx.Done() // no reply, ever
+			return ctx.Err()
+		}
+		return nil
+	})
+	require.Equal(t, 2, calls)
 }
