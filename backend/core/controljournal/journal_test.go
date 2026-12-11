@@ -540,6 +540,26 @@ func TestRetentionCapacityCountsOnlyNewKeys(t *testing.T) {
 	}
 }
 
+func TestRetentionCapacityKeepsDistinctAttemptsAtTheSamePoint(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, rdb.RegisterTenantScoping(db.Database))
+	j := &Journal{db: db, maxRows: 2}
+	ctx := core.WithTenant(t.Context(), "a")
+	first := Row{TenantId: "a", Stage: StageCommandEnqueue, EffectID: "command", Point: "handoff", Baseline: "original"}
+	require.NoError(t, db.DB(ctx).Create(&first).Error)
+	replay, second := first, first
+	replay.Baseline = "replay"
+	second.Attempt = 1
+	require.NoError(t, j.append(ctx, first.TenantId, []Row{replay, second}))
+
+	var rows []Row
+	require.NoError(t, db.DB(ctx).Order("attempt").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, int64(0), rows[0].Attempt)
+	require.Equal(t, first.Baseline, rows[0].Baseline)
+	require.Equal(t, int64(1), rows[1].Attempt)
+}
+
 func TestRetentionCapacityAndAppendPruneAreTenantLocal(t *testing.T) {
 	for _, test := range []string{"capacity", "prune"} {
 		t.Run(test, func(t *testing.T) {
