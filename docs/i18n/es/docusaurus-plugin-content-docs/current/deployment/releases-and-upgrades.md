@@ -152,6 +152,14 @@ Una instancia instalada con `helm install` en lugar de `dcctl bootstrap` se actu
 una instancia y su documento de configuración, y una instalación hecha solo con el chart no
 tiene ninguno de los dos.
 
+Antes de ejecutar `helm upgrade`, comprueba el presupuesto de conexiones de PostgreSQL
+para el despliegue. A partir de v1.16, reserva una conexión adicional por pod de inferencia
+de IA o de conectores de salida y por grupo de particiones de PostgreSQL para los comprobantes
+de uso. Suma estas conexiones a la capacidad de los pools que atienden el tráfico de todos
+los pods que puedan ejecutarse a la vez, incluidos los antiguos y los nuevos durante el
+despliegue. Antes de iniciar la actualización, comprueba que tanto los límites de conexión
+de los roles de inicio de sesión como `max_connections` del servidor admitan ese pico.
+
 El release de abajo se llama `dc` porque ese es el nombre que eligió el `helm install` de más
 arriba. Una instancia instalada con `dcctl bootstrap` lleva un release con el nombre de la
 instancia —`devicechain` se instala como `dc-devicechain`—, así que cualquier comando `helm`
