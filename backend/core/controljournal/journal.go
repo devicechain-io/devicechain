@@ -5,9 +5,12 @@
 package controljournal
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +36,7 @@ var (
 	ErrUnsupportedProtocol = errors.New("control admission evidence protocol is unsupported")
 	ErrStoreUnavailable    = errors.New("control admission claim store is unavailable")
 	ErrInvalidEvidence     = errors.New("control admission evidence is invalid")
+	errCapacityBusy        = errors.New("control journal capacity is busy")
 )
 
 func ClaimReadFailure(err error) control.Decision {
@@ -264,6 +268,22 @@ func (j *Journal) run(ctx context.Context) {
 	}()
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	// Groups whose tenant capacity lock was contended wait here, each until its own deadline,
+	// and are retried between batches rather than holding the writer.
+	var pending []pendingGroup
+	retry := time.NewTimer(time.Hour)
+	retry.Stop()
+	defer retry.Stop()
+	var retryC <-chan time.Time
+	arm := func() {
+		if len(pending) == 0 {
+			retryC = nil
+		} else if retryC == nil {
+			retry.Reset(nextRetry(pending, time.Now()))
+			retryC = retry.C
+		}
+	}
+	defer func() { j.settle(ctx, pending) }()
 	queue, dispatch, expanded := j.queue, j.dispatchRows, j.expanded
 	for queue != nil || dispatch != nil || expanded != nil {
 		var rows []Row
@@ -297,9 +317,15 @@ func (j *Journal) run(ctx context.Context) {
 			case <-tick.C:
 				j.pruneStores(ctx)
 				continue
+			case <-retryC:
+				retryC = nil
+				pending = j.retryPending(ctx, pending)
+				arm()
+				continue
 			}
 		}
-		j.persistTurn(ctx, rows)
+		pending = append(pending, j.persistTurn(ctx, rows)...)
+		arm()
 	}
 }
 
@@ -312,9 +338,10 @@ func drainRows(first Row, queue <-chan Row) []Row {
 	return rows
 }
 
-func (j *Journal) persistTurn(ctx context.Context, rows []Row) {
-	turn, cancel := context.WithTimeout(ctx, dbTimeout)
-	defer cancel()
+// persistTurn writes each tenant/placement group once, in a stable order, each with a budget
+// of its own, so a slow or contended group cannot spend the budget of the groups after it. The
+// groups whose capacity lock was contended are returned to be retried until their own deadline.
+func (j *Journal) persistTurn(ctx context.Context, rows []Row) []pendingGroup {
 	type tenantPlacement struct {
 		tenant    string
 		placement rdb.EvidencePlacement
@@ -324,16 +351,37 @@ func (j *Journal) persistTurn(ctx context.Context, rows []Row) {
 		key := tenantPlacement{row.TenantId, row.Placement}
 		byTenant[key] = append(byTenant[key], row)
 	}
+	groups := make([]writeGroup, 0, len(byTenant))
 	for key, rows := range byTenant {
-		if turn.Err() != nil {
-			for _, row := range rows {
-				j.metrics.drop(row.Stage, "write_failed")
-			}
+		groups = append(groups, writeGroup{key.tenant, rows})
+	}
+	// A stable order, so which group writes first in a turn does not depend on map iteration.
+	slices.SortFunc(groups, func(a, b writeGroup) int {
+		pa, pb := a.rows[0].Placement, b.rows[0].Placement
+		return cmp.Or(cmp.Compare(a.tenant, b.tenant), cmp.Compare(pa.Group, pb.Group), cmp.Compare(pa.Generation, pb.Generation))
+	})
+	var pending []pendingGroup
+	for _, g := range groups {
+		if ctx.Err() != nil {
+			j.dropGroup(g.rows)
 			continue
 		}
-		j.schedulePolicy(core.WithTenant(ctx, key.tenant), rows[0])
-		j.persist(turn, key.tenant, rows)
+		deadline := time.Now().Add(dbTimeout)
+		groupCtx, cancel := context.WithDeadline(ctx, deadline)
+		j.schedulePolicy(core.WithTenant(ctx, g.tenant), g.rows[0])
+		contended := j.persist(groupCtx, g.tenant, g.rows)
+		cancel()
+		if contended {
+			pending = append(pending, pendingGroup{g, deadline})
+		}
 	}
+	return pending
+}
+
+// writeGroup is one tenant's rows for one evidence placement, written in one append.
+type writeGroup struct {
+	tenant string
+	rows   []Row
 }
 
 func (j *Journal) pruneStores(ctx context.Context) {
@@ -513,7 +561,72 @@ func (j *Journal) Close(ctx context.Context) error {
 	}
 }
 
-func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
+// pendingGroup is a group whose tenant capacity lock was contended, retried until deadline:
+// the end of the budget its first attempt started.
+type pendingGroup struct {
+	writeGroup
+	deadline time.Time
+}
+
+func (j *Journal) dropGroup(rows []Row) {
+	for _, row := range rows {
+		j.metrics.drop(row.Stage, "write_failed")
+	}
+}
+
+// nextRetry is how long to wait before retrying pending: retryDelay with jitter, so replicas
+// contending for one tenant's lock do not retry in step, and never past the earliest deadline,
+// so a group is dropped when its budget ends rather than at the next poll.
+func nextRetry(pending []pendingGroup, now time.Time) time.Duration {
+	wait := retryDelay/2 + rand.N(retryDelay)
+	for _, p := range pending {
+		wait = min(wait, max(p.deadline.Sub(now), 0))
+	}
+	return wait
+}
+
+// retryPending gives each pending group one more append within its own deadline, dropping the
+// groups whose deadline has passed, and returns those still contended.
+func (j *Journal) retryPending(ctx context.Context, pending []pendingGroup) []pendingGroup {
+	now := time.Now()
+	var still []pendingGroup
+	for _, p := range pending {
+		if ctx.Err() != nil || !now.Before(p.deadline) {
+			j.dropGroup(p.rows)
+			continue
+		}
+		attemptCtx, cancel := context.WithDeadline(ctx, p.deadline)
+		contended := j.write(attemptCtx, p.tenant, p.rows)
+		cancel()
+		if contended {
+			still = append(still, p)
+		}
+	}
+	return still
+}
+
+// settle retries pending until every group is written or past its deadline. The writer calls it
+// once no more work can arrive; ctx ending drops what is left.
+func (j *Journal) settle(ctx context.Context, pending []pendingGroup) {
+	for len(pending) > 0 {
+		timer := time.NewTimer(nextRetry(pending, time.Now()))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			for _, p := range pending {
+				j.dropGroup(p.rows)
+			}
+			return
+		case <-timer.C:
+		}
+		pending = j.retryPending(ctx, pending)
+	}
+}
+
+// persist stamps rows with the tenant's policy and writes them once. It reports whether the
+// write found the tenant's capacity lock contended, leaving the rows for the caller to retry;
+// any other failure drops them.
+func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (contended bool) {
 	ctx = core.WithTenant(ctx, tenant)
 	readCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	db := j.EvidenceDB(readCtx, rows[0].Placement)
@@ -522,7 +635,7 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
 		for _, row := range rows {
 			j.metrics.drop(row.Stage, "write_failed")
 		}
-		return
+		return false
 	}
 	mode, revision, err := readPolicyOn(readCtx, db)
 	cancel()
@@ -537,14 +650,24 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) {
 			row.Action = control.V112Action(mode, row.Decision)
 		}
 	}
-	err = retryAppend(ctx, func(writeCtx context.Context) error {
+	return j.write(ctx, tenant, rows)
+}
+
+// write appends rows already stamped by persist. It reports a contended capacity lock to the
+// caller and drops the rows on any other failure.
+func (j *Journal) write(ctx context.Context, tenant string, rows []Row) (contended bool) {
+	err := retryAppend(core.WithTenant(ctx, tenant), func(writeCtx context.Context) error {
 		return j.append(writeCtx, tenant, rows)
 	})
+	if errors.Is(err, errCapacityBusy) {
+		return true
+	}
 	if err != nil {
 		for _, row := range rows {
 			j.metrics.drop(row.Stage, "write_failed")
 		}
 	}
+	return false
 }
 
 func prune(tx *gorm.DB, now time.Time) error {
@@ -602,7 +725,8 @@ func (j *Journal) append(ctx context.Context, tenant string, rows []Row) error {
 					return err
 				}
 				if !won {
-					return errors.New("control journal capacity is busy")
+					// The transaction rolls back; the writer retries the group between batches.
+					return errCapacityBusy
 				}
 			}
 			capacity := tx.Model(&Row{}).Where("tenant_id = ?", tenant).Session(&gorm.Session{})
@@ -704,8 +828,10 @@ func retryAppend(ctx context.Context, appendRow func(context.Context) error) err
 		defer cancel()
 		return appendRow(writeCtx)
 	}
-	if err := attempt(); err == nil {
-		return nil
+	// A contended capacity lock is returned at once: the writer retries the group between
+	// batches, within its own deadline. Any other failure gets one more attempt.
+	if err := attempt(); err == nil || errors.Is(err, errCapacityBusy) {
+		return err
 	}
 	timer := time.NewTimer(retryDelay)
 	defer timer.Stop()

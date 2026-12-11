@@ -231,6 +231,11 @@ correspondiéndole a usted reproducirlas, como hasta ahora.
 
 <a id="zero-downtime-upgrades"></a>
 
+:::caution Dos cosas más para una instalación solo con el chart
+- **Con `instance.existingSecret`, cree usted mismo cualquier copia de `instance.configMountSecret`.** El chart no la prepara, y `dcctl upgrade` no se aplica a una instalación solo con el chart. Deje el valor vacío salvo que haya creado una copia versionada llamada `dci-<instance.id>-config-mount-` seguida de 16 caracteres hexadecimales en minúscula.
+- **Elimine `DC_POD_UID`, y `DC_REPLAY_WRITER_ROLLOUT` de event-management, de `extraEnv` antes de actualizar.** El chart establece ambas por sí mismo, y una versión que establezca cualquiera de ellas no se renderiza y nombra la entrada.
+:::
+
 ## Actualizaciones progresivas {#rolling-upgrades}
 
 Actualizar consiste en **dos comandos** —uno para el clúster y luego uno por cada instancia

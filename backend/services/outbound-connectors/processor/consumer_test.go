@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 // newTestConsumer builds a consumer whose executor sends to an httptest server (or nil for cases
@@ -380,6 +381,29 @@ func TestACeilingThatAdmitsNothingIsShedNotRetried(t *testing.T) {
 	if got := w[0].Headers[deadletter.HeaderDeadReason]; got != outcomeRateLimited {
 		t.Fatalf("dead reason = %q, want %q (a rate refusal, not a send failure)", got, outcomeRateLimited)
 	}
+}
+
+func TestHandleAbandonsRateWaitOnShutdown(t *testing.T) {
+	srv, hits := countingServer(t)
+	dead, index := &fakeWriter{}, &fakeWriter{}
+	rate := core.NewTenantRateLimiter(core.StaticCeiling(1000, 1))
+	e := NewExecutor(NewSecretResolver(&fakeSecretStore{}), nil, loopbackGuard(), 5*time.Second)
+	c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), e, rate, time.Second, nil, 1,
+		nil, core.NewReadPacer(nil, "test"))
+	outcomes := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_connector_dispatch_total"}, []string{"action", "outcome"})
+	c.metrics = &DispatchMetrics{dispatched: outcomes}
+	procCtx, stop := context.WithCancel(context.Background())
+	stop()
+	c.procCtx = procCtx
+	ack := &countingAcker{}
+
+	c.handle(context.Background(), withDispatchOrigin(httpDispatch(t, srv.URL, ack), 5))
+
+	require.Zero(t, hits.Load())
+	require.Zero(t, ack.n)
+	require.Empty(t, dead.written())
+	require.Empty(t, index.written())
+	require.Zero(t, testutil.ToFloat64(outcomes.WithLabelValues(connectorwire.ConnectorKindHTTPCall, outcomeRateLimited)))
 }
 
 // httpDispatch is a well-formed httpCall dispatch for tenant "acme" pointed at url. Every lifecycle

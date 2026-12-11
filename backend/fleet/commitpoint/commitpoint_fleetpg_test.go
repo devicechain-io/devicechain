@@ -183,6 +183,11 @@ func (f *fixture) requireNothingDispatched(t *testing.T) {
 	require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
 	_, err := f.c.Dispatched(context.Background(), "project-a", f.op.ID)
 	require.ErrorIs(t, err, opjournal.ErrNotFound)
+	events, err := f.journal.Events(context.Background(), f.op.Project, f.op.Instance, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, f.op.ID, events[0].Operation)
+	require.Equal(t, opjournal.StateRequested, events[0].Type)
 }
 
 func expectDecision(t *testing.T, r Result, outcome approval.Outcome, code approval.Code) {
@@ -492,6 +497,42 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 
 const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
 
+func TestFleetPGCommitSignedOutApproverCannotExpireOperation(t *testing.T) {
+	f := setup(t, "Upgrade")
+	f.clock = t0.Add(time.Minute)
+	f.approve(t, bob)
+	// Bob still holds the grant for these exact terms, but his approving session has ended.
+	f.standing.stands[bob] = false
+	f.clock = f.terms.Expiry.ExpiresAt
+	r := f.commit(t)
+	expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+	require.Nil(t, r.Dispatch)
+	require.Equal(t, [][]Session{{bob}, {ada}}, f.standing.asked)
+	f.requireNothingDispatched(t)
+}
+
+func TestFleetPGCommitRequestExpiresDuringStanding(t *testing.T) {
+	deadline := t0.Add(10 * time.Minute)
+	f := setupExpiring(t, "Upgrade", &deadline)
+	f.clock = t0.Add(time.Minute)
+	f.approve(t, bob)
+	f.clock = deadline.Add(-time.Second)
+	f.standing.advance = func() { f.clock = deadline }
+
+	r := f.commit(t)
+	expectDecision(t, r, approval.Refuse, approval.CodeEnvelopeExpired)
+	require.Nil(t, r.Dispatch)
+	require.Equal(t, [][]Session{{bob}, {ada}}, f.standing.asked)
+	require.Equal(t, opjournal.StateExpired, f.state(t))
+	require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_dispatches`))
+	require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
+	events, err := f.journal.Events(context.Background(), f.op.Project, f.op.Instance, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	require.Equal(t, opjournal.StateRequested, events[0].Type)
+	require.Equal(t, opjournal.StateExpired, events[1].Type)
+}
+
 // A sole administrator may approve their own routine step after the cooling-off; a second
 // eligible approver takes that away.
 func TestFleetPGCommitSoleAdmin(t *testing.T) {
@@ -742,6 +783,34 @@ func TestFleetPGCommitDatabaseGuards(t *testing.T) {
 		g.op.ID, g.digest)
 }
 
+func TestFleetPGCommitRollsBackWhenCountedApprovalUpdateIsSuppressed(t *testing.T) {
+	f := setup(t, "Teardown")
+	f.clock = t0.Add(time.Minute)
+	for _, s := range []Session{bob, cy} {
+		grant(t, f.db, s, stepapproval.AuthorityApproveDestructive)
+		f.approve(t, s)
+	}
+	f.clock = t0.Add(2 * time.Minute)
+
+	// Suppress the second counted row's update. Returning NULL from a BEFORE trigger gives
+	// the caller zero affected rows after it has already consumed Bob's approval.
+	require.NoError(t, f.db.Exec(`CREATE FUNCTION suppress_approval_consumption() RETURNS trigger
+		LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$`).Error)
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER suppress_approval_consumption BEFORE UPDATE OF consumed_at
+		ON provider_instance_operation_approvals FOR EACH ROW WHEN (OLD.approver_subject = 'cy')
+		EXECUTE FUNCTION suppress_approval_consumption()`).Error)
+
+	r, err := f.c.Commit(context.Background(), f.op.Project, f.op.ID, f.terms, eff)
+	require.ErrorContains(t, err, "consuming the approval by cy/sid-3 touched 0 rows")
+	require.Nil(t, r.Dispatch)
+	f.requireNothingDispatched(t)
+
+	// With the fault removed, the same request can still use both approvals.
+	require.NoError(t, f.db.Exec(`DROP TRIGGER suppress_approval_consumption ON provider_instance_operation_approvals`).Error)
+	expectDecision(t, f.commit(t), approval.Admit, "")
+	require.Equal(t, int64(2), f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals WHERE consumed_at IS NOT NULL`))
+}
+
 // A grant revoked while the commit is deciding is seen: the commit waits for the revocation's
 // transaction and reads its outcome, so the step is not dispatched on the revoked grant.
 func TestFleetPGCommitSeesAConcurrentRevocation(t *testing.T) {
@@ -846,12 +915,38 @@ func TestFleetPGCommitLapsesWhileWriting(t *testing.T) {
 	expectDecision(t, r, approval.Refuse, approval.CodeAuthorityUnavailable)
 	require.Nil(t, r.Dispatch)
 	f.requireNothingDispatched(t)
-	require.Equal(t, int64(1), f.count(t, `SELECT count(*) FROM provider_instance_operation_events`))
 
 	// Control: a clock that only reaches the last instant before the deadline commits.
 	f.clock = t0.Add(3 * time.Minute)
 	f.c.written = func() { f.clock = f.clock.Add(f.c.answerLife - time.Microsecond) }
 	expectDecision(t, f.commit(t), approval.Admit, "")
+}
+
+func TestFleetPGCommitTightenedApprovalExpiresWhileWriting(t *testing.T) {
+	journalDeadline := t0.Add(time.Hour)
+	f := setupExpiring(t, "Upgrade", &journalDeadline)
+	f.clock = t0.Add(time.Minute)
+	f.approve(t, bob)
+	tight := settings.Resolve(nil, map[string]string{"approvalExpiry": "10m"})
+	deadline := f.clock.Add(10 * time.Minute)
+	before := deadline.Add(-time.Second)
+	f.clock = before
+	f.c.written = func() { f.clock = deadline }
+
+	r, err := f.c.Commit(context.Background(), f.op.Project, f.op.ID, f.terms, tight)
+	require.NoError(t, err)
+	expectDecision(t, r, approval.Refuse, approval.CodeAuthorityUnavailable)
+	require.Nil(t, r.Dispatch)
+	require.Equal(t, deadline, f.clock, "the dispatch reached the write hook")
+	f.requireNothingDispatched(t)
+
+	// The same dispatch commits if the approval is still live at the end of the write.
+	f.clock = before
+	f.c.written = func() { f.clock = deadline.Add(-time.Microsecond) }
+	r, err = f.c.Commit(context.Background(), f.op.Project, f.op.ID, f.terms, tight)
+	require.NoError(t, err)
+	expectDecision(t, r, approval.Admit, "")
+	require.Equal(t, deadline, r.Decision.Deadline)
 }
 
 // An approval written straight to the table while a cancellation of its operation is still

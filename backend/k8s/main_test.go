@@ -10,11 +10,24 @@ import (
 	"go/token"
 	"reflect"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime"
+
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
 type recordingRegistrar struct {
 	names []string
 	fail  string
+}
+
+func TestManagerSchemeRegistersBothInstanceVersions(t *testing.T) {
+	for _, obj := range []runtime.Object{&dcv1.Instance{}, &dcv1.InstanceList{}, &dcv1beta1.Instance{}, &dcv1beta1.InstanceList{}} {
+		if _, _, err := scheme.ObjectKinds(obj); err != nil {
+			t.Errorf("manager scheme cannot resolve %T: %v", obj, err)
+		}
+	}
 }
 
 func TestMainPassesExecutorModeToRegistration(t *testing.T) {

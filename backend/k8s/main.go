@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/controllers"
 	"github.com/devicechain-io/dc-k8s/executor"
@@ -36,6 +37,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(corev1beta1.AddToScheme(scheme))
+	utilruntime.Must(dcv1.AddToScheme(scheme))
 	//+kubebuilder:scaffold:scheme
 }
 

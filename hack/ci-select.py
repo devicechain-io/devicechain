@@ -154,6 +154,8 @@ READERS = [
         "backend/broker/dc-nats-server/go.mod",
         # executor_apiserver_test.go installs the release CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
+        # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
+        "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
         "hack/harborpulse-rig.sh",  # valuesoverlay_test.go: the rig's --values heredoc
     ], NONTEST, "bootstrap/*_test.go"),
     # internal/installtui/audit_test.go: the dependency license audit reads the repository NOTICE
@@ -1884,6 +1886,7 @@ def self_test():
         ("deploy/helm/devicechain/templates/mqtt-exposure.yaml", "backend/services/event-sources", "processor"),
         ("deploy/helm/devicechain/templates/gateway.yaml", "backend/services/event-sources", "processor"),
         ("README.md", "backend/cli", "bootstrap"),
+        ("backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml", "backend/cli", "bootstrap"),
     ]:
         s = select(reader_ws, [path])
         expect(not s.full and pkg in s.readers.get(module, {}),

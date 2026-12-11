@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -46,7 +46,7 @@ func testObservedVersions(ds []appsv1.Deployment) map[string][]string {
 	return versions
 }
 
-func withInactiveAreas(instance *corev1beta1.Instance, ds []appsv1.Deployment) []appsv1.Deployment {
+func withInactiveAreas(instance *dcv1.Instance, ds []appsv1.Deployment) []appsv1.Deployment {
 	if len(ds) == 0 {
 		return ds
 	}
@@ -64,7 +64,7 @@ func withInactiveAreas(instance *corev1beta1.Instance, ds []appsv1.Deployment) [
 }
 
 func TestComputeStatusReasons(t *testing.T) {
-	inst := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 3}}
+	inst := &dcv1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 3}}
 	inst.Spec.ImageVersion = "1.0.0"
 
 	cases := []struct {
@@ -75,31 +75,31 @@ func TestComputeStatusReasons(t *testing.T) {
 		ready     string
 		running   string
 	}{
-		{"none", nil, corev1beta1.ReasonNoWorkloads, corev1beta1.ReasonNoWorkloads, corev1beta1.ReasonNoWorkloads, ""},
+		{"none", nil, dcv1.ReasonNoWorkloads, dcv1.ReasonNoWorkloads, dcv1.ReasonNoWorkloads, ""},
 		{"all scaled to zero", []appsv1.Deployment{dep("a", "r/a:1.0.0", 0, 0, 0, 0, 1, 1)},
-			corev1beta1.ReasonNoWorkloads, corev1beta1.ReasonVersionUnknown, corev1beta1.ReasonNoWorkloads, ""},
+			dcv1.ReasonNoWorkloads, dcv1.ReasonVersionUnknown, dcv1.ReasonNoWorkloads, ""},
 		{"healthy", []appsv1.Deployment{dep("a", "r/a:1.0.0", 2, 2, 2, 2, 1, 1), dep("b", "r/b:1.0.0", 0, 0, 0, 0, 1, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonRolloutComplete, corev1beta1.ReasonReady, "1.0.0"},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonRolloutComplete, dcv1.ReasonReady, "1.0.0"},
 		{"v prefix tolerated", []appsv1.Deployment{dep("a", "r/a:v1.0.0", 1, 1, 1, 1, 1, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonRolloutComplete, corev1beta1.ReasonReady, "v1.0.0"},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonRolloutComplete, dcv1.ReasonReady, "v1.0.0"},
 		{"stale observed generation", []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 1, 2, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonRolloutInProgress, corev1beta1.ReasonRolloutInProgress, "1.0.0"},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonRolloutInProgress, dcv1.ReasonRolloutInProgress, "1.0.0"},
 		{"old pods linger", []appsv1.Deployment{dep("a", "r/a:1.0.0", 2, 3, 2, 2, 1, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonRolloutInProgress, corev1beta1.ReasonRolloutInProgress, "1.0.0"},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonRolloutInProgress, dcv1.ReasonRolloutInProgress, "1.0.0"},
 		{"mixed tags are a mismatch", []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 1, 1, 1), dep("b", "r/b:1.0.1", 1, 1, 1, 1, 1, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonVersionMismatch, corev1beta1.ReasonVersionMismatch, corev1beta1.VersionMixed},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonVersionMismatch, dcv1.ReasonVersionMismatch, dcv1.VersionMixed},
 		{"digest only", []appsv1.Deployment{dep("a", "r/a@sha256:abc", 1, 1, 1, 1, 1, 1)},
-			corev1beta1.ReasonAllAreasAvailable, corev1beta1.ReasonVersionUnknown, corev1beta1.ReasonVersionUnknown, ""},
+			dcv1.ReasonAllAreasAvailable, dcv1.ReasonVersionUnknown, dcv1.ReasonVersionUnknown, ""},
 		{"one area down", []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 1, 1, 1), dep("b", "r/b:1.0.0", 1, 1, 1, 0, 1, 1)},
-			corev1beta1.ReasonAreaUnavailable, corev1beta1.ReasonRolloutInProgress, corev1beta1.ReasonAreaUnavailable, "1.0.0"},
+			dcv1.ReasonAreaUnavailable, dcv1.ReasonRolloutInProgress, dcv1.ReasonAreaUnavailable, "1.0.0"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			st := computeStatus(inst, withInactiveAreas(inst, c.ds), testObservedVersions(c.ds), time.Unix(1_700_000_000, 0))
 			for typ, want := range map[string]string{
-				corev1beta1.ConditionWorkloadsAvailable: c.available,
-				corev1beta1.ConditionRolloutComplete:    c.rollout,
-				corev1beta1.ConditionReady:              c.ready,
+				dcv1.ConditionWorkloadsAvailable: c.available,
+				dcv1.ConditionRolloutComplete:    c.rollout,
+				dcv1.ConditionReady:              c.ready,
 			} {
 				got := meta.FindStatusCondition(st.Conditions, typ)
 				if got == nil || got.Reason != want {
@@ -158,11 +158,11 @@ func TestInstanceForWorkload(t *testing.T) {
 }
 
 func TestMessagesNameWhatIsWrong(t *testing.T) {
-	inst := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 1}}
+	inst := &dcv1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 1}}
 	inst.Spec.ImageVersion = "1.0.1"
 	msg := func(ds ...appsv1.Deployment) string {
 		status := computeStatus(inst, withInactiveAreas(inst, ds), testObservedVersions(ds), time.Unix(1_700_000_000, 0))
-		return meta.FindStatusCondition(status.Conditions, corev1beta1.ConditionRolloutComplete).Message
+		return meta.FindStatusCondition(status.Conditions, dcv1.ConditionRolloutComplete).Message
 	}
 
 	// A crashed pod after a finished rollout is reported as a loss of availability.

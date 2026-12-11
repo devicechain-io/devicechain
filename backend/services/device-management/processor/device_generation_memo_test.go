@@ -31,13 +31,12 @@ func incarnationReads(rig *resolveRig) int {
 func TestTheIncarnationRowIsReadOncePerDeviceNotPerEvent(t *testing.T) {
 	for _, memoized := range []bool{true, false} {
 		rig := newCountingResolveRig(t, false, nil)
-		require.NoError(t, rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}))
 		if memoized {
 			var iproc InboundEventsProcessor
 			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
 			rig.rez.deviceGeneration = iproc.deviceGeneration
 		} else {
-			rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+			rig.rez.deviceGeneration = withoutScopeVersion(rig.api.EventInDeviceGeneration)
 		}
 		rig.resolve(tempEvent("21"))
 		rig.resetCounters()
@@ -55,7 +54,6 @@ func TestResolveRefusesAWithdrawnDeviceWithAWarmGeneration(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			rig := newCountingResolveRig(t, false, nil)
 			db := rig.db.WithContext(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
 			var iproc InboundEventsProcessor
 			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
 			rig.rez.deviceGeneration = iproc.deviceGeneration
@@ -80,7 +78,7 @@ func TestResolveRefusesAWithdrawnDeviceWithAWarmGeneration(t *testing.T) {
 			if scenario == "eviction lost" {
 				withdraw()
 			}
-			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, string, error) {
 				require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
 				if scenario != "eviction lost" {
 					withdraw()
@@ -115,8 +113,20 @@ func memoDevice(id uint, token string) *model.Device {
 	return d
 }
 
-func alwaysCurrent(context.Context, *model.Device) (bool, error) {
-	return true, nil
+func alwaysCurrent(context.Context, *model.Device) (bool, string, error) {
+	return true, "initial", nil
+}
+
+func (m *deviceGenerationMemo) checkToken(ctx context.Context, d *model.Device, admitted time.Time) (bool, error) {
+	current, _, err := m.check(ctx, d, admitted)
+	return current, err
+}
+
+func withoutScopeVersion(check func(context.Context, *model.Device, time.Time) (bool, error)) deviceGenerationCheck {
+	return func(ctx context.Context, d *model.Device, admitted time.Time) (bool, string, error) {
+		current, err := check(ctx, d, admitted)
+		return current, "", err
+	}
 }
 
 // A settled answer still answers by the event's admission time: a generation opened at T
@@ -129,10 +139,10 @@ func TestTheMemoKeepsTheOpeningNotTheVerdict(t *testing.T) {
 	memo := newDeviceGenerationMemo(reads.read, alwaysCurrent, 16, time.Minute)
 	device := memoDevice(7, "tok")
 	for i := 0; i < 2; i++ {
-		ok, err := memo.check(context.Background(), device, opened.Add(time.Second))
+		ok, err := memo.checkToken(context.Background(), device, opened.Add(time.Second))
 		require.NoError(t, err)
 		require.True(t, ok)
-		ok, err = memo.check(context.Background(), device, opened.Add(-time.Second))
+		ok, err = memo.checkToken(context.Background(), device, opened.Add(-time.Second))
 		require.NoError(t, err)
 		require.False(t, ok, "an admission before the opening is refused from the cache too")
 	}
@@ -150,22 +160,22 @@ func TestTheMemoKeepsOnlySettledAnswersPerTokenAndDevice(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
 
 	for i := 0; i < 2; i++ {
-		ok, err := memo.check(ctx, memoDevice(1, "refused"), now)
+		ok, err := memo.checkToken(ctx, memoDevice(1, "refused"), now)
 		require.NoError(t, err)
 		require.False(t, ok)
 	}
 	require.Equal(t, 2, reads.reads, "a refusal is read every time")
 
 	reads.reads = 0
-	_, _ = memo.check(ctx, memoDevice(1, "open"), now)
-	_, _ = memo.check(ctx, memoDevice(2, "open"), now)
+	_, _ = memo.checkToken(ctx, memoDevice(1, "open"), now)
+	_, _ = memo.checkToken(ctx, memoDevice(2, "open"), now)
 	require.Equal(t, 2, reads.reads, "another device holding the token is another key")
 
 	reads.reads, reads.err = 0, errors.New("store down")
-	_, err := memo.check(ctx, memoDevice(3, "open"), now)
+	_, err := memo.checkToken(ctx, memoDevice(3, "open"), now)
 	require.Error(t, err)
 	reads.err = nil
-	_, err = memo.check(ctx, memoDevice(3, "open"), now)
+	_, err = memo.checkToken(ctx, memoDevice(3, "open"), now)
 	require.NoError(t, err)
 	require.Equal(t, 2, reads.reads, "a failed read is not kept")
 }
@@ -187,7 +197,7 @@ func TestTheMemoSeparatesTenantsAndTokensAndEvictsLocally(t *testing.T) {
 	otherTenant.TenantId = "other"
 	check := func(device *model.Device, want bool) {
 		t.Helper()
-		got, err := memo.check(context.Background(), device, admitted)
+		got, err := memo.checkToken(context.Background(), device, admitted)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}
@@ -211,12 +221,12 @@ func TestTheMemoReadsAgainAfterItsTimeToLive(t *testing.T) {
 	memo := newDeviceGenerationMemo(reads.read, alwaysCurrent, 16, time.Minute)
 	clock := time.Now()
 	memo.now = func() time.Time { return clock }
-	_, _ = memo.check(context.Background(), memoDevice(1, "tok"), clock)
+	_, _ = memo.checkToken(context.Background(), memoDevice(1, "tok"), clock)
 	clock = clock.Add(59 * time.Second)
-	_, _ = memo.check(context.Background(), memoDevice(1, "tok"), clock)
+	_, _ = memo.checkToken(context.Background(), memoDevice(1, "tok"), clock)
 	require.Equal(t, 1, reads.reads)
 	clock = clock.Add(2 * time.Second)
-	_, _ = memo.check(context.Background(), memoDevice(1, "tok"), clock)
+	_, _ = memo.checkToken(context.Background(), memoDevice(1, "tok"), clock)
 	require.Equal(t, 2, reads.reads)
 }
 
@@ -232,12 +242,15 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 	for _, arm := range []string{"check=none", "memo=off", "memo=per-event-read", "memo=shared-reads"} {
 		b.Run(arm, func(b *testing.B) {
 			rig := newBenchResolveRig(b, 0, nil)
-			if err := rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}); err != nil {
-				b.Fatal(err)
-			}
 			switch arm {
+			case "check=none":
+				rig.rez.deviceGeneration = nil
+				rig.ctx = model.WithEventScopeVersion(rig.ctx, "initial")
 			case "memo=off":
-				rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+				rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, string, error) {
+					current, err := rig.api.EventInDeviceGeneration(ctx, device, admitted)
+					return current, "initial", err
+				}
 			case "memo=per-event-read":
 				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration,
 					perEventCurrentRead(rig.api), 0, 0).check
@@ -262,13 +275,13 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 }
 
 // perEventCurrentRead is v1.12's check: its own statement for every event.
-func perEventCurrentRead(api *model.Api) func(context.Context, *model.Device) (bool, error) {
-	return func(ctx context.Context, d *model.Device) (bool, error) {
+func perEventCurrentRead(api *model.Api) func(context.Context, *model.Device) (bool, string, error) {
+	return func(ctx context.Context, d *model.Device) (bool, string, error) {
 		tokens, err := api.CurrentDeviceTokens(ctx, d.TenantId, []uint{d.ID})
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		held, ok := tokens[d.ID]
-		return ok && held == d.Token, nil
+		return ok && held.Token == d.Token, held.ScopeVersion, nil
 	}
 }
