@@ -120,7 +120,7 @@ func TestEffectPermitPostgresContention(t *testing.T) {
 	require.Equal(t, permitReserved, rows[0].State)
 	require.Equal(t, competing.EffectID, rows[1].EffectID)
 	require.Equal(t, permitContended, rows[1].State)
-	require.NoError(t, store.release(ctx, *winner.Lease, permitEvidence{permitUnexposed, "abandoned before consume"}))
+	require.NoError(t, store.release(ctx, *winner.Lease, permitEvidence{Kind: permitUnexposed, Lease: *winner.Lease, Reference: "abandoned before consume"}))
 	replay, err := store.acquire(ctx, competing, "worker-e")
 	require.ErrorAs(t, err, new(*permitContention), "contention replays after the device becomes free")
 	require.True(t, replay.Replay)
@@ -153,7 +153,7 @@ func TestEffectPermitPostgresRecovery(t *testing.T) {
 	require.ErrorIs(t, err, errPermitRequestChanged)
 	_, err = store.recover(ctx, lease, "worker-c", permitEvidence{})
 	require.ErrorIs(t, err, errPermitEvidence)
-	unexposed := permitEvidence{permitUnexposed, "consume never committed"}
+	unexposed := permitEvidence{Kind: permitUnexposed, Lease: lease, Reference: "consume never committed"}
 	next, err := store.recover(ctx, lease, "worker-c", unexposed)
 	require.NoError(t, err)
 	require.NotEqual(t, lease.Generation, next.Generation)
@@ -166,7 +166,8 @@ func TestEffectPermitPostgresRecovery(t *testing.T) {
 	require.ErrorIs(t, store.consume(ctx, stale), errPermitOwner)
 	require.ErrorIs(t, store.release(ctx, stale, unexposed), errPermitOwner)
 	require.NoError(t, store.consume(ctx, next))
-	require.ErrorIs(t, store.consume(ctx, next), errPermitState, "consume cannot reissue permission to hand off")
+	require.ErrorIs(t, store.consume(ctx, next), errPermitState)
+	unexposed.Lease = next
 
 	// A newly initialized manager has a different pool and no process-local permit state.
 	restarted := permitStore{newPostgresRdbManager(t)}
@@ -175,11 +176,16 @@ func TestEffectPermitPostgresRecovery(t *testing.T) {
 	_, err = restarted.recover(ctx, next, "worker-d", unexposed)
 	require.ErrorIs(t, err, errPermitState, "possible exposure is durable across restart and time")
 	require.ErrorIs(t, restarted.release(ctx, next, unexposed), errPermitState)
-	require.ErrorIs(t, restarted.release(ctx, next, permitEvidence{permitDeviceResult, ""}), errPermitEvidence)
+	require.ErrorIs(t, restarted.release(ctx, next, permitEvidence{Kind: permitDeviceResult, Lease: next}), errPermitEvidence)
 	contender := req
 	contender.EffectID = "effect-while-exposed"
 	_, err = restarted.acquire(ctx, contender, "worker-d")
 	require.ErrorAs(t, err, new(*permitContention))
+	var nextAttempt string
+	require.NoError(t, store.handoff(ctx, next, func(_ context.Context, attempt string) error {
+		nextAttempt = attempt
+		return nil
+	}))
 	// A legacy write can rename a live device. It cannot reopen exclusion for
 	// the same stable row or let an old incarnation consume anything further.
 	require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ?", req.Device.ID).
@@ -189,7 +195,10 @@ func TestEffectPermitPostgresRecovery(t *testing.T) {
 	contender.EffectID = "effect-renamed-while-exposed"
 	_, err = restarted.acquire(ctx, contender, "worker-d")
 	require.ErrorAs(t, err, new(*permitContention), "a token change leaves the stable device key occupied")
-	require.NoError(t, restarted.release(ctx, next, permitEvidence{permitDeviceResult, "device acknowledged completion"}))
+	// A result that does not echo this attempt's reference (a delayed result from
+	// an earlier attempt, attributed to this lease) releases nothing.
+	require.ErrorIs(t, restarted.release(ctx, next, permitEvidence{Kind: permitDeviceResult, Lease: next, Reference: "device acknowledged completion"}), errPermitEvidence)
+	require.NoError(t, restarted.release(ctx, next, permitEvidence{Kind: permitDeviceResult, Lease: next, Reference: nextAttempt}))
 	contender.EffectID = "effect-after-resolution"
 	result, err = restarted.acquire(ctx, contender, "worker-d")
 	require.NoError(t, err)
@@ -249,6 +258,127 @@ func TestEffectPermitPostgresConcurrentConsumeSucceedsOnce(t *testing.T) {
 	require.ErrorIs(t, attributeAwait(t, secondDone), errPermitState, "only the first consume may authorize handoff")
 }
 
+func TestEffectPermitPostgresHandoffFence(t *testing.T) {
+	api, ctx, req := permitFixture(t)
+	store := permitStore{api.RDB}
+	other := permitStore{newPostgresRdbManager(t)}
+	grant, err := store.acquire(ctx, req, "worker")
+	require.NoError(t, err)
+	require.NotNil(t, grant.Lease)
+	lease := *grant.Lease
+	require.NoError(t, store.consume(ctx, lease))
+	fenced := permitEvidence{Kind: permitFencedDelivery, Lease: lease, Reference: "canceled before handoff"}
+	result := permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: "device result"}
+	require.ErrorIs(t, other.release(ctx, lease, result), errPermitState)
+	foreign := fenced
+	foreign.Lease.EffectID = "other-effect"
+	require.ErrorIs(t, other.release(ctx, lease, foreign), errPermitEvidence)
+	foreign = fenced
+	foreign.Lease.Generation++
+	require.ErrorIs(t, other.release(ctx, lease, foreign), errPermitEvidence)
+	require.NoError(t, other.release(ctx, lease, fenced))
+	second := req
+	second.EffectID = "second-effect"
+	grant, err = other.acquire(ctx, second, "second-worker")
+	require.NoError(t, err)
+	require.NotNil(t, grant.Lease)
+	unexpected := func(context.Context, string) error {
+		t.Error("a fenced or duplicate worker entered handoff")
+		return nil
+	}
+	require.ErrorIs(t, store.handoff(ctx, lease, unexpected), errPermitState)
+
+	lease = *grant.Lease
+	require.NoError(t, other.consume(ctx, lease))
+	fenced.Lease, result.Lease = lease, lease
+	started, resume := make(chan struct{}), make(chan struct{})
+	handoffCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- other.handoff(handoffCtx, lease, func(ctx context.Context, attempt string) error {
+			result.Reference = attempt
+			close(started)
+			select {
+			case <-resume:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	attributeAwait(t, started)
+	require.ErrorIs(t, store.release(ctx, lease, fenced), errPermitState)
+	require.ErrorIs(t, store.release(ctx, lease, result), errPermitState)
+	require.ErrorIs(t, store.handoff(ctx, lease, unexpected), errPermitState)
+	third := req
+	third.EffectID = "effect-during-handoff"
+	_, err = store.acquire(ctx, third, "third-worker")
+	require.ErrorAs(t, err, new(*permitContention))
+	close(resume)
+	require.NoError(t, attributeAwait(t, done))
+	require.ErrorIs(t, store.release(ctx, lease, fenced), errPermitState)
+	require.NoError(t, store.release(ctx, lease, result))
+	third.EffectID = "effect-after-handoff"
+	grant, err = store.acquire(ctx, third, "third-worker")
+	require.NoError(t, err)
+	require.NotNil(t, grant.Lease)
+}
+
+func TestEffectPermitPostgresReplayAfterDeviceChange(t *testing.T) {
+	for _, operation := range []string{"delete", "rename"} {
+		t.Run(operation, func(t *testing.T) {
+			api, ctx, req := permitFixture(t)
+			store := permitStore{api.RDB}
+			retry := permitStore{newPostgresRdbManager(t)}
+			retryCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			beforeDeviceLock, proceed := make(chan struct{}), make(chan struct{})
+			// The retry reaches this callback only after its first receipt query
+			// missed the uncommitted insert in the other PostgreSQL session.
+			require.NoError(t, retry.rdb.Database.Callback().Query().Before("gorm:query").Register("test:before_permit_device_lock", func(tx *gorm.DB) {
+				if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "Device" {
+					return
+				}
+				close(beforeDeviceLock)
+				select {
+				case <-proceed:
+				case <-retryCtx.Done():
+					_ = tx.AddError(retryCtx.Err())
+				}
+			}))
+			type attempt struct {
+				result permitResult
+				err    error
+			}
+			done := make(chan attempt, 1)
+			require.NoError(t, store.transaction(ctx, req.Scope, func(tx *gorm.DB) error {
+				grant, err := acquirePermitOn(tx, req, "original-worker")
+				require.NoError(t, err)
+				require.NotNil(t, grant.Lease)
+				go func() {
+					result, err := retry.acquire(retryCtx, req, "retry-worker")
+					done <- attempt{result, err}
+				}()
+				attributeAwait(t, beforeDeviceLock)
+				return nil
+			}))
+			if operation == "delete" {
+				deleted, err := api.DeleteDevice(ctx, req.Device.Token)
+				require.NoError(t, err)
+				require.True(t, deleted)
+			} else {
+				require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ?", req.Device.ID).
+					UpdateColumn("token", "renamed").Error)
+			}
+			close(proceed)
+			got := attributeAwait(t, done)
+			require.NoError(t, got.err)
+			require.Equal(t, permitResult{EffectID: req.EffectID, Decision: permitGranted, Replay: true}, got.result)
+		})
+	}
+}
+
 func TestEffectPermitPostgresEffectIdentityRace(t *testing.T) {
 	api, ctx, req := permitFixture(t)
 	other, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "other", DeviceTypeToken: "sensor"})
@@ -302,6 +432,7 @@ func TestEffectPermitPostgresIdentityStorageAndPurge(t *testing.T) {
 	}
 	for range 2 {
 		require.NoError(t, schema.NewEffectPermitsSchema().Migrate(api.RDB.DB(ctx)))
+		require.NoError(t, schema.NewEffectPermitHandoffSchema().Migrate(api.RDB.DB(ctx)))
 	}
 	missing := errors.New("checked missing storage")
 	err := store.transaction(ctx, req.Scope, func(tx *gorm.DB) error {
