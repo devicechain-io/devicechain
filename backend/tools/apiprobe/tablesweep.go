@@ -369,6 +369,10 @@ var tableSweepExemptions = map[string]string{
 		"making another. The seed leaves no key with two live rows, so there is nothing to collapse and it is empty; " +
 		"device-management's drain removes each row once the key's group membership and configuration are " +
 		"repaired, so a row that stays means that repair is failing, which is a finding this bucket should report.",
+	"device-management.effect_permits": "the automation-to-device effect permit receipts. Nothing in the served " +
+		"path reserves a permit yet: automation delivery is gated off and only tests call the primitive, so no " +
+		"API request can write a row and empty is the only state an instance can be in. A row here means " +
+		"something reserved a device permit, which this release has no caller to do.",
 	"device-management.agent_effect_outboxes": "the agent-execution outbox: a row lives from the commit of an " +
 		"approved agent proposal's execution until the effect relay has published its event and the broker " +
 		"has acknowledged it. Only an executed agent proposal writes one and the seed proposes nothing " +

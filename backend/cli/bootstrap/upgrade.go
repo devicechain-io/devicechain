@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 // UpgradeOptions drives an instance upgrade. It reuses Options for the instance,
@@ -856,24 +857,74 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		return nil
 	}
 
-	inst, err := readInstanceCR(ctx, dyn, instance)
+	// Every conflict needs a fresh read for both the carried fields and the
+	// resourceVersion. Reusing either would retry a stale declaration.
+	var wrote bool
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var err error
+		wrote, err = recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
+		return err
+	})
+	if err != nil || !wrote || (!st.MqttFailClosedChange && !st.MqttDeviceUplinksChange) {
+		return err
+	}
+	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
+	back, err := readInstanceCR(ctx, dyn, instance)
 	if err != nil {
 		return err
+	}
+	if back == nil {
+		return nil
+	}
+	if st.MqttFailClosedChange {
+		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
+			return err
+		}
+	}
+	if st.MqttDeviceUplinksChange {
+		return verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks)
+	}
+	return nil
+}
+
+func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instance string, st *State, phase string) (bool, error) {
+	inst, raw, err := readInstanceCRObject(ctx, dyn, instance)
+	if err != nil {
+		return false, err
 	}
 	if inst == nil {
 		// hydrateUpgradeState already refused a missing declaration, so reaching
 		// here means it was deleted between that read and this one. Saying so beats
 		// a nil dereference, and beats recreating a declaration somebody just removed.
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"the declaration for instance %q disappeared while this upgrade was starting, "+
 				"so the version it is moving to cannot be recorded. Nothing has been applied; "+
 				"re-run to start from a clean read", instance)
 	}
+	if st.InstanceUID != "" && string(inst.UID) != st.InstanceUID {
+		return false, fmt.Errorf("the declaration for instance %q was replaced while this upgrade was starting; re-run to start from a clean read", instance)
+	}
 
 	if err := checkRecoveryDeclaration(inst, false); err != nil {
-		return err
+		return false, err
 	}
-	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
+	// Re-derive what this run changes from THIS read, never from the hydration-time plan: a
+	// retry after a conflict must keep what the concurrent writer changed. An image flag
+	// the run was not given means "stay", so the fresh declaration's image stays; an area
+	// change is applied as a delta (add or remove the one area) on the fresh list.
+	if st.ImageRegistryFromDeclaration {
+		st.ImageRegistry = inst.Spec.ImageRegistry
+	}
+	if st.ImageVersionFromDeclaration {
+		st.ImageVersion = inst.Spec.ImageVersion
+	}
+	var freshAreas []string
+	areasMove := false
+	if st.AreaChange != nil {
+		freshAreas = applyAreaDelta(inst.Spec.ExtraFunctionalAreas, st.AreaChange)
+		areasMove = !slices.Equal(inst.Spec.ExtraFunctionalAreas, freshAreas)
+		st.EnableAreas = freshAreas
+	}
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
 		!(st.MqttDeviceUplinksChange && !sameBoolPtr(inst.Spec.MQTTDeviceUplinks, st.MqttDeviceUplinks)) &&
 		!(st.MqttFailClosedChange && !sameBoolPtr(inst.Spec.MQTTFailClosed, st.MqttFailClosed)) &&
@@ -883,7 +934,7 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		// Already says what this run is about to do. Writing anyway would bump the
 		// provenance annotations on every no-op re-apply, which makes
 		// `last-applied-at` useless for the question it exists to answer.
-		return nil
+		return false, nil
 	}
 
 	spec := inst.Spec
@@ -898,7 +949,7 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	// 🔴 ONLY UNDER enable-area. A plain upgrade leaves the field as it read it, so no
 	// State that failed to carry the delta across can write an instance's areas away.
 	if areasMove {
-		spec.ExtraFunctionalAreas = append([]string(nil), st.EnableAreas...)
+		spec.ExtraFunctionalAreas = append([]string(nil), freshAreas...)
 	}
 	// 🔴 THE FAIL-CLOSED CHOICE IS WRITTEN WITH THE VERSION, BEFORE THE MOVE, for the reason the
 	// area delta is: a run that dies half-way leaves the choice declared and the flagless re-run
@@ -923,35 +974,17 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	if st.BrokerMaxConnectionsChange {
 		spec.BrokerMaxConnections = int32(st.BrokerMaxConnections)
 	}
-	// 🔴 Upgrading, AND THE VALUE IS THE DEFECT THIS LINE FIXES. writeInstanceCR
-	// stamped Bootstrapping on every write, so every instance that had ever been
-	// upgraded declared a bootstrap in progress from then on — a phase that is not
-	// merely imprecise but names the wrong VERB, which is the one thing a reader
-	// uses it for. See finishUpgradePhase for the other half: a phase that is only
-	// ever entered is a phase that is never left.
-	if err := writeInstanceCR(ctx, dyn, instance, spec, st.DcctlVersion, dcv1beta1.PhaseUpgrading); err != nil {
-		return err
+	if err := ValidateInstanceSpec(spec); err != nil {
+		return false, err
 	}
-	if !st.MqttFailClosedChange && !st.MqttDeviceUplinksChange {
-		return nil
+	if unknown := unknownDeclarationFields(raw); len(unknown) > 0 {
+		return false, errDeclarationFromNewerDcctl(instance, unknown)
 	}
-	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
-	back, err := readInstanceCR(ctx, dyn, instance)
-	if err != nil {
-		return err
+	if inst.ResourceVersion == "" {
+		return false, fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
 	}
-	if back == nil {
-		return nil
-	}
-	if st.MqttFailClosedChange {
-		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
-			return err
-		}
-	}
-	if st.MqttDeviceUplinksChange {
-		return verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks)
-	}
-	return nil
+	err = writeValidatedInstanceDecl(ctx, dyn, instance, inst, spec, st.DcctlVersion, phase, markCarried)
+	return err == nil, err
 }
 
 // finishUpgradePhase records how this upgrade ENDED on the declaration, and gives
@@ -1317,3 +1350,22 @@ var (
 // because the servers' StatefulSet is gone (deleted to grow its volume): the renewal skipped the
 // restart, and the published date means "the Secret's certificate, once the broker serves it".
 func brokerExpiryUnverified(st *State) bool { return len(st.OrphanedClaims) > 0 }
+
+// applyAreaDelta applies one area change to the areas a declaration carries now: the areas it adds
+// are appended when missing, and the area it removes is taken out. Everything else the fresh
+// declaration lists is kept, in its order.
+func applyAreaDelta(current []string, c *AreaChange) []string {
+	out := make([]string, 0, len(current)+len(c.Added))
+	for _, a := range current {
+		if c.Removed != "" && a == c.Removed {
+			continue
+		}
+		out = append(out, a)
+	}
+	for _, a := range c.Added {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}

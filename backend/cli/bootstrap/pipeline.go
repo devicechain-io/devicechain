@@ -340,6 +340,10 @@ type State struct {
 	// pipelines assembled by anything but the bootstrap command, where writing a
 	// minted Secret is refused rather than done without an owner.
 	InstanceUID string
+	// ImageRegistryFromDeclaration and ImageVersionFromDeclaration say the run was given no
+	// image flag for that half, so a write keeps the image the declaration has when it writes.
+	ImageRegistryFromDeclaration bool
+	ImageVersionFromDeclaration  bool
 	// Credentials are the values this run settled — minted where the instance is
 	// new, read back where it is already running on one. Settled by the render step
 	// and written by the infrastructure step, which is the only ordering in which

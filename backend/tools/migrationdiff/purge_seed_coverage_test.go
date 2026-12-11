@@ -46,6 +46,7 @@ func tenantRowCounts() []seededLocation {
 		{"device-management.area_types", `"device-management".area_types`, "tenant_id = ?", 1},
 		{"device-management.areas", `"device-management".areas`, "tenant_id = ?", 1},
 		{"device-management.devices", `"device-management".devices`, "tenant_id = ?", 1},
+		{"device-management.effect_permits", `"device-management".effect_permits`, "tenant_id = ?", 1},
 		{"device-management.device_token_tombstones", `"device-management".device_token_tombstones`, "tenant_id = ?", 1},
 		{"device-management.device_token_incarnations", `"device-management".device_token_incarnations`, "tenant_id = ?", 2},
 		{"device-management.device_certificate_resets", `"device-management".device_certificate_resets`, "tenant_id = ?", 1},

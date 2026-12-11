@@ -318,6 +318,9 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				ans.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: observed}
 				expect(t, evaluate(env, stepRequest(), ans, now), Hold, CodeAuthorityUnavailable)
+				withCount := ans
+				withCount.EligibleApprovers = intp(1)
+				expect(t, evaluate(env, stepRequest(), withCount, now), Hold, CodeConditionStale)
 			})
 		}
 	})
@@ -339,6 +342,7 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 		{"not marked self-approved", func(e *Envelope) { e.Approvals[0].SelfApproved = false }, intp(1), Refuse, CodeNotApproved},
 		{"self rule NEVER", func(e *Envelope) { e.Terms.Approvers.SelfRule = SelfNever }, intp(1), Refuse, CodeNotApproved},
 		{"the approver's sign-in lapsed", func(e *Envelope) {}, intp(1), Refuse, CodeAuthorityRevoked},
+		{"the approver's sign-in lapsed and the eligible count did not answer", func(e *Envelope) {}, nil, Refuse, CodeAuthorityRevoked},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
