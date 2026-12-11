@@ -155,7 +155,7 @@ def observation(result, test, log):
     }
 
 
-def validate_report(report, major, image_id, commit, plants, fields=None):
+def validate_report(report, major, image_id, commit, plants, fields=None, prefix=PREFIX):
     fields = FIELDS if fields is None else fields
     if (
         report["version"] != 1
@@ -174,7 +174,7 @@ def validate_report(report, major, image_id, commit, plants, fields=None):
         name = pair["plant"]
         clean, planted = pair["clean"], pair["planted"]
         if (
-            pair["test"] != PREFIX + plants[name][0]
+            pair["test"] != prefix + plants[name][0]
             or clean["result"] != "pass"
             or clean["exit_code"] != 0
             or clean["assertion_failure"]
@@ -201,7 +201,7 @@ def validate_report(report, major, image_id, commit, plants, fields=None):
             raise ValueError(f"{name}: the plant broke a field other than {fields[name]}")
 
 
-def run_controls(output, major, image_id):
+def run_controls(output, major, image_id, *, prefix=PREFIX, plants=PLANTS, fields=None):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     # The report names a commit, so the tree that is built and mutated must be that commit.
     dirty = subprocess.check_output(
@@ -211,12 +211,12 @@ def run_controls(output, major, image_id):
     output.mkdir(parents=True, exist_ok=True)
     report = {"version": 1, "commit": commit, "postgres_major": major, "image_id": image_id, "pairs": []}
     try:
-        clean = run_tests(output, "clean.jsonl", "^" + PREFIX)
+        clean = run_tests(output, "clean.jsonl", "^" + prefix)
         if clean[0] != 0:
-            raise ValueError("clean F6-S suite failed; see clean.jsonl")
+            raise ValueError(f"clean {prefix} suite failed; see clean.jsonl")
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
-            for name, (test, file, old, new) in PLANTS.items():
+            for name, (test, file, old, new) in plants.items():
                 source = MODULE / "model" / file
                 original = source.read_text(encoding="utf-8")
                 if original.count(old) != 1:
@@ -225,7 +225,7 @@ def run_controls(output, major, image_id):
                 patched.write_text(original.replace(old, new, 1), encoding="utf-8")
                 overlay = scratch / "overlay.json"
                 overlay.write_text(json.dumps({"Replace": {str(source): str(patched)}}), encoding="utf-8")
-                full_test = PREFIX + test
+                full_test = prefix + test
                 log = name + ".jsonl"
                 plant = run_tests(output, log, "^" + full_test + "$", overlay)
                 report["pairs"].append({
@@ -236,8 +236,9 @@ def run_controls(output, major, image_id):
                 })
     finally:
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    validate_report(report, major, image_id, commit, PLANTS)
-    for name in PLANTS:
+    validate_report(report, major, image_id, commit, plants, fields, prefix)
+    print(f"{prefix} clean PASS at {commit} on PG{major} ({image_id})")
+    for name in plants:
         print(f"KILLED {name}")
 
 
