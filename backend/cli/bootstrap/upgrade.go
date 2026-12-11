@@ -16,6 +16,7 @@ import (
 	apply "github.com/devicechain-io/dc-k8s/apply"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/fatih/color"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -172,6 +173,12 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	dyn, _, typed, err := kubeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
+	}
+	if !opts.areaChangeRequested() {
+		// A missing endpoint otherwise looks like a missing declaration during hydration.
+		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
+			return err
+		}
 	}
 
 	// READ THE INSTANCE BEFORE DECIDING ANYTHING, INCLUDING UNDER --dry-run.
@@ -335,12 +342,23 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	var upgradeClaim *Claim
 	if !opts.DryRun {
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
-			return requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding))
+			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			if opts.areaChangeRequested() {
+				return nil
+			}
+			ns, err := operator.Namespace()
+			if err != nil {
+				return fmt.Errorf("resolving the operator namespace for Instance storage preflight: %w", err)
+			}
+			return preflightInstanceStorage(ctx, dyn, typed, ns, false)
 		})
 		if err != nil {
 			return err
 		}
 		upgradeClaim = c
+		st.Claim = c
 	}
 
 	// 🔴 THE DECLARATION IS UPDATED BEFORE ANYTHING MOVES, AND BOTH HALVES OF THAT
@@ -373,7 +391,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// The run's own error goes in and the command's comes out: finishUpgradePhase does
 	// the merge, so the one line here that is not reachable by a test is an assignment.
 	defer func() {
-		err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+		if upgradeClaim != nil {
+			err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+		}
 	}()
 
 	if opts.DryRun {
@@ -381,6 +401,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return nil
 	}
 
+	if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
+		return err
+	}
 	// 🔴 TURNING ENVELOPES ON IS RECORDED BEFORE THE MOVE that turns them on, so a run that dies
 	// half-way still leaves the record that the instance may hold some. See envelopedowngrade.go.
 	if overlayEnvelopesOn(st.ValuesOverlay) {
@@ -457,6 +480,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// broker in the infrastructure apply below regardless.
 	// The broker's pods as they are now, so the leadership step runs only if they were replaced.
 	brokerBefore := brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))
+	if err := stillHoldsTheCluster(ctx, st, "preparing the broker certificate"); err != nil {
+		return err
+	}
 	doing("checking the broker's certificate")
 	restarted, err := renewBrokerCertificate(ctx, typed, st)
 	if err != nil {
@@ -479,6 +505,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// pessimistic date stays (TestTheExpiryIsPublishedOnlyAfterTheBrokerRestartIsWaitedOn).
 	// Published whether or not anything was renewed, so an instance bootstrapped before the
 	// date existed gets it on its first upgrade.
+	if err := stillHoldsTheCluster(ctx, st, "publishing upgrade maintenance changes"); err != nil {
+		return err
+	}
 	if st.AlertRouting.Given() {
 		doing("changing where alerts are sent")
 		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st.AlertRouting); aerr != nil {
@@ -520,6 +549,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// event store's restart can overlap each other; both are waited on before the
 	// services move.
 	if infra != nil {
+		if err := stillHoldsTheCluster(ctx, st, "applying the instance infrastructure"); err != nil {
+			return err
+		}
 		if err := runStreamed("Applying the instance's message broker and event store", "infrastructure", func() error {
 			return applyUpgradeInfra(ctx, st, infra, clusterInfraWaits(st, typed, dyn))
 		}); err != nil {
@@ -529,6 +561,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 
 	// Grown before the release, shrunk once its services have rolled over, then the broker's
 	// callout encryption, and only then the Gateway's certificate gate: see upgradeRollout.
+	if err := stillHoldsTheCluster(ctx, st, "applying the instance release"); err != nil {
+		return err
+	}
 	if err := upgradeRollout(ctx, st, func() error {
 		if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {
 			return helmInstall(ctx, st)
@@ -557,6 +592,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		// reconnects this causes are the broker's ordinary rolling restart: the responder reads both
 		// forms throughout. See upgradexkey.go.
 		if infra != nil && xkeyPending(st) {
+			if err := stillHoldsTheCluster(ctx, st, "enabling callout encryption"); err != nil {
+				return err
+			}
 			return enableCalloutEncryption(ctx, st, typed, dyn)
 		}
 		return nil
@@ -574,6 +612,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// and everything it holds still in place; the re-run, once the cause is dealt with, finishes.
 	var removalActions []string
 	if st.AreaChange.Disabling() {
+		if err := stillHoldsTheCluster(ctx, st, "removing disabled area resources"); err != nil {
+			return err
+		}
 		doing(fmt.Sprintf("removing what %s left outside the release", st.AreaChange.Removed))
 		acts, cerr := cleanupDisabledArea(ctx, typed, st)
 		removalActions = acts
@@ -587,6 +628,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// server restarted last leading nothing, which costs latency on every upgrade that rolls the
 	// broker. Warns and never fails: see brokerbalance.go.
 	if !st.DryRun && brokerRolled(brokerBefore, brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))) {
+		if err := stillHoldsTheCluster(ctx, st, "rebalancing broker leadership"); err != nil {
+			return err
+		}
 		runBrokerRebalance(ctx, st, typed)
 	}
 
@@ -594,9 +638,18 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// moment each hot stream's newest sequence is the mark every envelope sits at or below. A
 	// run that died before here leaves none, and the next run records one (a later mark is safe).
 	if !st.DryRun && !overlayEnvelopesOn(st.ValuesOverlay) {
+		if err := stillHoldsTheCluster(ctx, st, "recording envelope stream boundaries"); err != nil {
+			return err
+		}
 		if err := settleEnvelopeMarks(ctx, dyn, st); err != nil {
 			return err
 		}
+	}
+
+	err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, nil)
+	upgradeClaim = nil
+	if err != nil {
+		return err
 	}
 
 	if st.AreaChange.Disabling() {
@@ -1008,13 +1061,16 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	defer cancel()
 
 	var err error
+	if claim != nil {
+		defer claim.Release(cleanup)
+		if err := claim.ConfirmHeld(cleanup); err != nil {
+			return errors.Join(runErr, fmt.Errorf("stopping before recording the upgrade outcome: %w", err))
+		}
+	}
 	// A rehearsal recorded no Upgrading (recordUpgradedVersion returns early under
 	// --dry-run), so it has nothing to close out and must write nothing.
 	if !st.DryRun {
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
-	}
-	if claim != nil {
-		claim.Release(cleanup)
 	}
 	if runErr != nil {
 		return runErr
@@ -1312,10 +1368,12 @@ func takeUpgradeClaim(ctx context.Context, kubeContext, instance string, recheck
 			"that is still alive keeps renewing and cannot be reclaimed: stop that process first", err)
 	}
 	if err := recheck(ctx); err != nil {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		claim.Release(release)
+		giveBackUpgradeClaim(ctx, claim)
 		return nil, err
+	}
+	if err := claim.ConfirmHeld(ctx); err != nil {
+		giveBackUpgradeClaim(ctx, claim)
+		return nil, fmt.Errorf("stopping before writing the upgrade declaration: %w", err)
 	}
 	return claim, nil
 }

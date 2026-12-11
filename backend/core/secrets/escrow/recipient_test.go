@@ -120,6 +120,30 @@ func TestRecipientSealRefusesMalformedInputs(t *testing.T) {
 	}
 }
 
+func TestRecipientSealRejectsNonCanonicalBase64URL(t *testing.T) {
+	rootKey := testKey()
+	owner, recipient, binding, canonical := sealForTest(t, rootKey, "prod")
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := len(recipient) - 1
+	// A 32-byte key leaves two unused bits in the final base64url character.
+	variant := recipient[:last] + string(alphabet[strings.IndexByte(alphabet, recipient[last])|1])
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(variant, recipientKeyPrefix))
+	if err != nil || !bytes.Equal(decoded, owner.PublicKey().Bytes()) {
+		t.Fatalf("variant must decode to the same public key with lax decoding, got %v", err)
+	}
+	if sealed, err := SealForRecipient(rootKey, variant, binding); err == nil || sealed != nil {
+		t.Fatal("sealed to a recipient with nonzero base64url padding bits")
+	}
+	key, err := OpenForRecipient(canonical, owner, binding, Fingerprint(rootKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zero(key)
+	if !bytes.Equal(key, rootKey) {
+		t.Fatal("canonical recipient returned the wrong root key")
+	}
+}
+
 func TestRecipientOpenAuthenticatesOwnerAndOperation(t *testing.T) {
 	owner, _, binding, sealed := sealForTest(t, testKey(), "prod")
 	other, _, err := GenerateRecipientKey()
@@ -256,6 +280,15 @@ func TestRecipientSealRefusesANoncanonicalRecipientKey(t *testing.T) {
 	edge := append([]byte{0xec}, append(bytes.Repeat([]byte{0xff}, recipientKeySize-2), 0x7f)...)
 	if !canonicalX25519(edge) {
 		t.Fatal("p - 1 is canonical")
+	}
+}
+
+func TestParseRecipientKeyRejectsFieldModulus(t *testing.T) {
+	modulus := bytes.Repeat([]byte{0xff}, recipientKeySize)
+	modulus[0], modulus[recipientKeySize-1] = 0xed, 0x7f
+	key, err := parseRecipientKey(recipientKeyPrefix + base64.RawURLEncoding.EncodeToString(modulus))
+	if key != nil || err == nil || err.Error() != "escrow: recipient key is not a canonical X25519 encoding" {
+		t.Fatalf("parsing the field modulus: got key %v, error %v; want a canonical-encoding error and no key", key, err)
 	}
 }
 

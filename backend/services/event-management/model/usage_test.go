@@ -77,10 +77,12 @@ func TestAnHourIsSettledOnlyAfterItsWindow(t *testing.T) {
 type usageSnapshotPool struct {
 	*sql.DB
 	options *sql.TxOptions
+	begins  int
 }
 
 func (p *usageSnapshotPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	p.options = opts
+	p.begins++
 	return p.DB.BeginTx(ctx, opts)
 }
 
@@ -121,7 +123,7 @@ func TestTenantEventUsageSnapshot(t *testing.T) {
 					mock.ExpectRollback()
 					break
 				}
-				ledger.WillReturnRows(sqlmock.NewRows([]string{"day", "hours"}).AddRow(day, usageFullDay))
+				ledger.WillReturnRows(sqlmock.NewRows([]string{"day", "hours"}).AddRow(day, usageFullDay&^(1<<23)))
 				commit := mock.ExpectCommit()
 				if stage == "commit" {
 					commit.WillReturnError(readErr)
@@ -131,12 +133,13 @@ func TestTenantEventUsageSnapshot(t *testing.T) {
 			got, err := api.TenantEventUsage(t.Context(), "acme", day, day)
 			if stage == "success" {
 				require.NoError(t, err)
-				require.Equal(t, []TenantEventUsageDay{{TenantId: "acme", Day: day, EventsIngested: 3, Complete: true}}, got)
+				require.Equal(t, []TenantEventUsageDay{{TenantId: "acme", Day: day, EventsIngested: 3}}, got)
 			} else {
 				require.ErrorIs(t, err, readErr)
 				require.Nil(t, got)
 			}
 			require.Equal(t, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, pool.options)
+			require.Equal(t, 1, pool.begins, "live usage must not open a second snapshot for dormant certificates")
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

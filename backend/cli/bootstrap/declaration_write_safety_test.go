@@ -231,9 +231,13 @@ func TestUpgradeTakesTheClaimBeforeItsFirstDeclarationWrite(t *testing.T) {
 	s := string(src)
 	start := strings.Index(s, "func Upgrade(")
 	claim := strings.Index(s[start:], "takeUpgradeClaim(ctx, kubeContext")
+	preflight := strings.Index(s[start:], "return preflightInstanceStorage(ctx, dyn, typed, ns, false)")
 	write := strings.Index(s[start:], "recordUpgradedVersion(ctx, dyn, opts.Instance, st)")
 	if claim < 0 || write < 0 || claim > write {
 		t.Fatalf("Upgrade does not take the claim before it records the upgraded version (claim at %d, write at %d)", claim, write)
+	}
+	if preflight < claim || preflight > write {
+		t.Fatalf("Upgrade must preflight Instance storage under the claim before the declaration write")
 	}
 	if strings.Contains(s, "continuing with the upgrade anyway") {
 		t.Fatal("the upgrade still announces a lock it could not take and carries on")

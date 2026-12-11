@@ -184,6 +184,30 @@ security' "$tmp/files-right" || true)"
   out="$(prep "$lts_on" 8 "$conflicting" critical || true)"
   want "a conflicting cherry-pick is reported, not forced" "status=conflict" "$out"
   wantnot "...and no stray branch listing" "backport/pr-8" "$(gc branch --list 'backport/pr-8*')"
+
+  gc checkout -q main
+  gc checkout -q -b merge-fix
+  printf 'merged fix\n' >"$tmp/r/h"
+  gc add h
+  gc commit -q -m "fix: merge-only path"
+  gc checkout -q main
+  gc merge -q --no-ff -m "merge the fix" merge-fix
+  local merged backport_branch=backport/pr-14-to-release-1.2-lts
+  merged="$(gc rev-parse HEAD)"
+  gc diff --name-only "$merged^1" "$merged" >"$tmp/merge-files"
+  out="$(prep "$lts_on" 14 "$merged" security "$tmp/merge-files" || true)"
+  want "two-parent merge picks against parent one" "status=ready" "$out"
+  if [[ "$out" == *"status=ready"* ]]; then
+    local merge_diff
+    merge_diff="$(gc diff "$merged^1" "$merged")"
+    if [[ "$(gc rev-parse "$backport_branch^")" != "$(gc rev-parse release-1.2-lts)" ||
+          "$(gc diff "$backport_branch^" "$backport_branch")" != "$merge_diff" ]]; then
+      echo "FAIL merge backport must apply the first-parent diff on the LTS base" >&2
+      fails=$((fails + 1))
+    fi
+    want "merge backport records provenance" "(cherry picked from commit $merged)" "$(gc log -1 --format=%B "$backport_branch")"
+  fi
+
   gc branch -q -f release-1.2-lts "$clean" 2>/dev/null || true
   out="$(prep "$lts_on" 9 "$clean" security || true)"
   want "a commit already on the LTS branch is already" "status=already" "$out"

@@ -390,6 +390,48 @@ func sealUsageDay(t *testing.T, api *Api, ctx context.Context, key UsageCoverage
 	}
 }
 
+func TestPartialWatermarkLossWithdrawsSealedDay(t *testing.T) {
+	api, ctx, key, day := usageFixture(t)
+	cut := day.Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http", "mqtt"}, usageCuts(cut, "http", "mqtt"), cut))
+	sealUsageDay(t, api, ctx, key, day, "http", "mqtt")
+	read, err := api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.NotNil(t, read)
+
+	hour := day.Add(5 * time.Hour)
+	lossy := usageProof(hour)
+	lossy.ReceiptsLost[usagereceipt.LostWriteFailed] = 1
+	require.ErrorIs(t, api.SealUsageHour(ctx, key, hour, map[string]UsageSourceHour{"http": lossy}, hour.Add(time.Hour)), ErrUsageCoverage)
+	read, err = api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, read, "loss from one source must withdraw the day even if the other watermark is missing")
+
+	clean := map[string]UsageSourceHour{"http": usageProof(hour), "mqtt": usageProof(hour)}
+	require.ErrorIs(t, api.SealUsageHour(ctx, key, hour, clean, hour.Add(time.Hour)), ErrUsageCoverage)
+}
+
+func TestPendingReceiptInSupersededGenerationBlocksDay(t *testing.T) {
+	api, ctx, old, day := usageFixture(t)
+	cut := day.Add(-2 * time.Hour)
+	require.NoError(t, api.StartUsageCoverage(ctx, old, []string{"http"}, usageCuts(cut, "http"), cut))
+	successor := old
+	successor.Generation = "successor"
+	handoff := day.Add(-time.Second) // Its first full hour starts at midnight.
+	require.NoError(t, api.StartUsageCoverage(ctx, successor, []string{"http", "mqtt"}, usageCuts(handoff, "http", "mqtt"), handoff))
+	sealUsageDay(t, api, ctx, successor, day, "http", "mqtt")
+	read, err := api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.NotNil(t, read)
+	require.Equal(t, successor, read.Key)
+
+	// Admission alone leaves a receipt row with no seal or loss hour in the old generation.
+	require.NoError(t, api.AdmitUsageReceipt(ctx, old, "http", "pending", day.Add(7*time.Hour)))
+	read, err = api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Nil(t, read, "the successor's seals masked a pending receipt outside its inventory")
+}
+
 // TestALossLearnedLaterWithdrawsTheDay pins that a seal is not the last word on
 // loss: a loss reported after the hour was sealed, a loss reported before it was
 // sealed, and a seal that never reported a loss reason this build knows each keep

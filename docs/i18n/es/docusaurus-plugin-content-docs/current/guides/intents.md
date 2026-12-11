@@ -248,7 +248,7 @@ Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta ent
 
 Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
 
-## Seguir eventos de una intención (Vista previa)
+## Seguir eventos de una intención (vista previa)
 
 Ejecuta `dcctl intent status TOKEN --watch` con las opciones de inicio de sesión de tu tenant para mostrar el ciclo de vida y el estado de evaluación actuales y consultar los eventos nuevos. Usa `-o json` para recibir registros `snapshot`, `event` y `checkpoint` en formato JSON Lines. Guarda el cursor tras procesar su registro y reanuda con `--watch --after CURSOR`. Usa el identificador de cada evento para eliminar duplicados. Los diagnósticos se escriben en stderr.
 

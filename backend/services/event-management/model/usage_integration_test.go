@@ -200,6 +200,36 @@ func TestIntegrationUsageScanFloorBoundsTheRead(t *testing.T) {
 	assert.Equal(t, int64(1), n, "the event dated below the floor is left out; the one above is counted")
 }
 
+func TestIntegrationTenantEventUsageIgnoresDormantCertificate(t *testing.T) {
+	mgr := newPostgresManager(t, freshInstance(t, "usagecertificate"))
+	api := NewApi(mgr)
+	day := utc(2026, 10, 17, 0)
+	key := UsageCoverageKey{Tenant: "acme", Generation: "current"}
+	ctx := core.WithTenant(t.Context(), key.Tenant)
+
+	usageEvent(t, systemDB(mgr), key.Tenant, "dev-1", day.Add(time.Minute))
+	usageEvent(t, systemDB(mgr), key.Tenant, "dev-2", day.Add(2*time.Minute))
+	_, err := api.RollupUsageHours(t.Context(), day, day.Add(22*time.Hour), day.Add(24*time.Hour+UsageSettle))
+	require.NoError(t, err)
+	require.EqualValues(t, usageFullDay&^(1<<23), ledgerHours(t, systemDB(mgr), day))
+
+	cut := day.Add(-time.Minute)
+	require.NoError(t, api.StartUsageCoverage(ctx, key, []string{"http"}, usageCuts(cut, "http"), cut))
+	sealUsageDay(t, api, ctx, key, day, "http")
+	certificate, err := api.ReadUsageCertificate(ctx, day)
+	require.NoError(t, err)
+	require.Equal(t, &UsageCertificate{Key: key, Day: day}, certificate)
+
+	days, err := api.TenantEventUsage(t.Context(), key.Tenant, day, day)
+	require.NoError(t, err)
+	require.Len(t, days, 1)
+	require.False(t, days[0].Complete, "the legacy ledger still has an unfinalized hour")
+	require.EqualValues(t, 2, days[0].EventsIngested)
+	require.Equal(t, 2, days[0].DevicesActive)
+	require.Equal(t, 2, days[0].DevicesPeak)
+	require.EqualValues(t, 2, days[0].DeviceHours)
+}
+
 func TestIntegrationUsageReadKeepsTheTotalsAndLedgerInOneSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

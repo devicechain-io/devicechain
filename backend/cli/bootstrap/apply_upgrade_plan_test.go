@@ -137,3 +137,60 @@ func TestUpgradeRefusesChangedPlanInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitUpgradeVersionStillRejectsSourceDrift(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{
+		{"before write read", 0},
+		{"after update conflict", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := atVersion(t, "localhost:5000", "v1.15.0")
+			inst.SetResourceVersion("10")
+			opts := UpgradeOptions{Options: Options{Instance: "prod", ImageVersion: "v1.16.0"}}
+			st := upgradingTo("", "")
+			if err := applyUpgradeDeclaration(st, inst, opts); err != nil {
+				t.Fatal(err)
+			}
+			if st.ImageVersion != opts.ImageVersion {
+				t.Fatalf("planned target %q, want %q", st.ImageVersion, opts.ImageVersion)
+			}
+			if err := checkSkippedMinor(inst.Spec.ImageVersion, st.ImageVersion, false); err != nil {
+				t.Fatalf("the original plan must pass the skipped-minor check: %v", err)
+			}
+
+			concurrent := inst.DeepCopy()
+			concurrent.Spec.ImageVersion = "v1.17.0"
+			concurrent.SetResourceVersion("11")
+			obj, err := instanceToUnstructured(concurrent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dyn := declaring(t, concurrent)
+			if tc.attempts == 1 {
+				dyn = declaring(t, inst)
+			}
+			attempts := 0
+			dyn.PrependReactor("update", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+				attempts++
+				if tc.attempts == 1 && attempts == 1 {
+					if err := dyn.Tracker().Update(instanceGVR, obj, ""); err != nil {
+						t.Fatal(err)
+					}
+					return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("stale resourceVersion"))
+				}
+				return false, nil, nil
+			})
+
+			err = recordUpgradedVersion(t.Context(), dyn, "prod", st)
+			after := readBack(t, dyn, "prod")
+			if err == nil || !strings.Contains(err.Error(), "Re-run to plan from the new declaration") ||
+				attempts != tc.attempts || after.Spec.ImageVersion != concurrent.Spec.ImageVersion {
+				t.Fatalf("error %v, %d updates, image %q; want a replan error, %d updates, and image %q",
+					err, attempts, after.Spec.ImageVersion, tc.attempts, concurrent.Spec.ImageVersion)
+			}
+		})
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -374,6 +376,95 @@ func TestJournalRetriesWhileDispatchQueueStaysBusy(t *testing.T) {
 		require.NoError(t, db.Database.WithContext(ctx).Where("effect_id = ?", target.EffectID).Take(&receipt).Error,
 			"the released lock's receipt must be visible while dispatch is backlogged")
 		require.True(t, time.Now().Before(deadline), "the receipt must be written before its retry deadline")
+	})
+}
+
+func TestJournalRetriesWhileAllInputQueuesAreIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+		j := New(nil, db, StageCommandDispatch, nil)
+		defer func() { require.NoError(t, j.Close(context.Background())) }()
+		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "idle")))
+
+		var locked atomic.Bool
+		locked.Store(true)
+		contended, _ := contendCapacityLock(t, db, func(string, int) bool { return locked.Load() })
+		require.True(t, j.Try(Row{TenantId: "idle", Stage: StageCommandDispatch, EffectID: "pending"}))
+		require.Equal(t, "idle", <-contended)
+		locked.Store(false)
+
+		// All inputs remain open and idle. Only the retry timer can wake the
+		// writer before the assertion. Allow for retry jitter.
+		time.Sleep(2 * retryDelay)
+		synctest.Wait()
+		var receipt Row
+		require.NoError(t, db.Database.Take(&receipt).Error, "retry must persist before Close")
+		require.Equal(t, "pending", receipt.EffectID)
+	})
+}
+
+func TestJournalCountsEveryOverflowGroupInOneDispatchTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := journalDB(t)
+		db.Database.Logger = db.Database.Logger.LogMode(logger.Silent)
+		require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+		j := New(nil, db, StageCommandDispatch, nil)
+		defer func() { require.NoError(t, j.Close(context.Background())) }()
+		require.NotNil(t, j.EvidenceDB(core.WithTenant(t.Context(), "0")))
+		j.metrics = &metrics{
+			dropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_dropped"}, []string{"stage", "reason"}),
+		}
+
+		const limit = 64
+		lastTenant := strconv.Itoa(limit - 1)
+		lastStarted := make(chan struct{})
+		resume := make(chan struct{})
+		resumeWriter := sync.OnceFunc(func() { close(resume) })
+		defer resumeWriter()
+		var locked atomic.Bool
+		locked.Store(true)
+		_, attempts := contendCapacityLock(t, db, func(tenant string, attempt int) bool {
+			if tenant == lastTenant && attempt == 1 {
+				close(lastStarted)
+				<-resume
+			}
+			return locked.Load()
+		})
+
+		for i := range limit {
+			require.True(t, j.Try(Row{TenantId: strconv.Itoa(i), Stage: StageCommandDispatch, EffectID: "retained"}))
+			synctest.Wait()
+		}
+		select {
+		case <-lastStarted:
+		default:
+			t.Fatal("the final retained group never reached its first append")
+		}
+		// The writer is held on group 64 while the dispatch worker buffers
+		// both overflowing groups for the same subsequent write turn.
+		require.True(t, j.TryWork(StageCommandDispatch, 2, func(_ context.Context, emit func(Row)) {
+			emit(Row{TenantId: "overflow-a", Stage: StageCommandDispatch, EffectID: "overflow"})
+			emit(Row{TenantId: "overflow-b", Stage: StageCommandDispatch, EffectID: "overflow"})
+		}))
+		synctest.Wait()
+		require.Len(t, j.dispatchRows, 2)
+		resumeWriter()
+		synctest.Wait()
+		dropped := testutil.ToFloat64(j.metrics.dropped.WithLabelValues(string(StageCommandDispatch), "queue_full"))
+		locked.Store(false)
+		require.NoError(t, j.Close(context.Background()))
+		require.EqualValues(t, 2, dropped)
+
+		var tenants []string
+		require.NoError(t, db.Database.Model(&Row{}).Pluck("tenant_id", &tenants).Error)
+		want := make([]string, limit)
+		for i := range want {
+			want[i] = strconv.Itoa(i)
+		}
+		require.ElementsMatch(t, want, tenants)
+		require.Equal(t, 1, attempts["overflow-a"])
+		require.Equal(t, 1, attempts["overflow-b"])
 	})
 }
 
