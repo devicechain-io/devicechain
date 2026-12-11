@@ -8,12 +8,14 @@ title: Referencia de comandos de dcctl
 Todos los comandos de `dcctl`, con sus opciones y valores predeterminados. Esta página se genera a partir de las definiciones de comandos del binario, así que no puede quedarse atrás; ejecuta `dcctl <comando> --help` para ver el mismo texto en un terminal.
 
 :::note
-La referencia de comandos y opciones que sigue se genera y está solo en inglés.
+Algunas descripciones y la ayuda de las opciones se muestran en inglés.
 :::
 
 ## dcctl {#dcctl}
 
 DeviceChain CLI.
+
+En tus scripts, comprueba el estado HTTP o los códigos de error de GraphQL. `dcctl` sustituye el texto de error del servidor por descripciones fijas. Si GraphQL rechaza una solicitud con un código desconocido o sin código, usa una descripción genérica.
 
 ```
 dcctl [command]
@@ -2206,7 +2208,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ### Options
 
@@ -2229,7 +2231,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2263,7 +2265,7 @@ Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ### Options
 
@@ -2280,17 +2282,17 @@ Preview: the executor is installed and verified but executes no operations in th
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
-Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. An approval cannot be edited or removed; unenroll and enroll again to start over.
+Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
 
 ```
 dcctl executor releases allow [flags]
@@ -2319,7 +2321,7 @@ Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ```
 dcctl executor status [flags]
@@ -2347,7 +2349,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ```
 dcctl executor unenroll [flags]
@@ -5057,6 +5059,8 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -5109,6 +5113,8 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+Aunque MQTT 5 Preview esté desactivado, `dcctl upgrade` comprueba la configuración del broker, los Secrets, el historial de Helm y las cargas de trabajo para determinar el estado de Preview. Si falla una lectura necesaria, la actualización se detiene antes de aplicar cambios. Restablece el acceso al recurso indicado en el error y vuelve a intentarlo.
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own
@@ -5286,26 +5292,17 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
+* [dcctl usage export](#dcctl-usage-export)	 - Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ## dcctl usage export {#dcctl-usage-export}
 
-Export daily tenant event usage as CSV or JSON
+Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ### Synopsis
 
-Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
-tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
-event stored after its hour was finalized is not counted, so complete=true is not a guarantee
-that every stored event is included.
+Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Cada agregado cuenta los eventos almacenados hasta su cierre.
 
-An operator identity needs tenant:read on user-management and usage:read on event-management.
-Each export is published only after all selected tenants and days have been verified.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
-Export billing history before tenant purge. Purge erases usage and removes the tenant from
-the registry.
+La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.
 
 ```
 dcctl usage export [flags]
@@ -5356,8 +5353,7 @@ and the container image tag this binary deploys by default.
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
 
-The manifest: line of a released build shows the release artifact-list digest and the
-image count. An unstamped build reports none (not a release build).
+En una compilación publicada, la línea `manifest:` muestra el resumen criptográfico de la lista de artefactos de la versión y el número de imágenes. Una compilación sin los metadatos de publicación muestra `none (not a release build)`.
 
 ```
 dcctl version [flags]

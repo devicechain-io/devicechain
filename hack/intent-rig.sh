@@ -1921,6 +1921,11 @@ bulk_ev() { # <ops base> <lines base>
 }
 commands_since() { psql_in "$cd_db" "SELECT count(*) FROM \"command-delivery\".commands WHERE tenant_id = '$tenant_a' AND id > $1"; }
 
+shadow_effects() {
+  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".effect_permits WHERE tenant_id = '$tenant_a'"
+  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".agent_effect_outboxes WHERE tenant_id = '$tenant_a'"
+}
+
 dm_mutations() {
   local port pods pod uid restarts body count total=0 identities=""
   port="$(k -n "$namespace" get deploy device-management -o json |
@@ -2192,6 +2197,7 @@ s6_shadow_and_retire() {
     green "the first evaluation is the planted fleet, in SHADOW, by an owner who qualifies" j_same "status and plan after the first evaluation" "$(ledger_plan1)" "$st"
   fi
   green "nothing changed a desired record during the first evaluation" j_same "desired records of the fleet" "$h0" "$(heads)"
+  green "shadow creates no permit receipts or effect outbox rows" j_same "permit and effect counts" $'0\n0' "$(shadow_effects)"
   judge_channels "$channels" "$writes" "$revisions" "$messages"
 
   # --- a person brings every drifted device to the value: the second evaluation records a second plan ---
@@ -2283,6 +2289,7 @@ s6_shadow_and_retire() {
   green "no bulk change, no line, none initiated by an intent" j_same "bulk changes since publish" "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$base_ops" "$base_lines")"
   green "no command" j_count_eq "commands since publish" "$(commands_since "$base_cmds")" 0
   green "every desired record is byte-identical" j_same "desired records of the fleet" "$h1" "$(heads)"
+  green "retiring leaves no permit receipts or effect outbox rows" j_same "permit and effect counts" $'0\n0' "$(shadow_effects)"
   judge_channels "$channels" "$writes" "$revisions" "$messages"
 
   # --- the events feed is read-only: polls write nothing (V11-3) ---

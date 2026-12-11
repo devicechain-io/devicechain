@@ -348,6 +348,22 @@ if [ "$MODE" = "verify" ]; then
     exit 1
   fi
 
+  # The device permit's partial unique index and recovery transitions need actual
+  # PostgreSQL sessions. Run on both majors, with each witness required to pass.
+  echo "==> Running device-management's effect permit PostgreSQL suite"
+  if ! permit_pg_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGPORT="$HOST_PORT" \
+      go test -tags integration -count=1 -timeout 5m -v -run '^TestEffectPermitPostgres' ./model 2>&1)"; then
+    printf '%s\n' "$permit_pg_out"
+    exit 1
+  fi
+  printf '%s\n' "$permit_pg_out"
+  for permit_test in Contention Recovery EffectIdentityRace IdentityStorageAndPurge; do
+    if ! grep -q -- "--- PASS: TestEffectPermitPostgres$permit_test (" <<<"$permit_pg_out"; then
+      echo "device-management's effect permit PostgreSQL suite did not pass $permit_test" >&2
+      exit 1
+    fi
+  done
+
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
   # and whether one instance's login is refused by another instance's database — the
   # property these exist for — is the server's behaviour, which nothing short of a

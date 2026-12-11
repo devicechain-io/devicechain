@@ -176,7 +176,8 @@ func Evaluate(env Envelope, req Request, ans Answers, now time.Time) Decision {
 	possible := standing + unknown
 	needsEligibleCount := selfUnknown && possible == t.Approvers.Required-1
 	if possible < t.Approvers.Required && !needsEligibleCount {
-		if counted, _, _ := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now); counted >= t.Approvers.Required {
+		counted, _, selfCouldStand := tally(env, digest, Answers{Approvers: yesToAll(env), EligibleApprovers: ans.EligibleApprovers}, now)
+		if counted >= t.Approvers.Required || (selfCouldStand && counted == t.Approvers.Required-1) {
 			return refuse(CodeAuthorityRevoked, "an approver no longer stands")
 		}
 		return refuse(CodeNotApproved, "%d of %d required approvals stand", standing, t.Approvers.Required)
@@ -395,17 +396,18 @@ func countable(t Terms, digest string, a Approval, ans Answers, now time.Time) (
 	if a.TermsDigest != digest || !locallyValid(t, a, now) {
 		return Unknown, false, false
 	}
+	answer = ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm()
 	if a.Principal == t.Proposer.Principal {
 		switch selfAdmitted(t, a, ans) {
 		case No:
 			return Unknown, false, false
 		case Unknown:
-			return Unknown, false, true
+			return Unknown, false, answer != No
 		}
 	} else if a.SelfApproved {
 		return Unknown, false, false // only the proposer approves their own request
 	}
-	return ans.Approvers[ApproverKey{a.Principal, a.Sid}].norm(), true, false
+	return answer, true, false
 }
 
 // Counted returns, in their order, the approvals in env that stand under ans at now: locally

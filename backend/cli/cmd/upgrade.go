@@ -146,6 +146,11 @@ var upgradeCmd = &cobra.Command{
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
+forward the existing Helm values. If you use instance.existingSecret, keep the external
+configuration Secret and its checksum current. Create any versioned mount copy yourself
+before setting instance.configMountSecret.
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -196,6 +201,10 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,
+Helm history and workloads for Preview state. If a required read fails, the upgrade
+stops before making changes. Restore access to the resource named in the error and retry.
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own

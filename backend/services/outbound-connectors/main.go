@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/devicechain-io/dc-outbound-connectors/config"
 	"github.com/devicechain-io/dc-outbound-connectors/graphql"
 	"github.com/devicechain-io/dc-outbound-connectors/lpwan"
@@ -66,6 +67,11 @@ var (
 	// by core/service (Svc.DeadLetters), which the max-delivery recorder shares. See buildMetrics.
 	DeadLetters *deadletter.Producer
 	Api         *model.Api
+	// Receipts is the process's best-effort usage-receipt batcher, built once in AfterRdb and
+	// handed to every executor createNatsComponents builds; drained on stop. ReceiptStore is
+	// what it writes through: the receipt pools, never the live pool (usagereceipt.Pools).
+	Receipts     *usagereceipt.Batcher
+	ReceiptStore *model.DispatchReceipts
 )
 
 func main() {
@@ -170,7 +176,7 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	tenantDeleted := governance.NewTenantLifecycleGateFor(peers, safetyGates)
 
-	executor, err := newExecutor(infra, processor.NewSecretResolver(SecretStore), Api,
+	executor, err := newExecutor(infra, processor.NewSecretResolver(SecretStore), Api, Receipts,
 		time.Duration(Configuration.SendTimeoutMs)*time.Millisecond)
 	if err != nil {
 		return err
@@ -276,12 +282,13 @@ func buildLpwan(nmgr *messaging.NatsManager, infra mscfg.InfrastructureConfigura
 // skipped: a silently-dropped allowance would look configured and behave as though it were
 // not. It is a function of its own so a test can prove the allowance reaches the publish
 // path through exactly this wiring.
-func newExecutor(infra mscfg.InfrastructureConfiguration, resolver *processor.SecretResolver, api *model.Api, sendTimeout time.Duration) (*processor.Executor, error) {
+func newExecutor(infra mscfg.InfrastructureConfiguration, resolver *processor.SecretResolver, api *model.Api,
+	receipts *usagereceipt.Batcher, sendTimeout time.Duration) (*processor.Executor, error) {
 	guard, err := egress.FromConfig(infra.Egress)
 	if err != nil {
 		return nil, err
 	}
-	return processor.NewExecutor(resolver, api, guard, sendTimeout), nil
+	return processor.NewExecutor(resolver, api, guard, sendTimeout).WithReceipts(receipts), nil
 }
 
 // newDispatchReader builds the durable connector-dispatch reader the consumer drains. It is a
@@ -356,7 +363,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	Svc = service.New(Microservice, service.Spec{
 		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
-			AppendOnly: []any{&model.ConnectorVersion{}},
+			AppendOnly: []any{&model.ConnectorVersion{}, &model.ConnectorUsageReceipt{}},
 			// This chain includes the secret-store migration, which the rdb manager runs
 			// under the startup advisory lock.
 			Migrations: schema.Migrations,
@@ -392,6 +399,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// Build every Prometheus instrument this service exports, before the NATS
 			// manager that consumes them.
 			buildMetrics()
+			ReceiptStore = model.NewDispatchReceipts(RdbManager)
+			Receipts = usagereceipt.NewBatcher(ReceiptStore, DispatchMetrics.RecordReceiptsLost, "connector dispatch")
 			return nil
 		},
 		// The secret store, the rate limiter and the Api must already exist when this runs,
@@ -448,6 +457,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	return nil
 }
 
+// receiptDrainTimeout bounds how long a stop waits to write the usage receipts still pending.
+const receiptDrainTimeout = 10 * time.Second
+
 // beforeMicroserviceStopped stops components in reverse dependency order.
 func beforeMicroserviceStopped(ctx context.Context) error {
 	// Stop the consumers first (before their readers are torn down with the NATS manager), symmetric
@@ -462,6 +474,13 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		if err := Consumer.Stop(ctx); err != nil {
 			return err
 		}
+	}
+	// The consumer admits no more dispatches, so drain the usage receipts it admitted.
+	drain, cancel := context.WithTimeout(ctx, receiptDrainTimeout)
+	Receipts.Flush(drain)
+	cancel()
+	if err := ReceiptStore.Close(); err != nil {
+		log.Warn().Err(err).Msg("Could not close the usage receipt pools.")
 	}
 	// GraphQL, then NATS, then Rdb. Nothing in this service's GraphQL plane touches the
 	// broker today — connector authoring and publishing are database writes, and the

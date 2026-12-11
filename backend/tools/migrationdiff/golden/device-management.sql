@@ -258,6 +258,8 @@ ALTER TABLE ONLY "device-management".devices
 ALTER TABLE ONLY "device-management".devices
  ADD CONSTRAINT fk_devices_expected_provisioning_profile FOREIGN KEY (expected_provisioning_profile_id) REFERENCES "device-management".provisioning_profiles(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".devices ALTER COLUMN id SET DEFAULT nextval('"device-management".devices_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".effect_permits
+ ADD CONSTRAINT effect_permits_pkey PRIMARY KEY (tenant_id, tenant_epoch, effect_id);
 ALTER TABLE ONLY "device-management".entity_attribute_generations
  ADD CONSTRAINT entity_attribute_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".entity_attribute_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".entity_attribute_generations_id_seq'::regclass);
@@ -2206,6 +2208,25 @@ CREATE TABLE "device-management".devices (
  installed_updated_at timestamp with time zone,
  state_generation bigint
 );
+CREATE TABLE "device-management".effect_permits (
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ effect_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ device_token character varying(128) NOT NULL,
+ device_generation bigint NOT NULL,
+ request_hash bytea NOT NULL,
+ writer character varying(128) NOT NULL,
+ point character varying(128) NOT NULL,
+ state text NOT NULL,
+ owner character varying(128) NOT NULL,
+ generation bigint NOT NULL,
+ evidence_kind text NOT NULL,
+ evidence_ref text NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT effect_permits_request_hash CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT effect_permits_state CHECK ((((state = 'contended'::text) AND ((owner)::text = ''::text) AND (generation = 0)) OR ((state = ANY (ARRAY['reserved'::text, 'exposed'::text, 'released'::text])) AND ((owner)::text <> ''::text) AND (generation > 0))))
+);
 CREATE TABLE "device-management".entity_attribute_generations (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -2797,6 +2818,7 @@ CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "de
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
+CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
 CREATE UNIQUE INDEX idx_device_credential_lookup ON "device-management".device_credentials USING btree (tenant_id, credential_type, credential_id) WHERE (deleted_at IS NULL);
