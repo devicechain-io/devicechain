@@ -153,7 +153,7 @@ func TestAShareIsCheckedAgainstItsEarliestAdmission(t *testing.T) {
 	b.Admit("acme", "b")
 	b.Admit("acme", "a") // a duplicate keeps its first admission
 	b.mu.Lock()
-	batch := b.takeLocked(BatchMax)
+	batch, _ := b.takeLocked(BatchMax)
 	if b.timer != nil {
 		b.timer.Stop()
 	}
