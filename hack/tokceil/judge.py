@@ -167,7 +167,7 @@ def inventory_gaps(leg, required):
         area, uid = sample["area"], sample["uid"]
         if area == "user-management" and "checks" not in sample:
             gaps.append(f"{name}: missing checks on terminal sample for pod {uid}")
-        if area in required and area != "user-management" and set(sample.get("mint_totals", {})) != {"ok", "error"}:
+        if area in required and set(sample.get("mint_totals", {})) != {"ok", "error"}:
             gaps.append(f"{name}: missing aggregate mint counters on terminal sample for pod {uid}")
     return gaps
 
@@ -218,7 +218,8 @@ def judge_exercise(leg, required, skew):
     for sample in samples:
         if sample["area"] in callers and set(sample.get("mint_totals", {})) != {"ok", "error"}:
             gaps.append(f"{name}: missing aggregate mint counters on {sample['uid']}")
-    pairs = [] if legacy_callers or strategy == "overlap" else required
+    pairs = [] if strategy == "overlap" else [
+        pair for pair in required if not legacy_callers or pair[0] == "user-management"]
     return fails, gaps, pairs, legacy_identity
 
 
@@ -385,6 +386,15 @@ def judge_leg(leg, required, skew, attribution, fresh, activity):
     return fails, gaps
 
 
+def leg_requirements(name, required, baseline_required):
+    if baseline_required is None:
+        return required
+    callers = baseline_required if name in BASELINE_CALLER_LEGS else required
+    identity = baseline_required if name in {"K0", "K2"} else required
+    return ([pair for pair in callers if pair[0] != "user-management"]
+            + [pair for pair in identity if pair[0] == "user-management"])
+
+
 def judge(samples, mint_sites, exemptions):
     """Return a verdict, reasons, and the accepted exemptions without mutating inputs."""
     accepted = []
@@ -400,7 +410,8 @@ def judge(samples, mint_sites, exemptions):
         if "baseline_sites" in skew:
             baseline_pairs = {(site["caller"], site["grant"]) for site in skew["baseline_sites"]}
             baseline_required, _ = requirements(skew["baseline_sites"], [
-                entry for entry in exemptions if (entry["caller"], entry["grant"]) in baseline_pairs])
+                entry for entry in skew.get("baseline_exemptions", exemptions)
+                if (entry["caller"], entry["grant"]) in baseline_pairs])
         seen = set()
         activity = {}
         empty_fresh = {"mints": set(), "processes": set()}
@@ -423,9 +434,7 @@ def judge(samples, mint_sites, exemptions):
             fresh_name = {"refresh": "fresh", "K4-refresh": "K4-fresh"}.get(name)
             fresh = activity.get(fresh_name, empty_fresh)
             mints = set()
-            leg_required = required
-            if name in BASELINE_CALLER_LEGS and baseline_required is not None:
-                leg_required = baseline_required
+            leg_required = leg_requirements(name, required, baseline_required)
             leg_fails, leg_gaps = judge_leg(leg, leg_required, skew, attribution, fresh, mints)
             activity[name] = {"mints": mints, "processes": {
                 process(pod) for pod in leg.get("pod_inventory", {}).get("pods", []) if not pod["retired"]

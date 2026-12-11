@@ -1,0 +1,15 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package controljournal
+
+type ReadinessEvidenceResolver struct{ Evidence ReadinessEvidence }
+
+func (r *ReadinessEvidenceResolver) Tenant() string         { return r.Evidence.Tenant }
+func (r *ReadinessEvidenceResolver) WriterUID() string      { return r.Evidence.WriterUID }
+func (r *ReadinessEvidenceResolver) Guard() string          { return r.Evidence.Guard }
+func (r *ReadinessEvidenceResolver) Paths() []string        { return r.Evidence.Paths }
+func (r *ReadinessEvidenceResolver) PolicyRevision() string { return r.Evidence.PolicyRevision }
+func (r *ReadinessEvidenceResolver) Floor() string          { return r.Evidence.Floor }
+func (r *ReadinessEvidenceResolver) FloorCurrent() bool     { return r.Evidence.FloorCurrent }
+func (r *ReadinessEvidenceResolver) VerdictsCurrent() bool  { return r.Evidence.VerdictsCurrent }

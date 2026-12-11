@@ -92,6 +92,7 @@ class GqlError(Exception):
         self.already_exists = any(word in text for word in ("already", "exist", "duplicate", "conflict", "unique"))
         self.profile_unchanged = "change" in text or "nothing" in text
         self.connector_unchanged = "change" in text or "already" in text
+        self.claims_readiness_unsupported = 'cannot query field "tenantcontroladmissionreadiness"' in text
 
 
 def post(target, body, headers=None, timeout=30):
@@ -466,6 +467,20 @@ def command_pull(host=None):
 
 
 def drive(suffix, threshold):
+    def claims_readiness():
+        try:
+            data = gql("user-management", admin(),
+                       "query($t:String!){tenantControlAdmissionReadiness(tenant:$t){tenant effectiveMode}}",
+                       {"t": TENANT}, "/admin/graphql")
+        except GqlError as exc:
+            if exc.claims_readiness_unsupported:
+                say("SKIP tenant-claims-readiness: the baseline identity predates the query")
+                return
+            raise
+        evidence = data["tenantControlAdmissionReadiness"]
+        workflow("tenant-claims-readiness", evidence == {"tenant": TENANT, "effectiveMode": "SHADOW"})
+    step("tenant-claims-readiness", claims_readiness)
+
     # device-management {device:read} + {tenant:read}: publish a changed rule (the validator and
     # the rules / calculated-metric ceilings). A new threshold per leg makes the draft differ.
     def publish():
