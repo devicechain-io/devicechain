@@ -52,6 +52,12 @@ ALTER TABLE ONLY "event-management".replay_receipts
  ADD CONSTRAINT replay_receipts_pkey PRIMARY KEY (tenant_id, incarnation, source);
 ALTER TABLE ONLY "event-management".rollup_levels
  ADD CONSTRAINT rollup_levels_pkey PRIMARY KEY (level);
+ALTER TABLE ONLY "event-management".tenant_usage_coverage_generations
+ ADD CONSTRAINT tenant_usage_coverage_generations_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".tenant_usage_coverage_hours
+ ADD CONSTRAINT tenant_usage_coverage_hours_pkey PRIMARY KEY (tenant_id, epoch, generation, hour);
+ALTER TABLE ONLY "event-management".tenant_usage_coverage_receipts
+ ADD CONSTRAINT tenant_usage_coverage_receipts_pkey PRIMARY KEY (tenant_id, epoch, generation, source, receipt);
 ALTER TABLE ONLY "event-management".tenant_usage_daily
  ADD CONSTRAINT tenant_usage_daily_pkey PRIMARY KEY (tenant_id, day);
 ALTER TABLE ONLY "event-management".tenant_usage_devices
@@ -88,6 +94,7 @@ CREATE INDEX idx_replay_items_recovered ON "event-management".replay_items USING
 CREATE INDEX idx_replay_quota_reservations_closed ON "event-management".replay_quota_reservations USING btree (closed_at) WHERE (state = 'CLOSED'::text);
 CREATE INDEX idx_replay_quota_reservations_open ON "event-management".replay_quota_reservations USING btree (tenant_id, holder) WHERE (state = 'OPEN'::text);
 CREATE INDEX idx_replay_receipts_created ON "event-management".replay_receipts USING btree (created_at);
+CREATE INDEX idx_usage_coverage_receipts_hour ON "event-management".tenant_usage_coverage_receipts USING btree (tenant_id, epoch, generation, hour, source, receipt);
 CREATE INDEX measurement_events_occurred_time_idx ON "event-management".measurement_events USING btree (occurred_time DESC);
 CREATE SCHEMA "event-management";
 CREATE SCHEMA analytics;
@@ -419,6 +426,30 @@ CREATE TABLE "event-management".state_change_events (
  state character varying(16) NOT NULL,
  reason text,
  session_id bigint DEFAULT 0 NOT NULL
+);
+CREATE TABLE "event-management".tenant_usage_coverage_generations (
+ tenant_id character varying(128) NOT NULL,
+ epoch timestamp with time zone NOT NULL,
+ generation character varying(128) NOT NULL,
+ first_hour timestamp with time zone NOT NULL,
+ sources text NOT NULL
+);
+CREATE TABLE "event-management".tenant_usage_coverage_hours (
+ tenant_id character varying(128) NOT NULL,
+ epoch timestamp with time zone NOT NULL,
+ generation character varying(128) NOT NULL,
+ hour timestamp with time zone NOT NULL,
+ sources text NOT NULL
+);
+CREATE TABLE "event-management".tenant_usage_coverage_receipts (
+ tenant_id character varying(128) NOT NULL,
+ epoch timestamp with time zone NOT NULL,
+ generation character varying(128) NOT NULL,
+ source character varying(128) NOT NULL,
+ receipt character varying(256) NOT NULL COLLATE pg_catalog."C",
+ hour timestamp with time zone NOT NULL,
+ outcome character varying(16),
+ device_token character varying(128)
 );
 CREATE TABLE "event-management".tenant_usage_daily (
  tenant_id character varying(128) NOT NULL,

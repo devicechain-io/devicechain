@@ -242,6 +242,15 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		             VALUES (?, ?, now() - make_interval(mins => ?), ?, 'device-management', 3, ?, 'no such device', true)`,
 			tenant, fmt.Sprintf("%s-row-%d", tenant, i), 10+i, base+i, tenant+"-ghost")
 	}
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_generations
+		(tenant_id, epoch, generation, first_hour, sources)
+		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_hours
+		(tenant_id, epoch, generation, hour, sources)
+		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_receipts
+		(tenant_id, epoch, generation, source, receipt, hour, outcome, device_token)
+		VALUES (?, '0001-01-01 UTC', 'drill', 'http', 'event-1', '2026-12-11 00:00 UTC', 'stored', 'device-1')`, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".replay_budgets (tenant_id) VALUES (?)`, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".replay_jobs
 		(tenant_id, id, request_id, selectors, actor, truncated, created_at)
