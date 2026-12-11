@@ -12,6 +12,11 @@ type DriverProtocol int32
 // SupportedDriverProtocol is the highest protocol this build's engine can drive.
 const SupportedDriverProtocol DriverProtocol = 1
 
+// ControlClaimsSupported is false until a driver can honor control claims at
+// posting and settlement. Readiness reports the build capability independently
+// of the tenant's admission policy.
+const ControlClaimsSupported = false
+
 // ProtocolFeatures names what an operation uses that an older engine would mishandle silently.
 // Each field is true only for a capability that exists in a release that defines protocol 2: an
 // older engine would post such an operation without maintaining its counters, ignore its wave

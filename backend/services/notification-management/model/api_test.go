@@ -567,6 +567,40 @@ func TestNotificationStateRead(t *testing.T) {
 	}
 }
 
+func TestNotificationPoliciesReturnsThePageReadError(t *testing.T) {
+	api := newTestApi(t)
+	ctx := tenantCtx("A")
+	_, err := api.CreateNotificationPolicy(ctx, &NotificationPolicyCreateRequest{Token: "ops", Enabled: true})
+	require.NoError(t, err)
+
+	readErr := errors.New("injected policy page read failure")
+	var counted, attemptedPage bool
+	queries := api.RDB.DB(ctx).Callback().Query()
+	const inject = "test:policyPageReadFailure"
+	require.NoError(t, queries.Before("gorm:query").Register(inject, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]NotificationPolicy); ok {
+			attemptedPage = true
+			_ = tx.AddError(readErr)
+		}
+	}))
+	const observe = "test:policyPageCount"
+	require.NoError(t, queries.After("gorm:query").Register(observe, func(tx *gorm.DB) {
+		if count, ok := tx.Statement.Dest.(*int64); ok && tx.Error == nil {
+			counted = *count == 1
+		}
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, queries.Remove(inject))
+		require.NoError(t, queries.Remove(observe))
+	})
+
+	page, err := api.NotificationPolicies(ctx, NotificationPolicySearchCriteria{})
+	require.True(t, counted, "the pagination count must succeed")
+	require.True(t, attemptedPage, "the page query must reach the injection point")
+	require.ErrorIs(t, err, readErr)
+	require.Nil(t, page)
+}
+
 func TestPolicyQueriesAvoidTheLegacyScopeColumn(t *testing.T) {
 	api := newTestApi(t)
 	ctx := tenantCtx("A")

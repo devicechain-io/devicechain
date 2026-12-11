@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -35,6 +36,31 @@ var (
 )
 
 const bridgeRow = `INSERT INTO "device-state".device_states (tenant_id, device_token`
+
+func TestFailedAlarmTriggerSplitLeavesLegacyInsertsMirrored(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmguardrollback")
+	db := api.RDB.Database.WithContext(t.Context())
+	require.NoError(t, db.Exec(`DROP TRIGGER sync_inactivity_alarm_time_insert ON "device-state".device_states`).Error)
+	require.NoError(t, db.Exec(inactivityAlarmSyncTrigger).Error)
+	// PostgreSQL refuses to replace a constraint trigger. Occupy only the new
+	// insert trigger's name, leaving the original combined trigger replaceable.
+	require.NoError(t, db.Exec(`CREATE CONSTRAINT TRIGGER sync_inactivity_alarm_time_insert
+		AFTER INSERT ON "device-state".device_states FOR EACH ROW WHEN (false)
+		EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time()`).Error)
+
+	err := newInactivityAlarmTriggerGuards().Migrate(db)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "42710", pgErr.Code)
+	require.Contains(t, pgErr.Message, "sync_inactivity_alarm_time_insert")
+	require.Contains(t, pgErr.Message, "constraint trigger")
+
+	var mirrored bool
+	require.NoError(t, db.Raw(bridgeRow+`, inactivity_alarm_time)
+		VALUES ('bm', 'after-failed-split', ?)
+		RETURNING inactivity_alarm_time_v2 IS NOT DISTINCT FROM inactivity_alarm_time`, sweepT0).Row().Scan(&mirrored))
+	require.True(t, mirrored, "the original combined trigger must still mirror legacy inserts")
+}
 
 // The rolling-upgrade matrix: each release sets, clears and sets-from-NULL its own column, by a
 // plain UPDATE and by the upsert conflict arm each release actually sends; a write that leaves

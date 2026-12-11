@@ -1,11 +1,5 @@
 [
   {
-    "caller": "user-management",
-    "grant": "tenant:read",
-    "class": "static-unreachable",
-    "reason": "Its only reader consumes dead-letters. The NotLettered stream returns before consulting the producer's tenant lifecycle gate."
-  },
-  {
     "caller": "device-state",
     "grant": "tenant:read",
     "class": "failure-only",

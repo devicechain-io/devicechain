@@ -110,3 +110,33 @@ func TestNewerInstanceControlAdmissionPolicyFailsClosed(t *testing.T) {
 	require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
 	require.NotContains(t, string(got.Data), "SHADOW")
 }
+
+func TestControlAdmissionReadinessWire(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	rdbManager := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(rdbManager)
+	mgr := identity.NewManager(nil, rdbManager, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	require.NoError(t, store.CreateTenant(t.Context(), &iam.Tenant{Token: "acme", Enabled: true}))
+	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	ctx := context.WithValue(t.Context(), ContextAdminSsoKey, mgr)
+	query := `query($tenant: String!) {
+		tenantControlAdmissionReadiness(tenant: $tenant) { tenant effectiveMode ready blockers { area code subject } }
+	}`
+	vars := map[string]any{"tenant": "acme"}
+	require.NotEmpty(t, schema.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity}), query, "", vars).Errors)
+	caller := &auth.Claims{TokenType: auth.TokenTypeIdentity, Authorities: []string{string(auth.TenantRead)}}
+	ctx = auth.WithClaims(ctx, caller)
+	before, err := store.ControlAdmissionPolicy(ctx, "acme")
+	require.NoError(t, err)
+	result := schema.Exec(ctx, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,
+		"blockers":[{"area":"user-management","code":"READINESS_EVIDENCE_UNAVAILABLE","subject":""},
+		{"area":"core","code":"LEDGER_CONTROL_CLAIMS_UNAVAILABLE","subject":""},
+		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
+		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}]}}`, string(result.Data))
+	require.NotEmpty(t, schema.Exec(ctx, query, "", map[string]any{"tenant": "absent"}).Errors)
+	after, err := store.ControlAdmissionPolicy(ctx, "acme")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}

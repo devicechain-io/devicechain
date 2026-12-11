@@ -233,7 +233,7 @@ func TestADisabledAreaStaysDisabledThroughTheNextUpgrade(t *testing.T) {
 	before.Spec.ExtraFunctionalAreas = []string{"mcp", "automation"}
 	dyn := declaring(t, before)
 
-	st := upgradingTo("ghcr.io/devicechain-io", "v1.2.0")
+	st := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.2.0")
 	st.EnableAreas = []string{"mcp"}
 	st.AreaChange = &AreaChange{Requested: []string{"automation"}, Removed: "automation"}
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
