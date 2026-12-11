@@ -9,12 +9,13 @@ import (
 )
 
 // A protocol ceiling on its own does not make a kind or target executable.
-// Settlement uses the same predicate in its batched SQL and conditional writes.
+// fleetDrivableSQL is the same predicate spelled for raw SQL: settlement uses it in its
+// batched SQL and conditional writes. Keep the two in step.
 // In joins these columns belong to the operation header.
 const fleetDrivableSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
-	return db.Where(fleetDrivableSQL)
+	return db.Where("kind = ? AND driver_protocol = ? AND target_kind = ?", FleetKindConfigSet, 1, fleetTargetKindDeviceList)
 }
 
 func fleetOperationDrivable(op *FleetOperation) bool {
