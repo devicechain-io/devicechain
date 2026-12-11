@@ -10,7 +10,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
 )
 
 type connectorReceipt struct {
@@ -19,9 +18,7 @@ type connectorReceipt struct {
 	AdmittedAt  *time.Time `gorm:"default:(-)"`
 }
 
-func (connectorReceipt) TableName(namer schema.Namer) string {
-	return namer.TableName("TenantUsageConnectorReceipt")
-}
+func (connectorReceipt) TableName() string { return "tenant_usage_connector_receipts" }
 
 // AuditExempt keeps the receipt as the only per-dispatch record.
 func (connectorReceipt) AuditExempt() bool { return true }

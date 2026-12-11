@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"gorm.io/gorm/schema"
 )
 
 type aiReceipt struct {
@@ -18,7 +17,7 @@ type aiReceipt struct {
 	AdmittedAt *time.Time `gorm:"default:(-)"`
 }
 
-func (aiReceipt) TableName(namer schema.Namer) string { return namer.TableName("TenantUsageAiReceipt") }
+func (aiReceipt) TableName() string { return "tenant_usage_ai_receipts" }
 
 // AuditExempt keeps the receipt as the only per-call record.
 func (aiReceipt) AuditExempt() bool { return true }

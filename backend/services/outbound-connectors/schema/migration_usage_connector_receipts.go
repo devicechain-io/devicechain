@@ -30,9 +30,7 @@ type connectorReceiptSnapshot struct {
 	AdmittedAt  receiptClock `gorm:"not null"`
 }
 
-func (connectorReceiptSnapshot) TableName(namer gormschema.Namer) string {
-	return namer.TableName("TenantUsageConnectorReceipt")
-}
+func (connectorReceiptSnapshot) TableName() string { return "tenant_usage_connector_receipts" }
 
 var _ = MigrationChain.Register(NewUsageConnectorReceiptsMigration())
 

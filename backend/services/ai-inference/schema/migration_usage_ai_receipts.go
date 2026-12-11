@@ -30,9 +30,7 @@ type aiReceiptSnapshot struct {
 	AdmittedAt receiptClock `gorm:"not null"`
 }
 
-func (aiReceiptSnapshot) TableName(namer gormschema.Namer) string {
-	return namer.TableName("TenantUsageAiReceipt")
-}
+func (aiReceiptSnapshot) TableName() string { return "tenant_usage_ai_receipts" }
 
 var _ = MigrationChain.Register(NewUsageAIReceiptsMigration())
 
