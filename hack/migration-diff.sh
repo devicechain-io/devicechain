@@ -309,7 +309,7 @@ if [ "$MODE" = "verify" ]; then
     env DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       python3 "$ROOT/hack/f6m-pg-controls.py" --pg-major "$f6m_major" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$f6m_report" &&
-      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 16 16 < "$f6m_report/clean.jsonl"
+      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 18 18 < "$f6m_report/clean.jsonl"
   ) || {
     echo "device-management's snapshot-planner real-Postgres suite FAILED" >&2
     exit 1

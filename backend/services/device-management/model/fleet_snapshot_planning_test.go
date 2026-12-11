@@ -267,6 +267,66 @@ func snapshotPlannerCheckExpiry(f snapshotPlannerFixture, judge snapshotPlannerJ
 			errors.Is(againErr, errFleetSnapshotPlanExpired), f.usage()})
 }
 
+// snapshotPlannerBackgroundRecovery strands a plan the way a crash does (after a chunk
+// commit, or sealed READY with nobody to start it), lets its deadline pass, and recovers it
+// through the real expiry worker, never through a planner call. The charge returns to the
+// baseline exactly, the partial or sealed copy is gone, and a second pass finds nothing.
+func snapshotPlannerBackgroundRecovery(f snapshotPlannerFixture, judge snapshotPlannerJudge, sealed bool) {
+	baseline := f.usage()
+	hooks := fleetSnapshotPlanHooks{afterCommit: func() error { return errSnapshotTestInterrupted }}
+	if sealed {
+		hooks = fleetSnapshotPlanHooks{}
+	}
+	_, err := f.plan(hooks)
+	if sealed {
+		require.NoError(f.t, err)
+	} else {
+		require.ErrorIs(f.t, err, errSnapshotTestInterrupted)
+	}
+	op := f.op()
+	require.NotNil(f.t, op)
+	held := f.usage()
+	require.NotEqual(f.t, baseline, held, "the stranded plan must hold a charge")
+	now, err := fleetDBNow(f.db)
+	require.NoError(f.t, err)
+	require.NoError(f.t, f.db.Model(op).Update("expires_at", now.Add(-time.Minute)).Error)
+	require.NoError(f.t, f.api.SweepExpiredFleetOperations(f.ctx))
+	require.NoError(f.t, f.api.SweepExpiredFleetOperations(f.ctx))
+	after := f.op()
+	var events int64
+	require.NoError(f.t, f.db.Model(&FleetOperationEvent{}).Where("operation_id = ? AND kind = ?", op.ID, fleetEventExpire).Count(&events).Error)
+	reason := FleetAbortPlanningDropped
+	if sealed {
+		reason = FleetAbortExpiredUnstarted
+	}
+	type verdict struct {
+		From, Dispatch, Reason string
+		Lines                  int
+		Events                 int64
+		Usage                  snapshotPlannerUsage
+	}
+	from := FleetDispatchPlanning
+	if sealed {
+		from = FleetDispatchReady
+	}
+	judge(f.t, "the expiry worker recovers a stranded plan's charge",
+		verdict{from, FleetDispatchAborted, reason, 0, 1, baseline},
+		verdict{op.Dispatch, after.Dispatch, after.PauseReason, len(f.lines(after)), events, f.usage()})
+	// The tombstone ages out through retention like any closed operation's, and not before.
+	early, late := 0, 0
+	for _, at := range []time.Duration{0, fleetTombstoneRetention + time.Hour} {
+		require.NoError(f.t, f.api.RetainFleetOperations(f.ctx, now.Add(at)))
+		var n int64
+		require.NoError(f.t, f.db.Model(&FleetOperation{}).Where("id = ?", op.ID).Count(&n).Error)
+		if at == 0 {
+			early = int(n)
+		} else {
+			late = int(n)
+		}
+	}
+	judge(f.t, "retention deletes a dropped plan's tombstone only after it ages out", [2]int{1, 0}, [2]int{early, late})
+}
+
 func TestSnapshotPlannerTransactions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -282,6 +342,12 @@ func TestSnapshotPlannerTransactions(t *testing.T) {
 		{"source-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, true) }},
 		{"durable-verification", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) { snapshotPlannerVerification(f, j, false) }},
 		{"refusals", fleetSnapshotPlanCap + 1, true, snapshotPlannerRefusals},
+		{"abandoned-recovery", fleetSnapshotPlanChunk + 3, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) {
+			snapshotPlannerBackgroundRecovery(f, j, false)
+		}},
+		{"sealed-recovery", 2, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) {
+			snapshotPlannerBackgroundRecovery(f, j, true)
+		}},
 		{"expiry", fleetSnapshotPlanChunk + 3, true, func(f snapshotPlannerFixture, j snapshotPlannerJudge) {
 			_, err := f.plan(fleetSnapshotPlanHooks{afterCommit: func() error { return f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID) }})
 			snapshotPlannerCheckExpiry(f, j, err, snapshotPlannerUsage{})

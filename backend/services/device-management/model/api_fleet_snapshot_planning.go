@@ -293,19 +293,27 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if op.DriverProtocol != 2 || op.TargetKind != fleetTargetKindSnapshot || !op.SnapshotId.Valid {
 			return fleetErr(FleetCodeConflict, "the operation is not a snapshot plan")
 		}
-		if op.Dispatch != FleetDispatchPlanning {
+		if op.Dispatch != FleetDispatchPlanning && op.Dispatch != FleetDispatchReady {
+			return nil
+		}
+		now, err := fleetDBNow(tx)
+		if err != nil {
+			return err
+		}
+		if op.Dispatch == FleetDispatchReady {
+			// No build drives protocol 2 yet, so a sealed plan only ever expires unstarted.
+			// Dropping it releases its sealed lines' charge in the same fenced transaction.
+			if input == nil && op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
+				return fleetDropSnapshotPlan(tx, &op, now, FleetAbortExpiredUnstarted)
+			}
 			return nil
 		}
 		snap, err := fleetSnapshotForPlan(tx, uint(op.SnapshotId.Int64))
 		if err != nil {
 			return err
 		}
-		now, err := fleetDBNow(tx)
-		if err != nil {
-			return err
-		}
 		if snap == nil || !op.ExpiresAt.Valid || !op.ExpiresAt.Time.After(now) || !snap.ExpiresAt.After(now) {
-			return fleetDropSnapshotPlan(tx, &op, now)
+			return fleetDropSnapshotPlan(tx, &op, now, FleetAbortPlanningDropped)
 		}
 		if input == nil {
 			return nil
@@ -367,12 +375,18 @@ func fleetCopySnapshotPlanChunk(tx *gorm.DB, op *FleetOperation) error {
 }
 
 func fleetUpdateSnapshotPlan(tx *gorm.DB, id uint, values map[string]any) error {
-	r := tx.Model(&FleetOperation{ID: id}).Where("dispatch = ?", FleetDispatchPlanning).Updates(values)
+	return fleetUpdateSnapshotPlanFrom(tx, id, FleetDispatchPlanning, values)
+}
+
+// fleetUpdateSnapshotPlanFrom is the compare-and-set every planner write goes through: it
+// changes the row only while it is still in the dispatch state the caller read under the fence.
+func fleetUpdateSnapshotPlanFrom(tx *gorm.DB, id uint, from string, values map[string]any) error {
+	r := tx.Model(&FleetOperation{ID: id}).Where("dispatch = ?", from).Updates(values)
 	if r.Error != nil {
 		return r.Error
 	}
 	if r.RowsAffected != 1 {
-		return fleetErr(FleetCodeConflict, "the snapshot plan left PLANNING")
+		return fleetErr(FleetCodeConflict, "the snapshot plan left %s", from)
 	}
 	return nil
 }
@@ -449,6 +463,46 @@ func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotP
 	})
 }
 
+// fleetSnapshotPlanExpiryCandidates are the protocol-2 snapshot plans whose deadline has
+// passed: an abandoned PLANNING copy (a crash after the reservation or a chunk commit) or a
+// sealed READY plan nobody can start. The protocol-1 expiry sweep never selects them, because
+// no build drives protocol 2; this one recovers their charge through the planner's own fenced
+// step. expires_at is the earlier of the snapshot's expiry and the planning deadline.
+func fleetSnapshotPlanExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
+	return db.Where("driver_protocol = ? AND target_kind = ? AND snapshot_id IS NOT NULL AND dispatch IN ? AND expires_at IS NOT NULL AND expires_at <= ?",
+		int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})), fleetTargetKindSnapshot,
+		[]string{FleetDispatchPlanning, FleetDispatchReady}, now)
+}
+
+// expireFleetSnapshotPlans drops at most limit due snapshot plans of the context's tenant. It
+// returns how many it dropped; an operation that changed under its fence is skipped.
+func (api *Api) expireFleetSnapshotPlans(ctx context.Context, now time.Time, limit int) (int, error) {
+	tenant, err := fleetSnapshotPlanTenant(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var due []FleetOperation
+	if err := fleetSnapshotPlanExpiryCandidates(api.RDB.DB(ctx), now).Order("id").Limit(limit).Find(&due).Error; err != nil {
+		return 0, err
+	}
+	dropped := 0
+	var lastErr error
+	for _, d := range due {
+		op, _, err := api.fleetSnapshotPlanStep(ctx, tenant, d.ID, nil, nil)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return dropped, ctxErr
+			}
+			lastErr = err
+			continue
+		}
+		if op.Dispatch == FleetDispatchAborted {
+			dropped++
+		}
+	}
+	return dropped, lastErr
+}
+
 func (api *Api) expireFleetSnapshotPlan(ctx context.Context, id uint) error {
 	tenant, err := fleetSnapshotPlanTenant(ctx)
 	if err != nil {
@@ -458,7 +512,7 @@ func (api *Api) expireFleetSnapshotPlan(ctx context.Context, id uint) error {
 	return err
 }
 
-func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time) error {
+func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reason string) error {
 	lines, err := fleetSnapshotPlanLines(tx, op.ID)
 	if err != nil {
 		return err
@@ -480,11 +534,11 @@ func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time) error
 		}
 	}
 	if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now,
-		Kind: fleetEventExpire, Reason: FleetAbortPlanningDropped}).Error; err != nil {
+		Kind: fleetEventExpire, Reason: reason}).Error; err != nil {
 		return err
 	}
-	if err := fleetUpdateSnapshotPlan(tx, op.ID, map[string]any{
-		"dispatch": FleetDispatchAborted, "evidence": string(ledger.EvidenceClosed), "pause_reason": FleetAbortPlanningDropped,
+	if err := fleetUpdateSnapshotPlanFrom(tx, op.ID, op.Dispatch, map[string]any{
+		"dispatch": FleetDispatchAborted, "evidence": string(ledger.EvidenceClosed), "pause_reason": reason,
 		"closed_at": now, "lines_purged_at": now, "state_changed_at": now,
 		"planning_cursor": nil, "planning_copied": nil, "planning_digest": nil,
 	}); err != nil {

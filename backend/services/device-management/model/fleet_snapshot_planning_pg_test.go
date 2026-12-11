@@ -61,6 +61,14 @@ func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
 	snapshotPlannerRefusals(newSnapshotPlannerPG(t, fleetSnapshotPlanCap+1, true), f6sResult)
 }
 
+func TestFleetPGSnapshotPlanAbandonedRecovery(t *testing.T) {
+	snapshotPlannerBackgroundRecovery(newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true), f6sResult, false)
+}
+
+func TestFleetPGSnapshotPlanSealedRecovery(t *testing.T) {
+	snapshotPlannerBackgroundRecovery(newSnapshotPlannerPG(t, 2, true), f6sResult, true)
+}
+
 func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	openTheEngine(t)
