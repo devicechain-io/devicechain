@@ -55,14 +55,14 @@ func (s *scriptedTokens) remove(tenant string, id uint) {
 	delete(s.rows[tenant], id)
 }
 
-func (s *scriptedTokens) read(ctx context.Context, tenant string, ids []uint) (map[uint]string, error) {
+func (s *scriptedTokens) read(ctx context.Context, tenant string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 	s.mu.Lock()
 	ctxTenant, _ := core.TenantFromContext(ctx)
 	s.reads = append(s.reads, scriptedRead{tenant: tenant, ctxTenant: ctxTenant, ids: append([]uint(nil), ids...)})
-	out := map[uint]string{}
+	out := map[uint]model.CurrentDeviceToken{}
 	for _, id := range ids {
 		if token, ok := s.rows[tenant][id]; ok {
-			out[id] = token
+			out[id] = model.CurrentDeviceToken{Token: token}
 		}
 	}
 	err, gate, inside := s.err, s.gate, s.inside
@@ -112,10 +112,15 @@ type checkResult struct {
 	err     error
 }
 
+func (r *deviceCurrentReads) checkToken(ctx context.Context, d *model.Device) (bool, error) {
+	current, _, err := r.check(ctx, d)
+	return current, err
+}
+
 func (r *deviceCurrentReads) asyncCheck(ctx context.Context, d *model.Device) <-chan checkResult {
 	out := make(chan checkResult, 1)
 	go func() {
-		current, err := r.check(ctx, d)
+		current, err := r.checkToken(ctx, d)
 		out <- checkResult{current, err}
 	}()
 	return out
@@ -268,13 +273,13 @@ func TestADeviceThatIsGoneOrRetokenedIsNotCurrent(t *testing.T) {
 	rows := newScriptedTokens()
 	rows.set("acme", 1, "renamed")
 	reads := newDeviceCurrentReads(rows.read)
-	ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	ok, err := reads.checkToken(context.Background(), tenantDevice("acme", 1, "tok"))
 	require.NoError(t, err)
 	require.False(t, ok, "retokened")
-	ok, err = reads.check(context.Background(), tenantDevice("acme", 9, "tok"))
+	ok, err = reads.checkToken(context.Background(), tenantDevice("acme", 9, "tok"))
 	require.NoError(t, err)
 	require.False(t, ok, "gone")
-	ok, err = reads.check(context.Background(), tenantDevice("acme", 1, "renamed"))
+	ok, err = reads.checkToken(context.Background(), tenantDevice("acme", 1, "renamed"))
 	require.NoError(t, err)
 	require.True(t, ok)
 }
@@ -285,7 +290,7 @@ func TestAnIdlePoolReadsOncePerCheck(t *testing.T) {
 	rows.set("acme", 1, "tok")
 	reads := newDeviceCurrentReads(rows.read)
 	for i := 0; i < 3; i++ {
-		ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+		ok, err := reads.checkToken(context.Background(), tenantDevice("acme", 1, "tok"))
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -303,11 +308,11 @@ func TestAFailedReadFailsItsChecksOnly(t *testing.T) {
 	reads := newDeviceCurrentReads(rows.read)
 	boom := errors.New("boom")
 	rows.err = boom
-	ok, err := reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	ok, err := reads.checkToken(context.Background(), tenantDevice("acme", 1, "tok"))
 	require.ErrorIs(t, err, boom)
 	require.False(t, ok)
 	rows.err = nil
-	ok, err = reads.check(context.Background(), tenantDevice("acme", 1, "tok"))
+	ok, err = reads.checkToken(context.Background(), tenantDevice("acme", 1, "tok"))
 	require.NoError(t, err)
 	require.True(t, ok)
 }
@@ -386,7 +391,7 @@ func TestAFailedReadFailsEveryCheckOfItsBatch(t *testing.T) {
 func TestAStalledReadFailsItsChecksAndFreesTheQueue(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
-	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
+	read := func(ctx context.Context, _ string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 		mu.Lock()
 		calls++
 		stall := calls == 1
@@ -395,7 +400,7 @@ func TestAStalledReadFailsItsChecksAndFreesTheQueue(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return map[uint]string{ids[0]: "tok"}, nil
+		return map[uint]model.CurrentDeviceToken{ids[0]: {Token: "tok"}}, nil
 	}
 	reads := newDeviceCurrentReads(read)
 	reads.timeout = 50 * time.Millisecond
@@ -452,7 +457,7 @@ func TestCurrentDeviceTokensReadsOneTenantInOneStatement(t *testing.T) {
 	rig.resetCounters()
 	tokens, err := rig.api.CurrentDeviceTokens(rig.ctx, "acme", []uint{devs[0].ID, foreign.ID, 999999})
 	require.NoError(t, err)
-	require.Equal(t, map[uint]string{devs[0].ID: "dev"}, tokens, "another tenant's device and a missing one are absent")
+	require.Equal(t, map[uint]model.CurrentDeviceToken{devs[0].ID: {Token: "dev", ScopeVersion: "initial"}}, tokens, "another tenant's device and a missing one are absent")
 	require.Len(t, rig.statements(), 1)
 }
 
@@ -488,23 +493,23 @@ func BenchmarkDeviceCurrentReadsPool(b *testing.B) {
 			b.Run("work="+shape.work.String()+"/read="+shape.read.String()+"/"+arm, func(b *testing.B) {
 				var mu sync.Mutex
 				statements := 0
-				read := func(_ context.Context, _ string, ids []uint) (map[uint]string, error) {
+				read := func(_ context.Context, _ string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 					mu.Lock()
 					statements++
 					mu.Unlock()
 					spinFor(shape.read)
-					out := make(map[uint]string, len(ids))
+					out := make(map[uint]model.CurrentDeviceToken, len(ids))
 					for _, id := range ids {
-						out[id] = "tok"
+						out[id] = model.CurrentDeviceToken{Token: "tok"}
 					}
 					return out, nil
 				}
 				check := func(ctx context.Context, d *model.Device) (bool, error) {
 					tokens, err := read(ctx, d.TenantId, []uint{d.ID})
-					return tokens[d.ID] == d.Token, err
+					return tokens[d.ID].Token == d.Token, err
 				}
 				if shared {
-					check = newDeviceCurrentReads(read).check
+					check = newDeviceCurrentReads(read).checkToken
 				}
 				var next sync.Mutex
 				n := 0
@@ -548,7 +553,7 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 	const poolSize = 20
 	connections := make(chan struct{}, poolSize)
 	var statements atomic.Int64
-	read := func(ctx context.Context, _ string, ids []uint) (map[uint]string, error) {
+	read := func(ctx context.Context, _ string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 		select {
 		case connections <- struct{}{}:
 		case <-ctx.Done():
@@ -564,9 +569,9 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		tokens := make(map[uint]string, len(ids))
+		tokens := make(map[uint]model.CurrentDeviceToken, len(ids))
 		for _, id := range ids {
-			tokens[id] = "tok"
+			tokens[id] = model.CurrentDeviceToken{Token: "tok"}
 		}
 		return tokens, nil
 	}
@@ -582,7 +587,7 @@ func benchmarkLatencyBoundDeviceCurrentReads(b *testing.B, k int) {
 			for event := worker; event < b.N; event += workers {
 				spinFor(10 * time.Microsecond)
 				d.ID = uint(event + 1)
-				if current, err := reads.check(ctx, d); !current || err != nil {
+				if current, err := reads.checkToken(ctx, d); !current || err != nil {
 					b.Errorf("current = %t, err = %v", current, err)
 					return
 				}
