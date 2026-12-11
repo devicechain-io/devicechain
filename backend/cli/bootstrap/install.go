@@ -710,7 +710,7 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		}
 		c.done()
 	}
-	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, prev.lastCompleted() == nil); err != nil {
+	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, prev.lastCompleted() == nil, !st.DryRun); err != nil {
 		return nil, nil, err
 	}
 	return dyn, typed, nil

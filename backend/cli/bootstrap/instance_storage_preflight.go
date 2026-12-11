@@ -6,9 +6,8 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
-
-	"github.com/fatih/color"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -54,6 +53,7 @@ func readInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, newInsta
 		return nil, fmt.Errorf("Instance storage preflight: CRD %s must use None conversion. Restore the installed operator's Instance CRD before retrying", instanceCRDName)
 	}
 	var servesV1, servesBeta bool
+	var storageVersions []string
 	for _, version := range crd.Spec.Versions {
 		switch version.Name {
 		case "v1":
@@ -61,35 +61,40 @@ func readInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, newInsta
 		case "v1beta1":
 			servesBeta = version.Served
 		}
-		if version.Storage != (version.Name == "v1beta1") {
-			return nil, fmt.Errorf("Instance storage preflight: CRD %s must have v1beta1 as its only storage version. Check the installed release and use its matching dcctl; leave storage markers intact", instanceCRDName)
+		if version.Storage {
+			storageVersions = append(storageVersions, version.Name)
 		}
 	}
-	if !servesV1 || !servesBeta {
-		return nil, fmt.Errorf("Instance storage preflight: CRD %s must serve both v1 and v1beta1. Recover both endpoints before retrying", instanceCRDName)
+	if !servesV1 || !servesBeta || len(crd.Spec.Versions) != 2 {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s must serve both v1 and v1beta1 and declare only those versions. Recover the dual-served CRD before retrying", instanceCRDName)
 	}
-	if len(crd.Status.StoredVersions) != 1 || crd.Status.StoredVersions[0] != "v1beta1" {
-		return nil, fmt.Errorf("Instance storage preflight: CRD %s must report v1beta1 as its sole stored version. Check the cluster's storage migration history; leave storedVersions intact", instanceCRDName)
+	if len(storageVersions) != 1 {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s must have exactly one storage version. Check the installed release and use its matching dcctl; leave storage markers intact", instanceCRDName)
+	}
+	stored := crd.Status.StoredVersions
+	if storageVersions[0] == "v1beta1" {
+		if !slices.Equal(stored, []string{"v1beta1"}) {
+			return nil, fmt.Errorf("Instance storage preflight: CRD %s with v1beta1 storage must report v1beta1 as its sole stored version. Check the cluster's storage migration history; leave storedVersions intact", instanceCRDName)
+		}
+	} else if !slices.Equal(stored, []string{"v1"}) &&
+		!(len(stored) == 2 && slices.Contains(stored, "v1beta1") && slices.Contains(stored, "v1")) {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s with v1 storage must report v1 with optional v1beta1 in storedVersions. Check the cluster's storage migration history; leave storedVersions intact", instanceCRDName)
 	}
 	return &crd, nil
 }
 
 // preflightInstanceStorage refuses an install or upgrade whose live Instance CRD or
-// installer permissions could not carry the storage migration.
-//
-// 🔴 THE SNAPSHOT RECEIPT IS ADVISORY IN THIS RELEASE. Nothing here moves the storage
-// marker or rewrites an Instance, so no release that only fences and preflights needs a
-// control-plane snapshot to be safe — and no cluster holds the receipt yet, so requiring
-// it would refuse every upgrade of every existing instance, scripted rigs and the upgrade
-// gate included, over a hand-written ConfigMap. It is checked and reported now, a release
-// ahead of the step that rewrites storage, which is where it becomes a refusal.
-func preflightInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, operatorNS string, newInstall bool) error {
+// installer permissions could not carry the storage migration. An install that
+// will flip an existing CRD also needs a recovery receipt for that CRD's UID.
+func preflightInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, operatorNS string, newInstall, appliesCRD bool) error {
 	crd, err := readInstanceStorageCRD(ctx, dyn, newInstall)
 	if err != nil || crd == nil {
 		return err
 	}
-	if err := checkInstanceSnapshotReceipt(ctx, typed, operatorNS, crd); err != nil {
-		fmt.Fprintln(out(ctx).stderr(), color.YellowString("Warning: %v. A later release that migrates Instance storage will require it.", err))
+	if appliesCRD && slices.Equal(crd.Status.StoredVersions, []string{"v1beta1"}) {
+		if err := checkInstanceSnapshotReceipt(ctx, typed, operatorNS, crd); err != nil {
+			return err
+		}
 	}
 
 	for _, verb := range []string{"list", "get", "update"} {

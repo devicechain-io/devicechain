@@ -63,7 +63,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 Instance `v1beta1` 将在整个 v2.x 系列继续提供服务，并计划在 v2.0 中弃用。
 v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration` 类型。
 它们在弃用期间仍然可用；移除属于 v3 的工作，且必须满足[弃用](#deprecation)章节规定的两个次版本的弃用期。
-存储版本仍为 `v1beta1`；存储迁移尚未发布。
+自 v1.16 起，`dcctl install` 会以 `v1` 存储 Instance 的新写入；现有 Instance 会在下一次写入时转为 `v1` 存储，两个版本均继续提供服务。
 
 #### 执行器 API 的提升 {#executor-api-promotion}
 

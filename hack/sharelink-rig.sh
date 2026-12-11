@@ -936,6 +936,8 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH
 # jq on Windows writes CRLF unless told not to.
 if command jq -b -n 1 >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi
 k() { kubectl --kubeconfig "$kubeconfig" --context "$kube_context" "$@"; }
+# shellcheck source=lib/instance-storage-receipt.sh
+. "$repo_root/hack/lib/instance-storage-receipt.sh"
 dk() { MSYS_NO_PATHCONV=1 docker "$@"; }
 # A container of this rig's own: labelled, so nothing here ever touches another one.
 rig_label="devicechain.io/sharelink-rig=$cluster"
@@ -1766,6 +1768,9 @@ s_roll() {
   say "dcctl install + dcctl upgrade to $target_id, sharing OFF, while the old pod serves"
   sel="$(selector_of "$namespace" dashboard-management)"
   (
+    # A baseline CRD that stores v1beta1 makes this install a storage flip, which needs a
+    # verified control-plane snapshot receipt first (hack/lib/instance-storage-receipt.sh).
+    ensure_instance_storage_receipt "$repo_root" "$state_dir/instance-storage" &&
     "$target_dcctl" install local --yes --cluster "$cluster" --no-monitoring --registry "$target_registry" --version "$target_tag" &&
       "$target_dcctl" upgrade local "$instance" --yes --registry "$target_registry" --version "$target_tag"
   ) >"$state_dir/upgrade.log" 2>&1 &

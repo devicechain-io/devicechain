@@ -352,7 +352,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			if err != nil {
 				return fmt.Errorf("resolving the operator namespace for Instance storage preflight: %w", err)
 			}
-			return preflightInstanceStorage(ctx, dyn, typed, ns, false)
+			return preflightInstanceStorage(ctx, dyn, typed, ns, false, false)
 		})
 		if err != nil {
 			return err

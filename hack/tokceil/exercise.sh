@@ -350,6 +350,9 @@ cmd_skew() {
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
   REGISTRY=localhost:5000 TAG="$tag" bash "$root/deploy/local/build-images.sh"
   bash "$root/hack/ensure-operand-image.sh" "$cluster_name"
+  # The baseline's CRD stores v1beta1, so this install is a storage flip: it needs a verified
+  # control-plane snapshot receipt first (hack/lib/instance-storage-receipt.sh).
+  ensure_instance_storage_receipt "$root" "$out/instance-storage"
   "$dcctl" install local --yes --cluster "$cluster_name" --no-monitoring --registry localhost:5000 --version "$tag" 2>&1 | scrub
   # K3 starts at K0 on the original install. The remaining directions use image
   # pins on its upgraded configuration and database.
