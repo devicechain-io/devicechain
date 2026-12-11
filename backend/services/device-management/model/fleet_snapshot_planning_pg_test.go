@@ -285,28 +285,6 @@ func TestFleetPGSnapshotPlanForegroundErasure(t *testing.T) {
 		verdict{line.TargetKey, line.Posting, line.Code, line.RedactedAt.Valid, line.Prior})
 }
 
-// The v1.15.0 bulk worker's background selections, snapshotted as SQL with that build's
-// SupportedDriverProtocol (1) bound as a literal (fleetDrivableScope). Never point these at the live helpers: a
-// v1.15 pod overlapping a rolling upgrade runs exactly these, whatever this build's ceiling
-// becomes. Sources: v1.15.0 model/fleet_protocol.go fleetDrivableScope,
-// api_fleet_expiry_sweep.go fleetExpiryCandidates, api_fleet_driver_loop.go
-// fleetDriverCandidates and api_fleet_operation_drive.go DriveFleetOperation.
-func prevReleaseFleetSelections(db *gorm.DB, token string, now time.Time) (expiry, driver, drive []int64, err error) {
-	ops := func() *gorm.DB {
-		return db.Model(&FleetOperation{}).Where("driver_protocol >= 1 AND driver_protocol <= 1")
-	}
-	if err = ops().Where("(dispatch = ? AND expires_at IS NOT NULL AND expires_at <= ?) OR (dispatch = ? AND created_at <= ?)",
-		FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter)).
-		Where("token = ?", token).Pluck("id", &expiry).Error; err != nil {
-		return
-	}
-	if err = ops().Where("dispatch = ?", FleetDispatchRunning).Where("token = ?", token).Pluck("id", &driver).Error; err != nil {
-		return
-	}
-	err = ops().Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).Pluck("id", &drive).Error
-	return
-}
-
 // A v1.15 bulk worker beside this release never selects a protocol-two row, in any state its
 // background loops look for (abandoned PLANNING, expired READY, RUNNING), while the same
 // selections still pick up a protocol-one config.set in those states (the positive control).

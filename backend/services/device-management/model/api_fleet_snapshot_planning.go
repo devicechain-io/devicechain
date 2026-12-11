@@ -26,6 +26,19 @@ const (
 
 var errFleetSnapshotPlanExpired = fleetErr(FleetCodeSnapshotNotFound, "the snapshot plan has expired")
 
+// FleetSnapshotCapabilities describes the dormant planner on this responder.
+func FleetSnapshotCapabilities() ledger.SnapshotPlanCapabilities {
+	return ledger.SnapshotPlanCapabilities{
+		ContractVersion: ledger.SnapshotPlanContractVersion,
+		DriverProtocol:  ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true}),
+		SupportedKinds:  []string{FleetKindConfigSet},
+		MaxTargets:      fleetSnapshotPlanCap,
+		MaxKeys:         1,
+		MaxIntentBytes:  ledger.MaxIntentBytes,
+		StartActivated:  false,
+	}
+}
+
 // Hooks model a rollback or a lost response around a chunk commit in PG fixtures.
 type fleetSnapshotPlanHooks struct {
 	beforeCommit func(*gorm.DB) error
@@ -103,6 +116,9 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 	if op.Dispatch != FleetDispatchReady {
 		return nil, errFleetSnapshotPlanExpired
 	}
+	if err := fleetSnapshotPlanStillLive(api.RDB.DB(ctx), op.ExpiresAt.Time); err != nil {
+		return nil, err
+	}
 	return op, nil
 }
 
@@ -164,7 +180,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		s := input.Safety
 		op = FleetOperation{
 			Token: token, Name: input.Name, Kind: input.Kind, Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
-			RequestDigest: digest, Intent: intent, ContractVersion: 1,
+			RequestDigest: digest, Intent: intent, ContractVersion: ledger.SnapshotPlanContractVersion,
 			DriverProtocol: int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})),
 			TargetKind:     fleetTargetKindSnapshot, TargetCount: snap.DeviceCount,
 			SnapshotId:     sql.NullInt64{Int64: int64(snap.ID), Valid: true},
@@ -325,7 +341,7 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		}
 		deadline := minFleetPlanExpiry(op.ExpiresAt.Time, snap.ExpiresAt)
 		if op.PlanningCopied.Int32 == op.TargetCount {
-			if err := fleetSealSnapshotPlan(tx, &op, *input, now); err != nil {
+			if err := fleetSealSnapshotPlan(tx, &op, *input, snap, now); err != nil {
 				return err
 			}
 		} else {
@@ -397,45 +413,60 @@ func fleetSnapshotPlanLines(tx *gorm.DB, id uint) ([]FleetOperationLine, error) 
 	return lines, err
 }
 
-func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotPlanRequest, now time.Time) error {
-	source, err := fleetSnapshotPlanMembers(tx, uint(op.SnapshotId.Int64), 0, op.TargetCount, fleetSnapshotPlanCap+1)
-	if err != nil {
-		return err
-	}
+func fleetSnapshotPlanCopyDigest(tx *gorm.DB, op *FleetOperation) (string, error) {
 	lines, err := fleetSnapshotPlanLines(tx, op.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if len(lines) != len(source) {
-		return fleetErr(FleetCodeSnapshotIncomplete, "the durable copy count does not match the snapshot")
+	if len(lines) != int(op.TargetCount) {
+		return "", fleetErr(FleetCodeSnapshotIncomplete, "the durable copy count does not match the snapshot")
 	}
 	slices.SortFunc(lines, func(a, b FleetOperationLine) int { return int(a.Ordinal) - int(b.Ordinal) })
 	durable := make([]fleetSnapshotPlanMember, len(lines))
 	for i, line := range lines {
 		if line.Ordinal != int32(i+1) || !line.TargetId.Valid || !line.TargetIncarnation.Valid ||
 			line.Posting != FleetPostingPlanned || line.RedactedAt.Valid || line.RefusedAtPlan {
-			return fleetErr(FleetCodeSnapshotIncomplete, "the durable copy has a missing ordinal, identity, or ineligible line")
+			return "", fleetErr(FleetCodeSnapshotIncomplete, "the durable copy has a missing ordinal, identity, or ineligible line")
 		}
 		durable[i] = fleetSnapshotPlanMember{line.Ordinal, line.TargetId.Int64, line.TargetIncarnation.Int64, line.TargetKey}
+	}
+	return fleetSnapshotPlanDigest(op.RequestDigest, durable)
+}
+
+func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotPlanRequest, snap *FleetTargetSnapshot, now time.Time) error {
+	source, err := fleetSnapshotPlanMembers(tx, snap.ID, 0, op.TargetCount, fleetSnapshotPlanCap+1)
+	if err != nil {
+		return err
 	}
 	sourceDigest, err := fleetSnapshotPlanDigest(op.RequestDigest, source)
 	if err != nil {
 		return err
 	}
-	durableDigest, err := fleetSnapshotPlanDigest(op.RequestDigest, durable)
+	durableDigest, err := fleetSnapshotPlanCopyDigest(tx, op)
 	if err != nil {
 		return err
 	}
 	if sourceDigest != durableDigest || sourceDigest != op.PlanningDigest.String {
 		return fleetErr(FleetCodeSnapshotIncomplete, "the source, durable copy and checkpoint digests disagree")
 	}
-	body := struct {
-		fleetSnapshotPlanRequest
-		PlanDigest string          `json:"planDigest"`
-		Count      int32           `json:"count"`
-		Refused    int32           `json:"refused"`
-		Approval   ledger.Approval `json:"approval"`
-	}{input, sourceDigest, op.TargetCount, 0, ledger.Approval{Kind: FleetApprovalHumanDirect, PolicyVersion: 1}}
+	expiry := sql.NullTime{Time: now.Add(ledger.ReadyExpiry).UTC(), Valid: true}
+	body := fleetSnapshotReview{
+		fleetSnapshotPlanRequest: input,
+		OperationID:              op.ID,
+		Token:                    op.Token,
+		SnapshotToken:            snap.Token,
+		GroupToken:               snap.GroupToken,
+		CaptureStartedAt:         snap.CreatedAt.UTC(),
+		CaptureCompletedAt:       snap.CompletedAt.Time.UTC(),
+		SnapshotExpiresAt:        snap.ExpiresAt.UTC(),
+		ReviewExpiresAt:          expiry.Time,
+		PlanDigest:               sourceDigest,
+		Count:                    op.TargetCount,
+		Approval:                 ledger.Approval{Kind: FleetApprovalHumanDirect, PolicyVersion: 1},
+	}
+	if snap.GroupVersion.Valid {
+		body.GroupVersion = &snap.GroupVersion.Int32
+	}
 	canonical, err := ledger.Canonical(body)
 	if err != nil {
 		return err
@@ -444,16 +475,15 @@ func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotP
 	if err != nil {
 		return err
 	}
-	expiry := sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true}
 	if err := tx.Create(&FleetOperationContract{
-		OperationId: int64(op.ID), Version: 1, Digest: digest, Body: string(canonical),
+		OperationId: int64(op.ID), Version: op.ContractVersion, Digest: digest, Body: string(canonical),
 		ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: input.Actor, ExpiresAt: expiry,
 	}).Error; err != nil {
 		return err
 	}
 	if err := tx.Create(&FleetOperationEvent{
 		OperationId: int64(op.ID), At: now, Kind: fleetEventCreate, Actor: op.CreatedBy,
-		ContractVersion: sql.NullInt32{Int32: 1, Valid: true},
+		ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true},
 	}).Error; err != nil {
 		return err
 	}

@@ -36,7 +36,7 @@ func bulkChangeTestSDL(t *testing.T) string {
 
 // bulkChangeOperations are the operations a build that serves bulk changes adds to Query and Mutation.
 var bulkChangeOperations = []string{
-	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal",
+	"bulkChange", "bulkChanges", "bulkChangeLines", "bulkChangeEvidenceExport", "planBulkChange", "previewBulkChangeResume", "previewBulkChangeReversal", "bulkChangeSnapshotCapabilities",
 	"createBulkChange", "startBulkChange", "pauseBulkChange", "resumeBulkChange", "abortBulkChange",
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }

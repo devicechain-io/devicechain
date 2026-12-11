@@ -136,6 +136,11 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 和 `sharedHistory` 操作。提升条件：**进入预览后经过两个次版本（默认）**。参见
 [公开仪表板分享链接](../user-guide/dashboards.md#public-dashboard-share-links)。
 
+在 **v1.16** 中，快照批量变更能力发现加入预览层级：device-management 的
+`bulkChangeSnapshotCapabilities` 查询及其 `BulkChangeSnapshotCapabilities` 类型。它将审查契约版本、
+驱动协议、支持的变更种类和各项上限与快照启动是否已激活分开报告。需要 `fleet:operate`；
+带范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+
 ## 支持的升级路径 {#upgrade-paths}
 
 - **同一次版本内**（`1.4.0` 到 `1.4.3`）以及**升级到下一个次版本**（`1.4.x` 到 `1.5.0`）是支持的路径。按[滚动升级](./releases-and-upgrades.md#rolling-upgrades)所述，先运行 `dcctl install`，再运行 `dcctl upgrade`。
