@@ -313,7 +313,10 @@ func TestEvaluateSoleAdminCoolingOff(t *testing.T) {
 
 		// A No that cannot be relied on is no definite answer: the missing count still holds.
 		for name, observed := range map[string]time.Time{
-			"stale": now.Add(-time.Hour), "undated": {}, "future-dated": now.Add(time.Second),
+			"at the age limit": now.Add(-time.Duration(env.Terms.Conditions[0].MaxAgeSeconds) * time.Second),
+			"stale":            now.Add(-time.Hour),
+			"undated":          {},
+			"future-dated":     now.Add(time.Second),
 		} {
 			t.Run(name, func(t *testing.T) {
 				ans.Conditions["enrollment-verified"] = ConditionAnswer{Holds: No, ObservedAt: observed}

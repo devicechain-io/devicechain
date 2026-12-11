@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -193,6 +194,59 @@ func TestEffectPermitPostgresRecovery(t *testing.T) {
 	result, err = restarted.acquire(ctx, contender, "worker-d")
 	require.NoError(t, err)
 	require.NotNil(t, result.Lease)
+}
+
+func TestEffectPermitPostgresConcurrentConsumeSucceedsOnce(t *testing.T) {
+	api, ctx, req := permitFixture(t)
+	store := permitStore{api.RDB}
+	grant, err := store.acquire(ctx, req, "worker-a")
+	require.NoError(t, err)
+	require.NotNil(t, grant.Lease)
+	lease := *grant.Lease
+
+	type firstConsumeKey struct{}
+	firstCtx := context.WithValue(ctx, firstConsumeKey{}, true)
+	resume, commit := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer commit()
+	updated := make(chan int, 1)
+	callbacks := api.RDB.DB(ctx).Callback().Update()
+	const pause = "test:effect_permit_before_consume_commit"
+	require.NoError(t, callbacks.After("gorm:update").Register(pause, func(tx *gorm.DB) {
+		if tx.Error != nil || tx.Statement.Context.Value(firstConsumeKey{}) != true {
+			return
+		}
+		if _, ok := tx.Statement.Model.(*effectPermit); !ok {
+			return
+		}
+		var pid int
+		if err := tx.Statement.ConnPool.QueryRowContext(tx.Statement.Context, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		updated <- pid
+		<-resume.Done()
+	}))
+	t.Cleanup(func() { require.NoError(t, callbacks.Remove(pause)) })
+
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() { firstDone <- store.consume(firstCtx, lease) })
+	firstPID := attributeAwait(t, updated)
+	workers.Go(func() { secondDone <- store.consume(ctx, lease) })
+	// With FOR UPDATE the second consume waits at the receipt read. Without it the
+	// second reads the old reservation and waits at UPDATE. Release the first
+	// transaction only after PostgreSQL has confirmed that the second is waiting.
+	attributePoll(t, func() (bool, error) {
+		var blocked bool
+		err := api.RDB.DB(ctx).Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+		)`, firstPID).Scan(&blocked).Error
+		return blocked, err
+	})
+	commit()
+	require.NoError(t, attributeAwait(t, firstDone))
+	require.ErrorIs(t, attributeAwait(t, secondDone), errPermitState, "only the first consume may authorize handoff")
 }
 
 func TestEffectPermitPostgresEffectIdentityRace(t *testing.T) {

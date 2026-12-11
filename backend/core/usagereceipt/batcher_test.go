@@ -130,6 +130,22 @@ func TestALingeringReceiptIsWrittenWithoutAFullBatch(t *testing.T) {
 	require.Equal(t, []int{1}, store.calls["a"])
 }
 
+func TestPendingReceiptDeduplicationIsTenantLocal(t *testing.T) {
+	store := newBlockingStore()
+	close(store.release)
+	b := NewBatcher(store, nil, "test")
+	b.SetLinger(time.Hour)
+	for _, tenant := range []string{"a", "b"} {
+		b.Admit(tenant, "shared-key")
+		b.Admit(tenant, "shared-key")
+	}
+	b.Flush(t.Context())
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	require.Equal(t, map[string][]int{"a": {1}, "b": {1}}, store.calls)
+}
+
 // TestFlushHonoursItsDeadlineAgainstAHungStore pins that a stop cannot be held by the
 // database: with the store hung, Flush returns at its deadline, the background write is
 // cancelled, and everything unwritten is counted as lost. A later admission still writes.
