@@ -258,7 +258,7 @@ func TestMQTT5TopologyRefusesEveryDriftThatCouldDiscardAnAcceptedRecord(t *testi
 		"interest retention": func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy },
 		"limits retention":   func(c *nats.StreamConfig) { c.Retention = nats.LimitsPolicy },
 		"memory storage":     func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage },
-		"discard old":        func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld },
+		"discard old":        func(c *nats.StreamConfig) { c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false },
 		"record age":         func(c *nats.StreamConfig) { c.MaxAge = time.Hour },
 		"per-subject cap":    func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 5 },
 		"message TTL":        func(c *nats.StreamConfig) { c.AllowMsgTTL = true },
@@ -334,6 +334,31 @@ func TestMQTT5TopologyRefusesADriftedReaderWithoutReplacingIt(t *testing.T) {
 			ci, err := js.ConsumerInfo(cfg.Name, reader.Durable)
 			require.NoError(t, err)
 			require.True(t, ci.Created.Equal(created.Created), "the drifted reader was not replaced")
+		})
+	}
+}
+
+// Admission is what a listener checks before it issues a QoS 1 PUBACK. Each case is a queue the
+// provisioner never builds that would still hold records, but could lose or refuse one the
+// device was told is stored.
+func TestMQTT5QueueAdmissionRefusesUnacknowledgedOrSizeCappedQueues(t *testing.T) {
+	sealed := func() nats.StreamConfig {
+		cfg := *MQTT5QueueConfig(queueInstance, queueGeneration, MQTT5LaneEvents, testQueueLimits)
+		cfg.Metadata = map[string]string{mqtt5QueueOwnerKey: queueInstance, mqtt5QueueGenerationKey: queueGeneration,
+			mqtt5QueueSealKey: mqtt5SealSealed}
+		return cfg
+	}
+	base := sealed()
+	require.NoError(t, CheckMQTT5QueueAdmission(queueInstance, queueGeneration, MQTT5LaneEvents, base))
+	for name, drift := range map[string]func(*nats.StreamConfig){
+		"no publish acknowledgement": func(c *nats.StreamConfig) { c.NoAck = true },
+		"record size cap":            func(c *nats.StreamConfig) { c.MaxMsgSize = 1024 },
+		"unsealed":                   func(c *nats.StreamConfig) { delete(c.Metadata, mqtt5QueueSealKey) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := sealed()
+			drift(&cfg)
+			require.ErrorIs(t, CheckMQTT5QueueAdmission(queueInstance, queueGeneration, MQTT5LaneEvents, cfg), errMQTT5Queue)
 		})
 	}
 }

@@ -117,7 +117,7 @@ func TestTheHookCreatesThePreviewTopologyAndNeverRecreatesALostQueue(t *testing.
 		require.NoError(t, err)
 	}
 	require.Contains(t, first.String(), "created   bucket   "+messaging.MQTT5WorkerBucket(hookInstance, gen))
-	require.Contains(t, first.String(), "reconciled MQTT 5 Preview generation 3 (9 created, 0 updated, 4 sealed)")
+	require.Contains(t, first.String(), "reconciled MQTT 5 Preview generation 3 (10 created, 0 updated, 4 sealed)")
 
 	var second bytes.Buffer
 	require.NoError(t, run(context.Background(), args, e, &second), second.String())

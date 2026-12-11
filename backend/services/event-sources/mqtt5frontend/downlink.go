@@ -160,7 +160,7 @@ func (c *conn) sendDownlink(out downlink) {
 				break
 			}
 		}
-		d.inflight[d.lastID] = time.Now().Add(downlinkAckTimeout)
+		d.inflight[d.lastID] = time.Now().Add(c.s.downlinkAckTimeout)
 		binary.BigEndian.PutUint16(out.prefix[out.idAt:], d.lastID)
 	}
 	c.wmu.Lock()
@@ -182,10 +182,18 @@ func (c *conn) sendDownlink(out downlink) {
 	c.flushLocked()
 }
 
-// watchDownlinkAcks closes a stalled live session.
+// downlinkReaderGrace is how long the reader gets, after a QoS 1 append wait ends, to read the
+// acknowledgements that arrived while it waited.
+const downlinkReaderGrace = 250 * time.Millisecond
+
+// watchDownlinkAcks closes a stalled live session. Time the reader spent waiting on a QoS 1
+// append moves every outstanding deadline back: a device that acknowledged in time is not
+// closed because the listener could not read its PUBACK.
 func (c *conn) watchDownlinkAcks() {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
+	var seen time.Duration
+	var waited time.Time
 	for {
 		select {
 		case <-c.done:
@@ -193,6 +201,18 @@ func (c *conn) watchDownlinkAcks() {
 		case now := <-tick.C:
 			d := &c.down
 			d.mu.Lock()
+			if blocked := c.readerBlocked(now); blocked > seen {
+				for id, due := range d.inflight {
+					d.inflight[id] = due.Add(blocked - seen)
+				}
+				seen, waited = blocked, now
+			}
+			if now.Sub(waited) < downlinkReaderGrace {
+				// The reader is waiting, or has only just stopped: what it has not read yet
+				// may be the acknowledgement.
+				d.mu.Unlock()
+				continue
+			}
 			for _, due := range d.inflight {
 				if !now.Before(due) {
 					c.s.Stats.DownlinkAckDropped.Add(int64(len(d.inflight) + len(d.waiting)))

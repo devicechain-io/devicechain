@@ -5,10 +5,9 @@
 // CONNECT through device-management's sealed authorization door, applies the signed grant,
 // and forwards QoS 0 uplinks and live downlinks through its dedicated APP login.
 //
-// It holds ONE credential set and nothing else: its own broker login (which may publish device
-// subjects, see natsauth.MQTT5FrontendPermissions), its curve seed for the sealed authorization
-// door, and the TLS key of its device listener. It mounts no instance document, opens no
-// database and mints no service token.
+// It holds its own APP login, its curve seed for the sealed authorization door, and the TLS key
+// of its device listener. QoS 1 uses a second login in the Preview account. The process mounts
+// no instance document, opens no database and mints no service token.
 //
 // Configuration is the environment, read once at start, and an invalid or missing value stops
 // the process:
@@ -20,6 +19,8 @@
 //	DC_MQTT5_XKEY_SEED               the listener's curve seed (required)
 //	DC_MQTT5_RESPONDER_XKEY_PUBLIC   the callout responder's curve public key (required)
 //	DC_MQTT5_ISSUER_PUBLIC           the callout issuer account public key (required)
+//	DC_MQTT5_PREVIEW_GENERATION      QoS 1 opt-in, with the Preview listener password
+//	DC_MQTT5_LISTENER_PASSWORD       password in the Preview account, with the generation
 //	DC_MQTT5_TLS_CERT_FILE, DC_MQTT5_TLS_KEY_FILE
 //	                                 the device listener's TLS key pair; both or neither
 //	DC_MQTT5_LISTEN                  device listener address (loopback port 8884 with TLS, 1884 without)
@@ -38,6 +39,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,6 +68,7 @@ type settings struct {
 	xkeySeed, responderPublic, issuerPublic               string
 	certFile, keyFile, listen, opsListen                  string
 	rawUplinks                                            bool
+	generation, previewPassword                           string
 }
 
 func readSettings(getenv func(string) string) (settings, error) {
@@ -82,6 +85,8 @@ func readSettings(getenv func(string) string) (settings, error) {
 		keyFile:         getenv("DC_MQTT5_TLS_KEY_FILE"),
 		listen:          getenv("DC_MQTT5_LISTEN"),
 		opsListen:       getenv("DC_MQTT5_OPS_LISTEN"),
+		generation:      getenv("DC_MQTT5_PREVIEW_GENERATION"),
+		previewPassword: getenv("DC_MQTT5_LISTENER_PASSWORD"),
 	}
 	if s.natsURL == "" {
 		s.natsURL = "nats://dc-nats:4222"
@@ -101,6 +106,17 @@ func readSettings(getenv func(string) string) (settings, error) {
 	}
 	if s.natsUser != natsauth.MQTT5FrontendUser || s.natsPassword == "" {
 		errs = append(errs, errors.New("DC_NATS_USER and DC_NATS_PASSWORD (the listener's own broker login) are required"))
+	}
+	if s.generation != "" || s.previewPassword != "" {
+		if s.previewPassword == "" || messaging.CheckMQTT5Generation(s.generation) != nil {
+			errs = append(errs, errors.New("QoS 1 requires both DC_MQTT5_PREVIEW_GENERATION and DC_MQTT5_LISTENER_PASSWORD"))
+		}
+		for _, broker := range strings.Split(s.natsURL, ",") {
+			if u, err := url.Parse(strings.TrimSpace(broker)); err != nil || u.User != nil {
+				errs = append(errs, errors.New("QoS 1 requires DC_NATS_URL without embedded user credentials"))
+				break
+			}
+		}
 	}
 	if s.xkeySeed == "" {
 		errs = append(errs, errors.New("DC_MQTT5_XKEY_SEED is required"))
@@ -171,13 +187,22 @@ func run(ctx context.Context, getenv func(string) string) error {
 	defer nc.Close()
 
 	auth := &frontend.CalloutAuthorizer{NC: nc, Instance: s.instance, IssuerPublic: s.issuerPublic,
-		Account: natsauth.AppAccount, Seal: seal, ResponderPublic: s.responderPublic}
+		Account: natsauth.AppAccount, Seal: seal, ResponderPublic: s.responderPublic, Stamped: s.generation != ""}
 	cfg := frontend.DefaultConfig()
 	cfg.Instance, cfg.RawUplinks = s.instance, s.rawUplinks
 	srv, err := frontend.New(cfg, nc, auth)
 	if err != nil {
 		return err
 	}
+	closePreview, err := enableQoS1(srv, s, func() (*nats.Conn, error) {
+		previewOpts := append(opts, nats.UserInfo(natsauth.MQTT5PreviewListenerUser, s.previewPassword),
+			nats.Name("dc-mqtt5-preview-queue"), nats.CustomInboxPrefix(messaging.InboxPrefix(messaging.MQTT5ListenerPrincipal)))
+		return nats.Connect(s.natsURL, previewOpts...)
+	})
+	if err != nil {
+		return err
+	}
+	defer closePreview()
 	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrSlowConsumer) {
 			srv.Stats.DownlinkSlowConsumer.Add(1)
@@ -279,6 +304,7 @@ func registerMetrics(reg *prometheus.Registry, srv *frontend.Server) {
 	counter("connection_limit_total", "Sockets closed at accept because the replica holds its maximum.", st.ConnectionLimit.Load)
 	counter("published_qos0_total", "QoS 0 PUBLISHes forwarded.", st.Published0.Load)
 	counter("publish_qos0_failed_total", "QoS 0 PUBLISHes the broker connection refused.", st.Publish0Failed.Load)
+	counter("publish_qos1_quota_refused_total", "QoS 1 PUBLISHes refused because a quota was exhausted.", st.QoS1QuotaRefused.Load)
 	counter("denied_total", "PUBLISHes and SUBSCRIBE filters outside the device's grant.", st.Denied.Load)
 	counter("downlink_too_large_total", "Downlinks dropped as larger than the client's Maximum Packet Size.", st.DownlinkTooLarge.Load)
 	counter("downlink_queue_full_total", "Downlinks dropped because the connection's queue was full.", st.DownlinkQueueFull.Load)
@@ -287,4 +313,25 @@ func registerMetrics(reg *prometheus.Registry, srv *frontend.Server) {
 	counter("downlink_invalid_total", "Downlinks dropped because their headers could not be forwarded.", st.DownlinkInvalid.Load)
 	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: "devicechain", Subsystem: "mqtt5",
 		Name: "connections", Help: "Sockets the replica holds open."}, func() float64 { return float64(srv.Connections()) }))
+}
+
+type qos1Enabler interface {
+	EnableQoS1(preview *nats.Conn, generation string) error
+}
+
+// enableQoS1 binds the listener to its Preview queue when the settings opt in. Without the
+// opt-in it opens no Preview connection and the listener stays QoS 0 only.
+func enableQoS1(srv qos1Enabler, s settings, connect func() (*nats.Conn, error)) (func(), error) {
+	if s.generation == "" {
+		return func() {}, nil
+	}
+	preview, err := connect()
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the MQTT 5 Preview account: %w", err)
+	}
+	if err := srv.EnableQoS1(preview, s.generation); err != nil {
+		preview.Close()
+		return nil, err
+	}
+	return preview.Close, nil
 }

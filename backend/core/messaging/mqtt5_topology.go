@@ -245,6 +245,27 @@ func ReconcileMQTT5Topology(ctx context.Context, js nats.JetStreamContext, insta
 			"the generation was being sealed", bucket, strings.Join(missing, ", "), strings.Join(sealing, ", ")))
 	}
 
+	retry := MQTT5RetryStream(instance, generation)
+	retryInfo, err := js.StreamInfo(retry, opt)
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		if len(used) != 0 {
+			return incident("has used queues but is missing the retry stream " + retry)
+		}
+		retryInfo = nil // v1.15 generations may have staging queues but no accepted records.
+	case err != nil:
+		return fmt.Errorf("checking MQTT 5 Preview retry stream: %w", err)
+	default:
+		if err := CheckMQTT5RetryConfig(instance, generation, retryInfo.Config); err != nil {
+			return err
+		}
+	}
+	for _, ls := range lanes {
+		if ls.stream != nil && !ls.stream.Config.DiscardNewPerSubject && ls.stream.State.LastSeq != 0 {
+			return incident("has records written before the tenant bound was installed")
+		}
+	}
+
 	for i := range lanes {
 		ls := &lanes[i]
 		name := MQTT5QueueStream(instance, generation, ls.lane)
@@ -255,7 +276,10 @@ func ReconcileMQTT5Topology(ctx context.Context, js nats.JetStreamContext, insta
 			}
 			ls.stream = info
 			note("stream", name, "created")
-		} else if grown, ok := growMQTT5QueueCaps(ls.stream.Config, limits); ok {
+		} else if grown, ok := growMQTT5QueueCaps(ls.stream.Config, limits); ok || !ls.stream.Config.DiscardNewPerSubject {
+			grown.DiscardNewPerSubject = true
+			grown.MaxMsgsPerSubject = MQTT5TenantQueueMaxMsgs
+			grown.Duplicates = max(grown.Duplicates, MQTT5QueueDuplicateWindow)
 			info, err := js.UpdateStream(&grown, opt)
 			if err != nil {
 				return fmt.Errorf("raising MQTT 5 Preview %s queue limits: %w", ls.lane, err)
@@ -277,6 +301,21 @@ func ReconcileMQTT5Topology(ctx context.Context, js nats.JetStreamContext, insta
 			note("consumer", want.Durable, "created")
 		} else {
 			note("consumer", want.Durable, "unchanged")
+		}
+	}
+
+	if retryInfo == nil {
+		if _, err := js.AddStream(mqtt5RetryConfig(instance, generation, limits.Replicas), opt); err != nil {
+			return fmt.Errorf("creating MQTT 5 Preview retry stream: %w", err)
+		}
+		note("stream", retry, "created")
+	} else {
+		cfg := retryInfo.Config
+		if raised, _ := applyStreamReplicas(&cfg, limits.Replicas); raised {
+			if _, err := js.UpdateStream(&cfg, opt); err != nil {
+				return fmt.Errorf("raising MQTT 5 Preview retry stream replicas: %w", err)
+			}
+			note("stream", retry, "updated")
 		}
 	}
 

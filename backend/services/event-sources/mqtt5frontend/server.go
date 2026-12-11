@@ -61,6 +61,7 @@ type Stats struct {
 
 	AuthUnavailable      atomic.Int64
 	Publish0Failed       atomic.Int64
+	QoS1QuotaRefused     atomic.Int64
 	ConnectionLimit      atomic.Int64
 	DownlinkTooLarge     atomic.Int64
 	DownlinkQueueFull    atomic.Int64
@@ -78,6 +79,8 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
+	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
+
 	// The Preview rollout must supply the separate queue connection and handoff readiness
 	// before serving. The current listener has only its APP connection.
 	qos1 *qos1Queue
@@ -87,6 +90,7 @@ type Server struct {
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
+	qos1FleetUntil  atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
 	brokerKicks     *nats.Subscription
 	routeHealthy    atomic.Bool
@@ -220,7 +224,8 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
 		publishSubjects: messaging.MQTT5PublishSubjects(cfg.Instance, cfg.RawUplinks),
-		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{}}, nil
+		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{},
+		downlinkAckTimeout: downlinkAckTimeout}, nil
 }
 
 // CheckRoute refreshes CONNECT readiness and the independently enforced serving lease.
@@ -240,10 +245,15 @@ func (s *Server) renewServingLease(ctx context.Context) error {
 		err = s.brokerKicksDenied()
 	}
 	if err != nil {
+		s.qos1FleetUntil.Store(nil)
 		s.routeHealthy.Store(false)
 		return err
 	}
-	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
+	until := started.Add(messaging.MQTT5SessionLease)
+	if s.qos1 != nil {
+		s.refreshQoS1Fleet(ctx, until)
+	}
+	s.setServingLease(until)
 	return nil
 }
 
@@ -317,7 +327,7 @@ func (s *Server) routeReadyLocked() bool {
 	if s.cfg.Instance == "" {
 		return s.qos1 == nil
 	}
-	return s.routeHealthy.Load() && (s.qos1 == nil || s.qos1.admits(s.cfg.RawUplinks))
+	return s.routeHealthy.Load() && (s.qos1 == nil || s.qos1.currentSample() != nil)
 }
 
 func (s *Server) serving() bool {

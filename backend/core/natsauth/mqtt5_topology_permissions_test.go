@@ -101,11 +101,21 @@ func TestMQTT5RuntimeLoginsCannotShapeTheTopology(t *testing.T) {
 	// What each runtime login is for still works, so a refusal below is not a dead connection.
 	target, ok := messaging.MQTT5QueueFor(mqtt5TestInstance, gen, messaging.DeviceEventsSubject(mqtt5TestInstance, "acme", "s"), false)
 	require.True(t, ok)
+	target.Subject = messaging.MQTT5QueueAppendSubject(mqtt5TestInstance, target.Lane, "acme")
 	for _, payload := range []string{"one", "two"} {
 		ack, err := listenerJS.Publish(target.Subject, []byte(payload), nats.ExpectStream(target.Stream))
 		require.NoError(t, err)
 		require.Equal(t, target.Stream, ack.Stream)
 	}
+	retry := messaging.MQTT5RetryStream(mqtt5TestInstance, gen)
+	retrySubject := messaging.MQTT5RetrySubject(mqtt5TestInstance, gen, "acme", "receipt")
+	_, err = listenerJS.Publish(retrySubject, []byte("receipt"), nats.ExpectStream(retry))
+	require.NoError(t, err)
+	receipt, err := listenerJS.GetLastMsg(retry, retrySubject)
+	require.NoError(t, err)
+	require.Equal(t, "receipt", string(receipt.Data))
+	worker.refused(t, "worker", retrySubject, []byte("forged receipt"))
+	worker.refused(t, "worker", "$JS.API.STREAM.MSG.GET."+retry, []byte("{}"))
 	durable := messaging.MQTT5QueueDurable(mqtt5TestInstance, gen, messaging.MQTT5LaneEvents)
 	sub, err := workerJS.PullSubscribe("", durable, nats.Bind(target.Stream, durable))
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -41,12 +42,40 @@ type conn struct {
 	origin            string
 	maxWire           uint32
 	grant             *Grant
+	qos1              bool
 	done              chan struct{}
 	once              sync.Once
 
 	smu  sync.Mutex
 	subs map[string]*nats.Subscription
 	down downlinks
+
+	// The reader cannot see a downlink PUBACK while it waits on a QoS 1 append, so that wait
+	// does not count against the downlink acknowledgement deadline (watchDownlinkAcks).
+	appendSince   atomic.Int64 // UnixNano the reader started waiting on an append; 0 if not waiting
+	appendBlocked atomic.Int64 // total nanoseconds of finished append waits
+}
+
+// readerBlocked is the total time the reader has spent waiting on QoS 1 appends, the current
+// wait included.
+func (c *conn) readerBlocked(now time.Time) time.Duration {
+	total := c.appendBlocked.Load()
+	if since := c.appendSince.Load(); since != 0 {
+		total += max(0, now.UnixNano()-since)
+	}
+	return time.Duration(total)
+}
+
+// blockReader marks the reader as waiting on a QoS 1 append until the returned func runs.
+func (c *conn) blockReader() func() {
+	start := time.Now().UnixNano()
+	c.appendSince.Store(start)
+	return func() {
+		// Clear the open wait before adding it to the total: a reading in between sees less,
+		// never the same wait twice.
+		c.appendSince.Store(0)
+		c.appendBlocked.Add(max(0, time.Now().UnixNano()-start))
+	}
 }
 
 func (c *conn) handle() {
@@ -160,10 +189,8 @@ func (c *conn) connect() (time.Duration, bool) {
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
-	if s.qos1 != nil && grant.TenantIncarnation.IsZero() {
-		s.Stats.AuthUnavailable.Add(1)
-		return refuse(packets.ConnackServerUnavailable, "")
-	}
+	// A grant without a tenant incarnation (a responder or user-management that predates it)
+	// still opens a QoS 0 session; accept advertises QoS 1 only for a stamped grant.
 	// MQTT No Local compares ClientIDs, including when the same ID reconnects on another replica.
 	origin := sha256.Sum256([]byte(in.ClientID))
 	c.origin = hex.EncodeToString(origin[:])
@@ -176,10 +203,6 @@ func (c *conn) connect() (time.Duration, bool) {
 	zero, one, mps := byte(0), byte(1), s.cfg.MaxPacketSize
 	p.MaximumQOS, p.RetainAvailable, p.WildcardSubAvailable = &zero, &zero, &one
 	p.SubIDAvailable, p.SharedSubAvailable, p.MaximumPacketSize = &one, &zero, &mps
-	if s.qos1 != nil {
-		p.MaximumQOS = &one
-		p.ReceiveMaximum = new(uint16(1))
-	}
 	if in.Properties != nil && in.Properties.SessionExpiryInterval != nil && *in.Properties.SessionExpiryInterval != 0 {
 		var noSession uint32
 		p.SessionExpiryInterval = &noSession
@@ -222,6 +245,16 @@ func (c *conn) connect() (time.Duration, bool) {
 func (c *conn) accept(ack *packets.ControlPacket) bool {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// Check the rollout proof again immediately before writing CONNACK.
+	if c.s.qos1 != nil && c.s.qos1FleetReady() && c.s.qos1.currentSample() != nil && !c.grant.TenantIncarnation.IsZero() {
+		p := ack.Content.(*packets.Connack).Properties
+		p.MaximumQOS = new(byte(1))
+		p.ReceiveMaximum = new(uint16(1))
+		if !c.controlFits(ack) {
+			return false
+		}
+		c.qos1 = true
+	}
 	c.connected = c.writeLocked(ack)
 	return c.connected
 }
@@ -309,7 +342,7 @@ func (c *conn) grantExpired() bool {
 func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	s := c.s
 	switch {
-	case p.QoS > 1 || (p.QoS == 1 && s.qos1 == nil):
+	case p.QoS > 1 || (p.QoS == 1 && !c.qos1):
 		c.disconnect(packets.DisconnectQoSNotSupported)
 		return false
 	case p.Retain:
@@ -318,6 +351,37 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	case p.Properties != nil && p.Properties.TopicAlias != nil:
 		c.disconnect(packets.DisconnectTopicAliasInvalid) // Topic Alias Maximum is 0
 		return false
+	}
+	// charge spends the tenant's publish budget; false means the PUBLISH was answered.
+	cost, charged := len(p.Payload)+len(p.Topic)+len(properties)*2+publishFramingBytes, false
+	charge := func() (ok, open bool) {
+		if s.cfg.Instance == "" {
+			return true, true
+		}
+		if !c.chargePublish(cost) {
+			if p.QoS == 1 {
+				s.Stats.QoS1QuotaRefused.Add(1)
+				return false, c.publishAck(p.PacketID, packets.PubackQuotaExceeded)
+			}
+			s.Stats.Publish0Failed.Add(1)
+			return false, true
+		}
+		charged = true
+		return true, true
+	}
+	defer func() {
+		if charged {
+			c.releasePublish(cost)
+		}
+	}()
+	// A refused QoS 1 PUBLISH keeps the connection open, so it is charged BEFORE it is
+	// authorized: a denied topic costs what an accepted one does, or a device could spend the
+	// listener's work without spending its tenant's budget. A denied QoS 0 PUBLISH closes the
+	// connection, and keeps its original order.
+	if p.QoS == 1 {
+		if ok, open := charge(); !ok {
+			return open
+		}
 	}
 	subject, err := authorizedSubject(p.Topic, c.grant.Pub, false)
 	switch {
@@ -328,16 +392,10 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	case s.cfg.Instance != "" && !Allowed(s.publishSubjects, subject):
 		return c.denyPublish(p, packets.PubackNotAuthorized)
 	}
-	if s.cfg.Instance != "" {
-		charge := len(p.Payload) + len(p.Topic) + len(properties)*2 + publishFramingBytes
-		if !c.chargePublish(charge) {
-			if p.QoS == 1 {
-				return c.publishAck(p.PacketID, packets.PubackQuotaExceeded)
-			}
-			s.Stats.Publish0Failed.Add(1)
-			return true
+	if p.QoS == 0 {
+		if ok, open := charge(); !ok {
+			return open
 		}
-		defer c.releasePublish(charge)
 	}
 	msg := &nats.Msg{Subject: subject, Data: p.Payload, Header: nats.Header{}}
 	msg.Header.Set(originHeader, c.origin)
