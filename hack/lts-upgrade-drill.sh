@@ -73,6 +73,9 @@ minor_of() { [[ "$1" =~ $any_re ]] && printf '%s\n' "${BASH_REMATCH[2]}"; }
 
 # Pin the rig's inputs even if the calling shell has settings for another run.
 pull_flag=0
+# The rig's DC_INSTANCE below; rig_down also removes this instance's dcctl state.
+drill_instance=ltsdrill
+
 rig_env() {
   local from="$1" to="$2" work="$3" allow="$4"
   printf 'DC_BASELINE_TAG=%s\nDC_UPGRADE_WORK=%s\nDC_INSTANCE=ltsdrill\n' "$from" "$work"
@@ -145,6 +148,7 @@ run_phases() {
   printf 'FROM %s commit=%s\nTO %s source=%s mode=%s\n' "$from" "$baseline" "$to" "$source" "$mode"
 
   rig_step "$tree" "$from" "$to" "$work" 1 up || return
+  mask_secrets "$work"
   before="$(capture_images)" || return 1
   printf 'Baseline pod images: %s\n' "$before"
   sha256sum "$work/src/backend/cli/build/dcctl" || return
@@ -159,13 +163,68 @@ run_phases() {
 }
 
 run_rig() {
-  local tree="$1" from="$2" to="$3" scratch="$4"
-  (run_phases "$tree" "$from" "$to" "$scratch/work") 2>&1 | tee "$scratch/drill.log"
+  local tree="$1" from="$2" to="$3" scratch="$4" rc=0
+  (run_phases "$tree" "$from" "$to" "$scratch/work") 2>&1 | tee "$scratch/drill.log" || rc=$?
+  # The historical rig's seed writes the drill tenant's password into its receipt, and its verify
+  # logs in with it, so the receipt must hold it until verify is over -- and not one step longer.
+  # The run's own log is in the scratch directory too; strip any password the rig printed into it.
+  local v text
+  while IFS= read -r v; do
+    [[ -n "$v" && -f "$scratch/drill.log" ]] || continue
+    text="$(<"$scratch/drill.log")"
+    printf '%s\n' "${text//"$v"/<redacted>}" >"$scratch/drill.log"
+  done < <(secret_values "$scratch/work")
+  redact_secrets "$scratch/work"
+  return "$rc"
+}
+
+# secret_values DIR prints every value stored under a "password" key in the JSON files below DIR.
+secret_values() {
+  local f
+  [[ -d "$1" ]] || return 0
+  while IFS= read -r -d '' f; do
+    jq -r '.. | objects | select(has("password")) | .password | strings | select(. != "" and . != "<redacted>")' "$f" 2>/dev/null | tr -d '\r' || true
+  done < <(find "$1" -type f -name '*.json' -print0)
+}
+
+# mask_secrets DIR: on GitHub Actions, mask every password the rig has written so far, so a later
+# phase that prints one cannot put it in the run's log, which outlives the runner.
+mask_secrets() {
+  [[ "${GITHUB_ACTIONS:-}" == true ]] || return 0
+  local v
+  while IFS= read -r v; do
+    [[ -n "$v" ]] && printf '::add-mask::%s\n' "$v"
+  done < <(secret_values "$1")
+}
+
+# redact_secrets DIR replaces every "password" value in the JSON files below DIR. A file that
+# cannot be rewritten is deleted instead: no plaintext credential survives either way.
+redact_secrets() {
+  local f tmp
+  [[ -d "$1" ]] || return 0
+  while IFS= read -r -d '' f; do
+    grep -q '"password"' "$f" 2>/dev/null || continue
+    tmp="$f.redacting"
+    if jq 'walk(if type == "object" and has("password") then .password = "<redacted>" else . end)' "$f" >"$tmp" 2>/dev/null; then
+      chmod 600 "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$f"
+    else
+      rm -f "$tmp" "$f"
+    fi
+  done < <(find "$1" -type f -name '*.json' -print0)
 }
 
 rig_down() {
   local tree="$1" from="$2" to="$3" scratch="$4"
   rig_step "$tree" "$from" "$to" "$scratch/work" 0 down >/dev/null 2>&1 || true
+  # The rig's down destroys the instance, deletes the kind cluster (and with it its kubeconfig
+  # context) and removes dcctl's per-instance state. Outside the scratch directory that state is the
+  # only thing that holds a credential, so make sure it is gone even if down stopped early.
+  local state="${HOME:?}/.devicechain/instances/$drill_instance"
+  if [[ -e "$state" ]]; then
+    printf 'lts-upgrade-drill: removing %s, which the rig left behind\n' "$state" >&2
+    rm -rf "${state:?}"
+  fi
 }
 
 cmd_run() (
@@ -414,6 +473,28 @@ EOF
   gc add broken
   gc commit -q -m broken
   expect "control: a rig that dies elsewhere exits 4" "$exit_control_inconclusive" ctl_in v1.12.0 v1.14.0
+
+  # --- no plaintext credential outlives the drill's verify, and none is left outside the scratch dir
+  local sec="$tmp/secrets" pw='drill-Pa55-plain'
+  mkdir -p "$sec/work/sub"
+  # the shape the historical rig writes: the seed's receipt, mid-run
+  fake_phases() { printf '{"identity":{"email":"e@x","password":"%s"},"rows":[{"password":"%s"}]}\n' "$pw" "$pw" >"$4/receipt.json"; printf '{"n":1}\n' >"$4/sub/other.json"; echo "the rig printed $pw"; }
+  rig_redacts() { (run_phases() { fake_phases "$@"; }; run_rig "$c" v1.12.0 v1.14.0 "$sec" >/dev/null); ! grep -rqF "$pw" "$sec"; }
+  expect "credentials: run_rig leaves no plaintext password in the scratch dir after verify" 0 rig_redacts
+  expect "credentials: the redacted receipt is still JSON" 0 jq -e '.identity.password == "<redacted>"' "$sec/work/receipt.json"
+  expect "credentials: an unrelated JSON file is untouched" 0 jq -e '.n == 1' "$sec/work/sub/other.json"
+  rig_fails_redacts() { (run_phases() { fake_phases "$@"; return 5; }; run_rig "$c" v1.12.0 v1.14.0 "$sec" >/dev/null); }
+  expect "credentials: a failed run still returns its own status" 5 rig_fails_redacts
+  expect "credentials: ...and is redacted too" 1 grep -rqF "$pw" "$sec"
+  printf '{"identity":{"password":"%s"}}\n' "$pw" >"$sec/work/receipt.json"
+  masks() { GITHUB_ACTIONS=true mask_secrets "$sec/work" | grep -qxF "::add-mask::$pw"; }
+  expect "credentials: on Actions every written password is masked" 0 masks
+  no_mask_off_actions() { [[ -z "$(GITHUB_ACTIONS='' mask_secrets "$sec/work")" ]]; }
+  expect "credentials: nothing is printed off Actions" 0 no_mask_off_actions
+  local home="$tmp/home"
+  mkdir -p "$home/.devicechain/instances/$drill_instance" "$home/.devicechain/instances/other"
+  down_cleans() { (HOME="$home"; rig_step() { :; }; rig_down "$c" v1.12.0 v1.14.0 "$sec" 2>/dev/null); [[ ! -e "$home/.devicechain/instances/$drill_instance" && -d "$home/.devicechain/instances/other" ]]; }
+  expect "credentials: rig_down removes the drill instance's dcctl state, and only that" 0 down_cleans
 
   rm -rf "$tmp"
   if ((fails > 0)); then

@@ -171,11 +171,16 @@ jobs:
 
       # A tag on an LTS line must come from its designated branch. Keep ordinary releases
       # on their existing path and refuse an LTS release while the policy is dormant.
+      # The designation is read from the DEFAULT BRANCH, never from the tag's own tree: a
+      # tag can still carry a designation main has since withdrawn.
       - name: Validate LTS release provenance
         id: lts
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          bash hack/lts.sh release-tag "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          git fetch --no-tags origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          DC_LTS_POLICY_REF="refs/remotes/origin/${DEFAULT_BRANCH}"             bash hack/lts.sh release-tag "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Build image module list
         id: smoke

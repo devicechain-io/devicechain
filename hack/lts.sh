@@ -38,6 +38,10 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 policy_file="${DC_LTS_POLICY:-$repo_root/hack/lts-policy}"
+# DC_LTS_POLICY_REF, when set, names the git ref whose hack/lts-policy is the authority, and the
+# working tree's copy is ignored. The release workflow sets it to the default branch: a pushed tag
+# checks out its OWN tree, which may still carry a designation main has since withdrawn.
+policy_ref="${DC_LTS_POLICY_REF:-}"
 
 die() { printf 'lts.sh: %s\n' "$*" >&2; exit 1; }
 
@@ -52,11 +56,19 @@ line_of() {
 }
 
 cmd_policy() {
-  [[ -f "$policy_file" ]] || die "the policy file $policy_file does not exist; refusing to guess which line is LTS"
-  local n value
-  n="$(grep -c '^current-lts:' "$policy_file" || true)"
-  [[ "$n" == 1 ]] || die "$policy_file carries $n current-lts lines; it must carry exactly one"
-  value="$(sed -n 's/^current-lts:[[:space:]]*//p' "$policy_file" | sed 's/[[:space:]]*$//')"
+  local n value text source
+  if [[ -n "$policy_ref" ]]; then
+    source="$policy_ref:hack/lts-policy"
+    text="$(git -C "$repo_root" show "$source" 2>/dev/null)" ||
+      die "could not read $source; refusing to guess which line is LTS"
+  else
+    source="$policy_file"
+    [[ -f "$policy_file" ]] || die "the policy file $policy_file does not exist; refusing to guess which line is LTS"
+    text="$(cat "$policy_file")"
+  fi
+  n="$(grep -c '^current-lts:' <<<"$text" || true)"
+  [[ "$n" == 1 ]] || die "$source carries $n current-lts lines; it must carry exactly one"
+  value="$(sed -n 's/^current-lts:[[:space:]]*//p' <<<"$text" | sed 's/[[:space:]]*$//')"
   if [[ "$value" == none ]] || [[ "$value" =~ $line_re ]]; then
     printf '%s\n' "$value"
   else
@@ -290,6 +302,37 @@ self_test() {
   expect_out "moves-latest: 1.10 beats 1.9" true at_v cmd_moves_latest v1.10.0
   expect_out "moves-latest: 1.9 does not beat 1.10" false at_v cmd_moves_latest v1.9.0
   expect_out "moves-latest: a newer tag not yet visible to this checkout" true at_v cmd_moves_latest v1.11.0
+
+  # --- the default branch's policy is the authority for a release, never the tag's own tree
+  local d="$tmp/drepo"
+  git init -q "$d"
+  gd() { git -C "$d" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+  gd checkout -q -b main
+  mkdir -p "$d/hack"
+  printf 'current-lts: 1.2
+' >"$d/hack/lts-policy"
+  gd add -A
+  gd commit -q -m "designate 1.2"
+  gd tag v1.2.0
+  gd branch release-1.2-lts
+  printf 'current-lts: none
+' >"$d/hack/lts-policy"
+  gd commit -q -am "withdraw the designation"
+  gd tag v1.3.0
+  gd checkout -q release-1.2-lts
+  gd commit -q --allow-empty -m "backported fix"
+  gd tag v1.2.1
+  # the tag's tree still says 1.2; main says none
+  # shellcheck disable=SC2030 # each case runs in its own subshell on purpose
+  at_ref() { (repo_root="$d"; policy_file="$d/hack/lts-policy"; policy_ref="$1"; shift; "$@"); }
+  expect_out "release-tag: the stale tree alone would pass (the hazard this guards)" $'line=1.2
+moves_latest=false' at_ref "" cmd_release_tag v1.2.1
+  expect "release-tag: main's withdrawal refuses a tag whose tree still designates the line" 1 at_ref refs/heads/main cmd_release_tag v1.2.1
+  expect_out "release-tag: ordinary stable publication is unchanged under main's none" $'line=1.3
+moves_latest=true' at_ref refs/heads/main cmd_release_tag v1.3.0
+  expect "policy: an unreadable ref fails closed" 1 at_ref refs/heads/nope cmd_policy
+  # shellcheck disable=SC2031 # the real repo_root: at_ref only rebinds it inside its subshell
+  expect "release.yml reads the policy from the default branch" 0 grep -q 'DC_LTS_POLICY_REF=' "$repo_root/.github/workflows/release.yml"
 
   rm -rf "$tmp"
   if ((fails > 0)); then
