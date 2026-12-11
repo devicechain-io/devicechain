@@ -27,6 +27,5 @@
   "linkSsoStepUpMfaExplain": "Introduce tu contraseña y un código de tu aplicación de autenticación para vincular una cuenta.",
   "linkSsoPasswordLabel": "Contraseña",
   "linkSsoMfaCodeLabel": "Código del autenticador",
-  "linkSsoErrorStepUpFailed": "La contraseña o el código no son correctos.",
-  "linkSsoErrorUpgradeInProgress": "El servicio se está actualizando. Vuelve a intentar la vinculación en un momento."
+  "linkSsoErrorStepUpFailed": "La contraseña o el código no son correctos."
 }

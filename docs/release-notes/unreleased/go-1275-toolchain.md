@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Built with Go 1.27.5.** The `v1.16.0` binaries and images are built with Go 1.27.5 and `golang.org/x/net` v0.64.0, which fix the Go standard library advisories GO-2026-7038 (excessive memory use in `encoding/json`) and GO-2026-7051 (excessive CPU use in IDNA processing in `net/http`).
+- **Built with Go 1.27.5.** The Go binaries and Go-based images use Go 1.27.5, which fixes GO-2026-7038 and the standard-library part of GO-2026-7051. The build also updates `golang.org/x/net` to v0.64.0 for the IDNA dependency fix.
 
 ## es
 
-- **Compilado con Go 1.27.5.** Los binarios e imágenes de `v1.16.0` se compilan con Go 1.27.5 y `golang.org/x/net` v0.64.0, que corrigen los avisos de la biblioteca estándar de Go GO-2026-7038 (consumo excesivo de memoria en `encoding/json`) y GO-2026-7051 (consumo excesivo de CPU en el procesamiento IDNA de `net/http`).
+- **Compilado con Go 1.27.5.** Los binarios de Go y las imágenes basadas en Go usan Go 1.27.5, que corrige GO-2026-7038 y la parte de GO-2026-7051 que afecta a la biblioteca estándar. La compilación también actualiza `golang.org/x/net` a v0.64.0 para incorporar la corrección de IDNA en esa dependencia.
 
 ## zh-CN
 
-- **使用 Go 1.27.5 构建。** `v1.16.0` 的二进制文件和镜像使用 Go 1.27.5 和 `golang.org/x/net` v0.64.0 构建，修复了 Go 标准库安全公告 GO-2026-7038（`encoding/json` 中的内存过度消耗问题）和 GO-2026-7051（`net/http` 的 IDNA 处理中的 CPU 过度消耗问题）。
+- **使用 Go 1.27.5 构建。** Go 二进制文件和基于 Go 的镜像使用 Go 1.27.5，修复了 GO-2026-7038 以及 GO-2026-7051 涉及标准库的部分。构建还将 `golang.org/x/net` 更新到 v0.64.0，以纳入该依赖项中的 IDNA 修复。

@@ -7,10 +7,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestEffectPermitReplayDecision(t *testing.T) {
@@ -63,14 +66,47 @@ func TestEffectPermitOwnershipRequiresBothCredentials(t *testing.T) {
 }
 
 func TestEffectPermitReleaseEvidence(t *testing.T) {
-	require.True(t, permitCanRelease(permitReserved, permitUnexposed))
-	require.False(t, permitCanRelease(permitExposed, permitUnexposed), "a possible exposure cannot be abandoned")
-	for _, insufficient := range []permitEvidenceKind{"handoff", "timeout", "", "unknown"} {
-		require.False(t, permitCanRelease(permitExposed, insufficient), "uncertain delivery remains blocking")
+	for _, tc := range []struct {
+		state   permitDecision
+		handoff permitHandoffState
+		allowed permitEvidenceKind
+	}{
+		{permitReserved, "", permitUnexposed},
+		{permitExposed, permitHandoffPending, permitFencedDelivery},
+		{permitExposed, permitHandoffStarted, ""},
+		{permitExposed, permitHandoffFinished, permitDeviceResult},
+		{permitExposed, "", ""}, // legacy exposure
+		{permitReleased, permitHandoffFinished, ""},
+	} {
+		row := effectPermit{State: tc.state, HandoffState: tc.handoff}
+		for _, kind := range []permitEvidenceKind{permitUnexposed, permitFencedDelivery, permitDeviceResult, "timeout", ""} {
+			require.Equal(t, kind != "" && kind == tc.allowed, permitCanRelease(row, kind), "%s/%s with %s", tc.state, tc.handoff, kind)
+		}
 	}
-	require.True(t, permitCanRelease(permitExposed, permitDeviceResult))
-	require.True(t, permitCanRelease(permitExposed, permitFencedDelivery))
-	require.False(t, permitCanRelease(permitReleased, permitDeviceResult))
+}
+
+func TestEffectPermitEvidenceIdentity(t *testing.T) {
+	lease := permitLease{
+		Scope:  permitScope{Tenant: "tenant", Incarnation: rdb.TenantIncarnation{Known: true}, Placement: rdb.EvidencePlacement{Known: true}},
+		Device: permitDevice{ID: 1, Token: "device"}, EffectID: "effect", Owner: "worker", Generation: 2,
+	}
+	evidence := permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: "result"}
+	require.True(t, evidence.matches(lease))
+	for _, change := range []func(*permitEvidence){
+		func(e *permitEvidence) { e.Reference = " " },
+		func(e *permitEvidence) { e.Lease.EffectID = "different-effect" },
+		func(e *permitEvidence) { e.Lease.Generation-- },
+		func(e *permitEvidence) { e.Lease.Owner = "different-worker" },
+		func(e *permitEvidence) { e.Lease.Device.Generation++ },
+		func(e *permitEvidence) { e.Lease.Scope.Tenant = "different-tenant" },
+		func(e *permitEvidence) { e.Lease.Scope.Incarnation.Known = false },
+		func(e *permitEvidence) { e.Lease.Scope.Incarnation.Epoch = e.Lease.Scope.Incarnation.Epoch.Add(1) },
+		func(e *permitEvidence) { e.Lease.Scope.Placement.Group++ },
+	} {
+		foreign := evidence
+		change(&foreign)
+		require.False(t, foreign.matches(lease), "%+v", foreign)
+	}
 }
 
 func TestEffectPermitRequiresStorageAndIdentity(t *testing.T) {
@@ -84,4 +120,140 @@ func TestEffectPermitRequiresStorageAndIdentity(t *testing.T) {
 	req.Scope.Incarnation.Known = false
 	_, err = s.acquire(ctx, req, "worker")
 	require.ErrorIs(t, err, errPermitIdentity)
+}
+
+// The unit gate exercises the permit logic with SQLite statements. The tagged
+// PostgreSQL suite exercises real row locks, concurrent visibility and the DDL.
+type permitTestDialect struct{ gorm.Dialector }
+
+func (permitTestDialect) Name() string { return "postgres" }
+
+func permitTestStore(t *testing.T) (permitStore, context.Context, permitRequest) {
+	t.Helper()
+	db, err := gorm.Open(permitTestDialect{sqlite.Open(":memory:")}, &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.NoError(t, db.AutoMigrate(&effectPermit{}, &rdb.PurgedTenant{}, &DeviceTokenIncarnation{}))
+	require.NoError(t, db.Exec("CREATE TABLE devices (id INTEGER PRIMARY KEY, tenant_id TEXT, token TEXT, deleted_at DATETIME)").Error)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, rdb.RegisterTenantFence(db))
+	store := permitStore{&rdb.RdbManager{Database: db}}
+	ctx := core.WithTenant(context.Background(), "tenant")
+	return store, ctx, permitRequest{
+		Scope:  permitScope{Tenant: "tenant", Incarnation: rdb.TenantIncarnation{Known: true}, Placement: store.rdb.EvidencePlacementOf(ctx)},
+		Device: permitDevice{ID: 1, Token: "device"}, EffectID: "effect", RequestHash: sha256.Sum256([]byte("set")),
+		Writer: "attribute", Point: "commit",
+	}
+}
+
+func testPermitReceipt(req permitRequest, state permitDecision) effectPermit {
+	return effectPermit{TenantId: req.Scope.Tenant, TenantEpoch: req.Scope.Incarnation.Epoch, EffectID: req.EffectID,
+		DeviceID: req.Device.ID, DeviceToken: req.Device.Token, DeviceGeneration: req.Device.Generation,
+		RequestHash: req.RequestHash[:], State: state, Owner: "worker", Generation: 1}
+}
+
+func TestEffectPermitRechecksReceiptAfterDeviceLookup(t *testing.T) {
+	for _, rename := range []bool{false, true} {
+		store, ctx, req := permitTestStore(t)
+		if rename {
+			require.NoError(t, store.rdb.DB(ctx).Exec("INSERT INTO devices (id, tenant_id, token) VALUES (?, ?, ?)",
+				req.Device.ID, req.Scope.Tenant, "renamed").Error)
+		}
+		// Make the original receipt visible between the first read and the device
+		// lookup. The PostgreSQL test uses an independent committing transaction.
+		require.NoError(t, store.rdb.Database.Callback().Query().Before("gorm:query").Register("test:commit_permit", func(query *gorm.DB) {
+			if query.Statement.Schema != nil && query.Statement.Schema.Name == "Device" {
+				row := testPermitReceipt(req, permitReserved)
+				err := query.Session(&gorm.Session{NewDB: true}).Create(&row).Error
+				if err != nil {
+					_ = query.AddError(err)
+				}
+			}
+		}))
+		result, err := store.acquire(ctx, req, "retry")
+		require.NoError(t, err)
+		require.Equal(t, permitResult{EffectID: req.EffectID, Decision: permitGranted, Replay: true}, result)
+	}
+}
+
+func TestEffectPermitTenantObservationIsTransactionLocal(t *testing.T) {
+	store, ctx, req := permitTestStore(t)
+	ctx, outer := rdb.ObserveTenantIncarnation(ctx)
+	*outer = rdb.TenantIncarnation{Known: true, Epoch: time.Unix(1, 0)}
+	want := *outer
+	var previous *rdb.TenantIncarnation
+	for range 2 {
+		require.NoError(t, store.transaction(ctx, req.Scope, func(tx *gorm.DB) error {
+			_, current := rdb.ObserveTenantIncarnation(tx.Statement.Context)
+			require.NotSame(t, outer, current)
+			require.NotSame(t, previous, current)
+			require.Equal(t, req.Scope.Incarnation, *current)
+			previous = current
+			return nil
+		}))
+		require.Equal(t, want, *outer)
+	}
+}
+
+func pendingPermitTestLease(t *testing.T) (permitStore, context.Context, permitLease) {
+	t.Helper()
+	store, ctx, req := permitTestStore(t)
+	db := store.rdb.DB(ctx)
+	require.NoError(t, db.Exec("INSERT INTO devices (id, tenant_id, token) VALUES (?, ?, ?)",
+		req.Device.ID, req.Scope.Tenant, req.Device.Token).Error)
+	row := testPermitReceipt(req, permitExposed)
+	row.HandoffState = permitHandoffPending
+	require.NoError(t, db.Create(&row).Error)
+	return store, ctx, permitLease{Scope: req.Scope, Device: req.Device, EffectID: req.EffectID, Owner: row.Owner, Generation: row.Generation}
+}
+
+func TestEffectPermitReleasedHandoffCannotDeliver(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	fenced := permitEvidence{Kind: permitFencedDelivery, Lease: lease, Reference: "canceled"}
+	foreign := fenced
+	foreign.Lease.EffectID = "other-effect"
+	require.ErrorIs(t, store.release(ctx, lease, foreign), errPermitEvidence)
+	foreign = fenced
+	foreign.Lease.Generation++
+	require.ErrorIs(t, store.release(ctx, lease, foreign), errPermitEvidence)
+	require.NoError(t, store.release(ctx, lease, fenced))
+	called := false
+	err := store.handoff(ctx, lease, func(context.Context, string) error {
+		called = true
+		return nil
+	})
+	require.ErrorIs(t, err, errPermitState)
+	require.False(t, called)
+}
+
+func TestEffectPermitHandoffClaimBlocksRelease(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	fenced := permitEvidence{Kind: permitFencedDelivery, Lease: lease, Reference: "canceled"}
+	result := permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: "device completed"}
+	require.NoError(t, store.handoff(ctx, lease, func(ctx context.Context, attempt string) error {
+		require.ErrorIs(t, store.release(ctx, lease, fenced), errPermitState)
+		require.ErrorIs(t, store.release(ctx, lease, result), errPermitState)
+		result.Reference = attempt
+		return nil
+	}))
+	stale := result
+	stale.Reference = "device completed"
+	require.ErrorIs(t, store.release(ctx, lease, stale), errPermitEvidence, "a result must echo this attempt")
+	require.NoError(t, store.release(ctx, lease, result))
+}
+
+func TestEffectPermitHandoffFinishesAfterCancellation(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	handoffCtx, cancel := context.WithCancel(ctx)
+	var attempt string
+	err := store.handoff(handoffCtx, lease, func(ctx context.Context, a string) error {
+		attempt = a
+		cancel()
+		return ctx.Err()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, store.release(ctx, lease, permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: attempt}),
+		"a canceled worker's handoff is still recorded as finished")
 }

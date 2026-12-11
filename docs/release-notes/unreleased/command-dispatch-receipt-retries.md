@@ -6,12 +6,12 @@ section: whats-new
 
 ## en
 
-- **Command dispatch receipts.** Command delivery now retries journal writes when two replicas contend for the same tenant's journal capacity lock, preserving receipts for successful dispatches when the lock clears within the write deadline. Each tenant's writes have a deadline of their own and are retried alongside other work, so a contended tenant does not hold up or crowd out other tenants' records.
+- **Command dispatch receipts.** Command delivery retries audit writes that encounter a tenant's journal capacity lock. Each retry group has its own deadline, and due retries get a turn even when dispatch traffic is continuous. Each process holds up to 64 pending retry groups. It drops excess audit records and counts each one under `queue_full`.
 
 ## es
 
-- **Comprobantes de envío de comandos.** El servicio de entrega de comandos vuelve a intentar escribir en el registro cuando dos réplicas compiten por el bloqueo de capacidad del mismo inquilino. Esto conserva los comprobantes de los envíos correctos si el bloqueo se libera dentro del plazo de escritura. Las escrituras de cada inquilino tienen su propio plazo y se reintentan junto con el resto del trabajo, de modo que un inquilino en disputa no retrasa ni desplaza los registros de los demás.
+- **Comprobantes de envío de comandos.** El servicio de entrega de comandos reintenta las escrituras de auditoría que encuentran bloqueada la capacidad del registro de un inquilino. Cada grupo de reintentos tiene su propio plazo y los reintentos se ejecutan cuando les toca, incluso si el tráfico de envío es continuo. Cada proceso mantiene hasta 64 grupos de reintentos pendientes. Descarta los registros de auditoría que exceden ese límite y cuenta cada uno bajo `queue_full`.
 
 ## zh-CN
 
-- **命令下发回执。** 当两个副本争用同一租户的日志容量锁时，命令交付服务会重试写入日志。如果锁在写入期限内释放，成功下发的命令回执就会保留。每个租户的写入都有各自的期限，并与其他工作交替重试，因此发生争用的租户不会拖慢或挤占其他租户的记录。
+- **命令下发回执。** 审计记录写入遇到租户的日志容量锁时，命令交付服务会重试。每个重试组都有自己的期限，即使命令下发流量持续不断，到期的重试也会得到执行。每个进程最多保留 64 个待重试组。超出上限的审计记录会被丢弃，并逐条计入 `queue_full`。
