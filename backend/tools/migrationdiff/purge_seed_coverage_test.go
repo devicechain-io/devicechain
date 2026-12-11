@@ -32,7 +32,6 @@ func tenantRowCounts() []seededLocation {
 		{"device-management.asset_type_versions", `"device-management".asset_type_versions`, "tenant_id = ?", 1},
 		{"device-management.entity_groups", `"device-management".entity_groups`, "tenant_id = ?", 1},
 		{"device-management.entity_group_versions", `"device-management".entity_group_versions`, "tenant_id = ?", 1},
-		// Written by the graph tables' deferred trigger when the drill seeds entity_groups.
 		{"device-management.event_scope_versions", `"device-management".event_scope_versions`, "tenant_id = ?", 1},
 		{"device-management.geo_fence_set_versions", `"device-management".geo_fence_set_versions`, "tenant_id = ?", 1},
 		{"dashboard-management.dashboards", `"dashboard-management".dashboards`, "tenant_id = ?", 1},
