@@ -102,6 +102,16 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		// The request ID is unique per membership across customers. A prior row under
+		// another customer is that conflict, and must not be reported as a spent budget.
+		var used int64
+		if err := tx.Model(&DelegatedAlarmProposal{}).Where("membership = ? AND request_id = ?", membership, requestID).
+			Count(&used).Error; err != nil {
+			return err
+		}
+		if used != 0 {
+			return errDelegatedAlarmRequestUsed
+		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		if err := checkDelegatedAlarmBudget(tx, membership, now, preview.Terms.ProposalsPerHour); err != nil {
 			return err
@@ -163,6 +173,12 @@ func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, pe
 
 // DelegatedAlarmProposalByToken reads a receipt within the caller's selected
 // customer and current membership.
+//
+// 🔴 NOT YET FIT TO SERVE AS IS. The stored terms name alarm and device tokens and raise
+// times as they were at submit. A caller who has since lost sight of a target (a
+// withheld position, a device transferred to another customer) must not read them back
+// here: the slice that serves these readers applies the preview's target visibility to
+// the returned terms, and to the count when it excludes receipts.
 func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, token string) (*DelegatedAlarmProposal, error) {
 	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
 	if err != nil {

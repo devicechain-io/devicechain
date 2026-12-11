@@ -146,6 +146,39 @@ func TestDelegatedAlarmPreviewBindsReviewedFacts(t *testing.T) {
 	require.Nil(t, row)
 }
 
+func TestDelegatedAlarmDigestBindsTheCycleAndTheSession(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	before := r.preview(t, r.req).Digest
+
+	// A reactivation on the same row with the same event time is still a fresh cycle.
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&r.alarm).
+		Update("contributor_version", r.alarm.ContributorVersion+1).Error)
+	require.NotEqual(t, before, r.preview(t, r.req).Digest)
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "same-raise-time", before)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+
+	// A digest previewed in one console session does not submit from another.
+	current := r.preview(t, r.req).Digest
+	claims, _ := auth.ClaimsFromContext(r.ctx)
+	other := *claims
+	other.SessionID = "another-login"
+	row, err = r.api.SubmitDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req, "other-session", current)
+	require.ErrorIs(t, err, errDelegatedAlarmDigest)
+	require.Nil(t, row)
+}
+
+func TestDelegatedAlarmRequestIDConflictIsNotMaskedByTheBudget(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = 1
+	r.submit(t, r.req, "shared-request")
+	globex := r.req
+	globex.Customer = "globex"
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, globex, "shared-request", r.preview(t, globex).Digest)
+	require.ErrorIs(t, err, errDelegatedAlarmRequestUsed, "a spent budget hid the request-ID conflict")
+	require.Nil(t, row)
+}
+
 func TestDelegatedAlarmPreviewChecksAllTargetsUnderOneCustomer(t *testing.T) {
 	r := newDelegatedAlarmRig(t)
 	modify := func(column string, value any) {

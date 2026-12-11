@@ -48,11 +48,15 @@ type DelegatedAlarmACKRequest struct {
 }
 
 type delegatedAlarmTarget struct {
-	AlarmToken  string    `json:"alarmToken"`
-	AlarmID     uint      `json:"alarmId"`
-	RaisedAt    time.Time `json:"raisedAt"`
-	DeviceToken string    `json:"deviceToken"`
-	DeviceID    uint      `json:"deviceId"` // Device recreation always allocates a new row ID.
+	AlarmToken string    `json:"alarmToken"`
+	AlarmID    uint      `json:"alarmId"`
+	RaisedAt   time.Time `json:"raisedAt"`
+	// ContributorVersion advances on every change to the alarm's contributor set, a
+	// reactivation included. RaisedAt alone can repeat: a delayed raise from another rule
+	// can open a fresh cycle on the same row with the same event time.
+	ContributorVersion uint   `json:"contributorVersion"`
+	DeviceToken        string `json:"deviceToken"`
+	DeviceID           uint   `json:"deviceId"` // Device recreation always allocates a new row ID.
 }
 
 type delegatedAlarmTerms struct {
@@ -61,6 +65,7 @@ type delegatedAlarmTerms struct {
 	Customer         string                 `json:"customer"`
 	Membership       string                 `json:"membership"`
 	Principal        string                 `json:"principal"`
+	Session          string                 `json:"session"`
 	Targets          []delegatedAlarmTarget `json:"targets"`
 	Rationale        string                 `json:"rationale"`
 	Review           approval.Approvers     `json:"review"`
@@ -149,7 +154,7 @@ func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegated
 	}
 	terms := delegatedAlarmTerms{
 		Protocol: delegatedAlarmAckV1, Tenant: caller.tenant, Customer: caller.customer,
-		Membership: caller.grant.Membership, Principal: caller.principal, Targets: targets,
+		Membership: caller.grant.Membership, Principal: caller.principal, Session: caller.session, Targets: targets,
 		Rationale: req.Rationale, Review: caller.grant.Review, TTLSeconds: caller.grant.TTLSeconds,
 		ProposalsPerHour: actiongate.LimitsFor(caller.grant.ProposalsPerHour).ActionsPerHour,
 	}
@@ -204,7 +209,7 @@ func (api *Api) delegatedAlarmTargets(ctx context.Context, caller delegatedAlarm
 			return nil, errDelegatedAlarmTarget
 		}
 		targets = append(targets, delegatedAlarmTarget{
-			AlarmToken: token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(),
+			AlarmToken: token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(), ContributorVersion: alarm.ContributorVersion,
 			DeviceToken: deviceToken, DeviceID: alarm.OriginatorId,
 		})
 	}
