@@ -22,10 +22,20 @@ import (
 type heldScopeGet struct {
 	*msgtest.MemoryKV
 	release <-chan struct{}
+	// honourCancel ends a held GET when its caller's context does, as a real bucket does.
+	honourCancel bool
 }
 
 func (kv *heldScopeGet) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
-	<-kv.release
+	if kv.honourCancel {
+		select {
+		case <-kv.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else {
+		<-kv.release
+	}
 	return kv.MemoryKV.Get(context.WithoutCancel(ctx), key)
 }
 
@@ -52,6 +62,62 @@ func TestColdEventScopeReadsShareTheBucketLookup(t *testing.T) {
 		require.True(t, <-miss)
 	}
 	require.Equal(t, 1, kv.Gets, "one KV GET for concurrent misses of the same graph key and version")
+}
+
+func TestAColdBucketReadIsSharedOnlyWithinItsVersion(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release}
+	// Another replica filled the bucket under the version before a revocation; this
+	// replica holds nothing in memory.
+	older := WithEventScopeVersion(t.Context(), "before-revocation")
+	filler := messaging.NewCacheOver(kv.MemoryKV)
+	storeScopeCache(older, filler, "acme", true, filler.Generation())
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+
+	type read struct{ value, answered bool }
+	reader := func(ctx context.Context) <-chan read {
+		done := make(chan read, 1)
+		go func() {
+			value, answered, _ := capi.cachedAnyScopedGroups(ctx, "acme", false)
+			done <- read{value, answered}
+		}()
+		return done
+	}
+	before := reader(older)
+	time.Sleep(100 * time.Millisecond) // Hold the older event's GET open.
+	after := reader(WithEventScopeVersion(t.Context(), "after-revocation"))
+	time.Sleep(100 * time.Millisecond) // Give the newer event the chance to join it.
+	close(release)
+	require.Equal(t, read{true, true}, <-before)
+	require.False(t, (<-after).answered, "an event admitted after the revocation took the older version's entry")
+}
+
+func TestALiveReaderAsksTheBucketWhenTheReadLeaderEnded(t *testing.T) {
+	release := make(chan struct{})
+	kv := &heldScopeGet{MemoryKV: msgtest.NewMemoryKV(), release: release, honourCancel: true}
+	version := WithEventScopeVersion(t.Context(), "v1")
+	filler := messaging.NewCacheOver(kv.MemoryKV)
+	storeScopeCache(version, filler, "acme", true, filler.Generation())
+	capi := NewCachedApi(nil, &Caches{ScopedGroupsExist: messaging.NewCacheOver(kv)})
+
+	leader, endLeader := context.WithCancel(version)
+	leaderDone := make(chan bool, 1)
+	go func() {
+		_, answered, _ := capi.cachedAnyScopedGroups(leader, "acme", false)
+		leaderDone <- answered
+	}()
+	time.Sleep(100 * time.Millisecond) // The leader's GET is open.
+	type read struct{ value, answered bool }
+	liveDone := make(chan read, 1)
+	go func() {
+		value, answered, _ := capi.cachedAnyScopedGroups(version, "acme", false)
+		liveDone <- read{value, answered}
+	}()
+	time.Sleep(100 * time.Millisecond) // The live reader joined it.
+	endLeader()
+	require.False(t, <-leaderDone)
+	close(release)
+	require.Equal(t, read{true, true}, <-liveDone, "a live reader was sent to SQL past a valid bucket entry")
 }
 
 func TestEventScopeRefillsShareOnlyTheirVersion(t *testing.T) {

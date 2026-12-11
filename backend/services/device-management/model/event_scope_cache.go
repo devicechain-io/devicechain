@@ -60,16 +60,25 @@ func readScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 	if !settled && !memoryOnly {
 		// Read-ahead shares the KV read on a cold key. SQL is deferred until the
 		// resolver uses the lookup, so speculative reads never start a refill.
-		out, _, _ := joinScopeFlight(ctx, fills, "scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
+		out, err, _ := joinScopeFlight(ctx, fills, "scope-read|"+eventScopeFlightKey(k, version), func() (any, error) {
 			entry, _ := readScopeEntry[T](ctx, cache, k.key, version, false)
+			if entry == nil && ctx.Err() != nil {
+				// The leader's event ended: its miss says nothing about the bucket.
+				return nil, ctx.Err()
+			}
 			return entry, nil
 		})
+		entry, settled = nil, true
+		switch {
+		case err == nil:
+			entry = out.(*eventScopeEntry[T])
+		case ctx.Err() == nil:
+			// The leader's event ended before its GET answered. This caller's has not,
+			// so it asks the bucket itself rather than sending a valid entry to SQL.
+			entry, _ = readScopeEntry[T](ctx, cache, k.key, version, false)
+		}
 		// A caller that stopped waiting holds no read: a settled miss, so its lookup goes
 		// to the load path, which returns its context's error.
-		entry, settled = nil, true
-		if out != nil {
-			entry = out.(*eventScopeEntry[T])
-		}
 	}
 	if entry == nil {
 		return nil, false, settled
@@ -119,6 +128,10 @@ func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 		}
 		return refill()
 	}
+	// Only an ended leader is retried. Any other failure is the database's answer for this
+	// key now, and every joiner takes it: retrying each joiner would turn one database error
+	// into the per-event stampede this flight exists to prevent, at the moment the database
+	// is least able to take it.
 	out, err, shared := joinScopeFlight(ctx, fills, flightKey, loadOnce)
 	// As with profile fills, a live waiter can retry under its own context if
 	// the leader's context ended. Keep retries bounded.
@@ -141,7 +154,9 @@ func loadScopeCache[T any](ctx context.Context, fills *singleflight.Group, cache
 // joinScopeFlight leads or joins the flight for key and waits for it under the caller's
 // OWN context: an event that ends stops waiting at once, and the flight carries on for the
 // callers still waiting. singleflight forgets a key when its flight returns, so the group
-// holds only flights in progress, never one entry per tenant or key served.
+// holds only flights in progress, never one entry per tenant or key served. A caller that
+// stopped waiting leaves its one-slot result channel registered until that flight returns,
+// which the database's statement timeout bounds.
 func joinScopeFlight(ctx context.Context, fills *singleflight.Group, key string,
 	fn func() (any, error)) (any, error, bool) {
 	select {
