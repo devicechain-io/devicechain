@@ -117,6 +117,49 @@ func (f *fakeLoginStore) altered() bool {
 	return slices.Contains(f.log, "alter")
 }
 
+func TestReceiptPoolsAreAdmittedOnTheServingLoginBeforeRollout(t *testing.T) {
+	for _, area := range []string{"ai-inference", "outbound-connectors"} {
+		t.Run(area, func(t *testing.T) {
+			const replicas, livePool = 3, 7
+			st := &State{EnabledAreas: []string{area}, ValuesOverlay: map[string]interface{}{
+				"functionalAreas": map[string]interface{}{
+					area: map[string]interface{}{
+						"replicas": replicas,
+						"config": map[string]interface{}{
+							"rdbConfiguration": map[string]interface{}{"maxOpenConnections": livePool},
+						},
+					},
+				},
+			}}
+			need, err := instanceConnectionNeed(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := replicas * livePool * rolloutSurge
+			want := replicas * (livePool + receiptPoolSize) * rolloutSurge
+			if need.Instance != want || len(need.Areas) != 0 {
+				t.Fatalf("got %+v, want %d on the instance login", need, want)
+			}
+
+			store := &fakeLoginStore{limit: int32(old)}
+			admit := connectionAdmission{Limit: need.Instance, Budget: rdbReservedConnections + old}
+			if _, err := checkInstanceLoginResize(t.Context(), store, "prod", admit); !errors.Is(err, errNoConnectionBudget) {
+				t.Fatalf("a store with room for only the old live pools should refuse the rollout, got %v", err)
+			}
+			if store.altered() {
+				t.Fatal("the precheck changed the login limit")
+			}
+			admit.Budget = rdbReservedConnections + want
+			if _, err := growInstanceLogin(t.Context(), store, "prod", admit); err != nil {
+				t.Fatal(err)
+			}
+			if int(store.limit) != want {
+				t.Fatalf("login limit after growing = %d, want %d", store.limit, want)
+			}
+		})
+	}
+}
+
 // 🔴 AN UNCHANGED NEED ASKS THE BUDGET NOTHING. The budget here is already over-granted —
 // an operator lowered --max-connections after the instances were admitted — and admission
 // would refuse. An upgrade asking for the limit the login already holds must not be

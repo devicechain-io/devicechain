@@ -50,6 +50,13 @@ func fleetAdmissionTenantKey(tenant string) int64 {
 
 func fleetAdmissionInstanceKey() int64 { return rdb.AdvisoryLockKey("\x00fleet-adm-instance\x00") }
 
+func fleetLockAdmission(tx *gorm.DB, tenant string) error {
+	if err := fleetLock(tx, fleetAdmissionTenantKey(tenant), false); err != nil {
+		return err
+	}
+	return fleetLock(tx, fleetAdmissionInstanceKey(), false)
+}
+
 // fleetLock takes a transaction-scoped advisory lock. PostgreSQL only: the SQLite unit fixtures have
 // one writer at a time, so there is nothing to serialise.
 func fleetLock(tx *gorm.DB, key int64, shared bool) error {
@@ -162,10 +169,8 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			reversalOf = sql.NullInt64{Int64: int64(n.reversal.original.ID), Valid: true}
 		}
 		// Tenant lock first, then instance: the one order everything takes them in.
-		for _, key := range []int64{fleetAdmissionTenantKey(tenant), fleetAdmissionInstanceKey()} {
-			if err := fleetLock(tx, key, false); err != nil {
-				return err
-			}
+		if err := fleetLockAdmission(tx, tenant); err != nil {
+			return err
 		}
 		// A racing create of the same request may have finished while this one waited for the locks: it is
 		// a replay and must be answered as one, not refused for the budget its twin just used.
@@ -266,17 +271,15 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 		if int(unstarted)+1 > s.unstarted {
 			return exceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
-		var planning struct{ N sql.NullInt64 }
-		if err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0) AS n").Where("dispatch = ?", FleetDispatchPlanning).Scan(&planning).Error; err != nil {
+		var usage struct{ Reserved, Unposted int64 }
+		reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
+		// One MVCC snapshot sees either the full reservation or the sealed lines,
+		// even when another transaction seals between admission's other queries.
+		if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
 			return err
 		}
-		unposted, err := fleetUnpostedLines(db)
-		if err != nil {
-			return err
-		}
-		reserved := planning.N.Int64
-		if int(unposted+reserved)+lines > s.unposted {
-			return exceeded(s.name+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", s.name, unposted+reserved, s.unposted)
+		if held := int(usage.Unposted + usage.Reserved); held+lines > s.unposted {
+			return exceeded(s.name+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", s.name, held, s.unposted)
 		}
 		retained, err := fleetRetainedLines(db)
 		if err != nil {
@@ -621,17 +624,24 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 // statement, so they are counted in one snapshot.
 func fleetUnpostedLines(db *gorm.DB) (int64, error) {
 	var n int64
+	err := fleetUnpostedQuery(db).Scan(&n).Error
+	return n, err
+}
+
+func fleetUnpostedQuery(db *gorm.DB) *gorm.DB {
+	// Staged lines use the same uniqueness and posting state as sealed lines.
+	// Their PLANNING header already charges the whole target count.
+	staged := db.Model(&FleetOperation{}).Select("id").Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
+	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", staged)
 	if db.Dialector.Name() == "postgres" {
-		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id")
+		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id", "operation_id")
 		first := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NULL")
 		retries := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NOT NULL")
 		// The alias matches the model so the tenant callback can qualify the outer predicate.
 		source := fleetDueLineUnion{clause.Expr{
 			SQL: "((?) UNION ALL (?)) AS fleet_operation_lines", Vars: []any{first, retries},
 		}}
-		err := db.Model(&FleetOperationLine{}).Clauses(source).Count(&n).Error
-		return n, err
+		return lines.Clauses(source)
 	}
-	err := db.Model(&FleetOperationLine{}).Where("true AND " + fleetPlannedPredicate).Count(&n).Error
-	return n, err
+	return lines.Where("true AND " + fleetPlannedPredicate)
 }

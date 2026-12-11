@@ -37,6 +37,20 @@ func queueBroker(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 
 var testQueueLimits = MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100, Replicas: 1}
 
+func TestMQTT5QueueDeliveryIDUsesDurableRecordIdentity(t *testing.T) {
+	id := MQTT5QueueDeliveryID("acme", "1", MQTT5LaneEvents, 12)
+	require.NotEmpty(t, id)
+	require.Equal(t, id, MQTT5QueueDeliveryID("acme", "1", MQTT5LaneEvents, 12))
+	require.NotEqual(t, id, MQTT5QueueDeliveryID("other", "1", MQTT5LaneEvents, 12))
+	require.NotEqual(t, id, MQTT5QueueDeliveryID("acme", "2", MQTT5LaneEvents, 12))
+	require.NotEqual(t, id, MQTT5QueueDeliveryID("acme", "1", MQTT5LaneReports, 12))
+	require.NotEqual(t, id, MQTT5QueueDeliveryID("acme", "1", MQTT5LaneEvents, 13))
+	require.Empty(t, MQTT5QueueDeliveryID("acme", "1", MQTT5LaneEvents, 0))
+	require.Empty(t, MQTT5QueueDeliveryID("acme", "01", MQTT5LaneEvents, 12))
+	require.Empty(t, MQTT5QueueDeliveryID("acme", "1", MQTT5LaneCount, 12))
+	require.Empty(t, MQTT5QueueDeliveryID("", "1", MQTT5LaneEvents, 12))
+}
+
 // provisionQueues runs the hook's reconcile, as the broker-admin Job does.
 func provisionQueues(t *testing.T, js nats.JetStreamContext, limits MQTT5QueueLimits) {
 	t.Helper()
