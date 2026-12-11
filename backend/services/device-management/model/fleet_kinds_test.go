@@ -18,3 +18,9 @@ func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 	require.False(t, fleetKindExecutable("custody.transfer"))
 	require.Error(t, ledger.Register(fleetKind(FleetKindConfigSet)), "a second registration is refused")
 }
+
+func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
+	for _, kind := range FleetOperationKindAvailability([]string{FleetKindConfigSet, FleetKindFacetsSet}) {
+		require.Equal(t, kind.Kind == FleetKindConfigSet, kind.Available, kind.Kind)
+	}
+}

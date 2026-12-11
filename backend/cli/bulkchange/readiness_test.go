@@ -35,15 +35,16 @@ func (c fakeClient) Query(_ context.Context, endpoint, query string, _ map[strin
 }
 
 func TestReadinessQuerySpellings(t *testing.T) {
-	const fields = " { protocolVersion enforcement executableKinds orphanedAttributeRows } }"
+	const fields = " { protocolVersion enforcement executableKinds orphanedAttributeRows"
+	const kindFields = " driverProtocol kindAvailability { kind requiredDriverProtocol available }"
 	zero := 0
 	for _, tc := range []struct {
 		name  string
 		query string
 		run   func(context.Context, Client, string, io.Writer, bool) error
 	}{
-		{"bulk-change", "query { fleetOperationReadiness: bulkChangeReadiness" + fields, RunReadiness},
-		{"fleet-op", "query { fleetOperationReadiness" + fields, RunLegacyReadiness},
+		{"bulk-change", "query { fleetOperationReadiness: bulkChangeReadiness" + fields + kindFields + " } }", RunReadiness},
+		{"fleet-op", "query { fleetOperationReadiness" + fields + " } }", RunLegacyReadiness},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -94,5 +95,60 @@ func TestReadinessUnknownOrphanCountIsNotReady(t *testing.T) {
 	err := RunReadiness(context.Background(), fakeClient{enforcement: "ENFORCED"}, "test", &out, false)
 	if err == nil || !strings.Contains(out.String(), "unknown") {
 		t.Fatalf("an unknown orphan count must not be ready: %v; output: %s", err, out.String())
+	}
+}
+
+func TestReadinessOldResponderAfterSuccessfulDiscovery(t *testing.T) {
+	zero, driver := 0, 2
+	old := Readiness{ProtocolVersion: 1, Enforcement: "ENFORCED", ExecutableKinds: []string{"config.set"}, OrphanedAttributeRows: &zero}
+	newer := old
+	newer.DriverProtocol = &driver
+	newer.KindAvailability = []KindAvailability{{Kind: "facets.set", RequiredDriverProtocol: 2, Available: true}}
+
+	responses := 0
+	a := testAPI(t, bulkChangeTestSDL(t), func(query string, _ map[string]any) any {
+		switch query {
+		case readinessQuery:
+			responses++
+			if responses == 1 {
+				return data("fleetOperationReadiness", newer)
+			}
+			if responses == 2 {
+				return map[string]any{"errors": []any{map[string]string{"message": "Cannot query field driverProtocol on type BulkChangeReadiness"}}}
+			}
+			// A successful response with capability fields absent also fails closed.
+			return data("fleetOperationReadiness", old)
+		case writerReadinessQuery:
+			return data("fleetOperationReadiness", old)
+		case statusQuery:
+			return data("change", nil)
+		default:
+			t.Errorf("unexpected query %s", query)
+			return nil
+		}
+	})
+
+	for i := range 3 {
+		var out bytes.Buffer
+		if err := RunReadiness(t.Context(), a.Client, a.Endpoint, &out, true); err != nil {
+			t.Fatal(err)
+		}
+		var got Readiness
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if got.DriverProtocol == nil || *got.DriverProtocol != 2 || len(got.KindAvailability) != 1 || !got.KindAvailability[0].Available {
+				t.Fatalf("the first answering pod lost its capability: %s", &out)
+			}
+		} else if got.DriverProtocol != nil || got.KindAvailability != nil || got.ProtocolVersion != old.ProtocolVersion {
+			t.Fatalf("an older answering pod must leave kind capability unavailable and retain writer facts: %s", &out)
+		}
+	}
+	if responses != 3 {
+		t.Fatalf("got %d readiness responses, want 3", responses)
+	}
+	if _, err := a.Get(t.Context(), "absent"); err == nil || err.Error() != "bulk change token not found" {
+		t.Fatalf("a successful null token lookup must remain distinct from unavailable kind discovery: %v", err)
 	}
 }

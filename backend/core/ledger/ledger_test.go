@@ -450,8 +450,12 @@ func TestRequiredProtocolIsOneUntilAFeatureNeedsTwo(t *testing.T) {
 		t.Fatalf("no features = %d, want 1", got)
 	}
 	for name, f := range map[string]ProtocolFeatures{
-		"counters": {Counters: true}, "waves": {Waves: true}, "snapshot": {Snapshot: true}, "multikey": {MultiKey: true},
-		"all": {true, true, true, true},
+		"counters":      {Counters: true},
+		"waves":         {Waves: true},
+		"snapshot":      {Snapshot: true},
+		"multikey":      {MultiKey: true},
+		"kind dispatch": {KindDispatch: true},
+		"all":           {Counters: true, Waves: true, Snapshot: true, MultiKey: true, KindDispatch: true},
 	} {
 		if got := RequiredProtocol(f); got != 2 {
 			t.Fatalf("%s = %d, want 2", name, got)
