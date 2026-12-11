@@ -11,8 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/core"
 )
@@ -92,6 +96,122 @@ func TestTheAlarmSyncRidesOutARowAWriterHolds(t *testing.T) {
 	if err := NewInactivityAlarmTimeSyncSchema().Migrate(db); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
+}
+
+type alarmSyncBatchStart struct{}
+
+type alarmSyncBatchResult struct {
+	err    error
+	waited time.Duration
+}
+
+type alarmSyncBatchTrace chan alarmSyncBatchResult
+
+func (trace alarmSyncBatchTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "WITH candidates AS MATERIALIZED") {
+		return context.WithValue(ctx, alarmSyncBatchStart{}, time.Now())
+	}
+	return ctx
+}
+
+func (trace alarmSyncBatchTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if start, ok := ctx.Value(alarmSyncBatchStart{}).(time.Time); ok {
+		trace <- alarmSyncBatchResult{err: data.Err, waited: time.Since(start)}
+	}
+}
+
+func TestTheAlarmSyncRetriesAfterAnInStatementLockTimeout(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmsynctimeout")
+	seedUnbridgedRows(t, api, "held")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := api.RDB.Database.WithContext(ctx)
+
+	// A test-only FK makes the unmodified batch UPDATE take a real row lock.
+	// PostgreSQL's FK check needs KEY SHARE on the reference row, which conflicts
+	// with the holder's FOR UPDATE even though the batch uses SKIP LOCKED.
+	require.NoError(t, db.Exec(`CREATE TABLE "device-state".alarm_lock_target (alarm_time timestamptz PRIMARY KEY)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "device-state".alarm_lock_target VALUES (?)`, sweepT0).Error)
+	require.NoError(t, db.Exec(`ALTER TABLE "device-state".device_states ADD FOREIGN KEY (inactivity_alarm_time_v2)
+		REFERENCES "device-state".alarm_lock_target (alarm_time)`).Error)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	holder, err := sqlDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer holder.Rollback()
+	var held time.Time
+	require.NoError(t, holder.QueryRowContext(ctx, `SELECT alarm_time FROM "device-state".alarm_lock_target FOR UPDATE`).Scan(&held))
+	require.True(t, held.Equal(sweepT0))
+
+	// Trace the batch's server response, including errors surfaced by Row().Scan.
+	trace := make(alarmSyncBatchTrace, 4)
+	connConfig, err := pgx.ParseConfig(db.Dialector.(*postgres.Dialector).DSN)
+	require.NoError(t, err)
+	connConfig.Tracer = trace
+	migrationPool := stdlib.OpenDB(*connConfig)
+	defer migrationPool.Close()
+	migrationDB, err := gorm.Open(postgres.New(postgres.Config{Conn: migrationPool}), &gorm.Config{})
+	require.NoError(t, err)
+	migrationDone := make(chan error, 1)
+	go func() {
+		migrationDone <- newInactivityAlarmTimeSync(2, 0).Migrate(migrationDB.WithContext(ctx))
+		close(migrationDone)
+	}()
+	defer func() {
+		cancel()
+		<-migrationDone
+	}()
+
+	select {
+	case first := <-trace:
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, first.err, &pgErr)
+		require.Equal(t, "55P03", pgErr.Code)
+		require.Contains(t, pgErr.Where, "alarm_lock_target")
+		require.GreaterOrEqual(t, first.waited, 4500*time.Millisecond)
+		require.Less(t, first.waited, 8*time.Second)
+	case <-ctx.Done():
+		t.Fatal("the backfill batch returned no PostgreSQL result before the test deadline")
+	}
+
+	require.NoError(t, holder.Rollback())
+	select {
+	case err := <-migrationDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("the migration did not finish after the row lock was released")
+	}
+	require.True(t, bridgedAlarmTime(t, api, "held"))
+}
+
+func TestTheAlarmSyncLocksInBytewiseOrderUnderICU(t *testing.T) {
+	api := newPostgresProjectionApi(t, "alarmsynccollation")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := api.RDB.Database.WithContext(ctx)
+	require.NoError(t, db.Exec(`CREATE COLLATION "device-state".alarm_locale (provider = icu, locale = 'en')`).Error)
+	require.NoError(t, db.Exec(`ALTER TABLE "device-state".device_states
+		ALTER COLUMN tenant_id TYPE varchar(128) COLLATE "device-state".alarm_locale,
+		ALTER COLUMN device_token TYPE text COLLATE "device-state".alarm_locale`).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL session_replication_role = replica`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO "device-state".device_states
+			(id, created_at, updated_at, tenant_id, device_token, inactivity_alarm_time)
+			VALUES (1, now(), now(), 'tenant-a', 'sensor-A', ?),
+			       (2, now(), now(), 'tenant-B', 'sensor-a', ?),
+			       (3, now(), now(), 'tenant-B', 'sensor-B', ?)`, sweepT0, sweepT0, sweepT0).Error
+	}))
+
+	// Default ICU ordering reverses the writer's bytewise order for both keys.
+	var localeOrder []int64
+	require.NoError(t, db.Raw(`SELECT id FROM "device-state".device_states ORDER BY tenant_id, device_token`).Scan(&localeOrder).Error)
+	require.Equal(t, []int64{1, 2, 3}, localeOrder)
+	var lockOrder []int64
+	require.NoError(t, db.Raw(`WITH candidates AS MATERIALIZED (`+inactivityAlarmSyncCandidates+`) `+
+		inactivityAlarmSyncLockRows, -1).Scan(&lockOrder).Error)
+	require.Equal(t, []int64{3, 2, 1}, lockOrder, "locks must follow v1.15's bytewise tenant and token order")
 }
 
 func TestTheAlarmSyncLocksInV115BatchOrder(t *testing.T) {
