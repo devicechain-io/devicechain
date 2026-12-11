@@ -70,8 +70,7 @@ func claimForInstall(ctx context.Context, st *State) error {
 	return nil
 }
 
-// stillHoldsTheCluster is Install's fence, and it is the counterpart of the check
-// Pipeline.Run performs at every step boundary.
+// stillHoldsTheCluster is the write fence for install and upgrade.
 //
 // 🔴 A LOCK NOBODY RE-ASKS ABOUT IS A LOCK THAT STOPS WORKING THE MOMENT IT IS
 // TAKEN AWAY. `AcquireClaim` decides who may start; it cannot decide who may
@@ -79,8 +78,8 @@ func claimForInstall(ctx context.Context, st *State) error {
 // reclaimed by a second operator — deliberately, with a typed confirmation — and
 // without this it would wake up and carry on applying to the same cluster, which
 // is the two-appliers-one-cluster outcome the whole mechanism exists to prevent.
-// The bootstrap pipeline gets this for free at each step; Install is a straight
-// line of function calls with no boundaries, so it has to ask by name.
+// The bootstrap pipeline checks at each step; install and upgrade ask by name
+// before each write batch and require a live answer.
 //
 // 🔑 THE HONEST BOUND IS THE REMAINDER OF THE CALL IN FLIGHT, not the gap between
 // checks — the cluster apply is ten minutes long, and nothing here cancels it
@@ -91,7 +90,7 @@ func stillHoldsTheCluster(ctx context.Context, st *State, before string) error {
 	if st.Claim == nil {
 		return nil
 	}
-	if err := st.Claim.CheckHeld(ctx); err != nil {
+	if err := st.Claim.ConfirmHeld(ctx); err != nil {
 		return fmt.Errorf("stopping before %s: %w", before, err)
 	}
 	return nil
