@@ -72,6 +72,7 @@ func TestFleetManagerAdmission(t *testing.T) {
 		{name: "wrong name", obj: record("other", "dc-fleet"), wantCELMessage: "FleetManager must be named cluster"},
 		{name: "namespace changed", obj: record("cluster", "other"), old: base, wantCELMessage: "namespace is immutable"},
 		{name: "namespace removed", obj: map[string]any{"metadata": base["metadata"], "spec": map[string]any{}}, old: base, wantOpenAPIError: true},
+		{name: "spec omitted", obj: map[string]any{"metadata": base["metadata"]}, wantOpenAPIError: true},
 		{name: "namespace malformed", obj: record("cluster", "Not_a_namespace"), wantOpenAPIError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

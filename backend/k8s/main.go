@@ -61,6 +61,11 @@ func main() {
 	if modes.FleetManager {
 		utilruntime.Must(dcv1alpha1.AddToScheme(scheme))
 		managerOptions.LeaderElectionID = "dc-fleet-manager"
+		// In a pod the lease lives beside it. Outside one, controller-runtime cannot read the
+		// service-account namespace, so POD_NAMESPACE names it there too.
+		if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+			managerOptions.LeaderElectionNamespace = ns
+		}
 	}
 	if modes.Executor {
 		managerOptions.LeaderElectionID = "dc-executor"
