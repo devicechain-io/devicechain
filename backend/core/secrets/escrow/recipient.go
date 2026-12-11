@@ -9,7 +9,6 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -145,7 +144,9 @@ func OpenForRecipient(sealed []byte, owner *ecdh.PrivateKey, binding RecipientBi
 	if err != nil {
 		return nil, errors.New("escrow: cannot authenticate sealed recipient artifact")
 	}
-	if subtle.ConstantTimeCompare([]byte(Fingerprint(rootKey)), []byte(wantFingerprint)) != 1 {
+	// A plain comparison: a fingerprint is public by design (it is printed on every
+	// escrow artifact), so there is nothing for its timing to reveal.
+	if Fingerprint(rootKey) != wantFingerprint {
 		zero(rootKey)
 		return nil, errors.New("escrow: sealed recipient artifact holds a root key other than the deployed one")
 	}
