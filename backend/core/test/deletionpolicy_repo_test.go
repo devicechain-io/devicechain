@@ -71,6 +71,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "Read shape of the event_anchors table; EntityAnchorReconciler and DeleteAnchorsForEntity remove the underlying EventAnchor rows strictly before DeletedTime, with an orphan sweep for missing entities."},
 	"backend/services/event-management/model/usage.go:tenantUsageDeviceRow": {
 		deletionHistory, "Day-stamped tenant_usage_devices entries deduplicate active-device billing counts within a UTC day. Keeping a deleted device's usage is intentional; this is tenant accounting, not device state."},
+	"backend/services/event-management/model/usage_coverage.go:tenantUsageCoverageReceipt": {
+		deletionHistory, "The receipt keeps a stored event's device token to deduplicate historical device counts within its UTC day. Device deletion and raw-event expiry leave the evidence readable. The tenant purge erases the receipts."},
 	"backend/services/event-processing/model/model.go:DeviceAttribute": {
 		deletionPurge, "handleEntityDeletedFact calls DeviceAttributeStore.PurgeDevice, deleting attributes through DeletedTime and retaining a separate fence against stale facts."},
 	"backend/services/event-processing/model/model.go:DeviceAttributeDeletion": {
