@@ -258,6 +258,68 @@ func TestEffectPermitPostgresConcurrentConsumeSucceedsOnce(t *testing.T) {
 	require.ErrorIs(t, attributeAwait(t, secondDone), errPermitState, "only the first consume may authorize handoff")
 }
 
+func TestEffectPermitPostgresHandoffClaimWaitsForRelease(t *testing.T) {
+	api, ctx, req := permitFixture(t)
+	store := permitStore{api.RDB}
+	claimant := permitStore{newPostgresRdbManager(t)}
+	grant, err := store.acquire(ctx, req, "worker")
+	require.NoError(t, err)
+	require.NotNil(t, grant.Lease)
+	lease := *grant.Lease
+	require.NoError(t, store.consume(ctx, lease))
+
+	resume, commit := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer commit()
+	updated := make(chan int, 1)
+	callbacks := api.RDB.DB(ctx).Callback().Update()
+	const pause = "test:effect_permit_before_release_commit"
+	require.NoError(t, callbacks.After("gorm:update").Register(pause, func(tx *gorm.DB) {
+		if tx.Error != nil {
+			return
+		}
+		if _, ok := tx.Statement.Model.(*effectPermit); !ok {
+			return
+		}
+		var pid int
+		if err := tx.Statement.ConnPool.QueryRowContext(tx.Statement.Context, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		updated <- pid
+		<-resume.Done()
+	}))
+	t.Cleanup(func() { require.NoError(t, callbacks.Remove(pause)) })
+
+	released, claimed := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		released <- store.release(ctx, lease, permitEvidence{Kind: permitFencedDelivery, Lease: lease, Reference: "fenced before handoff"})
+	})
+	releasePID := attributeAwait(t, updated)
+	delivered := make(chan struct{}, 1)
+	workers.Go(func() {
+		claimed <- claimant.handoff(ctx, lease, func(context.Context, string) error {
+			delivered <- struct{}{}
+			return nil
+		})
+	})
+	// A locking read waits for the release and sees its committed state. An
+	// unlocked read sees pending and waits only when trying to overwrite it.
+	attributePoll(t, func() (bool, error) {
+		var blocked bool
+		err := api.RDB.DB(ctx).Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+		)`, releasePID).Scan(&blocked).Error
+		return blocked, err
+	})
+	commit()
+	require.NoError(t, attributeAwait(t, released))
+	claimErr := attributeAwait(t, claimed)
+	require.Empty(t, delivered, "a released lease entered the adapter")
+	require.ErrorIs(t, claimErr, errPermitState)
+}
+
 func TestEffectPermitPostgresHandoffFence(t *testing.T) {
 	api, ctx, req := permitFixture(t)
 	store := permitStore{api.RDB}
