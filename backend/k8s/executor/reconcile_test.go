@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
-	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -78,7 +78,11 @@ func TestADecisionAlreadyWrittenIsNotDecidedAgainFromAStaleCache(t *testing.T) {
 	attempts := func() float64 {
 		var n float64
 		for _, result := range []string{"success", "conflict", "error"} {
-			n += testutil.ToFloat64(statusWrites.WithLabelValues("InstanceOperation", result))
+			var m dto.Metric
+			if err := statusWrites.WithLabelValues("InstanceOperation", result).Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			n += m.GetCounter().GetValue()
 		}
 		return n
 	}
