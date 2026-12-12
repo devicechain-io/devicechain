@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -869,6 +870,39 @@ func TestConfirmHeldSettlesAnOldRenewTimeByRenewingNotByDeclaringLoss(t *testing
 	if c.Lost() {
 		t.Fatal("the run was latched lost over a stepped clock")
 	}
+}
+
+func TestConfirmHeldRejectsASuccessorsFreshRenewalAfterConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const holder = "original-operator"
+		now := time.Now()
+		lease := heldLease(testClaimNS, holder, "prod", now.Add(-2*claimLeaseDuration), "1")
+		cs := fake.NewClientset(lease)
+		claim := &Claim{client: cs, ns: testClaimNS, holder: holder, lastHeld: now}
+		leases := coordinationv1.SchemeGroupVersion.WithResource("leases")
+		updates := 0
+		cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			updates++
+			successor := heldLease(testClaimNS, "successor", "prod", now, "2")
+			if err := cs.Tracker().Update(leases, successor, testClaimNS); err != nil {
+				t.Fatal(err)
+			}
+			return true, nil, apierrors.NewConflict(leases.GroupResource(), claimLeaseName, errors.New("holder changed"))
+		})
+
+		if err := claim.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) || updates != 1 {
+			t.Fatalf("confirmation returned %v after %d renewal attempts; want ErrClaimLost after one conflict", err, updates)
+		}
+		// Restore a Lease that would pass an uncached confirmation.
+		if err := cs.Tracker().Update(leases, heldLease(testClaimNS, holder, "prod", now, "3"), testClaimNS); err != nil {
+			t.Fatal(err)
+		}
+		cs.ClearActions()
+		if err := claim.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) || !claim.Lost() || len(cs.Actions()) != 0 {
+			t.Fatalf("confirmation returned %v after restoring the Lease, with %d API calls; want latched loss",
+				err, len(cs.Actions()))
+		}
+	})
 }
 
 // The wall-clock suspicion starts at one lease duration: a renewTime three-quarters of it old is

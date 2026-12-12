@@ -9,10 +9,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/hashicorp/terraform-exec/tfexec"
 	tfjson "github.com/hashicorp/terraform-json"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -98,6 +102,71 @@ func TestALockLostDuringTheAdmissionWaitStopsTheInfraRetry(t *testing.T) {
 	if !errors.Is(err, ErrClaimLost) || tofu.applyCalls != 1 || tofu.planCalls != 1 {
 		t.Fatalf("err %v, applies %d, plans %d; want ErrClaimLost with no re-plan and no second apply",
 			err, tofu.applyCalls, tofu.planCalls)
+	}
+}
+
+type takeoverOnReplanTofu struct {
+	*fakeUpgradeTofu
+	takeover func()
+}
+
+func (f *takeoverOnReplanTofu) Plan(ctx context.Context, opts ...tfexec.PlanOption) (bool, error) {
+	if f.planCalls == 1 {
+		f.takeover()
+	}
+	return f.fakeUpgradeTofu.Plan(ctx, opts...)
+}
+
+func TestALockLostDuringTheInfraReplanStopsTheSecondApply(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		st, steal := heldState(t, &State{Instance: "prod", Values: map[string]string{}})
+		tofu := &takeoverOnReplanTofu{
+			fakeUpgradeTofu: &fakeUpgradeTofu{plans: []*tfjson.Plan{{}}, applyErrs: []error{errors.New(webhookDown)}},
+			takeover:        steal,
+		}
+		p, err := planGated(t.Context(), tofu, dir, nil, st.Instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var broker, store int
+		err = applyUpgradeInfra(t.Context(), st, p, noopWaits(&broker, &store))
+		if !errors.Is(err, ErrClaimLost) || tofu.planCalls != 2 || tofu.applyCalls != 1 {
+			t.Fatalf("error %v, plans %d, applies %d; want ErrClaimLost after two plans and one apply",
+				err, tofu.planCalls, tofu.applyCalls)
+		}
+	})
+}
+
+func TestALockLostBeforeInfraApplyPreservesEventStoreTuning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, eventStoreVarFile)
+	const before = "{\n  \"timescale_max_wal_size_mib\": 1024\n}\n"
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		st, steal := heldState(t, &State{Instance: "prod", Values: map[string]string{}, EventStoreMaxWALMiB: intp(2048)})
+		tofu := &fakeUpgradeTofu{plans: []*tfjson.Plan{{}}}
+		p, err := planGated(t.Context(), tofu, dir, nil, st.Instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steal()
+		var broker, store int
+		err = applyUpgradeInfra(t.Context(), st, p, noopWaits(&broker, &store))
+		if !errors.Is(err, ErrClaimLost) || tofu.applyCalls != 0 {
+			t.Errorf("error %v, applies %d; want ErrClaimLost with zero applies", err, tofu.applyCalls)
+		}
+	})
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != before {
+		t.Fatalf("the fenced run changed the tuning file from %q to %q", before, after)
 	}
 }
 
