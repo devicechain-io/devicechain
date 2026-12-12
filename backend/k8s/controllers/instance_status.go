@@ -45,6 +45,9 @@ const (
 	// expiry again. The boundaries are scheduled exactly (see certificateVerdict); this
 	// is the backstop, so a missed timer or a stepped clock is corrected within the hour.
 	certRecheck = time.Hour
+
+	// nodeRecheck is how soon a pass that could not read a Pod's node looks again.
+	nodeRecheck = 30 * time.Second
 )
 
 // instanceForWorkload requires the instance label and namespace to agree.

@@ -562,6 +562,35 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 	return nil
 }
 
+// ConfirmHeldFor is ConfirmHeld for a write that starts now and may take up to window. Being
+// confirmed is not enough when the last renewal is old: the lease can expire, and a successor
+// reclaim it, inside the write. So the run must also have renewed recently enough that the lease
+// outlasts the window by this run's own clock; when it has not, it renews once and asks again,
+// and a renewal that does not land refuses the write rather than running it on an expiring lease.
+func (c *Claim) ConfirmHeldFor(ctx context.Context, window time.Duration) error {
+	if err := c.ConfirmHeld(ctx); err != nil {
+		return err
+	}
+	if c.heldFor()+window <= claimLeaseDuration {
+		return nil
+	}
+	if err := c.renewOnce(); err != nil {
+		return err
+	}
+	if age := c.heldFor(); age+window > claimLeaseDuration {
+		return fmt.Errorf("the cluster lock was last renewed %s ago and could not be renewed now, so it may "+
+			"expire inside a write of up to %s; nothing was written, try again", age.Round(time.Second), window)
+	}
+	return nil
+}
+
+// heldFor is how long ago this run last renewed the lease, by its own monotonic clock.
+func (c *Claim) heldFor() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastHeld)
+}
+
 func (c *Claim) cachedLoss() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

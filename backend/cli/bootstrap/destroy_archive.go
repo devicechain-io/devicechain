@@ -23,9 +23,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 )
 
@@ -91,6 +93,8 @@ type archivePlan struct {
 	// The event store's are in the instance's namespace, so the destroy deletes them
 	// whatever it does with the archive above -- and says so.
 	Snapshots bool
+	// declaration is the instance declaration this plan was read with. See sameDeclaration.
+	declaration declarationSeen
 }
 
 // location is the plan's archive as an operator would name it.
@@ -313,6 +317,61 @@ func parseInClusterEndpoint(endpoint string) (service string, port int, err erro
 // it names `s3://<bucket>/dc-tsdb` — a path this instance never wrote to. Measured on a
 // benchmark cluster's destroy transcript.
 func readArchivePlan(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, instance string, keep bool) archivePlan {
+	// The declaration FIRST: a rebuild that lands while the facts below are read then shows
+	// as a different declaration under the lease, rather than as this one over new facts.
+	declared, declErr := readInstanceCR(ctx, dyn, instance)
+	plan := readArchiveFacts(ctx, dyn, typed, instance, keep)
+	if declErr == nil {
+		plan.declaration = seenDeclaration(declared)
+	}
+	return plan
+}
+
+// declarationSeen is what one read of an instance's declaration found. The zero value is a
+// read that did not happen, or failed.
+type declarationSeen struct {
+	read, present bool
+	uid           types.UID
+}
+
+func seenDeclaration(inst *dcv1beta1.Instance) declarationSeen {
+	if inst == nil {
+		return declarationSeen{read: true}
+	}
+	return declarationSeen{read: true, present: true, uid: inst.UID}
+}
+
+func (d declarationSeen) String() string {
+	switch {
+	case !d.read:
+		return "not read"
+	case !d.present:
+		return "none"
+	}
+	return fmt.Sprintf("UID %q", d.uid)
+}
+
+// sameDeclaration refuses a destroy whose confirmed plan was read from a different
+// declaration than the one it finds under the lease (nil: none there).
+//
+// 🔴 THE PROMPT AND THE PLAN COME BEFORE THE LEASE, so a person is not kept holding the
+// cluster lock while they read a question. In between, another operator can destroy this
+// instance and build a new one under the same name; the plan read before (its archive path
+// above all) would then be carried out against the replacement. The declaration's UID is
+// the incarnation: one that changed, appeared or vanished, or that the plan never read,
+// stops the destroy before its first change, and a re-run asks again about what is there.
+func (p archivePlan) sameDeclaration(instance string, found *dcv1beta1.Instance) error {
+	now := seenDeclaration(found)
+	if p.declaration.read && p.declaration == now {
+		return nil
+	}
+	return fmt.Errorf("%w: the declaration of instance %q changed between the plan this destroy confirmed (%s) "+
+		"and taking the cluster lock (%s): another operator may have destroyed or rebuilt it. Nothing was "+
+		"removed; re-run `dcctl destroy` to confirm against the instance as it is now",
+		errDestroyPlanStale, instance, p.declaration, now)
+}
+
+func readArchiveFacts(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, instance string, keep bool) archivePlan {
 	f := archiveFacts{Keep: keep}
 	f.ClusterUID, f.RecordErr = ClusterUID(ctx, typed)
 	if f.RecordErr == nil {

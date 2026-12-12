@@ -384,6 +384,49 @@ func TestALockLostAfterCreateDatabaseStillRevokesPublic(t *testing.T) {
 	}
 }
 
+// An interrupt that lands right after CREATE DATABASE cancels the run's context. The revoke
+// that closes the new database to every other login is still sent, on a context of its own:
+// on the cancelled one a real driver would never send it. Negative control: on ctx, the three
+// statements land in overCtx.
+func TestAnInterruptAfterCreateDatabaseStillRevokesPublic(t *testing.T) {
+	st, _ := heldState(t, &State{
+		Instance: "prod", EnabledAreas: []string{"user-management"},
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}},
+	})
+	q := newDropScript(t).main
+	reads := q.reads
+	q.reads = func(sql string) (scriptedRow, bool) {
+		switch {
+		case sql == grantedLimitsSQL:
+			return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
+		case sql == instanceDatabaseOwnerSQL:
+			return scriptedRow{err: pgx.ErrNoRows}, true
+		case strings.HasPrefix(sql, "select has_database_privilege('public'"):
+			return scriptedRow{vals: []any{false}}, true
+		}
+		return reads(sql)
+	}
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	q.execErr = func(sql string) error {
+		if strings.HasPrefix(sql, "CREATE DATABASE ") {
+			interrupt()
+		}
+		return nil
+	}
+	_ = ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, "prod", "pw",
+		connectionAdmission{Limit: 5, Budget: 600}, nil, lockFence(st, "writing credentials"))
+	writes := q.writes()
+	if !slices.Contains(writes, `REVOKE CONNECT, TEMPORARY ON DATABASE "prod" FROM PUBLIC`) {
+		t.Fatalf("PUBLIC's access was never revoked: %v", writes)
+	}
+	for _, stmt := range q.overCtx {
+		if strings.Contains(stmt, "ROLE") || strings.HasPrefix(stmt, "REVOKE CONNECT, TEMPORARY") {
+			t.Fatalf("%q was sent on the cancelled context (all over it: %v)", stmt, q.overCtx)
+		}
+	}
+}
+
 func TestResetFailureRetainsRefusedOperation(t *testing.T) {
 	for _, op := range []string{"terminate", "grant"} {
 		t.Run(op, func(t *testing.T) {
@@ -575,5 +618,73 @@ func TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect(t *testing.T) {
 	var connected bool
 	if err := p.QueryRow(t.Context(), provisionerConnectSQL, rdbProvisionerUsername, instance).Scan(&connected); err != nil || connected {
 		t.Fatalf("CONNECT %v after rollback, err %v", connected, err)
+	}
+}
+
+// blockingLockSession waits on pg_advisory_lock until its context ends, as a session queued
+// behind a stalled holder does.
+type blockingLockSession struct{ scriptedDB }
+
+func (b *blockingLockSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
+	if sql == "select pg_advisory_lock($1)" {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return b.scriptedDB.Exec(ctx, sql, args...)
+}
+
+// A successor queued behind a stalled holder of the admission lock gives up after a bound and
+// says why, instead of waiting for as long as the holder stays stalled.
+func TestTheAdmissionLockWaitIsBounded(t *testing.T) {
+	previous := admissionLockWait
+	t.Cleanup(func() { admissionLockWait = previous })
+	admissionLockWait = 50 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		_, err := lockLoginChanges(t.Context(), &blockingLockSession{}, func(context.Context) error { return nil })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "held its admission lock") {
+			t.Fatalf("err = %v, want the stalled holder named", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait for the admission lock is not bounded")
+	}
+}
+
+// Every infrastructure write of a destroy is behind its own lease check, the final `tofu
+// destroy` included: a lease lost after the N-th check stops the destroy before write N+1.
+// The uninstaller here asks the check itself, as the shipped one does inside its wait.
+func TestDestroyChecksBeforeEveryInfrastructureWrite(t *testing.T) {
+	writes := []string{"uninstall", "state rm", "destroy"}
+	for allowed := 0; allowed <= len(writes); allowed++ {
+		var calls []string
+		checks := 0
+		confirm := func(context.Context) error {
+			if checks++; checks > allowed {
+				return ErrClaimLost
+			}
+			return nil
+		}
+		uninstall := func(ctx context.Context, kubeContext, namespace, name string, confirm func(context.Context) error) (bool, error) {
+			if err := confirm(ctx); err != nil {
+				return false, err
+			}
+			calls = append(calls, "uninstall")
+			return true, nil
+		}
+		tf := recordingTofu{stateLister: statePlus{tsdbNs: InstanceNamespace("acme")}, calls: &calls}
+		err := destroyOpenedInstanceRoot(t.Context(), tf, "kind-c", "acme", uninstall, confirm)
+		if allowed < len(writes) && !errors.Is(err, ErrClaimLost) {
+			t.Fatalf("lease lost after %d checks: err = %v, calls %v", allowed, err, calls)
+		}
+		if allowed == len(writes) && err != nil {
+			t.Fatalf("control: lease held throughout: %v", err)
+		}
+		if len(calls) != allowed {
+			t.Fatalf("lease lost after %d checks, yet %d writes ran: %v", allowed, len(calls), calls)
+		}
 	}
 }

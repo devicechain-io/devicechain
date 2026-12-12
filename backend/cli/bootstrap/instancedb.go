@@ -53,8 +53,19 @@ type pgconnCommandTag = interface{ String() string }
 // All login writers take the same session lock on postgres. A writer paused
 // between a Lease check and SQL submission cannot overtake a successor's
 // changes. Confirm again after waiting, and before each subsequent write.
+//
+// The wait is bounded: pg_advisory_lock waits for as long as the holder keeps it, and a
+// holder that stalled (a run suspended mid-write, a session left open by a hung client)
+// would otherwise hold its successor here past every deadline the successor checks only
+// between attempts.
 func lockLoginChanges(ctx context.Context, q instanceDBQuerier, confirm func(context.Context) error) (func(), error) {
-	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
+	lockCtx, cancel := context.WithTimeout(ctx, admissionLockWait)
+	defer cancel()
+	if _, err := q.Exec(lockCtx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
+		if ctx.Err() == nil && errors.Is(lockCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("serialising admission to the relational store: another session has held its "+
+				"admission lock for %s; check pg_locks for the advisory lock's holder: %w", admissionLockWait, err)
+		}
 		return nil, fmt.Errorf("serialising admission to the relational store: %w", err)
 	}
 	unlock := func() {
@@ -135,6 +146,11 @@ const rdbReservedConnections = 20
 // instances, which take different cluster claims. A session-level advisory lock, so it
 // is released when the provisioner's session ends however this returns.
 const instanceAdmissionLock = 0x6463_7264_6261_646d // "dcrdbadm"
+
+// admissionLockWait bounds the wait for instanceAdmissionLock. A healthy holder keeps it for
+// one bounded admission or login change, well inside this; the bound is the time a whole
+// database provisioning attempt is given.
+var admissionLockWait = instanceDatabaseTimeout
 
 // errNoConnectionBudget marks an instance the store has no connections left for.
 var errNoConnectionBudget = errors.New("the relational store has no connection budget left for this instance")
@@ -271,11 +287,17 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 	// store could connect until some later run got this far. Taking PUBLIC's access away is
 	// what any holder wants and cannot undo a successor's work; the next fenced statement
 	// still stops this run.
-	if _, err := closing.Exec(ctx, "SET ROLE "+ident); err != nil {
+	//
+	// 🔴 NOR CANCELLED WITH THE RUN. An interrupt that lands between CREATE DATABASE and here
+	// cancels ctx, and a revoke on ctx would then never be sent: the database would stay open
+	// to every login on the store. So the revoke has a bounded context of its own.
+	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), dropTakeBackTimeout)
+	defer cancelClose()
+	if _, err := closing.Exec(closeCtx, "SET ROLE "+ident); err != nil {
 		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 	}
-	_, revokeErr := closing.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
-	if _, err := closing.Exec(ctx, "RESET ROLE"); err != nil {
+	_, revokeErr := closing.Exec(closeCtx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
+	if _, err := closing.Exec(closeCtx, "RESET ROLE"); err != nil {
 		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	if revokeErr != nil {
