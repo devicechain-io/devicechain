@@ -85,6 +85,7 @@ Choose a cadence that fits your traffic, recovery objectives and maintenance win
 | During access reviews and tenant offboarding | Review service accounts and roles; for deletion, verify completion and perform the operator-owned cleanup. | [Service accounts](../user-guide/service-accounts.md) and [tenant deletion](./tenant-deletion.md#operator-steps). |
 
 The stream/object commands are **Preview**: `dcctl backup inspect --verify` checks
-listed bytes, and `dcctl restore --plan` only plans. There is no restore apply command
-or coordinated database checkpoint. Follow the freeze and verification requirements in
+listed bytes, and `dcctl restore --plan` only plans. To restore objects, run
+`dcctl restore <instance> --from <backup-set> --apply --only object-store`. Stream restore
+is experimental and unsupported. Plan database recovery separately. Follow the freeze and verification requirements in
 [Exporting streams and object content](./disaster-recovery.md#export-streams-objects).

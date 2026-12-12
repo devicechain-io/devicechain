@@ -450,7 +450,7 @@ edit:
 
 ### Recovery policy references {#recovery-references}
 
-`core.devicechain.io/v1` is served in Preview alongside `v1beta1`, which remains the storage version. Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery.escrowPolicyRef`. Each reference has a `name` and a `version` that identify a policy revision. The fields record references only. Install the updated Instance CRD and use the `dcctl` from this release before setting them: `dcctl` preserves the block when it rewrites the declaration, but the `dcctl` of the previous release refuses declaration writes, including those made during bootstrap and upgrade, when the declaration contains `spec.recovery`.
+The installed Instance CRD serves `core.devicechain.io/v1` and `v1beta1`, uses `v1` for new writes, and the operator watches `v1`. Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery.escrowPolicyRef`. Each reference has a `name` and a `version` that identify a policy revision. The fields record references only. Install the updated Instance CRD and use the `dcctl` from this release before setting them: `dcctl` preserves the block when it rewrites the declaration, but the `dcctl` of the previous release refuses declaration writes, including those made during bootstrap and upgrade, when the declaration contains `spec.recovery`.
 
 ### Provider inventory and adoption planning (Preview) {#provider-inventory}
 

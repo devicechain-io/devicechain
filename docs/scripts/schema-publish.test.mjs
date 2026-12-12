@@ -386,7 +386,7 @@ test('the two admin planes and the settings plane keep their mounts', () => {
   assert.equal(at('ai-inference-admin.graphql').endpoint, '/api/ai-inference/admin/graphql');
   assert.equal(at('user-management-admin.graphql').plane, 'identity');
   assert.equal(at('device-management.graphql').plane, 'tenant');
-  assert.equal(at('ai-inference.graphql').plane, 'service');
+  assert.equal(at('ai-inference.graphql').plane, 'tenant');
 });
 
 test('every internal link in llms.txt resolves', () => {

@@ -24,6 +24,8 @@ sesiones existentes de los dispositivos en el bróker; consulta [Durante la elim
 Esta página trata de lo que sucede entre esos dos momentos: qué esperar, qué puede dejar una
 eliminación abierta y qué conserva la plataforma deliberadamente.
 
+Antes de eliminar un tenant, exporta el historial de facturación que necesites con `dcctl usage export --tenant <token> --from <AAAA-MM-DD> --to <AAAA-MM-DD>` y los indicadores de inicio de sesión del operador. El operador necesita `tenant:read` y `usage:read`. Si la depuración empieza antes o durante la recopilación, el comando falla sin publicar ningún resultado.
+
 ## Qué ocurre, y cuándo {#timeline}
 
 | | |
