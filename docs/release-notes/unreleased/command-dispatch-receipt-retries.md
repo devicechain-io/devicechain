@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Comprobantes de envío de comandos.** El servicio de entrega de comandos reintenta las escrituras de auditoría que encuentran bloqueada la capacidad del registro de un inquilino. Cada grupo de reintentos tiene su propio plazo y los reintentos se ejecutan cuando les toca, incluso si el tráfico de envío es continuo. Cada proceso mantiene hasta 64 grupos de reintentos pendientes. Descarta los registros de auditoría que exceden ese límite y cuenta cada uno bajo `queue_full`.
+- **Comprobantes de envío de comandos.** El servicio de entrega de comandos reintenta las escrituras de auditoría si hay contención por el bloqueo de capacidad del diario de un inquilino. Cada grupo de reintentos tiene su propio plazo y los reintentos se ejecutan cuando les toca, incluso si el tráfico de envío es continuo. Cada proceso mantiene hasta 64 grupos de reintentos pendientes. Descarta los registros de auditoría que exceden ese límite y cuenta cada uno bajo `queue_full`.
 
 ## zh-CN
 
