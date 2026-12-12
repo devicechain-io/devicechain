@@ -74,7 +74,7 @@ func TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew(t *testing.
 		t.Fatalf("the precheck admitted re-enabling a login whose room another instance now holds: %v", err)
 	}
 	unchanged("precheck")
-	if _, err := growInstanceAndAreaLogins(ctx, q, "re-a", admitA, areas); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "re-a", admitA, areas, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("the grow re-enabled a login whose room another instance now holds: %v", err)
 	}
 	unchanged("grow")
@@ -83,7 +83,7 @@ func TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew(t *testing.
 	if err := dropInstanceDatabase(ctx, q, "re-b"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := growInstanceAndAreaLogins(ctx, q, "re-a", admitA, areas); err != nil {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "re-a", admitA, areas, noFence); err != nil {
 		t.Fatalf("with room again the grow refused: %v", err)
 	}
 	if !canLogin(t, q, role) {
@@ -121,7 +121,7 @@ func TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded(t *testing.
 				return ensureInstanceDatabaseAndAreaLogins(ctx, q, "rf-a", "pw", testAdmission, again)
 			}},
 			{"upgrade", func() error {
-				_, err := growInstanceAndAreaLogins(ctx, q, "rf-a", testAdmission, again)
+				_, err := growInstanceAndAreaLogins(ctx, q, "rf-a", testAdmission, again, noFence)
 				return err
 			}},
 		} {

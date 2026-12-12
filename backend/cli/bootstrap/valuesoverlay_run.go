@@ -125,7 +125,8 @@ func precheckValuesOverlay(ctx context.Context, st *State) error {
 // recordValuesOverlay writes the run's overlay onto the declaration (or removes the
 // annotation when it is empty). A compare-and-swap, like every declaration write -- one
 // that an operator status write does not lose (updateInstanceMetadata).
-func recordValuesOverlay(ctx context.Context, dyn dynamic.Interface, instance string, overlay map[string]interface{}) error {
+func recordValuesOverlay(ctx context.Context, dyn dynamic.Interface, instance string, overlay map[string]interface{},
+	confirm func(context.Context) error) error {
 	var enc string
 	if len(overlay) > 0 {
 		var err error
@@ -133,7 +134,7 @@ func recordValuesOverlay(ctx context.Context, dyn dynamic.Interface, instance st
 			return err
 		}
 	}
-	return updateInstanceMetadata(ctx, dyn, instance, "the values overlay", func(inst *dcv1beta1.Instance) (bool, error) {
+	return updateInstanceMetadata(ctx, dyn, instance, "the values overlay", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
 		if len(overlay) == 0 {
 			if _, had := inst.Annotations[AnnotationValuesOverlay]; !had {
 				return false, nil
@@ -151,12 +152,13 @@ func recordValuesOverlay(ctx context.Context, dyn dynamic.Interface, instance st
 
 // recordValuesOverlayFor is the bootstrap path's entry: it builds its own client, and is a
 // seam so the step that calls it can be tested without a cluster.
-var recordValuesOverlayFor = func(ctx context.Context, kubeContext, instance string, overlay map[string]interface{}) error {
+var recordValuesOverlayFor = func(ctx context.Context, kubeContext, instance string, overlay map[string]interface{},
+	confirm func(context.Context) error) error {
 	dyn, _, _, err := kubeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to record the values overlay: %w", err)
 	}
-	return recordValuesOverlay(ctx, dyn, instance, overlay)
+	return recordValuesOverlay(ctx, dyn, instance, overlay, confirm)
 }
 
 // adoptRecordedValuesOverlay is the bootstrap side of carrying: a bootstrap that is given no

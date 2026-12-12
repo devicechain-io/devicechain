@@ -164,8 +164,9 @@ func peakAdmission(have int, admit connectionAdmission) connectionAdmission {
 // growInstanceLogin raises the login's limit to admit.Limit when it holds less, admitting
 // the larger limit under the same lock bootstrap admits under. It returns the limit the
 // login held before.
-func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission) (int, error) {
-	return growInstanceAndAreaLogins(ctx, q, instance, admit, nil)
+func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission,
+	confirm func(context.Context) error) (int, error) {
+	return growInstanceAndAreaLogins(ctx, q, instance, admit, nil, confirm)
 }
 
 // growInstanceAndAreaLogins is growInstanceLogin over the instance's login and its area logins
@@ -173,8 +174,12 @@ func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string
 // limit and its need, with the password its Secret holds (ensureAreaLogin) — on every upgrade,
 // not only on a grow, so a login re-passworded or removed outside dcctl is put back before the
 // rollout. With no area logins it is exactly growInstanceLogin.
+//
+// confirm is asked once the advisory lock is held, before the first login is changed: the lock
+// can block for as long as another admission holds it, and a run whose cluster lock was
+// reclaimed meanwhile must not then grow, enable or re-password anything.
 func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instance string,
-	admit connectionAdmission, areas []areaLogin) (int, error) {
+	admit connectionAdmission, areas []areaLogin, confirm func(context.Context) error) (int, error) {
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
@@ -184,6 +189,9 @@ func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instanc
 	defer func() {
 		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
 	}()
+	if err := confirm(ctx); err != nil {
+		return 0, err
+	}
 	// Read under the lock, not carried over from the check: this is the value admission
 	// is decided on.
 	login, err := readInstanceLoginLimit(ctx, q, instance)
@@ -383,7 +391,8 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 			}
 			return shrinkAreaLogins(ctx, q, st.Instance, need.Areas)
 		}
-		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas)
+		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas,
+			lockFence(st, "changing the database logins"))
 		return err
 	})
 	if errors.Is(err, errNoConnectionBudget) {

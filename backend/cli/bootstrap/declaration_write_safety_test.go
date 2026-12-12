@@ -81,7 +81,7 @@ func TestAWholeDeclarationWriteRefusesFieldsThisBuildDoesNotKnow(t *testing.T) {
 			return writeInstanceDecl(ctx, dyn, "prod", desiredSpec(), "v", dcv1beta1.PhaseUpgrading, markCarried)
 		}},
 		{"a metadata compare-and-swap", func(ctx context.Context, dyn *dynamicfake.FakeDynamicClient) error {
-			return updateInstanceMetadata(ctx, dyn, "prod", "a test annotation", func(inst *dcv1beta1.Instance) (bool, error) {
+			return updateInstanceMetadata(ctx, dyn, "prod", "a test annotation", noFence, func(inst *dcv1beta1.Instance) (bool, error) {
 				inst.Annotations["core.devicechain.io/test"] = "1"
 				return true, nil
 			})

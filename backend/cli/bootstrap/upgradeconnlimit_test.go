@@ -150,7 +150,7 @@ func TestReceiptPoolsAreAdmittedOnTheServingLoginBeforeRollout(t *testing.T) {
 				t.Fatal("the precheck changed the login limit")
 			}
 			admit.Budget = rdbReservedConnections + want
-			if _, err := growInstanceLogin(t.Context(), store, "prod", admit); err != nil {
+			if _, err := growInstanceLogin(t.Context(), store, "prod", admit, noFence); err != nil {
 				t.Fatal(err)
 			}
 			if int(store.limit) != want {
@@ -173,7 +173,7 @@ func TestAnUnchangedNeedIsNotAdmittedAgain(t *testing.T) {
 	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); err != nil {
 		t.Fatalf("the check refused an upgrade that asks for nothing new: %v", err)
 	}
-	if _, err := growInstanceLogin(ctx, store, "prod", overGranted); err != nil {
+	if _, err := growInstanceLogin(ctx, store, "prod", overGranted, noFence); err != nil {
 		t.Fatalf("the grow refused an upgrade that asks for nothing new: %v", err)
 	}
 	if store.admitted != 0 || store.altered() {
@@ -203,7 +203,7 @@ func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
 	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("the check let a disabled login be enabled with no room for it: %v", err)
 	}
-	if _, err := growInstanceLogin(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceLogin(ctx, store, "prod", overGranted, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("the grow let a disabled login be enabled with no room for it: %v", err)
 	}
 	if !store.noLogin || slices.Contains(store.log, "enable") || store.altered() {
@@ -215,7 +215,7 @@ func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
 		t.Fatalf("the check over a disabled login with room returned %v after %d admission(s); want nil after 1", err, store.admitted)
 	}
 	store.log = nil
-	if have, err := growInstanceLogin(ctx, store, "prod", overGranted); err != nil || have != 40 {
+	if have, err := growInstanceLogin(ctx, store, "prod", overGranted, noFence); err != nil || have != 40 {
 		t.Fatalf("an admitted enable returned (%d, %v), want (40, nil)", have, err)
 	}
 	if store.noLogin || store.limit != 40 {
@@ -228,7 +228,7 @@ func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
 	// A release that needs less: the login is enabled at what it holds, and only the shrink after
 	// the rollout lowers it — the old release's pods are still running when it is enabled.
 	store = &fakeLoginStore{limit: 60, noLogin: true}
-	if _, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 40, Budget: 150}); err != nil {
+	if _, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 40, Budget: 150}, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if store.noLogin || store.limit != 60 {
@@ -242,7 +242,7 @@ func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
 func TestTheGrowIsAdmittedUnderTheLock(t *testing.T) {
 	ctx := context.Background()
 	store := &fakeLoginStore{limit: 40, others: 60}
-	_, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 80, Budget: 150})
+	_, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 80, Budget: 150}, noFence)
 	if !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow the store has no room for was not refused: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestTheGrowIsAdmittedUnderTheLock(t *testing.T) {
 	}
 
 	store = &fakeLoginStore{limit: 40, others: 20}
-	if have, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 80, Budget: 150}); err != nil || have != 40 {
+	if have, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 80, Budget: 150}, noFence); err != nil || have != 40 {
 		t.Fatalf("an admitted grow returned (%d, %v), want (40, nil)", have, err)
 	}
 	if store.limit != 80 {
@@ -612,5 +612,26 @@ func TestUpgradeHandsTheGateToTheGateSlot(t *testing.T) {
 				t.Errorf("upgradeRollout argument %d: calls %s = %v, want %v", slot, fn, !in, in)
 			}
 		}
+	}
+}
+
+// 🔴 THE ADVISORY LOCK CAN BLOCK FOR AS LONG AS ANOTHER ADMISSION HOLDS IT. A run whose cluster
+// lock was reclaimed while it waited changes no login once it gets the advisory lock, and
+// still gives that lock back.
+func TestTheLoginGrowAsksTheClusterLockOnceTheAdvisoryLockIsHeld(t *testing.T) {
+	store := &fakeLoginStore{limit: 20}
+	lost := errors.New("cluster lock lost")
+	_, err := growInstanceAndAreaLogins(t.Context(), store, "prod", connectionAdmission{Limit: 40, Budget: 150},
+		[]areaLogin{{Area: "x", Password: "pw-x", Limit: 5}}, func(context.Context) error { return lost })
+	if !errors.Is(err, lost) {
+		t.Fatalf("grow after losing the cluster lock = %v", err)
+	}
+	if !slices.Equal(store.log, []string{"lock", "unlock"}) {
+		t.Fatalf("statements after losing the cluster lock: %v, want only the advisory lock and its release", store.log)
+	}
+	// The control: the same grow with the lock held reads, admits and alters.
+	store = &fakeLoginStore{limit: 20}
+	if _, err := growInstanceLogin(t.Context(), store, "prod", connectionAdmission{Limit: 40, Budget: 150}, noFence); err != nil || !store.altered() {
+		t.Fatalf("grow with the lock held: %v, statements %v", err, store.log)
 	}
 }
