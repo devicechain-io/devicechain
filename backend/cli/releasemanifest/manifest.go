@@ -164,6 +164,21 @@ func (m Manifest) Images() []Artifact {
 	return out
 }
 
+// IndexChild returns the manifest digest for an OS and architecture in this image index.
+// The release index admits only one child per OS and architecture, including variants.
+func (a Artifact) IndexChild(platform string) (string, error) {
+	images, err := imageindex.Validate(a.Index, a.Digest, releasePlatforms, false)
+	if err != nil {
+		return "", err
+	}
+	for _, image := range images {
+		if image.Platform == platform || strings.HasPrefix(image.Platform, platform+"/") {
+			return image.Digest, nil
+		}
+	}
+	return "", fmt.Errorf("index %s has no child for node platform %q", a.Digest, platform)
+}
+
 // canonical sorts, validates and encodes. The sort is on a copy: the caller's slice is not
 // reordered behind its back.
 func canonical(m Manifest) ([]byte, error) {

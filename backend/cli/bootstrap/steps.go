@@ -871,6 +871,9 @@ func stepInfraApply(ctx context.Context, st *State) error {
 // A State-shaped convenience over operator.ImageRef, so callers that already hold
 // a State do not restate which two fields feed it.
 func operatorImageRef(st *State) string {
+	if artifact, ok := st.releaseImagePins[operator.ImageName]; ok {
+		return pinnedImageRef(st.ImageRegistry, st.ImageVersion, artifact)
+	}
 	return operator.ImageRef(st.ImageRegistry, st.ImageVersion)
 }
 

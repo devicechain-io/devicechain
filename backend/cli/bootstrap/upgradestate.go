@@ -522,6 +522,9 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 			"cannot deploy: %w", opts.Instance, err)
 	}
 	st.EnabledAreas = areas
+	if err := st.ResolveInstanceImagePins(); err != nil {
+		return err
+	}
 
 	// 🔴 SOURCES FOR AN AREA THAT IS NOT DEPLOYED WOULD BE ACCEPTED AND NEVER USED. A bootstrap
 	// implies the area; an upgrade does not change an instance's shape, so it says which verb does.
