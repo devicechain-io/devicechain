@@ -281,7 +281,7 @@ func TestEnableAreaRefusesAnInstanceOnAnotherRelease(t *testing.T) {
 		}
 	}
 
-	DefaultImageVersion = "v0.21.1"
+	stampRelease(t, testReleaseManifest("v0.21.1", 'a'))
 	if _, err := enableAreaState(t, readyGuide(), "update-management"); err != nil {
 		t.Errorf("the matching release was refused: %v", err)
 	}

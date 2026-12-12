@@ -20,6 +20,7 @@ import (
 
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/devicechain-io/dcctl/internal/installflow/testkit"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -513,10 +514,22 @@ func TestInstallGoldenChild(t *testing.T) {
 		os.Exit(99)
 	}
 
-	// A release build, as an operator runs one: both stamps goreleaser sets.
+	// Model a schema-1 release so these goldens still exercise legacy tag resolution.
 	Version = installGoldenRelease
 	if !sc.unpinned {
 		bootstrap.DefaultImageVersion = installGoldenImageTag
+		digest := "sha256:" + strings.Repeat("a", 64)
+		stamp, err := releasemanifest.Encode(releasemanifest.Manifest{
+			Schema: releasemanifest.Schema, Release: installGoldenImageTag, Registry: bootstrap.DefaultImageRegistry,
+			Artifacts: []releasemanifest.Artifact{
+				{Name: "chart", Kind: releasemanifest.KindChart, Repository: "charts/devicechain", Digest: digest},
+				{Name: "operator", Kind: releasemanifest.KindImage, Repository: "operator", Digest: digest},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bootstrap.DefaultReleaseManifest = stamp
 	}
 	if kc := os.Getenv(installGoldenKubeEnv); kc != "" {
 		if err := os.Setenv("KUBECONFIG", kc); err != nil {

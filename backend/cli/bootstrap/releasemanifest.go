@@ -46,13 +46,19 @@ func releaseIndexImages(registry, version string, build bool) (map[string]releas
 		return nil, nil
 	}
 	m, err := StampedReleaseManifest()
-	if errors.Is(err, releasemanifest.ErrNotStamped) {
+	if errors.Is(err, releasemanifest.ErrNotStamped) && (!isPublishedRegistry(registry) || IsUnpublishedImageVersion(tag)) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("resolving release image indexes: %w", err)
 	}
-	if m.Registry != registry || m.Schema != releasemanifest.IndexSchema {
+	if m.Schema != releasemanifest.IndexSchema {
+		return nil, nil
+	}
+	if normalizeRegistry(m.Registry) != normalizeRegistry(registry) {
+		if isPublishedRegistry(registry) {
+			return nil, fmt.Errorf("release %s has no image indexes for the published registry", tag)
+		}
 		return nil, nil
 	}
 	if hasDigest {
@@ -102,4 +108,28 @@ func (st *State) ResolveInstanceImagePins() error {
 
 func pinnedImageRef(registry, version string, artifact releasemanifest.Artifact) string {
 	return registry + "/" + artifact.Repository + ":" + version + "@" + artifact.Digest
+}
+
+// Match only the registry by identity. The repository, tag and digest must be exact.
+func matchesIndexRef(image, registry, suffix string) bool {
+	prefix, ok := strings.CutSuffix(image, "/"+suffix)
+	return ok && normalizeRegistry(prefix) == normalizeRegistry(registry)
+}
+
+// The declaration records a version but no digests. A flagless upgrade can keep
+// a release older than this binary, whose indexes we cannot reconstruct from tags.
+func hasReleaseImagePins(previous map[string]interface{}) bool {
+	pinned := func(v interface{}) bool {
+		ref, _ := v.(string)
+		return strings.Contains(ref, "@sha256:")
+	}
+	if pinned(valueAt2(previous, "frontend", "image", "tag")) || pinned(valueAt2(previous, "brokerAdmin", "image")) {
+		return true
+	}
+	for _, area := range asMap(previous["functionalAreas"]) {
+		if pinned(asMap(area)["image"]) {
+			return true
+		}
+	}
+	return false
 }

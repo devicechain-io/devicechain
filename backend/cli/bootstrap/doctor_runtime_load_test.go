@@ -80,6 +80,48 @@ func TestDoctorRuntimeLoadAllowsMountsThatDoNotCoverTheBinary(t *testing.T) {
 	}
 }
 
+func TestDoctorRuntimeLoadPinnedAutomation(t *testing.T) {
+	asRelease(t)
+	m := pinTestManifest(testLoaderRelease, doctorArea)
+	stampPinTestManifest(t, m)
+	index := m.Images()[0].Digest
+	DefaultAutomationImageDigest = index
+	ref := testLoaderImage + "@" + index
+	child := pinTestChild(testLoaderRelease, doctorArea, "amd64")
+	for _, tc := range []struct {
+		name, image, digest string
+		want                DoctorStatus
+	}{
+		{"index", ref, index, DoctorPass},
+		{"node child", ref, child, DoctorPass},
+		{"published alias", strings.Replace(ref, "ghcr.io/", "ghcr.io:443/", 1), child, DoctorPass},
+		{"wrong child", ref, pinTestChild(testLoaderRelease, doctorArea, "arm64"), DoctorUnknown},
+		{"foreign digest", ref, testOtherDigest, DoctorUnknown},
+		{"tag only", testLoaderImage, index, DoctorUnknown},
+		{"child pin", testLoaderImage + "@" + child, child, DoctorUnknown},
+		{"mirror", "mirror.example/automation:" + testLoaderRelease + "@" + index, index, DoctorUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDoctorWorld(t)
+			p := w.pods[0]
+			p.Spec.NodeName = "amd"
+			p.Spec.Containers[0].Image = tc.image
+			p.Status.ContainerStatuses[0].ImageID = DefaultImageRegistry + "/automation@" + tc.digest
+			r := w.run(t, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if a.Matches("get", "nodes") {
+					return true, &corev1.Node{Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{
+						OperatingSystem: "linux", Architecture: "amd64",
+					}}}, nil
+				}
+				return false, nil, nil
+			})
+			if r.Status(CheckRuntimeLoad) != tc.want {
+				t.Fatalf("runtime-load = %q, want %q (%s)", r.Status(CheckRuntimeLoad), tc.want, detail(r, CheckRuntimeLoad))
+			}
+		})
+	}
+}
+
 // The positive baseline. On a release build, with every pod running the release's image as the
 // chart renders it, runtime-load passes; and the run STILL exits 2, because privileges is never
 // decided. Nothing here may be read as a path to exit 0.
@@ -146,7 +188,7 @@ func TestDoctorRuntimeLoadMixedPodsAreUnknownInEitherOrder(t *testing.T) {
 	if gap != "" {
 		t.Fatal(gap)
 	}
-	known, ok := knownLoaderImage()
+	known, ok := knownLoaderImage(t.Context(), nil)
 	if !ok {
 		t.Fatal("the release build recognises no image")
 	}

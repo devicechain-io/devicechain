@@ -235,3 +235,33 @@ func TestTheLinkedBridgeManifestAdmitsAnEligibleUpgrade(t *testing.T) {
 		t.Fatalf("checking the linked dcctl bridge manifest: %v\n%s", err, output)
 	}
 }
+
+func TestReleaseRequiresPushedImageIndexes(t *testing.T) {
+	wf := loadReleaseWorkflow(t)
+	var provenance string
+	for _, step := range wf.Jobs["frontend"].Steps {
+		if step.ID == "build" {
+			provenance = step.With["provenance"]
+		}
+	}
+	if provenance != "false" {
+		t.Error("frontend index may include non-platform Buildx provenance descriptors")
+	}
+	var generate string
+	for _, step := range wf.Jobs["cli"].Steps {
+		if strings.Contains(step.Run, `"$RUNNER_TEMP/releasemanifest" generate`) {
+			generate = step.Run
+		}
+	}
+	for _, want := range []string{
+		`for dir in "$RUNNER_TEMP"/release-refs/ref-*`,
+		`ref="$(head -n1 "$dir/ref.txt")"`,
+		`-o "$dir/index.json"`,
+		`"https://$host/v2/$path/manifests/${ref#*@}"`,
+		`generate --require-indexes --release`,
+	} {
+		if !strings.Contains(generate, want) {
+			t.Errorf("release manifest generation lacks %q", want)
+		}
+	}
+}
