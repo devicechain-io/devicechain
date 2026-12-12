@@ -206,9 +206,8 @@ func TestDecodeRefuses(t *testing.T) {
 	swapped.Artifacts[0], swapped.Artifacts[1] = swapped.Artifacts[1], swapped.Artifacts[0]
 	unsorted, _ := json.Marshal(swapped)
 
-	schema2 := m
-	schema2.Schema = 2
-	s2, _ := json.Marshal(schema2)
+	// Change only the schema so canonical artifact order cannot cause the refusal.
+	unknownSchema := strings.Replace(string(raw), `"schema":1`, `"schema":3`, 1)
 
 	for name, stamp := range map[string]string{
 		"not base64":     "!!!",
@@ -218,7 +217,7 @@ func TestDecodeRefuses(t *testing.T) {
 		"trailing data":  enc(append(append([]byte{}, raw...), []byte(" {}")...)),
 		"not canonical":  enc(append([]byte(" "), raw...)),
 		"unsorted":       enc(unsorted),
-		"another schema": enc(s2),
+		"another schema": enc([]byte(unknownSchema)),
 	} {
 		if _, err := Decode(stamp, testRelease); err == nil || errors.Is(err, ErrNotStamped) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
@@ -226,6 +225,28 @@ func TestDecodeRefuses(t *testing.T) {
 	}
 	if _, err := Decode(good, testRelease); err != nil {
 		t.Errorf("control: the good stamp refused: %v", err)
+	}
+}
+
+func TestLegacyManifestFixture(t *testing.T) {
+	// Keep the canonical JSON and its digest from the original schema fixed independently
+	// of the generator so changes to both writing and reading cannot move the fixture.
+	const raw = `{"schema":1,"release":"v1.16.0","registry":"ghcr.io/devicechain-io","artifacts":[{"name":"chart","kind":"chart","repository":"charts/devicechain","digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},{"name":"operator","kind":"image","repository":"operator","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}`
+	const digest = "sha256:424ad3e4566b1803c8b95dfaac3da2943ff9f07521d1f317bf5f8ffba8e9a571"
+	stamp := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	m, err := Decode(stamp, testRelease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := m.Images()
+	if m.Schema != 1 || m.Chart().Digest != dg('d') || len(images) != 1 || images[0].Digest != dg('b') || images[0].Index != nil {
+		t.Fatalf("legacy fixture decoded as %+v", m)
+	}
+	if got, err := Encode(m); err != nil || got != stamp {
+		t.Errorf("legacy stamp changed: %s (%v)", got, err)
+	}
+	if got, err := Digest(m); err != nil || got != digest {
+		t.Errorf("legacy digest = %s (%v), want %s", got, err, digest)
 	}
 }
 
