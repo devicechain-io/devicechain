@@ -17,6 +17,7 @@ type Change = ledger.PolicyChange
 // Compare relates requested terms to approved ones. Every dimension is compared on its own and
 // the answers combine: any INCOMPARABLE dimension, or one NARROWER and another WIDER, makes the
 // whole INCOMPARABLE; otherwise any WIDER makes it WIDER, any NARROWER makes it NARROWER.
+// A tighter approval prerequisite is INCOMPARABLE because the earlier approval may not satisfy it.
 //
 // Identity is not a dimension: terms for another tenant, area, kind, subject or proposer, or with
 // a different subject digest or a different shown evidence, are INCOMPARABLE, because an approval
@@ -47,8 +48,7 @@ func Compare(approved, requested Terms) Change {
 		compareExpiry(approved.Expiry, requested.Expiry),
 		compareApprovers(approved.Approvers, requested.Approvers),
 		compareConditions(approved.Conditions, requested.Conditions),
-		// Requiring more evidence is stricter, so a superset is NARROWER.
-		invert(compareSubset(approved.Evidence.Required, requested.Evidence.Required)),
+		prerequisiteChange(invert(compareSubset(approved.Evidence.Required, requested.Evidence.Required))),
 	)
 }
 
@@ -88,6 +88,14 @@ func invert(c Change) Change {
 		return ledger.PolicyWider
 	case ledger.PolicyWider:
 		return ledger.PolicyNarrower
+	}
+	return c
+}
+
+// prerequisiteChange requires a fresh approval when an approval prerequisite tightens.
+func prerequisiteChange(c Change) Change {
+	if c == ledger.PolicyNarrower {
+		return ledger.PolicyIncomparable
 	}
 	return c
 }
@@ -141,12 +149,13 @@ func compareSubset(approved, requested []string) Change {
 	return ledger.PolicySame
 }
 
-// compareTarget: the same target is SAME. Two explicit member sets compare as sets. Anything
-// else, a group at another version for example, is INCOMPARABLE: a member digest cannot show a
-// subset.
+// compareTarget requires the same kind and reference. Explicit member sets can show a subset;
+// a member digest alone can only show equality.
 func compareTarget(approved, requested Target) Change {
-	if approved.Kind == requested.Kind && approved.Ref == requested.Ref &&
-		approved.MemberDigest == requested.MemberDigest &&
+	if approved.Kind != requested.Kind || approved.Ref != requested.Ref {
+		return ledger.PolicyIncomparable
+	}
+	if approved.MemberDigest == requested.MemberDigest &&
 		compareSubset(approved.Members, requested.Members) == ledger.PolicySame {
 		return ledger.PolicySame
 	}
@@ -234,13 +243,12 @@ func compareRate(approved, requested *Rate) Change {
 	)
 }
 
-// compareExpiry: ending earlier, starting later, closing the approval window earlier, or a later
-// request time (which delays the cooling-off) is NARROWER.
+// compareExpiry distinguishes the effect window from the window in which approvals count.
 func compareExpiry(approved, requested Expiry) Change {
 	return combine(
 		compareTime(approved.ExpiresAt, requested.ExpiresAt),
-		compareTime(approved.ApproveBy, requested.ApproveBy),
-		invert(compareTime(approved.RequestedAt, requested.RequestedAt)),
+		prerequisiteChange(compareTime(approved.ApproveBy, requested.ApproveBy)),
+		prerequisiteChange(invert(compareTime(approved.RequestedAt, requested.RequestedAt))),
 		compareStart(approved, requested),
 	)
 }
@@ -272,8 +280,8 @@ func compareStart(approved, requested Expiry) Change {
 	return start
 }
 
-// compareApprovers: more approvers, more authorities, a younger step-up or no self-approval is
-// stricter, so NARROWER.
+// compareApprovers treats more approvers, more authorities, a younger step-up or disallowing
+// self-approval as tighter approval prerequisites.
 func compareApprovers(approved, requested Approvers) Change {
 	self := ledger.PolicySame
 	if approved.SelfRule != requested.SelfRule {
@@ -284,10 +292,10 @@ func compareApprovers(approved, requested Approvers) Change {
 		}
 	}
 	return combine(
-		invert(compareInt(int64(approved.Required), int64(requested.Required))),
-		invert(compareSubset(approved.Authorities, requested.Authorities)),
-		compareInt(approved.StepUpMaxAgeSeconds, requested.StepUpMaxAgeSeconds),
-		self,
+		prerequisiteChange(invert(compareInt(int64(approved.Required), int64(requested.Required)))),
+		prerequisiteChange(invert(compareSubset(approved.Authorities, requested.Authorities))),
+		prerequisiteChange(compareInt(approved.StepUpMaxAgeSeconds, requested.StepUpMaxAgeSeconds)),
+		prerequisiteChange(self),
 	)
 }
 

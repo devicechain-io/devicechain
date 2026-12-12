@@ -253,9 +253,6 @@ func TestEvaluateRefusesAWeakerRuleThanTheAction(t *testing.T) {
 		"group of one": func(tm *approval.Terms) {
 			tm.Scope.Target = approval.Target{Kind: approval.TargetGroup, Ref: "instance/uid-1"}
 		},
-		"single with members": func(tm *approval.Terms) {
-			tm.Scope.Target.Members = []string{"instance/uid-2"}
-		},
 		"teardown called routine": func(tm *approval.Terms) {
 			tm.Bounds.Kinds = []string{"instance.Teardown"}
 			tm.Approvers.Required, tm.Approvers.SelfRule = 2, approval.SelfNever
@@ -270,6 +267,12 @@ func TestEvaluateRefusesAWeakerRuleThanTheAction(t *testing.T) {
 		if d := Evaluate(env, "instance/uid-1", answers(env, 2, now.Add(time.Minute)), eff, now); d.Outcome != approval.Refuse || d.Code != approval.CodeInvalidEnvelope {
 			t.Errorf("%s: got %s/%s (%s)", name, d.Outcome, d.Code, d.Detail)
 		}
+	}
+	// A SINGLE target with members is not a valid envelope at all: core refuses to digest it.
+	withMembers := approved(t, step(ActionUpgrade), eff, by("bob@example.com", approval.CoolingOff))
+	withMembers.Terms.Scope.Target.Members = []string{"instance/uid-2"}
+	if _, err := approval.Digest(withMembers.Terms); err == nil {
+		t.Error("single with members: terms were digested")
 	}
 	// The unedited envelope is admitted, so each refusal above is the edit's.
 	env := approved(t, step(ActionUpgrade), eff, by("bob@example.com", approval.CoolingOff))
