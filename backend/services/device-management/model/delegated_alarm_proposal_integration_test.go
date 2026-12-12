@@ -86,7 +86,7 @@ func TestDelegatedAlarmSubmitPostgresSerializesTheLastHourlySlot(t *testing.T) {
 		default:
 		}
 		var blocked bool
-		err := other.RDB.DB(ctx).Raw(`SELECT EXISTS (
+		err := other.RDB.DB(r.operator).Raw(`SELECT EXISTS (
 			SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND ? = ANY(pg_blocking_pids(pid))
 		)`, leaderPID).Scan(&blocked).Error
 		return blocked, err
