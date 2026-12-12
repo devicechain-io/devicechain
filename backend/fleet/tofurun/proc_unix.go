@@ -15,7 +15,7 @@ import (
 // controlProcess puts tofu in its own process group and replaces the context's hard kill with an
 // interrupt to the group, followed by a kill of the group after grace. tofu handles the interrupt
 // by finishing the operation it is in, so a cancelled apply does not abandon half a cloud call and
-// an unwritten state; whatever it spawned (providers, provisioners) is reaped by the group kill.
+// an unwritten state. The group kill also terminates its providers and provisioners.
 // The returned stop disarms the kill once the command has ended.
 func controlProcess(cmd *exec.Cmd, grace time.Duration) (stop func()) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
