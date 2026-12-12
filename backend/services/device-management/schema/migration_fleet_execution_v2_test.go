@@ -28,6 +28,22 @@ func TestFleetExecutionV2ReplayAndOldShapeInserts(t *testing.T) {
 	require.Equal(t, []string{"tenant_id", "operation_id", "wave_no", "next_attempt_at", "ordinal"}, keys)
 }
 
+func TestFleetExecutionV2PlannedIndexIncludesWaveZero(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, NewFleetOperationsSchema().Migrate(db))
+	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
+	require.NoError(t, insertOp(db, "wave-zero", "READY"))
+	require.NoError(t, db.Exec(`INSERT INTO fleet_operation_lines (tenant_id, operation_id, ordinal, posting, wave_no)
+VALUES ('acme', 1, 1, 'PLANNED', 0)`).Error)
+	index := strings.Replace(fleetExecutionV2PlannedIndex, `"device-management".`, "", 1)
+	require.NoError(t, db.Exec(index).Error)
+
+	var ordinals []int32
+	require.NoError(t, db.Raw(`SELECT ordinal FROM fleet_operation_lines INDEXED BY ix_fleet_lines_wave_due
+WHERE tenant_id = 'acme' AND operation_id = 1 AND posting = 'PLANNED' AND wave_no IS NOT NULL AND wave_no = 0`).Scan(&ordinals).Error)
+	require.Equal(t, []int32{1}, ordinals)
+}
+
 func checkFleetExecutionV2ReplayAndOldShape(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	require.NoError(t, insertOp(db, "before-expand", "READY"))
@@ -89,12 +105,12 @@ func TestFleetExecutionV2SignedDeltasAndKeyOrder(t *testing.T) {
 	require.NoError(t, db.Exec(`CREATE TABLE "device-management".fleet_operations
 		(tenant_id varchar(128), id bigint, driver_protocol integer)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".fleet_operations VALUES
-		('acme', 1, 2), ('acme', 2, 2), ('acme', 3, 1), ('beta', 4, 2), ('acme', 5, 3)`).Error)
+		('acme', 1, 2), ('acme', 2, 2), ('acme', 3, 1), ('beta', 0, 2), ('acme', 5, 3)`).Error)
 	require.NoError(t, db.Exec(`CREATE TABLE changed
 		(tenant_id varchar(128), operation_id bigint, wave_no integer, posting varchar(24),
 		 settlement varchar(24), refused_at_plan boolean, code varchar(64), direction integer)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO changed VALUES
-		('beta', 4, NULL, 'PLANNED', NULL, false, '', 1),
+		('beta', 0, NULL, 'PLANNED', NULL, false, '', 1),
 		('acme', 2, 2, 'POSTED', NULL, false, '', -1),
 		('acme', 2, 2, 'POSTED', 'FAILED', false, '', 1),
 		('acme', 2, 1, 'POSTED', 'AMBIGUOUS', false, 'NO_EVIDENCE', -1),
@@ -127,7 +143,7 @@ func TestFleetExecutionV2SignedDeltasAndKeyOrder(t *testing.T) {
 		{TenantId: "acme", OperationId: 2, WaveNo: sql.NullInt32{Int32: 0, Valid: true}, Buckets: fleetExecutionV2Buckets{Ambiguities: -1}},
 		{TenantId: "acme", OperationId: 2, WaveNo: sql.NullInt32{Int32: 1, Valid: true}, Buckets: fleetExecutionV2Buckets{Ambiguities: -1}},
 		{TenantId: "acme", OperationId: 2, WaveNo: sql.NullInt32{Int32: 2, Valid: true}, Buckets: fleetExecutionV2Buckets{AwaitingEvidence: -1, Failures: 1}},
-		{TenantId: "beta", OperationId: 4, Buckets: fleetExecutionV2Buckets{Planned: 1}},
+		{TenantId: "beta", OperationId: 0, Buckets: fleetExecutionV2Buckets{Planned: 1}},
 	}, deltas)
 
 	// Evaluate the actual trigger transition queries. A lost CAS has two empty
