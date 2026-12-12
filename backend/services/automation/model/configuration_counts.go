@@ -244,9 +244,15 @@ func (api *Api) configurationCountCandidates(ctx context.Context) ([]configurati
 	if err != nil {
 		return nil, err
 	}
+	// Resume in due-index order without changing an inactive tenant's rows. After
+	// a successful claim or the end of the queue, start again at the oldest due row.
+	if after := api.countAfter.Swap(nil); after != nil {
+		db = db.Where("(next_eligible_at, intent_configuration_counts.tenant_id, intent_configuration_counts.intent_id) > (?, ?, ?)",
+			after.NextEligibleAt, after.TenantId, after.IntentId)
+	}
 	var candidates []configurationCountRow
 	err = db.Model(&configurationCountRow{}).
-		Select("intent_configuration_counts.tenant_id, intent_configuration_counts.intent_id").
+		Select("next_eligible_at, intent_configuration_counts.tenant_id, intent_configuration_counts.intent_id").
 		Joins("JOIN intents i ON i.tenant_id = intent_configuration_counts.tenant_id AND i.id = intent_configuration_counts.intent_id").
 		Where("i.deleted_at IS NULL AND i.lifecycle IN ? AND i.published_version IS NOT NULL",
 			[]string{string(intent.LifecycleShadow), string(intent.LifecycleActive)}).
@@ -273,6 +279,8 @@ func (api *Api) RefreshConfigurationCounts(ctx context.Context, observer Configu
 			continue
 		}
 		if err != nil {
+			// Surface the failure, but let the next pass try later candidates.
+			api.countAfter.Store(&candidate)
 			return err
 		}
 		if lease == nil {
@@ -284,6 +292,10 @@ func (api *Api) RefreshConfigurationCounts(ctx context.Context, observer Configu
 			observation, observationErr = observer.ConfigurationCounts(core.WithTenant(ctx, tenant), lease.spec, lease.row.Version, lease.bound)
 		}
 		return api.completeConfigurationCounts(ctx, lease, observation, observationErr, active)
+	}
+	if len(candidates) == countCandidateLimit {
+		last := candidates[len(candidates)-1]
+		api.countAfter.Store(&last)
 	}
 	return nil
 }
