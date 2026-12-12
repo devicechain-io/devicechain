@@ -244,6 +244,61 @@ func TestInstallPreflightRefusalHandsBackNoWriteClients(t *testing.T) {
 	}
 }
 
+// connectAndRefuse remembers the CRD it judged, and the recheck before the apply refuses one
+// deleted or replaced since, even on a first install, where a missing CRD would otherwise
+// read as one the install is about to create.
+func TestInstallRecheckRefusesADeletedOrReplacedCRD(t *testing.T) {
+	for _, change := range []string{"none", "deleted", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			dyn := storagePreflightDynamic(t, betaStorageCRD())
+			typed := kubefake.NewClientset(storageSnapshotReceipt())
+			orig := installClients
+			t.Cleanup(func() { installClients = orig })
+			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+			st := &State{OperatorNamespace: testClaimNS}
+			if _, _, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere()); err != nil {
+				t.Fatal(err)
+			}
+			crds := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions"))
+			switch change {
+			case "deleted":
+				if err := crds.Delete(t.Context(), instanceCRDName, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				if err := crds.Delete(t.Context(), instanceCRDName, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				replacement := betaStorageCRD()
+				replacement.UID = "replacement-crd"
+				obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(replacement)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := crds.Create(t.Context(), &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				// A receipt for the replacement does not make it the CRD the install judged.
+				receipt := storageSnapshotReceipt()
+				receipt.Data["crdUID"] = "replacement-crd"
+				if _, err := typed.CoreV1().ConfigMaps(testClaimNS).Update(t.Context(), receipt, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := recheckInstanceStorage(t.Context(), dyn, typed, st)
+			if change == "none" {
+				if err != nil {
+					t.Fatalf("recheck of the unchanged CRD = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "deleted or replaced") || !strings.Contains(err.Error(), "live-crd") {
+				t.Fatalf("recheck after the CRD was %s = %v, want a refusal naming the UID first read", change, err)
+			}
+		})
+	}
+}
+
 func TestUpgradeClaimRefusesLossAndUnconfirmedLeaseBeforeFirstWrite(t *testing.T) {
 	for _, fault := range []string{"lost", "unconfirmed"} {
 		t.Run(fault, func(t *testing.T) {

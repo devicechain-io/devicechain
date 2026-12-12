@@ -86,6 +86,15 @@ kubectl --context <kube-context> get lease dcctl -n dc-k8s-system -o yaml
 
 如果账户缺少这些权限，`dcctl` 会显示 API 服务器的实际拒绝信息：操作、资源、命名空间及用户，而不会把它报告成服务中断。
 
+`dcctl instances rewrite-storage` 需要更多权限，因为它会改写每个 Instance，然后修改 CRD 的状态：
+
+- 在整个集群范围内对 `instances.core.devicechain.io`（`v1` 版本）的 `list`、`get` 和 `update` 权限；
+- 对 ConfigMap `dc-instance-storage-snapshot` 的 `get` 权限，以及对 ConfigMap `dc-instance-storage-checkpoint` 的 `get`、`create` 和 `update` 权限，两者都位于 `dc-k8s-system` 中；
+- 对 `instances.core.devicechain.io` 的 `customresourcedefinitions/status` 的 `patch` 权限；
+- 对 `kube-system` 命名空间的 `get` 权限，该命名空间的 UID 用于标识集群。
+
+获取锁之后，它会在修改其他任何内容之前通过自身权限审查逐项确认这些权限，并指出缺少的那一项，而不是在中途停止。具有 cluster-admin 权限的账户已具备上述全部权限。
+
 ## 回收已退出运行留下的锁 {#reclaim}
 
 运行若在归还锁之前被终止，例如笔记本丢失、SSH 会话断开或进程被 OOM 杀死，就会留下锁，直到有人回收。

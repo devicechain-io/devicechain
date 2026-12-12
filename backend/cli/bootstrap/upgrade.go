@@ -170,11 +170,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	announceBinding(binding, source, opts.Instance)
 	kubeContext := binding.KubeContext
 
-	dyn, _, typed, err := kubeClients(kubeContext)
+	dyn, typed, err := upgradeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
-	if !opts.areaChangeRequested() {
+	if !opts.areaChangeRequested() && !isV2Release(DefaultImageVersion, opts.DcctlVersion, opts.ImageVersion) {
 		// A missing endpoint otherwise looks like a missing declaration during hydration.
 		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
 			return err
@@ -195,12 +195,23 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// an override of both, so they cannot diverge. A dry run reads too: there is
 	// nothing to rehearse about an instance without looking at it, and everything
 	// here is a read.
-	st, err := hydrateUpgradeState(ctx, typed, provider, binding, opts)
+	st, err := upgradeHydrateState(ctx, typed, provider, binding, opts)
 	if err != nil {
 		return err
 	}
 	st.Evolving = true
 	st.AlertRouting = opts.AlertRouting
+	v2Entry := isV2Release(DefaultImageVersion, opts.DcctlVersion, st.ImageVersion)
+	var v2OperatorNS string
+	if v2Entry {
+		v2OperatorNS, err = operator.Namespace()
+		if err != nil {
+			return err
+		}
+		if _, err := precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st); err != nil {
+			return err
+		}
+	}
 
 	if st.AreaChange != nil {
 		if st.AreaChange.Disabling() {
@@ -301,7 +312,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 
 	// 🔴 ONE MINOR AT A TIME, judged on what the workloads run, before the declaration is written.
-	// See skippedminor.go.
+	// See skippedminor.go. A v2 move is judged here too: the bridge-specific order check in
+	// the entry gate covers the crossing from v1.18, and this one a later v2 minor skipped.
 	if err := precheckSkippedMinor(ctx, typed, st, opts.AllowSkippedMinor); err != nil {
 		return err
 	}
@@ -334,9 +346,16 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// run that is still ALIVE keeps renewing and cannot be reclaimed, and must be stopped
 	// first. The refusal says both. A dry run writes nothing and takes nothing.
 	var upgradeClaim *Claim
+	var v2Attempt *corev1.ConfigMap
 	if !opts.DryRun {
+		var attempt *corev1.ConfigMap
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
 			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			if v2Entry {
+				var err error
+				attempt, err = precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st)
 				return err
 			}
 			if opts.areaChangeRequested() {
@@ -353,6 +372,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 		upgradeClaim = c
 		st.Claim = c
+		v2Attempt = attempt
 	}
 
 	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
@@ -379,6 +399,18 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// (registered below, and not before, for the reason given there), so it gives the lock back
 	// itself. That is not a second release racing the phase stamp: nothing has been stamped and
 	// nothing will be.
+	// The v2 entry attempt is recorded only once every refusal above has passed: a record left
+	// by a refusal would pin a retry to a target nothing has moved to.
+	if v2Attempt != nil {
+		if _, err := typed.CoreV1().ConfigMaps(v2OperatorNS).Create(ctx, v2Attempt, metav1.CreateOptions{}); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("recording the v2 entry attempt for Instance %q: %w", st.Instance, err)
+		}
+		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("confirming the claim after recording the v2 entry attempt: %w", err)
+		}
+	}
 	if err := recordUpgradedVersion(ctx, dyn, opts.Instance, st); err != nil {
 		giveBackUpgradeClaim(ctx, upgradeClaim)
 		return err
@@ -1402,8 +1434,10 @@ func giveBackUpgradeClaim(ctx context.Context, claim *Claim) {
 
 // The seams takeUpgradeClaim takes the lock through, so its refusals are reachable without a cluster.
 var (
-	claimClientsFor = ClaimClients
-	acquireClaimFor = AcquireClaim
+	claimClientsFor     = ClaimClients
+	acquireClaimFor     = AcquireClaim
+	upgradeClients      = installClients
+	upgradeHydrateState = hydrateUpgradeState
 )
 
 // brokerExpiryUnverified reports whether the broker's certificate expiry cannot be published yet

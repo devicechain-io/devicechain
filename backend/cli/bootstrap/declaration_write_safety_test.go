@@ -260,16 +260,38 @@ func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
 	}
 	body := s[start:]
 	prepare := strings.Index(body, "buildOperatorImageForInstall(ctx, st)")
-	// The recheck keeps the first read's classification (a cluster that had a CRD is
-	// not re-judged as a fresh install because the CRD vanished) and pins its UID.
-	recheck := strings.Index(body, "preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)")
-	uid := strings.Index(body, "string(recheck.UID) != st.instanceStorageCRDUID")
+	// What the recheck holds the CRD to is TestInstallRecheckRefusesADeletedOrReplacedCRD's.
+	recheck := strings.Index(body, "recheckInstanceStorage(ctx, dyn, typed, st)")
 	applying := strings.Index(body, "markInstallApplying(ctx, typed")
 	operator := strings.Index(body, "installOperator(ctx, st)")
-	if prepare < 0 || recheck < 0 || uid < 0 || applying < 0 || operator < 0 {
-		t.Fatalf("install flow markers missing (prepare %d, recheck %d, uid %d, applying %d, operator %d)", prepare, recheck, uid, applying, operator)
+	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {
+		t.Fatalf("install flow markers missing (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
 	}
-	if recheck < prepare || uid < recheck || uid > applying || applying > operator {
+	// A move to v2 repeats its whole entry gate in the same window.
+	if v2 := strings.Index(body, "if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)"); v2 < prepare || v2 > applying {
+		t.Fatalf("the v2 entry gate must be repeated after preparation and before markInstallApplying (prepare %d, v2 %d, applying %d)", prepare, v2, applying)
+	}
+	if recheck < prepare || recheck > applying || applying > operator {
 		t.Fatalf("the receipt recheck must sit after preparation and before markInstallApplying and the operator apply (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
+	}
+}
+
+// Install records v1-from-birth storage only on a first install, only after the apply made
+// the CRD, and held to the CRD its recheck saw: read from the source, since the recorder's
+// own test cannot see where its caller puts it.
+func TestInstallRecordsFreshV1StorageOnlyForACRDItCreated(t *testing.T) {
+	src, err := os.ReadFile("install.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)[strings.Index(string(src), "func Install("):]
+	prior := strings.Index(body, "recheck, err := recheckInstanceStorage(ctx, dyn, typed, st)")
+	applying := strings.Index(body, "markInstallApplying(ctx, typed")
+	operator := strings.Index(body, "installOperator(ctx, st)")
+	guard := strings.Index(body, "if st.instanceStorageNewInstall {")
+	record := strings.Index(body, "recordFreshV1Storage(ctx, dyn, typed, st.OperatorNamespace, expectUID)")
+	if prior < 0 || guard < 0 || record < 0 || prior > applying || operator > guard || guard > record {
+		t.Fatalf("Install must read the CRD before applying and record fresh v1 storage only after the operator apply, guarded by a first install (prior %d, applying %d, operator %d, guard %d, record %d)",
+			prior, applying, operator, guard, record)
 	}
 }

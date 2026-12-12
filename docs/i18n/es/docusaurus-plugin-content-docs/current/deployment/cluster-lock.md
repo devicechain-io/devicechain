@@ -149,6 +149,21 @@ Si a tu cuenta le faltan estos permisos, `dcctl` te muestra la negativa del prop
 de la API (qué verbo, qué recurso, qué namespace, qué usuario) en lugar de presentarla como
 una caída del servicio.
 
+`dcctl instances rewrite-storage` necesita algo más, porque reescribe cada Instance y después
+modifica el estado de la CRD:
+
+- `list`, `get` y `update` sobre `instances.core.devicechain.io` (versión `v1`), en todo el
+  clúster;
+- `get` sobre el ConfigMap `dc-instance-storage-snapshot`, y `get`, `create` y `update` sobre
+  el ConfigMap `dc-instance-storage-checkpoint`, ambos en `dc-k8s-system`;
+- `patch` sobre `customresourcedefinitions/status` de `instances.core.devicechain.io`;
+- `get` sobre el namespace `kube-system`, cuyo UID identifica el clúster.
+
+Una vez que tiene el bloqueo, comprueba cada uno con una revisión de sus propios permisos antes
+de modificar nada más, y
+nombra el que falta en lugar de detenerse a medio camino. Una cuenta con cluster-admin ya los
+tiene todos.
+
 ## Reclamar un bloqueo cuya ejecución ya no está {#reclaim}
 
 Una ejecución que se mata antes de poder devolver el bloqueo (un portátil perdido, una
