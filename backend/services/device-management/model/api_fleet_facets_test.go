@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,57 @@ func TestFacetBulkRefusesLossyLongAtAdmission(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(plan.Intent), &intent))
 		require.Equal(t, exact, intent.Value)
 	}
+}
+
+func TestFacetBulkRefusesNULKeyAtAdmission(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("nul-key", "reg\x00ion", "STRING", "north", "d1"))
+}
+
+// A NUL an earlier build sealed into an operation can never be stored. Its line is refused,
+// terminally, instead of failing in the database on every attempt until the operation pauses.
+// A retry that finds the reservation still PLANNING (ready=false) finishes it, through the
+// create replay startFacetFleet makes, rather than leaving it to be abandoned.
+func TestFacetBulkRefusesSealedNULLineAtPost(t *testing.T) {
+	for name, intent := range map[string][2]string{"value": {"region", "north\x00west"}, "key": {"reg\x00ion", "north"}} {
+		for _, ready := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ready=%t", name, ready), func(t *testing.T) {
+				p := facetFleetFixture(t)
+				declareFleetFacet(t, p, "region", "STRING")
+				req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
+				seedLegacyFacetFleet(t, p, req, *req.FacetsSet, ready)
+				e := startFacetFleet(t, p, req)
+				capture := &captureAttr{}
+				e.api.DeviceAttributePublisher = capture
+				require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: FleetLineFacetInvalid}, e.post(t))
+				require.Empty(t, capture.events)
+				line := e.reload(t)
+				require.Equal(t, FleetPostingRefused, line.Posting)
+				var n int64
+				require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("entity_id = ?", e.dev.ID).Count(&n).Error)
+				require.Zero(t, n)
+			})
+		}
+	}
+}
+
+// A facets.set line is settled by the server when it posts, so its plans add no open evidence:
+// a tenant at its evidence budget can still start one.
+func TestFacetBulkStartAddsNoEvidenceExposure(t *testing.T) {
+	restoreAdmissionBudgets(t)
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	// The fixture's own config.set operation is RUNNING, but another operation's PLANNED lines
+	// never count: only the candidate's plans are projected exposure.
+	fleetAdmissionBudgets.tenantEvidenceOpen = 0
+	fleetAdmissionBudgets.instanceEvidenceOpen = 0
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	require.Equal(t, FleetDispatchRunning, e.op.Dispatch)
+	open, err := fleetEvidenceOpenCount(e.api.RDB.DB(e.ctx), e.op)
+	require.NoError(t, err)
+	require.Zero(t, open)
 }
 
 func TestFacetBulkRefusesNULAtAdmission(t *testing.T) {
@@ -590,4 +642,53 @@ func TestFacetBulkPostRefusesDisabledGuardAndStaleLease(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
 	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+}
+
+// The configuration preview reads in batches: its query count does not grow with the number
+// of targets, and its verdict per device is the one the per-device preview gives. A refusal still
+// names the device, past many attribute-only and configured devices that pass. Ordinal 1 is the fixture's configured device.
+func TestFacetBulkConfigurationPreviewQueriesDoNotScaleWithTargets(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "k", "STRING")
+	_, err := e.api.CreateDeviceType(e.ctx, &DeviceTypeCreateRequest{Token: "plain"})
+	require.NoError(t, err)
+	queries := func(devices int) (int, error) {
+		tokens := []string{e.dev.Token}
+		for i := range devices {
+			for _, typ := range []string{"sensor", "plain"} {
+				token := fmt.Sprintf("%s-%d-%d", typ, devices, i)
+				_, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: typ})
+				require.NoError(t, err)
+				tokens = append(tokens, token)
+			}
+		}
+		n, err := normalizeFleetRequest(facetFleetRequest(fmt.Sprintf("q%d", devices), "k", "STRING", "v", tokens...))
+		require.NoError(t, err)
+		plan, err := e.api.planNormalized(e.ctx, n)
+		require.NoError(t, err)
+		count := 0
+		name := fmt.Sprintf("test:count-preview-%d", devices)
+		db := e.api.RDB.DB(e.ctx)
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(name, func(*gorm.DB) { count++ }))
+		defer func() { require.NoError(t, db.Callback().Query().Remove(name)) }()
+		err = previewFleetFacetConfiguration(db, n.intent.(FleetFacetsSetIntent), plan.Lines)
+		return count, err
+	}
+	few, err := queries(1)
+	require.NoError(t, err)
+	many, err := queries(40)
+	require.NoError(t, err)
+	require.Equal(t, few, many, "the preview's queries must not grow with the target count")
+
+	// A configured device whose document would exceed the cap is still refused.
+	_, err = e.api.SetDeviceProfileConfigurationDeclaration(e.ctx, "prof", []ConfigurationKey{
+		{Key: "k", ValueType: "STRING"}, {Key: "fill", ValueType: "STRING"},
+	})
+	require.NoError(t, err)
+	_, err = e.api.PublishDeviceProfile(e.ctx, "prof", nil, nil, "tester")
+	require.NoError(t, err)
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "fill", AttributeValueString, strings.Repeat("x", MaxConfigurationDocumentBytes-12))
+	_, err = queries(2)
+	requireFleetCode(t, err, CodeConfigurationTooLarge)
+	require.ErrorContains(t, err, "device at ordinal 1:")
 }

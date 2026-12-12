@@ -53,7 +53,7 @@ func lockIdentityRow(tx *gorm.DB, identityID uint) error {
 }
 
 // lockIdentityForMembership takes an identity's row FOR NO KEY UPDATE, for a transaction that
-// writes the identity's memberships or invitations. It conflicts with every other identity lock
+// writes the identity's memberships, invitations or sign-in links. It conflicts with every other identity lock
 // (FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE), so it serializes with redemption, unlink and
 // password clearing, but not with the FOR KEY SHARE a foreign-key check takes: an invitation in
 // another tenant naming this identity as its inviter does not wait for it. Two administrators

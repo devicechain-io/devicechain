@@ -50,20 +50,6 @@ func (s *Store) LockTenant(ctx context.Context, token string) (*Tenant, error) {
 	return &t, nil
 }
 
-// LockIdentityForMembershipChange finds a canonical email and locks its identity for
-// a membership or invitation change, at the strength lockIdentityForMembership takes:
-// FOR NO KEY UPDATE serializes with identity and invitation writers that lock the same
-// identity while allowing foreign-key checks on the identity, including an invitation in
-// another tenant naming it as the inviter.
-func (s *Store) LockIdentityForMembershipChange(ctx context.Context, email string) (*Identity, error) {
-	var id Identity
-	if err := s.sys(ctx).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
-		Where("email = ?", email).First(&id).Error; err != nil {
-		return nil, err
-	}
-	return &id, nil
-}
-
 // ---- roles a tenant may assign ----------------------------------------------------------
 
 // assignableIn restricts a role query to what a tenant may see and assign: tenant-scope

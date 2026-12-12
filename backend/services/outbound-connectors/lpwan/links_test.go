@@ -85,7 +85,8 @@ type fakeSecrets struct {
 	calls    int
 }
 
-func (f *fakeSecrets) Resolve(_ context.Context, _, handle string) (string, error) {
+func (f *fakeSecrets) ResolveConnectorSecret(_ context.Context, version *model.ConnectorVersion) (string, error) {
+	handle := model.ConnectorSecretName(version.ConnectorID)
 	f.calls++
 	if f.err != nil {
 		return "", f.err

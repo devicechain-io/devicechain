@@ -262,7 +262,7 @@ func buildLpwan(nmgr *messaging.NatsManager, infra mscfg.InfrastructureConfigura
 		ReadPacer:     core.NewReadPacer(Microservice, "lpwan downlink reports"),
 	})
 	adapter := lpwan.New(reader, responses, cmddownlink.NewClaimer(claimClient, cdURL),
-		lpwan.NewStoreLinks(Api, processor.NewSecretResolver(SecretStore)),
+		lpwan.NewStoreLinks(Api, Api),
 		lpwan.NewServiceDevices(deviceClient, dmURL), lpwan.Router{ChirpStack: lpwan.NewChirpStack(guard), TTS: lpwan.NewTTS(guard), Webhook: lpwan.NewWebhook(guard)}, LpwanMetrics,
 		lpwan.Options{
 			Workers:       Configuration.MaxConcurrentSends,

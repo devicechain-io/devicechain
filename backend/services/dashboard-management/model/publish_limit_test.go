@@ -119,6 +119,38 @@ func TestPublishVersionLimitKeepsOverLimitDashboardsUsable(t *testing.T) {
 	assert.Zero(t, count)
 }
 
+// Both the old and current publishers lock the parent before inserting. Delete
+// must hold that same lock from before version cleanup through commit.
+func TestDeleteDashboardLocksParentBeforeVersionCleanup(t *testing.T) {
+	sqldb, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqldb.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqldb}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	api := NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "acme")
+	mock.ExpectQuery(`SELECT .*FROM "dashboards" `).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "tenant_id"}).AddRow(7, "d", "acme"))
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .*FROM "dashboards" WHERE id = \$1 .*FOR UPDATE`).
+		WithArgs(7, "acme", 1).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	mock.ExpectExec(`DELETE FROM "dashboard_versions" WHERE dashboard_id = \$1`).
+		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DELETE FROM "dashboard_shares" WHERE dashboard_id = \$1`).
+		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT .*FROM "dashboard_share_links" WHERE dashboard_id = \$1`).
+		WithArgs(7, "acme").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(`DELETE FROM "dashboards" WHERE id = \$1`).
+		WithArgs(7, "acme").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	deleted, err := api.DeleteDashboard(ctx, "d")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Ordered PostgreSQL expectations pin FOR UPDATE -> COUNT -> MAX -> INSERT ->
 // pointer move. SQLite tests above exercise stored values, not cross-process locks.
 func TestPublishVersionCapPostgresOrdering(t *testing.T) {

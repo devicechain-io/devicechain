@@ -35,7 +35,12 @@ var testRootKey = []byte("0123456789abcdef0123456789abcdef")
 // token-uniqueness behavior runs against the real constraint, not a bare table.
 func newTestApi(t *testing.T) *Api {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	return newTestApiDSN(t, ":memory:")
+}
+
+func newTestApiDSN(t *testing.T, dsn string) *Api {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
@@ -249,28 +254,18 @@ func TestSecretSurvivesTokenRename(t *testing.T) {
 	assert.Equal(t, "keep", secretValue(t, api, ctx, "new"))
 }
 
-// failOnPutStore wraps a real store but forces Put to fail, to exercise the
-// create-rollback-on-seal-failure path without a live store outage.
-type failOnPutStore struct {
-	secrets.SecretStore
-}
-
-func (s failOnPutStore) Put(ctx context.Context, ref secrets.SecretRef, value []byte) error {
-	return errors.New("simulated seal failure")
-}
-
 // TestCreateRollsBackOnSecretFailure verifies that when sealing the credential fails,
 // the connector row is rolled back so the create is atomic (no row without its secret,
 // and the token is freed for a retry).
 func TestCreateRollsBackOnSecretFailure(t *testing.T) {
 	api := newTestApi(t)
-	api.Secrets = failOnPutStore{api.Secrets}
+	failSecretWrites(t, api)
 	ctx := core.WithTenant(context.Background(), "acme")
 
 	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
 		Token: "c", Type: string(ConnectorTypeMQTT), Config: mqttConfig, Secret: strp("s"),
 	})
-	require.Error(t, err)
+	require.ErrorIs(t, err, errBindingSecretWrite)
 
 	found, err := api.ConnectorsByToken(ctx, []string{"c"})
 	require.NoError(t, err)

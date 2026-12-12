@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
@@ -108,6 +109,42 @@ func TestExecutePublishSuccess(t *testing.T) {
 	assert.Equal(t, "alerts", m.Topic)
 	assert.Equal(t, "u", m.Username)
 	assert.Equal(t, "p4ss", m.Password)
+}
+
+func TestPublishNeverMixesCredentialsAcrossDestinationChanges(t *testing.T) {
+	warm, api, sent := newPublishTestExecutor(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	seedMQTT(t, api, ctx, "pager", "original")
+	checkSend := func(host, password string) {
+		t.Helper()
+		sent.called = false
+		require.NoError(t, warm.Execute(ctx, publishReq("pager")).err)
+		require.True(t, sent.called)
+		target := sent.target.(connectorspec.MQTTTarget)
+		require.Len(t, target.Brokers, 1)
+		assert.Equal(t, host, target.Brokers[0].Host)
+		assert.Equal(t, password, target.Password)
+	}
+	checkSend("b:1883", "original")
+
+	_, err := api.UpdateConnector(ctx, "pager", &model.ConnectorUpdateRequest{
+		Config: dcgraphql.OptionalStringOf(`{"urls":["tcp://other:1883"],"topic":"alerts","username":"u"}`),
+		Secret: dcgraphql.OptionalStringOf("replacement"),
+	}, nil)
+	require.NoError(t, err)
+
+	// A fresh worker sees the new credential while the old broker is still published.
+	fresh := NewExecutor(NewSecretResolver(api.Secrets), api, loopbackGuard(), time.Second)
+	fresh.send = sent.fn
+	sent.called = false
+	res := fresh.Execute(ctx, publishReq("pager"))
+	assert.False(t, sent.called, "must not send the replacement to the old broker")
+	assert.True(t, res.retryable, "publishing the draft can resolve the mismatch")
+
+	// The first worker must not reuse its cached credential at the new broker.
+	_, err = api.PublishConnector(ctx, "pager", nil, nil, "alice", nil)
+	require.NoError(t, err)
+	checkSend("other:1883", "replacement")
 }
 
 // TestExecutePublishAnonymous sends with no password when the connector has no credential.

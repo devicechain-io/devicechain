@@ -67,6 +67,15 @@ fi
 
 python3 -B "$fixtures/replay.py" "$mode" "$repo" "$work" "$baseline" "$judge" \
   "$tag" "$commit" "$tofu_version" "$google" "${roots[@]}"
+# The replay's own loops are not evidence that they ran: every root's clean replay and the
+# planted-drift run must have left the marker the worker writes after its judge accepts.
+verified="$work/verified"
+for name in "${roots[@]}"; do
+  [[ -f "$verified/$mode-$name" ]] || { echo "FAIL: no verified $mode replay recorded for $name" >&2; exit 1; }
+done
+if [[ "$mode" == check ]]; then
+  [[ -f "$verified/negative-gke-gcs" ]] || { echo "FAIL: the planted-drift run was not recorded" >&2; exit 1; }
+fi
 if [[ "$mode" == capture ]]; then
   "$judge" fixtures "$baseline" "$tag" "$commit" "$tofu_version" "$google" "${roots[@]}"
   mv -T -- "$baseline" "$destination"

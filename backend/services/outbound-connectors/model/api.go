@@ -20,6 +20,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // maxConfigBytes caps a stored connector config. A config is a small connection
@@ -135,21 +136,13 @@ func (api *Api) CreateConnector(ctx context.Context, request *ConnectorCreateReq
 		Type:   request.Type,
 		Config: cfg,
 	}
-	if err := api.RDB.DB(ctx).Create(created).Error; err != nil {
-		return nil, err
-	}
-	// Seal the credential under the connector's handle. The row is written first so
-	// its immutable id (the secret's stable key) exists; the secret is a separate
-	// write to the store (same DB, not one transaction).
-	if err := api.applyConnectorSecret(ctx, created.ID, request.Secret); err != nil {
-		// The row committed but sealing the secret failed. Roll the row back (best
-		// effort) so the create is atomic from the caller's view — otherwise a retry
-		// would collide on the now-existing token. A cleanup failure is logged, not
-		// masked; the original secret error is what the caller needs.
-		if delErr := api.RDB.DB(ctx).Unscoped().Delete(created).Error; delErr != nil {
-			log.Warn().Err(delErr).Str("token", request.Token).
-				Msg("Failed to roll back connector row after secret write failure; connector may exist without a secret")
+	// Do not expose the draft to updates before its credential is sealed.
+	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(created).Error; err != nil {
+			return err
 		}
+		return api.applyConnectorSecret(ctx, tx, created.ID, request.Secret)
+	}); err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -172,15 +165,39 @@ func (api *Api) CreateConnector(ctx context.Context, request *ConnectorCreateReq
 // layout core/graphql.FormatTime serves the `updatedAt` query field in, so a value that
 // round-trips unchanged always matches.
 func (api *Api) UpdateConnector(ctx context.Context, token string, request *ConnectorUpdateRequest, expectedUpdatedAt *string) (*Connector, error) {
-	matches, err := api.ConnectorsByToken(ctx, []string{token})
+	db := api.RDB.DB(ctx)
+	var current, updated Connector
+	if expectedUpdatedAt != nil {
+		if err := db.Where("token = ?", token).First(&current).Error; err != nil {
+			return nil, err
+		}
+		if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
+			return nil, err
+		}
+	}
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// Unconditional edits fold onto the latest committed draft. A stale
+		// full-row save could otherwise undo a concurrent destination change
+		// while leaving its credential in place.
+		if expectedUpdatedAt == nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).First(&current).Error; err != nil {
+				return err
+			}
+		}
+		if err := api.updateDraft(ctx, tx, &current, request); err != nil {
+			return err
+		}
+		// Return the stored timestamp, at database precision.
+		return tx.First(&updated, current.ID).Error
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	current := matches[0]
+	return &updated, nil
+}
 
+func (api *Api) updateDraft(ctx context.Context, tx *gorm.DB, current *Connector, request *ConnectorUpdateRequest) error {
 	// 🔴 THE FOLD RUNS — AND VALIDATES — BEFORE ANYTHING IS WRITTEN, so a refused null
 	// on a required column or a config the new type cannot take rejects the WHOLE
 	// update. A caller who retries has not half-applied the first attempt.
@@ -190,95 +207,42 @@ func (api *Api) UpdateConnector(ctx context.Context, token string, request *Conn
 	// config against it, and one naming only `config` checks it against the stored type.
 	connectorType, err := request.Type.ApplyToRequired("type", current.Type)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	configRaw, err := request.Config.ApplyToRequired("config", string(current.Config))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cfg, err := api.validateTypeAndConfig(connectorType, configRaw)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	beforeBinding, afterBinding := connectorspec.Binding(current.Type, current.Config), connectorspec.Binding(connectorType, cfg)
-	bindingChanged := len(beforeBinding.Diff(afterBinding)) != 0
-	if err := credbinding.Guard("connector", token, beforeBinding, afterBinding, request.Secret.Set, func() (bool, error) {
+	if err := credbinding.Guard("connector", current.Token, beforeBinding, afterBinding, request.Secret.Set, func() (bool, error) {
 		ref, err := ConnectorSecretRef(ctx, current.ID)
 		if err != nil {
 			return false, err
 		}
-		return api.Secrets.Exists(ctx, ref)
-	}); err != nil {
-		return nil, err
-	}
-	name := request.Name.ApplyToNullString(current.Name)
-	description := request.Description.ApplyToNullString(current.Description)
-	secret := updatedSecret(request.Secret)
-	if bindingChanged && request.Secret.Set {
-		// When the destination moves, change the secret first so a store failure
-		// cannot leave the new destination using the old destination's credential.
-		if expectedUpdatedAt != nil {
-			if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
-				return nil, err
-			}
-		}
-		if err := api.applyConnectorSecret(ctx, current.ID, secret); err != nil {
-			return nil, err
-		}
-		secret = nil // Already applied; the reload must not write it again.
-	}
-
-	// No precondition → unconditional last-write-wins (non-interactive callers that
-	// don't track a version).
-	if expectedUpdatedAt == nil {
-		current.Name = name
-		current.Description = description
-		current.Type = connectorType
-		current.Config = cfg
-		if err := rdb.AdvancingFrom(api.RDB.DB(ctx), current.UpdatedAt).Save(current).Error; err != nil {
-			return nil, err
-		}
-		// Reload for the stored updated_at, as the guarded path below does.
-		reloaded, err := api.ConnectorsByToken(ctx, []string{token})
+		store, err := secrets.BindTx(api.Secrets, tx)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		if len(reloaded) == 0 {
-			return nil, gorm.ErrRecordNotFound
-		}
-		return api.applyUpdatedSecret(ctx, reloaded[0], secret)
+		return store.Exists(ctx, ref)
+	}); err != nil {
+		return err
 	}
 
-	// Optimistic concurrency: a clean early-out against the caller's stated version,
-	// then an ATOMIC guarded write (UPDATE ... WHERE updated_at = <the value just read>)
-	// so a concurrent save slipping in between the read and this write moves updated_at
-	// and matches zero rows instead of being silently clobbered. Both halves are core's,
-	// so every update that offers the precondition means the same thing by it.
-	if err := rdb.RefuseIfMoved(current.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
-		return nil, err
-	}
-	if err := rdb.UpdateIfUnmoved(api.RDB.DB(ctx), current, current.UpdatedAt, map[string]any{
-		"name":        name,
-		"description": description,
+	// Win the compare-and-set before touching the credential. A failed seal
+	// or clear rolls the draft back in the same transaction.
+	if err := rdb.UpdateIfUnmoved(tx, current, current.UpdatedAt, map[string]any{
+		"name":        request.Name.ApplyToNullString(current.Name),
+		"description": request.Description.ApplyToNullString(current.Description),
 		"type":        connectorType,
 		"config":      cfg,
 	}, ErrConflict); err != nil {
-		return nil, err
+		return err
 	}
-
-	// Reload for the freshly-bumped updated_at — the caller advances its precondition
-	// baseline from the returned value. By the token ARGUMENT, which is the only thing
-	// that ever named this row: the payload used to carry one, and reloading by it was
-	// how a blank payload token made the success response read a row it could no longer
-	// name.
-	reloaded, err := api.ConnectorsByToken(ctx, []string{token})
-	if err != nil {
-		return nil, err
-	}
-	if len(reloaded) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return api.applyUpdatedSecret(ctx, reloaded[0], secret)
+	return api.applyConnectorSecret(ctx, tx, current.ID, updatedSecret(request.Secret))
 }
 
 // RenameConnector changes a connector's token, and changes nothing else.
@@ -406,23 +370,8 @@ func updatedSecret(field dcgraphql.OptionalString) *string {
 	return field.Value
 }
 
-// applyUpdatedSecret applies the write-only secret to conn per the request (preserve on
-// nil), keyed by the connector's immutable id (so a rename never orphans it), and
-// returns conn for the caller.
-func (api *Api) applyUpdatedSecret(ctx context.Context, conn *Connector, secret *string) (*Connector, error) {
-	if secret != nil {
-		if err := api.applyConnectorSecret(ctx, conn.ID, secret); err != nil {
-			return nil, err
-		}
-	}
-	return conn, nil
-}
-
-// applyConnectorSecret writes the connector's credential to the store to match the
-// request: a non-empty value is sealed (Put), an explicit empty string clears it
-// (Delete, idempotent). A nil secret is a caller decision made above (preserve) and
-// never reaches here. Keyed by the connector's immutable id.
-func (api *Api) applyConnectorSecret(ctx context.Context, id uint, secret *string) error {
+// applyConnectorSecret changes the credential in the draft's transaction.
+func (api *Api) applyConnectorSecret(ctx context.Context, tx *gorm.DB, id uint, secret *string) error {
 	if secret == nil {
 		return nil
 	}
@@ -430,10 +379,14 @@ func (api *Api) applyConnectorSecret(ctx context.Context, id uint, secret *strin
 	if err != nil {
 		return err
 	}
-	if *secret == "" {
-		return api.Secrets.Delete(ctx, ref)
+	store, err := secrets.BindTx(api.Secrets, tx)
+	if err != nil {
+		return err
 	}
-	return api.Secrets.Put(ctx, ref, []byte(*secret))
+	if *secret == "" {
+		return store.Delete(ctx, ref)
+	}
+	return store.Put(ctx, ref, []byte(*secret))
 }
 
 // PublishConnector freezes the connector's current draft {type, config} into a new
@@ -522,9 +475,10 @@ func (api *Api) RollbackConnector(ctx context.Context, token string, version int
 	}); err != nil {
 		return nil, fmt.Errorf("rollback requires re-pointing with updateConnector supplying the credential: %w", err)
 	}
-	conn.Type = snapshot.Type
-	conn.Config = snapshot.Config
-	if err := rdb.AdvancingFrom(api.RDB.DB(ctx), conn.UpdatedAt).Save(conn).Error; err != nil {
+	// A concurrent edit can invalidate the credential check above.
+	if err := rdb.UpdateIfUnmoved(api.RDB.DB(ctx), conn, conn.UpdatedAt, map[string]any{
+		"type": snapshot.Type, "config": snapshot.Config,
+	}, ErrConflict); err != nil {
 		return nil, err
 	}
 	// Reload for the stored updated_at: the console takes the version from this response as
@@ -572,6 +526,39 @@ func (api *Api) LatestPublishedConnector(ctx context.Context, token string) (*Co
 		return nil, err
 	}
 	return &version, nil
+}
+
+// ResolveConnectorSecret reads the live credential only for its intended
+// destination. The shared row lock keeps the draft and secret consistent
+// until the read finishes. Never cache this value by the parent handle alone:
+// the handle survives a change of destination.
+func (api *Api) ResolveConnectorSecret(ctx context.Context, version *ConnectorVersion) (string, error) {
+	ref, err := ConnectorSecretRef(ctx, version.ConnectorID)
+	if err != nil {
+		return "", err
+	}
+	var value []byte
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var draft Connector
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&draft, version.ConnectorID).Error; err != nil {
+			return err
+		}
+		published := connectorspec.Binding(version.Type, version.Config)
+		current := connectorspec.Binding(draft.Type, draft.Config)
+		if len(published.Diff(current)) != 0 {
+			return errors.New("published connector and draft have different credential destinations")
+		}
+		store, err := secrets.BindTx(api.Secrets, tx)
+		if err != nil {
+			return err
+		}
+		value, err = store.Resolve(ctx, ref)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(value), nil
 }
 
 // ConnectorVersions lists a connector's published versions, newest first. Returns

@@ -489,12 +489,24 @@ func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string, 
 	if err != nil {
 		return nil, nil, ErrMemberNotFound
 	}
-	var id *iam.Identity
-	if lockIdentity {
-		id, err = tx.LockIdentityForMembershipChange(ctx, canonical)
-	} else {
-		id, err = tx.IdentityByEmail(ctx, canonical)
+	id, mem, err := readTenantMember(ctx, tx, tenant, canonical)
+	if err != nil || !lockIdentity {
+		return id, mem, err
 	}
+	// Only a member of this tenant is locked. The identity is global: locking it before
+	// membership is established would let one tenant's request wait on, and so time,
+	// another tenant's activity on an address it cannot see. Locked, both are read again,
+	// since the decision must rest on what the lock holds still.
+	if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
+		return nil, nil, err
+	}
+	return readTenantMember(ctx, tx, tenant, canonical)
+}
+
+// readTenantMember reads an identity by canonical email and its membership in a tenant,
+// NOT_FOUND for either missing.
+func readTenantMember(ctx context.Context, tx *iam.Store, tenant, canonical string) (*iam.Identity, *iam.Membership, error) {
+	id, err := tx.IdentityByEmail(ctx, canonical)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, ErrMemberNotFound
 	}

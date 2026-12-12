@@ -92,12 +92,21 @@ type attributeKey struct {
 type absentSeen struct {
 	roster     map[string]map[string]model.DeviceRoster
 	attributes map[string]map[attributeKey]model.DeviceAttribute
+	// A failed handoff stops this tenant's rule sweep, so at most one is
+	// outstanding per tenant. Keep identities only, never stale definitions.
+	ruleRetries map[string]pendingRuleRepair
+}
+
+type pendingRuleRepair struct {
+	profile, version string
+	tokens           []string
 }
 
 func newAbsentSeen() *absentSeen {
 	return &absentSeen{
-		roster:     make(map[string]map[string]model.DeviceRoster),
-		attributes: make(map[string]map[attributeKey]model.DeviceAttribute),
+		roster:      make(map[string]map[string]model.DeviceRoster),
+		attributes:  make(map[string]map[attributeKey]model.DeviceAttribute),
+		ruleRetries: make(map[string]pendingRuleRepair),
 	}
 }
 
@@ -118,6 +127,11 @@ func (a *absentSeen) keepOnly(tenants []string) {
 	for t := range a.attributes {
 		if !listed[t] {
 			delete(a.attributes, t)
+		}
+	}
+	for t := range a.ruleRetries {
+		if !listed[t] {
+			delete(a.ruleRetries, t)
 		}
 	}
 }
@@ -213,6 +227,7 @@ tenantLoop:
 				// term's first tick sweeps again.
 				return false
 			case errors.Is(err, rdb.ErrTenantPurged):
+				delete(rp.factAbsent.ruleRetries, tenant)
 				log.Debug().Str("tenant", tenant).Msg("Skipping the fact reconcile for a tenant that is being erased.")
 				continue tenantLoop
 			default:
@@ -272,6 +287,28 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		rulesByVersion[r.ProfileVersionToken][r.RuleToken] = r
 	}
 
+	// A previous sweep may have committed the rows but failed to reload the
+	// active version. The ordinary diff can no longer see those changes. Rebuild
+	// just that handoff from this sweep's tenant-scoped rows, including removals.
+	if retry, ok := rp.factAbsent.ruleRetries[tenant]; ok {
+		if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
+			return counts, err
+		}
+		var changed []dmcontract.PublishedDetectionRule
+		var removed []string
+		for _, token := range retry.tokens {
+			if row, present := rulesByVersion[retry.version][token]; present {
+				changed = append(changed, publishedRuleOf(row))
+			} else {
+				removed = append(removed, runtime.PublishedRuleID(tenant, retry.version, token))
+			}
+		}
+		if err := rp.signalRuleRepair(ctx, tenant, retry.profile, retry.version, changed, removed); err != nil {
+			return counts, err
+		}
+		delete(rp.factAbsent.ruleRetries, tenant)
+	}
+
 	for _, p := range profiles {
 		if p.ActiveSince.After(settledBefore) {
 			continue // activated moments ago: its fact may be in flight (see factSettle)
@@ -288,6 +325,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		held := rulesByVersion[p.VersionToken]
 		var changed []dmcontract.PublishedDetectionRule
 		var removed []string
+		retry := pendingRuleRepair{profile: wantActive.ProfileToken, version: p.VersionToken}
 		wanted := make(map[string]bool)
 		for _, want := range factRuleRows(tenant, ev) {
 			wanted[want.RuleToken] = true
@@ -306,6 +344,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 			}
 			if applied {
 				changed = append(changed, publishedRuleOf(want))
+				retry.tokens = append(retry.tokens, want.RuleToken)
 			}
 		}
 		for token, observed := range held {
@@ -318,6 +357,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 			}
 			if applied {
 				removed = append(removed, observed.RuleId)
+				retry.tokens = append(retry.tokens, token)
 			}
 		}
 		counts[projectionRules] += len(changed) + len(removed)
@@ -336,6 +376,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		}
 		if len(changed) > 0 || len(removed) > 0 || activeChanged {
 			if err := rp.signalRuleRepair(ctx, tenant, wantActive.ProfileToken, p.VersionToken, changed, removed); err != nil {
+				rp.factAbsent.ruleRetries[tenant] = retry
 				return counts, err
 			}
 		}

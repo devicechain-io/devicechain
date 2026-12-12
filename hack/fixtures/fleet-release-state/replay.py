@@ -50,11 +50,22 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
+BACKEND_ONLY = re.compile(r'terraform\s*\{\s*backend\s+"[a-z]+"\s*\{[^{}]*\}\s*\}')
+
+
+def check_backend_only(path):
+    """The replay has no backend; refuse a backend.tf that declares anything else it would drop."""
+    text = re.sub(r"(?m)^\s*(#|//).*$", "", path.read_text(encoding="utf-8"))
+    if not BACKEND_ONLY.fullmatch(text.strip()):
+        raise ValueError(f"{path}: backend.tf must hold only the backend block; the replay leaves the file out")
+
+
 def copy_config(source, destination):
     destination.mkdir(parents=True)
     for path in source.iterdir():
-        if path.name != "backend.tf" and (path.name.endswith((".tf", ".tf.json")) or
-                                         path.name in {".terraform.lock.hcl", "wait-for-cluster-operations.sh"}):
+        if path.name == "backend.tf":
+            check_backend_only(path)
+        elif path.name.endswith((".tf", ".tf.json")) or path.name in {".terraform.lock.hcl", "wait-for-cluster-operations.sh"}:
             shutil.copyfile(path, destination / path.name)
 
 
@@ -177,6 +188,9 @@ def replay(mode, root, work, fixture, judge):
     verdict = "negative" if mode == "negative" else "plan"
     if subprocess.run([str(judge), verdict, str(fixture), str(plan_json), str(status)]).returncode:
         raise ValueError(f"{root.name}: {mode} failed")
+    marker = work / "verified"
+    marker.mkdir(exist_ok=True)
+    (marker / f"{mode}-{root.name}").write_text("ok\n", encoding="utf-8")
     if mode != "negative":
         print(f"{root.name}: {mode} passed (plan exit 0, three no-op resources, four matching outputs)", flush=True)
 

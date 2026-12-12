@@ -50,8 +50,14 @@ func activeConfigurationDeclaration(db *gorm.DB, deviceId uint) ([]Configuration
 	if err := db.Select("id", "device_type_id").Where("id = ?", deviceId).First(&dev).Error; err != nil {
 		return nil, nil, err
 	}
+	return activeConfigurationDeclarationOfType(db, dev.DeviceTypeId)
+}
+
+// activeConfigurationDeclarationOfType is activeConfigurationDeclaration for every device of
+// one type: the declaration depends on the type alone.
+func activeConfigurationDeclarationOfType(db *gorm.DB, deviceTypeId uint) ([]ConfigurationKey, *uint, error) {
 	var types []DeviceType
-	if err := db.Select("id", "profile_id").Where("id = ?", dev.DeviceTypeId).Find(&types).Error; err != nil {
+	if err := db.Select("id", "profile_id").Where("id = ?", deviceTypeId).Find(&types).Error; err != nil {
 		return nil, nil, err
 	}
 	if len(types) == 0 || types[0].ProfileId == nil {

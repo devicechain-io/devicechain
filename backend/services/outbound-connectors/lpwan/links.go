@@ -25,9 +25,9 @@ type ConnectorStore interface {
 	LatestPublishedConnector(ctx context.Context, token string) (*model.ConnectorVersion, error)
 }
 
-// SecretSource resolves a connector's sealed credential (processor.SecretResolver).
+// SecretSource resolves a credential bound to the selected version's destination.
 type SecretSource interface {
-	Resolve(ctx context.Context, tenant, handle string) (string, error)
+	ResolveConnectorSecret(ctx context.Context, version *model.ConnectorVersion) (string, error)
 }
 
 const (
@@ -147,7 +147,7 @@ func (l *StoreLinks) resolve(ctx context.Context, tenant, integration string) (c
 	v := matches[0].version
 
 	var secret string
-	got, err := l.secrets.Resolve(ctx, tenant, model.ConnectorSecretName(v.ConnectorID))
+	got, err := l.secrets.ResolveConnectorSecret(tctx, v)
 	switch {
 	case errors.Is(err, secrets.ErrSecretNotFound):
 		secret = ""

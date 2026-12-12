@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dccore "github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -28,6 +29,13 @@ import (
 // A live fact that lands between the reconcile's read and its write changes the row, the write
 // affects nothing, and the fact wins. The next sweep compares again. Each returns whether it
 // applied, so the reconcile counts only repairs that actually happened.
+
+// CheckTenantFence guards a retried live installation that no longer needs a
+// projection write, so it would otherwise miss the write callback's purge check.
+func (s *DetectRuleStore) CheckTenantFence(ctx context.Context, tenant string) error {
+	ctx = dccore.WithTenant(ctx, tenant)
+	return rdb.CheckTenantFence(ctx, s.rdb.DB(ctx), tenant)
+}
 
 // LoadTenant returns every rule row of one tenant.
 func (s *DetectRuleStore) LoadTenant(ctx context.Context, tenant string) ([]DetectRule, error) {

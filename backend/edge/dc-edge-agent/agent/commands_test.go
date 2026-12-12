@@ -1076,10 +1076,9 @@ func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 
 	got := make(chan string, 8)
 	connect := func() mqtt.Client {
-		opts := mqtt.NewClientOptions().AddBroker("tcp://" + cloudAddr).SetClientID("gw1-session").
-			SetCleanSession(true).SetAutoAckDisabled(true).SetConnectTimeout(5 * time.Second)
+		opts := testMQTTOptions(cloudAddr, "gw1-session").SetCleanSession(true).SetAutoAckDisabled(true)
 		c := mqtt.NewClient(opts)
-		if tok := c.Connect(); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
+		if tok := c.Connect(); !tok.WaitTimeout(testMQTTConnect+5*time.Second) || tok.Error() != nil {
 			t.Fatalf("connect: %v", tok.Error())
 		}
 		if err := messaging.SubscribeMqttConfirmed(c, topic, 1,
