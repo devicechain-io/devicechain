@@ -1696,7 +1696,15 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 	// then fails, or an output read that fails after it, would leave the next (flagless) run
 	// deriving the value the operator had just replaced. The plan has been judged by now, so a
 	// refused one never gets here.
+	if err := stillHoldsTheCluster(ctx, st, "recording the event store tuning"); err != nil {
+		return err
+	}
 	if err := writeEventStoreVarFile(p.rootdir, st); err != nil {
+		return err
+	}
+	// 🔴 THE FENCE SITS DIRECTLY BEFORE THE APPLY, after any planning: a lock reclaimed while
+	// the plan was being made or read must stop this run before it applies it.
+	if err := stillHoldsTheCluster(ctx, st, "applying the instance infrastructure plan"); err != nil {
 		return err
 	}
 	if err := p.tf.Apply(ctx, applyPlan(p.planPath)); err != nil {
@@ -1724,6 +1732,10 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 		_ = os.Remove(p.planPath)
 		*p = *again
 		p.say()
+		// ...and again after the re-plan, which is the part of the retry that takes the time.
+		if ferr := stillHoldsTheCluster(ctx, st, "re-applying the instance infrastructure"); ferr != nil {
+			return ferr
+		}
 		if rerr := p.tf.Apply(ctx, applyPlan(p.planPath)); rerr != nil {
 			return fmt.Errorf("applying instance %q's infrastructure, retried after waiting on the "+
 				"CloudNativePG admission webhook: %w (the apply that triggered the wait failed with: %v)",

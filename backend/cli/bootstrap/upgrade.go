@@ -390,6 +390,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// itself. That is not a second release racing the phase stamp: nothing has been stamped and
 	// nothing will be.
 	if err := recordUpgradedVersion(ctx, dyn, opts.Instance, st); err != nil {
+		var written *afterDeclarationWrite
+		if errors.As(err, &written) && upgradeClaim != nil {
+			// The declaration already says Upgrading: close it out as Failed (finishUpgradePhase
+			// gives the lock back itself), rather than strand the phase.
+			err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+			upgradeClaim = nil
+			return err
+		}
 		giveBackUpgradeClaim(ctx, upgradeClaim)
 		return err
 	}
@@ -944,23 +952,34 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		return err
 	}
 	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
+	// 🔴 FROM HERE THE DECLARATION SAYS Upgrading, SO A FAILURE IS WRAPPED to tell Upgrade the phase
+	// has to be closed out: giving the lock back and returning would strand it.
 	back, err := readInstanceCR(ctx, dyn, instance)
 	if err != nil {
-		return err
+		return &afterDeclarationWrite{err}
 	}
 	if back == nil {
-		return nil
+		return &afterDeclarationWrite{fmt.Errorf("the declaration for instance %q disappeared right after this upgrade recorded its settings", instance)}
 	}
 	if st.MqttFailClosedChange {
 		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
-			return err
+			return &afterDeclarationWrite{err}
 		}
 	}
 	if st.MqttDeviceUplinksChange {
-		return verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks)
+		if err := verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks); err != nil {
+			return &afterDeclarationWrite{err}
+		}
 	}
 	return nil
 }
+
+// afterDeclarationWrite marks a failure of recordUpgradedVersion that came after the declaration
+// was written, when it already says Upgrading.
+type afterDeclarationWrite struct{ err error }
+
+func (e *afterDeclarationWrite) Error() string { return e.err.Error() }
+func (e *afterDeclarationWrite) Unwrap() error { return e.err }
 
 func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instance string, st *State, phase string) (bool, error) {
 	inst, raw, err := readInstanceCRObject(ctx, dyn, instance)
@@ -1107,6 +1126,13 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	// --dry-run), so it has nothing to close out and must write nothing.
 	if !st.DryRun {
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
+		// 🔴 A LOCK LOST BETWEEN THE CONFIRMATION ABOVE AND THE STAMP IS NOT A SUCCESS. recordRunEnded
+		// answers a lost lock with a warning and nil, which is right for a courtesy stamp but would
+		// print "upgraded" over a run whose outcome was never recorded and whose lock is someone else's.
+		if err == nil && runErr == nil && claim != nil && claim.Lost() {
+			err = fmt.Errorf("the cluster lock was taken over before the upgrade's outcome could be recorded, so it was not: %w",
+				ErrClaimLost)
+		}
 	}
 	if runErr != nil {
 		return runErr

@@ -532,11 +532,32 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 	// above), so reading it back against this machine's wall clock compares one clock with
 	// itself, which the cross-machine rule at the top of this file does not forbid.
 	if rt := cur.Spec.RenewTime; rt != nil && time.Now().Round(0).Sub(rt.Time) > claimLeaseDuration {
-		lost := fmt.Errorf("%w: the cluster lock was last renewed %s ago by this machine's own clock, "+
-			"so another operator may already have reclaimed it", ErrClaimLost,
-			time.Now().Round(0).Sub(rt.Time).Round(time.Second))
-		c.setLost(lost)
-		return lost
+		// 🔴 A WALL CLOCK THAT STEPPED FORWARD, OR A READ THAT RETURNED AN OLDER RENEWAL, LOOKS THE SAME
+		// AS A SLEEP, AND LOSS IS LATCHED FOR GOOD. So the suspicion is settled with evidence: a
+		// renewal that carries the resourceVersion just read succeeds only if nobody has written
+		// the Lease since, i.e. nobody reclaimed it. Only a renewal that fails is a loss.
+		rerr := c.renewOnce()
+		if rerr == nil {
+			// renewOnce tolerates a failed write while the monotonic clock is fresh, so a conflict
+			// from a reclaim between its read and its update looks like success. Proof is read back:
+			// still this run's holder identity, and renewed just now.
+			back, gerr := c.client.CoordinationV1().Leases(c.ns).Get(ctx, claimLeaseName, metav1.GetOptions{})
+			switch {
+			case gerr != nil:
+				rerr = gerr
+			case ptrString(back.Spec.HolderIdentity) != c.holder:
+				rerr = fmt.Errorf("it is now held by %s", ptrString(back.Spec.HolderIdentity))
+			case back.Spec.RenewTime == nil || time.Now().Round(0).Sub(back.Spec.RenewTime.Time) > claimLeaseDuration:
+				rerr = errors.New("the renewal was not acknowledged")
+			}
+		}
+		if rerr != nil {
+			lost := fmt.Errorf("%w: the cluster lock was last renewed %s ago by this machine's own clock and "+
+				"could not be renewed now (%v), so another operator may already have reclaimed it", ErrClaimLost,
+				time.Now().Round(0).Sub(rt.Time).Round(time.Second), rerr)
+			c.setLost(lost)
+			return lost
+		}
 	}
 	return nil
 }
