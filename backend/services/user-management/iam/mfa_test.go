@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,13 +39,45 @@ func enrolled(t *testing.T, s *Store, store secrets.SecretStore, email string) (
 	id := ssoIdentity(t, s, email)
 	f, err := s.BeginMfaEnrollment(ctx, store, id.ID, mfaSeed)
 	require.NoError(t, err)
-	require.NoError(t, s.ConfirmMfaEnrollment(ctx, store, id.ID, stepVerify(100, true), []string{"d1", "d2", "d3"}, time.Now()))
+	require.NoError(t, s.ConfirmMfaEnrollment(ctx, store, id.ID, stepVerify(100, true), []string{"d1", "d2", "d3"}, f.CreatedAt))
 	return id, f
 }
 
 // stepVerify is a scripted confirmation verifier: it ignores the seed and answers (step, ok).
 func stepVerify(step int64, ok bool) func([]byte) (int64, bool, error) {
 	return func([]byte) (int64, bool, error) { return step, ok, nil }
+}
+
+func TestMfaAttemptForRefusesAnotherIdentitysFactor(t *testing.T) {
+	ctx := context.Background()
+	s, store := newSsoFixture(t)
+	id, _ := enrolled(t, s, store, "signed-in@example.com")
+	owner, _ := enrolled(t, s, store, "owner@example.com")
+	before, err := s.ActiveMfaFactorFor(ctx, owner.ID)
+	require.NoError(t, err)
+
+	// A foreign factor must be refused before the PostgreSQL-specific charge reaches SQLite.
+	const callback = "test:reject-foreign-factor-charge"
+	rows := s.sys(ctx).Callback().Row()
+	require.NoError(t, rows.Before("gorm:row").Register(callback, func(q *gorm.DB) {
+		if strings.HasPrefix(q.Statement.SQL.String(), "INSERT INTO iam_mfa_source_failures") {
+			t.Fatal("an attempt against another identity's factor reached the source failure charge")
+		}
+	}))
+	t.Cleanup(func() { _ = rows.Remove(callback) })
+
+	called := false
+	result, err := s.MfaVerifyTOTPAttemptFor(ctx, store, id, before.ID, "source", func([]byte) (int64, bool, error) {
+		called = true
+		return before.LastStep + 1, true, nil
+	})
+	require.ErrorIs(t, err, ErrMfaFactorNotFound)
+	require.Equal(t, MfaAttemptResult{Outcome: MfaAttemptInvalid}, result)
+	require.False(t, called, "an attempt evaluated a code against another identity's seed")
+	after, err := s.ActiveMfaFactorFor(ctx, owner.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a refused attempt changed the factor's replay or failure state")
+	require.Zero(t, count(t, s, &MfaSourceFailure{}))
 }
 
 func TestTheSeedIsSealedWithItsRowAndNeverInIt(t *testing.T) {
