@@ -159,7 +159,7 @@ dcctl executor releases allow --kube-context prod
 
 ### Bootstrap 请求 {#executor-bootstrap-requests}
 
-Bootstrap 请求在一个封闭的块 `spec.bootstrap` 中声明它将安装的内容：一个 `profile`
+Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的内容：一个 `profile`
 （`default`、`full`、`telemetry` 或 `ingest-only`）、一个 `size`（`base`、`compact`、`perf-12k`、
 `perf-16k` 或 `perf-20k`，即 `dcctl bootstrap --size` 接受的名称），以及可选的 `extraAreas`，
 即在该 profile 之外添加的功能区域，最多 32 个且每个只能出现一次。除此之外不能声明任何内容：
