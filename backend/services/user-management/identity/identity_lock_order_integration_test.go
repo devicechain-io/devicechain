@@ -8,11 +8,13 @@ package identity
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
@@ -26,10 +28,22 @@ import (
 // deadline just bounds a broken test.
 func raceAtWrite(t *testing.T, db *gorm.DB, table string, wait bool, first, second func() error) error {
 	t.Helper()
+	firstErr, secondErr := raceAtWriteBoth(t, db, table, wait, first, second)
+	require.NoError(t, firstErr, "second operation returned %v", secondErr)
+	return secondErr
+}
+
+// raceAtWriteBoth is raceAtWrite for a first operation that may fail: it returns both
+// errors. A table named "<table>:create" or "<table>:update" parks before that table's
+// insert or update.
+func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, second func() error) (error, error) {
+	t.Helper()
+	hookTable, create := strings.CutSuffix(table, ":create")
+	hookTable, update := strings.CutSuffix(hookTable, ":update")
 	var started atomic.Bool
 	done := make(chan error, 1)
 	park := func(tx *gorm.DB) {
-		if tx.Statement.Table != table || !started.CompareAndSwap(false, true) {
+		if tx.Statement.Table != hookTable || !started.CompareAndSwap(false, true) {
 			return
 		}
 		go func() { done <- second() }()
@@ -58,14 +72,20 @@ func raceAtWrite(t *testing.T, db *gorm.DB, table string, wait bool, first, seco
 		}
 	}
 	const hook = "test:race-at-write"
-	switch table {
-	case "iam_identities":
+	switch {
+	case update:
 		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, park))
 		defer db.Callback().Update().Remove(hook)
-	case "iam_identity_links":
+	case create:
+		require.NoError(t, db.Callback().Create().Before("gorm:create").Register(hook, park))
+		defer db.Callback().Create().Remove(hook)
+	case table == "iam_identities":
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, park))
+		defer db.Callback().Update().Remove(hook)
+	case table == "iam_identity_links":
 		require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register(hook, park))
 		defer db.Callback().Delete().Remove(hook)
-	case "iam_invitations":
+	case table == "iam_invitations":
 		require.NoError(t, db.Callback().Create().Before("gorm:create").Register(hook, park))
 		defer db.Callback().Create().Remove(hook)
 	}
@@ -73,9 +93,7 @@ func raceAtWrite(t *testing.T, db *gorm.DB, table string, wait bool, first, seco
 	if !started.Load() {
 		t.Fatalf("first operation missed the write to %s: %v", table, err)
 	}
-	secondErr := <-done
-	require.NoError(t, err, "second operation returned %v", secondErr)
-	return secondErr
+	return err, <-done
 }
 
 func TestPostgresClearPasswordRacingUnlink(t *testing.T) {
@@ -185,4 +203,111 @@ func TestPostgresMutualInvitations(t *testing.T) {
 		require.Len(t, invs[mem.ID], 1)
 		require.Equal(t, &inviter.ID, invs[mem.ID][0].InvitedBy)
 	}
+}
+
+// A pod that predates the identity lock inserts a link the way v1.15 did: the link's unique
+// entries first, then FOR KEY SHARE on the identity for the foreign key. An upgraded
+// explicit link parked after its identity lock must not block that key check (a FOR UPDATE
+// did, and the upgraded insert then waited on the old pod's unique entry: a deadlock). The
+// old pod's insert lands; the upgraded one meets its unique entry and fails as a duplicate.
+func TestPostgresExplicitLinkRacingAnOlderPodsInsert(t *testing.T) {
+	e := newMfaPgEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const email = "pat@example.com"
+	e.member(t, email, "password")
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	now := time.Now()
+	conn := &iam.IdpConnection{
+		Token: "ops", Name: "ops", Kind: iam.IdpKindInstance, Enabled: true,
+		Issuer: "https://idp.example.com", ClientID: "ops", ClientSecretRef: "ref",
+		DiscoverySnapshot: &iam.DiscoverySnapshot{Issuer: "https://idp.example.com"}, DiscoveryApprovedAt: &now,
+	}
+	require.NoError(t, e.store.CreateIdpConnection(ctx, conn))
+	upgraded := func() error {
+		return e.store.CreateIdentityLink(ctx, &iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "pat", CreatedBy: "upgraded"})
+	}
+	older := func() error { // v1.15's CreateIdentityLink: no identity lock before the insert
+		return e.db.WithContext(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
+			return tx.Create(&iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "pat", CreatedBy: "older"}).Error
+		})
+	}
+	upgradedErr, olderErr := raceAtWriteBoth(t, e.db, "iam_identity_links:create", false, upgraded, older)
+	require.NoError(t, olderErr)
+	require.ErrorContains(t, upgradedErr, "23505", "the upgraded insert must fail on the older pod's unique entry, not wait for it")
+	links, err := e.store.LinksForIdentity(ctx, id.ID)
+	require.NoError(t, err)
+	require.Len(t, links, 1)
+	require.Equal(t, "older", links[0].CreatedBy)
+}
+
+// The same for an operator's membership grant: a pod that predates the identity lock inserts
+// the membership's (identity, tenant) unique entry first and then takes FOR KEY SHARE on the
+// identity. The upgraded grant parked after its identity lock must leave that check free.
+func TestPostgresOperatorMembershipRacingAnOlderPodsInsert(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const email = "pat@example.com"
+	e.member(t, email, "password") // a member of acme only
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	upgraded := func() error {
+		_, err := s.AddMembership(ctx, email, "globex", nil)
+		return err
+	}
+	older := func() error { // v1.15's AddMembership: no identity lock before the insert
+		return e.db.WithContext(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
+			return tx.Create(&iam.Membership{IdentityID: id.ID, TenantId: "globex", Enabled: true}).Error
+		})
+	}
+	upgradedErr, olderErr := raceAtWriteBoth(t, e.db, "iam_memberships:create", false, upgraded, older)
+	require.NoError(t, olderErr)
+	require.Error(t, upgradedErr)
+	require.NotContains(t, upgradedErr.Error(), "waited", "the upgraded grant blocked the older pod's insert")
+	_, err = e.store.MembershipByIdentityTenant(ctx, id.ID, "globex")
+	require.NoError(t, err)
+}
+
+// A tenant administrator's scope change decides on the scope it read: a retry of the same
+// scope needs nothing, a widening needs the delegated grant ceiling. An operator narrowing
+// the same membership must not commit between that read and the write, or the write puts
+// the wider scope back as an apparent retry. Both take the identity's membership lock before
+// reading, so the operator waits, and its narrowing is the one that stands.
+func TestPostgresOperatorNarrowingRacingATenantScopeRetry(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const worker = "worker@example.com"
+	anchors := func(tokens ...string) []admin.ScopeAnchorInput {
+		out := make([]admin.ScopeAnchorInput, 0, len(tokens))
+		for _, token := range tokens {
+			out = append(out, admin.ScopeAnchorInput{Kind: auth.AnchorKindCustomer, Token: token})
+		}
+		return out
+	}
+	_, err := s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: worker, Password: "pw", Enabled: true})
+	require.NoError(t, err)
+	_, err = s.AddScopedMembership(ctx, worker, "acme", nil, anchors("c1", "c2"))
+	require.NoError(t, err)
+	boss := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme",
+		Username: "boss-acme@example.com", Authorities: []string{"*"}})
+
+	retry := func() error {
+		_, err := s.SetMemberScope(boss, worker, anchors("c1", "c2"))
+		return err
+	}
+	narrow := func() error {
+		_, err := s.SetMembershipScope(ctx, worker, "acme", anchors("c1"))
+		return err
+	}
+	require.NoError(t, raceAtWrite(t, e.db, "iam_memberships:update", true, retry, narrow))
+	id, err := e.store.IdentityByEmail(ctx, worker)
+	require.NoError(t, err)
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+	require.Equal(t, []string{"customer:c1"}, []string(mem.Scope), "the operator's narrowing was overwritten")
 }

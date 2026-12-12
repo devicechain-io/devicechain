@@ -73,7 +73,7 @@ func Park(t *testing.T, db *gorm.DB, update bool, snapshot func(*gorm.DB) bool) 
 			err := db.Raw(`SELECT count(*) FROM pg_stat_activity
 				WHERE datname = current_database() AND pid <> pg_backend_pid()
 				AND state = 'active' AND wait_event_type = 'Lock'
-				AND (query LIKE '%pg_advisory_xact_lock_shared%' OR query LIKE '%FOR UPDATE%')`).Scan(&count).Error
+				AND (query LIKE '%pg_advisory_xact_lock_shared%' OR query LIKE '%FOR UPDATE%' OR query LIKE '%FOR NO KEY UPDATE%')`).Scan(&count).Error
 			return err == nil && count == int64(n)
 		}, 15*time.Second, 10*time.Millisecond, "all workers must overlap on distinct PostgreSQL backends")
 		require.NoError(t, holder.Rollback().Error)

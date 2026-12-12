@@ -25,13 +25,14 @@ func TestIdentityLockedBeforeLinkAndMembershipWrites(t *testing.T) {
 	require.NoError(t, err)
 
 	var locked gorm.ConnPool
+	var otherID uint // the identity a mismatched rollback names, below
 	var strength string
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:identity-lock", func(q *gorm.DB) {
 		lock, ok := q.Statement.Clauses["FOR"].Expression.(clause.Locking)
 		if q.Statement.Table == "iam_identities" && ok {
 			rows := *q.Statement.Dest.(*[]Identity)
 			require.Len(t, rows, 1)
-			require.Equal(t, id.ID, rows[0].ID)
+			require.Contains(t, []uint{id.ID, otherID}, rows[0].ID)
 			locked = q.Statement.ConnPool
 			strength = lock.Strength
 		}
@@ -60,9 +61,24 @@ func TestIdentityLockedBeforeLinkAndMembershipWrites(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, removed)
 	}
+	// A rollback names the link's owner: another identity's id never removes it.
+	owned := &IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "pat", CreatedBy: "test"}
+	require.NoError(t, s.CreateIdentityLink(ctx, owned))
+	other := ssoIdentity(t, s, "sam@example.com")
+	otherID = other.ID
+	removed, err := s.DeleteIdentityLinkByID(ctx, other.ID, owned.ID)
+	require.NoError(t, err)
+	require.False(t, removed, "a link was removed under another identity's lock")
+	links, err := s.LinksForIdentity(ctx, id.ID)
+	require.NoError(t, err)
+	require.Len(t, links, 1)
+	removed, err = s.DeleteIdentityLinkByID(ctx, id.ID, owned.ID)
+	require.NoError(t, err)
+	require.True(t, removed)
 	require.NoError(t, s.RemoveMembership(ctx, mem))
-	// Link writers take FOR UPDATE, as ClearPassword does; membership removal takes FOR NO KEY
-	// UPDATE, which conflicts with both but not with another tenant's foreign-key check.
-	const link = "iam_identity_links after UPDATE"
-	require.Equal(t, []string{link, link, link, link, "iam_memberships after NO KEY UPDATE"}, writes)
+	// Link writers and membership removal take FOR NO KEY UPDATE: it conflicts with
+	// ClearPassword's FOR UPDATE, but not with a foreign-key check on the identity (another
+	// tenant's InvitedBy, or an older pod inserting a link).
+	const link = "iam_identity_links after NO KEY UPDATE"
+	require.Equal(t, []string{link, link, link, link, link, link, link, "iam_memberships after NO KEY UPDATE"}, writes)
 }
