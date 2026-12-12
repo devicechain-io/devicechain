@@ -46,6 +46,8 @@ func Compare(approved, requested Terms) Change {
 		compareInt(approved.Bounds.MaxOperationsOpen, requested.Bounds.MaxOperationsOpen),
 		compareRate(approved.Rate, requested.Rate),
 		compareExpiry(approved.Expiry, requested.Expiry),
+		compareStepApprovalLife(approved, requested),
+		compareConfirmation(approved, requested),
 		compareApprovers(approved.Approvers, requested.Approvers),
 		compareConditions(approved.Conditions, requested.Conditions),
 		prerequisiteChange(invert(compareSubset(approved.Evidence.Required, requested.Evidence.Required))),
@@ -160,7 +162,14 @@ func compareTarget(approved, requested Target) Change {
 		return ledger.PolicySame
 	}
 	if len(approved.Members) > 0 && len(requested.Members) > 0 {
-		return compareSubset(approved.Members, requested.Members)
+		c := compareSubset(approved.Members, requested.Members)
+		if c == ledger.PolicySame && approved.MemberDigest != "" && requested.MemberDigest != "" &&
+			approved.MemberDigest != requested.MemberDigest {
+			// The same members under two digests: the terms disagree about what the set is. A
+			// digest supplied on only one side adds metadata and names no other set.
+			return ledger.PolicyIncomparable
+		}
+		return c
 	}
 	return ledger.PolicyIncomparable
 }
@@ -319,4 +328,33 @@ func compareConditions(approved, requested []Condition) Change {
 		changes = append(changes, ledger.PolicyNarrower)
 	}
 	return combine(changes...)
+}
+
+// compareStepApprovalLife: an executor step encodes how long one approval stands as the time from
+// its approval deadline to its expiry, so a shorter life is a tighter prerequisite, not a narrower
+// effect window.
+func compareStepApprovalLife(approved, requested Terms) Change {
+	if requested.Kind != KindExecutorStep {
+		return ledger.PolicySame
+	}
+	// Core caps one approval's life, so a longer recorded span is the same life.
+	a := min(approved.Expiry.ExpiresAt.Sub(approved.Expiry.ApproveBy), ExecutorStepApprovalLife)
+	r := min(requested.Expiry.ExpiresAt.Sub(requested.Expiry.ApproveBy), ExecutorStepApprovalLife)
+	if r < a {
+		return ledger.PolicyIncomparable
+	}
+	return ledger.PolicySame
+}
+
+// compareConfirmation: a sole administrator's typed confirmation names the scope count and the
+// effect kinds, so when the requested terms allow self-approval before their approval deadline
+// (after the cooling-off) and that text changed, an earlier
+// self-approval does not carry over.
+func compareConfirmation(approved, requested Terms) Change {
+	if requested.Approvers.SelfRule != SelfNever &&
+		requested.Expiry.ApproveBy.After(requested.Expiry.RequestedAt.Add(CoolingOff)) &&
+		ExpectedConfirmation(approved) != ExpectedConfirmation(requested) {
+		return ledger.PolicyIncomparable
+	}
+	return ledger.PolicySame
 }
