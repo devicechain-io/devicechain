@@ -160,11 +160,25 @@ func ApplyFenced(ctx context.Context, dyn dynamic.Interface, disco discovery.Dis
 			return err
 		}
 		if _, err := dcapply.ApplyUnstructured(ctx, dyn, mapper, *obj, true); err != nil {
-			return fmt.Errorf("applying %s %s: %w", obj.GetKind(), obj.GetName(), err)
+			return &ObjectError{Kind: obj.GetKind(), Name: obj.GetName(), Err: err}
 		}
 	}
 	return nil
 }
+
+// ApplyFieldManager is the field manager the apply writes as. It is the one
+// dcapply.ApplyUnstructured uses, and a caller that writes an object itself first (a
+// create-only write, say) hands its fields over to it.
+const ApplyFieldManager = "k8sutil"
+
+// ObjectError is an ApplyFenced failure applying one object: the caller can tell which.
+type ObjectError struct {
+	Kind, Name string
+	Err        error
+}
+
+func (e *ObjectError) Error() string { return fmt.Sprintf("applying %s %s: %v", e.Kind, e.Name, e.Err) }
+func (e *ObjectError) Unwrap() error { return e.Err }
 
 // Identity is the value a cluster's operator install can be compared against —
 // a digest over the rendered CRDs, stamped onto every rendered object.

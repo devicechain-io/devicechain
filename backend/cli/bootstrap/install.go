@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dcctl/operator"
+
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/devicechain-io/dcctl/internal/installflow"
@@ -23,8 +25,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/csaupgrade"
 )
 
 // DefaultClusterName is the local cluster `dcctl install local` creates, and the one
@@ -362,8 +366,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is a
 	// first install only when the first check classed it as one. The operator apply is then
 	// pinned to the CRD this recheck judged (pinInstanceCRDApply): conditional on its UID and
-	// resourceVersion, or applied only while there is still none when there was none, because
-	// the cluster Lease fences other dcctl runs, not other writers.
+	// resourceVersion, or create-only when there was none, because the cluster Lease fences
+	// other dcctl runs, not other writers. A CRD that appeared since the first check is refused
+	// here: nothing since judged it.
 	recheck, err := recheckInstanceStorage(ctx, dyn, typed, st)
 	if err != nil {
 		return err
@@ -1125,6 +1130,12 @@ func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed ku
 	if err != nil {
 		return nil, err
 	}
+	if st.instanceStorageCRDUID == "" && recheck != nil {
+		// The first check found none, and every judgement since (the receipt, and on a v2 build
+		// the storage proof) was made about that absence. A CRD that appeared in between was
+		// judged by none of them.
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s was created by something else while this install prepared (the first check found none). Find what created it, then rerun dcctl install, which checks it again", instanceCRDName)
+	}
 	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
 		return nil, fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
 	}
@@ -1133,6 +1144,34 @@ func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed ku
 		st.instanceStorageCRDPin.uid, st.instanceStorageCRDPin.resourceVersion = string(recheck.UID), recheck.ResourceVersion
 	}
 	return recheck, nil
+}
+
+// adoptCreatedFields hands the fields a create recorded under an Update entry to the apply's
+// own manager, so the apply that follows (and every later one) owns them outright. Retried
+// on a conflict (the API server writes the new CRD's status at once), only while the object
+// is still the one this run created.
+func adoptCreatedFields(ctx context.Context, crds dynamic.ResourceInterface, created *unstructured.Unstructured) error {
+	cur := created
+	for range 5 {
+		patch, err := csaupgrade.UpgradeManagedFieldsPatch(cur, sets.New(operator.ApplyFieldManager), operator.ApplyFieldManager)
+		if err != nil || patch == nil {
+			return err
+		}
+		_, err = crds.Patch(ctx, cur.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
+		if !apierrors.IsConflict(err) {
+			if err != nil {
+				return fmt.Errorf("handing the created Instance CRD's fields to the apply: %w", err)
+			}
+			return nil
+		}
+		if cur, err = crds.Get(ctx, created.GetName(), metav1.GetOptions{}); err != nil {
+			return fmt.Errorf("reading the created Instance CRD: %w", err)
+		}
+		if cur.GetUID() != created.GetUID() {
+			return fmt.Errorf("Instance CRD %s was replaced right after this install created it. Find what replaced it, then rerun dcctl install", instanceCRDName)
+		}
+	}
+	return fmt.Errorf("Instance CRD %s kept changing while this install handed its fields to the apply; rerun dcctl install", instanceCRDName)
 }
 
 // instanceCRDPin is the Instance CRD the storage recheck judged: its UID and
@@ -1149,24 +1188,33 @@ type instanceCRDPin struct {
 // not fence those) would be flipped to v1 storage on a receipt verified for its
 // predecessor, and one created in the gap on a cluster that had none would be flipped with
 // no receipt at all. So the write is conditional on the judged UID and resourceVersion when
-// there was a CRD: the API server refuses a replaced or edited one. When there was none, the
-// apply goes ahead only if there is still none, read just before it. That leaves one round
-// trip in which a CRD created by another writer could still be applied over; it is not made
-// create-only because a CRD created by a plain create is co-owned by an Update entry that
-// later applies cannot remove fields from. Either refusal stops the install before anything
+// there was a CRD: the API server refuses a replaced or edited one. When there was none, it
+// is a CREATE, which the API server refuses if any CRD of that name exists by then, and the
+// created object is then pinned by UID. Either refusal stops the install before anything
 // else is applied; a rerun judges the CRD as it is then.
+//
+// 🔴 A PLAIN CREATE RECORDS ITS FIELDS UNDER AN Update ENTRY, and a later server-side apply
+// cannot remove a field another entry still owns: a release that dropped a field or a
+// version from the CRD would leave it behind. So the created fields are handed to the
+// apply's own manager (adoptCreatedFields) before the apply, as a client-side-apply
+// migration does.
 func pinInstanceCRDApply(ctx context.Context, dyn dynamic.Interface, pin *instanceCRDPin, obj *unstructured.Unstructured) error {
 	if pin == nil {
 		return fmt.Errorf("the Instance CRD apply has no storage recheck to be held to")
 	}
 	if pin.uid == "" {
-		_, err := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions")).Get(ctx, instanceCRDName, metav1.GetOptions{})
-		if err == nil {
+		crds := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions"))
+		created, err := crds.Create(ctx, obj.DeepCopy(), metav1.CreateOptions{FieldManager: operator.ApplyFieldManager})
+		if apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("Instance CRD %s was created by something else after this install checked there was none. Find what created it, then rerun dcctl install, which checks it again", instanceCRDName)
 		}
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("reading the Instance CRD before creating it: %w", err)
+		if err != nil {
+			return fmt.Errorf("creating the Instance CRD: %w", err)
 		}
+		if err := adoptCreatedFields(ctx, crds, created); err != nil {
+			return err
+		}
+		obj.SetUID(created.GetUID())
 		return nil
 	}
 	if pin.resourceVersion == "" {

@@ -400,3 +400,32 @@ func TestInstanceStorageFencesFinalizationOnUnconfirmedLease(t *testing.T) {
 		})
 	}
 }
+
+// A CRD that appeared after the first check found none was judged by nothing since, however
+// good its receipt: the recheck refuses it rather than pinning the apply to it.
+func TestInstallRecheckRefusesACRDThatAppeared(t *testing.T) {
+	dyn := storagePreflightDynamic(t, nil)
+	typed := kubefake.NewClientset(storageSnapshotReceipt())
+	orig := installClients
+	t.Cleanup(func() { installClients = orig })
+	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+	st := &State{OperatorNamespace: testClaimNS}
+	if _, _, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere()); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(betaStorageCRD())
+	if err != nil {
+		t.Fatal(err)
+	}
+	crds := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions"))
+	if _, err := crds.Create(t.Context(), &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = recheckInstanceStorage(t.Context(), dyn, typed, st)
+	if err == nil || !strings.Contains(err.Error(), "created by something else") {
+		t.Fatalf("recheck of a CRD that appeared after the first check = %v", err)
+	}
+	if st.instanceStorageCRDPin != nil {
+		t.Fatalf("the apply was pinned to a CRD nothing judged: %+v", st.instanceStorageCRDPin)
+	}
+}
