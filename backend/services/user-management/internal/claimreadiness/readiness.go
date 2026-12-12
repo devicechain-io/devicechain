@@ -12,23 +12,27 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
 type Writer struct {
-	Name string
-	UID  string
-	IP   string
+	Name         string
+	UID          string
+	IP           string
+	ExpectedArea bool
 }
 
 type Inventory func(context.Context) (map[string][]Writer, error)
 type Check func(context.Context, string, string) []controljournal.ReadinessBlocker
 
 type querier interface {
-	Query(context.Context, string, string, string, map[string]any, any) error
+	QueryWithServiceToken(context.Context, string, string, string, map[string]any, any, string) error
 }
+
+type issueEvidenceToken func(tenant, area, writerUID string) (auth.IssuedToken, error)
 
 const evidenceQuery = `query($probe: Boolean!) {
   controlAdmissionReadinessEvidence(probeOnly: $probe) {
@@ -36,11 +40,18 @@ const evidenceQuery = `query($probe: Boolean!) {
   }
 }`
 
-func New(client querier, inventory Inventory, dm, cd config.ServiceEndpoint) Check {
+func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Check {
 	return func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		writers, inventoryErr := inventory(ctx)
+		var writers map[string][]Writer
+		if inventory != nil {
+			var err error
+			writers, err = inventory(ctx)
+			if err != nil {
+				writers = nil
+			}
+		}
 		areas := []string{controljournal.DeviceManagement, controljournal.CommandDelivery}
 		endpoints := []config.ServiceEndpoint{dm, cd}
 		type observation struct {
@@ -52,7 +63,7 @@ func New(client querier, inventory Inventory, dm, cd config.ServiceEndpoint) Che
 		for i, area := range areas {
 			wg.Go(func() {
 				observations[i].evidence, observations[i].blockers =
-					inspectArea(ctx, client, tenant, area, endpoints[i], writers[area], inventoryErr)
+					inspectArea(ctx, client, issue, tenant, area, endpoints[i], writers[area])
 			})
 		}
 		wg.Wait()
@@ -68,62 +79,57 @@ func New(client querier, inventory Inventory, dm, cd config.ServiceEndpoint) Che
 	}
 }
 
-func inspectArea(ctx context.Context, client querier, tenant, area string, endpoint config.ServiceEndpoint,
-	writers []Writer, inventoryErr error,
+func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, tenant, area string, endpoint config.ServiceEndpoint,
+	writers []Writer,
 ) (*controljournal.ReadinessEvidence, []controljournal.ReadinessBlocker) {
 	var blockers []controljournal.ReadinessBlocker
 	add := func(code, subject string) {
 		blockers = append(blockers, controljournal.ReadinessBlocker{Area: area, Code: code, Subject: subject})
 	}
-	if inventoryErr != nil || len(writers) == 0 {
+	if len(writers) == 0 {
 		add("WRITER_INVENTORY_UNAVAILABLE", "")
 	}
 	var evidence *controljournal.ReadinessEvidence
 	for _, writer := range writers {
-		if writer.UID == "" || net.ParseIP(writer.IP) == nil || endpoint.Port == 0 {
+		if client == nil || issue == nil || writer.UID == "" || net.ParseIP(writer.IP) == nil || endpoint.Port == 0 {
+			add("WRITER_UNVERIFIED", writer.Name)
+			continue
+		}
+		token, err := issue(tenant, area, writer.UID)
+		if err != nil || token.Token == "" {
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
 		url := "http://" + net.JoinHostPort(writer.IP, strconv.FormatUint(uint64(endpoint.Port), 10)) + "/graphql"
 		probeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-		probe, err := readEvidence(probeCtx, client, url, tenant, true)
+		probe, err := readEvidence(probeCtx, client, url, tenant, token.Token, true)
 		cancel()
 		switch {
-		case oldWriter(err):
+		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)
 		case err != nil || probe.WriterUID != writer.UID:
 			add("WRITER_UNVERIFIED", writer.Name)
 		case evidence == nil:
-			// A writer that answered the probe but not the full read is unverified: another
-			// replica or the Service may still supply the store evidence, but the failure must
-			// not vanish from the assessment because they did.
+			// A writer that fails the full read stays unverified even if another
+			// replica supplies the store evidence.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-			full, err := readEvidence(readCtx, client, url, tenant, false)
+			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()
-			if err != nil {
+			if err != nil || full.WriterUID != writer.UID {
 				add("WRITER_UNVERIFIED", writer.Name)
 				continue
 			}
 			evidence = full
 		}
 	}
-	if evidence == nil && endpoint.Configured() {
-		var err error
-		evidence, err = readEvidence(ctx, client, endpoint.GraphQLURL(), tenant, false)
-		if oldWriter(err) {
-			// The Service routed to a pod that predates the query: an old writer is live
-			// even though the census could not name it.
-			add("LIVE_OLD_WRITER", "service")
-		}
-	}
 	return evidence, blockers
 }
 
-func readEvidence(ctx context.Context, client querier, url, tenant string, probe bool) (*controljournal.ReadinessEvidence, error) {
+func readEvidence(ctx context.Context, client querier, url, tenant, token string, probe bool) (*controljournal.ReadinessEvidence, error) {
 	var answer struct {
 		ControlAdmissionReadinessEvidence *controljournal.ReadinessEvidence
 	}
-	err := client.Query(ctx, url, tenant, evidenceQuery, map[string]any{"probe": probe}, &answer)
+	err := client.QueryWithServiceToken(ctx, url, tenant, evidenceQuery, map[string]any{"probe": probe}, &answer, token)
 	if err != nil {
 		return nil, err
 	}

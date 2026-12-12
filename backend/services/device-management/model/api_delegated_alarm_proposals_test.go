@@ -5,6 +5,9 @@ package model
 
 import (
 	"context"
+	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,19 +64,14 @@ func newDelegatedAlarmRig(t *testing.T) delegatedAlarmRig {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	api := NewApi(&rdb.RdbManager{Database: db})
-	authority := &delegatedAlarmAuthorityStub{grant: DelegatedAlarmGrant{
-		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10,
-		Review: approval.Approvers{
-			Required: 1, Authorities: []string{"test-reviewer"}, StepUpMaxAgeSeconds: 300,
-			SelfRule: approval.SelfNever, Policy: approval.Policy{Source: "test", Version: "1"},
-		},
-	}}
+	authority := testDelegatedAlarmAuthority()
 	api.DelegatedAlarmAuthority = authority
-	operator := core.WithTenant(context.Background(), "tenant")
-	relType := seedRelType(t, api, operator, "tenant", "tracked", true)
-	device := seedAnchorDevice(t, api, operator, "tenant", "pump")
-	seedEdge(t, api, operator, "tenant", "acme-edge", device, relType, "customer", "acme")
-	seedEdge(t, api, operator, "tenant", "globex-edge", device, relType, "customer", "globex")
+	const tenant = "tenant"
+	operator := core.WithTenant(context.Background(), tenant)
+	relType := seedRelType(t, api, operator, tenant, "tracked", true)
+	device := seedAnchorDevice(t, api, operator, tenant, "pump")
+	seedEdge(t, api, operator, tenant, "acme-edge", device, relType, "customer", "acme")
+	seedEdge(t, api, operator, tenant, "globex-edge", device, relType, "customer", "globex")
 	alarm := Alarm{
 		OriginatorType: "device", OriginatorId: device, RaisedTime: time.Now().UTC().Truncate(time.Microsecond),
 		ScopeAnchors: rdb.Anchors{"customer:acme", "customer:globex"}, PositionDerived: new(bool),
@@ -81,10 +79,20 @@ func newDelegatedAlarmRig(t *testing.T) delegatedAlarmRig {
 	alarm.Token = "alarm-one"
 	require.NoError(t, api.RDB.DB(operator).Create(&alarm).Error)
 	return delegatedAlarmRig{
-		api: api, db: db, authority: authority, ctx: delegatedAlarmContext("tenant"), operator: operator,
+		api: api, db: db, authority: authority, ctx: delegatedAlarmContext(tenant), operator: operator,
 		alarm: alarm, device: device, relType: relType,
 		req: DelegatedAlarmACKRequest{Customer: "acme", AlarmTokens: []string{alarm.Token}},
 	}
+}
+
+func testDelegatedAlarmAuthority() *delegatedAlarmAuthorityStub {
+	return &delegatedAlarmAuthorityStub{grant: DelegatedAlarmGrant{
+		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10,
+		Review: approval.Approvers{
+			Required: 1, Authorities: []string{"test-reviewer"}, StepUpMaxAgeSeconds: 300,
+			SelfRule: approval.SelfNever, Policy: approval.Policy{Source: "test", Version: "1"},
+		},
+	}}
 }
 
 func (r delegatedAlarmRig) preview(t *testing.T, req DelegatedAlarmACKRequest) *DelegatedAlarmPreview {
@@ -99,6 +107,47 @@ func (r delegatedAlarmRig) submit(t *testing.T, req DelegatedAlarmACKRequest, id
 	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, req, id, r.preview(t, req).Digest)
 	require.NoError(t, err)
 	return row
+}
+
+func TestDelegatedAlarmSubmitEnforcesOpenCapBeforeHourlyCap(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = actiongate.DefaultOpenPerClient + 2
+	var first *DelegatedAlarmProposal
+	for i := range actiongate.DefaultOpenPerClient {
+		row := r.submit(t, r.req, "open-"+strconv.Itoa(i))
+		if i == 0 {
+			first = row
+		}
+	}
+	digest := r.preview(t, r.req).Digest
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "one-more", digest)
+	require.ErrorContains(t, err, actiongate.ReasonTooManyOpen)
+	require.Nil(t, row)
+
+	require.NoError(t, r.db.WithContext(r.operator).Model(first).Update("expires_at", first.CreatedAt).Error)
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "one-more", digest)
+	require.NoError(t, err)
+	require.Equal(t, "one-more", row.RequestId)
+}
+
+func TestDelegatedAlarmSubmitRefusesWhenCounterLockFails(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	digest := r.preview(t, r.req).Digest
+	// Route the PostgreSQL-only lock to a controlled failure in the unit gate.
+	// The integration test exercises the actual lock on separate connections.
+	r.db.Config.Dialector = permitTestDialect{r.db.Dialector}
+	lockUnavailable := errors.New("counter lock unavailable")
+	require.NoError(t, r.db.Callback().Raw().Before("gorm:raw").Register("test:refuse_counter_lock", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "pg_advisory_xact_lock") {
+			tx.AddError(lockUnavailable)
+		}
+	}))
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "lock-failed", digest)
+	require.ErrorIs(t, err, lockUnavailable)
+	require.Nil(t, row)
+	var total int64
+	require.NoError(t, r.api.RDB.DB(r.operator).Model(&DelegatedAlarmProposal{}).Count(&total).Error)
+	require.Zero(t, total)
 }
 
 func TestDelegatedAlarmPreviewBindsReviewedFacts(t *testing.T) {

@@ -115,6 +115,18 @@ func TestSnapshotReviewRefusesExpiredSeal(t *testing.T) {
 	require.ErrorIs(t, err, errFleetSnapshotPlanExpired)
 }
 
+func TestSnapshotReviewRefusesEffectivePostingRateDrift(t *testing.T) {
+	f := newSnapshotReviewFixture(t, 2)
+	op, err := f.plan(fleetSnapshotPlanHooks{})
+	require.NoError(t, err)
+	_, err = f.api.reviewFleetSnapshotPlan(f.ctx, op.ID, op.ContractDigest)
+	require.NoError(t, err)
+
+	require.NoError(t, f.db.Model(op).Update("eff_posts_per_second", op.EffPostsPerSecond+1).Error)
+	_, err = f.api.reviewFleetSnapshotPlan(f.ctx, op.ID, op.ContractDigest)
+	require.ErrorIs(t, err, errFleetSnapshotReviewChanged)
+}
+
 func TestSnapshotReviewLeavesAllEffectsBehindStart(t *testing.T) {
 	e := postFixture(t, "v1", false)
 	require.NoError(t, e.api.RDB.DB(core.WithSystemContext(e.ctx)).AutoMigrate(&FleetTargetSnapshot{}, &FleetTargetSnapshotMember{}))

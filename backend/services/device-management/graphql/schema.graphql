@@ -10757,14 +10757,27 @@ enum FleetOperationEnforcement {
 # Bulk change readiness (Preview)
 """Preview. Whether this instance can run bulk changes. May change in a minor release while in preview."""
 type BulkChangeReadiness {
-  """Preview. Highest bulk-change protocol version the answering service build follows."""
+  """Preview. Device attribute writer protocol version of the answering service build."""
   protocolVersion: Int!
+  """Preview. Highest bulk change driver protocol supported by the answering service build."""
+  driverProtocol: Int!
+  """Preview. Availability of each known kind for explicit device targets on the answering build. An absent answer or entry leaves that kind unavailable."""
+  kindAvailability: [BulkChangeKindAvailability!]!
   """Preview. Whether the database enforces the device attribute writer protocol."""
   enforcement: BulkChangeEnforcement!
   """Preview. Operation kinds the caller can run now: the kinds the answering service build executes, while enforcement is ENFORCED and orphanedAttributeRows is 0. Empty otherwise."""
   executableKinds: [String!]!
   """Preview. Device attribute and generation rows in the caller's tenant whose device no longer exists, counted fresh for this request, including soft-deleted attributes. Bulk changes are not activated while this is above zero. Null when the count could not be read; the error names why, and the other facts are still answered."""
   orphanedAttributeRows: Int
+}
+"""Preview. Execution availability of one bulk change kind for explicit device targets."""
+type BulkChangeKindAvailability {
+  """Preview. Bulk change effect kind."""
+  kind: String!
+  """Preview. Driver protocol required to execute this kind."""
+  requiredDriverProtocol: Int!
+  """Preview. Whether the answering build executes this kind and the tenant passes its readiness checks."""
+  available: Boolean!
 }
 """Preview. Database enforcement of the device attribute writer protocol."""
 enum BulkChangeEnforcement {

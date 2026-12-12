@@ -9,12 +9,14 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
 )
 
@@ -135,6 +137,30 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 		{"area":"core","code":"LEDGER_CONTROL_CLAIMS_UNAVAILABLE","subject":""},
 		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
 		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}]}}`, string(result.Data))
+	called := false
+	observed := []controljournal.ReadinessBlocker{}
+	withCheck := context.WithValue(ctx, ContextClaimsReadinessKey, claimreadiness.Check(func(_ context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
+		called = true
+		require.Equal(t, "acme", tenant)
+		require.Equal(t, "0", revision)
+		return observed
+	}))
+	denied := schema.Exec(auth.WithClaims(withCheck, &auth.Claims{TokenType: auth.TokenTypeIdentity}), query, "", vars)
+	require.NotEmpty(t, denied.Errors)
+	require.False(t, called)
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":true,"blockers":[]}}`, string(result.Data))
+	observed = []controljournal.ReadinessBlocker{{Area: controljournal.CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: "command_dispatch"}}
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,
+		"blockers":[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"command_dispatch"}]}}`, string(result.Data))
+	observed = nil
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.Contains(t, string(result.Data), `"ready":false`)
+	require.Contains(t, string(result.Data), `"code":"READINESS_EVIDENCE_UNAVAILABLE"`)
 	require.NotEmpty(t, schema.Exec(ctx, query, "", map[string]any{"tenant": "absent"}).Errors)
 	after, err := store.ControlAdmissionPolicy(ctx, "acme")
 	require.NoError(t, err)

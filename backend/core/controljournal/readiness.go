@@ -56,10 +56,17 @@ type ReadinessBlocker struct {
 // AssessReadiness combines independent evidence. Missing evidence cannot be
 // interpreted as an empty store, and a dormant guard proves installation only.
 func AssessReadiness(tenant, revision string, evidence map[string]ReadinessEvidence, blockers []ReadinessBlocker) []ReadinessBlocker {
+	return assessReadiness(tenant, revision, evidence, blockers, ledger.ControlClaimsSupported && ledger.Drivable(2))
+}
+
+func assessReadiness(tenant, revision string, evidence map[string]ReadinessEvidence, blockers []ReadinessBlocker, ledgerReady bool) []ReadinessBlocker {
+	if blockers == nil {
+		blockers = []ReadinessBlocker{}
+	}
 	add := func(area, code, subject string) {
 		blockers = append(blockers, ReadinessBlocker{Area: area, Code: code, Subject: subject})
 	}
-	if !ledger.ControlClaimsSupported || !ledger.Drivable(2) {
+	if !ledgerReady {
 		add("core", "LEDGER_CONTROL_CLAIMS_UNAVAILABLE", "")
 	}
 	for _, area := range []string{DeviceManagement, CommandDelivery} {
@@ -75,7 +82,7 @@ func AssessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 		default:
 			add(area, "DATABASE_GUARD_INCORRECT", "")
 		}
-		if owner.PolicyRevision != revision {
+		if owner.PolicyRevision == "" || owner.PolicyRevision != revision {
 			add(area, "POLICY_FLOOR_STALE", "")
 		}
 		required := []string{SharedAttribute, BulkAttribute}
@@ -87,8 +94,8 @@ func AssessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 				add(area, "PATH_OBSERVATION_MISSING", path)
 			}
 		}
-		if area == CommandDelivery && (!owner.FloorCurrent || owner.Floor == "" || owner.Floor != evidence[DeviceManagement].Floor ||
-			evidence[DeviceManagement].Tenant != tenant) {
+		dm := evidence[DeviceManagement]
+		if area == CommandDelivery && (!owner.FloorCurrent || owner.Floor == "" || (dm.Tenant == tenant && owner.Floor != dm.Floor)) {
 			add(area, "CLAIM_FLOOR_STALE", "")
 		}
 		if area == CommandDelivery && !owner.VerdictsCurrent {
@@ -108,19 +115,27 @@ func FloorVersion(f control.ClaimFloor) string {
 		"/" + strconv.FormatInt(f.CoverageEpoch, 10)
 }
 
-// AuthorizeReadinessEvidence admits only user-management's existing tenant:read
-// service token. The data-plane handler resolves the tenant from its request.
-func AuthorizeReadinessEvidence(ctx context.Context) (string, error) {
-	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
-		return "", err
-	}
+// AuthorizeReadinessEvidence requires a token signed for this tenant and pod by
+// user-management's local issuer. Shared-secret mint callers can choose a subject
+// but cannot stamp this binding, including when their mint is an older binary.
+func AuthorizeReadinessEvidence(ctx context.Context, area string) (string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || claims.Subject != "user-management" || auth.IsAgentOrigin(claims) {
+	if !ok {
+		return "", auth.ErrUnauthenticated
+	}
+	if _, scoped := auth.ScopeFromContext(ctx); scoped {
+		return "", auth.ErrScopeUnsupported
+	}
+	if claims.TokenType != auth.TokenTypeService || claims.Subject != auth.ReadinessCaller || auth.IsAgentOrigin(claims) {
 		return "", auth.ErrForbidden
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return "", core.ErrNoTenant
+	}
+	uid := os.Getenv("DC_POD_UID")
+	if claims.Readiness == nil || claims.Readiness.Tenant != tenant || claims.Readiness.Area != area || uid == "" || claims.Readiness.WriterUID != uid {
+		return "", auth.ErrForbidden
 	}
 	return tenant, nil
 }
@@ -170,7 +185,7 @@ func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool)
 func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardContract,
 	owner func(*gorm.DB, time.Time, *ReadinessEvidence) error,
 ) (ReadinessEvidence, error) {
-	out := ReadinessEvidence{Tenant: tenant, Paths: []string{}}
+	out := ReadinessProbe(tenant)
 	if routed, ok := core.TenantFromContext(ctx); !ok || tenant == "" || routed != tenant || core.IsSystemContext(ctx) {
 		return out, core.ErrNoTenant
 	}

@@ -174,7 +174,7 @@ func TestReadinessDocumentMatchesServedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, query := range []string{readinessQuery, legacyReadinessQuery} {
+	for _, query := range []string{readinessQuery, writerReadinessQuery, legacyReadinessQuery} {
 		if errs := schema.Validate(query); len(errs) != 0 {
 			t.Fatal(errs)
 		}

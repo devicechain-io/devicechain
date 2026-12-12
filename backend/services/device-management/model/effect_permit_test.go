@@ -345,3 +345,29 @@ func TestEffectPermitCanceledHandoffRecordsNonDelivery(t *testing.T) {
 	require.NotEmpty(t, attempt)
 	require.Equal(t, attempt, row.EvidenceRef)
 }
+
+func TestEffectPermitTransportDeadlineLeavesDeviceFenced(t *testing.T) {
+	store, ctx, lease := pendingPermitTestLease(t)
+	db := store.rdb.DB(ctx)
+	// The SQLite fixture uses the same partial exclusion as the deployed schema.
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX effect_permits_one_device
+		ON effect_permits (tenant_id, tenant_epoch, device_id) WHERE state IN ('reserved', 'exposed')`).Error)
+	err := store.handoff(ctx, lease, func(context.Context, string) error {
+		return context.DeadlineExceeded
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	var row effectPermit
+	require.NoError(t, permitReceipt(db, lease.Scope, lease.EffectID).Take(&row).Error)
+	require.Equal(t, permitExposed, row.State)
+	require.Equal(t, permitHandoffFinished, row.HandoffState)
+	require.Empty(t, row.EvidenceKind)
+	require.Empty(t, row.EvidenceRef)
+
+	next := permitRequest{Scope: lease.Scope, Device: lease.Device, EffectID: "next-effect",
+		Writer: "command", Point: "handoff", RequestHash: sha256.Sum256([]byte("next"))}
+	competing := testPermitReceipt(next, permitReserved)
+	require.ErrorContains(t, db.Create(&competing).Error, "UNIQUE constraint failed")
+	require.NoError(t, store.release(ctx, lease, permitEvidence{Kind: permitDeviceResult, Lease: lease, Reference: row.HandoffRef}))
+	require.NoError(t, db.Create(&competing).Error)
+}
