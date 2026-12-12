@@ -404,7 +404,9 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 }
 
 // Count line state, irrespective of the header's dispatch/evidence: aborted operations
-// can still be awaiting evidence. Only the candidate's remaining plans add new exposure.
+// can still be awaiting evidence. Only the candidate's remaining plans add new exposure, and
+// only for a kind that waits for a device's report: a facets.set line is settled by the server
+// in the same write that posts it (SERVER_APPLIED), so it never holds evidence open.
 //
 // Two counts, of disjoint sets (POSTED, and the candidate's PLANNED), each written so an index
 // answers it: the open lines are exactly the predicate of the partial index
@@ -418,6 +420,9 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'").
 		Count(&open).Error; err != nil {
 		return 0, err
+	}
+	if op.Kind == FleetKindFacetsSet {
+		return open, nil
 	}
 	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
 	return open + planned, err

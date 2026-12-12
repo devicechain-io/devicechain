@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,108 @@ func TestFacetBulkRefusesNULAtAdmission(t *testing.T) {
 	armed(t)
 	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "region", "STRING")
 	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("nul", "region", "STRING", "north\x00west", "d1"))
+}
+
+func TestFacetBulkRefusesNULKeyAtAdmission(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("nul-key", "reg\x00ion", "STRING", "north", "d1"))
+}
+
+// seedLegacyFacetFleet stores what a build before the stricter admission checks would have for
+// req: the header and digest from the digest's own normalization, without this build's checks.
+// ready=false stops after step one, as a call that died between the steps leaves it.
+func seedLegacyFacetFleet(t *testing.T, e *postEnv, req *FleetOperationCreateRequest, ready bool) *FleetOperation {
+	t.Helper()
+	intent, err := canonicalFleetFacetsSet(*req.FacetsSet)
+	require.NoError(t, err)
+	body, err := ledger.Canonical(intent)
+	require.NoError(t, err)
+	safety, err := normalizeFleetSafety(req.Safety)
+	require.NoError(t, err)
+	n := &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(body), tokens: req.DeviceTokens, safety: safety}
+	n.requestDigest, err = ledger.RequestDigest(ledger.RequestDigestInput{Kind: n.kind, Intent: intent, TargetTokens: n.tokens, Safety: safety})
+	require.NoError(t, err)
+	plan, err := buildFleetPlan(n, map[string]uint{e.dev.Token: e.dev.ID})
+	require.NoError(t, err)
+	tenant, _ := core.TenantFromContext(e.ctx)
+	op, err := e.api.fleetCreateStepOne(e.ctx, tenant, req, n, plan, "creator")
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchPlanning, op.Dispatch)
+	if ready {
+		op, err = e.api.fleetCreateStepTwo(e.ctx, tenant, op, plan, "creator")
+		require.NoError(t, err)
+	}
+	return op
+}
+
+// An exact retry of a request an earlier build admitted (a padded key it trimmed, a LONG
+// spelling it rounded) must find its operation, not be refused before the token lookup: after a
+// lost response it returns the operation, and after a call that died between the steps it
+// finishes the reservation. A different request under the token is still a CONFLICT.
+func TestFacetBulkReplaysRequestsAdmittedBeforeTheStricterChecks(t *testing.T) {
+	for _, ready := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ready=%t", ready), func(t *testing.T) {
+			e := facetFleetFixture(t)
+			declareFleetFacet(t, e, "score", "LONG")
+			raw := facetFleetRequest("legacy", " score ", "LONG", "9007199254740993.0", e.dev.Token)
+			_, err := e.api.PlanFleetOperation(e.ctx, raw)
+			requireFleetCode(t, err, FleetCodeInvalidRequest) // a NEW request like it is refused
+			op := seedLegacyFacetFleet(t, e, raw, ready)
+			replayed, err := e.api.CreateFleetOperation(e.ctx, raw, "creator")
+			require.NoError(t, err)
+			require.Equal(t, op.ID, replayed.ID)
+			require.Equal(t, FleetDispatchReady, replayed.Dispatch)
+			require.Equal(t, op.RequestDigest, replayed.RequestDigest)
+			var lines int64
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Count(&lines).Error)
+			require.EqualValues(t, 1, lines)
+			raw.FacetsSet.Value = "4"
+			_, err = e.api.CreateFleetOperation(e.ctx, raw, "creator")
+			requireFleetCode(t, err, FleetCodeConflict)
+		})
+	}
+}
+
+// A NUL an earlier build sealed into an operation can never be stored. Its line is refused,
+// terminally, instead of failing in the database on every attempt until the operation pauses.
+func TestFacetBulkRefusesSealedNULLineAtPost(t *testing.T) {
+	for name, intent := range map[string][2]string{"value": {"region", "north\x00west"}, "key": {"reg\x00ion", "north"}} {
+		t.Run(name, func(t *testing.T) {
+			p := facetFleetFixture(t)
+			declareFleetFacet(t, p, "region", "STRING")
+			req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
+			seedLegacyFacetFleet(t, p, req, true)
+			e := startFacetFleet(t, p, req)
+			capture := &captureAttr{}
+			e.api.DeviceAttributePublisher = capture
+			require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: FleetLineFacetInvalid}, e.post(t))
+			require.Empty(t, capture.events)
+			line := e.reload(t)
+			require.Equal(t, FleetPostingRefused, line.Posting)
+			var n int64
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("entity_id = ?", e.dev.ID).Count(&n).Error)
+			require.Zero(t, n)
+		})
+	}
+}
+
+// A facets.set line is settled by the server when it posts, so its plans add no open evidence:
+// a tenant at its evidence budget can still start one.
+func TestFacetBulkStartAddsNoEvidenceExposure(t *testing.T) {
+	restoreAdmissionBudgets(t)
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	// The fixture's own config.set operation is RUNNING, but another operation's PLANNED lines
+	// never count: only the candidate's plans are projected exposure.
+	fleetAdmissionBudgets.tenantEvidenceOpen = 0
+	fleetAdmissionBudgets.instanceEvidenceOpen = 0
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	require.Equal(t, FleetDispatchRunning, e.op.Dispatch)
+	open, err := fleetEvidenceOpenCount(e.api.RDB.DB(e.ctx), e.op)
+	require.NoError(t, err)
+	require.Zero(t, open)
 }
 
 func TestFacetBulkRefusesPaddedKeyEvenWhenBothKeysAreDeclared(t *testing.T) {

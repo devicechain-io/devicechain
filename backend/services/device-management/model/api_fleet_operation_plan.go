@@ -201,10 +201,19 @@ func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 		if req.FacetsSet == nil || req.ConfigSet != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
 		}
-		return normalizeFleetFacetsSet(*req.FacetsSet)
+		return canonicalFleetFacetsSet(*req.FacetsSet)
 	default:
 		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
 	}
+}
+
+// validateNew applies the admission rules that are stricter than the request digest. Create
+// calls it only when no operation holds the token yet; see validateNewFleetFacet.
+func (n *fleetNormalized) validateNew(req *FleetOperationCreateRequest) error {
+	if facet, ok := n.intent.(FleetFacetsSetIntent); ok {
+		return validateNewFleetFacet(*req.FacetsSet, facet)
+	}
+	return nil
 }
 
 func normalizeConfigSet(in *FleetConfigSetIntent) (FleetConfigSetIntent, error) {
@@ -294,6 +303,9 @@ func normalizeFleetSafety(in FleetSafetyRequest) (ledger.Safety, error) {
 func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreateRequest) (*FleetPlan, error) {
 	n, err := normalizeFleetRequest(req)
 	if err != nil {
+		return nil, err
+	}
+	if err := n.validateNew(req); err != nil {
 		return nil, err
 	}
 	return api.planNormalized(ctx, n)

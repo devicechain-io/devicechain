@@ -114,6 +114,9 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, err
 	}
 	if existing == nil {
+		if err := n.validateNew(req); err != nil {
+			return nil, err
+		}
 		if n.kind == FleetKindFacetsSet {
 			if err := api.fleetCheckOrphans(ctx); err != nil {
 				return nil, err
@@ -137,7 +140,8 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return existing, nil
 	}
 	// The earlier call died between the steps: plan again (the digest proves it is the same request)
-	// and finish.
+	// and finish. The admission rules newer than the digest are not applied: the request was
+	// admitted when the reservation was taken.
 	plan, err := api.planNormalized(ctx, n)
 	if err != nil {
 		return nil, err

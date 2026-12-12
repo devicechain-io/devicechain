@@ -26,34 +26,39 @@ const (
 	FleetLineFacetNotWritable = "FACET_NOT_WRITABLE"
 	FleetLineFacetTypeChanged = "FACET_TYPE_CHANGED"
 	FleetLineFacetUnchanged   = "FACET_UNCHANGED"
+	FleetLineFacetInvalid     = "FACET_VALUE_INVALID"
 )
 
-func normalizeFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
+// validateNewFleetFacet holds a NEW request to rules stricter than the ones its digest was built
+// under. It runs only after the replay probe has found no operation under the token: a build
+// before these rules sealed padded keys (trimmed) and lossy LONG spellings into digests, and an
+// exact retry of such a request must still find and finish its operation rather than be refused
+// before the lookup. canonical is the intent normalizeFleetRequest derived from in.
+func validateNewFleetFacet(in FleetFacetsSetIntent, canonical FleetFacetsSetIntent) error {
 	if in.Key != strings.TrimSpace(in.Key) {
-		return in, fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
+		return fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
+	}
+	if strings.ContainsRune(in.Key, 0) {
+		return fleetErr(FleetCodeInvalidRequest, "facet key must not contain NUL")
 	}
 	if strings.ContainsRune(in.Value, 0) {
-		return in, fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
-	}
-	normalized, err := canonicalFleetFacetsSet(in)
-	if err != nil {
-		return in, err
+		return fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
 	}
 	switch AttributeValueType(in.ValueType) {
 	case AttributeValueLong:
 		// The shared normalizer has a float fallback for integral spellings such as
 		// 3.0. Compare exactly before sealing its result into a bulk-change contract.
-		if !fleetLongMatches(in.Value, normalized.Value) {
-			return in, fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
+		if !fleetLongMatches(in.Value, canonical.Value) {
+			return fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
 		}
 	case AttributeValueJson:
 		// A subset of targets may carry this facet in their configuration. Validate
 		// their numeric range at admission and preserve the original attribute text.
-		if _, err := canonicalConfigurationValue(in.ValueType, in.ValueType, normalized.Value); err != nil {
-			return in, fleetErr(FleetCodeInvalidRequest, "facet JSON numbers must fit in finite double precision")
+		if _, err := canonicalConfigurationValue(in.ValueType, in.ValueType, canonical.Value); err != nil {
+			return fleetErr(FleetCodeInvalidRequest, "facet JSON numbers must fit in finite double precision")
 		}
 	}
-	return normalized, nil
+	return nil
 }
 
 func fleetLongMatches(raw, canonical string) bool {
@@ -64,7 +69,8 @@ func fleetLongMatches(raw, canonical string) bool {
 	return ok && exact.IsInt() && exact.Num().String() == canonical
 }
 
-// canonicalFleetFacetsSet also reads operations sealed before the admission checks above.
+// canonicalFleetFacetsSet is the digest's normalization, unchanged since the kind shipped, so it
+// also reads operations sealed before the admission checks above.
 func canonicalFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
 	in.Key = strings.TrimSpace(in.Key)
 	if in.Key == "" || len(in.Key) > MaxAttributeKeyBytes {
@@ -97,6 +103,12 @@ func fleetFacetsIntentFrom(raw string) (FleetFacetsSetIntent, error) {
 
 // Posting calls this under the same declaration lock as the facet import.
 func fleetFacetDeclarationOn(tx *gorm.DB, intent FleetFacetsSetIntent) (*fleetDecision, error) {
+	// Admission refuses a NUL now, but a build before that check could seal one. PostgreSQL
+	// cannot store it in text, so every attempt would fail the same way and the line would
+	// retry until the operation paused. Refuse the line instead: no retry can make it writable.
+	if strings.ContainsRune(intent.Key, 0) || strings.ContainsRune(intent.Value, 0) {
+		return &fleetDecision{FleetPostingRefused, FleetLineFacetInvalid, "the approved facet key or value contains NUL, which cannot be stored"}, nil
+	}
 	facet, err := writableFacetOn(tx, "device", intent.Key)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
