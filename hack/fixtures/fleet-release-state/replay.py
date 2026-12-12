@@ -69,12 +69,20 @@ def environment(work):
         "TF_IN_AUTOMATION": "1",
         "GOOGLE_OAUTH_ACCESS_TOKEN": TOKEN,
         "CHECKPOINT_DISABLE": "1",
+        **({"TF_LOG": os.environ["FLEET_REPLAY_TF_LOG"]} if os.environ.get("FLEET_REPLAY_TF_LOG") else {}),
     }
 
 
 def tofu(root, env, *args, output=None, plan=False):
     cmd = ["tofu", f"-chdir={root}", *args]
-    result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+    try:
+        result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+    except subprocess.TimeoutExpired as expired:
+        # Show what the stuck command was doing: its own partial output, last lines only.
+        for stream in (expired.stdout, expired.stderr):
+            if stream:
+                sys.stderr.buffer.write(b"\n".join(stream.splitlines()[-60:]) + b"\n")
+        raise
     if result.returncode not in ((0, 2) if plan else (0,)):
         sys.stderr.buffer.write(result.stdout)
         sys.stderr.buffer.write(result.stderr)
