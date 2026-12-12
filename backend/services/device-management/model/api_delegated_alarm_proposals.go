@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const delegatedAlarmAckV1 actiongate.Kind = "DELEGATED_ALARM_ACK_V1"
@@ -155,8 +156,7 @@ func (api *Api) PreviewDelegatedAlarmACK(ctx context.Context, req DelegatedAlarm
 	return api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 }
 
-// buildDelegatedAlarmPreview resolves the targets in a snapshot of their own. within is the
-// caller's open transaction, or nil; see delegatedAlarmSnapshot for how it is used.
+// A submit passes its ledger transaction for the check after LockCounters.
 func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegatedAlarmCaller, req DelegatedAlarmACKRequest, within *gorm.DB) (*DelegatedAlarmPreview, error) {
 	if len(req.AlarmTokens) == 0 || len(req.AlarmTokens) > MaxProposalAlarms {
 		return nil, fmt.Errorf("a delegated ACK names 1 to %d alarms", MaxProposalAlarms)
@@ -229,7 +229,7 @@ func (api *Api) visibleDelegatedAlarmTargets(ctx context.Context, caller delegat
 	if len(tokens) == 0 {
 		return visible, nil
 	}
-	err := api.delegatedAlarmSnapshot(ctx, within, func(tx *gorm.DB) error {
+	read := func(tx *gorm.DB) error {
 		for chunk := range slices.Chunk(tokens, rdb.MaxLookupKeys) {
 			if err := visibleDelegatedAlarmChunk(tx, ctx, caller, chunk, visible); err != nil {
 				return err
@@ -239,24 +239,23 @@ func (api *Api) visibleDelegatedAlarmTargets(ctx context.Context, caller delegat
 			}
 		}
 		return nil
-	})
+	}
+	var err error
+	if within != nil {
+		err = read(within)
+	} else {
+		err = delegatedAlarmSnapshot(api.RDB.DB(ctx), read)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return visible, nil
 }
 
-// delegatedAlarmSnapshot runs fn in one read snapshot: READ ONLY and REPEATABLE READ on
-// PostgreSQL, on a connection of its own even when the caller holds an open transaction, so
-// the snapshot starts now rather than when that transaction began. Elsewhere (the SQLite unit
-// tests, one connection, serialized) it runs in the caller's transaction when there is one.
-func (api *Api) delegatedAlarmSnapshot(ctx context.Context, within *gorm.DB, fn func(tx *gorm.DB) error) error {
-	db := api.RDB.DB(ctx)
+// delegatedAlarmSnapshot keeps all statements of a standalone read on one snapshot.
+func delegatedAlarmSnapshot(db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if db.Dialector.Name() == "postgres" {
 		return db.Transaction(fn, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	}
-	if within != nil {
-		return fn(within)
 	}
 	return db.Transaction(fn)
 }
@@ -274,39 +273,33 @@ func visibleDelegatedAlarmChunk(tx *gorm.DB, ctx context.Context, caller delegat
 	deviceClaims.ScopeAnchors = []string{stamp}
 	deviceCtx := auth.WithClaims(ctx, &deviceClaims)
 
-	alarms := make([]*Alarm, 0, len(tokens))
-	if err := rdb.FindByKeys(tx.WithContext(alarmCtx), &alarms, "token", tokens); err != nil {
+	// Submit fits in one lookup (MaxProposalAlarms <= rdb.MaxLookupKeys). Joining
+	// the scoped devices gives the alarm and its ownership one statement snapshot
+	// AFTER the counter lock wait, without borrowing a second connection. Build
+	// the subquery first so any refusal by its scope callbacks is returned.
+	devices := tx.WithContext(deviceCtx).Session(&gorm.Session{DryRun: true, Logger: logger.Discard}).
+		Select("id, tenant_id, token AS device_token").Find(&[]Device{})
+	if devices.Error != nil {
+		return devices.Error
+	}
+	var alarms []struct {
+		Alarm
+		DeviceToken string
+	}
+	query := tx.WithContext(alarmCtx).Model(&Alarm{}).
+		Select("alarms.id, alarms.token, alarms.originator_type, alarms.originator_id, alarms.raised_time, alarms.contributor_version, alarms.scope_anchors, d.device_token").
+		Joins("JOIN (?) AS d ON d.id = alarms.originator_id AND d.tenant_id = alarms.tenant_id", devices)
+	if err := rdb.FindByKeys(query, &alarms, "token", tokens); err != nil {
 		return err
 	}
-	stamped := make([]*Alarm, 0, len(alarms))
-	deviceIDs := make([]uint, 0, len(alarms))
 	for _, alarm := range alarms {
 		if alarm.OriginatorType != string(entity.TypeDevice) || alarm.RaisedTime.IsZero() ||
 			!slices.Contains(alarm.ScopeAnchors, stamp) {
 			continue
 		}
-		stamped = append(stamped, alarm)
-		deviceIDs = append(deviceIDs, alarm.OriginatorId)
-	}
-	if len(stamped) == 0 {
-		return nil
-	}
-	var devices []Device
-	if err := tx.WithContext(deviceCtx).Select("id", "token").Where("id IN ?", deviceIDs).Find(&devices).Error; err != nil {
-		return err
-	}
-	deviceTokens := make(map[uint]string, len(devices))
-	for _, device := range devices {
-		deviceTokens[device.ID] = device.Token
-	}
-	for _, alarm := range stamped {
-		deviceToken, owned := deviceTokens[alarm.OriginatorId]
-		if !owned {
-			continue
-		}
 		visible[alarm.Token] = delegatedAlarmTarget{
 			AlarmToken: alarm.Token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(), ContributorVersion: alarm.ContributorVersion,
-			DeviceToken: deviceToken, DeviceID: alarm.OriginatorId,
+			DeviceToken: alarm.DeviceToken, DeviceID: alarm.OriginatorId,
 		}
 	}
 	return nil
