@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Detección de capacidades para cambios masivos con instantáneas.** `bulkChangeSnapshotCapabilities` informa del protocolo de planificación, los tipos admitidos y los límites efectivos del servicio que responde. El inicio de cambios masivos con instantáneas sigue sin estar disponible.
+- **Detección de capacidades para cambios masivos con instantáneas.** `bulkChangeSnapshotCapabilities` informa del protocolo de planificación de instantáneas, los tipos admitidos y los límites efectivos del servicio que responde. El inicio de cambios masivos con instantáneas sigue sin estar disponible.
 
 ## zh-CN
 
