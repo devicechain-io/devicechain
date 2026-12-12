@@ -52,6 +52,8 @@ func TestMfaReauthenticationLeavesCodesUntouchedWhenSessionEnds(t *testing.T) {
 			const email, password = "pat@example.com", "pw-1"
 			e.createMember(t, email, password)
 			confirmed, totp := enrollForMfaSessionRace(t, e.m, email, password)
+			totpError := checks.WithLabelValues(string(credential.KindTotp), credential.OutcomeError)
+			require.Zero(t, testutil.ToFloat64(totpError))
 			id, err := e.store.IdentityByEmail(ctx, email)
 			require.NoError(t, err)
 			before, err := e.store.ActiveMfaFactorFor(ctx, id.ID)
@@ -78,6 +80,7 @@ func TestMfaReauthenticationLeavesCodesUntouchedWhenSessionEnds(t *testing.T) {
 			totpSuccess := testutil.ToFloat64(checks.WithLabelValues(string(credential.KindTotp), credential.OutcomeSuccess))
 			// Exactly one TOTP success: the enrolment's confirmation, never the stopped attempt.
 			require.EqualValues(t, 1, totpSuccess, "an attempt stopped by the ended sign-in was counted as a success")
+			require.EqualValues(t, 1, testutil.ToFloat64(totpError), "the unevaluated attempt must be counted once as an error")
 			after, err := e.store.ActiveMfaFactorFor(ctx, id.ID)
 			require.NoError(t, err)
 			require.Equal(t, before.LastStep, after.LastStep, "the stale sign-in spent a TOTP step")
