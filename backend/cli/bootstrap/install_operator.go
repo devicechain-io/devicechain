@@ -88,6 +88,13 @@ func claimForInstall(ctx context.Context, st *State) error {
 // Pipeline.Run documents the same limitation for the same reason.
 func stillHoldsTheCluster(ctx context.Context, st *State, before string) error {
 	if st.Claim == nil {
+		// 🔴 A NIL CLAIM PASSES ON PURPOSE, AND ONLY BECAUSE THE ENTRIES REFUSE TO GET HERE WITHOUT
+		// ONE. A real install takes the lock before its first write (ClaimCluster returns an error,
+		// never a nil claim) and a real upgrade refuses to run without one (takeUpgradeClaim);
+		// the only runs that reach a fence holding none are a rehearsal, which writes nothing, and
+		// the in-process tests that drive a single step. Making the fence itself fail closed would
+		// leave every such step untestable without a live lease, so the guarantee lives at the two
+		// entries instead.
 		return nil
 	}
 	if err := st.Claim.ConfirmHeld(ctx); err != nil {

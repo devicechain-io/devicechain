@@ -1709,6 +1709,10 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 				"admission webhook was unreachable, and it did not recover: %w (original apply error: %v)",
 				st.Instance, werr, err)
 		}
+		// 🔴 THE ADMISSION WAIT CAN TAKE MINUTES; the re-plan and the second apply are writes.
+		if ferr := stillHoldsTheCluster(ctx, st, "re-planning and re-applying the instance infrastructure"); ferr != nil {
+			return ferr
+		}
 		again, perr := planGated(ctx, p.tf, p.rootdir, p.vars, p.instance)
 		if perr != nil {
 			return fmt.Errorf("%w (the apply that triggered the re-plan failed with: %v)", perr, err)

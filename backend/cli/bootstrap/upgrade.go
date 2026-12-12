@@ -921,6 +921,11 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	// resourceVersion. The write must use the same read that passes the plan check.
 	var wrote bool
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		// 🔴 EVERY ATTEMPT ASKS THE LOCK AGAIN: a conflict is another writer, and the back-off
+		// between attempts is time in which this run can have lost the lock.
+		if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
+			return err
+		}
 		var err error
 		wrote, err = recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
 		return err

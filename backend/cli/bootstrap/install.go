@@ -339,6 +339,11 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 			return fmt.Errorf("settling the Alertmanager's routing: %w", err)
 		}
 	}
+	// 🔴 THE ALERT-ROUTING WRITE ABOVE IS A WRITE TOO: ask again before the record that tells the
+	// next run an apply is under way, which a run that lost the lock must not stamp.
+	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
+		return err
+	}
 	// 🔴 THE STORAGE-FLIP RECEIPT IS ASKED AGAIN against the CRD as it is NOW, just before
 	// the install is recorded as applying and the CRD apply that would flip it.
 	// connectAndRefuse judged the CRD minutes ago (credential settling and an image build sit
