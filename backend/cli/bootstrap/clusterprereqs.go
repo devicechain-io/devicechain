@@ -125,7 +125,11 @@ func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []stri
 	// release this apply is waiting on — see withBarmanCertHealer.
 	healed := barmanHealingApplier{tf: tf, kubeContext: st.KubeContext, namespace: cnpgNamespaceOf(rootdir)}
 	if err := applyWithCNPGAdmissionRetry(ctx, healed, opts, "tofu apply (cluster prerequisites)", func(ctx context.Context) error {
-		return waitForCNPGAdmission(ctx, st.KubeContext, cnpgAdmissionTimeout)
+		if err := waitForCNPGAdmission(ctx, st.KubeContext, cnpgAdmissionTimeout); err != nil {
+			return err
+		}
+		// 🔴 THE RETRY IS A SECOND APPLY AFTER A WAIT; ask the lock again before it.
+		return stillHoldsTheCluster(ctx, st, "retrying the cluster prerequisites")
 	}); err != nil {
 		return InstallOutputs{}, err
 	}
