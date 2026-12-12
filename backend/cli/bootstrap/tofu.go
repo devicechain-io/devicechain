@@ -109,9 +109,8 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 			return err
 		}
 	}
-	// The certificate just placed is published on the declaration so the operator can
-	// report its expiry (the other call site is the upgrade's renewal step).
-	if err := publishBrokerCertificateExpiry(ctx, typed, dyn, st); err != nil {
+	// Record the initial certificate for the operator before creating the broker.
+	if err := publishBrokerExpiryFromSecret(ctx, typed, dyn, st, false); err != nil {
 		return err
 	}
 	// Where the cluster's alerts go, so the operator can report AlertsRouted.

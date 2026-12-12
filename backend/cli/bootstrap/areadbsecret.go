@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -248,6 +249,10 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 			continue
 		}
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
+		if err := stillHoldsTheCluster(ctx, st, "restarting "+area+" after the failed release"); err != nil {
+			releaseErr = errors.Join(releaseErr, err)
+			break
+		}
 		_, err := typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
 		switch {
 		case apierrors.IsNotFound(err):

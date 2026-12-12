@@ -22,16 +22,14 @@ import (
 // certificate and its authority expire, so the operator can report on them without
 // being given access to Secrets (see dcv1beta1.AnnotationBrokerCertificateNotAfter).
 //
-// Callers publish only once the broker serves the Secret's certificate (Upgrade orders
-// it after the restart wait).
-//
-// 🔴 IT PUBLISHES WHAT THE SECRET HOLDS NOW, NOT WHAT THE CALLER MEANT TO WRITE. Both
-// callers (the bootstrap, right after it places the material, and the upgrade, right
-// after the renewal step) call this once the Secret is settled, and reading it back
-// makes the published date the date of the certificate the broker will load whatever
-// path got it there: re-issued, left alone because it is still in date, or unrenewable
-// because the authority was discarded. The last two matter: an instance that predates
-// this publication, and an upgrade that renews nothing, would otherwise never publish.
+// On upgrade, verify the served expiry even when renewal left the Secret alone. A
+// previous run may have written the Secret and stopped before restarting the broker.
+func publishBrokerCertificateExpiry(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State) error {
+	return publishBrokerExpiryFromSecret(ctx, typed, dyn, st, true)
+}
+
+// publishBrokerExpiryFromSecret records the initial certificate during bootstrap,
+// before the broker is created. Upgrades verify the same Secret snapshot they publish.
 //
 // A missing Secret (an instance that predates dcctl owning the certificate) or a
 // missing declaration publishes nothing and is not an error: there is nothing true to
@@ -40,8 +38,9 @@ import (
 // The write is a merge patch of the two annotations, for the reason setInstancePhase
 // gives: the operator writes this object's status concurrently, and a compare-and-swap
 // of the whole object would let a status update abort a bootstrap.
-func publishBrokerCertificateExpiry(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State) error {
-	secret, err := typed.CoreV1().Secrets(InstanceNamespace(st.Instance)).Get(ctx, natsReleaseName+"-tls", metav1.GetOptions{})
+func publishBrokerExpiryFromSecret(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State, verifyServed bool) error {
+	ns := InstanceNamespace(st.Instance)
+	secret, err := typed.CoreV1().Secrets(ns).Get(ctx, natsReleaseName+"-tls", metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -51,6 +50,15 @@ func publishBrokerCertificateExpiry(ctx context.Context, typed kubernetes.Interf
 	leaf, err := parseFirstCertificate(string(secret.Data["tls.crt"]))
 	if err != nil {
 		return fmt.Errorf("reading the broker's certificate to publish its expiry: %w", err)
+	}
+	if verifyServed {
+		if err := waitForBrokersToServe(ctx, typed, ns, leaf.NotAfter); err != nil {
+			return fmt.Errorf("verifying the served broker certificate before publishing its expiry: %w. If the brokers still serve the old certificate, "+
+				"restart them with `kubectl -n %s rollout restart statefulset/%s` and re-run the upgrade", err, ns, natsStatefulSetName)
+		}
+		if err := stillHoldsTheCluster(ctx, st, "publishing the verified broker certificate expiry"); err != nil {
+			return err
+		}
 	}
 	annotations := map[string]string{
 		dcv1beta1.AnnotationBrokerCertificateNotAfter: leaf.NotAfter.UTC().Format(time.RFC3339),

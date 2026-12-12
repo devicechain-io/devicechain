@@ -4,11 +4,14 @@
 package bootstrap
 
 import (
+	"context"
 	"go/ast"
+	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
@@ -20,7 +23,7 @@ func TestPublishedExpiryIsTheCertificateInTheSecret(t *testing.T) {
 	c, st := anInstanceWithBrokerMaterialMintedAt(t, minted, 1)
 	dyn := declarationClient(declaredInstance(t, testInstance, nil))
 
-	if err := publishBrokerCertificateExpiry(t.Context(), c, dyn, st); err != nil {
+	if err := publishBrokerExpiryFromSecret(t.Context(), c, dyn, st, false); err != nil {
 		t.Fatal(err)
 	}
 	got := readBack(t, dyn, testInstance)
@@ -65,6 +68,58 @@ func TestARenewalMovesThePublishedExpiry(t *testing.T) {
 	}
 	if !a.After(b.Add(300 * 24 * time.Hour)) {
 		t.Errorf("published expiry went %s -> %s; a renewal should move it about a year on", before, after)
+	}
+}
+
+func TestRerunWithholdsBrokerExpiryAfterASkippedRestart(t *testing.T) {
+	ctx := t.Context()
+	c, st := anInstanceWithBrokerMaterialMintedAt(t, time.Now().UTC().Add(-340*24*time.Hour), 3)
+	dyn := declarationClient(declaredInstance(t, testInstance, nil))
+	oldExpiry := brokerLeaf(t, c).NotAfter
+	if err := publishBrokerCertificateExpiry(ctx, c, dyn, st); err != nil {
+		t.Fatal(err)
+	}
+
+	// The previous run wrote the new leaf while the StatefulSet was absent and skipped the restart.
+	ns := InstanceNamespace(st.Instance)
+	sets := c.AppsV1().StatefulSets(ns)
+	sts, err := sets.Get(ctx, natsStatefulSetName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sets.Delete(ctx, sts.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if restarted, err := renewBrokerCertificate(ctx, c, st); err != nil || restarted || statefulSetPatched(c) {
+		t.Fatalf("previous renewal restarted or failed: restarted=%t, err=%v", restarted, err)
+	}
+	settleStringDataLikeAnAPIServer(t, c)
+	newExpiry := brokerLeaf(t, c).NotAfter
+	if !newExpiry.After(oldExpiry) {
+		t.Fatal("previous renewal did not write a fresh leaf")
+	}
+	if _, err := sets.Create(ctx, sts, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One of the old pods still serves the old leaf even though the other two have switched.
+	stalePod := sts.Name + "-2"
+	brokerHotRenewTimeout = 20 * time.Millisecond
+	brokerServedNotAfter = func(_ context.Context, _ kubernetes.Interface, _, pod string) (time.Time, error) {
+		if pod == stalePod {
+			return oldExpiry, nil
+		}
+		return newExpiry, nil
+	}
+	if restarted, err := renewBrokerCertificate(ctx, c, st); err != nil || restarted {
+		t.Fatalf("rerun should skip reissuance for a fresh leaf: restarted=%t, err=%v", restarted, err)
+	}
+	err = publishBrokerCertificateExpiry(ctx, c, dyn, st)
+	if got := readBack(t, dyn, testInstance).Annotations[dcv1beta1.AnnotationBrokerCertificateNotAfter]; got != oldExpiry.Format(time.RFC3339) {
+		t.Fatalf("rerun published unverified expiry %q, want the previous expiry %s", got, oldExpiry.Format(time.RFC3339))
+	}
+	if err == nil || !strings.Contains(err.Error(), stalePod) {
+		t.Fatalf("want an expiry verification error naming %s, got %v", stalePod, err)
 	}
 }
 
