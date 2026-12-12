@@ -829,6 +829,26 @@ func helmValues(st *State) map[string]interface{} {
 		mergeFunctionalArea(vals, "sparkplug-ingest", sparkplugProvisioning(st.Instance, st.SparkplugSources))
 	}
 
+	for name, pin := range st.releaseImagePins {
+		switch name {
+		case brokerImageName:
+			// OpenTofu owns the broker image.
+		case brokerAdminImageName:
+			mergeOverlay(vals, map[string]interface{}{"brokerAdmin": map[string]interface{}{
+				"image": pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+			}})
+		case "frontend":
+			vals["frontend"] = map[string]interface{}{"image": map[string]interface{}{
+				"repository": st.ImageRegistry + "/" + pin.Repository,
+				"tag":        st.ImageVersion + "@" + pin.Digest,
+			}}
+		default:
+			mergeFunctionalArea(vals, name, map[string]interface{}{
+				"image": pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+			})
+		}
+	}
+
 	// The size preset sits BELOW everything above (size.go, precedence layer 2): it is merged
 	// as the base and what dcctl computed is merged over it, so an HA replica count or the
 	// envelope switch beats a preset and the --values overlay (authoringValues) beats both. Base

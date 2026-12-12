@@ -14,11 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devicechain-io/dcctl/operator"
-
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/fatih/color"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -125,6 +124,15 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := ValidateRelationalStoreWAL(opts.RelationalStoreMaxWALMiB); err != nil {
 		return err
 	}
+	pins, err := releaseIndexImages(opts.ImageRegistry, opts.ImageVersion, opts.BuildImages)
+	if err != nil {
+		return err
+	}
+	if pins != nil {
+		if _, err := requireReleaseIndex(pins, operator.ImageName); err != nil {
+			return err
+		}
+	}
 	run := runFrom(ctx)
 	opts.CreateCluster = true
 	run.enter(installflow.StepInstallCluster)
@@ -134,6 +142,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 
 	st := installState(binding, provider.Name(), opts)
+	st.releaseImagePins = pins
 	settings := installSettingsFor(st)
 
 	// 🔴 CHECKED BEFORE THE FIRST LINE IS PRINTED, INCLUDING UNDER --dry-run. The

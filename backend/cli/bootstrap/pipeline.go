@@ -13,6 +13,7 @@ import (
 	"github.com/fatih/color"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 )
 
 // DefaultImageRegistry is where published images live.
@@ -103,9 +104,10 @@ type State struct {
 	// Image source. By default the pipeline pulls published images
 	// (ImageRegistry/<area>:ImageVersion); BuildImages flips to the developer
 	// path of building from source into a local registry.
-	ImageRegistry string
-	ImageVersion  string
-	BuildImages   bool
+	ImageRegistry    string
+	ImageVersion     string
+	BuildImages      bool
+	releaseImagePins map[string]releasemanifest.Artifact
 	// IngressHost is the host the instance ingress is exposed on; NoTLS serves
 	// plain HTTP instead of a self-signed cert. See Options for the UX rationale.
 	IngressHost string

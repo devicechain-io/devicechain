@@ -1,0 +1,290 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dcctl/operator"
+	"github.com/devicechain-io/dcctl/releasemanifest"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func pinTestDigest(value string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
+}
+
+func pinTestChild(version, name, arch string) string {
+	return pinTestDigest(version + "/" + name + "/" + arch)
+}
+
+func pinTestManifest(version string, names ...string) releasemanifest.Manifest {
+	m := releasemanifest.Manifest{
+		Schema: releasemanifest.IndexSchema, Release: version, Registry: DefaultImageRegistry,
+		Artifacts: []releasemanifest.Artifact{{
+			Name: "chart", Kind: releasemanifest.KindChart, Repository: "charts/devicechain", Digest: pinTestDigest("chart"),
+		}},
+	}
+	for _, name := range names {
+		index := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"platform":{"os":"linux","architecture":"amd64"}},
+{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"platform":{"os":"linux","architecture":"arm64","variant":"v8"}}]}`,
+			pinTestChild(version, name, "amd64"), pinTestChild(version, name, "arm64"))
+		m.Artifacts = append(m.Artifacts, releasemanifest.Artifact{
+			Name: name, Kind: releasemanifest.KindImage, Repository: name, Digest: pinTestDigest(index), Index: []byte(index),
+		})
+	}
+	return m
+}
+
+func setPinTestStamp(t *testing.T, release, stamp string) {
+	t.Helper()
+	oldVersion, oldStamp := DefaultImageVersion, DefaultReleaseManifest
+	t.Cleanup(func() { DefaultImageVersion, DefaultReleaseManifest = oldVersion, oldStamp })
+	DefaultImageVersion, DefaultReleaseManifest = release, stamp
+}
+
+func stampPinTestManifest(t *testing.T, m releasemanifest.Manifest) {
+	t.Helper()
+	stamp, err := releasemanifest.Encode(m)
+	require.NoError(t, err)
+	setPinTestStamp(t, m.Release, stamp)
+}
+
+func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
+	const version = "v1.18.1"
+	const profile = "full"
+	areas, err := functionalarea.ResolveProfileAreas(profile, nil)
+	require.NoError(t, err)
+	m := pinTestManifest(version, append([]string{operator.ImageName, brokerImageName, brokerAdminImageName, "frontend"}, areas...)...)
+	// Exercise repositories from the record, with the version still in the workload reference.
+	for i := range m.Artifacts {
+		if m.Artifacts[i].Kind == releasemanifest.KindImage {
+			m.Artifacts[i].Repository = "release/" + m.Artifacts[i].Name
+		}
+	}
+	stampPinTestManifest(t, m)
+	images := releaseImageArtifacts(m)
+
+	st, _ := loginState(t)
+	st.Instance = "acme"
+	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	inst := atVersion(t, DefaultImageRegistry, "v1.18.0")
+	inst.Spec.Profile = profile
+	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{ImageVersion: version}}))
+
+	wantRef := func(name string) string {
+		artifact := images[name]
+		return DefaultImageRegistry + "/" + artifact.Repository + ":" + version + "@" + artifact.Digest
+	}
+	seen := make(map[string]bool)
+	migrationSeen := false
+	for _, doc := range renderChartDocsAndHooks(t, shippedChart(t), helmValues(st)) {
+		if doc["kind"] != "Deployment" && doc["kind"] != "Job" {
+			continue
+		}
+		name, _ := lookupPath(doc, splitPath("metadata.name"))
+		raw, ok := lookupPath(doc, splitPath("spec.template.spec.containers"))
+		if !ok {
+			continue
+		}
+		for _, item := range raw.([]interface{}) {
+			container := item.(map[string]interface{})
+			imageName := container["name"].(string)
+			if name == brokerAdminJobName(st.Instance) {
+				imageName = brokerAdminImageName
+			}
+			component, _ := lookupPath(doc, []string{"metadata", "labels", "devicechain.io/component"})
+			if component == "area-migrate" && imageName == "migrate" {
+				area, ok := lookupPath(doc, []string{"metadata", "labels", "devicechain.io/area"})
+				require.True(t, ok, "migration Job has no area label")
+				imageName = area.(string)
+				migrationSeen = true
+			}
+			if _, ok := images[imageName]; ok {
+				require.Equal(t, wantRef(imageName), container["image"], "%s", name)
+				seen[imageName] = true
+			}
+		}
+	}
+	for _, name := range append([]string{"frontend", brokerAdminImageName}, areas...) {
+		require.True(t, seen[name], "missing rendered workload for %s", name)
+	}
+	require.True(t, migrationSeen, "no area migration Job rendered")
+	require.Contains(t, infraVars(st), "nats_server_image_repository="+DefaultImageRegistry+"/"+images[brokerImageName].Repository)
+	require.Contains(t, infraVars(st), "nats_server_image_digest="+images[brokerImageName].Digest)
+
+	pins, err := releaseIndexImages(DefaultImageRegistry, version, false)
+	require.NoError(t, err)
+	operatorRef := operatorImageRef(&State{
+		ImageRegistry: DefaultImageRegistry, ImageVersion: version, releaseImagePins: pins,
+	})
+	require.Equal(t, wantRef(operator.ImageName), operatorRef)
+	renderedOperator, err := operator.Render(operatorRef)
+	require.NoError(t, err)
+	require.Contains(t, string(renderedOperator), wantRef(operator.ImageName))
+	for _, source := range []State{
+		{ImageRegistry: "registry.example/mirror", ImageVersion: version},
+		{ImageRegistry: DefaultImageRegistry, ImageVersion: "v1.18.0"},
+		{ImageRegistry: DefaultImageRegistry, ImageVersion: version, BuildImages: true},
+	} {
+		pins, err := releaseIndexImages(source.ImageRegistry, source.ImageVersion, source.BuildImages)
+		require.NoError(t, err)
+		require.Nil(t, pins, "explicit source received the release pins")
+	}
+}
+
+func TestSchemaOneImageResolutionFixture(t *testing.T) {
+	const version = "v1.18.1"
+	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	const fixture = `{"schema":1,"release":"v1.18.1","registry":"ghcr.io/devicechain-io","artifacts":[{"name":"chart","kind":"chart","repository":"charts/devicechain","digest":"` + digest + `"},{"name":"operator","kind":"image","repository":"operator","digest":"` + digest + `"}]}`
+	setPinTestStamp(t, version, base64.RawURLEncoding.EncodeToString([]byte(fixture)))
+	oldBroker := DefaultBrokerImageDigest
+	t.Cleanup(func() { DefaultBrokerImageDigest = oldBroker })
+	DefaultBrokerImageDigest = digest
+
+	st := &State{Instance: "acme", Profile: "default", ImageRegistry: DefaultImageRegistry, ImageVersion: version}
+	pins, err := releaseIndexImages(st.ImageRegistry, st.ImageVersion, false)
+	require.NoError(t, err)
+	require.Nil(t, pins)
+	require.NoError(t, st.ResolveInstanceImagePins())
+	require.Equal(t, DefaultImageRegistry+"/operator:"+version, operatorImageRef(st))
+	vals := helmValues(st)
+	require.Equal(t, map[string]interface{}{"registry": DefaultImageRegistry, "tag": version}, vals["image"])
+	require.NotContains(t, vals, "frontend")
+	require.NotContains(t, vals, "brokerAdmin")
+	require.Contains(t, brokerImageVars(st), "nats_server_image_digest="+digest)
+}
+
+func TestInstallRefusesUnusableReleaseIndexBeforeCluster(t *testing.T) {
+	const version = "v1.18.1"
+	opts := InstallOptions{Options: Options{ImageVersion: version, ImageRegistry: DefaultImageRegistry}}
+	provider := &fakeProvider{ensureErr: errors.New("cluster was touched")}
+
+	t.Run("missing operator pin", func(t *testing.T) {
+		stampPinTestManifest(t, pinTestManifest(version, "frontend"))
+		require.ErrorContains(t, Install(t.Context(), provider, opts), `required multi-platform index digest for image "operator"`)
+	})
+	t.Run("manifest digest is the child", func(t *testing.T) {
+		m := pinTestManifest(version, "operator")
+		m.Artifacts[1].Digest = pinTestChild(version, "operator", "amd64")
+		raw, err := json.Marshal(m)
+		require.NoError(t, err)
+		setPinTestStamp(t, version, base64.RawURLEncoding.EncodeToString(raw))
+		err = Install(t.Context(), provider, opts)
+		require.ErrorContains(t, err, `artifact "operator": the index read back is`)
+		require.ErrorContains(t, err, m.Artifacts[1].Digest)
+	})
+	t.Run("version selects a child", func(t *testing.T) {
+		stampPinTestManifest(t, pinTestManifest(version, "operator"))
+		input := opts
+		input.ImageVersion += "@" + pinTestChild(version, "operator", "amd64")
+		require.ErrorContains(t, Install(t.Context(), provider, input), "requires a multi-platform index digest")
+	})
+}
+
+func TestUpgradeRefusesMissingReleaseIndex(t *testing.T) {
+	const version = "v1.18.1"
+	stampPinTestManifest(t, pinTestManifest(version, brokerImageName, brokerAdminImageName, "frontend"))
+	st := upgradingTo("", "")
+	inst := atVersion(t, DefaultImageRegistry, "v1.18.0")
+	inst.Spec.Profile = "default"
+	require.ErrorContains(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{ImageVersion: version}}),
+		"missing the required multi-platform index digest for image")
+}
+
+func TestBridgeEntryChecksIndexPinsAndNodeChildren(t *testing.T) {
+	const version = "v1.18.1"
+	for _, tc := range []struct {
+		name, want string
+		edit       func(deployment *appsv1.Deployment, pod *corev1.Pod, artifact releasemanifest.Artifact)
+	}{
+		{name: "approved mixed-platform rollout"},
+		{name: "deployment pinned to child", want: "must pin an approved multi-platform index digest", edit: func(d *appsv1.Deployment, _ *corev1.Pod, a releasemanifest.Artifact) {
+			d.Spec.Template.Spec.Containers[0].Image = DefaultImageRegistry + "/" + a.Repository + ":" + version + "@" + pinTestChild(version, a.Name, "amd64")
+		}},
+		{name: "pod pinned to child", want: "must pin an approved multi-platform index digest", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+			p.Spec.Containers[0].Image = DefaultImageRegistry + "/" + a.Repository + ":" + version + "@" + pinTestChild(version, a.Name, "amd64")
+		}},
+		{name: "tag only", want: "must pin an approved multi-platform index digest", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+			p.Spec.Containers[0].Image = DefaultImageRegistry + "/" + a.Repository + ":" + version
+		}},
+		{name: "unapproved mirror", want: "must pin an approved multi-platform index digest", edit: func(_ *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
+			p.Spec.Containers[0].Image = strings.Replace(p.Spec.Containers[0].Image, DefaultImageRegistry, "registry.example/mirror", 1)
+		}},
+		{name: "child for other architecture", want: "for node platform linux/amd64", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+			p.Status.ContainerStatuses[0].ImageID = a.Repository + "@" + pinTestChild(version, a.Name, "arm64")
+		}},
+		{name: "index alone at runtime", want: "expected index child", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+			p.Status.ContainerStatuses[0].ImageID = a.Repository + "@" + a.Digest
+		}},
+		{name: "unknown node platform", want: "has no child for node platform", edit: func(_ *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
+			p.Spec.NodeName = "other"
+		}},
+		{name: "unreadable node", want: "cannot read node", edit: func(_ *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
+			p.Spec.NodeName = "missing"
+		}},
+		{name: "unscheduled pod", want: "has no node", edit: func(_ *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
+			p.Spec.NodeName = ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dyn, typed, st, ns, areas := bridgeEntryFixture(t, version, bridgeTestCRD())
+			m := pinTestManifest(version, areas...)
+			stamp, err := releasemanifest.Encode(m)
+			require.NoError(t, err)
+			ApprovedBridgeRelease = version + ":" + stamp
+			for node, arch := range map[string]string{"amd": "amd64", "arm": "arm64", "other": "s390x"} {
+				_, err := typed.CoreV1().Nodes().Create(t.Context(), &corev1.Node{
+					ObjectMeta: metav1.ObjectMeta{Name: node},
+					Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: arch}},
+				}, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			for i, artifact := range m.Images() {
+				node, arch := "amd", "amd64"
+				if i%2 == 1 {
+					node, arch = "arm", "arm64"
+				}
+				pod := bridgeTestPod(artifact.Name, version, pinTestChild(version, artifact.Name, arch))
+				pod.Spec.NodeName = node
+				pod.Spec.Containers[0].Image = DefaultImageRegistry + "/" + artifact.Repository + ":" + version + "@" + artifact.Digest
+				deployment := &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: artifact.Name, Namespace: pod.Namespace, Labels: pod.Labels},
+					Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{Name: artifact.Name, Image: pod.Spec.Containers[0].Image}},
+					}}},
+					Status: appsv1.DeploymentStatus{UpdatedReplicas: 1},
+				}
+				if i == 0 && tc.edit != nil {
+					tc.edit(deployment, pod, artifact)
+				}
+				_, err := typed.CoreV1().Pods(pod.Namespace).Update(t.Context(), pod, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				_, err = typed.AppsV1().Deployments(deployment.Namespace).Create(t.Context(), deployment, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			typed.ClearActions()
+			attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+			if tc.want == "" {
+				require.NoError(t, err)
+				require.NotNil(t, attempt)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+				require.Nil(t, attempt)
+			}
+			assertV2EntryReadOnly(t, typed.Actions())
+		})
+	}
+}

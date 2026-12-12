@@ -52,12 +52,18 @@ func brokerImageVars(st *State) []string {
 	if st.ImageRegistry == "" || st.ImageVersion == "" {
 		return nil
 	}
+	repository, digest := brokerImageName, ""
+	if pin, ok := st.releaseImagePins[brokerImageName]; ok {
+		repository, digest = pin.Repository, pin.Digest
+	} else {
+		digest = brokerImageDigest(st)
+	}
 	vars := []string{
-		"nats_server_image_repository=" + st.ImageRegistry + "/" + brokerImageName,
+		"nats_server_image_repository=" + st.ImageRegistry + "/" + repository,
 		"nats_server_image_tag=" + st.ImageVersion,
 	}
-	if d := brokerImageDigest(st); d != "" {
-		vars = append(vars, "nats_server_image_digest="+d)
+	if digest != "" {
+		vars = append(vars, "nats_server_image_digest="+digest)
 	}
 	return vars
 }
