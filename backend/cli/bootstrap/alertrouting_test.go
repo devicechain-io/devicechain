@@ -31,6 +31,11 @@ const (
 // stackClient is a dynamic client holding the declarations a test puts in it and, when
 // configSecret is not empty, the monitoring stack's Alertmanager told to read that Secret.
 func stackClient(configSecret string, objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	for _, obj := range objs {
+		if inst, ok := obj.(*unstructured.Unstructured); ok && inst.GetResourceVersion() == "" {
+			inst.SetResourceVersion("1")
+		}
+	}
 	if configSecret != "" || configSecret == "-" {
 		am := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "monitoring.coreos.com/v1", "kind": "Alertmanager",
@@ -257,6 +262,19 @@ receivers:
 	}
 }
 
+// The simple fake does not model the API server's resourceVersion on creation.
+func alertSecretClient() *fake.Clientset {
+	c := fake.NewSimpleClientset()
+	c.PrependReactor("get", "secrets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		obj, err := c.Tracker().Get(a.GetResource(), a.GetNamespace(), a.(clienttesting.GetAction).GetName())
+		if err == nil && obj.(*corev1.Secret).ResourceVersion == "" {
+			obj.(*corev1.Secret).ResourceVersion = "1"
+		}
+		return true, obj, err
+	})
+	return c
+}
+
 func getAlertSecret(t *testing.T, c *fake.Clientset) *corev1.Secret {
 	t.Helper()
 	s, err := c.CoreV1().Secrets(monitoringNamespace).Get(context.Background(), alertConfigSecretName, metav1.GetOptions{})
@@ -268,9 +286,9 @@ func getAlertSecret(t *testing.T, c *fake.Clientset) *corev1.Secret {
 
 func TestInstallWritesTheDefaultWhenNoFlagIsGivenAndKeepsAnExistingRouting(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewSimpleClientset()
+	c := alertSecretClient()
 
-	routing, err := settleAlertRouting(ctx, c, AlertRoutingRequest{})
+	routing, err := settleAlertRouting(ctx, c, &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,11 +300,11 @@ func TestInstallWritesTheDefaultWhenNoFlagIsGivenAndKeepsAnExistingRouting(t *te
 		t.Fatalf("annotation = %q, want none", got)
 	}
 
-	if _, err := settleAlertRouting(ctx, c, AlertRoutingRequest{Webhook: testWebhook, WatchdogWebhook: testWatchdog}); err != nil {
+	if _, err := settleAlertRouting(ctx, c, &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook, WatchdogWebhook: testWatchdog}}); err != nil {
 		t.Fatal(err)
 	}
 	// 🔴 A re-run of install for another reason must not undo the routing.
-	routing, err = settleAlertRouting(ctx, c, AlertRoutingRequest{})
+	routing, err = settleAlertRouting(ctx, c, &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,11 +318,11 @@ func TestInstallWritesTheDefaultWhenNoFlagIsGivenAndKeepsAnExistingRouting(t *te
 
 func TestARequestReplacesTheRoutingAndClearRemovesIt(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewSimpleClientset()
-	if _, err := settleAlertRouting(ctx, c, AlertRoutingRequest{Webhook: testWebhook}); err != nil {
+	c := alertSecretClient()
+	if _, err := settleAlertRouting(ctx, c, &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook}}); err != nil {
 		t.Fatal(err)
 	}
-	routing, err := settleAlertRouting(ctx, c, emailRequest())
+	routing, err := settleAlertRouting(ctx, c, &State{AlertRouting: emailRequest()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +330,7 @@ func TestARequestReplacesTheRoutingAndClearRemovesIt(t *testing.T) {
 	if routing.Format() != "email" || strings.Contains(cfg, testWebhook) {
 		t.Fatalf("naming email left the old webhook behind: %q\n%s", routing.Format(), cfg)
 	}
-	routing, err = settleAlertRouting(ctx, c, AlertRoutingRequest{Clear: true})
+	routing, err = settleAlertRouting(ctx, c, &State{AlertRouting: AlertRoutingRequest{Clear: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +345,8 @@ func TestThePublishedSummaryCarriesNoCredential(t *testing.T) {
 	req := emailRequest()
 	req.Webhook = testWebhook
 	req.WatchdogWebhook = testWatchdog
-	c := fake.NewSimpleClientset()
-	if _, err := settleAlertRouting(context.Background(), c, req); err != nil {
+	c := alertSecretClient()
+	if _, err := settleAlertRouting(context.Background(), c, &State{AlertRouting: req}); err != nil {
 		t.Fatal(err)
 	}
 	s := getAlertSecret(t, c)
@@ -349,7 +367,7 @@ func TestThePublishedSummaryCarriesNoCredential(t *testing.T) {
 func TestAForeignSecretIsNeverOverwritten(t *testing.T) {
 	c := fake.NewSimpleClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: alertConfigSecretName, Namespace: monitoringNamespace}, Data: map[string][]byte{alertConfigKey: []byte("mine")}})
-	if _, err := settleAlertRouting(context.Background(), c, AlertRoutingRequest{Webhook: testWebhook}); err == nil {
+	if _, err := settleAlertRouting(context.Background(), c, &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook}}); err == nil {
 		t.Fatal("overwrote a Secret dcctl did not write")
 	}
 	if got := string(getAlertSecret(t, c).Data[alertConfigKey]); got != "mine" {
@@ -359,7 +377,7 @@ func TestAForeignSecretIsNeverOverwritten(t *testing.T) {
 
 func TestAnUpgradeNeedsTheWiringAnInstallLeaves(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewSimpleClientset()
+	c := alertSecretClient()
 	st := &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook}}
 
 	// An Alertmanager that reads the stack's own configuration.
@@ -372,7 +390,7 @@ func TestAnUpgradeNeedsTheWiringAnInstallLeaves(t *testing.T) {
 
 	// 🔴 The Secret is there but the apply that points the Alertmanager at it never finished
 	// (install writes the Secret first). Existence is not wiring.
-	if _, err := settleAlertRouting(ctx, c, AlertRoutingRequest{}); err != nil {
+	if _, err := settleAlertRouting(ctx, c, &State{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := PrecheckAlertRoutingUpgrade(ctx, c, stackClient("-"), st); err == nil || !strings.Contains(err.Error(), "dcctl install") {
@@ -386,7 +404,7 @@ func TestAnUpgradeNeedsTheWiringAnInstallLeaves(t *testing.T) {
 	if err := PrecheckAlertRoutingUpgrade(ctx, c, wired, st); err != nil {
 		t.Fatal(err)
 	}
-	routing, err := applyAlertRoutingUpgrade(ctx, c, wired, st.AlertRouting)
+	routing, err := applyAlertRoutingUpgrade(ctx, c, wired, st)
 	if err != nil || routing.Format() != "webhook" {
 		t.Fatalf("got %+v, %v", routing, err)
 	}
@@ -410,7 +428,7 @@ func TestAlertFlagsAreRefusedWhereThereIsNoMonitoring(t *testing.T) {
 
 func TestPublishingTheRoutingOnTheInstance(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewSimpleClientset()
+	c := alertSecretClient()
 	dyn := stackClient("-", declaredInstance(t, "prod", nil))
 	st := &State{Instance: "prod"}
 
@@ -423,7 +441,7 @@ func TestPublishingTheRoutingOnTheInstance(t *testing.T) {
 		t.Fatalf("published %q, want none", got)
 	}
 
-	if _, err := settleAlertRouting(ctx, c, AlertRoutingRequest{Webhook: testWebhook, WatchdogWebhook: testWatchdog}); err != nil {
+	if _, err := settleAlertRouting(ctx, c, &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook, WatchdogWebhook: testWatchdog}}); err != nil {
 		t.Fatal(err)
 	}
 	// 🔴 The Secret says webhook, but the Alertmanager does not read it: that is not routed.
@@ -507,11 +525,11 @@ func TestTheInstallStateCarriesTheAlertRequest(t *testing.T) {
 // not be filled with receivers and reported as routing.
 func TestTheUpgradeWriteRefusesAnUnwiredClusterOnItsOwn(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewSimpleClientset()
-	if _, err := settleAlertRouting(ctx, c, AlertRoutingRequest{}); err != nil {
+	c := alertSecretClient()
+	if _, err := settleAlertRouting(ctx, c, &State{}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := applyAlertRoutingUpgrade(ctx, c, stackClient("-"), AlertRoutingRequest{Webhook: testWebhook})
+	_, err := applyAlertRoutingUpgrade(ctx, c, stackClient("-"), &State{AlertRouting: AlertRoutingRequest{Webhook: testWebhook}})
 	if err == nil || !strings.Contains(err.Error(), "dcctl install") {
 		t.Fatalf("got %v, want a refusal that says to install", err)
 	}
