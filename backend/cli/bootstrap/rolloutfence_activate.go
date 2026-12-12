@@ -87,7 +87,11 @@ func fenceAreaPod(pod *corev1.Pod, deploymentOf map[types.UID]string) bool {
 // and SECURITY DEFINER routines — under the instance operation lease the raise holds, once no
 // Pod that cannot account for it remains. It is idempotent: a later raise re-runs it, bringing the
 // routines to this release's.
-func activateRolloutFence(ctx context.Context, kube kubernetes.Interface, instance, kubeContext string, rdb ClusterRdb) error {
+//
+// 🔴 claim IS THE RAISE'S OWN LEASE. The provisioner sessions below ask it before every attempt
+// and before using the session; a State without it answers "held" to all of them, and a raise that
+// stalled in database setup while another operator took the lease would still install routines.
+func activateRolloutFence(ctx context.Context, kube kubernetes.Interface, instance, kubeContext string, rdb ClusterRdb, claim *Claim) error {
 	pods, err := earlierReleaseFencePods(ctx, kube, instance)
 	if err != nil {
 		return err
@@ -95,5 +99,5 @@ func activateRolloutFence(ctx context.Context, kube kubernetes.Interface, instan
 	if len(pods) > 0 {
 		return &ErrRolloutFenceEarlierPods{Instance: instance, Pods: pods}
 	}
-	return installRolloutFence(ctx, &State{Instance: instance, KubeContext: kubeContext}, rdb)
+	return installRolloutFence(ctx, &State{Instance: instance, KubeContext: kubeContext, Claim: claim}, rdb)
 }
