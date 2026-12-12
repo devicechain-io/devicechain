@@ -485,7 +485,7 @@ type outputVariant struct {
 	// only what the broker really acknowledged). Nil leaves it as it is.
 	wrapWriter func(tb testing.TB, w messaging.MessageWriter) messaging.MessageWriter
 	// checkpoint runs one checkpoint. Nil is variantA's.
-	checkpoint func(ctx context.Context, rp *ResolvedEventsProcessor) bool
+	checkpoint func(ctx context.Context, rp *ResolvedEventsProcessor) error
 	// settle waits for anything the variant left in flight, before the oracle reads the log.
 	settle func()
 	// window is the production publish window the variant runs at (0: the default, 32).
@@ -506,32 +506,52 @@ var variantA = outputVariant{name: "A", checkpoint: baselineCheckpoint}
 // baselineCheckpoint publishes the buffer the baseline way, under the checkpoint's own publish
 // deadline, then hands the rest (save, ack) to the production checkpoint, which then finds
 // nothing left to publish.
-func baselineCheckpoint(ctx context.Context, rp *ResolvedEventsProcessor) bool {
+func baselineCheckpoint(ctx context.Context, rp *ResolvedEventsProcessor) error {
 	pubCtx, cancel := context.WithTimeout(ctx, rp.checkpointTimeout())
-	ok := baselinePublishPending(pubCtx, rp)
+	err := baselinePublishPending(pubCtx, rp, false)
 	cancel()
-	if !ok {
-		return false
+	if err != nil {
+		return err
 	}
-	return rp.checkpoint(ctx)
+	return productionOutputCheckpoint(ctx, rp)
 }
+
+// oracleBaseline runs the same serial path with a fresh publish budget for each detection.
+// The inline rule-health writes are part of the historical baseline. Their aggregate latency
+// should not decide whether the correctness oracle reaches the real snapshot commit.
+var oracleBaseline = outputVariant{name: "A", checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) error {
+	if err := baselinePublishPending(ctx, rp, true); err != nil {
+		return err
+	}
+	return productionOutputCheckpoint(ctx, rp)
+}}
 
 // baselinePublishPending is publishPending as it stood: one Publish per buffered detection, in
 // order, each returning only after its broker acknowledgement and its rule-health write; the
 // first retryable failure keeps the unpublished tail and defers the checkpoint.
-func baselinePublishPending(ctx context.Context, rp *ResolvedEventsProcessor) bool {
+func baselinePublishPending(ctx context.Context, rp *ResolvedEventsProcessor, perDetection bool) error {
 	rp.dropSupersededDetections()
 	i := 0
 	for i < len(rp.pendingDets) {
-		if err := rp.publisher.Publish(ctx, rp.pendingDets[i].Detection, rp.pendingDets[i].triggeredAt); err != nil {
+		pubCtx := ctx
+		var cancel context.CancelFunc
+		if perDetection {
+			pubCtx, cancel = context.WithTimeout(ctx, rp.checkpointTimeout())
+		}
+		d := &rp.pendingDets[i]
+		err := rp.publisher.Publish(pubCtx, d.Detection, d.triggeredAt)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
 			rp.metrics.recordCheckpointFailure(checkpointStagePublish)
 			rp.pendingDets = rp.pendingDets[i:]
-			return false
+			return fmt.Errorf("publish: detection %d: %w", i+1, err)
 		}
 		i++
 	}
 	rp.pendingDets = rp.pendingDets[:0]
-	return true
+	return nil
 }
 
 // serialOutput pins the publish window to 1, the serial path, for the tests that assert one
@@ -541,9 +561,12 @@ var serialOutput = runtime.OutputConfig{MaxInFlight: 1, MaxBufferedBytes: runtim
 
 // variantProduction runs the production checkpoint unmodified at window 1: that IS variant A, and
 // the parity test holds the two together. The window is pinned because the default is wider.
-var variantProduction = outputVariant{name: "production", window: 1, checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
-	return rp.checkpoint(ctx)
-}}
+var variantProduction = outputVariant{name: "production", window: 1, checkpoint: productionOutputCheckpoint}
+
+func productionOutputCheckpoint(ctx context.Context, rp *ResolvedEventsProcessor) error {
+	_, err := rp.runCheckpoint(ctx, false)
+	return err
+}
 
 // variantB is the batched rule-health path with SERIAL publishing: the baseline's publish loop
 // with the production accumulator as the recorder. The rig wires the accumulator when the spec
@@ -560,9 +583,7 @@ func variantPipelined(window int) outputVariant {
 	if window > 1 {
 		name = fmt.Sprintf("D%d", window)
 	}
-	return outputVariant{name: name, window: window, checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
-		return rp.checkpoint(ctx)
-	}}
+	return outputVariant{name: name, window: window, checkpoint: productionOutputCheckpoint}
 }
 
 // outputRigSpec says what one rig is built over.
@@ -692,7 +713,7 @@ func newOutputRig(tb testing.TB, spec outputRigSpec) *outputRig {
 // A checkpoint that does not commit fails the run: the fixtures here have no fault in them.
 func (r *outputRig) run(tb testing.TB, msgs []messaging.Message) {
 	tb.Helper()
-	ctx := context.Background()
+	ctx := tb.Context()
 	if cap(r.handled) < len(msgs)+2 {
 		r.handled = make([]time.Time, 0, len(msgs)+2)
 	}
@@ -728,13 +749,22 @@ func (r *outputRig) run(tb testing.TB, msgs []messaging.Message) {
 
 func (r *outputRig) checkpoint(tb testing.TB, ctx context.Context) {
 	tb.Helper()
-	start := time.Now()
-	ok := r.variant.checkpoint(ctx, r.rp)
-	r.checkpointTime += time.Since(start)
-	r.checkpoints++
-	if !ok {
-		tb.Fatalf("variant %s: a checkpoint did not commit", r.variant.name)
+	if err := r.checkpointResult(ctx); err != nil {
+		tb.Fatal(err)
 	}
+}
+
+func (r *outputRig) checkpointResult(ctx context.Context) error {
+	start := time.Now()
+	err := r.variant.checkpoint(ctx, r.rp)
+	elapsed := time.Since(start)
+	r.checkpointTime += elapsed
+	r.checkpoints++
+	if err != nil {
+		return fmt.Errorf("variant %s checkpoint %d after %s (committed sequence %d, %d detections pending): %w",
+			r.variant.name, r.checkpoints, elapsed, r.rp.committedSeq, len(r.rp.pendingDets), err)
+	}
+	return nil
 }
 
 // outputVerdict is what the oracle found. Each list holds human-readable violations.
