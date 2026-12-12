@@ -335,6 +335,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// 🔴 BEFORE THE APPLY: the monitoring stack is told to read this Secret by name, and an
 	// Alertmanager whose configuration Secret is missing does not start.
 	if monitoringEnabled(st) {
+		if err := stillHoldsTheCluster(ctx, st, "settling the Alertmanager's routing"); err != nil {
+			return err
+		}
 		if _, err := settleAlertRouting(ctx, typed, st.AlertRouting); err != nil {
 			return fmt.Errorf("settling the Alertmanager's routing: %w", err)
 		}

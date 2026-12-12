@@ -9,10 +9,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"testing"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -199,5 +201,255 @@ func TestAFenceImmediatelyPrecedesTheInstallApplyingRecord(t *testing.T) {
 	if settle == 0 || fenceBefore < settle {
 		t.Errorf("the nearest fence before markInstallApplying is at %s, before the alert-routing write at %s",
 			fset.Position(fenceBefore), fset.Position(settle))
+	}
+}
+
+// The prune after a release is a write with a keep-set computed before the release ran: a lock lost
+// during the release stops it, and a failed release is passed through unchanged.
+func TestALockLostDuringTheReleaseStopsThePostReleasePrune(t *testing.T) {
+	st, steal := heldState(t, &State{})
+	boom := errors.New("release failed")
+	if got := fenceBeforePrune(context.Background(), st, boom); got != boom {
+		t.Fatalf("a failed release was rewritten: %v", got)
+	}
+	if err := fenceBeforePrune(context.Background(), st, nil); err != nil {
+		t.Fatalf("a held lock was refused: %v", err)
+	}
+	steal()
+	if err := fenceBeforePrune(context.Background(), st, nil); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want ErrClaimLost before the prune", err)
+	}
+}
+
+// The fence sits directly before the first apply, after any planning: a lock lost before it stops
+// the run with no apply made (this is also what covers the callout-encryption pass).
+func TestALockLostBeforeTheFirstInfraApplyStopsIt(t *testing.T) {
+	root := t.TempDir()
+	tofu := &fakeUpgradeTofu{plans: []*tfjson.Plan{{}}}
+	p, err := planGated(context.Background(), tofu, root, nil, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, steal := heldState(t, &State{Values: map[string]string{}})
+	steal()
+	var b, s int
+	err = applyUpgradeInfra(context.Background(), st, p, noopWaits(&b, &s))
+	if !errors.Is(err, ErrClaimLost) || tofu.applyCalls != 0 {
+		t.Fatalf("err %v, applies %d; want ErrClaimLost and no apply", err, tofu.applyCalls)
+	}
+}
+
+// A lock taken over between the finalization's confirmation and the phase stamp is an error, not a
+// success the command prints.
+func TestALockTakenOverBeforeTheStampIsNotASuccess(t *testing.T) {
+	cs := fake.NewClientset()
+	claim, err := AcquireClaim(context.Background(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gets := 0
+	cs.PrependReactor("get", "leases", func(clienttesting.Action) (bool, runtime.Object, error) {
+		gets++
+		if gets == 2 { // the second read is recordRunEnded's own check, after finishUpgradePhase's confirmation
+			// Through the tracker: the clientset's own verbs would take the lock this reactor runs under.
+			cur, err := cs.Tracker().Get(coordinationv1.SchemeGroupVersion.WithResource("leases"), testClaimNS, claimLeaseName)
+			if err != nil {
+				t.Error(err)
+				return false, nil, nil
+			}
+			lease := cur.(*coordinationv1.Lease).DeepCopy()
+			other := "another-operator"
+			lease.Spec.HolderIdentity = &other
+			if err := cs.Tracker().Update(coordinationv1.SchemeGroupVersion.WithResource("leases"), lease, testClaimNS); err != nil {
+				t.Error(err)
+			}
+		}
+		return false, nil, nil
+	})
+	dyn := storagePreflightDynamic(t, betaStorageCRD())
+	st := &State{}
+	err = finishUpgradePhase(context.Background(), dyn, "prod", st, claim, nil)
+	if !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want the lost lock reported", err)
+	}
+}
+
+// A failure after the declaration was written (it already says Upgrading) is marked, so Upgrade
+// closes the phase out instead of giving the lock back over a stranded Upgrading.
+func TestAFailureAfterTheDeclarationWriteIsMarked(t *testing.T) {
+	inst := atVersion(t, "localhost:5000", "v1.15.0")
+	inst.SetResourceVersion("10")
+	opts := UpgradeOptions{Options: Options{Instance: "prod"}}
+	opts.BrokerMaxConnections = BrokerMaxConnectionsFromFlag(true, 500)
+	st := upgradingTo("", "")
+	if err := applyUpgradeDeclaration(st, inst, opts); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	st.MqttFailClosedChange, st.MqttFailClosed = true, &yes
+	dyn := declaring(t, inst)
+	updated := false
+	dyn.PrependReactor("update", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		updated = true
+		return false, nil, nil
+	})
+	dyn.PrependReactor("get", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if updated {
+			return true, nil, apierrors.NewNotFound(instanceGVR.GroupResource(), "prod")
+		}
+		return false, nil, nil
+	})
+	err := recordUpgradedVersion(context.Background(), dyn, "prod", st)
+	var written *afterDeclarationWrite
+	if !errors.As(err, &written) {
+		t.Fatalf("err %v; want a failure marked as after the declaration write", err)
+	}
+}
+
+// The Alertmanager routing Secret is a write of its own: a fence comes directly before it.
+func TestAFencePrecedesTheAlertRoutingWrite(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "install.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastFence, settle, fenceAtSettle token.Pos
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok {
+				switch id.Name {
+				case "stillHoldsTheCluster":
+					lastFence = call.Pos()
+				case "settleAlertRouting":
+					settle, fenceAtSettle = call.Pos(), lastFence
+				}
+			}
+		}
+		return true
+	})
+	if settle == 0 || fenceAtSettle == 0 {
+		t.Fatal("install.go must call settleAlertRouting after a fence")
+	}
+	// The nearest fence must be the one just above it, not the credentials fence before the Secrets write.
+	if fset.Position(settle).Line-fset.Position(fenceAtSettle).Line > 4 {
+		t.Errorf("the nearest fence (line %d) is not directly before settleAlertRouting (line %d)",
+			fset.Position(fenceAtSettle).Line, fset.Position(settle).Line)
+	}
+}
+
+// leaseStore takes a claim over a fresh fake lease store and returns it with a way to take it away.
+func leaseStore(t *testing.T) (*Claim, func()) {
+	t.Helper()
+	cs := fake.NewClientset()
+	claim, err := AcquireClaim(context.Background(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { claim.Release(context.Background()) })
+	return claim, func() { stealLease(t, cs, testClaimNS, "another-operator") }
+}
+
+// A settled disable carries its claim into the cleanup: the lock lost during the declaration
+// reread stops the cleanup before any Secret is touched. Mutant: removing `st.Claim = claim`
+// from runSettledAreaRemoval (the fences then see a nil claim and pass).
+func TestASettledDisableCarriesItsClaimIntoTheCleanup(t *testing.T) {
+	saved := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = saved })
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error { return nil }
+	claim, steal := leaseStore(t)
+	st := cleanupState()
+	st.KubeContext, st.Install = "ctx", &InstallRecord{}
+	st.AreaChange.Settled = true
+	cs := fake.NewSimpleClientset(userManagementMounting())
+	seedAreaSecrets(t, cs)
+	before := areaSecretNames(t, cs)
+	var err error
+	captureStdout(t, func() {
+		_, err = runSettledAreaRemoval(t.Context(), st, cs,
+			func(context.Context) (*Claim, error) { return claim, nil },
+			func(ctx context.Context) (*dcv1beta1.Instance, error) { steal(); return settledDeclaration(ctx) })
+	})
+	if !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want ErrClaimLost from the cleanup's first fence", err)
+	}
+	if after := areaSecretNames(t, cs); !slices.Equal(before, after) {
+		t.Errorf("Secrets changed after the lock was lost: %v -> %v", before, after)
+	}
+}
+
+// A lock lost while the login session runs stops the Secrets removal that follows it, which the
+// Job-list test cannot reach (its login fence returns first). Mutant: deleting the Secrets fence.
+func TestALockLostInsideTheLoginSessionKeepsTheSecrets(t *testing.T) {
+	claim, steal := leaseStore(t)
+	saved := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = saved })
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error { steal(); return nil }
+	st := cleanupState()
+	st.KubeContext, st.Install, st.Claim = "ctx", &InstallRecord{}, claim
+	cs := fake.NewSimpleClientset()
+	seedAreaSecrets(t, cs)
+	before := areaSecretNames(t, cs)
+	_, err := cleanupDisabledArea(context.Background(), cs, st)
+	if !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want ErrClaimLost before the Secrets are removed", err)
+	}
+	if after := areaSecretNames(t, cs); !slices.Equal(before, after) {
+		t.Errorf("Secrets were removed after the lock was lost: %v -> %v", before, after)
+	}
+}
+
+// Entering the cleanup with the lock already lost deletes no Job and no pod. Mutant: deleting the
+// first (hooks) fence.
+func TestACleanupEnteredWithALostLockDeletesNoHook(t *testing.T) {
+	claim, steal := leaseStore(t)
+	steal()
+	st := cleanupState()
+	st.Claim = claim
+	cs := fake.NewSimpleClientset()
+	seedAreaSecrets(t, cs)
+	cs.PrependReactor("delete", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		t.Errorf("a delete reached the cluster after the lock was lost: %v", a)
+		return false, nil, nil
+	})
+	if _, err := cleanupDisabledArea(context.Background(), cs, st); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want ErrClaimLost", err)
+	}
+}
+
+// A concurrent edit of only the broker connection ceiling is refused, like an MQTT choice.
+// Mutant: dropping BrokerMaxConnections from planSettingsOf.
+func TestABrokerCeilingEditedAfterThePlanRefusesTheWrite(t *testing.T) {
+	inst := atVersion(t, "localhost:5000", "v1.15.0")
+	inst.SetResourceVersion("10")
+	st := upgradingTo("", "")
+	if err := applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{Instance: "prod"}}); err != nil {
+		t.Fatal(err)
+	}
+	edited := inst.DeepCopy()
+	edited.SetResourceVersion("11")
+	edited.Spec.BrokerMaxConnections = 777
+	dyn := declaring(t, edited)
+	updates := 0
+	dyn.PrependReactor("update", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		updates++
+		return false, nil, nil
+	})
+	err := recordUpgradedVersion(context.Background(), dyn, "prod", st)
+	if err == nil || updates != 0 {
+		t.Fatalf("err %v after %d updates; want a refusal to re-plan with no write", err, updates)
+	}
+}
+
+// The saved plan is read back from the very path it was written to: the fake records what each call
+// was given. Mutant: reading a fixed file name.
+func TestThePlanIsReadFromThePathItWasSavedTo(t *testing.T) {
+	root := t.TempDir()
+	tofu := &fakeUpgradeTofu{plans: []*tfjson.Plan{{}}}
+	p, err := planGated(context.Background(), tofu, root, nil, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tofu.shown) != 1 || tofu.shown[0] != p.planPath {
+		t.Fatalf("the plan was shown from %v but saved to %q", tofu.shown, p.planPath)
 	}
 }
