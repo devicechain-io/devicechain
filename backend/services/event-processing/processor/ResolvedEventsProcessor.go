@@ -3003,15 +3003,24 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 		return false // leave the fact unacked; placement is an instance failure
 	}
 	rp = owner // persistence is shared; only this worker's channel receives the update
+	// A purge can fence either write. Ack the rejected fact without ever handing
+	// its payload to the engine. Shutdown still leaves it unacked for redelivery.
+	stop := func(result persistResult) bool {
+		if result == persistPurged {
+			rp.ackRuleFact(msg)
+			return true
+		}
+		return false
+	}
 	// Persist BEFORE ack (durability): the projection — not the finite-retention stream —
 	// is the restart source of truth. Retry in-process until it commits (or shutdown) so a
 	// DB outage cannot lose the rule to the broker's finite redelivery (MaxDeliver); the
 	// fact stays unacked throughout, and a redelivery mid-retry re-persists idempotently.
 	if rp.RuleStore != nil {
 		rows := factRuleRows(tenant, ev)
-		if !rp.persistBeforeAck("published rules "+tenant+"/"+ev.ProfileVersionToken,
-			func() error { return rp.RuleStore.Upsert(rp.pctx(), rows) }) {
-			return false // shutdown mid-retry: leave unacked; the rows redeliver next start
+		if result := rp.persistFact("published rules "+tenant+"/"+ev.ProfileVersionToken,
+			func() error { return rp.RuleStore.Upsert(rp.pctx(), rows) }); result != persistCommitted {
+			return stop(result)
 		}
 	}
 	// Maintain the active-version projection off the SAME fact (ADR-051 slice 4c-2b), before
@@ -3024,9 +3033,9 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 	var activeEntry *runtime.ActiveEntry
 	if rp.ProfileActiveStore != nil {
 		if active, ok := profileActiveFromFact(tenant, ev); ok {
-			if !rp.persistBeforeAck("profile-active "+active.Tenant+"/"+active.ProfileToken,
-				func() error { return rp.ProfileActiveStore.Upsert(rp.pctx(), active) }) {
-				return false // shutdown mid-retry: leave unacked; redelivers next start
+			if result := rp.persistFact("profile-active "+active.Tenant+"/"+active.ProfileToken,
+				func() error { return rp.ProfileActiveStore.Upsert(rp.pctx(), active) }); result != persistCommitted {
+				return stop(result)
 			}
 			// Re-read the AUTHORITATIVE active version for the armer: the upsert is monotonic on
 			// publishedAt, so a stale rule fact does not regress the active version — the dead-man
@@ -3036,12 +3045,12 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 			if signal && rp.armer != nil {
 				var row model.ProfileActive
 				var found bool
-				if !rp.persistBeforeAck("profile-active-load "+active.Tenant+"/"+active.ProfileToken,
+				if result := rp.persistFact("profile-active-load "+active.Tenant+"/"+active.ProfileToken,
 					func() (err error) {
 						row, found, err = rp.ProfileActiveStore.Load(rp.pctx(), active.Tenant, active.ProfileToken)
 						return err
-					}) {
-					return false // shutdown mid-retry: leave unacked; reconcile rebuilds arming next start
+					}); result != persistCommitted {
+					return stop(result)
 				}
 				if found {
 					activeEntry = &runtime.ActiveEntry{Tenant: row.Tenant, ProfileToken: row.ProfileToken,
