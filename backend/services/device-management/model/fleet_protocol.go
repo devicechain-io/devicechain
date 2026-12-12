@@ -15,11 +15,12 @@ const fleetConfigSettlementSQL = "kind = '" + FleetKindConfigSet + "' AND driver
 const fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
-	return db.Where("(" + fleetDrivableSQL + ")")
+	return db.Where("((kind = ? AND driver_protocol = ? AND target_kind = ?) OR (kind = ? AND driver_protocol = ? AND target_kind = ?))",
+		FleetKindConfigSet, 1, fleetTargetKindDeviceList, FleetKindFacetsSet, 2, fleetTargetKindDeviceList)
 }
 
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
-	return db.Where(fleetConfigSettlementSQL)
+	return db.Where("kind = ? AND driver_protocol = ? AND target_kind = ?", FleetKindConfigSet, 1, fleetTargetKindDeviceList)
 }
 
 func fleetOperationDrivable(op *FleetOperation) bool {
