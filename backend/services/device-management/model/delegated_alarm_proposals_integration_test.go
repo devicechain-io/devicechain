@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func newDelegatedAlarmPGRig(t *testing.T) (scopeAlarmRig, context.Context) {
@@ -149,6 +150,10 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 	require.NoError(t, holder.Error)
 	defer holder.Rollback()
 	require.NoError(t, actiongate.LockCounters(holder, "delegated-alarm-ack-v1", r.tenant, "member", "proposer@example.com"))
+	// The wait below is recognised as a backend blocked by THIS holder, so another test's advisory
+	// lock on the same server cannot satisfy it before the submit reaches the budget lock.
+	var holderPID int64
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error)
 
 	type outcome struct {
 		row *DelegatedAlarmProposal
@@ -162,7 +167,8 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var waiting int64
 		require.NoError(t, r.api.RDB.DB(r.operator).Raw(
-			"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%'").
+			"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' "+
+				"AND query LIKE '%pg_advisory_xact_lock%' AND ? = ANY(pg_blocking_pids(pid))", holderPID).
 			Scan(&waiting).Error)
 		return waiting > 0
 	}, 10*time.Second, 20*time.Millisecond, "the submit never waited for the budget lock")
@@ -180,4 +186,50 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 		t.Fatal("the submit did not finish after the lock was released")
 	}
 	require.Zero(t, r.delegatedRows(t))
+}
+
+func TestDelegatedAlarmSubmitKeepsOneVisibilitySnapshot(t *testing.T) {
+	r, ctx := newDelegatedAlarmPGRig(t)
+	r.raiseWithToken(t, "acme-pump", "k", "a-transfer", time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	req := DelegatedAlarmACKRequest{Customer: "acme", AlarmTokens: []string{"a-transfer"}, Rationale: "pump alarm"}
+	preview, err := r.api.PreviewDelegatedAlarmACK(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, preview.Terms.Targets, 1)
+
+	queries := r.api.RDB.Database.Callback().Query()
+	const hook = "test:delegated_alarm_transfer"
+	alarmReads := 0
+	require.NoError(t, queries.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table != "alarms" || tx.Error != nil || tx.RowsAffected != 1 {
+			return
+		}
+		alarmReads++
+		if alarmReads == 2 {
+			// Submit reads the alarm before taking the budget lock and again under it.
+			// Move the device through a separate connection before the locked device lookup.
+			removed, err := r.api.RemoveEntityRelationship(r.operator, "acme-pump-to-acme")
+			require.NoError(t, err)
+			require.True(t, removed)
+			r.assign(t, "acme-pump", "globex")
+		}
+	}))
+	t.Cleanup(func() { _ = queries.Remove(hook) })
+
+	submitted, err := r.api.SubmitDelegatedAlarmACK(ctx, req, "transfer", preview.Digest)
+	require.NoError(t, err, "locked submit lost the ownership visible when its snapshot began")
+	require.Equal(t, 2, alarmReads)
+	require.NotNil(t, submitted)
+	require.Equal(t, preview.Digest, submitted.Digest)
+	var terms delegatedAlarmTerms
+	require.NoError(t, json.Unmarshal(submitted.Terms, &terms))
+	require.Equal(t, preview.Terms.Targets, terms.Targets)
+
+	receipt, err := r.api.DelegatedAlarmProposalByToken(ctx, req.Customer, submitted.Token)
+	require.NoError(t, err)
+	require.NotNil(t, receipt)
+	require.True(t, receipt.TargetsWithheld)
+	require.Empty(t, receipt.Terms.Targets)
+	require.Empty(t, receipt.Terms.Rationale)
+	require.Empty(t, receipt.Digest)
+	require.Empty(t, receipt.RequestId)
 }

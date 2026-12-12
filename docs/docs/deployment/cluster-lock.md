@@ -237,16 +237,17 @@ this cluster is not claimed; there is nothing to reclaim
 
 ### What happens to the run that was reclaimed {#fenced}
 
-The reclaimed run finds out and stops before starting its next step. The holder
-re-reads the lock every ten seconds to check that it is still its own, and `dcctl`
-re-checks at every step boundary as well:
+The reclaimed run finds out and stops. The holder re-reads the lock every ten seconds
+to check that it is still its own. Bootstrap checks for loss of the Lease at step
+boundaries. Install and upgrade require a live confirmation of Lease ownership before each
+write batch. A call already in flight can still finish after the reclaim:
 
 ```
 stopping before "Apply infrastructure": this cluster was reclaimed by another
 operator: it is now held by bob@laptop/9912/3a7f…
 ```
 
-A fenced (reclaimed) run writes nothing further to the cluster. That includes the phase
+Once a fenced (reclaimed) run notices, it starts no further writes to the cluster. That includes the phase
 annotation on its own instance declaration, because that declaration now belongs to
 whoever reclaimed it. If such a run had otherwise succeeded in finishing an instance's
 first bootstrap, it exits with an error: it could not record that the bootstrap finished,

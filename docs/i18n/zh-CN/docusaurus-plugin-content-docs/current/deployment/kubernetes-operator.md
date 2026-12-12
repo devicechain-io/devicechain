@@ -332,7 +332,7 @@ kubectl --context <kube-context> get instance <id> -o yaml
 
 ### 恢复策略引用 {#recovery-references}
 
-`core.devicechain.io/v1` 以预览形式与 `v1beta1` 一同提供服务，`v1beta1` 仍是存储版本。两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
+已安装的 Instance CRD 同时提供 `core.devicechain.io/v1` 和 `v1beta1`，新的写入使用 `v1`，operator 监视的是 `v1`。两个版本都接受可选的 `spec.recovery.backupPolicyRef` 和 `spec.recovery.escrowPolicyRef`。每个引用包含用于标识某个策略修订版的 `name` 和 `version`。这些字段只记录引用。设置之前，请先安装更新后的 Instance CRD，并使用本版本的 `dcctl`：`dcctl` 重写声明时会保留该块，但上一版本的 `dcctl` 在声明包含 `spec.recovery` 时会拒绝写入声明，包括引导和升级期间的写入。
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 

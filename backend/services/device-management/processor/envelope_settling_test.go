@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
@@ -186,4 +188,54 @@ func TestEnvelopeSettlingRetriesALostRequest(t *testing.T) {
 		return nil
 	})
 	require.Equal(t, 2, calls)
+}
+
+func TestEnvelopeConsumerInfoRetriesBeforeThePollingDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// In-process connections use net.Pipe so the broker and client share the fake clock.
+		srv, err := natsserver.NewServer(&natsserver.Options{DontListen: true, NoLog: true, NoSigs: true})
+		require.NoError(t, err)
+		srv.Start()
+		defer srv.Shutdown()
+		nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(srv))
+		require.NoError(t, err)
+		defer nc.Close()
+
+		calls := 0
+		replied := make(chan error, 1)
+		_, err = nc.Subscribe("$JS.API.CONSUMER.INFO.inbound.durable", func(msg *nats.Msg) {
+			calls++
+			if calls == 2 {
+				replied <- msg.Respond([]byte(`{"stream_name":"inbound","name":"durable"}`))
+			}
+		})
+		require.NoError(t, err)
+		require.NoError(t, nc.Flush())
+		js, err := nc.JetStream(nats.MaxWait(settleWindow))
+		require.NoError(t, err)
+
+		// A single request using MaxWait would run past the whole polling deadline.
+		deadline := time.Now().Add(2 * settleAttempt)
+		info := consumerInfoWhileSettling(t, js, "inbound", "durable", deadline)
+		require.NoError(t, <-replied)
+		synctest.Wait()
+		require.Equal(t, 2, calls)
+		require.Equal(t, "durable", info.Name)
+		require.True(t, time.Now().Before(deadline), "ConsumerInfo exhausted the polling deadline")
+	})
+}
+
+func TestEnvelopeSettlingKeepsTheEarlierPollingDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		deadline := time.Now().Add(settleAttempt / 2)
+		calls := 0
+		retryWhileGroupSettles(t, "metadata lookup", deadline, func(ctx context.Context) error {
+			calls++
+			got, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, deadline, got)
+			return nil
+		})
+		require.Equal(t, 1, calls)
+	})
 }

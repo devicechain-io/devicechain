@@ -74,10 +74,11 @@ var (
 	ErrMfaEnrollmentNotPending = errors.New("there is no pending enrolment to confirm, or it has expired")
 	// ErrMfaNeedsSecretStore: a store that can seal and remove seeds was required and absent.
 	ErrMfaNeedsSecretStore = errors.New("the identity has a second factor, so the secret store its seed is sealed in is required")
-	// ErrMfaSessionEnded: confirming an enrolment whose identity's session epoch rotated (sign out
-	// everywhere, a password reset, a disable) after the caller's sign-in was checked. Nothing is
-	// activated and the epoch it rotated to is kept.
-	ErrMfaSessionEnded = errors.New("the sign-in confirming the enrolment has ended")
+	// ErrMfaSessionEnded: a self-service change to the second factor (beginning or confirming an
+	// enrolment, replacing the recovery codes, disabling the factor) for an identity whose session
+	// epoch rotated (sign out everywhere, a password reset) or that was disabled after the
+	// caller's sign-in was checked. Nothing changes and the epoch it rotated to is kept.
+	ErrMfaSessionEnded = errors.New("the sign-in making this second-factor change has ended")
 	// ErrMfaSourceKey: an attempt carried no source key to charge.
 	ErrMfaSourceKey = errors.New("a second-factor attempt needs a source key")
 )
@@ -385,6 +386,31 @@ func (s *Store) BeginMfaEnrollment(ctx context.Context, store secrets.SecretStor
 	return out, nil
 }
 
+// BeginMfaEnrollmentFor is BeginMfaEnrollment on behalf of a sign-in: it refuses with
+// ErrMfaSessionEnded an identity whose sign-in ended after id was read (lockSignedInIdentity).
+func (s *Store) BeginMfaEnrollmentFor(ctx context.Context, store secrets.SecretStore, id *Identity,
+	seed []byte) (*MfaFactor, error) {
+	if store == nil {
+		return nil, ErrMfaNeedsSecretStore
+	}
+	if len(seed) == 0 {
+		return nil, errors.New("an enrolment needs a seed")
+	}
+	var out *MfaFactor
+	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockSignedInIdentity(tx, id); err != nil {
+			return err
+		}
+		var err error
+		out, err = beginMfaEnrollmentIn(ctx, tx, store, id.ID, seed)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // beginMfaEnrollmentIn is BeginMfaEnrollment inside the caller's transaction, which is what lets
 // a test (and a later caller that must write something else with it) roll the whole thing back
 // and see the sealed seed go with it.
@@ -567,14 +593,17 @@ func (s *Store) confirmMfaEnrollment(ctx context.Context, store secrets.SecretSt
 
 // ReplaceMfaRecoveryCodes replaces every recovery code the identity holds, used or not, with the
 // given digests. It refuses an identity with no active factor: codes without a factor would be a
-// way in that the factor's removal could not close.
-func (s *Store) ReplaceMfaRecoveryCodes(ctx context.Context, identityID uint, digests []string) error {
+// way in that the factor's removal could not close. It refuses an identity whose sign-in ended
+// after id was read with ErrMfaSessionEnded (lockSignedInIdentity): new codes survive a password
+// reset, so they must not be handed to a sign-in the reset ended.
+func (s *Store) ReplaceMfaRecoveryCodes(ctx context.Context, id *Identity, digests []string) error {
+	identityID := id.ID
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// The identity row first, then the factor: the order a reset, a disable and an identity
 		// delete take them in. The codes' insert below checks their foreign key to the identity
 		// (KEY SHARE on its row), so holding the factor and only then reaching for the identity
 		// would deadlock against any of those holding the identity and waiting for the factor.
-		if err := lockIdentityRow(tx, identityID); err != nil {
+		if err := lockSignedInIdentity(tx, id); err != nil {
 			return err
 		}
 		// Lock the active factor row rather than counting it: a count is a snapshot, and a

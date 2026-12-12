@@ -52,6 +52,23 @@ func lockIdentityRow(tx *gorm.DB, identityID uint) error {
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", identityID).Find(&held).Error
 }
 
+// lockSignedInIdentity is lockIdentityRow for a write made on behalf of a sign-in: under the
+// lock it refuses with ErrMfaSessionEnded an identity that is gone or disabled, or whose session
+// epoch is no longer the one the caller's copy was read at. The request was checked (its
+// session, its password) against that copy, and a reset, revoke or disable that committed since
+// has ended the sign-in; one that commits later waits for this transaction.
+func lockSignedInIdentity(tx *gorm.DB, id *Identity) error {
+	var live []Identity
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "session_epoch", "enabled").
+		Where("id = ?", id.ID).Find(&live).Error; err != nil {
+		return err
+	}
+	if id.SessionEpoch == "" || len(live) == 0 || !live[0].Enabled || live[0].SessionEpoch != id.SessionEpoch {
+		return ErrMfaSessionEnded
+	}
+	return nil
+}
+
 // LockIdentity takes an identity's row FOR UPDATE in the surrounding transaction (see
 // lockIdentityRow), so a decision read from the identity after it cannot be overtaken by
 // another writer that takes the same lock. An identity that does not exist is not an error:
@@ -131,11 +148,12 @@ func (s *Store) RecordAuth(ctx context.Context, operation, actor, tenant, label 
 
 // DisableMfa is the person's own removal of their second factor, in ONE transaction: the factors,
 // recovery codes and sealed seeds go and the session epoch rotates, which ends every session the
-// identity has. An identity with nothing to remove is ErrMfaFactorNotFound.
+// identity has. An identity with nothing to remove is ErrMfaFactorNotFound; one whose sign-in
+// ended after id was read is ErrMfaSessionEnded (lockSignedInIdentity).
 func (s *Store) DisableMfa(ctx context.Context, store secrets.SecretStore, id *Identity) error {
 	epoch := NewSessionEpoch()
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockIdentityRow(tx, id.ID); err != nil {
+		if err := lockSignedInIdentity(tx, id); err != nil {
 			return err
 		}
 		removed, err := removeMfaIn(ctx, tx, store, id.ID)

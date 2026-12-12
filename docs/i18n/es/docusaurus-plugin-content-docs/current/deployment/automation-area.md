@@ -6,7 +6,7 @@ title: Operar el área de automatización
 
 **Preview.** El área de automatización contiene las [intenciones declaradas](../guides/intents.md): cada una nombra un valor de configuración que debe mantener un grupo publicado de dispositivos. En esta entrega una intención se observa y se informa sobre ella, y el área no escribe en los dispositivos. Esta página es para quien opera la instancia: cómo activar el área, qué necesita, cómo comprobar sus controles de seguridad, qué significa la alerta de cambios masivos y cómo apagar y volver a encender el área.
 
-Todo recuento que sirve el área es un recuento del **registro deseado**: la configuración que DeviceChain conserva para cada dispositivo, no lo que el dispositivo ha informado. Un recuento de cero significa que ningún registro difiere de la intención. No demuestra que ningún dispositivo haya aplicado nada.
+Los recuentos de deriva en sombra comparan la intención con los registros deseados de DeviceChain. Usa `dcctl intent counts TOKEN` o `intentConfigurationCounts` para ver recuentos basados tanto en los registros deseados como en los últimos informes aceptados de los dispositivos. Usa `dcctl intent status TOKEN --watch` o `intentEvents` para seguir los cambios del ciclo de vida y de la evaluación.
 
 `automationInfo.limits.maxDevicesPerIntent` indica el límite de admisión. La versión 1.12 lo mantiene en 10 000 dispositivos por intención durante y después del despliegue. Una versión posterior podrá elevar el límite una vez que todos los pods de automatización y gestión de dispositivos puedan leer intenciones de mayor alcance.
 

@@ -23,7 +23,7 @@ Every schema is published here, generated from the files the services parse at s
 |---|---|
 | **Reference pages** | [GraphQL schema reference](/reference/graphql/) — one page per schema: every query, mutation, subscription and type, with its description |
 | **Index** | [`/schema/index.json`](pathname:///schema/index.json) — every area, its auth plane, its endpoint and its schema file |
-| **Schemas** | `/schema/<area>.graphql`, plus `-admin` for the three areas that serve an admin plane and `-settings` for user-management |
+| **Schemas** | `/schema/<area>.graphql`, plus `-admin` for the four areas that serve an admin plane (`user-management`, `ai-inference`, `event-management` and `device-management`) and `-settings` for user-management |
 
 Start with the index. It names the auth plane each schema sits on, and the token that plane takes,
 for every area in one place. Each published schema file also opens with a comment naming its own plane,
@@ -65,8 +65,11 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `dashboard-management` | dashboard CRUD and versioning |
 | `outbound-connectors` | per-tenant outbound connector CRUD |
 | `notification-management` | notification channels and policies |
-| `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts (an opt-in area; see below) |
+| `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
+| `automation` | Preview. When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
+
+In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
 Five more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:

@@ -79,5 +79,6 @@ kubectl -n dci-acme logs YOUR_POD -c YOUR_CONTAINER --previous
 | 权限审查和租户下线期间 | 审查服务账户和角色；删除租户时，验证擦除完成并执行操作员负责的清理。 | [服务账户](../user-guide/service-accounts.md)和[租户删除](./tenant-deletion.md#operator-steps)。 |
 
 流和对象命令处于 **Preview** 阶段：`dcctl backup inspect --verify` 检查列出的字节，
-`dcctl restore --plan` 只生成计划。没有执行恢复的命令，也没有协调的数据库检查点。
-请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。
+`dcctl restore --plan` 只生成计划。要恢复对象，请运行
+`dcctl restore <instance> --from <backup-set> --apply --only object-store`。流恢复属于实验性功能，
+不受支持。请单独规划数据库恢复。请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。

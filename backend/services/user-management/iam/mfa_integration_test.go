@@ -598,7 +598,7 @@ func TestMfaRegeneratingCodesCannotOutliveARacingRemoval(t *testing.T) {
 	<-removed
 
 	regen := make(chan error, 1)
-	go func() { regen <- s.ReplaceMfaRecoveryCodes(ctx, id.ID, []string{"x1", "x2"}) }()
+	go func() { regen <- s.ReplaceMfaRecoveryCodes(ctx, id, []string{"x1", "x2"}) }()
 	time.Sleep(700 * time.Millisecond) // long enough for an unlocked regeneration to have finished
 	close(release)
 	require.NoError(t, <-done)
