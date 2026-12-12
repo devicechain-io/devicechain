@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+//go:build integration
+
 package model
 
 import (
@@ -17,7 +19,7 @@ import (
 func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignmentPG(t *testing.T) {
 	host := os.Getenv("DC_IT_PGHOST")
 	if host == "" {
-		t.Skip("set DC_IT_PGHOST=127.0.0.1 to run against Postgres")
+		host = "localhost"
 	}
 	env := func(key, fallback string) string {
 		if value := os.Getenv(key); value != "" {
