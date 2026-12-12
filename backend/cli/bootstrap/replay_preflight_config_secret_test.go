@@ -525,6 +525,24 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 			s.InitContainers = append(s.InitContainers, corev1.Container{Name: "init", EnvFrom: []corev1.EnvFromSource{{
 				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-config-mount-0123456789abcdef"}}}}})
 		}, "passes every entry of Secret dci-replay-run-config-mount-0123456789abcdef, its instance entry and the root key in it among them, to container init"},
+		{"the dedicated root-key Secret mounted whole where the key is not used", keyFree, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-root-key"}}),
+			"mounts every entry of Secret dci-replay-run-root-key through volume diagnostics"},
+		{"the dedicated root-key entry through a projected volume on a live Pod", keyFree, true,
+			secondVolume(corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-root-key"}, Items: []corev1.KeyToPath{{Key: "rootKey", Path: "k"}}}}}}}),
+			"projects entry rootKey of Secret dci-replay-run-root-key, which holds the root key, at path k through volume diagnostics"},
+		{"the dedicated root-key Secret through envFrom in an init container", keyFree, false, func(s *corev1.PodSpec) {
+			s.InitContainers = append(s.InitContainers, corev1.Container{Name: "init", EnvFrom: []corev1.EnvFromSource{{
+				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-root-key"}}}}})
+		}, "passes every entry of Secret dci-replay-run-root-key"},
+		{"the dedicated root-key entry as an env var of an ephemeral container on a live Pod", keyFree, true, func(s *corev1.PodSpec) {
+			s.EphemeralContainers = append(s.EphemeralContainers, corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "debug", Env: []corev1.EnvVar{{Name: "KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "dci-replay-run-root-key"}, Key: "rootKey"}}}}}})
+		}, "passes entry rootKey of Secret dci-replay-run-root-key, which holds the root key, to container debug as KEY"},
+		{"the dedicated root-key Secret where the key is used", keyAreas, false,
+			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-root-key"}}), ""},
 		{"the key-free entry through a second volume where the key is not used", keyFree, false,
 			secondVolume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dci-replay-run-config",
 				Items: []corev1.KeyToPath{{Key: instanceRuntimeConfigKey, Path: "runtime"}}}}), ""},
@@ -614,5 +632,17 @@ func TestReplayPreflightRunJudgesTheProjectionNotJustTheSecret(t *testing.T) {
 			}
 			c.assertReadOnly(t)
 		})
+	}
+}
+
+// rootKeyExposure finds the dedicated root-key Secret by deriving its name from the instance
+// config Secret's; the two names must stay in step.
+func TestRootKeyExposureDerivesTheDedicatedSecretName(t *testing.T) {
+	for _, instance := range []string{"replay-run", "a", "config-config", "dci-x"} {
+		spec := corev1.PodSpec{Volumes: []corev1.Volume{{Name: "k", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: rootKeySecretName(instance)}}}}}
+		if rootKeyExposure(spec, instanceConfigSecretName(instance)) == "" {
+			t.Fatalf("instance %q: the dedicated root-key Secret %s was not found", instance, rootKeySecretName(instance))
+		}
 	}
 }
