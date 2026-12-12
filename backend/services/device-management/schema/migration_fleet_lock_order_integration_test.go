@@ -7,6 +7,7 @@ package schema
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,12 +24,16 @@ import (
 // The cases are the writers a rolling upgrade overlaps: create step two (reads the header, inserts
 // lines, then sets the header READY), retention (locks the header row, deletes lines, then
 // updates the header), and a tenant purge (deletes the lines, then the headers, holding no
-// header lock until then; it is the case that catches a column expansion locking both tables). Each runs against the first application and against a replay,
-// since a replay re-takes every lock with the columns already present.
+// header lock until then; it is the case that catches a column expansion locking both tables).
+// Each runs against the first application and against a replay, since a replay re-takes every
+// lock with the columns already present. One more case exists only on a replay, once counters
+// exist: a purge planned by an older build walks the catalog alphabetically and deletes the
+// counters before the lines, so the backfill must not wait for a counter row it deleted.
 func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 	type writer struct {
-		hold   func(tx *gorm.DB) error // the statements before the migration starts
-		finish func(tx *gorm.DB) error // the statement that takes the second table
+		hold       func(tx *gorm.DB) error // the statements before the migration starts
+		finish     func(tx *gorm.DB) error // the statement that takes the second table
+		replayOnly bool
 	}
 	writers := map[string]writer{
 		"create": {
@@ -64,10 +69,25 @@ func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 				return tx.Exec(`DELETE FROM fleet_operations WHERE tenant_id = 'acme'`).Error
 			},
 		},
+		"purge-counters-first": {
+			hold: func(tx *gorm.DB) error {
+				return tx.Exec(`DELETE FROM fleet_operation_counters WHERE tenant_id = 'acme'`).Error
+			},
+			finish: func(tx *gorm.DB) error {
+				if err := tx.Exec(`DELETE FROM fleet_operation_lines WHERE tenant_id = 'acme'`).Error; err != nil {
+					return err
+				}
+				return tx.Exec(`DELETE FROM fleet_operations WHERE tenant_id = 'acme'`).Error
+			},
+			replayOnly: true,
+		},
 	}
 	for name, w := range writers {
 		for _, replay := range []bool{false, true} {
 			name, w, replay := name, w, replay
+			if w.replayOnly && !replay {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/replay=%v", name, replay), func(t *testing.T) {
 				db := fleetExecutionV2Postgres(t)
 				// Protocol 2, so the backfill and the triggers have lines to count.
@@ -95,12 +115,18 @@ func requireMigrationOutlivesWriter(t *testing.T, db *gorm.DB, hold, finish func
 	require.NoError(t, hold(tx))
 
 	done := make(chan error, 1)
-	go func() { done <- migrate() }()
+	var finished atomic.Bool
+	go func() {
+		err := migrate()
+		finished.Store(true)
+		done <- err
+	}()
+	// The migration either waits for the writer or, needing nothing the writer holds, finishes.
 	require.Eventually(t, func() bool {
 		var blocked int64
 		err := db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, pid).Scan(&blocked).Error
-		return err == nil && blocked > 0
-	}, 10*time.Second, 10*time.Millisecond, "the migration never waited for the writer")
+		return finished.Load() || (err == nil && blocked > 0)
+	}, 10*time.Second, 10*time.Millisecond, "the migration neither waited for the writer nor finished")
 
 	writeErr := finish(tx)
 	if writeErr == nil {
