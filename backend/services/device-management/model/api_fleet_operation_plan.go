@@ -147,8 +147,8 @@ type fleetNormalized struct {
 	reversal *fleetReversalNormalized
 }
 
-// normalizeFleetRequest validates req and computes the request digest, touching no database. The
-// create path calls it first so the replay probe can run before any target is resolved.
+// normalizeFleetRequest computes the stable request digest before create probes for
+// a replay. New admission checks run after that probe.
 func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, error) {
 	if req == nil {
 		return nil, fleetErr(FleetCodeInvalidRequest, "a request is required")
@@ -201,10 +201,17 @@ func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 		if req.FacetsSet == nil || req.ConfigSet != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
 		}
-		return normalizeFleetFacetsSet(*req.FacetsSet)
+		return canonicalFleetFacetsSet(*req.FacetsSet)
 	default:
 		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
 	}
+}
+
+func (n *fleetNormalized) validateNewIntent(req *FleetOperationCreateRequest) error {
+	if facet, ok := n.intent.(FleetFacetsSetIntent); ok {
+		return validateFleetFacetInput(req.FacetsSet, facet)
+	}
+	return nil
 }
 
 func normalizeConfigSet(in *FleetConfigSetIntent) (FleetConfigSetIntent, error) {
@@ -296,7 +303,23 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 	if err != nil {
 		return nil, err
 	}
-	return api.planNormalized(ctx, n)
+	if err := n.validateNewIntent(req); err != nil {
+		return nil, err
+	}
+	return api.planFleetAdmission(ctx, n)
+}
+
+func (api *Api) planFleetAdmission(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
+	plan, err := api.planNormalized(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	if intent, ok := n.intent.(FleetFacetsSetIntent); ok {
+		if err := previewFleetFacetConfiguration(api.RDB.DB(ctx), intent, plan.Lines); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
 }
 
 func (api *Api) planNormalized(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {

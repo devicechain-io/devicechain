@@ -4,6 +4,7 @@
 package model
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -28,43 +29,44 @@ const (
 	FleetLineFacetUnchanged   = "FACET_UNCHANGED"
 )
 
-func normalizeFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
+func validateFleetFacetInput(in *FleetFacetsSetIntent, canonical FleetFacetsSetIntent) error {
 	if in.Key != strings.TrimSpace(in.Key) {
-		return in, fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
+		return fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
 	}
 	if strings.ContainsRune(in.Value, 0) {
-		return in, fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
+		return fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
 	}
-	normalized, err := canonicalFleetFacetsSet(in)
-	if err != nil {
-		return in, err
+	// The shared normalizer has a float fallback for integral spellings such as 3.0.
+	if AttributeValueType(in.ValueType) == AttributeValueLong && !fleetLongMatches(in.Value, canonical.Value) {
+		return fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
 	}
-	switch AttributeValueType(in.ValueType) {
-	case AttributeValueLong:
-		// The shared normalizer has a float fallback for integral spellings such as
-		// 3.0. Compare exactly before sealing its result into a bulk-change contract.
-		if !fleetLongMatches(in.Value, normalized.Value) {
-			return in, fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
-		}
-	case AttributeValueJson:
-		// A subset of targets may carry this facet in their configuration. Validate
-		// their numeric range at admission and preserve the original attribute text.
-		if _, err := canonicalConfigurationValue(in.ValueType, in.ValueType, normalized.Value); err != nil {
-			return in, fleetErr(FleetCodeInvalidRequest, "facet JSON numbers must fit in finite double precision")
-		}
-	}
-	return normalized, nil
+	return nil
 }
 
 func fleetLongMatches(raw, canonical string) bool {
 	if _, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		return true
 	}
+	if canonical == "0" {
+		// The shared normalizer has already checked the syntax. Inspect the
+		// significand so exact zero works even with an unrepresentable exponent,
+		// while underflow of a nonzero value still fails.
+		significand := strings.TrimLeft(raw, "+-")
+		exponents := "eE"
+		if strings.HasPrefix(significand, "0x") || strings.HasPrefix(significand, "0X") {
+			significand = significand[2:]
+			exponents = "pP"
+		}
+		if i := strings.IndexAny(significand, exponents); i >= 0 {
+			significand = significand[:i]
+		}
+		return strings.Trim(significand, "0._") == ""
+	}
 	exact, ok := new(big.Rat).SetString(raw)
 	return ok && exact.IsInt() && exact.Num().String() == canonical
 }
 
-// canonicalFleetFacetsSet also reads operations sealed before the admission checks above.
+// canonicalFleetFacetsSet keeps the original request digest and stored-intent semantics.
 func canonicalFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
 	in.Key = strings.TrimSpace(in.Key)
 	if in.Key == "" || len(in.Key) > MaxAttributeKeyBytes {
@@ -93,6 +95,34 @@ func fleetFacetsIntentFrom(raw string) (FleetFacetsSetIntent, error) {
 		return intent, err
 	}
 	return canonicalFleetFacetsSet(intent)
+}
+
+// previewFleetFacetConfiguration checks the proposed write against each resolved
+// device's active configuration and leaves attribute-only values as stored text.
+func previewFleetFacetConfiguration(db *gorm.DB, intent FleetFacetsSetIntent, lines []FleetPlanLine) error {
+	attr := EntityAttribute{EntityType: "device", Scope: string(AttributeScopeShared), AttrKey: intent.Key,
+		ValueType: intent.ValueType, Value: sql.NullString{String: intent.Value, Valid: true}}
+	for _, line := range lines {
+		if line.TargetId == nil {
+			continue
+		}
+		attr.EntityId = *line.TargetId
+		err := previewConfigurationAttribute(db, &attr)
+		if err == nil {
+			continue
+		}
+		var refusal *ConfigurationRefusal
+		if !errors.As(err, &refusal) {
+			return err
+		}
+		if refusal.Code == CodeConfigurationValueType && AttributeValueType(intent.ValueType) == AttributeValueJson {
+			if _, err := canonicalConfigurationValue(intent.ValueType, intent.ValueType, intent.Value); err != nil {
+				return fleetErr(FleetCodeInvalidRequest, "facet JSON numbers must fit in finite double precision when used in device configuration")
+			}
+		}
+		return fleetErr(refusal.Code, "device at ordinal %d: %s", line.Ordinal, refusal.Message)
+	}
+	return nil
 }
 
 // Posting calls this under the same declaration lock as the facet import.

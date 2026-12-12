@@ -114,12 +114,15 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, err
 	}
 	if existing == nil {
+		if err := n.validateNewIntent(req); err != nil {
+			return nil, err
+		}
 		if n.kind == FleetKindFacetsSet {
 			if err := api.fleetCheckOrphans(ctx); err != nil {
 				return nil, err
 			}
 		}
-		plan, err := api.planNormalized(ctx, n)
+		plan, err := api.planFleetAdmission(ctx, n)
 		if err != nil {
 			return nil, err
 		}
@@ -136,8 +139,8 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 	if existing.Dispatch != FleetDispatchPlanning {
 		return existing, nil
 	}
-	// The earlier call died between the steps: plan again (the digest proves it is the same request)
-	// and finish.
+	// Finish an existing reservation using its original admission rules. The digest
+	// still has to match, even for a request a newer build would refuse to admit.
 	plan, err := api.planNormalized(ctx, n)
 	if err != nil {
 		return nil, err
