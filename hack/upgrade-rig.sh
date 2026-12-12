@@ -154,7 +154,7 @@
 # that file for why, and for how each drill falsifies a wrong declaration. `ranwhat`
 # is the check that neither was quietly skipped.
 #
-# WHY THE BASELINE BUILDS ITS OWN dcctl
+# WHY THE BASELINE NEEDS ITS OWN dcctl
 #
 # 🔴 The working tree's dcctl embeds the working tree's CHART. Pointing it at the
 # previous release's IMAGES would deploy a new chart around old binaries: the
@@ -163,7 +163,9 @@
 # upgrade — it is a combination no operator has ever run, failing for a reason
 # that has nothing to do with the release.
 #
-# So the baseline half is built from the baseline TAG: its chart, its images, its
+# On the stamped v2 drill we run the verified bridge and candidate binaries.
+# We still extract the bridge tag for schemas and compatibility probes.
+# Otherwise the baseline half is built from the baseline TAG: its chart, its images, its
 # CLI. `git archive` rather than a worktree, because the stash and worktree state
 # of this repository is shared with other checkouts and a rig should not leave
 # entries in it.
@@ -530,13 +532,28 @@ upgrade_tag="${DC_UPGRADE_TAG:-}"
 
 work="${DC_UPGRADE_WORK:-$HOME/.devicechain-upgrade-rig}"
 baseline_src="$work/src"
-# GOEXE is ".exe" on Windows and empty elsewhere, matching backend/cli/Makefile.
-goexe="$(go env GOEXE)"
-baseline_dcctl="$baseline_src/backend/cli/build/dcctl$goexe"
-# The WORKING TREE's dcctl — the one being released, and the only one that has the
-# `upgrade` verb. Built into the repo's own gitignored build dir, which is where
-# `make -C backend/cli build` puts it and where a developer already looks for it.
-target_dcctl="$repo_root/backend/cli/build/dcctl$goexe"
+# Every phase is a separate process. Select both paths before dispatch,
+# including for phases that call the CLI without first building it.
+select_drill_clis() {
+  case "${DC_UPGRADE_CANDIDATE:-0}" in
+  1)
+    [[ "$upgrade_images" == pull && "$upgrade_tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ &&
+       "$baseline_tag" =~ ^v1\.18\.(0|[1-9][0-9]*)$ && "${DC_UPGRADE_ALLOW_SKIPPED_MINOR:-0}" == 0 ]] ||
+      fail "the candidate requires a supported v1.18 bridge and a v2 RC in pull mode"
+    baseline_dcctl="${DC_BASELINE_CLI:-}"
+    target_dcctl="${DC_TARGET_CLI:-}"
+    [[ -f "$baseline_dcctl" && -x "$baseline_dcctl" && -f "$target_dcctl" && -x "$target_dcctl" &&
+       ! "$baseline_dcctl" -ef "$target_dcctl" ]] || fail "both verified dcctl binaries are required"
+    ;;
+  0)
+    [[ -z "${DC_BASELINE_CLI:-}${DC_TARGET_CLI:-}" ]] || fail "unexpected partial candidate handoff"
+    goexe="$(go env GOEXE)"
+    baseline_dcctl="$baseline_src/backend/cli/build/dcctl$goexe"
+    target_dcctl="$repo_root/backend/cli/build/dcctl$goexe"
+    ;;
+  *) fail "invalid candidate mode" ;;
+  esac
+}
 apiprobe="$work/bin/apiprobe"
 receipt="$work/receipt.json"
 sweep_receipt="$work/receipt-coverage.json"
@@ -900,7 +917,7 @@ extract_baseline() {
   git -C "$repo_root" archive --format=tar "$baseline_tag" | tar -x -C "$baseline_src"
   [[ -f "$baseline_src/backend/cli/Makefile" ]] ||
     fail "the extracted $baseline_tag tree has no backend/cli; this rig cannot build its dcctl"
-  repoint_baseline_chart_source
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 0 ]]; then repoint_baseline_chart_source; fi
 }
 
 # repoint_baseline_chart_source rewrites the CloudNativePG chart source in the
@@ -918,7 +935,7 @@ extract_baseline() {
 # the question the drill asks is unchanged; refusing to patch it just means the
 # drill reports an upstream outage as a failure of this release.
 #
-# 🔑 It is honest here for a reason particular to this rig: the baseline is already
+# This workaround only applies on the ordinary path, where the baseline is
 # BUILT FROM SOURCE by build_baseline_dcctl, not downloaded as the released binary.
 # Byte-identity with the shipped artifact was never a property of this drill, so
 # this changes the kind of edit, not the kind of thing being tested. (Contrast
@@ -980,6 +997,10 @@ repoint_baseline_chart_source() {
 }
 
 build_baseline_dcctl() {
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    [[ -x "$baseline_dcctl" ]] || fail "verified baseline CLI disappeared"
+    return
+  fi
   say "building $baseline_tag's own dcctl (its chart, not the working tree's)"
   make -C "$baseline_src/backend/cli" build >/dev/null
   # A baseline tag cut before the Makefile added the platform suffix builds a bare "dcctl".
@@ -999,9 +1020,12 @@ build_baseline_dcctl() {
 # the OLD overlay, which is a subtler version of the defect this whole check
 # exists to catch: an operator that looks upgraded and a CRD set that is not.
 #
-# On the pull path the working tree IS the tag being released (the release
-# workflow checks out that commit), so this is the released dcctl in both modes.
+# Only the verified candidate path uses the stamped release archive.
 build_target_dcctl() {
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    [[ -x "$target_dcctl" ]] || fail "verified target CLI disappeared"
+    return
+  fi
   say "building the working tree's dcctl (it carries \`dcctl upgrade\`)"
   make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$target_dcctl" ]] || fail "the working tree's dcctl was not built at $target_dcctl"
@@ -1471,7 +1495,7 @@ cmd_up() {
     # 🔴 --version, THE SAME ONE THE BOOTSTRAP BELOW GETS, AND FOR A REASON THAT IS NOT
     # SYMMETRY. Every release that has this command also owns the OPERATOR from it, so
     # this install is what puts the baseline's controller on the cluster — and this
-    # dcctl was built from the baseline's source by `build_baseline_dcctl`, which pins
+    # dcctl (on the ordinary path) was built from the baseline source, which pins
     # no image version (see the Makefile, where that absence is deliberate). Without a
     # version it has no image to install and refuses, so the cluster the whole drill
     # runs on would never be prepared. The baseline's operator is the one under test:
@@ -2909,10 +2933,15 @@ operator_namespace() {
 # an untagged reference reports skew against whatever it is compared to. And
 # `…/operator@sha256:abc…` yields the digest hex, manufacturing a finding out of a
 # pin that is stricter than any tag. Splitting the last path segment first, and
-# refusing a digest outright, is what makes both of those say "cannot tell".
+# refusing a BARE digest outright, is what makes both of those say "cannot tell".
+#
+# A released dcctl pins the operator by its index digest AND keeps the tag
+# (…/operator:v2.0.0-rc.1@sha256:…), so the stamped v2 drill sees that shape. The
+# tag before the digest is the release the pin was written for, and is read as
+# such; only a reference with no tag left once the digest is cut cannot tell.
 operator_in_step() {
   local last="${1##*/}" want="$2"
-  [[ "$last" != *@* ]] || return 2
+  last="${last%%@*}"
   [[ "$last" == *:* ]] || return 2
   [[ "${last##*:}" == "$want" ]] || return 1
   return 0
@@ -8556,7 +8585,50 @@ $got"
 # every real run until the operator gap is closed, which means its red says almost
 # nothing on its own — a check hard-wired to fail would look identical. Proving it
 # reports AGREEMENT when the tags agree is what makes the red mean something.
+selftest_drill_clis() (
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  # The rig's own settings, given to each call rather than assigned here: the subshell
+  # keeps them from leaking either way, and a call-scoped value is what shellcheck can see.
+  as_candidate() { upgrade_images=pull upgrade_tag=v2.0.0-rc.1 baseline_tag=v1.18.10 "$@"; }
+  in_fixture() { repo_root="$tmp/target" baseline_src="$tmp/from" "$@"; }
+  export DC_UPGRADE_CANDIDATE=1 DC_UPGRADE_ALLOW_SKIPPED_MINOR=0
+  export DC_BASELINE_CLI="$tmp/bridge" DC_TARGET_CLI="$tmp/rc"
+  printf '#!/usr/bin/env bash\necho "${0##*/} $1" >> "%s/log"\n' "$tmp" > "$DC_BASELINE_CLI"
+  cp "$DC_BASELINE_CLI" "$DC_TARGET_CLI"
+  chmod +x "$DC_BASELINE_CLI" "$DC_TARGET_CLI"
+  # shellcheck disable=SC2329  # invoked by the build functions under test
+  make() {
+    [[ "$DC_UPGRADE_CANDIDATE" == 0 ]] || fail "candidate tried to build"
+    echo "$2" >> "$tmp/made"
+  }
+  as_candidate in_fixture select_drill_clis
+  in_fixture build_baseline_dcctl
+  "$baseline_dcctl" install
+  in_fixture build_target_dcctl
+  "$target_dcctl" upgrade
+  as_candidate in_fixture select_drill_clis
+  "$target_dcctl" upgrade
+  [[ "$(< "$tmp/log")" == $'bridge install\nrc upgrade\nrc upgrade' ]] || fail "wrong drill binaries"
+  if (DC_TARGET_CLI='' as_candidate select_drill_clis) 2>/dev/null ||
+    (DC_BASELINE_CLI='' as_candidate select_drill_clis) 2>/dev/null ||
+    (DC_UPGRADE_ALLOW_SKIPPED_MINOR=1 as_candidate select_drill_clis) 2>/dev/null; then
+    fail "accepted an incomplete CLI pair or a skipped-minor override"
+  fi
+  DC_UPGRADE_CANDIDATE=0 DC_BASELINE_CLI='' DC_TARGET_CLI=''
+  in_fixture select_drill_clis
+  mkdir -p "$(dirname "$baseline_dcctl")" "$(dirname "$target_dcctl")"
+  cp "$tmp/bridge" "$baseline_dcctl"
+  cp "$tmp/rc" "$target_dcctl"
+  in_fixture build_baseline_dcctl
+  in_fixture build_target_dcctl
+  [[ "$(< "$tmp/made")" == "$tmp/from/backend/cli"$'\n'"$tmp/target/backend/cli" ]] ||
+    fail "ordinary drill did not build both CLIs"
+)
+
 selftest() {
+  selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
   (
     helm_fixture="$(mktemp -d)"
@@ -8875,7 +8947,10 @@ a direct call runs THE DRILL with no auth window"
   expect_step "ghcr.io/devicechain-io/operator:v0.11.0" "v0.12.0" 1 "the baseline's tag is SKEW"
   expect_step "localhost:5000/operator:head-20260819" "head-20260819" 0 "a registry PORT is not read as a tag"
   expect_step "localhost:5000/operator" "head-20260819" 2 "an untagged reference cannot tell, and says so"
-  expect_step "ghcr.io/devicechain-io/operator@sha256:abc123" "v0.12.0" 2 "a digest pin cannot tell, and says so"
+  expect_step "ghcr.io/devicechain-io/operator@sha256:abc123" "v0.12.0" 2 "a bare digest pin cannot tell, and says so"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "a released dcctl's tag-and-index pin is IN STEP"
+  expect_step "ghcr.io/devicechain-io/operator:v1.18.3@sha256:abc123" "v2.0.0-rc.1" 1 "the bridge's tag-and-index pin is SKEW"
+  expect_step "localhost:5000/operator@sha256:abc123" "head-20260819" 2 "a registry PORT before a bare digest still cannot tell"
 
   # LOCKSTEP, not a restatement. apiprobe owns the exit codes this rig imports and
   # branches on; the operator finding needs one of its own, and the two vocabularies
@@ -9496,6 +9571,7 @@ cmd_down() {
   note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
 }
 
+select_drill_clis
 case "${1:-all}" in
 mode)
   # Printed bare, with no banner, because the workflow reads it. Everything this
@@ -9540,6 +9616,7 @@ selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in
   "") selftest ;;
+  clis) selftest_drill_clis ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
