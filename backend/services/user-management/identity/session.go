@@ -731,7 +731,7 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 	return id, nil
 }
 
-// hasSsoWayIn reports whether the identity is linked to an enabled connection that would
+// hasSsoWayIn reports whether the identity is linked to a usable connection that would
 // let it sign in.
 func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, error) {
 	links, err := tx.LinksForIdentity(ctx, id.ID)
@@ -746,7 +746,9 @@ func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, er
 			}
 			return false, err
 		}
-		if !conn.Enabled {
+		// The same test a sign-in's start applies: a connection that cannot begin one is
+		// no way in, whether it is disabled or its discovery approval was withdrawn.
+		if !usableConnection(conn) {
 			continue
 		}
 		if conn.Kind == iam.IdpKindInstance || (conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) == 0) {

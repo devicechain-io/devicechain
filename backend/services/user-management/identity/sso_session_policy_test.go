@@ -772,6 +772,35 @@ func TestClearPasswordRefusedWithNoOtherWayIn(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// An enabled connection whose discovery approval has been withdrawn cannot begin a sign-in,
+// so it is no way in either: clearing the password of an identity linked only through it is
+// refused, exactly as for a disabled connection.
+func TestClearPasswordRefusedThroughUnapprovedConnection(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.createMember(t, pwMember, "pw-1")
+	require.NoError(t, e.m.LinkIdentity(ctx, pwMember, "acme-idp", "sub-member"))
+	e.op.authorizePath = "/moved/authorize"
+	moved, err := e.m.RefreshIdpDiscovery(ctx, "acme-idp")
+	require.NoError(t, err)
+	require.True(t, moved.Connection.Enabled)
+	require.Nil(t, moved.Connection.DiscoveryApprovedAt)
+
+	before, err := e.store.IdentityByEmail(ctx, pwMember)
+	require.NoError(t, err)
+	_, err = e.m.ClearPassword(ctx, pwMember)
+	require.ErrorIs(t, err, ErrClearPasswordNoOtherWayIn)
+	after, err := e.store.IdentityByEmail(ctx, pwMember)
+	require.NoError(t, err)
+	require.Equal(t, before.PasswordHash, after.PasswordHash)
+
+	// Control: re-approving the moved document makes the link a way in again.
+	_, err = e.m.ApproveIdpDiscovery(ctx, "acme-idp", moved.Fingerprint)
+	require.NoError(t, err)
+	_, err = e.m.ClearPassword(ctx, pwMember)
+	require.NoError(t, err)
+}
+
 // A tenant administrator is an ordinary member as far as the requirement goes: only a
 // superuser is exempt, so a password sign-in holding full authority IN the tenant is refused
 // there and its entry is not a bypass.
