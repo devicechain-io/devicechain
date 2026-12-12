@@ -10,11 +10,14 @@ import (
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // A stale Ready condition is deliberately insufficient without a fresh Pod read.
@@ -152,5 +155,40 @@ func TestTheTargetInstanceIsReadFromTheAPIServer(t *testing.T) {
 				t.Fatalf("decided against the cached Instance: %+v, want Refused %s", got.Status, tc.reason)
 			}
 		})
+	}
+}
+
+// A read error on the target Instance is not an absence. Only NotFound is a verdict
+// about the Instance; Forbidden (or any other failure) must surface and leave the request
+// undecided to be retried, not become a terminal "no such Instance" refusal.
+func TestATargetInstanceReadErrorIsNotAnAbsenceVerdict(t *testing.T) {
+	in := input()
+	in.Enrollment.Name, in.Operation.Name = "cluster", "request"
+	in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
+	in.Operation.Spec.Action = api.ActionUpgrade
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
+	scheme := runtime.NewScheme()
+	_ = api.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	instance := &api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "target"}}
+	cache := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(in.Operation, in.Enrollment.DeepCopy(), pod.DeepCopy()).Build()
+	server := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).
+		WithObjects(in.Operation.DeepCopy(), in.Enrollment.DeepCopy(), pod.DeepCopy(), instance).
+		WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*api.Instance); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "devicechain.io", Resource: "instances"}, key.Name, nil)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}}).Build()
+	r := &OperationReconciler{Client: cache, Reader: server, Self: SelfIdentity{"self", "executor"}}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); !apierrors.IsForbidden(err) {
+		t.Fatalf("a Forbidden read of the target was %v, want it returned", err)
+	}
+	var got api.InstanceOperation
+	if err := cache.Get(t.Context(), client.ObjectKey{Name: "request"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != "" {
+		t.Fatalf("a failed read decided the request: %+v", got.Status)
 	}
 }
