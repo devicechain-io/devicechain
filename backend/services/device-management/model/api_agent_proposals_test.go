@@ -99,6 +99,11 @@ func newProposalRig(t *testing.T) *proposalRig {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	return newProposalRigOn(t, db)
+}
+
+func newProposalRigOn(t *testing.T, db *gorm.DB) *proposalRig {
+	t.Helper()
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&Alarm{}, &PendingAlarmEvent{}, &AgentProposal{}, &AgentActuationFence{}, &AgentEffectOutbox{}, &rdb.AuditEvent{}))
 	require.NoError(t, rdb.RegisterAuditJournal(db))
