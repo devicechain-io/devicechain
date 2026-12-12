@@ -255,6 +255,8 @@ dcctl upgrade local devicechain --version <new-version>
 
 Run both with the dcctl of the release you are moving to: a dcctl installs and upgrades only to its own release, and `dcctl upgrade` refuses when the cluster's install was made by an older one. Give `dcctl install` the same settings the cluster was installed with, such as `--ha` or `--compact`. It refuses to change them while an instance runs on the cluster; see [Re-running install](./bootstrap.md#re-running-install).
 
+On an existing cluster, `dcctl install` and a regular, non-dry-run `dcctl upgrade` check the live Instance CRD and the installer's permissions. Before install switches an existing CRD from `v1beta1` to `v1` storage, it requires a verified control-plane snapshot receipt for that CRD's UID. If the declaration's image registry, image version, profile or extra areas change after planning, review the change and rerun the upgrade from the current declaration.
+
 :::note What has been measured
 The upgrade has been rehearsed by hand on a local cluster: an instance installed with `--ha` was upgraded
 in place with MQTT traffic running (four devices publishing at QoS 1, 20 messages a second between them,

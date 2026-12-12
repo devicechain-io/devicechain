@@ -25,7 +25,7 @@ arrancar:
 |---|---|
 | **Páginas de referencia** | [Referencia de los esquemas GraphQL](/reference/graphql/): una página por esquema, con cada consulta, mutación, suscripción y tipo, y su descripción |
 | **Índice** | [`/schema/index.json`](pathname:///schema/index.json) — cada área, su plano de autenticación, su endpoint y su archivo de esquema |
-| **Esquemas** | `/schema/<area>.graphql`, más `-admin` para las tres áreas que sirven un plano de administración y `-settings` para user-management |
+| **Esquemas** | `/schema/<area>.graphql`, más `-admin` para las cuatro áreas que sirven un plano de administración (`user-management`, `ai-inference`, `event-management` y `device-management`) y `-settings` para user-management |
 
 Empieza por el índice. Nombra el plano de autenticación en el que reside cada esquema, y el token que
 acepta ese plano, para todas las áreas en un solo sitio. Cada archivo de esquema publicado abre
@@ -69,8 +69,11 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `dashboard-management` | CRUD y versionado de paneles |
 | `outbound-connectors` | CRUD de conectores de salida por inquilino |
 | `notification-management` | canales y políticas de notificación |
-| `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo (un área opcional; consulta más abajo) |
+| `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo. Los perfiles `default` y `full` incluyen el área; los despliegues con `telemetry` o `ingest-only` deben habilitarla (consulta más abajo) |
 | `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural — presente solo cuando el servicio opcional de inferencia está habilitado |
+| `automation` | Preview. Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
+
+En Preview, `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
 Otros cinco endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:

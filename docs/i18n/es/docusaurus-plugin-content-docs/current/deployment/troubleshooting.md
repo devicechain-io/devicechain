@@ -85,6 +85,8 @@ Elige una frecuencia adecuada al tráfico, los objetivos de recuperación y las 
 | Al revisar accesos y dar de baja tenants | Revisa cuentas de servicio y roles; para el borrado, verifica la finalización y realiza la limpieza que corresponde al operador. | [Cuentas de servicio](../user-guide/service-accounts.md) y [borrado de tenants](./tenant-deletion.md#operator-steps). |
 
 Los comandos de streams y objetos son **Preview**: `dcctl backup inspect --verify`
-comprueba los bytes enumerados y `dcctl restore --plan` solo planifica. No hay comando
-para aplicar la restauración ni checkpoint coordinado de bases de datos. Sigue los
+comprueba los bytes enumerados y `dcctl restore --plan` solo planifica. Para restaurar
+objetos, ejecuta `dcctl restore <instancia> --from <conjunto-de-copia> --apply --only object-store`.
+La restauración de streams es experimental y no está soportada. Planifica la recuperación de la
+base de datos por separado. Sigue los
 requisitos de pausa y verificación de [Exportar streams y contenido de objetos](./disaster-recovery.md#export-streams-objects).
