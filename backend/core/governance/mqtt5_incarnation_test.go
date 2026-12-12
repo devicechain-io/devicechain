@@ -51,6 +51,19 @@ func TestReadTenantIncarnation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got, err := read(t, response)
 			require.ErrorIs(t, err, ErrNoTenantIncarnation)
+			require.NotErrorIs(t, err, ErrUnrecognizedTenantLifecycle)
+			require.Zero(t, got)
+		})
+	}
+	// Not active, so still no incarnation (a door refuses it), but not a known deletion.
+	for name, response := range map[string]string{
+		"unrecognized state":              `{"data":{"tenantGovernance":{"purgeState":"suspended","incarnation":"2026-12-01T00:00:00Z"}}}`,
+		"padded state, missing timestamp": `{"data":{"tenantGovernance":{"purgeState":"active "}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := read(t, response)
+			require.ErrorIs(t, err, ErrNoTenantIncarnation)
+			require.ErrorIs(t, err, ErrUnrecognizedTenantLifecycle)
 			require.Zero(t, got)
 		})
 	}

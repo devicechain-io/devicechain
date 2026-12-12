@@ -221,6 +221,26 @@ func TestMQTT5StampedDoorDegradesOnUnknownIncarnation(t *testing.T) {
 	require.ErrorIs(t, err, frontend.ErrNotAuthorized)
 }
 
+// The re-check after the token check is the last word before the grant is signed. A tenant
+// that user-management says has no active incarnation by then (deleted, or purging, while
+// this CONNECT was being authorized) is refused, not degraded to an unstamped QoS 0 grant:
+// only an unknown answer costs the stamp alone.
+func TestMQTT5StampedDoorRefusesTenantGoneAtRecheck(t *testing.T) {
+	stamp := time.Date(2026, 12, 1, 0, 0, 0, 123, time.UTC)
+	var calls atomic.Int32
+	rig := previewDoorRigWithLookup(t, func(context.Context, string) (time.Time, error) {
+		if calls.Add(1) == 1 {
+			return stamp, nil
+		}
+		return time.Time{}, governance.ErrNoTenantIncarnation
+	})
+	rig.authorizer.Stamped = true
+	grant, err := rig.authorizer.Authorize(t.Context(), "acme:"+previewBearer, nil, previewClientID)
+	require.ErrorIs(t, err, frontend.ErrNotAuthorized)
+	require.Nil(t, grant)
+	require.EqualValues(t, 2, calls.Load(), "the refusal must come from the re-check")
+}
+
 func TestMQTT5DeviceConnect(t *testing.T) {
 	rig := newPreviewDoorRig(t)
 	cfg := frontend.DefaultConfig()
