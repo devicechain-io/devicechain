@@ -34,10 +34,12 @@ func raceAtWrite(t *testing.T, db *gorm.DB, table string, wait bool, first, seco
 }
 
 // raceAtWriteBoth is raceAtWrite for a first operation that may fail: it returns both
-// errors. A table named "<table>:create" parks before that table's insert.
+// errors. A table named "<table>:create" or "<table>:update" parks before that table's
+// insert or update.
 func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, second func() error) (error, error) {
 	t.Helper()
 	hookTable, create := strings.CutSuffix(table, ":create")
+	hookTable, update := strings.CutSuffix(hookTable, ":update")
 	var started atomic.Bool
 	done := make(chan error, 1)
 	park := func(tx *gorm.DB) {
@@ -71,6 +73,9 @@ func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, 
 	}
 	const hook = "test:race-at-write"
 	switch {
+	case update:
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, park))
+		defer db.Callback().Update().Remove(hook)
 	case create:
 		require.NoError(t, db.Callback().Create().Before("gorm:create").Register(hook, park))
 		defer db.Callback().Create().Remove(hook)
@@ -264,4 +269,45 @@ func TestPostgresOperatorMembershipRacingAnOlderPodsInsert(t *testing.T) {
 	require.NotContains(t, upgradedErr.Error(), "waited", "the upgraded grant blocked the older pod's insert")
 	_, err = e.store.MembershipByIdentityTenant(ctx, id.ID, "globex")
 	require.NoError(t, err)
+}
+
+// A tenant administrator's scope change decides on the scope it read: a retry of the same
+// scope needs nothing, a widening needs the delegated grant ceiling. An operator narrowing
+// the same membership must not commit between that read and the write, or the write puts
+// the wider scope back as an apparent retry. Both take the identity's membership lock before
+// reading, so the operator waits, and its narrowing is the one that stands.
+func TestPostgresOperatorNarrowingRacingATenantScopeRetry(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const worker = "worker@example.com"
+	anchors := func(tokens ...string) []admin.ScopeAnchorInput {
+		out := make([]admin.ScopeAnchorInput, 0, len(tokens))
+		for _, token := range tokens {
+			out = append(out, admin.ScopeAnchorInput{Kind: auth.AnchorKindCustomer, Token: token})
+		}
+		return out
+	}
+	_, err := s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: worker, Password: "pw", Enabled: true})
+	require.NoError(t, err)
+	_, err = s.AddScopedMembership(ctx, worker, "acme", nil, anchors("c1", "c2"))
+	require.NoError(t, err)
+	boss := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme",
+		Username: "boss-acme@example.com", Authorities: []string{"*"}})
+
+	retry := func() error {
+		_, err := s.SetMemberScope(boss, worker, anchors("c1", "c2"))
+		return err
+	}
+	narrow := func() error {
+		_, err := s.SetMembershipScope(ctx, worker, "acme", anchors("c1"))
+		return err
+	}
+	require.NoError(t, raceAtWrite(t, e.db, "iam_memberships:update", true, retry, narrow))
+	id, err := e.store.IdentityByEmail(ctx, worker)
+	require.NoError(t, err)
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+	require.Equal(t, []string{"customer:c1"}, []string(mem.Scope), "the operator's narrowing was overwritten")
 }
