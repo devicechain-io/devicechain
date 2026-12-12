@@ -587,7 +587,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	if st.AlertRouting.Given() {
 		doing("changing where alerts are sent")
-		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st.AlertRouting); aerr != nil {
+		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st); aerr != nil {
 			return fail("changing where alerts are sent", aerr)
 		}
 		done()
