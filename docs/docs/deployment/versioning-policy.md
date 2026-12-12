@@ -80,7 +80,7 @@ and readers treat unknown condition types and reasons as Unknown.
 Instance `v1beta1` remains served throughout v2.x and is to be deprecated at v2.0.
 `spec.grafanaSSO`, `spec.compact` and the `InstanceConfiguration` kind are not removed at v2.0.
 They remain available while deprecated; removal is a v3 project and must satisfy the two-minor
-deprecation window in [Deprecation](#deprecation). Storage is still `v1beta1`; storage migration has not shipped.
+deprecation window in [Deprecation](#deprecation). From v1.16, `dcctl install` stores new Instance writes as `v1`; existing Instances move to `v1` storage as they are next written, and both versions stay served.
 
 #### Executor API promotion {#executor-api-promotion}
 

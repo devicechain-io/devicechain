@@ -20,10 +20,12 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,6 +33,7 @@ import (
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/yaml"
 
 	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -40,7 +43,7 @@ import (
 func instanceTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{scheme.AddToScheme, dcv1beta1.AddToScheme, dcv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{scheme.AddToScheme, apiextensionsv1.AddToScheme, dcv1beta1.AddToScheme, dcv1.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}
@@ -223,12 +226,41 @@ func TestInstanceManagerStartsV1Watch(t *testing.T) {
 }
 
 func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
-	_, cfg, c, s := startV115InstanceAPIServer(t)
+	env, cfg, c, s := startV115InstanceAPIServer(t)
 	fixtures := instanceFixtures()
 	target := seedBetaInstance(t, c, "recovered", fixtures["filesystem-ha"])
 	peer := seedBetaInstance(t, c, "sharded", fixtures["s3-shardgroups"])
 	checkInstanceViews(t, c, target)
 	checkInstanceViews(t, c, peer)
+	etcd := env.ControlPlane.Etcd.URL.String()
+	untouched := readInstanceRecord(t, etcd, peer.Name)
+	if got := untouched.apiVersion(t); got != dcv1beta1.GroupVersion.String() {
+		t.Fatalf("before the flip the peer was stored as %s, want %s", got, dcv1beta1.GroupVersion)
+	}
+	applyV1StorageCRD(t, c)
+	if after := readInstanceRecord(t, etcd, peer.Name); after.ModRevision != untouched.ModRevision {
+		t.Fatal("applying the v1 storage CRD rewrote an existing Instance")
+	}
+	checkInstanceViews(t, c, target)
+
+	// Use the same typed beta status client as the old operator. Wait for a
+	// write to show the new encoding in etcd, since the API server observes the
+	// CRD update asynchronously. A beta API response alone cannot prove the flip.
+	if err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		var beta dcv1beta1.Instance
+		if err := c.Get(ctx, client.ObjectKey{Name: target.Name}, &beta); err != nil {
+			return false, err
+		}
+		beta.Status.ObservedGeneration++
+		if err := c.Status().Update(ctx, &beta); err != nil {
+			return false, err
+		}
+		target.Status = beta.Status
+		return readInstanceRecord(t, etcd, target.Name).apiVersion(t) == dcv1.GroupVersion.String(), nil
+	}); err != nil {
+		t.Fatalf("beta operator status writes did not reach v1 storage after the CRD apply: %v", err)
+	}
+	checkInstanceViews(t, c, target)
 
 	const editedVersion, racedVersion = "v1.9.1", "v1.9.2"
 	v1Collection := "/apis/" + dcv1.GroupVersion.String() + "/instances"
@@ -317,6 +349,28 @@ func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 	recorded := slices.Clone(calls)
 	mu.Unlock()
 	checkInstanceRequests(t, recorded, v1Collection, targetPath)
+}
+
+func applyV1StorageCRD(t *testing.T, c client.Client) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "config", "crd", "bases", "core.devicechain.io_instances.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desired, live apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(raw, &desired); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Name: desired.Name}, &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec = desired.Spec
+	if err := c.Update(t.Context(), &live); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(live.Status.StoredVersions, versionV1beta1) || !slices.Contains(live.Status.StoredVersions, versionV1) {
+		t.Fatalf("storedVersions after the flip = %v, want both versions", live.Status.StoredVersions)
+	}
 }
 
 func checkInstanceRequests(t *testing.T, calls []instanceRequest, collection, target string) {

@@ -579,6 +579,8 @@ sso_stub_mount_ca=true
 k() { kubectl --context "$kube_context" "$@"; }
 # shellcheck source=lib/sso-stub-idp.sh
 . "$repo_root/hack/lib/sso-stub-idp.sh"
+# shellcheck source=lib/instance-storage-receipt.sh
+. "$repo_root/hack/lib/instance-storage-receipt.sh"
 
 # idp_baseline_supported succeeds when a seed against the baseline's tree will write the
 # single sign-on connection, i.e. when the baseline serves the admin operations to create
@@ -1659,8 +1661,7 @@ $baseline_tag will actually meet."
   # and the install proceed at all. The registry and version are deliberately NOT part
   # of that comparison, which is why re-installing at the target tag is allowed.
   say "dcctl install → the cluster's operator and CRDs to $target_tag"
-  "$target_dcctl" install local --yes --compact \
-    "${install_target[@]}" \
+  install_with_instance_storage_overlap "$target_dcctl" install local "${install_target[@]}" --yes --compact \
     --registry "$target_registry" --version "$target_tag" ||
     fail "THE CLUSTER INSTALL FAILED, before the instance was touched at all. This is a
 finding: an operator on $baseline_tag following the documented procedure types this
@@ -1709,6 +1710,84 @@ it there. Read the two together before reading either as an upgrade defect."
   record_drill_ran data
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
 }
+
+install_with_instance_storage_overlap() (
+  local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
+  local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
+  local leader holder original probe raw attempt overlap_uid install_pid="" paused=0 pending
+  if [[ "$(instance_storage_rendered "$repo_root")" != v1 ]]; then
+    "$@"
+    exit $?
+  fi
+  storage="$(k get crd "$crd" -o 'jsonpath={.spec.versions[?(@.storage==true)].name}')" || fail "could not read live Instance storage"
+  # A run that flipped storage and died before its overlap proofs leaves this marker naming the
+  # CRD it flipped. A retry would see v1 storage and take the plain path, going green with
+  # neither proof made, so it is refused instead: recreate the rig cluster to rerun the flip.
+  pending="$work/instance-storage-flip.pending"
+  if [[ "$storage" != v1beta1 ]]; then
+    if [[ -s "$pending" && "$(cat "$pending")" == "$(k get crd "$crd" -o jsonpath='{.metadata.uid}')" ]]; then
+      fail "an earlier run flipped this cluster's Instance storage to v1 without finishing the overlap proof
+(the old leader's beta status write and the new leader's v1 observation); recreate the rig cluster to run it again"
+    fi
+    "$@"
+    exit $?
+  fi
+
+  ns="$(operator_namespace)"
+  pod="$(instance_storage_etcd_pod)" ||
+    fail "the storage flip drill needs a single kind API server and etcd member"
+  leader="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the baseline operator leader"
+  original="$(k get "$beta" "$instance" -o jsonpath='{.spec.imageVersion}')" || fail "could not read the beta Instance"
+  [[ -n "$leader" && -n "$original" ]] || fail "the baseline operator and seeded Instance must be ready for the flip"
+  record_instance_storage_snapshot "$pod" "$ns" "$work" || fail "could not verify the rig's snapshot"
+  k get crd "$crd" -o jsonpath='{.metadata.uid}' >"$pending" || fail "could not record the pending storage flip"
+
+  # Pause the rollout so a status write after the flip can only come from the old leader.
+  trap 'if [[ -n "$install_pid" ]]; then kill "$install_pid" 2>/dev/null || true; wait "$install_pid" 2>/dev/null || true; fi
+        if [[ "$paused" == 1 ]]; then k -n "$ns" rollout resume "$deploy" >/dev/null 2>&1 || true; fi' EXIT
+  k -n "$ns" rollout pause "$deploy" || fail "could not keep the baseline operator running across the flip"
+  paused=1
+  "$@" &
+  install_pid=$!
+  k wait --timeout=120s --for='jsonpath={.spec.versions[?(@.storage==true)].name}=v1' "crd/$crd" ||
+    fail "install did not switch the CRD to v1 storage"
+
+  # The installer and this judge use separate clients. Wait until an actual beta write
+  # is encoded as v1 by the kind API server before relying on the changed CRD.
+  raw=
+  for attempt in {1..30}; do
+    probe="v0.0.0-instance-storage-$attempt"
+    k patch "$beta" "$instance" --type=merge -p "{\"spec\":{\"imageVersion\":\"$probe\"}}" >/dev/null || fail "beta spec write failed after the flip"
+    raw="$(MSYS_NO_PATHCONV=1 instance_storage_etcd "$pod" get "/registry/core.devicechain.io/instances/$instance" --print-value-only | jq -er '.apiVersion')" ||
+      fail "could not read the Instance's stored encoding"
+    [[ "$raw" == core.devicechain.io/v1 ]] && break
+    sleep 1
+  done
+  [[ "$raw" == core.devicechain.io/v1 ]] || fail "a beta write did not persist as v1 (stored as $raw)"
+  k wait "$beta/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$probe" ||
+    fail "the old leader did not write status through beta after the storage flip"
+  [[ "$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" == "$leader" ]] || fail "the old event was observed after the leader changed"
+  overlap_uid="$(k get "$beta" "$instance" -o jsonpath='{.metadata.uid}')" || fail "could not read the beta Instance UID"
+  [[ -n "$overlap_uid" && "$(k get "$v1" "$instance" -o jsonpath='{.metadata.uid}')" == "$overlap_uid" ]] ||
+    fail "the two endpoints did not return the same Instance during the flip"
+
+  k -n "$ns" rollout resume "$deploy" || fail "could not start the new operator rollout"
+  paused=0
+  wait "$install_pid" || fail "dcctl install failed after resuming the operator rollout"
+  install_pid=
+  holder=
+  for attempt in {1..60}; do
+    holder="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the operator leader"
+    [[ -n "$holder" && "$holder" != "$leader" ]] && break
+    sleep 1
+  done
+  [[ -n "$holder" && "$holder" != "$leader" ]] || fail "the new operator never acquired leadership"
+  k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '{spec:{imageVersion:$version}}')" >/dev/null ||
+    fail "could not restore the seeded Instance's requested version through beta"
+  k wait "$v1/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$original" ||
+    fail "the new leader did not observe the beta edit through v1"
+  rm -f -- "$pending"
+)
 
 # assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the
 # instance's database: no private schema, no table, no SECURITY DEFINER routine.
@@ -2928,36 +3007,40 @@ is why this blocks the release rather than being noted in it."
 }
 
 # operator_instance_versions: the Instance resource definition this release installs serves the seeded
-# Instance at v1, and the versions the API server has STORED are still exactly the tree's storage version.
-# A release that adds a served version must not quietly move storage; one that does lists a second stored
-# version, and every object would then need migrating before the old one could ever be dropped.
+# Instance at v1 and v1beta1, with the tree's storage version active. Kubernetes
+# records both stored versions when an existing cluster flips to v1.
 #
 # Control: a read at v2, a version the definition does not serve, must FAIL, so the v1 read is not a
 # kubectl that resolves any version to the same thing.
 operator_instance_versions() {
-  local crd_file="$repo_root/backend/k8s/config/crd/bases/core.devicechain.io_instances.yaml" storage got stored rc
+  local crd_file="$repo_root/backend/k8s/config/crd/bases/core.devicechain.io_instances.yaml" storage got live stored rc
   grep -qE '^    name: v1$' "$crd_file" || {
     note "the tree's Instance resource definition serves no v1, so there is no v1 read to make"
     return 0
   }
-  storage="$(awk '/^    name: /{n=$2} /^    storage: true/{print n}' "$crd_file")"
+  storage="$(instance_storage_rendered "$repo_root")"
   [[ "$storage" =~ ^v[0-9a-z]+$ ]] || fail "cannot read the storage version out of $crd_file (got '$storage')"
   got="$(kubectl --context "$kube_context" get instances.v1.core.devicechain.io "$instance" \
     -o jsonpath='{.apiVersion} {.metadata.name}' 2>&1)" ||
     fail "THE SEEDED INSTANCE DOES NOT READ AT v1: $got"
   [[ "$got" == "core.devicechain.io/v1 $instance" ]] ||
     fail "a read of the seeded Instance at v1 answered '$got', not core.devicechain.io/v1 $instance"
-  stored="$(kubectl --context "$kube_context" get crd instances.core.devicechain.io -o json | jq -c '.status.storedVersions')" ||
+  got="$(k get instances.v1beta1.core.devicechain.io "$instance" -o jsonpath='{.apiVersion} {.metadata.name}')" ||
+    fail "the seeded Instance does not read at v1beta1"
+  [[ "$got" == "core.devicechain.io/v1beta1 $instance" ]] || fail "the beta read returned '$got'"
+  live="$(k get crd instances.core.devicechain.io -o json)" ||
     fail "could not read the Instance resource definition's stored versions"
-  [[ "$stored" == "[\"$storage\"]" ]] ||
-    fail "THE INSTANCE RESOURCE DEFINITION'S STORED VERSIONS ARE $stored, not exactly [\"$storage\"]: something
-stored Instances at a version other than the one this release declares for storage"
+  [[ "$(jq -cr '[.spec.versions[] | select(.storage) | .name]' <<<"$live")" == "[\"$storage\"]" ]] ||
+    fail "the live Instance resource definition does not use $storage for storage"
+  stored="$(jq -c '.status.storedVersions | sort' <<<"$live")"
+  [[ "$stored" == "[\"$storage\"]" || ( "$storage" == v1 && "$stored" == '["v1","v1beta1"]' ) ]] ||
+    fail "the Instance CRD reports unexpected stored versions: $stored (active storage: $storage)"
   rc=0
   kubectl --context "$kube_context" get instances.v2.core.devicechain.io "$instance" >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] ||
     fail "THE CONTROL DID NOT FAIL: a read of the Instance at v2, which the definition does not serve, answered, so the
 v1 read above does not show v1 is served"
-  note "the seeded Instance reads at v1, stored versions are exactly [\"$storage\"], and a read at v2 fails ✓"
+  note "the seeded Instance reads at v1 and v1beta1, storage is $storage with history $stored, and a read at v2 fails ✓"
 }
 
 # ---------------------------------------------------------------------------

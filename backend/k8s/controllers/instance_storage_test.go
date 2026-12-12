@@ -21,6 +21,15 @@ type etcdRecord struct {
 	ModRevision string `json:"mod_revision"`
 }
 
+func (r etcdRecord) apiVersion(t *testing.T) string {
+	t.Helper()
+	var physical unstructured.Unstructured
+	if err := json.Unmarshal(r.Value, &physical); err != nil {
+		t.Fatalf("decoding the physical etcd value: %v", err)
+	}
+	return physical.GetAPIVersion()
+}
+
 // readInstanceRecord uses the local envtest etcd's read-only Range endpoint.
 // The response carries the value bytes as stored before API version conversion.
 func readInstanceRecord(t *testing.T, endpoint, name string) etcdRecord {
