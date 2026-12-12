@@ -43,37 +43,6 @@ import (
 // areaDatabaseOpener opens a session as the provisioner on the named database.
 type areaDatabaseOpener func(ctx context.Context, database string, fn func(instanceDBQuerier) error) error
 
-// areaDropSession fences the original session, the privilege transaction and any
-// replacement session used for cleanup. Only undoing local session state and
-// rolling back uncommitted work are safe without the Lease.
-type areaDropSession struct {
-	instanceDBQuerier
-	confirm func(context.Context) error
-}
-
-func (s areaDropSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
-	if sql != "ROLLBACK" && sql != "RESET ROLE" {
-		if err := s.confirm(ctx); err != nil {
-			return nil, err
-		}
-	}
-	return s.instanceDBQuerier.Exec(ctx, sql, args...)
-}
-
-func (s areaDropSession) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	// This SELECT terminates other sessions, once per round.
-	if sql == areaLoginSessionsSQL {
-		if err := s.confirm(ctx); err != nil {
-			return refusedDropRow{err}
-		}
-	}
-	return s.instanceDBQuerier.QueryRow(ctx, sql, args...)
-}
-
-type refusedDropRow struct{ err error }
-
-func (r refusedDropRow) Scan(...any) error { return r.err }
-
 // errAreaLoginOwns is a refusal: the login owns objects, so dropping it would drop them.
 // duringDrop says the refusal was made by the drop itself, which by then has switched the login
 // to NOLOGIN and ended its sessions; the precheck's refusal is made before anything moved.
@@ -490,7 +459,7 @@ func endOneAreaLoginSessions(ctx context.Context, q instanceDBQuerier, ident, ro
 		}
 	}
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return total, fmt.Errorf("returning to the provisioner after acting as %q: %w", role, err)
+		return total, errors.Join(termErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", role, err))
 	}
 	if termErr != nil {
 		return total, fmt.Errorf("ending the sessions of the database login %q: %w", role, termErr)
@@ -512,7 +481,7 @@ func asInstanceLogin(ctx context.Context, q instanceDBQuerier, db, instance, stm
 	}
 	_, stmtErr := q.Exec(ctx, stmt)
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+		return errors.Join(stmtErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	return stmtErr
 }

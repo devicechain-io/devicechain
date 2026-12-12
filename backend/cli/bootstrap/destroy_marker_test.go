@@ -185,12 +185,17 @@ func (c recordingKubeClient) Build(r io.Reader, validate bool) (kube.ResourceLis
 	return c.PrintingKubeClient.Build(r, validate)
 }
 
-// 🔴 THE MARKER IS WRITTEN BEFORE THE FIRST DELETION, AND BEFORE THE CLUSTER IS EVEN
-// REACHED. The rig points dcctl at a context that does not resolve, so beginDestroy's
-// ClaimClients fails and it returns before it can write a phase anywhere — which is
-// precisely the run whose only possible evidence is local. A marker written "next to the
-// phase write" would be skipped here, in the one case it exists for.
-func TestTheMarkerIsWrittenBeforeTheFirstDeletionAndWithoutReachingTheCluster(t *testing.T) {
+func TestUnreachableDestroyRecordsIntentButStopsBeforeDeletion(t *testing.T) {
+	r := newTeardownRig(t, []*release.Release{deviceChainRelease(helmReleaseNameFor("acme"), "acme")}, nil)
+	destroyClaimClients = ClaimClients
+	_, err := r.destroy(t, false)
+	if err == nil || !strings.Contains(err.Error(), "could not reach the cluster to take the lock") ||
+		!markerExists(t, r.home, "acme") || len(r.releases(t)) != 1 {
+		t.Fatalf("unreachable destroy returned %v, calls %v", err, r.calls)
+	}
+}
+
+func TestTheMarkerIsWrittenBeforeTheFirstDeletion(t *testing.T) {
 	r := newTeardownRig(t, []*release.Release{deviceChainRelease(helmReleaseNameFor("acme"), "acme")},
 		[]string{"acme"}, "acme")
 	cfg, err := helmActionConfigFor("kind-c")
@@ -208,12 +213,6 @@ func TestTheMarkerIsWrittenBeforeTheFirstDeletionAndWithoutReachingTheCluster(t 
 	}
 	if !slices.Contains(r.calls, "chart uninstall") {
 		t.Fatal("the chart uninstall never ran, so this test cannot say what the marker preceded")
-	}
-	// The lock could not be taken, which is the situation being reproduced. If the rig
-	// ever starts reaching a cluster this stops being the case it claims to be.
-	if !strings.Contains(out, "could not reach the cluster to take the lock") {
-		t.Fatalf("the rig reached the cluster, so this is no longer the unreachable-cluster "+
-			"case the marker exists for:\n%s", out)
 	}
 	if !inOrder(r.calls, []string{"mark destroying acme", "chart uninstall"}) {
 		t.Errorf("steps ran as:\n  %s\nwant the marker written before the first deletion",

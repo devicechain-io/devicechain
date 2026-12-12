@@ -102,7 +102,7 @@ func TestAlertPublicationStopsBetweenInstancesOnLeaseTakeover(t *testing.T) {
 		return false, nil, nil
 	})
 	routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
-	errs := publishAlertRoutingForInstances(t.Context(), dyn, st, []string{"first", "second"}, routing)
+	errs := publishAlertRoutingForInstances(t.Context(), fake.NewSimpleClientset(alertConfigSecret("config", routing)), dyn, st, []string{"first", "second"}, routing)
 	if got := readBack(t, dyn, "first").Annotations[dcv1beta1.AnnotationAlertRouting]; got != routing.Format() {
 		t.Fatalf("first instance got routing %q, want %q", got, routing.Format())
 	}

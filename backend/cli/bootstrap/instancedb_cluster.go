@@ -113,7 +113,7 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 	})
 }
 
-// provisionLoginSession is withProvisionerSession for provisionInstanceDatabase. Indirected, as
+// provisionLoginSession opens bootstrap and destroy sessions. Indirected, as
 // upgradeLoginSession is, so the bootstrap's own wiring (the need sized, the area logins' Secrets
 // read, their passwords handed to the SQL) can be driven against a real PostgreSQL without a
 // cluster. Nothing outside a test assigns it.
@@ -127,8 +127,16 @@ var provisionLoginSession = withProvisionerSession
 // would answer "held" to every one, and a destroy whose lock was taken during a wait would
 // still drop the database WITH (FORCE).
 var removeInstanceDatabase = func(ctx context.Context, st *State, instance string, rdb ClusterRdb) error {
-	return withProvisionerSession(ctx, st, rdb, func(q instanceDBQuerier) error {
-		return dropInstanceDatabase(ctx, q, instance)
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return err
+	}
+	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
+		unlock, err := lockLoginChanges(ctx, q, st.Claim.confirmDestroy)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return dropInstanceDatabase(ctx, fencedLoginSession{q, st.Claim.confirmDestroy}, instance)
 	})
 }
 
@@ -282,8 +290,11 @@ $dcctl$;
 `, "'"+rdbProvisionerUsername+"'", role, attrs, role, attrs), nil
 }
 
-// provisionerConnectionLimit bounds the provisioner's sessions. dcctl holds one at a time;
-// the headroom is for two runs overlapping on one cluster.
+// provisionerConnectionLimit bounds the provisioner's sessions. dcctl holds one at a time,
+// except while it installs the rollout fence: that keeps its postgres session (and the
+// admission lock) open beside the instance-database session, so the temporary CONNECT it
+// granted is taken back before a successor can grant its own. A second run overlapping on
+// the cluster waits for the admission lock in one session, which is what the third is for.
 const provisionerConnectionLimit = 3
 
 // psqlVerdict keeps the ERROR/FATAL lines of psql's stderr and drops everything else.
@@ -394,12 +405,28 @@ func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interfa
 	case err != nil:
 		return "", fmt.Errorf("finding the relational store through the install record: %w", err)
 	}
+	name := instanceRdbSecretName(instance)
+	ns := InstanceNamespace(instance)
+	secrets := typed.CoreV1().Secrets(ns)
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		secret = nil
+	} else if err != nil {
+		return "", fmt.Errorf("reading Secret %s/%s before dropping the login: %w", ns, name, err)
+	}
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return "", err
+	}
 	if err := removeInstanceDatabase(ctx, st, instance, rec.Outputs.Rdb); err != nil {
 		return "", err
 	}
-	name := instanceRdbSecretName(instance)
-	ns := InstanceNamespace(instance)
-	if err := typed.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil &&
+	if secret == nil {
+		return "", nil
+	}
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return "", err
+	}
+	if err := secrets.Delete(ctx, name, metav1.DeleteOptions{Preconditions: deletePreconditions(secret.ObjectMeta)}); err != nil &&
 		!apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("deleting Secret %s/%s after dropping the login it held: %w", ns, name, err)
 	}

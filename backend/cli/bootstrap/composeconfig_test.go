@@ -713,7 +713,7 @@ func TestDestroyRemovesTheNamespaceTheUninstallCannotReach(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dci-dctest-config", Namespace: InstanceNamespace("dctest")}},
 	)
 
-	if _, err := removeInstanceNamespaces(context.Background(), c, "dctest"); err != nil {
+	if _, err := removeInstanceNamespaces(context.Background(), c, "dctest", noFence); err != nil {
 		t.Fatalf("removing the namespace: %v", err)
 	}
 	if _, err := c.CoreV1().Namespaces().Get(context.Background(), InstanceNamespace("dctest"), metav1.GetOptions{}); err == nil {
@@ -729,7 +729,7 @@ func TestDestroyLeavesANamespaceThisInstanceDoesNotOwn(t *testing.T) {
 		Labels: map[string]string{"devicechain.io/instance": "somebody-else"},
 	}})
 
-	if _, err := removeInstanceNamespaces(context.Background(), c, "dctest"); err != nil {
+	if _, err := removeInstanceNamespaces(context.Background(), c, "dctest", noFence); err != nil {
 		t.Fatalf("a namespace this instance does not own was treated as a failure: %v", err)
 	}
 	if _, err := c.CoreV1().Namespaces().Get(context.Background(), InstanceNamespace("dctest"), metav1.GetOptions{}); err != nil {
@@ -740,7 +740,7 @@ func TestDestroyLeavesANamespaceThisInstanceDoesNotOwn(t *testing.T) {
 // Destroy is re-run precisely when something went wrong the first time, so a
 // namespace that is already gone is success and not an error.
 func TestRemovingAnAbsentNamespaceIsSuccess(t *testing.T) {
-	if _, err := removeInstanceNamespaces(context.Background(), fake.NewSimpleClientset(), "dctest"); err != nil {
+	if _, err := removeInstanceNamespaces(context.Background(), fake.NewSimpleClientset(), "dctest", noFence); err != nil {
 		t.Errorf("an already-deleted namespace failed the destroy: %v", err)
 	}
 }
@@ -786,7 +786,7 @@ func TestDestroyRemovesTheNamespaceOfAnInstanceBuiltBeforeThePrefix(t *testing.T
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dci-dctest-config", Namespace: "dctest"}},
 	)
 
-	torn, err := removeInstanceNamespaces(context.Background(), c, "dctest")
+	torn, err := removeInstanceNamespaces(context.Background(), c, "dctest", noFence)
 	if err != nil {
 		t.Fatalf("removing the namespace: %v", err)
 	}
@@ -809,7 +809,7 @@ func TestDestroyLeavesAnUnprefixedNamespaceThatIsNotThisInstances(t *testing.T) 
 		Labels: map[string]string{"app.kubernetes.io/managed-by": "dcctl"},
 	}})
 
-	torn, err := removeInstanceNamespaces(context.Background(), c, "monitoring")
+	torn, err := removeInstanceNamespaces(context.Background(), c, "monitoring", noFence)
 	if err != nil {
 		t.Fatalf("a namespace this instance does not own was treated as a failure: %v", err)
 	}
@@ -831,7 +831,7 @@ func TestDestroyPrefersTheInstancesOwnNamespaceOverTheUnprefixedOne(t *testing.T
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dctest", Labels: label}},
 	)
 
-	torn, err := removeInstanceNamespaces(context.Background(), c, "dctest")
+	torn, err := removeInstanceNamespaces(context.Background(), c, "dctest", noFence)
 	if err != nil {
 		t.Fatalf("removing the namespace: %v", err)
 	}

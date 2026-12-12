@@ -422,7 +422,7 @@ if [ "$MODE" = "verify" ]; then
            TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter \
            TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew \
            TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded \
-           TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission; do
+           TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission            TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect; do
     if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
       echo "dcctl's per-instance database suite did not run $t" >&2
       exit 1

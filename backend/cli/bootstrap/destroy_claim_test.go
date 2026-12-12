@@ -17,12 +17,6 @@ import (
 // unreachableKubeContext points KUBECONFIG at a file that names no contexts at
 // all, so kubeClients fails while BUILDING the config rather than while talking
 // to a server.
-//
-// That distinction is the difference between a 0.00s test and a 30s one:
-// endDestroy gives itself a detached 30-second budget, and a config that points
-// at a dead endpoint spends every second of it inside client-go's retries. What
-// these tests need to observe is whether the removal was ATTEMPTED, and a
-// config-building failure answers that just as well and immediately.
 func unreachableKubeContext(t *testing.T) string {
 	t.Helper()
 	kubeconfig := filepath.Join(t.TempDir(), "config")
@@ -35,9 +29,6 @@ func unreachableKubeContext(t *testing.T) string {
 }
 
 // attemptedRemoval reports whether endDestroy tried to take the declaration away.
-// The attempt cannot succeed against an unreachable cluster, and it does not need
-// to: what is under test is the DECISION, and the warning it prints when the
-// removal fails is proof the decision was "remove it".
 func attemptedRemoval(out string) bool {
 	return strings.Contains(out, "could not be removed")
 }
@@ -52,11 +43,10 @@ func attemptedRemoval(out string) bool {
 // function that always does the same thing.
 func TestAFailedDestroyLeavesTheDeclarationAndASuccessfulOneRemovesIt(t *testing.T) {
 	t.Run("a destroy that failed leaves it in place", func(t *testing.T) {
-		kubeContext := unreachableKubeContext(t)
 		failed := errors.New("uninstalling the instance release: helm timed out")
 
 		out := captureOutput(t, func() {
-			endDestroy(t.Context(), nil, kubeContext, "prod", true, &failed)
+			endDestroy(t.Context(), nil, destroyTarget{}, "prod", true, &failed)
 		})
 
 		if attemptedRemoval(out) {
@@ -69,22 +59,15 @@ func TestAFailedDestroyLeavesTheDeclarationAndASuccessfulOneRemovesIt(t *testing
 		}
 	})
 
-	t.Run("a destroy that succeeded removes it", func(t *testing.T) {
-		kubeContext := unreachableKubeContext(t)
+	t.Run("a completed destroy without a claim reports the refusal", func(t *testing.T) {
 		var noFailure error
 
 		out := captureOutput(t, func() {
-			endDestroy(t.Context(), nil, kubeContext, "prod", true, &noFailure)
+			endDestroy(t.Context(), nil, destroyTarget{}, "prod", true, &noFailure)
 		})
 
-		if !attemptedRemoval(out) {
-			t.Fatalf("a completed destroy left its declaration behind; the next bootstrap would "+
-				"be refused by a record of an instance that no longer exists:\n%s", out)
-		}
-		// The warning is also the escape hatch, and it has to name it: the finalizer
-		// means nobody can delete this object with kubectl alone.
-		if !strings.Contains(out, "dcctl instances release") {
-			t.Errorf("the failure to remove it does not say how to remove it by hand:\n%s", out)
+		if !attemptedRemoval(out) || !errors.Is(noFailure, ErrClaimLost) {
+			t.Fatalf("missing claim was not reported: %v, output %s", noFailure, out)
 		}
 	})
 
@@ -95,10 +78,9 @@ func TestAFailedDestroyLeavesTheDeclarationAndASuccessfulOneRemovesIt(t *testing
 	// nothing to see in review. There is no caller passing nil today; this is what
 	// keeps the default safe if one appears.
 	t.Run("an unknown outcome leaves it in place", func(t *testing.T) {
-		kubeContext := unreachableKubeContext(t)
 
 		out := captureOutput(t, func() {
-			endDestroy(t.Context(), nil, kubeContext, "prod", true, nil)
+			endDestroy(t.Context(), nil, destroyTarget{}, "prod", true, nil)
 		})
 
 		if attemptedRemoval(out) {
@@ -110,11 +92,10 @@ func TestAFailedDestroyLeavesTheDeclarationAndASuccessfulOneRemovesIt(t *testing
 	// away the declaration goes with it, so reaching into a cluster that is
 	// mid-teardown to tidy one object is a way to fail at the last step for no gain.
 	t.Run("a cluster being deleted takes the declaration with it", func(t *testing.T) {
-		kubeContext := unreachableKubeContext(t)
 		var noFailure error
 
 		out := captureOutput(t, func() {
-			endDestroy(t.Context(), nil, kubeContext, "prod", false, &noFailure)
+			endDestroy(t.Context(), nil, destroyTarget{}, "prod", false, &noFailure)
 		})
 
 		if attemptedRemoval(out) {
@@ -140,7 +121,6 @@ func TestTheClusterLockIsReleasedWhetherOrNotTheDestroySucceeded(t *testing.T) {
 		{"after a destroy that failed", errors.New("uninstalling the instance release: helm timed out")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			kubeContext := unreachableKubeContext(t)
 			cs := fake.NewClientset()
 			claim, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
 			if err != nil {
@@ -149,7 +129,7 @@ func TestTheClusterLockIsReleasedWhetherOrNotTheDestroySucceeded(t *testing.T) {
 
 			failed := tc.failed
 			captureOutput(t, func() {
-				endDestroy(t.Context(), claim, kubeContext, "prod", true, &failed)
+				endDestroy(t.Context(), claim, destroyTarget{}, "prod", true, &failed)
 			})
 
 			if _, err := cs.CoordinationV1().Leases(testClaimNS).Get(

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/fatih/color"
 )
@@ -389,11 +390,32 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	}
 
 	// Lock and intent BEFORE the first deletion. See beginDestroy.
-	claim := beginDestroy(ctx, kubeContext, opts.Instance)
-	defer func() { endDestroy(ctx, claim, kubeContext, opts.Instance, true, &err) }()
+	claim, err := beginDestroy(ctx, kubeContext, opts.Instance)
+	if err != nil {
+		return "", "", err
+	}
+	var target destroyTarget
+	defer func() { endDestroy(ctx, claim, target, opts.Instance, true, &err) }()
+	dyn, typed, err := teardownClients(kubeContext)
+	if err != nil {
+		return "", "", fmt.Errorf("connecting to the cluster for destroy: %w", err)
+	}
+	target.dyn = dyn
+	target.original, err = readInstanceCR(ctx, dyn, opts.Instance)
+	if err != nil {
+		return "", "", err
+	}
+	if target.original != nil {
+		if err := claim.confirmDestroy(ctx); err != nil {
+			return "", "", err
+		}
+		if err := patchInstancePhase(ctx, dyn, target.original, dcv1beta1.PhaseDestroying, true); err != nil {
+			return "", "", err
+		}
+	}
 
 	doing("uninstalling instance release (Helm)")
-	if err := helmUninstall(ctx, kubeContext, opts.Instance); err != nil {
+	if err := helmUninstall(ctx, kubeContext, opts.Instance, claim.confirmDestroy); err != nil {
 		// nil from the outcome is the one non-failure a refusal can resolve to: this
 		// instance's release is already gone and the instance still has its footprint
 		// here, so this is a resumed destroy and the steps below finish it.
@@ -428,7 +450,7 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 		fmt.Println(color.WhiteString("  the instance's infrastructure state lists nothing — no tofu destroy to run"))
 	default:
 		fmt.Println(color.WhiteString("destroying the instance's infrastructure (tofu destroy)..."))
-		if err := destroyInstanceInfrastructure(ctx, kubeContext, opts.Instance); err != nil {
+		if err := destroyInstanceInfrastructure(ctx, kubeContext, opts.Instance, claim.confirmDestroy); err != nil {
 			return "", "", fmt.Errorf("destroying the instance's infrastructure: %w", err)
 		}
 	}
@@ -438,10 +460,6 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	// uninstall, and the uninstall above reports that as success. See
 	// removeInstanceNamespace for why the leftover makes this very command the remedy
 	// that does not work.
-	dyn, typed, err := teardownClients(kubeContext)
-	if err != nil {
-		return "", "", fmt.Errorf("connecting to the cluster to remove the instance namespace: %w", err)
-	}
 	// 🔴 AND ITS DATABASE AND LOGIN ON THE SHARED STORE, which nothing above reaches: the
 	// store is the cluster's, so uninstalling the instance leaves both behind — and a
 	// later instance by the same name would be refused over a database it did not create.
@@ -453,7 +471,7 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	}
 	done()
 	doing(fmt.Sprintf("deleting namespace %s and waiting until it is gone", InstanceNamespace(opts.Instance)))
-	torn, err := removeInstanceNamespaces(ctx, typed, opts.Instance)
+	torn, err := removeInstanceNamespaces(ctx, typed, opts.Instance, claim.confirmDestroy)
 	if err != nil {
 		return "", "", fail("removing the instance namespace", err)
 	}
@@ -481,7 +499,7 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	}
 	// 🔴 LAST ON THE CLUSTER, once the namespace is gone: until then the event store may
 	// still be archiving into the path being removed.
-	leftArchive, err = settleInstanceArchive(ctx, kubeContext, dyn, typed, opts.Instance, archive)
+	leftArchive, err = settleInstanceArchive(ctx, kubeContext, dyn, typed, opts.Instance, archive, claim.confirmDestroy)
 	if err != nil {
 		return "", "", err
 	}
