@@ -1,0 +1,9 @@
+{
+  "cluster_id": "projects/example-project/locations/us-central1-a/clusters/dcf-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cluster_name": "dcf-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "location": "us-central1-a",
+  "pool_names": {
+    "database": "database",
+    "services": "services"
+  }
+}
