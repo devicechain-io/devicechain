@@ -177,7 +177,7 @@ never_started() {
 # recovered_stacks reads a `go test` transcript on stdin and handles each goroutine stack that
 # graphql-go's default logger prints for a resolver panic it RECOVERED. MODE is `strip` (print
 # the transcript without those stacks) or `keep` (print ONLY the stacks logged while a test named
-# in NAMES, a space-separated list, was running). A stack is recognised by the logger's REAL
+# in NAMES, a newline-separated list, was running). A stack is recognised by the logger's REAL
 # shape: a line that starts with the standard log timestamp, then `graphql: panic occurred:`, and
 # whose very next line is a `goroutine N [..]:` header. Anything else that merely contains that
 # text (a test's own `_test.go:12: unexpected error: graphql: panic occurred: ...` assertion, or
@@ -186,8 +186,9 @@ never_started() {
 # stack NOT under that logger line, from a test that panicked for real, is kept whole.
 # (Explicit digit classes, not {n}: mawk, which CI's runner may use, has no interval expressions.)
 recovered_stacks() {
-  awk -v mode="$1" -v names="$2" '
-    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+  # Read the roster as input so it can exceed the kernel's argument limit.
+  awk -v mode="$1" '
+    FILENAME == ARGV[1] { if ($0 != "") failing[$0] = 1; next }
     # The test that is running once test n has finished: its parent, or none. A sequential
     # subtest completing hands the transcript back to its parent, whose later output (and the
     # logger lines it causes, which do not repeat a `=== NAME` header) still belongs to the parent.
@@ -207,7 +208,7 @@ recovered_stacks() {
     { skip = 0 }
     /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: / { held = $0; next }
     { emit($0) }
-    END { if (held != "") emit(held) }'
+    END { if (held != "") emit(held) }' <(printf '%s\n' "$2") -
 }
 strip_recovered_stacks() { recovered_stacks strip ""; }
 
@@ -234,12 +235,12 @@ head_tail() {
 }
 failing_test_output() {
   local transcript names
-  transcript=$(cat)
-  names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
+  transcript=$(cat) || return 1
+  names=$(sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' <<<"$transcript") || return 1
   [ -n "$names" ] || return 0
-  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" -v head="$BLOCK_HEAD" '
+  awk -v cap="$BLOCK_CAP" -v head="$BLOCK_HEAD" '
     function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
-    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    FILENAME == ARGV[1] { if ($0 != "") failing[$0] = 1; next }
     function flush(   from, i) {
       if (cur == "" || len == 0) { len = 0; return }
       print "  > " cur
@@ -255,7 +256,7 @@ failing_test_output() {
     /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); p = parentof($3); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : ((p in failing) ? p : ""); next }
     /^(PASS|FAIL|ok )/ { flush(); cur = ""; next }
     cur != "" { buf[++len] = $0 }
-    END { flush() }'
+    END { flush() }' <(printf '%s\n' "$names") - <<<"$transcript"
 }
 
 # failing_only reads a `go test -v` transcript on stdin and drops what tests that PASSED (or were
@@ -269,14 +270,14 @@ failing_test_output() {
 # test's assertion. Without `=== RUN` headers (non -v output) nothing is dropped.
 failing_only() {
   local transcript passed
-  transcript=$(cat)
-  passed=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- \(PASS\|SKIP\): \([^ ]*\) .*/\2/p' | sort -u | tr '\n' ' ')
-  printf '%s\n' "$transcript" | awk -v names="$passed" '
+  transcript=$(cat) || return 1
+  passed=$(sed -n 's/^[[:space:]]*--- \(PASS\|SKIP\): \([^ ]*\) .*/\2/p' <<<"$transcript") || return 1
+  awk '
     function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
-    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) passed[a[i]] = 1 }
+    FILENAME == ARGV[1] { if ($0 != "") passed[$0] = 1; next }
     /^=== (RUN|CONT|NAME) / { quiet = ($3 in passed); print; next }
     /^[[:space:]]*--- (FAIL|PASS|SKIP): / { quiet = (parentof($3) in passed); print; next }
-    !quiet { print }'
+    !quiet { print }' <(printf '%s\n' "$passed") - <<<"$transcript"
 }
 
 # failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows,
@@ -290,7 +291,7 @@ failure_evidence() {
   raw=$(cat)
   recovered=$(printf '%s\n' "$raw" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)
   clean=$(printf '%s\n' "$raw" | strip_recovered_stacks)
-  names=$(printf '%s\n' "$raw" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
+  names=$(sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' <<<"$raw") || return 1
   printf '%s\n' "$clean" | grep -E '^\s*--- FAIL' | sed -n '1,40p'
   printf '%s\n' "$clean" | failing_test_output | sed -n '1,80p'
   # A recovered panic is not by itself a failure, but one logged while a test that FAILED was
@@ -369,11 +370,55 @@ tag_changed_here() {
   return "$rc"
 }
 
+large_failure_evidence_selftest() {
+  local out
+  # Check the filter directly because the earlier sections can still print evidence if it crashes.
+  out=$(
+    set -o pipefail
+    awk 'BEGIN {
+      for (i = 1; i <= 200001; i++) {
+        printf "=== RUN   TestPassed%06d\n", i
+        if (i == 1) print "    passed_test.go:5: passing log"
+        printf "--- PASS: TestPassed%06d (0.00s)\n", i
+      }
+      print "=== RUN   TestLargeFailure"
+      print "    large_test.go:42: expected 1, got 2"
+      print "--- FAIL: TestLargeFailure (0.00s)"
+      print "FAIL"
+    }' | failing_only | grep -E '^--- FAIL:|_test\.go:[0-9]+:'
+  ) || { echo "self-test FAILED: failing_only could not filter a transcript with 200001 passed tests"; return 1; }
+  [[ "$out" == $'    large_test.go:42: expected 1, got 2\n--- FAIL: TestLargeFailure (0.00s)' ]] || {
+    echo "self-test FAILED: failing_only lost the failure or kept passing output: [$out]"; return 1;
+  }
+
+  # The two helpers that use failed-test names must also handle a roster beyond the argument limit.
+  out=$(
+    awk 'BEGIN {
+      print "=== RUN   TestLargeFailure"
+      print "2026/11/29 09:44:00 graphql: panic occurred: boom"
+      print "goroutine 1 [running]:"
+      print "\t/w/dm/large_resolver.go:7 +0x58"
+      print "context: context.Background"
+      print "    large_test.go:42: expected 1, got 2"
+      print "--- FAIL: TestLargeFailure (0.00s)"
+      for (i = 1; i <= 20000; i++) printf "--- FAIL: TestOtherFailure%06d (0.00s)\n", i
+      print "FAIL"
+    }' | failure_evidence
+  )
+  [[ "$out" == *$'  > TestLargeFailure\n    large_test.go:42: expected 1, got 2'* ]] || {
+    echo "self-test FAILED: failing_test_output lost the assertion with a large failing roster"; return 1;
+  }
+  [[ "$out" == *"  (resolver panics graphql-go recovered while a failing test was running:)"*"/w/dm/large_resolver.go:7"* ]] || {
+    echo "self-test FAILED: recovered_stacks lost the resolver frame with a large failing roster"; return 1;
+  }
+}
+
 # The negative control, in the shape the other hack/ gates use: a guard is worth nothing until it
 # has been shown to fire. This one exists because a `-run` filter that matches nothing exits 0 with
 # "no tests to run", which is indistinguishable from a pass — the exact way the first draft of this
 # script reported success while skipping 5 of 13 tagged tests.
 if [ "$MODE" = "self-test" ]; then
+  large_failure_evidence_selftest || exit 1
   empty=$(printf 'testing: warning: no tests to run\nPASS\nok  \tfoo\t0.001s\n' | ran_count)
   if [ "$empty" -ne 0 ]; then
     echo "self-test FAILED: the guard counted $empty started tests in a transcript that ran none"
