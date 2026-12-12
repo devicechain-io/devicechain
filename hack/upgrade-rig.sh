@@ -2920,7 +2920,7 @@ operator_namespace() {
     "$repo_root/backend/k8s/config/default/kustomization.yaml"
 }
 
-# operator_in_step <image-ref> <wanted-tag>
+# operator_in_step <image-ref> <wanted-tag> [wanted-digest]
 #
 #   0  the reference carries exactly the wanted tag
 #   1  it carries a DIFFERENT tag — the skew finding
@@ -2939,11 +2939,19 @@ operator_namespace() {
 # (…/operator:v2.0.0-rc.1@sha256:…), so the stamped v2 drill sees that shape. The
 # tag before the digest is the release the pin was written for, and is read as
 # such; only a reference with no tag left once the digest is cut cannot tell.
+#
+# 🔴 BUT THE TAG IS ONLY WHAT THE PIN WAS WRITTEN FOR, NOT WHAT IT PULLS. A reference
+# carrying the right tag beside the previous release's digest runs the previous
+# release. So when the wanted index digest is known (the stamped v2 drill knows it
+# from the operator's pushed record), the reference must carry exactly that digest:
+# a different digest, or none, is SKEW.
 operator_in_step() {
-  local last="${1##*/}" want="$2"
+  local last="${1##*/}" want="$2" want_digest="${3:-}" digest=""
+  [[ "$last" == *@* ]] && digest="${last#*@}"
   last="${last%%@*}"
   [[ "$last" == *:* ]] || return 2
   [[ "${last##*:}" == "$want" ]] || return 1
+  [[ -z "$want_digest" || "$digest" == "$want_digest" ]] || return 1
   return 0
 }
 
@@ -2954,9 +2962,14 @@ cmd_operator() {
 check has no version to measure the operator AGAINST, and comparing it to a guess
 would report skew or agreement at random."
 
-  local want ns listing
+  local want ns listing want_digest=""
   want="$(sed -n 2p "$target_file")"
   [[ -n "$want" ]] || fail "$target_file names no tag; the upgrade did not finish writing it"
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    want_digest="${DC_UPGRADE_OPERATOR_DIGEST:-}"
+    [[ "$want_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the stamped drill needs the operator's pushed index
+digest in DC_UPGRADE_OPERATOR_DIGEST; without it a stale digest under the right tag would pass"
+  fi
   ns="$(operator_namespace)"
   [[ -n "$ns" ]] || fail "backend/k8s/config/default/kustomization.yaml declares no namespace, so
 this check cannot find the operator. It was renamed or removed — read that file."
@@ -2981,7 +2994,7 @@ or dcctl never installed it. Neither is evidence about the upgrade."
   while read -r name image; do
     [[ -n "$name" ]] || continue
     rc=0
-    operator_in_step "$image" "$want" || rc=$?
+    operator_in_step "$image" "$want" "$want_digest" || rc=$?
     case "$rc" in
     0) matched=$((matched + 1)); note "$name  $image  ✓ at $want" ;;
     1) skewed+=("$name  $image") ;;
@@ -8732,11 +8745,11 @@ HELM
   note "a kubectl error, and an empty log, yield no port"
 
   expect_step() {
-    local image="$1" want="$2" expected="$3" label="$4"
+    local image="$1" want="$2" expected="$3" label="$4" want_digest="${5:-}"
     rc=0
-    operator_in_step "$image" "$want" || rc=$?
+    operator_in_step "$image" "$want" "$want_digest" || rc=$?
     [[ "$rc" -eq "$expected" ]] ||
-      fail "SELF-TEST FAILED ($label): operator_in_step '$image' '$want' returned $rc, wanted $expected"
+      fail "SELF-TEST FAILED ($label): operator_in_step '$image' '$want' '$want_digest' returned $rc, wanted $expected"
     note "$label"
   }
 
@@ -8951,6 +8964,9 @@ a direct call runs THE DRILL with no auth window"
   expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "a released dcctl's tag-and-index pin is IN STEP"
   expect_step "ghcr.io/devicechain-io/operator:v1.18.3@sha256:abc123" "v2.0.0-rc.1" 1 "the bridge's tag-and-index pin is SKEW"
   expect_step "localhost:5000/operator@sha256:abc123" "head-20260819" 2 "a registry PORT before a bare digest still cannot tell"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "the wanted index digest under the wanted tag is IN STEP" "sha256:abc123"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:def456" "v2.0.0-rc.1" 1 "the wanted tag over another digest is SKEW" "sha256:abc123"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1" "v2.0.0-rc.1" 1 "the wanted tag with no digest is SKEW when a digest is wanted" "sha256:abc123"
 
   # LOCKSTEP, not a restatement. apiprobe owns the exit codes this rig imports and
   # branches on; the operator finding needs one of its own, and the two vocabularies

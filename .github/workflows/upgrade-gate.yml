@@ -371,6 +371,29 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: bash hack/release-cli-candidate.sh handoff
 
+      # The operator's pushed index digest, from the record its push job uploaded in this
+      # run. The operator check holds the upgraded operator to it: the right tag over a
+      # stale digest runs the previous release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.candidate
+        with:
+          name: ref-operator
+          path: ${{ runner.temp }}/operator-ref
+
+      - name: The operator digest the candidate must run
+        if: inputs.candidate
+        env:
+          REGISTRY: ghcr.io/devicechain-io
+        run: |
+          set -euo pipefail
+          ref="$(head -n1 "$RUNNER_TEMP/operator-ref/ref.txt")"
+          digest="${ref#*@}"
+          if [[ "${ref%@*}" != "$REGISTRY/operator" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid pushed operator record '$ref'"
+            exit 1
+          fi
+          echo "DC_UPGRADE_OPERATOR_DIGEST=$digest" >> "$GITHUB_ENV"
+
       # Only the build path shells out to ko. Gated on the RESOLVED mode rather
       # than on `inputs.build`: those are two encodings of one rule, and the run
       # that drifts them apart is the one where `inputs` is absent — ko then goes

@@ -72,6 +72,8 @@ gh() {
     'api --paginate')
       [[ "$*" == *'.draft == false and .prerelease == false and .published_at != null'* ]] || return 1
       printf '%s\n' v1.18.9 v1.18.10 v1.18.11-rc.1 v1.19.0 v1.18.2
+      # A stable patch published after the approval was staged.
+      if [[ ${DEFECT:-} == newer ]]; then echo v1.18.11; fi
       ;;
     'release download')
       [[ "$3" == v1.18.10 ]] || return 1
@@ -135,7 +137,13 @@ cp "$dist/$target" "$assets/"
 echo modified >> candidate/meta/CHANGELOG.md
 reject publish
 cp "$dist/CHANGELOG.md" candidate/meta/
+# An approval that changed after staging is refused by the consistency check...
 APPROVED_BRIDGE=v1.18.9:YWJj reject check
+grep -q 'approval changed' failure
+# ...and a consistent approval of a bridge that is no longer the latest published v1.18
+# patch is refused by the latest-bridge comparison, which this case alone reaches.
+DEFECT=newer reject check
+grep -q 'latest published bridge v1.18.11 is not approved' failure
 cp published/checksums.txt saved
 cat saved >> published/checksums.txt
 reject check
