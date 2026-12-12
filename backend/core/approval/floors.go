@@ -198,6 +198,8 @@ func validateScope(s Scope) error {
 		return invalid("unknown target kind %q", s.Target.Kind)
 	case s.Target.Kind == TargetSingle && len(s.Target.Members) > 0:
 		return invalid("a SINGLE target may not have members")
+	case s.Target.Kind == TargetSingle && (s.Target.Ref == "" || s.Count != 1):
+		return invalid("a SINGLE target needs a reference and a count of one")
 	case s.Target.Ref == "" && s.Target.MemberDigest == "":
 		return invalid("the target needs a reference or a member digest")
 	case s.Count < 1:
