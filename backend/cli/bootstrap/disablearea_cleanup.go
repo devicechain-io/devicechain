@@ -226,12 +226,20 @@ func cleanupDisabledArea(ctx context.Context, typed kubernetes.Interface, st *St
 	}
 	var actions []string
 
+	// 🔴 EVERY BATCH OF THE CLEANUP ASKS THE LOCK AGAIN (hooks, then the login, then the Secrets):
+	// each is a write, and the login session between them can take a while.
+	if err := stillHoldsTheCluster(ctx, st, "removing the area's failed migration Jobs"); err != nil {
+		return actions, err
+	}
 	hooks, err := removeFailedAreaHooks(ctx, typed, st.Instance, area)
 	actions = append(actions, hooks...)
 	if err != nil {
 		return actions, err
 	}
 
+	if err := stillHoldsTheCluster(ctx, st, "dropping the area's database login"); err != nil {
+		return actions, err
+	}
 	var roleActions []string
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) error {
 		open := func(ctx context.Context, database string, fn func(instanceDBQuerier) error) error {
@@ -246,6 +254,9 @@ func cleanupDisabledArea(ctx context.Context, typed kubernetes.Interface, st *St
 		return actions, err
 	}
 
+	if err := stillHoldsTheCluster(ctx, st, "removing the area's Secrets"); err != nil {
+		return actions, err
+	}
 	secrets, err := removeAreaSecrets(ctx, typed, st, area)
 	actions = append(actions, secrets...)
 	return actions, err
@@ -368,6 +379,11 @@ func runSettledAreaRemoval(
 		return true, err
 	}
 	defer giveBackUpgradeClaim(ctx, claim)
+	// The fences inside the cleanup read the claim from the state; it is put back to nothing
+	// before the lock is given back, so a run that falls through to the whole disable never
+	// asks a released claim.
+	st.Claim = claim
+	defer func() { st.Claim = nil }()
 
 	inst, err := reread(ctx)
 	if err != nil {

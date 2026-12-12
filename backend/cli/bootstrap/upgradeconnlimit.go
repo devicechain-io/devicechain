@@ -440,7 +440,15 @@ func rolloutWithLoginResize(ctx context.Context, st *State, rollout func() error
 	if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
 		return err
 	}
+	// 🔴 THE GROW AND THE SHRINK ARE WRITES TO THE DATABASE ROLE, AND THE ROLLOUT BETWEEN THEM
+	// IS MINUTES LONG: the lock is asked again before Helm and before the shrink.
+	if err := stillHoldsTheCluster(ctx, st, "rolling out the instance's services"); err != nil {
+		return err
+	}
 	if err := rollout(); err != nil {
+		return err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "trimming the instance's database login"); err != nil {
 		return err
 	}
 	return resizeUpgradeLogin(ctx, st, loginResizeShrink)
