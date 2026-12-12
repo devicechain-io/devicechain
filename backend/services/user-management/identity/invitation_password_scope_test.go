@@ -117,6 +117,10 @@ func TestAnInvitationPasswordSetWhileAnotherInvitationIsOpenStaysScoped(t *testi
 	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeSystem, Token: "operator", Authorities: []string{"user:read"}}))
 	_, err = e.admin.SetSystemRoles(ctx, "cfo@victim.example", []string{"operator"})
 	require.ErrorIs(t, err, admin.ErrInvitationPassword)
+	// A batch is a grant too: the refusal is not specific to a single role.
+	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeSystem, Token: "auditor", Authorities: []string{"user:read"}}))
+	_, err = e.admin.SetSystemRoles(ctx, "cfo@victim.example", []string{"operator", "auditor"})
+	require.ErrorIs(t, err, admin.ErrInvitationPassword)
 	got, err := e.store.IdentityByEmail(ctx, "cfo@victim.example")
 	require.NoError(t, err)
 	require.Empty(t, got.SystemRoles, "a refused grant left a system role")
