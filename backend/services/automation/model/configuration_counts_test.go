@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -107,6 +108,74 @@ func TestConfigurationCountDemandCadenceAndLastGood(t *testing.T) {
 	require.Equal(t, "EXPIRED", got.Reason)
 	require.Nil(t, got.Snapshot)
 	require.EqualValues(t, 2, got.LastGoodSnapshot.MemberCount)
+}
+
+func TestConfigurationCountRefreshMakesProgressPastBlockedTenants(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		blocked   int
+		malformed bool
+	}{
+		{"inactive tenant fills discovery window", countCandidateLimit, false},
+		{"unreadable published spec", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := configurationCountStorage(t)
+			api := st.api(newStoreSeam())
+			now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+			api.Now = func() time.Time { return now }
+			demand := func(tenant, token string) ConfigurationCounts {
+				t.Helper()
+				got, err := api.ReadConfigurationCounts(tenantCtx(tenant), token, nil)
+				require.NoError(t, err)
+				return got
+			}
+			for i := range tc.blocked {
+				token := fmt.Sprintf("blocked-%d", i)
+				mustPublish(t, api, tenantA, create(t, api, tenantA, token, spec{key: token, maxDevices: 10}))
+				demand(tenantA, token)
+			}
+			if tc.malformed {
+				require.NoError(t, st.raw("UPDATE intent_versions SET spec = '{}' WHERE tenant_id = ?", tenantA))
+			}
+			now = now.Add(time.Second)
+			mustPublish(t, api, tenantB, create(t, api, tenantB, "healthy", spec{}))
+			demand(tenantB, "healthy")
+
+			active := func(_ context.Context, tenant string) bool { return tc.malformed || tenant == tenantB }
+			var observed []string
+			observe := countObserverFunc(func(ctx context.Context, _ string, _ int32, _ int) (*ConfigurationCountObservation, error) {
+				tenant, _ := core.TenantFromContext(ctx)
+				observed = append(observed, tenant)
+				return &ConfigurationCountObservation{ObservedAt: now, Profiles: map[string]ConfigurationCohort{}}, nil
+			})
+			var sawFailure bool
+			for range 2 {
+				if err := api.RefreshConfigurationCounts(t.Context(), observe, active); err != nil {
+					require.True(t, tc.malformed, "%v", err)
+					require.ErrorContains(t, err, "configuration counts cannot read intent")
+					sawFailure = true
+				}
+				now = now.Add(5 * time.Second)
+			}
+			require.Equal(t, tc.malformed, sawFailure)
+			require.Equal(t, []string{tenantB}, observed)
+			require.Equal(t, "AVAILABLE", demand(tenantB, "healthy").Availability)
+			blocked := demand(tenantA, "blocked-0")
+			require.Equal(t, "UNKNOWN", blocked.Availability)
+			require.Nil(t, blocked.Snapshot)
+
+			// A successful pass must leave earlier rows reachable again.
+			err := api.RefreshConfigurationCounts(t.Context(), observe, func(context.Context, string) bool { return true })
+			if tc.malformed {
+				require.ErrorContains(t, err, "configuration counts cannot read intent")
+				require.Equal(t, []string{tenantB}, observed)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, []string{tenantB, tenantA}, observed)
+			}
+		})
+	}
 }
 
 func TestConfigurationCountCompletionFencesLifecycleLeaseAndPurge(t *testing.T) {

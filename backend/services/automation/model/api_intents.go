@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -82,6 +83,8 @@ type Api struct {
 	betweenPhases func()
 	// tick holds the claim machinery's test hooks (api_tick.go); zero in production.
 	tick tickHooks
+	// countAfter is this pod's discovery position after a blocked configuration count pass.
+	countAfter atomic.Pointer[configurationCountRow]
 }
 
 // NewApi builds the intent resource over a relational manager.
