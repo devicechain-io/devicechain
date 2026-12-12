@@ -189,24 +189,28 @@ func TestFacetBulkReplaysRequestsAdmittedBeforeTheStricterChecks(t *testing.T) {
 
 // A NUL an earlier build sealed into an operation can never be stored. Its line is refused,
 // terminally, instead of failing in the database on every attempt until the operation pauses.
+// A retry that finds the reservation still PLANNING (ready=false) finishes it, through the
+// create replay startFacetFleet makes, rather than leaving it to be abandoned.
 func TestFacetBulkRefusesSealedNULLineAtPost(t *testing.T) {
 	for name, intent := range map[string][2]string{"value": {"region", "north\x00west"}, "key": {"reg\x00ion", "north"}} {
-		t.Run(name, func(t *testing.T) {
-			p := facetFleetFixture(t)
-			declareFleetFacet(t, p, "region", "STRING")
-			req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
-			seedLegacyFacetFleet(t, p, req, true)
-			e := startFacetFleet(t, p, req)
-			capture := &captureAttr{}
-			e.api.DeviceAttributePublisher = capture
-			require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: FleetLineFacetInvalid}, e.post(t))
-			require.Empty(t, capture.events)
-			line := e.reload(t)
-			require.Equal(t, FleetPostingRefused, line.Posting)
-			var n int64
-			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("entity_id = ?", e.dev.ID).Count(&n).Error)
-			require.Zero(t, n)
-		})
+		for _, ready := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ready=%t", name, ready), func(t *testing.T) {
+				p := facetFleetFixture(t)
+				declareFleetFacet(t, p, "region", "STRING")
+				req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
+				seedLegacyFacetFleet(t, p, req, ready)
+				e := startFacetFleet(t, p, req)
+				capture := &captureAttr{}
+				e.api.DeviceAttributePublisher = capture
+				require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: FleetLineFacetInvalid}, e.post(t))
+				require.Empty(t, capture.events)
+				line := e.reload(t)
+				require.Equal(t, FleetPostingRefused, line.Posting)
+				var n int64
+				require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("entity_id = ?", e.dev.ID).Count(&n).Error)
+				require.Zero(t, n)
+			})
+		}
 	}
 }
 

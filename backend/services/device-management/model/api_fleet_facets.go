@@ -101,12 +101,16 @@ func fleetFacetsIntentFrom(raw string) (FleetFacetsSetIntent, error) {
 	return canonicalFleetFacetsSet(intent)
 }
 
+func fleetFacetHasNUL(intent FleetFacetsSetIntent) bool {
+	return strings.ContainsRune(intent.Key, 0) || strings.ContainsRune(intent.Value, 0)
+}
+
 // Posting calls this under the same declaration lock as the facet import.
 func fleetFacetDeclarationOn(tx *gorm.DB, intent FleetFacetsSetIntent) (*fleetDecision, error) {
 	// Admission refuses a NUL now, but a build before that check could seal one. PostgreSQL
 	// cannot store it in text, so every attempt would fail the same way and the line would
 	// retry until the operation paused. Refuse the line instead: no retry can make it writable.
-	if strings.ContainsRune(intent.Key, 0) || strings.ContainsRune(intent.Value, 0) {
+	if fleetFacetHasNUL(intent) {
 		return &fleetDecision{FleetPostingRefused, FleetLineFacetInvalid, "the approved facet key or value contains NUL, which cannot be stored"}, nil
 	}
 	facet, err := writableFacetOn(tx, "device", intent.Key)

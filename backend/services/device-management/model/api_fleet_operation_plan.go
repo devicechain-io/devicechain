@@ -318,7 +318,12 @@ func (api *Api) planNormalized(ctx context.Context, n *fleetNormalized) (*FleetP
 // planNormalizedOn is planNormalized on a given session, so the intent seam's preview can run the
 // same code inside its own read-only, time-bounded transaction.
 func planNormalizedOn(db *gorm.DB, n *fleetNormalized) (*FleetPlan, error) {
-	if intent, ok := n.intent.(FleetFacetsSetIntent); ok {
+	// A sealed NUL reaches here only when a retry finishes a reservation an earlier build took
+	// (admission refuses it now). Finish it rather than refuse: refused here, the reservation
+	// would sit in PLANNING until it is abandoned, while finished, posting refuses each of its
+	// lines terminally (FACET_VALUE_INVALID). The declaration lookup is skipped, since PostgreSQL
+	// cannot take a NUL as a text parameter.
+	if intent, ok := n.intent.(FleetFacetsSetIntent); ok && !fleetFacetHasNUL(intent) {
 		decision, err := fleetFacetDeclarationOn(db, intent)
 		if err != nil {
 			return nil, err
