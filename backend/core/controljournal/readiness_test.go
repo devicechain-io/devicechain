@@ -27,15 +27,31 @@ func TestAssessReadiness(t *testing.T) {
 		change     func(*ReadinessEvidence)
 		want       ReadinessBlocker
 	}{
-		{name: "clean observations still cannot activate"},
+		{name: "clean observations"},
 		{"missing guard", DeviceManagement, func(e *ReadinessEvidence) { e.Guard = GuardMissing },
 			ReadinessBlocker{Area: DeviceManagement, Code: "DATABASE_GUARD_MISSING"}},
 		{"incorrect guard", CommandDelivery, func(e *ReadinessEvidence) { e.Guard = GuardIncorrect },
 			ReadinessBlocker{Area: CommandDelivery, Code: "DATABASE_GUARD_INCORRECT"}},
 		{"missing shared attribute", DeviceManagement, func(e *ReadinessEvidence) { e.Paths = []string{BulkAttribute} },
 			ReadinessBlocker{Area: DeviceManagement, Code: "PATH_OBSERVATION_MISSING", Subject: SharedAttribute}},
+		{"missing bulk attribute", DeviceManagement, func(e *ReadinessEvidence) { e.Paths = []string{SharedAttribute} },
+			ReadinessBlocker{Area: DeviceManagement, Code: "PATH_OBSERVATION_MISSING", Subject: BulkAttribute}},
+		{"missing enqueue", CommandDelivery, func(e *ReadinessEvidence) {
+			e.Paths = []string{string(StageCommandDispatch), string(StageCampaignFiring)}
+		},
+			ReadinessBlocker{Area: CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: string(StageCommandEnqueue)}},
+		{"missing dispatch", CommandDelivery, func(e *ReadinessEvidence) {
+			e.Paths = []string{string(StageCommandEnqueue), string(StageCampaignFiring)}
+		},
+			ReadinessBlocker{Area: CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: string(StageCommandDispatch)}},
+		{"missing campaign", CommandDelivery, func(e *ReadinessEvidence) {
+			e.Paths = []string{string(StageCommandEnqueue), string(StageCommandDispatch)}
+		},
+			ReadinessBlocker{Area: CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: string(StageCampaignFiring)}},
 		{"stale policy floor", DeviceManagement, func(e *ReadinessEvidence) { e.PolicyRevision = "2" },
 			ReadinessBlocker{Area: DeviceManagement, Code: "POLICY_FLOOR_STALE"}},
+		{"missing policy floor", CommandDelivery, func(e *ReadinessEvidence) { e.PolicyRevision = "" },
+			ReadinessBlocker{Area: CommandDelivery, Code: "POLICY_FLOOR_STALE"}},
 		{"stale claim floor", CommandDelivery, func(e *ReadinessEvidence) { e.FloorCurrent = false },
 			ReadinessBlocker{Area: CommandDelivery, Code: "CLAIM_FLOOR_STALE"}},
 		{"different claim floor", CommandDelivery, func(e *ReadinessEvidence) { e.Floor = "older generation" },
@@ -44,6 +60,8 @@ func TestAssessReadiness(t *testing.T) {
 			ReadinessBlocker{Area: CommandDelivery, Code: "COMMAND_VERDICT_STALE"}},
 		{"wrong tenant", CommandDelivery, func(e *ReadinessEvidence) { e.Tenant = "another" },
 			ReadinessBlocker{Area: CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
+		{"missing DM evidence", DeviceManagement, nil, ReadinessBlocker{Area: DeviceManagement, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
+		{"missing CD evidence", CommandDelivery, nil, ReadinessBlocker{Area: CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			evidence := map[string]ReadinessEvidence{
@@ -52,14 +70,19 @@ func TestAssessReadiness(t *testing.T) {
 					Paths:        []string{string(StageCommandEnqueue), string(StageCommandDispatch), string(StageCampaignFiring)},
 					FloorCurrent: true, VerdictsCurrent: true},
 			}
-			want := []ReadinessBlocker{ledger}
+			want := []ReadinessBlocker{}
 			if tc.change != nil {
 				owner := evidence[tc.area]
 				tc.change(&owner)
 				evidence[tc.area] = owner
+			} else if tc.area != "" {
+				delete(evidence, tc.area)
+			}
+			if tc.want.Code != "" {
 				want = append(want, tc.want)
 			}
-			require.Equal(t, want, AssessReadiness("acme", "3", evidence, nil))
+			require.Equal(t, want, assessReadiness("acme", "3", evidence, nil, true))
+			require.Equal(t, append([]ReadinessBlocker{ledger}, want...), AssessReadiness("acme", "3", evidence, nil))
 		})
 	}
 }
@@ -129,39 +152,56 @@ func (p *readinessTransactionBeginner) BeginTx(_ context.Context, options *sql.T
 }
 
 func TestReadReadinessRequestsReadOnlyTransaction(t *testing.T) {
+	t.Setenv("DC_POD_UID", "writer-pod")
 	pool := &readinessTransactionBeginner{err: errors.New("begin refused by test pool")}
 	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
 	require.NoError(t, err)
 	j := &Journal{db: &rdb.RdbManager{Database: db}}
 	ctx := core.WithTenant(t.Context(), "acme")
-	_, err = j.ReadReadiness(ctx, "acme", GuardContract{}, func(*gorm.DB, time.Time, *ReadinessEvidence) error {
+	evidence, err := j.ReadReadiness(ctx, "acme", GuardContract{}, func(*gorm.DB, time.Time, *ReadinessEvidence) error {
 		t.Fatal("readiness ran without a transaction")
 		return nil
 	})
 	require.ErrorIs(t, err, pool.err)
+	require.Equal(t, "writer-pod", evidence.WriterUID)
 	require.Equal(t, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, pool.options)
 }
 
 func TestReadinessEvidenceRequiresUserManagementService(t *testing.T) {
+	t.Setenv("DC_POD_UID", "writer-pod")
 	for _, tc := range []struct {
-		tokenType, subject string
-		allowed            bool
+		name, tokenType, subject string
+		binding                  *auth.ReadinessBinding
+		allowed                  bool
 	}{
-		{auth.TokenTypeService, "user-management", true},
-		{auth.TokenTypeService, "command-delivery", false},
-		{auth.TokenTypeIdentity, "user-management", false},
+		{"local issuer", auth.TokenTypeService, auth.ReadinessCaller, &auth.ReadinessBinding{Tenant: "acme", Area: DeviceManagement, WriterUID: "writer-pod"}, true},
+		{"spoofed subject", auth.TokenTypeService, auth.ReadinessCaller, nil, false},
+		{"legacy subject", auth.TokenTypeService, "user-management", nil, false},
+		{"wrong tenant", auth.TokenTypeService, auth.ReadinessCaller, &auth.ReadinessBinding{Tenant: "other", Area: DeviceManagement, WriterUID: "writer-pod"}, false},
+		{"wrong area", auth.TokenTypeService, auth.ReadinessCaller, &auth.ReadinessBinding{Tenant: "acme", Area: CommandDelivery, WriterUID: "writer-pod"}, false},
+		{"wrong pod", auth.TokenTypeService, auth.ReadinessCaller, &auth.ReadinessBinding{Tenant: "acme", Area: DeviceManagement, WriterUID: "other-pod"}, false},
+		{"wrong tier", auth.TokenTypeIdentity, auth.ReadinessCaller, &auth.ReadinessBinding{Tenant: "acme", Area: DeviceManagement, WriterUID: "writer-pod"}, false},
 	} {
-		claims := &auth.Claims{TokenType: tc.tokenType, Authorities: []string{string(auth.TenantRead)}}
-		claims.Subject = tc.subject
-		ctx := core.WithTenant(auth.WithClaims(t.Context(), claims), "acme")
-		tenant, err := AuthorizeReadinessEvidence(ctx)
-		if tc.allowed {
-			require.NoError(t, err)
-			require.Equal(t, "acme", tenant)
-		} else {
-			require.Error(t, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			claims := &auth.Claims{TokenType: tc.tokenType, Readiness: tc.binding}
+			claims.Subject = tc.subject
+			ctx := core.WithTenant(auth.WithClaims(t.Context(), claims), "acme")
+			tenant, err := AuthorizeReadinessEvidence(ctx, DeviceManagement)
+			if tc.allowed {
+				require.NoError(t, err)
+				require.Equal(t, "acme", tenant)
+			} else {
+				require.ErrorIs(t, err, auth.ErrForbidden)
+			}
+		})
 	}
+}
+
+func TestReadinessEvidencePreservesScopedRefusal(t *testing.T) {
+	claims := &auth.Claims{TokenType: auth.TokenTypeAccess, ScopeAnchors: []string{"customer:anchor"}}
+	ctx := core.WithTenant(auth.WithClaims(t.Context(), claims), "acme")
+	_, err := AuthorizeReadinessEvidence(ctx, DeviceManagement)
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
 }
 
 func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {

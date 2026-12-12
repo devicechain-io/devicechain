@@ -631,8 +631,8 @@ func registerAdminHandler() {
 	}
 	if Microservice.FunctionalArea != "" {
 		infra := Microservice.InstanceConfiguration.Infrastructure
-		peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
-		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(peers.Client(auth.TenantRead),
+		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
+		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(client, IdentityManager.IssueReadinessEvidenceToken,
 			claimreadiness.InClusterInventory(Microservice.InstanceId), infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint())
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
