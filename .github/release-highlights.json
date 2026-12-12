@@ -58,16 +58,14 @@
     "site is a separate repository and nothing here reads its prose. Answering \"no site",
     "impact\" is a fine answer; not asking is not."
   ],
-  "version": "v1.15.0",
-  "theme": "Sign-in-bound checks, and the Instance API groundwork",
+  "version": "v1.16.0",
+  "theme": "Instance storage moves to v1 under a guarded rollout",
   "breaking": false,
   "highlights": [
-    "Upgrade in place from v1.14.x. With the v1.15.0 dcctl, run dcctl install with your cluster settings, then run dcctl upgrade for each instance. Read the before-you-upgrade notes first: linking a single sign-on account is now bound to the browser that started it, and an environment variable name an area's extraEnv may not set is refused at render time.",
-    "Permission checks follow the sign-in. A bulk-change evidence download and a new automation-review approval now check that the sign-in behind a token is still open and that the account has not been deleted, disabled or signed out everywhere since; signing out ends that access before the token expires. On replicated messaging, a sign-out now takes effect at once instead of waiting for every replica to apply it.",
-    "A fresh high-availability install no longer hangs. Two device-management pods starting together could wait on each other forever on the schema migration lock and crash-loop; a pod now waits for the lock without holding a statement open.",
-    "Single sign-on links are hardened: a link started on an upgraded pod is completed only in the browser that started it, relinking an account no longer revives the sign-ins an unlink ended, and an invitation-set password must be given again to link.",
-    "dcctl usage export writes daily event usage per tenant, with each tenant's current tier, as CSV or JSON for a UTC date range of up to 366 days. Export billing history before you purge a tenant.",
-    "Instance API groundwork (Preview): both Instance API versions take optional backup and escrow policy references under spec.recovery, and the fleet provider can show inventory and review an observe-only adoption plan. The preview exposes no executable actions, and the in-cluster executor still runs no operations. The provider is a separate command and is not packaged in the release artifacts.",
-    "Failed-event replay stays locked off in this release; leave its settings off or unset."
+    "Upgrade in place from v1.15. Run this release's dcctl install before upgrading instances. Switching Instance storage from v1beta1 to v1 requires a verified control-plane snapshot. Both API versions stay served, and dcctl instances rewrite-storage migrates older records.",
+    "dcctl upgrade takes the cluster lock before writing, stops if it loses the lock, and refuses a pending Helm release before applying changes.",
+    "Bulk changes can set one declared shared facet on an explicit device list with facets.set. This requires writer enforcement and a verified zero orphan count. During a rolling upgrade, use upgraded endpoints to inspect facet progress.",
+    "Once device-management finishes rolling out, new events use current customer assignments and access-group memberships for live and historical visibility. Previously recorded events keep their original access.",
+    "The admin GraphQL API reports blockers to tenant claims enforcement. Claims continue in SHADOW throughout v1.16."
   ]
 }
