@@ -219,6 +219,9 @@ spec:
   template:
     metadata:
       annotations:
+        {{- with $areaCfg.imageIndex }}
+        devicechain.io/image-index: {{ . | quote }}
+        {{- end }}
         {{/* E8: roll pods deterministically when config changes. The extra-secrets
         stamp covers the SHAPE of operator-supplied extraSecrets (their names and key
         names), never their values: a hash of key material in a pod annotation is

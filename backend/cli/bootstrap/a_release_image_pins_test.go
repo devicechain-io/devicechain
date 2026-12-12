@@ -123,6 +123,11 @@ func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
 			}
 			if _, ok := images[imageName]; ok {
 				require.Equal(t, wantRef(imageName), container["image"], "%s", name)
+				if doc["kind"] == "Deployment" && imageName != "frontend" {
+					record, found := lookupPath(doc, []string{"spec", "template", "metadata", "annotations", "devicechain.io/image-index"})
+					require.True(t, found, "missing image index on %s", name)
+					require.Equal(t, base64.StdEncoding.EncodeToString(images[imageName].Index), record, "%s", name)
+				}
 				seen[imageName] = true
 			}
 		}

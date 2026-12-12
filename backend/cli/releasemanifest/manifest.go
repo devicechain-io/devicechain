@@ -24,7 +24,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/devicechain-io/dcctl/internal/imageindex"
+	"github.com/devicechain-io/dc-k8s/imageindex"
 )
 
 const (
@@ -76,8 +76,6 @@ type Manifest struct {
 // for its manifest.
 var ErrNotStamped = errors.New("this dcctl carries no release manifest (not a release build)")
 
-var releasePlatforms = map[string]bool{"linux/amd64": true, "linux/arm64": true}
-
 var (
 	digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	// releaseRE is the release workflow's own tag rule (release.yml, the guard job's "Validate tag
@@ -124,7 +122,7 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("artifact %q: digest %q is not sha256:<64 hex>", a.Name, a.Digest)
 		}
 		if m.Schema == IndexSchema && a.Kind == KindImage {
-			if _, err := imageindex.Validate(a.Index, a.Digest, releasePlatforms, false); err != nil {
+			if _, err := imageindex.ValidateRelease(a.Index, a.Digest); err != nil {
 				return fmt.Errorf("artifact %q: %w", a.Name, err)
 			}
 		} else if a.Index != nil {
@@ -167,7 +165,7 @@ func (m Manifest) Images() []Artifact {
 // IndexChild returns the manifest digest for an OS and architecture in this image index.
 // The release index admits only one child per OS and architecture, including variants.
 func (a Artifact) IndexChild(platform string) (string, error) {
-	images, err := imageindex.Validate(a.Index, a.Digest, releasePlatforms, false)
+	images, err := imageindex.ValidateRelease(a.Index, a.Digest)
 	if err != nil {
 		return "", err
 	}

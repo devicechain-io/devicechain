@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/devicechain-io/dcctl/internal/imageindex"
+	"github.com/devicechain-io/dc-k8s/imageindex"
 )
 
 // SignItem is one entry of the release's signing matrix (release.yml, the guard job's `sign`

@@ -1095,6 +1095,10 @@
             "type": "string",
             "description": "Full image reference for this area, overriding <image.registry>/<area>:<image.tag>."
           },
+          "imageIndex": {
+            "type": "string",
+            "description": "Base64 of the exact image index bytes supplied by dcctl. The operator verifies them against the Pod image digest before accepting a platform manifest."
+          },
           "replicas": {
             "type": "integer",
             "minimum": 0,

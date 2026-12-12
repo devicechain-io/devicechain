@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 
 	dc "github.com/devicechain-io/dc-k8s/api/v1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-k8s/imageindex"
 )
 
 var (
@@ -133,21 +135,79 @@ func runningContainers(pod *corev1.Pod) map[string]string {
 		if versions == nil {
 			versions = make(map[string]string)
 		}
-		var tag string
-		if !imageDigestPattern.MatchString(c.Image) {
-			tag = imageTag(validValue(c.Image, imageReferencePattern))
-		}
-		if tag == "" {
-			for _, declared := range pod.Spec.Containers {
-				if declared.Name == c.Name {
-					tag = tagFromRuntimeDigest(declared.Image, c.Image, c.ImageID)
-					break
-				}
+		var declared string
+		for _, spec := range pod.Spec.Containers {
+			if spec.Name == c.Name {
+				declared = spec.Image
+				break
 			}
 		}
-		versions[c.Name] = tag
+		versions[c.Name] = runningTag(declared, c.Image, c.ImageID, pod.Annotations["devicechain.io/image-index"])
 	}
 	return versions
+}
+
+// runningTag names the release a container runs. A Pod that carries the image index
+// dcctl pinned (the devicechain.io/image-index annotation) is judged strictly: its
+// ImageID must be the index digest or a platform child listed in those verified bytes.
+// Every other Pod -- tag-only, or pinned by a renderer that records no index -- is
+// judged exactly as before the annotation existed.
+func runningTag(declared, image, imageID, index string) string {
+	if index == "" || !strings.Contains(declared, "@") {
+		return legacyRunningTag(declared, image, imageID)
+	}
+	declared = validValue(declared, imageReferencePattern)
+	tag := imageTag(declared)
+	if tag == "" {
+		return ""
+	}
+	wantRepo, wantDigest := imageIdentity(declared)
+
+	// Image can echo the requested tag or index even when ImageID disagrees.
+	// Preserve the exact-digest fallback for runtimes that omit ImageID.
+	ref := strings.TrimPrefix(imageID, "containerd://")
+	if imageID == "" {
+		ref = image
+	}
+	repo, digest := imageIdentity(ref)
+	if digest == "" || (repo != "" && repo != wantRepo) {
+		return ""
+	}
+	if digest == wantDigest {
+		return tag
+	}
+	// Each Pod carries its own revision's index. Never trust a child list
+	// without hashing the original bytes against this Pod's immutable pin.
+	if imageID == "" {
+		return ""
+	}
+	raw, err := base64.StdEncoding.DecodeString(index)
+	if err != nil {
+		return ""
+	}
+	children, err := imageindex.ValidateRelease(raw, wantDigest)
+	if err != nil {
+		return ""
+	}
+	for _, child := range children {
+		if child.Digest == digest {
+			return tag
+		}
+	}
+	return ""
+}
+
+// legacyRunningTag is the observation every Pod without an index record still gets.
+func legacyRunningTag(declared, image, imageID string) string {
+	if !imageDigestPattern.MatchString(image) {
+		if tag := imageTag(validValue(image, imageReferencePattern)); tag != "" {
+			return tag
+		}
+	}
+	if declared == "" {
+		return ""
+	}
+	return tagFromRuntimeDigest(declared, image, imageID)
 }
 
 func tagFromRuntimeDigest(declared string, observed ...string) string {
