@@ -579,6 +579,12 @@ var rawSQLAllowList = []siteEntry{
 // the entry.
 var rawJoinAllowList = []siteEntry{
 	{
+		Path: "backend/services/device-management/model/api_delegated_alarm_proposals.go", Func: "visibleDelegatedAlarmChunk", Count: 1,
+		Why: "joins a SUBQUERY over devices that the device scope callbacks have already filtered to the " +
+			"calling tenant and the selected customer, and the ON clause also carries " +
+			"d.tenant_id = alarms.tenant_id; the reader cannot parse a subquery join, so it fails closed here",
+	},
+	{
 		Path: "backend/services/device-management/model/api_credentials.go", Func: "Api.credentialsWithDevice", Count: 1,
 		Why: "association join to the credential's device, which the callback does not scope; the " +
 			"function itself drops any row outside the calling tenant and clears any device that is " +
