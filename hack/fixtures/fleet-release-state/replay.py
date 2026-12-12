@@ -69,7 +69,6 @@ def environment(work):
         "TF_IN_AUTOMATION": "1",
         "GOOGLE_OAUTH_ACCESS_TOKEN": TOKEN,
         "CHECKPOINT_DISABLE": "1",
-        **({"TF_LOG": os.environ["FLEET_REPLAY_TF_LOG"]} if os.environ.get("FLEET_REPLAY_TF_LOG") else {}),
     }
 
 
@@ -147,7 +146,11 @@ def collect_plan(mode, root, work, fixture):
         shutil.copyfile(fixture / "cluster.state.json", state)
     inputs = json.loads(inputs_path.read_bytes())
     with google_stub(inputs, capture=mode == "capture") as endpoint:
+        # A non-default universe domain makes the provider skip its "who am I" call to
+        # openidconnect.googleapis.com, which would otherwise retry a refused DNS lookup for
+        # minutes in the offline namespace. Both APIs the roots plan against have custom endpoints.
         write_json(root / "fixture_override.tf.json", {"provider": {"google": {
+            "universe_domain": "stub.invalid",
             "container_custom_endpoint": f"{endpoint}/v1/",
             "compute_custom_endpoint": f"{endpoint}/compute/v1/",
         }}})
@@ -209,7 +212,6 @@ def run(mode, repo, work, fixture, judge, tag, commit, tofu_version, google, *ro
     def verify(root, purpose):
         subprocess.run(
             [*isolation, "env", f"PATH={os.environ['PATH']}",
-             *([f"FLEET_REPLAY_TF_LOG={os.environ['FLEET_REPLAY_TF_LOG']}"] if os.environ.get("FLEET_REPLAY_TF_LOG") else []),
              sys.executable, "-B", __file__, "worker", purpose,
              str(root), str(work), str(fixture / root.name), str(judge)],
             env=environment(work), check=True,

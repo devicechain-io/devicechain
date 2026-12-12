@@ -3636,8 +3636,6 @@ jobs:
       - name: fleet prior-release no-op plans
         working-directory: .
         timeout-minutes: 3
-        env:
-          FLEET_REPLAY_TF_LOG: DEBUG
         run: bash hack/check-fleet-release-plans.sh
 
       # The provider's max_history default is 0, which keeps every revision of every
