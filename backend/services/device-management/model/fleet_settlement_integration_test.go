@@ -343,7 +343,20 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 		require.NoError(t, db.CreateInBatches(lines, 500).Error)
 		require.NoError(t, db.CreateInBatches(revisions, 500).Error)
 	}
+	// The 500/s claim is the reconciler's throughput while it works: every decided line over
+	// the time its passes take, background ticks and the final drain alike. It used to be read
+	// off the final drain alone, which holds only what arrived since the last 5 s tick (a few
+	// hundred lines, sometimes none) and pays ten tenants' fixed per-pass cost, so on a
+	// contended runner a handful of slow round trips decided the verdict (351/s once, with
+	// the reconciler keeping up throughout). The idle waits between ticks are not its work.
 	var decided atomic.Int64
+	var busy atomic.Int64 // nanoseconds spent inside ReconcileFleetLines
+	reconcile := func(ctx context.Context) (int64, error) {
+		began := time.Now()
+		n, err := api.ReconcileFleetLines(ctx, true)
+		busy.Add(int64(time.Since(began)))
+		return n, err
+	}
 	stop, done := make(chan struct{}), make(chan error, 1)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -358,7 +371,7 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 				return
 			case <-ticker.C:
 				for _, ctx := range contexts {
-					n, err := api.ReconcileFleetLines(ctx, true)
+					n, err := reconcile(ctx)
 					if err != nil {
 						done <- err
 						return
@@ -385,15 +398,14 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 	close(stop)
 	require.NoError(t, <-done)
 	var tail int64
-	drainStart := time.Now()
 	for _, ctx := range contexts {
-		n, err := api.ReconcileFleetLines(ctx, true)
+		n, err := reconcile(ctx)
 		require.NoError(t, err)
 		tail += n
 	}
-	if tail > 0 {
-		require.GreaterOrEqual(t, float64(tail)/time.Since(drainStart).Seconds(), 500.0, "reconciler must sustain the instance post ceiling")
-	}
 	require.EqualValues(t, 10000, decided.Load()+tail)
+	worked := time.Duration(busy.Load())
+	t.Logf("reconciler decided 10000 lines in %v of passes (%d in the final drain)", worked, tail)
+	require.GreaterOrEqual(t, 10000/worked.Seconds(), 500.0, "reconciler must sustain the instance post ceiling")
 	assertReconcilerLagBound(t, api)
 }
