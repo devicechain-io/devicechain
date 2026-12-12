@@ -375,6 +375,9 @@ func TestFleetPGCommitBindsTheTerms(t *testing.T) {
 		},
 		"nothing shown":          func(tm *approval.Terms) { tm.Evidence.ShownDigest = "" },
 		"malformed shown digest": func(tm *approval.Terms) { tm.Evidence.ShownDigest = "sha256:incorrect" },
+		"wrong authority for the action": func(tm *approval.Terms) {
+			tm.Approvers.Authorities = []string{stepapproval.AuthorityApproveDestructive}
+		},
 		"two authorities": func(tm *approval.Terms) {
 			tm.Approvers.Authorities = []string{stepapproval.AuthorityApprove, stepapproval.AuthorityApproveDestructive}
 		},

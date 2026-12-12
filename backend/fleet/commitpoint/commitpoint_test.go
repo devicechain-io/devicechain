@@ -22,6 +22,9 @@ func TestBoundRequiresActionAuthority(t *testing.T) {
 		wantBound bool
 	}{
 		{"routine authority", stepapproval.ActionUpgrade, stepapproval.AuthorityApprove, true},
+		{"bootstrap authority", stepapproval.ActionBootstrap, stepapproval.AuthorityApprove, true},
+		{"area change authority", stepapproval.ActionAreaChange, stepapproval.AuthorityApprove, true},
+		{"restore authority", stepapproval.ActionRestore, stepapproval.AuthorityApproveDestructive, true},
 		{"destructive authority", stepapproval.ActionTeardown, stepapproval.AuthorityApproveDestructive, true},
 		{"routine authority for destructive action", stepapproval.ActionTeardown, stepapproval.AuthorityApprove, false},
 		{"destructive authority for routine action", stepapproval.ActionUpgrade, stepapproval.AuthorityApproveDestructive, false},
