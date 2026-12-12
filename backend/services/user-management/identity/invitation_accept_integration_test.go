@@ -268,3 +268,72 @@ func TestPostgresSystemRoleGrantRacingAnInvitationPassword(t *testing.T) {
 		})
 	}
 }
+
+// An operator adding a membership while a tenant's invitation for the address is redeemed
+// with a password: the addition is refused for an identity whose password came from an
+// invitation (INVITATION_PASSWORD), so it must see a redemption that committed while it waited.
+func TestPostgresMembershipAddRacingAnInvitationPassword(t *testing.T) {
+	for _, unlocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("without_identity_lock=%t", unlocked), func(t *testing.T) {
+			e := newMfaPgEnv(t)
+			s, codeA, _ := inviteTwoTenants(t, e, "new@example.com")
+			tier, err := e.store.TenantTierByToken(context.Background(), "silver")
+			require.NoError(t, err)
+			require.NoError(t, e.store.CreateTenant(context.Background(), &iam.Tenant{Token: "initech", Enabled: true, TierID: tier.ID, PurgeState: iam.PurgeActive}))
+			release := concurrencytest.Park(t, e.db, true, func(tx *gorm.DB) bool {
+				set, ok := tx.Statement.Dest.(map[string]any)
+				return ok && tx.Statement.Table == "iam_identities" && set["password_hash"] != nil
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			accepted := make(chan error, 1)
+			go func() {
+				pw := "password-chosen-by-acme"
+				_, err := e.m.AcceptInvitation(concurrencytest.Context(ctx, unlocked), codeA, &pw, nil)
+				accepted <- err
+			}()
+			require.Eventually(t, func() bool {
+				var n int64
+				e.db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+					AND wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock_shared%'`).Scan(&n)
+				return n == 1
+			}, 15*time.Second, 10*time.Millisecond)
+			added := make(chan error, 1)
+			go func() {
+				_, err := s.AddMembership(concurrencytest.Context(ctx, unlocked), "new@example.com", "initech", nil)
+				added <- err
+			}()
+			var addErr error
+			if unlocked {
+				addErr = <-added
+				require.NoError(t, addErr, "negative control: the unlocked addition does not wait")
+				release(1)
+			} else {
+				require.Eventually(t, func() bool {
+					var n int64
+					e.db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+						AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'`).Scan(&n)
+					return n == 1 || len(added) > 0
+				}, 15*time.Second, 10*time.Millisecond)
+				require.Zero(t, len(added), "the addition must wait for the redemption's hold on the identity")
+				release(2)
+			}
+			require.NoError(t, <-accepted)
+			if !unlocked {
+				addErr = <-added
+			}
+			id, err := e.store.IdentityByEmail(ctx, "new@example.com")
+			require.NoError(t, err)
+			has := false
+			for _, mem := range id.Memberships {
+				has = has || mem.TenantId == "initech"
+			}
+			if unlocked {
+				require.True(t, id.PasswordFromInvitation && has, "negative control: the race must be able to add a membership beside an invitation password")
+				return
+			}
+			require.ErrorIs(t, addErr, admin.ErrInvitationPassword)
+			require.False(t, has)
+		})
+	}
+}
