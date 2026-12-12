@@ -112,3 +112,62 @@ func TestRuleRepairRetryRespectsInterveningPurge(t *testing.T) {
 	require.True(t, rig.rp.reconcileFacts(context.Background()))
 	require.Empty(t, rig.rp.ruleUpdates, "the retry cannot reinstall a fenced tenant's rules")
 }
+
+// A write that committed before a later one failed is invisible to the next sweep's ordinary
+// diff, so the sweep must remember to hand it to the live engine.
+func TestRuleRepairRetriesAfterAMidLoopWriteFailure(t *testing.T) {
+	dm := newDmWorld(t)
+	dm.profile("p", map[string]string{"hot": hotRule, "dead": deadRule})
+	dm.deviceType("sensor", "p")
+	dm.device("d1", "sensor")
+	dm.publish("p") // lost: never delivered
+	rig := newReconcileRig(t, dm)
+	rig.deliverRoster(0)
+
+	creates := 0
+	require.NoError(t, rig.db.Callback().Create().Before("gorm:create").Register("test:fail_second_rule", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.DetectRule); ok {
+			creates++
+			if creates == 2 {
+				_ = tx.AddError(errors.New("second rule write unavailable"))
+			}
+		}
+	}))
+	rig.sweep()
+	require.Equal(t, 2, creates)
+	require.Contains(t, rig.rp.factAbsent.ruleRetries, "acme", "the committed rule must be remembered")
+	live := func(rule string) bool {
+		_, ok := rig.rp.registry.Lookup(runtime.PublishedRuleID("acme", "p@1", rule))
+		return ok
+	}
+	require.False(t, live("hot") && live("dead"))
+
+	rig.sweep()
+	assert.Empty(t, rig.rp.factAbsent.ruleRetries)
+	assert.True(t, live("hot"), "the rule committed before the failure is installed")
+	assert.True(t, live("dead"))
+}
+
+// A retry must not put an older version back once a newer one is active.
+func TestRuleRepairRetryDoesNotReinstallASupersededVersion(t *testing.T) {
+	rig := failedRuleReload(t)
+	ctx := dccore.WithTenant(context.Background(), "acme")
+	require.NoError(t, rig.db.WithContext(ctx).Model(&model.ProfileActive{}).
+		Where("profile_token = ?", "p").Update("active_version_token", "p@3").Error)
+	require.True(t, rig.rp.reconcileFacts(context.Background()))
+	assert.Empty(t, rig.rp.factAbsent.ruleRetries)
+	assert.Len(t, rig.rp.ruleUpdates, 1, "only the ordinary active-version repair may signal, not the stale retry")
+}
+
+func TestRuleRepairInstallationRechecksThePurgeFence(t *testing.T) {
+	rig := newReconcileRig(t, newDmWorld(t))
+	require.NoError(t, rdb.RegisterTokenGrammar(rig.db))
+	require.NoError(t, rdb.RegisterAuditJournal(rig.db))
+	require.NoError(t, rdb.RegisterTenantFence(rig.db))
+	require.NoError(t, rig.db.AutoMigrate(&rdb.AuditEvent{}))
+	plantRuleFence(t, rig.db)
+	err := rig.rp.signalRuleRepair(context.Background(), "acme", "p", "p@1",
+		[]dmcontract.PublishedDetectionRule{{Token: "hot", Definition: hotRule}}, nil)
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
+	require.Empty(t, rig.rp.ruleUpdates)
+}
