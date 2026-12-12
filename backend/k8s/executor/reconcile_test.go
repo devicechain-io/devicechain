@@ -98,3 +98,59 @@ func TestADecisionAlreadyWrittenIsNotDecidedAgainFromAStaleCache(t *testing.T) {
 		t.Fatalf("a decided request was written again %v time(s)", got)
 	}
 }
+
+// The target Instance is read past the cache too: a cache that still holds an Instance deleted
+// and re-created under the same name, or that has not yet seen one just created, would decide
+// the request against an Instance that is no longer, or not yet, the one the API server holds.
+func TestTheTargetInstanceIsReadFromTheAPIServer(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		action       api.OperationAction
+		cached, live *api.Instance
+		reason       string
+	}{
+		{"replaced under the same name", api.ActionUpgrade,
+			&api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "target"}},
+			&api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "replacement"}}, "StaleTarget"},
+		{"created after the cache last synced", api.ActionBootstrap, nil,
+			&api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "new"}}, "InstanceExists"},
+		{"deleted after the cache last synced", api.ActionUpgrade,
+			&api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "target"}}, nil, "InstanceNotFound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := input()
+			in.Enrollment.Name, in.Operation.Name = "cluster", "request"
+			in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
+			in.Operation.Spec.Action = tc.action
+			if tc.action == api.ActionBootstrap {
+				in.Operation.Spec.InstanceUID = ""
+				in.Operation.Spec.Bootstrap = &api.BootstrapInput{Profile: "default", Size: "base"}
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
+			scheme := runtime.NewScheme()
+			_ = api.AddToScheme(scheme)
+			_ = corev1.AddToScheme(scheme)
+			cachedObjs := []client.Object{in.Operation, in.Enrollment.DeepCopy(), pod.DeepCopy()}
+			if tc.cached != nil {
+				cachedObjs = append(cachedObjs, tc.cached)
+			}
+			liveObjs := []client.Object{in.Operation.DeepCopy(), in.Enrollment.DeepCopy(), pod.DeepCopy()}
+			if tc.live != nil {
+				liveObjs = append(liveObjs, tc.live)
+			}
+			cache := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(cachedObjs...).Build()
+			server := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(liveObjs...).Build()
+			r := &OperationReconciler{Client: cache, Reader: server, Self: SelfIdentity{"self", "executor"}}
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); err != nil {
+				t.Fatal(err)
+			}
+			var got api.InstanceOperation
+			if err := cache.Get(t.Context(), client.ObjectKey{Name: "request"}, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != api.OperationRefused || got.Status.Reason != tc.reason {
+				t.Fatalf("decided against the cached Instance: %+v, want Refused %s", got.Status, tc.reason)
+			}
+		})
+	}
+}
