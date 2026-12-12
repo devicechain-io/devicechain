@@ -351,12 +351,16 @@ func leaseStore(t *testing.T) (*Claim, func()) {
 }
 
 // A settled disable carries its claim into the cleanup: the lock lost during the declaration
-// reread stops the cleanup before any Secret is touched. Mutant: removing `st.Claim = claim`
+// reread stops the cleanup before any session opens. Mutant: removing `st.Claim = claim`
 // from runSettledAreaRemoval (the fences then see a nil claim and pass).
 func TestASettledDisableCarriesItsClaimIntoTheCleanup(t *testing.T) {
 	saved := upgradeLoginSession
 	t.Cleanup(func() { upgradeLoginSession = saved })
-	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error { return nil }
+	sessions := 0
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+		sessions++
+		return nil
+	}
 	claim, steal := leaseStore(t)
 	st := cleanupState()
 	st.KubeContext, st.Install = "ctx", &InstallRecord{}
@@ -370,8 +374,8 @@ func TestASettledDisableCarriesItsClaimIntoTheCleanup(t *testing.T) {
 			func(context.Context) (*Claim, error) { return claim, nil },
 			func(ctx context.Context) (*dcv1beta1.Instance, error) { steal(); return settledDeclaration(ctx) })
 	})
-	if !errors.Is(err, ErrClaimLost) {
-		t.Fatalf("err %v; want ErrClaimLost from the cleanup's first fence", err)
+	if !errors.Is(err, ErrClaimLost) || sessions != 0 {
+		t.Fatalf("err %v with %d sessions; want ErrClaimLost before a database session opens", err, sessions)
 	}
 	if after := areaSecretNames(t, cs); !slices.Equal(before, after) {
 		t.Errorf("Secrets changed after the lock was lost: %v -> %v", before, after)

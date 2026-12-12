@@ -287,7 +287,7 @@ func enableInstanceLogin(ctx context.Context, q instanceDBQuerier, instance stri
 // so the steps below can be driven against a real PostgreSQL without a cluster, and so a
 // dry run can prove it opens none.
 var upgradeLoginSession = func(ctx context.Context, st *State, fn func(instanceDBQuerier) error) error {
-	return withProvisionerSession(ctx, st.KubeContext, st.Install.Outputs.Rdb, fn)
+	return withProvisionerSession(ctx, st, st.Install.Outputs.Rdb, fn)
 }
 
 // upgradeLoginNeed is how many connections this release needs the instance's login, and each

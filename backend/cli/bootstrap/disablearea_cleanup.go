@@ -81,7 +81,7 @@ func presentAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *Sta
 
 // failedAreaHooks lists the area's retained FAILED migration Jobs and the pods it left
 // (Failed or Succeeded; a running or pending one is somebody's live work and is left alone).
-func failedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, area string) (jobs, pods []string, err error) {
+func failedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, area string) (jobs, pods []metav1.ObjectMeta, err error) {
 	ns := InstanceNamespace(instance)
 	sel := metav1.ListOptions{LabelSelector: areaHookSelector(instance, area)}
 	js, err := typed.BatchV1().Jobs(ns).List(ctx, sel)
@@ -90,7 +90,7 @@ func failedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, 
 	}
 	for _, j := range js.Items {
 		if jobFailed(&j) {
-			jobs = append(jobs, j.Name)
+			jobs = append(jobs, j.ObjectMeta)
 		}
 	}
 	ps, err := typed.CoreV1().Pods(ns).List(ctx, sel)
@@ -99,7 +99,7 @@ func failedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, 
 	}
 	for _, p := range ps.Items {
 		if p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded {
-			pods = append(pods, p.Name)
+			pods = append(pods, p.ObjectMeta)
 		}
 	}
 	return jobs, pods, nil
@@ -107,33 +107,48 @@ func failedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, 
 
 // removeFailedAreaHooks deletes what failedAreaHooks found and returns one action line for
 // each kind that had something.
-func removeFailedAreaHooks(ctx context.Context, typed kubernetes.Interface, instance, area string) ([]string, error) {
-	jobs, pods, err := failedAreaHooks(ctx, typed, instance, area)
+func removeFailedAreaHooks(ctx context.Context, typed kubernetes.Interface, st *State, area string) ([]string, error) {
+	jobs, pods, err := failedAreaHooks(ctx, typed, st.Instance, area)
 	if err != nil {
 		return nil, err
 	}
-	ns := InstanceNamespace(instance)
+	ns := InstanceNamespace(st.Instance)
 	var actions []string
 	bg := metav1.DeletePropagationBackground
-	for _, name := range jobs {
-		err := typed.BatchV1().Jobs(ns).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return actions, fmt.Errorf("deleting the failed migration Job %s/%s: %w", ns, name, err)
+	var jobNames, podNames []string
+	for _, job := range jobs {
+		if err := stillHoldsTheCluster(ctx, st, "deleting failed migration Job "+job.Name); err != nil {
+			return actions, err
 		}
-	}
-	if len(jobs) > 0 {
-		actions = append(actions, "deleted the retained failed migration Job "+strings.Join(jobs, ", "))
-	}
-	for _, name := range pods {
-		err := typed.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
+		err := typed.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{
+			PropagationPolicy: &bg, Preconditions: deletePreconditions(job),
+		})
 		if err != nil && !apierrors.IsNotFound(err) {
-			return actions, fmt.Errorf("deleting the migration pod %s/%s: %w", ns, name, err)
+			return actions, fmt.Errorf("deleting the failed migration Job %s/%s: %w", ns, job.Name, err)
 		}
+		jobNames = append(jobNames, job.Name)
 	}
-	if len(pods) > 0 {
-		actions = append(actions, "deleted the migration pod "+strings.Join(pods, ", "))
+	if len(jobNames) > 0 {
+		actions = append(actions, "deleted the retained failed migration Job "+strings.Join(jobNames, ", "))
+	}
+	for _, pod := range pods {
+		if err := stillHoldsTheCluster(ctx, st, "deleting migration pod "+pod.Name); err != nil {
+			return actions, err
+		}
+		err := typed.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: deletePreconditions(pod)})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return actions, fmt.Errorf("deleting the migration pod %s/%s: %w", ns, pod.Name, err)
+		}
+		podNames = append(podNames, pod.Name)
+	}
+	if len(podNames) > 0 {
+		actions = append(actions, "deleted the migration pod "+strings.Join(podNames, ", "))
 	}
 	return actions, nil
+}
+
+func deletePreconditions(meta metav1.ObjectMeta) *metav1.Preconditions {
+	return &metav1.Preconditions{UID: &meta.UID, ResourceVersion: &meta.ResourceVersion}
 }
 
 // removeAreaSecrets deletes the area's Secrets that exist and returns the action line. Ownership
@@ -158,9 +173,11 @@ func removeAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *Stat
 		return []string{"deleted the Secrets " + strings.Join(deleted, ", ")}
 	}
 	for _, sec := range present {
-		uid, rv := sec.UID, sec.ResourceVersion
+		if err := stillHoldsTheCluster(ctx, st, "deleting Secret "+sec.Name); err != nil {
+			return said(), err
+		}
 		err := typed.CoreV1().Secrets(ns).Delete(ctx, sec.Name, metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
+			Preconditions: deletePreconditions(sec.ObjectMeta),
 		})
 		switch {
 		case apierrors.IsNotFound(err):
@@ -180,7 +197,7 @@ func removeAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *Stat
 // like upgradeLoginSession, for the same reason; the only caller that asks for a database other
 // than "postgres" is the guarded login drop.
 var upgradeDatabaseSession = func(ctx context.Context, st *State, database string, fn func(instanceDBQuerier) error) error {
-	return withProvisionerSessionOn(ctx, st.KubeContext, st.Install.Outputs.Rdb, database, fn)
+	return withProvisionerSessionOn(ctx, st, st.Install.Outputs.Rdb, database, fn)
 }
 
 // precheckAreaRemoval refuses, before the first write, what a disable-area run would otherwise
@@ -207,6 +224,9 @@ func precheckAreaRemoval(ctx context.Context, typed kubernetes.Interface, st *St
 // provisioner role first, a write to the shared store that must not be made by a run that does not
 // hold the lock. Not asked under --dry-run, which opens no session.
 func precheckAreaRemovalLogin(ctx context.Context, st *State) error {
+	if err := stillHoldsTheCluster(ctx, st, "checking the area's database login"); err != nil {
+		return err
+	}
 	area := st.AreaChange.Removed
 	doing("checking the area's database login")
 	err := upgradeLoginSession(ctx, st, func(q instanceDBQuerier) error {
@@ -241,7 +261,7 @@ func cleanupDisabledArea(ctx context.Context, typed kubernetes.Interface, st *St
 	if err := stillHoldsTheCluster(ctx, st, "removing the area's failed migration Jobs"); err != nil {
 		return actions, err
 	}
-	hooks, err := removeFailedAreaHooks(ctx, typed, st.Instance, area)
+	hooks, err := removeFailedAreaHooks(ctx, typed, st, area)
 	actions = append(actions, hooks...)
 	if err != nil {
 		return actions, err

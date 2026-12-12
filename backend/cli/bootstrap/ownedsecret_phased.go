@@ -108,16 +108,18 @@ type postReleaseStep struct {
 
 // finishOwnedSecrets is helmInstall's tail, apart from the cluster so a test can hand it a release
 // that failed. A failed release runs nothing: the Secrets keep the union of the old and new keys, so
-// the old pods can still restart. After a successful one each step runs, and one that fails is
-// WARNED about, with the command that finishes it, and never turned into a failure of a run whose
-// release succeeded; re-running the same command runs it again.
-func finishOwnedSecrets(ctx context.Context, releaseErr error, steps []postReleaseStep, warn func(string)) error {
+// the old pods can still restart. A successful release checks the Lease before each
+// step. A cleanup failure under the Lease warns with the command that retries it.
+func finishOwnedSecrets(ctx context.Context, st *State, releaseErr error, steps []postReleaseStep, warn func(string)) error {
 	if releaseErr != nil {
 		return releaseErr
 	}
 	for _, s := range steps {
 		if s.run == nil {
 			continue
+		}
+		if err := stillHoldsTheCluster(ctx, st, "cleaning up Secret "+s.Secret); err != nil {
+			return err
 		}
 		if err := s.run(ctx); err != nil {
 			warn(fmt.Sprintf("the release succeeded, but Secret %s still holds credentials the release no longer uses: %v. "+
@@ -128,18 +130,11 @@ func finishOwnedSecrets(ctx context.Context, releaseErr error, steps []postRelea
 }
 
 // pruneOwnedSecret removes from a Secret dcctl wrote every key outside keep, recording stampRev (the
-// revision the release was stamped with) in the same update. A Secret that is gone, or already holds
-// only keep, is left as found. A Secret dcctl did not write is refused.
-func pruneOwnedSecret(ctx context.Context, typed kubernetes.Interface, owner secretOwner, ns, name string,
-	keep map[string]string, stampRev string) error {
-	api := typed.CoreV1().Secrets(ns)
-	existing, err := api.Get(ctx, name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
-	}
+// revision the release was stamped with) in the same update. Use the revision read
+// before the release so pruning cannot remove keys added by a later run.
+func pruneOwnedSecret(ctx context.Context, typed kubernetes.Interface, owner secretOwner, existing *corev1.Secret,
+	keep map[string]string) error {
+	ns, name := existing.Namespace, existing.Name
 	if reason := foreignReason(readOwnership(existing), owner); reason != "" {
 		return &ErrForeignSecret{ns, name, reason}
 	}
@@ -159,13 +154,14 @@ func pruneOwnedSecret(ctx context.Context, typed kubernetes.Interface, owner sec
 			delete(updated.StringData, k)
 		}
 	}
+	stampRev := stampRevision(existing)
 	if stampRev != "" {
 		if updated.Annotations == nil {
 			updated.Annotations = map[string]string{}
 		}
 		updated.Annotations[annotationStampRevision] = stampRev
 	}
-	if _, err := api.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+	if _, err := typed.CoreV1().Secrets(ns).Update(ctx, updated, metav1.UpdateOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("removing unreferenced keys from Secret %s/%s: %w", ns, name, err)
 	}
 	return nil
@@ -175,37 +171,51 @@ func pruneOwnedSecret(ctx context.Context, typed kubernetes.Interface, owner sec
 // this name that dcctl did not write is refused now, with nothing changed, rather than discovered
 // after the release.
 func refuseForeignSecret(ctx context.Context, typed kubernetes.Interface, owner secretOwner, ns, name string) error {
+	_, err := readOwnedSecretForCleanup(ctx, typed, owner, ns, name)
+	return err
+}
+
+func readOwnedSecretForCleanup(ctx context.Context, typed kubernetes.Interface, owner secretOwner, ns, name string) (*corev1.Secret, error) {
 	existing, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		return nil
+		return nil, nil
 	case err != nil:
-		return fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
+		return nil, fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
 	}
 	if reason := foreignReason(readOwnership(existing), owner); reason != "" {
-		return &ErrForeignSecret{ns, name, reason}
+		return nil, &ErrForeignSecret{ns, name, reason}
 	}
-	return nil
+	return existing, nil
 }
 
 // withdrawPostStep deletes the Secret (if it is ours) once the release no longer names it.
-func withdrawPostStep(typed kubernetes.Interface, owner secretOwner, ns, name, rerun string) postReleaseStep {
+func withdrawPostStep(ctx context.Context, typed kubernetes.Interface, owner secretOwner, ns, name, rerun string) (postReleaseStep, error) {
+	existing, err := readOwnedSecretForCleanup(ctx, typed, owner, ns, name)
+	if err != nil || existing == nil {
+		return postReleaseStep{}, err
+	}
 	return postReleaseStep{
 		Secret:  ns + "/" + name,
 		Cleanup: fmt.Sprintf("kubectl -n %s delete secret %s (or %s)", ns, name, rerun),
 		run: func(ctx context.Context) error {
-			return deleteOwnedSecretIfOurs(ctx, typed, owner, ns, name)
+			if err := typed.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{
+				Preconditions: deletePreconditions(existing.ObjectMeta),
+			}); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("removing Secret %s/%s: %w", ns, name, err)
+			}
+			return nil
 		},
-	}
+	}, nil
 }
 
 // prunePostStep removes the keys outside keep once the release has succeeded, recording stampRev.
-func prunePostStep(typed kubernetes.Interface, owner secretOwner, ns, name string, keep map[string]string, stampRev, rerun string) postReleaseStep {
+func prunePostStep(typed kubernetes.Interface, owner secretOwner, existing *corev1.Secret, keep map[string]string, rerun string) postReleaseStep {
 	return postReleaseStep{
-		Secret:  ns + "/" + name,
+		Secret:  existing.Namespace + "/" + existing.Name,
 		Cleanup: rerun + ", with the same file",
 		run: func(ctx context.Context) error {
-			return pruneOwnedSecret(ctx, typed, owner, ns, name, keep, stampRev)
+			return pruneOwnedSecret(ctx, typed, owner, existing, keep)
 		},
 	}
 }

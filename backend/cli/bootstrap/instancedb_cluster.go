@@ -107,7 +107,7 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 		return err
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
-	return provisionLoginSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
+	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
 		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
 	})
 }
@@ -121,7 +121,7 @@ var provisionLoginSession = withProvisionerSession
 // removeInstanceDatabase drops this instance's database and login, verifying they are
 // gone. Indirected for the same reason as provisionInstanceDatabase.
 var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance string, rdb ClusterRdb) error {
-	return withProvisionerSession(ctx, kubeContext, rdb, func(q instanceDBQuerier) error {
+	return withProvisionerSession(ctx, &State{KubeContext: kubeContext}, rdb, func(q instanceDBQuerier) error {
 		return dropInstanceDatabase(ctx, q, instance)
 	})
 }
@@ -140,20 +140,19 @@ var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance str
 // drop. Nothing about the membership is declarable ahead of time — it names instances
 // that do not exist yet — so the role is created here instead, as the database
 // superuser over the primary's local socket, and the operator never hears of it.
-func withProvisionerSession(ctx context.Context, kubeContext string, rdb ClusterRdb, fn func(instanceDBQuerier) error) error {
-	return withProvisionerSessionOn(ctx, kubeContext, rdb, "postgres", fn)
+func withProvisionerSession(ctx context.Context, st *State, rdb ClusterRdb, fn func(instanceDBQuerier) error) error {
+	return withProvisionerSessionOn(ctx, st, rdb, "postgres", fn)
 }
 
 // withProvisionerSessionOn is withProvisionerSession on the named database.
 // Area login removal and fence provisioning temporarily grant CONNECT to run
 // their transactions in the instance database.
-func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
-	c := out(ctx)
-	restCfg, err := RestConfig(kubeContext)
+func withProvisionerSessionOn(ctx context.Context, st *State, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
+	restCfg, err := RestConfig(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube config to reach the relational store: %w", err)
 	}
-	dyn, _, typed, err := kubeClients(kubeContext)
+	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to reach the relational store: %w", err)
 	}
@@ -180,6 +179,9 @@ func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb Clust
 			return fmt.Errorf("Secret %s/%s does not carry the provisioner %q and a password",
 				rdb.Namespace, rdb.ProvisionerSecret, rdbProvisionerUsername)
 		}
+		if err := stillHoldsTheCluster(ctx, st, "converging the database provisioner role"); err != nil {
+			return err
+		}
 		if err := ensureProvisioner(ctx, restCfg, typed, rdb.Namespace, primary, pass); err != nil {
 			return err
 		}
@@ -196,24 +198,34 @@ func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb Clust
 			return notReady("connecting to the relational store as %q: %v", user, err)
 		}
 		defer conn.Close(context.Background())
+		if err := stillHoldsTheCluster(ctx, st, "using the database provisioner session"); err != nil {
+			return err
+		}
 		return fn(pgxSession{conn})
 	}
 
+	return retryProvisionerSession(ctx, st, 5*time.Second, attempt)
+}
+
+func retryProvisionerSession(ctx context.Context, st *State, retryInterval time.Duration, attempt func() error) error {
 	deadline := time.Now().Add(instanceDatabaseTimeout)
 	lastSaid := time.Now()
 	for {
+		if err := stillHoldsTheCluster(ctx, st, "opening a database provisioner session"); err != nil {
+			return err
+		}
 		err := attempt()
 		if err == nil || !errors.Is(err, errStoreNotReady) || time.Now().After(deadline) {
 			return err
 		}
 		if time.Since(lastSaid) > 30*time.Second {
-			c.printf("\n  still waiting for the relational store: %v", err)
+			out(ctx).printf("\n  still waiting for the relational store: %v", err)
 			lastSaid = time.Now()
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w (last attempt: %v)", ctx.Err(), err)
-		case <-time.After(5 * time.Second):
+		case <-time.After(retryInterval):
 		}
 	}
 }

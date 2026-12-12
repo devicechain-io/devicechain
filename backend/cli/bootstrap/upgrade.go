@@ -293,9 +293,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			return err
 		}
 		defer func() {
-			if cerr := infra.Close(); cerr != nil && err == nil {
-				err = cerr
-			}
+			err = infra.closeAfterUpgrade(ctx, err)
 		}()
 		infra.say()
 	}
@@ -597,7 +595,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		// instance this could not reach keeps its previous claim, and after a clear that claim
 		// is "routed" over an Alertmanager that drops everything. Re-running with the same
 		// flags is idempotent and tries again.
-		published, perrs := publishAlertRoutingToCluster(ctx, st.KubeContext)
+		published, perrs := publishAlertRoutingToCluster(ctx, st)
 		fmt.Printf("  %s %s\n", color.WhiteString("Alert routing:"), SayAlertRouting(published))
 		if len(perrs) > 0 {
 			return fail("publishing the alert routing", errors.Join(perrs...))
@@ -1186,15 +1184,16 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	// --dry-run), so it has nothing to close out and must write nothing.
 	if !st.DryRun {
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
-		// 🔴 A LOCK LOST BETWEEN THE CONFIRMATION ABOVE AND THE STAMP IS NOT A SUCCESS. recordRunEnded
-		// answers a lost lock with a warning and nil, which is right for a courtesy stamp but would
-		// print "upgraded" over a run whose outcome was never recorded and whose lock is someone else's.
+		// The renewal loop can also detect a takeover while the stamp is in flight.
 		if err == nil && runErr == nil && claim != nil && claim.Lost() {
 			err = fmt.Errorf("the cluster lock was taken over before the upgrade's outcome could be recorded, so it was not: %w",
 				ErrClaimLost)
 		}
 	}
 	if runErr != nil {
+		if err != nil {
+			return errors.Join(runErr, err)
+		}
 		return runErr
 	}
 	return err
