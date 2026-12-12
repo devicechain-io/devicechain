@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/fatih/color"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -347,14 +348,8 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// first install only when the first check classed it as one. The apply itself carries no
 	// resourceVersion precondition, so this narrows the window to the record write; the
 	// cluster Lease fences other dcctl runs, not other writers.
-	recheck, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)
-	if err != nil {
+	if _, err := recheckInstanceStorage(ctx, dyn, typed, st); err != nil {
 		return err
-	}
-	// Held to the CRD the first check read: one deleted or replaced during the preparation is
-	// not silently treated as a first install or as the CRD the receipt was checked against.
-	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
-		return fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
 	}
 	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
 		return err
@@ -1071,4 +1066,19 @@ func storeRunsWithBudget(ctx context.Context, q instanceDBQuerier, want int) err
 			"and is being restarted onto %d", running, pending, want)
 	}
 	return nil
+}
+
+// recheckInstanceStorage repeats the storage preflight just before the install applies,
+// held to what connectAndRefuse first read: the same fresh-install classification, and the
+// same CRD. One deleted or replaced during the preparation is not silently treated as a
+// first install or as the CRD the receipt was checked against.
+func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, st *State) (*apiextensionsv1.CustomResourceDefinition, error) {
+	recheck, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)
+	if err != nil {
+		return nil, err
+	}
+	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
+	}
+	return recheck, nil
 }
