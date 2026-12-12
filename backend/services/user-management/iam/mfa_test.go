@@ -194,7 +194,7 @@ func TestRecoveryCodesAreSingleUseAndReplaceable(t *testing.T) {
 	require.False(t, ok)
 
 	// Regenerating replaces them all, used or not.
-	require.NoError(t, s.ReplaceMfaRecoveryCodes(ctx, id.ID, []string{"n1", "n2"}))
+	require.NoError(t, s.ReplaceMfaRecoveryCodes(ctx, id, []string{"n1", "n2"}))
 	ok, err = s.RedeemMfaRecoveryCode(ctx, id.ID, "d3", time.Now())
 	require.NoError(t, err)
 	require.False(t, ok, "an old code must not survive regeneration")
@@ -203,11 +203,11 @@ func TestRecoveryCodesAreSingleUseAndReplaceable(t *testing.T) {
 	require.True(t, ok)
 
 	// A digest is unique per identity.
-	require.Error(t, s.ReplaceMfaRecoveryCodes(ctx, id.ID, []string{"dup", "dup"}))
+	require.Error(t, s.ReplaceMfaRecoveryCodes(ctx, id, []string{"dup", "dup"}))
 
 	// No factor, no codes.
 	bare := ssoIdentity(t, s, "c@example.com")
-	require.ErrorIs(t, s.ReplaceMfaRecoveryCodes(ctx, bare.ID, []string{"x"}), ErrMfaFactorNotFound)
+	require.ErrorIs(t, s.ReplaceMfaRecoveryCodes(ctx, bare, []string{"x"}), ErrMfaFactorNotFound)
 }
 
 // T13 / purge: every removal takes the seed, the codes and the factor, and only that identity's.
