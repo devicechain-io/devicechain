@@ -180,7 +180,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if !opts.areaChangeRequested() {
 		// A missing endpoint otherwise looks like a missing declaration during hydration.
 		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
-			return refuseNoInstanceDefinition(err, InstallCommand(provider.Name(), binding))
+			err = refuseNoInstanceDefinition(err, InstallCommand(provider.Name(), binding))
+			return err
 		}
 	}
 
@@ -977,12 +978,12 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 		return false, fmt.Errorf("the image source or enabled areas in the declaration for instance %q changed while this upgrade was starting. "+
 			"Re-run to plan from the new declaration", instance)
 	}
-	// 🔴 EVERY OTHER SETTING THE PLAN CARRIED FORWARD, TOO. The write below keeps the spec it just
-	// read and changes only what this run asked for, but Helm values and the broker plan were built
-	// from the spec read at the start: an MQTT fail-closed or device-uplink choice, trusted proxies
+	// 🔴 EVERY OTHER SETTING THE PLAN READ, TOO. The write below keeps the spec it just read and
+	// changes only what this run asked for, but Helm values and the broker plan were built from
+	// the spec read at the start: an MQTT fail-closed or device-uplink choice, trusted proxies
 	// or the connection ceiling edited in between would be recorded as kept while the release
 	// applied the earlier value.
-	if !apiequality.Semantic.DeepEqual(planned.spec, inst.Spec) {
+	if !apiequality.Semantic.DeepEqual(planned.settings, planSettingsOf(inst.Spec)) {
 		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (a setting other than "+
 			"the image source or areas, such as an MQTT or proxy choice). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
