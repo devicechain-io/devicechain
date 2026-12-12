@@ -4,6 +4,8 @@
 package bootstrap
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -14,6 +16,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+	discoveryfake "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -117,6 +123,116 @@ func TestOperatorApplyPinsTheInstanceCRDToTheRecheck(t *testing.T) {
 			t.Fatalf("wrote without a recheck: %v", dyn.Actions())
 		}
 	})
+}
+
+func TestInstallCoreStopsApplyingAfterInstanceCRDRevisionChanges(t *testing.T) {
+	deadKubeconfig(t)
+	crd := v1StorageCRD("v1")
+	crd.ResourceVersion = "5"
+	dyn := storagePreflightDynamic(t, crd)
+	st := &State{
+		KubeContext: "dead", ImageRegistry: "example.invalid/dc", ImageVersion: "v1.16.0",
+		instanceStorageCRDUID: string(crd.UID),
+	}
+	if _, err := recheckInstanceStorage(t.Context(), dyn, nil, st); err != nil {
+		t.Fatal(err)
+	}
+	live, err := dyn.Resource(instanceCRDResource).Get(t.Context(), instanceCRDName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.SetResourceVersion("6")
+	if err := dyn.Tracker().Update(instanceCRDResource, live, ""); err != nil {
+		t.Fatal(err)
+	}
+	dyn.ClearActions()
+	const stream = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ` + instanceCRDName + `
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: dc-k8s-system
+`
+	disco := &discoveryfake.FakeDiscovery{Fake: &k8stesting.Fake{Resources: []*metav1.APIResourceList{
+		{GroupVersion: "apiextensions.k8s.io/v1", APIResources: []metav1.APIResource{{
+			Name: "customresourcedefinitions", Kind: "CustomResourceDefinition",
+		}}},
+		{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{{
+			Name: "deployments", Kind: "Deployment", Namespaced: true,
+		}}},
+	}}}
+	dyn.PrependReactor("patch", "customresourcedefinitions", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		var obj unstructured.Unstructured
+		if err := json.Unmarshal(a.(k8stesting.PatchAction).GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
+		}
+		// The live CRD advanced after the recheck. The API accepts an unconditional apply.
+		if revision := obj.GetResourceVersion(); revision != "" && revision != live.GetResourceVersion() {
+			return true, nil, apierrors.NewConflict(apiextensionsv1.Resource("customresourcedefinitions"), instanceCRDName, errors.New("stale revision"))
+		}
+		return true, live, nil
+	})
+	dyn.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, fenceTestObject("Deployment", "controller"), nil
+	})
+	original := applyOperatorManifests
+	t.Cleanup(func() { applyOperatorManifests = original })
+	applyOperatorManifests = func(ctx context.Context, _ dynamic.Interface, _ discovery.DiscoveryInterface, _ []byte,
+		before func(context.Context, *unstructured.Unstructured) error,
+	) error {
+		return operator.ApplyFenced(ctx, dyn, disco, []byte(stream), before)
+	}
+
+	err = stepInstallCore(t.Context(), st)
+	if !apierrors.IsConflict(err) || !strings.Contains(err.Error(), "changed after this install checked its storage") {
+		t.Errorf("install operator returned %v, want the stale CRD conflict with the recheck remedy", err)
+	}
+	actions := dyn.Actions()
+	if len(actions) != 1 || !actions[0].Matches("patch", "customresourcedefinitions") {
+		t.Errorf("operator actions = %v, want only the rejected CRD apply", actions)
+	}
+}
+
+func TestOperatorApplyRefusesToAdoptAReplacementInstanceCRD(t *testing.T) {
+	created := fenceTestObject("CustomResourceDefinition", instanceCRDName)
+	created.SetUID("created-crd")
+	created.SetResourceVersion("1")
+	created.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager: operator.ApplyFieldManager, Operation: metav1.ManagedFieldsOperationUpdate,
+		APIVersion: created.GetAPIVersion(), FieldsType: "FieldsV1",
+		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{}}`)},
+	}})
+	replacement := created.DeepCopy()
+	replacement.SetUID("replacement-crd")
+	replacement.SetResourceVersion("2")
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	dyn.PrependReactor("create", "customresourcedefinitions", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, created, nil
+	})
+	dyn.PrependReactor("get", "customresourcedefinitions", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, replacement, nil
+	})
+	patches := 0
+	dyn.PrependReactor("patch", "customresourcedefinitions", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		patches++
+		if got := a.(k8stesting.PatchAction).GetPatchType(); got != types.JSONPatchType {
+			t.Errorf("adoption patch type = %s, want %s", got, types.JSONPatchType)
+		}
+		if patches == 1 {
+			return true, nil, apierrors.NewConflict(apiextensionsv1.Resource("customresourcedefinitions"), instanceCRDName, errors.New("stale revision"))
+		}
+		return true, replacement, nil
+	})
+
+	fence := operatorApplyFence(&State{instanceStorageCRDPin: &instanceCRDPin{}}, dyn)
+	err := fence(t.Context(), fenceTestObject("CustomResourceDefinition", instanceCRDName))
+	if err == nil || !strings.Contains(err.Error(), "was replaced right after this install created it") || patches != 1 {
+		t.Fatalf("fence returned %v after %d adoption patches, want a replacement refusal after one patch", err, patches)
+	}
 }
 
 // The storage recheck's remedy is added to a conflict on the Instance CRD, and to nothing else.
