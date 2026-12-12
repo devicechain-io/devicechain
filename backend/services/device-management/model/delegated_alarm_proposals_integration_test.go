@@ -32,7 +32,7 @@ func newDelegatedAlarmPGRig(t *testing.T) (scopeAlarmRig, context.Context) {
 	t.Helper()
 	r := newScopeAlarmRig(t)
 	r.api.DelegatedAlarmAuthority = &delegatedAlarmAuthorityStub{grant: DelegatedAlarmGrant{
-		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10,
+		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10, ProofExpiresAt: time.Now().Add(24 * time.Hour),
 		Review: approval.Approvers{
 			Required: 1, Authorities: []string{"test-reviewer"}, StepUpMaxAgeSeconds: 300,
 			SelfRule: approval.SelfNever, Policy: approval.Policy{Source: "test", Version: "1"},

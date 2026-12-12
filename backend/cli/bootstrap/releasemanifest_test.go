@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"go.yaml.in/yaml/v2"
 )
@@ -167,5 +169,69 @@ func TestTheReleaseStampsTheReleaseManifest(t *testing.T) {
 		if !strings.Contains(wf, want) {
 			t.Errorf("release.yml lacks %q: the release manifest no longer reaches, or is no longer checked in, the released dcctl", want)
 		}
+	}
+}
+
+// Apply the dcctl build's GoReleaser bridge ldflag with the Go linker, then
+// check admission using the linked value and the same fixture as the upgrade.
+func TestTheLinkedBridgeManifestAdmitsAnEligibleUpgrade(t *testing.T) {
+	const linked = "DC_TEST_LINKED_BRIDGE_MANIFEST"
+	if os.Getenv(linked) == "1" {
+		stamp := ApprovedBridgeRelease
+		dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+		ApprovedBridgeRelease = stamp
+		attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+		if err != nil || attempt == nil || attempt.Data["bridgeRelease"] != "v1.18.1" {
+			t.Fatalf("the linked bridge manifest did not admit the eligible v1.18 upgrade: %v, %v", attempt, err)
+		}
+		return
+	}
+
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "backend", "cli", ".goreleaser.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Builds []struct {
+			ID      string   `yaml:"id"`
+			LDFlags []string `yaml:"ldflags"`
+		} `yaml:"builds"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	areas, err := functionalarea.ResolveProfileAreas(bridgeTestProfile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampBridgeTestReleases(t, areas, "v2.0.0")
+	data := struct{ Env map[string]string }{Env: map[string]string{"DC_APPROVED_BRIDGE_RELEASE": ApprovedBridgeRelease}}
+	var flags strings.Builder
+	for _, build := range config.Builds {
+		if build.ID != "dcctl" {
+			continue
+		}
+		for _, flag := range build.LDFlags {
+			if !strings.HasPrefix(flag, "-X github.com/devicechain-io/dcctl/bootstrap.ApprovedBridgeRelease=") {
+				continue
+			}
+			tmpl, err := template.New("bridge ldflag").Parse(flag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tmpl.Execute(&flags, data); err != nil {
+				t.Fatal(err)
+			}
+			flags.WriteByte(' ')
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-run", "^"+t.Name()+"$", "-ldflags", strings.TrimSpace(flags.String()), ".")
+	cmd.Env = append(os.Environ(), linked+"=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("checking the linked dcctl bridge manifest: %v\n%s", err, output)
 	}
 }

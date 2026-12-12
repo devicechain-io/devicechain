@@ -43,6 +43,9 @@ type DelegatedAlarmGrant struct {
 	TTLSeconds       int64
 	ProposalsPerHour int
 	ProposerProof    string
+	// ProofExpiresAt is when the proposer proof lapses. A receipt never outlives it: review
+	// presents the proof, and an expired one is refused.
+	ProofExpiresAt time.Time
 }
 
 type DelegatedAlarmACKRequest struct {
@@ -128,7 +131,7 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, fo
 	review := &grant.Review
 	if grant.Membership == "" || len(grant.Membership) > 128 ||
 		grant.TTLSeconds < 1 || grant.TTLSeconds > int64(actiongate.MaxExpiry/time.Second) ||
-		grant.ProposalsPerHour < 1 || review.Required < 1 ||
+		grant.ProposalsPerHour < 1 || grant.ProofExpiresAt.IsZero() || review.Required < 1 ||
 		review.StepUpMaxAgeSeconds < 1 || review.SelfRule != approval.SelfNever ||
 		review.Policy.Source == "" || review.Policy.Version == "" || len(review.Authorities) == 0 {
 		return delegatedAlarmCaller{}, actiongate.ErrPolicyUnavailable

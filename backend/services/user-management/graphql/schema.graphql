@@ -969,7 +969,7 @@ type DelegatedAlarmAckProposalAuthority {
     review: DelegatedAlarmAckReviewTerms!
     """(Preview: may change in a minor release.) Maximum lifetime of a proposal and its proposer proof, in seconds."""
     ttlSeconds: Int!
-    """(Preview: may change in a minor release.) Maximum submissions per hour for the proposing membership and customer."""
+    """(Preview: may change in a minor release.) Maximum submissions per hour for the proposing membership, counted across all of its customers."""
     proposalsPerHour: Int!
     """(Preview: may change in a minor release.) Opaque signed evidence to retain server-side with the original proposal binding."""
     proposerProof: String!

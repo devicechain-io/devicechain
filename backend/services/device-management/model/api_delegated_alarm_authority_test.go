@@ -34,9 +34,18 @@ const delegatedAlarmAuthorityTemplate = `{"data":{"delegatedAlarmAckProposalAuth
 // key, with a 2048-bit signature. Its bytes are not a real signature; device-management checks
 // the shape and user-management the signature.
 func wellFormedTestProof(label string) string {
+	return testProofExpiring(label, time.Now().Add(24*time.Hour))
+}
+
+func testProofExpiring(label string, exp time.Time) string {
+	return testProofWithPayload(`{"aud":"delegated-alarm-ack","label":"` + label + `","exp":` +
+		strconv.FormatInt(exp.Unix(), 10) + `}`)
+}
+
+func testProofWithPayload(payload string) string {
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString([]byte(`{"alg":"RS256","kid":"test-key","typ":"JWT"}`)) + "." +
-		enc.EncodeToString([]byte(`{"aud":"delegated-alarm-ack","label":"`+label+`"}`)) + "." +
+		enc.EncodeToString([]byte(payload)) + "." +
 		enc.EncodeToString(bytes.Repeat([]byte{0x5a}, 256))
 }
 
@@ -166,6 +175,11 @@ func TestDelegatedAlarmAuthoritySubmitFailsClosed(t *testing.T) {
 		{name: "proof naming another algorithm", body: change(previewProof, otherAlgorithmProof()), want: unavailable},
 		{name: "truncated proof signature", body: change(previewProof, previewProof[:len(previewProof)-8]), want: unavailable},
 		{name: "repeated session member", body: change(`"session":"login"`, `"session":"rotated","session":"login"`), want: unavailable},
+		// encoding/json matches member names to fields case-insensitively, so these land in one field.
+		{name: "case-variant session member", body: change(`"session":"login"`, `"session":"rotated","Session":"login"`), want: unavailable},
+		{name: "long-s session member", body: change(`"session":"login"`, `"session":"rotated","ſession":"login"`), want: unavailable},
+		{name: "proposer proof without expiry", body: change(previewProof, testProofWithPayload(`{"aud":"delegated-alarm-ack"}`)), want: unavailable},
+		{name: "expired proposer proof", body: change(previewProof, testProofExpiring("expired", time.Now().Add(-time.Minute))), want: unavailable},
 		{name: "repeated answer member", body: change(`{"delegatedAlarmAckProposalAuthority":{`, `{"delegatedAlarmAckProposalAuthority":null,"delegatedAlarmAckProposalAuthority":{`), want: unavailable},
 		{name: "legacy reviewer grant", body: change("alarm:review-delegated-ack", "alarm:write"), want: unavailable},
 		{name: "missing policy version", body: change(`,"policyVersion":"1"`, ""), want: unavailable},
@@ -208,6 +222,28 @@ func TestDelegatedAlarmAuthoritySubmitFailsClosed(t *testing.T) {
 			assert.Zero(t, count)
 		})
 	}
+}
+
+// TestDelegatedAlarmReceiptEndsWithItsProof pins the receipt's expiry to the proof's when the
+// proof lapses first: the proof's lifetime started when user-management signed it, before the
+// submit waited for its lock, and a receipt open past it could never be reviewed.
+func TestDelegatedAlarmReceiptEndsWithItsProof(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	proofExpiry := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+	shortProof := testProofExpiring("short", proofExpiry)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.WriteString(w, strings.Replace(delegatedAlarmAuthorityOK, previewProof, shortProof, 1))
+	}))
+	defer server.Close()
+	r.api.DelegatedAlarmAuthority = NewCallerDelegatedAlarmAuthority(server.URL + "/graphql")
+	r.ctx = auth.WithBearer(r.ctx, "proposer's-console-bearer")
+	preview := r.preview(t, r.req)
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "short-proof", preview.Digest)
+	require.NoError(t, err)
+	assert.True(t, row.ExpiresAt.Equal(proofExpiry), "receipt expires %v, proof %v", row.ExpiresAt, proofExpiry)
+	var saved DelegatedAlarmProposal
+	require.NoError(t, r.api.RDB.DB(r.operator).First(&saved, row.ID).Error)
+	assert.True(t, saved.ExpiresAt.Equal(proofExpiry), "stored receipt expires %v, proof %v", saved.ExpiresAt, proofExpiry)
 }
 
 func unsignedProof() string {

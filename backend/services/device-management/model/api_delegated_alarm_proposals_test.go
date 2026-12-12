@@ -90,7 +90,7 @@ func newDelegatedAlarmRig(t *testing.T) delegatedAlarmRig {
 
 func testDelegatedAlarmAuthority() *delegatedAlarmAuthorityStub {
 	return &delegatedAlarmAuthorityStub{grant: DelegatedAlarmGrant{
-		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10,
+		Membership: "member", TTLSeconds: 900, ProposalsPerHour: 10, ProofExpiresAt: time.Now().Add(24 * time.Hour),
 		Review: approval.Approvers{
 			Required: 1, Authorities: []string{"test-reviewer"}, StepUpMaxAgeSeconds: 300,
 			SelfRule: approval.SelfNever, Policy: approval.Policy{Source: "test", Version: "1"},
@@ -699,4 +699,21 @@ func TestDelegatedAlarmSnapshotOpensReadOnlyRepeatableReadInsideLedgerTx(t *test
 	})
 	require.NoError(t, err)
 	require.Equal(t, []sql.TxOptions{{}, {Isolation: sql.LevelRepeatableRead, ReadOnly: true}}, pool.options)
+}
+
+// TestDelegatedAlarmHourlyLimitSpansCustomers pins the published contract: the hourly limit is
+// the proposing membership's, counted across every customer it proposes for, not per customer.
+func TestDelegatedAlarmHourlyLimitSpansCustomers(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = 1
+	acme := r.req
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, acme, "acme-first", r.preview(t, acme).Digest)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+
+	globex := r.req
+	globex.Customer = "globex"
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, globex, "globex-first", r.preview(t, globex).Digest)
+	require.ErrorContains(t, err, actiongate.ReasonClientRateExceeded)
+	require.Nil(t, row)
 }

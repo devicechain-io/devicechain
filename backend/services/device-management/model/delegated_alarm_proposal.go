@@ -141,6 +141,15 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		if err != nil {
 			return err
 		}
+		// The receipt's lifetime starts now, after the wait for the lock, while the proof's
+		// started when user-management signed it. The earlier of the two ends the receipt.
+		expiresAt := now.Add(time.Duration(caller.grant.TTLSeconds) * time.Second)
+		if proofExpiresAt := caller.grant.ProofExpiresAt.UTC(); proofExpiresAt.Before(expiresAt) {
+			expiresAt = proofExpiresAt
+		}
+		if !expiresAt.After(now) {
+			return actiongate.ErrPolicyUnavailable
+		}
 		stored, err := actiongate.Canonical(delegatedAlarmStoredTerms{
 			delegatedAlarmTerms: locked.Terms, ProposerProof: caller.grant.ProposerProof,
 		})
@@ -148,7 +157,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 			return err
 		}
 		row := &DelegatedAlarmProposal{
-			CreatedAt: now, ExpiresAt: now.Add(time.Duration(caller.grant.TTLSeconds) * time.Second),
+			CreatedAt: now, ExpiresAt: expiresAt,
 			TenantId: caller.tenant, Customer: caller.customer, Membership: membership,
 			Token: "dap_" + token.String(), RequestId: requestID,
 			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(stored),

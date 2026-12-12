@@ -347,6 +347,18 @@ func TestRejectDuplicateKeysAtEveryDepth(t *testing.T) {
 	}
 }
 
+func TestParseStatementRejectsUnicodeDuplicatePredicateKeys(t *testing.T) {
+	approval := statement([]byte("m"), testRelease, testCommit)
+	predicate := approval["predicate"].(map[string]any)
+	_, err := parseStatement(encode(t, approval))
+	require.NoError(t, err)
+
+	predicate["manifeſt"] = "sha256:" + hexOf([]byte("other manifest"))
+	_, err = parseStatement(encode(t, approval))
+	require.ErrorIs(t, err, ErrRefused)
+	require.ErrorContains(t, err, `duplicate key "manifeſt"`)
+}
+
 // The DSSE layer refuses a statement with trailing data before this parser sees it today; the
 // parser does not rely on that.
 func TestParseStatementIsExactlyOneObject(t *testing.T) {

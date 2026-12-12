@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Disponibilidad de cambios masivos.** `bulkChangeReadiness` indica el protocolo de ejecución del servicio que responde y si cada tipo conocido está disponible para una lista explícita de dispositivos. `config.set` sigue siendo el único tipo disponible para su ejecución.
+- **Disponibilidad de cambios masivos.** `bulkChangeReadiness` indica el protocolo del controlador del servicio que responde y si cada tipo conocido está disponible para una lista explícita de dispositivos. `config.set` sigue siendo el único tipo disponible para su ejecución.
 
 ## zh-CN
 
