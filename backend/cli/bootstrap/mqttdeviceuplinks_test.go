@@ -431,7 +431,7 @@ func TestDeviceUplinksUpgradeOverlayConflict(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/dryRun=%t", tc.name, dryRun), func(t *testing.T) {
 				dyn := deviceUplinksBuiltWith(t, boolPtr(true))
 				if tc.carried {
-					if err := recordValuesOverlay(t.Context(), dyn, "prod", deviceUplinksOverlay(false)); err != nil {
+					if err := recordValuesOverlay(t.Context(), dyn, "prod", deviceUplinksOverlay(false), noFence); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -493,7 +493,7 @@ func TestDeviceUplinksBootstrapRerunRefusesFreshOverlayConflict(t *testing.T) {
 		t.Fatal("conflicting overlay reached the declaration write")
 		return nil
 	}
-	recordValuesOverlayFor = func(context.Context, string, string, map[string]interface{}) error {
+	recordValuesOverlayFor = func(context.Context, string, string, map[string]interface{}, func(context.Context) error) error {
 		t.Fatal("conflicting overlay was recorded")
 		return nil
 	}

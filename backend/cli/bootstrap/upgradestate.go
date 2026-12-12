@@ -310,9 +310,33 @@ type upgradeDeclarationInputs struct {
 	// proxies, the connection ceiling, exposure, size and the like). The four fields above name the
 	// inputs whose change gets a precise message; these are compared as one, so a declaration edited
 	// under the plan is refused rather than recorded as kept while the release applies the earlier
-	// value. Fields the write carries forward from its own fresh read (recovery, shard groups) are
-	// not here: a concurrent edit to them is meant to survive.
+	// value. Recovery, which the write carries forward from its own fresh read, is not here: a
+	// concurrent edit to it is meant to survive.
 	settings planSettings
+	// shardGroups and annotations are the rest of what the plan read out of the declaration:
+	// the shard groups and the annotations (the values overlay, the development egress allowance,
+	// the front-end choice and the envelope record) that Helm and OpenTofu render from. The
+	// declaration write carries a concurrent edit to them forward, but the release would still
+	// apply what the plan read, so an edit under the plan is refused like the settings above.
+	shardGroups *dcv1beta1.ShardGroupsSpec
+	annotations map[string]string
+}
+
+// planAnnotationKeys are the declaration annotations an upgrade plan is built from.
+var planAnnotationKeys = []string{
+	AnnotationValuesOverlay, AnnotationDevAllowEgress, AnnotationIngressController,
+	AnnotationEnvelopesEnabledAt, AnnotationEnvelopesOffMarks,
+}
+
+// planAnnotationsOf is the subset of a declaration's annotations an upgrade plan read.
+func planAnnotationsOf(annotations map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, k := range planAnnotationKeys {
+		if v, ok := annotations[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // planSettings is the subset of a declaration an upgrade plan is built from and a concurrent edit
@@ -344,6 +368,7 @@ func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
 		profile:       spec.Profile,
 		extraAreas:    slices.Clone(spec.ExtraFunctionalAreas),
 		settings:      planSettingsOf(spec),
+		shardGroups:   spec.ShardGroups.DeepCopy(),
 	}
 }
 
@@ -574,6 +599,7 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// schema error naming a value the operator never typed.
 	st.Values["ingressHost"] = ingressHostFor(st)
 	st.upgradeInputs = upgradeInputsFrom(inst.Spec)
+	st.upgradeInputs.annotations = planAnnotationsOf(inst.Annotations)
 	return nil
 }
 

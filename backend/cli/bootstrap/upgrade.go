@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -334,6 +335,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
+	// And a release an earlier run left part-way through a Helm apply, which Helm itself would
+	// refuse only after this run had rewritten credentials and infrastructure.
+	if err := precheckPendingRelease(st); err != nil {
+		return err
+	}
 
 	// 🔴 THE CLUSTER LOCK IS TAKEN BEFORE THE FIRST WRITE, AND IT IS ENFORCED. It used to be
 	// taken after the declaration had been written and only announced when it could not be,
@@ -480,7 +486,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// 🔴 TURNING ENVELOPES ON IS RECORDED BEFORE THE MOVE that turns them on, so a run that dies
 	// half-way still leaves the record that the instance may hold some. See envelopedowngrade.go.
 	if overlayEnvelopesOn(st.ValuesOverlay) {
-		if err := recordEnvelopesEnabled(ctx, dyn, opts.Instance, !st.EnvelopesResolvedOn); err != nil {
+		if err := recordEnvelopesEnabled(ctx, dyn, opts.Instance, !st.EnvelopesResolvedOn, lockFence(st, "recording the envelope switch")); err != nil {
 			return err
 		}
 	}
@@ -489,20 +495,20 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// dies half-way leaves the declaration naming the tuning this run was asked for, and the
 	// flagless re-run finishes the job instead of rolling the moved half back.
 	if valuesOverlayChanges(st) {
-		if err := recordValuesOverlay(ctx, dyn, opts.Instance, st.ValuesOverlay); err != nil {
+		if err := recordValuesOverlay(ctx, dyn, opts.Instance, st.ValuesOverlay, lockFence(st, "recording the values overlay")); err != nil {
 			return err
 		}
 	}
 	// The development egress allowance, recorded before the move for the same reason.
 	if st.DevAllowEgressChange {
-		if err := recordDevAllowEgress(ctx, dyn, opts.Instance, st.DevAllowEgress); err != nil {
+		if err := recordDevAllowEgress(ctx, dyn, opts.Instance, st.DevAllowEgress, lockFence(st, "recording the development egress allowance")); err != nil {
 			return err
 		}
 	}
 	// And so is the front-end choice: a rollback to the Ingress objects has to survive the next
 	// plain upgrade, which re-derives everything from the cluster.
 	if st.IngressControllerChange {
-		if err := recordIngressController(ctx, dyn, opts.Instance, st.IngressControllerOverride); err != nil {
+		if err := recordIngressController(ctx, dyn, opts.Instance, st.IngressControllerOverride, lockFence(st, "recording the front-end choice")); err != nil {
 			return err
 		}
 	}
@@ -1065,6 +1071,16 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	if !apiequality.Semantic.DeepEqual(planned.settings, planSettingsOf(inst.Spec)) {
 		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (a setting other than "+
 			"the image source or areas, such as an MQTT or proxy choice). Nothing has been applied; "+
+			"re-run to plan from the new declaration", instance)
+	}
+	// 🔴 AND THE SHARD GROUPS AND ANNOTATIONS THE RELEASE IS RENDERED FROM. A run that finished
+	// in between with a new values overlay (and the shard groups it carries) leaves the image
+	// and profile alone, so the checks above pass, and this run would deploy the overlay it read
+	// while the declaration kept the newer one.
+	if !apiequality.Semantic.DeepEqual(planned.shardGroups, inst.Spec.ShardGroups) ||
+		!maps.Equal(planned.annotations, planAnnotationsOf(inst.Annotations)) {
+		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (its shard groups, "+
+			"values overlay, egress allowance, front-end choice or envelope record). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
 	}
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)

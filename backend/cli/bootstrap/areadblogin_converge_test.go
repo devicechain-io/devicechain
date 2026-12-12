@@ -116,7 +116,7 @@ func TestInstanceDatabaseAreaLoginSwitchedToNologinIsRestored(t *testing.T) {
 	mustConnect(t, base, "nl-a", "inst-pw", "nl-a", "after the bootstrap's convergence")
 
 	plant(role)
-	if _, err := growInstanceAndAreaLogins(ctx, q, "nl-a", testAdmission, areas); err != nil {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "nl-a", testAdmission, areas, noFence); err != nil {
 		t.Fatalf("the upgrade's convergence over a NOLOGIN area login: %v", err)
 	}
 	mustConnect(t, base, role, "pw-x", "nl-a", "after the upgrade's convergence")
@@ -159,7 +159,7 @@ func TestInstanceDatabaseRolloutPeakRefusesAShrinkingInstanceThatAddsAnAreaLogin
 		t.Fatalf("the precheck admitted a rollout peak of 160 on 120 usable: %v", err)
 	}
 	unchanged("precheck")
-	if _, err := growInstanceAndAreaLogins(ctx, q, "pk-a", admit, areas); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "pk-a", admit, areas, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("the grow admitted a rollout peak of 160 on 120 usable: %v", err)
 	}
 	unchanged("grow")
@@ -191,7 +191,7 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 		mustNotConnect(t, base, role, "pw-x", "rp-a", "the Secret's password, before the upgrade")
 	}
 
-	have, err := growInstanceAndAreaLogins(ctx, q, "rp-a", testAdmission, areas)
+	have, err := growInstanceAndAreaLogins(ctx, q, "rp-a", testAdmission, areas, noFence)
 	if err != nil || have != testAdmission.Limit {
 		t.Fatalf("an upgrade asking for nothing new: have %d, err %v", have, err)
 	}

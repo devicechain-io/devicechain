@@ -358,6 +358,42 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 	return refuseStagedMountCopyWrites(ctx, typed, st.Instance, carried)
 }
 
+// precheckPendingRelease refuses an upgrade whose Helm release is still pending: an earlier
+// run stopped (or is still running) while Helm was applying it.
+//
+// 🔴 HELM REFUSES THE UPGRADE ITSELF, BUT ONLY AT THE SUBMIT, minutes in, after this run has
+// rewritten the instance's credentials, configuration Secrets and infrastructure for a
+// release that cannot be applied. A refusal here comes while nothing has moved. Recovering
+// the release is left to the operator, who can tell an abandoned apply from a live one: a
+// rollback under another run's apply would fight it.
+func precheckPendingRelease(st *State) error {
+	cfg, err := helmActionConfigFor(st.KubeContext)
+	if err != nil {
+		return err
+	}
+	name := helmReleaseNameFor(st.Instance)
+	history, err := cfg.Releases.History(name)
+	if errors.Is(err, driver.ErrReleaseNotFound) || (err == nil && len(history) == 0) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the history of release %s: %w", name, err)
+	}
+	last := history[0]
+	for _, rel := range history[1:] {
+		if rel.Version > last.Version {
+			last = rel
+		}
+	}
+	if last.Info == nil || !last.Info.Status.IsPending() {
+		return nil
+	}
+	return fmt.Errorf("release %s in namespace %s is %s at revision %d: an earlier run stopped while Helm was applying it, "+
+		"and Helm refuses another upgrade over it. Make sure no other dcctl run is applying it, roll it back "+
+		"(`helm rollback %s -n %s`), then rerun the upgrade. Nothing has been changed",
+		name, last.Namespace, last.Info.Status, last.Version, name, last.Namespace)
+}
+
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.
 func precheckTokenAudienceRelease(st *State) error {
 	if st.ValuesOverlayIntent {
@@ -1368,6 +1404,12 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	// The release's own wait is not proof a re-stamped Deployment finished rolling (see
 	// awaitAreaMintRollouts), so the Deployments whose mint stamp this run changed are watched to
 	// the end, within what is left of the release's time budget.
+	// 🔴 THE CREDENTIAL AND CONFIGURATION WRITES ABOVE TAKE SECONDS, AND THE SUBMIT STARTS A
+	// MINUTES-LONG ROLLOUT: a run whose lock was reclaimed meanwhile must not hand its release to
+	// Helm over its successor's.
+	if err := stillHoldsTheCluster(ctx, st, "submitting the release"); err != nil {
+		return err
+	}
 	started := time.Now()
 	releaseErr := submit(ctx, vals)
 	if releaseErr == nil {
