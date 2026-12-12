@@ -5,6 +5,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +69,37 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 	if err := run([]string{"generate", "--release", "v1.16.0", "--registry", "ghcr.io/devicechain-io", "--sign", unknown,
 		"--refs", dir}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Errorf("a sign matrix entry with an unknown field: err = %v", err)
+	}
+
+	args := []string{"generate", "--release", "v1.16.0", "--registry", "ghcr.io/devicechain-io",
+		"--sign", sign, "--refs", dir, "--require-indexes"}
+	out.Reset()
+	if err := run(args, &out, &errOut); err == nil || !strings.Contains(err.Error(), "read image index") || out.Len() != 0 {
+		t.Fatalf("missing required index: output = %q, err = %v", out.String(), err)
+	}
+
+	index := []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+		{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1234,"platform":{"os":"linux","architecture":"amd64"}},
+		{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1234,"platform":{"os":"linux","architecture":"arm64"}}
+	]}`, strings.Repeat("a", 64), strings.Repeat("b", 64)))
+	indexDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(index))
+	if err := os.WriteFile(filepath.Join(dir, "ref-operator", "ref.txt"), []byte("ghcr.io/devicechain-io/operator@"+indexDigest+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ref-operator", "index.json"), index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(out.String(), "\n")
+	m, err = releasemanifest.Decode(strings.TrimPrefix(line, "DC_RELEASE_MANIFEST="), "v1.16.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := m.Images()
+	if m.Schema != releasemanifest.IndexSchema || len(images) != 1 || images[0].Digest != indexDigest || !bytes.Equal(images[0].Index, index) {
+		t.Fatalf("indexed stamp = %+v", m)
 	}
 }
 

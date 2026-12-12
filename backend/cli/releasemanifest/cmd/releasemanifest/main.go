@@ -5,7 +5,7 @@
 // (backend/cli/releasemanifest). It is run by .github/workflows/release.yml's cli job; it is not
 // part of dcctl and is not shipped.
 //
-//	releasemanifest generate --release T --registry R --sign JSON --refs DIR
+//	releasemanifest generate --release T --registry R --sign JSON --refs DIR [--require-indexes]
 //	releasemanifest check-bridge v1.18.P:STAMP
 //
 // generate prints two lines for $GITHUB_ENV: DC_RELEASE_MANIFEST (the stamp goreleaser writes
@@ -38,7 +38,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return checkBridge(args[1], stderr)
 	}
 	if len(args) == 0 || args[0] != "generate" {
-		return errors.New("usage: releasemanifest generate --release T --registry R --sign JSON --refs DIR | releasemanifest check-bridge v1.18.P:STAMP")
+		return errors.New("usage: releasemanifest generate --release T --registry R --sign JSON --refs DIR [--require-indexes] | releasemanifest check-bridge v1.18.P:STAMP")
 	}
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -46,6 +46,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	registry := fs.String("registry", "", "registry the release pushed to")
 	sign := fs.String("sign", "", "the guard job's sign matrix (JSON)")
 	refs := fs.String("refs", "", "directory holding the ref-<artifact>/ref.txt digest records")
+	requireIndexes := fs.Bool("require-indexes", false, "require ref-<artifact>/index.json for every image")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -61,7 +62,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	m, err := releasemanifest.Generate(*release, *registry, items, *refs)
+	generate := releasemanifest.Generate
+	if *requireIndexes {
+		generate = releasemanifest.GenerateWithIndexes
+	}
+	m, err := generate(*release, *registry, items, *refs)
 	if err != nil {
 		return err
 	}
