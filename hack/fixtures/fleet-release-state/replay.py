@@ -208,7 +208,9 @@ def run(mode, repo, work, fixture, judge, tag, commit, tofu_version, google, *ro
 
     def verify(root, purpose):
         subprocess.run(
-            [*isolation, "env", f"PATH={os.environ['PATH']}", sys.executable, "-B", __file__, "worker", purpose,
+            [*isolation, "env", f"PATH={os.environ['PATH']}",
+             *([f"FLEET_REPLAY_TF_LOG={os.environ['FLEET_REPLAY_TF_LOG']}"] if os.environ.get("FLEET_REPLAY_TF_LOG") else []),
+             sys.executable, "-B", __file__, "worker", purpose,
              str(root), str(work), str(fixture / root.name), str(judge)],
             env=environment(work), check=True,
         )
