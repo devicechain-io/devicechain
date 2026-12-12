@@ -109,6 +109,9 @@ type ownedSecret struct {
 	// ownedsecret_phased.go): the keys the old pods still reference survive until the release
 	// that replaces them has succeeded.
 	Merge bool
+	// CreateOnly pins a mint to the absence its caller observed. Even a Secret
+	// with the same owner that appeared since then belongs to a different mint.
+	CreateOnly bool
 	// Scope is what the Secret belongs to. The zero value is an INSTANCE, so a spec
 	// has to say "cluster" out loud to be shared.
 	Scope ownerKind
@@ -205,6 +208,9 @@ func writeOwnedSecret(
 	}
 
 	api := typed.CoreV1().Secrets(spec.Namespace)
+	if spec.CreateOnly {
+		return createOwnedSecret(ctx, api, owner, spec, now)
+	}
 	existing, err := api.Get(ctx, spec.Name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):

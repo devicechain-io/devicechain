@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/yaml"
 
 	corev1 "k8s.io/api/core/v1"
@@ -372,44 +373,54 @@ func isOurAlertSecret(s *corev1.Secret) bool {
 	return s.Labels["app.kubernetes.io/managed-by"] == "dcctl"
 }
 
-// readAlertRouting reads the routing the configuration Secret was last written with.
-// found is false when the Secret does not exist.
-func readAlertRouting(ctx context.Context, typed kubernetes.Interface) (routing dcv1beta1.AlertRouting, found bool, err error) {
+// readAlertSecret returns the exact revision to update, or nil for a create.
+func readAlertSecret(ctx context.Context, typed kubernetes.Interface) (*corev1.Secret, error) {
 	s, err := typed.CoreV1().Secrets(monitoringNamespace).Get(ctx, alertConfigSecretName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return routing, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return routing, false, fmt.Errorf("reading the Alertmanager configuration Secret: %w", err)
+		return nil, fmt.Errorf("reading the Alertmanager configuration Secret: %w", err)
 	}
 	if !isOurAlertSecret(s) {
-		return routing, true, fmt.Errorf("Secret %s/%s exists but dcctl did not write it, so it is not read as this cluster's alert routing",
+		return nil, fmt.Errorf("Secret %s/%s exists but dcctl did not write it, so it is not read as this cluster's alert routing",
 			monitoringNamespace, alertConfigSecretName)
 	}
-	routing, err = dcv1beta1.ParseAlertRouting(s.Annotations[dcv1beta1.AnnotationAlertRouting])
-	if err != nil {
-		return routing, true, fmt.Errorf("Secret %s/%s: %w", monitoringNamespace, alertConfigSecretName, err)
-	}
-	return routing, true, nil
+	return s, nil
 }
 
-// writeAlertConfig creates or replaces the configuration Secret. It refuses to overwrite a
-// Secret of that name it did not write.
-func writeAlertConfig(ctx context.Context, typed kubernetes.Interface, cfg string, routing dcv1beta1.AlertRouting) error {
+func readAlertRouting(ctx context.Context, typed kubernetes.Interface) (dcv1beta1.AlertRouting, *corev1.Secret, error) {
+	s, err := readAlertSecret(ctx, typed)
+	if err != nil || s == nil {
+		return dcv1beta1.AlertRouting{}, nil, err
+	}
+	routing, err := dcv1beta1.ParseAlertRouting(s.Annotations[dcv1beta1.AnnotationAlertRouting])
+	if err != nil {
+		return routing, s, fmt.Errorf("Secret %s/%s: %w", monitoringNamespace, alertConfigSecretName, err)
+	}
+	return routing, s, nil
+}
+
+// writeAlertConfig uses the install or wiring check's observation throughout.
+// Reading again here could adopt a successor's revision or recreate a deleted Secret.
+func writeAlertConfig(ctx context.Context, typed kubernetes.Interface, st *State, existing *corev1.Secret) (dcv1beta1.AlertRouting, error) {
+	cfg, routing, err := renderAlertmanagerConfig(st.AlertRouting)
+	if err != nil {
+		return routing, err
+	}
 	api := typed.CoreV1().Secrets(monitoringNamespace)
 	want := alertConfigSecret(cfg, routing)
-	existing, err := api.Get(ctx, alertConfigSecretName, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		if _, err := api.Create(ctx, want, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("writing the Alertmanager configuration Secret: %w", err)
+	if existing == nil {
+		if err := stillHoldsTheCluster(ctx, st, "creating the Alertmanager configuration Secret"); err != nil {
+			return routing, err
 		}
-		return nil
-	case err != nil:
-		return fmt.Errorf("reading the Alertmanager configuration Secret: %w", err)
-	case !isOurAlertSecret(existing):
-		return fmt.Errorf("refusing to overwrite Secret %s/%s: it carries no app.kubernetes.io/managed-by=dcctl label, so dcctl did not write it",
-			monitoringNamespace, alertConfigSecretName)
+		if _, err := api.Create(ctx, want, metav1.CreateOptions{}); err != nil {
+			return routing, fmt.Errorf("writing the Alertmanager configuration Secret: %w", err)
+		}
+		return routing, nil
+	}
+	if existing.ResourceVersion == "" {
+		return routing, fmt.Errorf("refusing to update the Alertmanager configuration Secret without a resourceVersion")
 	}
 	updated := existing.DeepCopy()
 	updated.Data = want.Data
@@ -417,10 +428,13 @@ func writeAlertConfig(ctx context.Context, typed kubernetes.Interface, cfg strin
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[dcv1beta1.AnnotationAlertRouting] = routing.Format()
-	if _, err := api.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("updating the Alertmanager configuration Secret: %w", err)
+	if err := stillHoldsTheCluster(ctx, st, "updating the Alertmanager configuration Secret"); err != nil {
+		return routing, err
 	}
-	return nil
+	if _, err := api.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+		return routing, fmt.Errorf("updating the Alertmanager configuration Secret: %w", err)
+	}
+	return routing, nil
 }
 
 // settleAlertRouting is the install's step: it leaves the Alertmanager configuration
@@ -431,37 +445,30 @@ func writeAlertConfig(ctx context.Context, typed kubernetes.Interface, cfg strin
 // alert flag writes the default (no receiver) rather than leaving the Secret out, and an
 // install that finds one already there LEAVES IT: re-running install to change something
 // else must not undo the routing an earlier run set up.
-func settleAlertRouting(ctx context.Context, typed kubernetes.Interface, req AlertRoutingRequest) (dcv1beta1.AlertRouting, error) {
-	if !req.Given() {
-		current, found, err := readAlertRouting(ctx, typed)
-		if err != nil {
+func settleAlertRouting(ctx context.Context, typed kubernetes.Interface, st *State) (dcv1beta1.AlertRouting, error) {
+	if !st.AlertRouting.Given() {
+		current, existing, err := readAlertRouting(ctx, typed)
+		if err != nil || existing != nil {
 			return current, err
 		}
-		if found {
-			return current, nil
-		}
+		return writeAlertConfig(ctx, typed, st, nil)
 	}
-	return applyAlertRoutingRequest(ctx, typed, req)
-}
-
-func applyAlertRoutingRequest(ctx context.Context, typed kubernetes.Interface, req AlertRoutingRequest) (dcv1beta1.AlertRouting, error) {
-	// A clear carries no receiver (Validate refuses it beside any other --alert-* flag), so
-	// rendering it is rendering the no-receiver default: no branch is needed for it here.
-	cfg, routing, err := renderAlertmanagerConfig(req)
+	existing, err := readAlertSecret(ctx, typed)
 	if err != nil {
-		return routing, err
+		return dcv1beta1.AlertRouting{}, err
 	}
-	return routing, writeAlertConfig(ctx, typed, cfg, routing)
+	return writeAlertConfig(ctx, typed, st, existing)
 }
 
 // applyAlertRoutingUpgrade is the upgrade's step. The Secret has to exist already: it is
 // written by `dcctl install` at this release, together with the stack's wiring to it, so a
 // Secret nobody reads must not be created here and reported as routing.
-func applyAlertRoutingUpgrade(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, req AlertRoutingRequest) (dcv1beta1.AlertRouting, error) {
-	if err := requireAlertWiring(ctx, typed, dyn); err != nil {
+func applyAlertRoutingUpgrade(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State) (dcv1beta1.AlertRouting, error) {
+	existing, err := requireAlertWiring(ctx, typed, dyn)
+	if err != nil {
 		return dcv1beta1.AlertRouting{}, err
 	}
-	return applyAlertRoutingRequest(ctx, typed, req)
+	return writeAlertConfig(ctx, typed, st, existing)
 }
 
 // alertmanagerGVR is the Prometheus Operator's Alertmanager, which the monitoring stack
@@ -489,24 +496,24 @@ func alertmanagerReadsOurSecret(ctx context.Context, dyn dynamic.Interface) (boo
 	return false, nil
 }
 
-func requireAlertWiring(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface) error {
-	_, found, err := readAlertRouting(ctx, typed)
+func requireAlertWiring(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface) (*corev1.Secret, error) {
+	_, existing, err := readAlertRouting(ctx, typed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reads := false
-	if found {
+	if existing != nil {
 		if reads, err = alertmanagerReadsOurSecret(ctx, dyn); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if !found || !reads {
-		return fmt.Errorf("this cluster's Alertmanager is not wired to a configuration dcctl writes yet " +
+	if !reads {
+		return nil, fmt.Errorf("this cluster's Alertmanager is not wired to a configuration dcctl writes yet " +
 			"(it was installed by an earlier release, or an install that would have wired it did not finish), " +
 			"so the alert flags would write a Secret nothing reads. " +
 			"Run `dcctl install` with the same flags first; it re-applies the cluster prerequisites in place")
 	}
-	return nil
+	return existing, nil
 }
 
 // PrecheckAlertRoutingUpgrade is the read an upgrade makes before it writes anything.
@@ -517,21 +524,49 @@ func PrecheckAlertRoutingUpgrade(ctx context.Context, typed kubernetes.Interface
 	if !monitoringEnabled(st) {
 		return fmt.Errorf("this instance's cluster runs no monitoring stack (installed with --no-monitoring), so there is no Alertmanager to route alerts from")
 	}
-	return requireAlertWiring(ctx, typed, dyn)
+	_, err := requireAlertWiring(ctx, typed, dyn)
+	return err
 }
 
-// patchAlertRouting publishes the routing on one Instance. A merge patch, for the reason
-// setInstancePhase gives: the operator writes this object's status concurrently.
-func patchAlertRouting(ctx context.Context, dyn dynamic.Interface, id string, routing dcv1beta1.AlertRouting) error {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
-		dcv1beta1.AnnotationAlertRouting: routing.Format(),
-	}}})
+// Pin publication to the declaration read before confirming the Lease. A delayed
+// patch must conflict with a newer publication, even on the same Instance.
+//
+// The operator's status writes move the same resourceVersion, so a conflict is retried
+// from a fresh read, and every attempt confirms the Lease again before it patches.
+func patchAlertRouting(ctx context.Context, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		return patchAlertRoutingOnce(ctx, dyn, st, id, routing)
+	})
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("publishing the alert routing on instance %q: %w", id, err)
+	}
+	return err
+}
+
+func patchAlertRoutingOnce(ctx context.Context, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
+	existing, err := readInstanceCR(ctx, dyn, id)
+	if err != nil || existing == nil {
+		return err
+	}
+	if existing.ResourceVersion == "" {
+		return fmt.Errorf("refusing to publish the alert routing on instance %q without a resourceVersion", id)
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"resourceVersion": existing.ResourceVersion,
+		"annotations":     map[string]string{dcv1beta1.AnnotationAlertRouting: routing.Format()},
+	}})
 	if err != nil {
+		return err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing on instance "+id); err != nil {
 		return err
 	}
 	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
 		if isInstanceNotFound(err, id) {
 			return nil
+		}
+		if apierrors.IsConflict(err) {
+			return err
 		}
 		return fmt.Errorf("publishing the alert routing on instance %q: %w", id, err)
 	}
@@ -547,11 +582,11 @@ func patchAlertRouting(ctx context.Context, dyn dynamic.Interface, id string, ro
 // An error means this could not be established, which is not "none": the caller publishes
 // nothing, and the operator reports Unknown rather than a claim in either direction.
 func effectiveAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface) (dcv1beta1.AlertRouting, error) {
-	routing, found, err := readAlertRouting(ctx, typed)
+	routing, existing, err := readAlertRouting(ctx, typed)
 	if err != nil {
 		return dcv1beta1.AlertRouting{}, err
 	}
-	if !found {
+	if existing == nil {
 		return dcv1beta1.AlertRouting{}, nil
 	}
 	reads, err := alertmanagerReadsOurSecret(ctx, dyn)
@@ -580,10 +615,7 @@ func publishAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dy
 		out(ctx).printf("  %s not publishing the alert routing: %v\n", color.YellowString("warning:"), err)
 		return nil
 	}
-	if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing"); err != nil {
-		return err
-	}
-	return patchAlertRouting(ctx, dyn, st.Instance, routing)
+	return patchAlertRouting(ctx, dyn, st, st.Instance, routing)
 }
 
 // publishAlertRoutingToCluster publishes the routing on every instance the cluster holds.
@@ -618,7 +650,7 @@ func publishAlertRoutingForInstances(ctx context.Context, dyn dynamic.Interface,
 		if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing on instance "+id); err != nil {
 			return append(errs, err)
 		}
-		if err := patchAlertRouting(ctx, dyn, id, routing); err != nil {
+		if err := patchAlertRouting(ctx, dyn, st, id, routing); err != nil {
 			errs = append(errs, err)
 		}
 	}

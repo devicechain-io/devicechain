@@ -272,11 +272,14 @@ func cleanupDisabledArea(ctx context.Context, typed kubernetes.Interface, st *St
 	}
 	var roleActions []string
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) error {
+		confirm := lockFence(st, "changing the area's database login")
 		open := func(ctx context.Context, database string, fn func(instanceDBQuerier) error) error {
-			return upgradeDatabaseSession(ctx, st, database, fn)
+			return upgradeDatabaseSession(ctx, st, database, func(s instanceDBQuerier) error {
+				return fn(areaDropSession{s, confirm})
+			})
 		}
 		var rerr error
-		roleActions, rerr = dropAreaLoginGuarded(ctx, q, open, st.Instance, area)
+		roleActions, rerr = dropAreaLoginGuarded(ctx, areaDropSession{q, confirm}, open, st.Instance, area)
 		return rerr
 	})
 	actions = append(actions, roleActions...)

@@ -43,6 +43,37 @@ import (
 // areaDatabaseOpener opens a session as the provisioner on the named database.
 type areaDatabaseOpener func(ctx context.Context, database string, fn func(instanceDBQuerier) error) error
 
+// areaDropSession fences the original session, the privilege transaction and any
+// replacement session used for cleanup. Only undoing local session state and
+// rolling back uncommitted work are safe without the Lease.
+type areaDropSession struct {
+	instanceDBQuerier
+	confirm func(context.Context) error
+}
+
+func (s areaDropSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
+	if sql != "ROLLBACK" && sql != "RESET ROLE" {
+		if err := s.confirm(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.instanceDBQuerier.Exec(ctx, sql, args...)
+}
+
+func (s areaDropSession) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	// This SELECT terminates other sessions, once per round.
+	if sql == areaLoginSessionsSQL {
+		if err := s.confirm(ctx); err != nil {
+			return refusedDropRow{err}
+		}
+	}
+	return s.instanceDBQuerier.QueryRow(ctx, sql, args...)
+}
+
+type refusedDropRow struct{ err error }
+
+func (r refusedDropRow) Scan(...any) error { return r.err }
+
 // errAreaLoginOwns is a refusal: the login owns objects, so dropping it would drop them.
 // duringDrop says the refusal was made by the drop itself, which by then has switched the login
 // to NOLOGIN and ended its sessions; the precheck's refusal is made before anything moved.
@@ -215,11 +246,11 @@ const areaLoginSessionRounds = 3
 // each privilege it holds there; then DROP ROLE.
 //
 // 🔴 THE PROVISIONER'S CONNECT on the instance's database is given for the length of that
-// transaction and taken back on every way out of this function, a panic included (the deferred
+// transaction and, while the Lease is held, taken back even on panic (the deferred
 // call), on a context the caller's cancellation does not reach, and on a NEW session when the
 // one this run holds is gone (a cancellation in the middle of a statement closes it). A
 // take-back that fails anyway is added to the error returned, with the statement to run: it is
-// never dropped. What it cannot survive is the process being killed; the next disable-area, or
+// never dropped. After a process kill or Lease loss, the next disable-area, or
 // the next enable-area (ensureAreaLogin), takes it back then.
 func dropAreaLoginGuarded(ctx context.Context, q instanceDBQuerier, open areaDatabaseOpener, instance, area string) (actions []string, err error) {
 	role, found, err := validateAreaLoginForDrop(ctx, q, instance, area)
@@ -344,6 +375,9 @@ func takeBackDropGrants(ctx context.Context, q instanceDBQuerier, open areaDatab
 	first := takeBack(q)
 	if first == nil {
 		return nil
+	}
+	if errors.Is(first, ErrClaimLost) {
+		return fmt.Errorf("the provisioner's temporary CONNECT may remain until the next disable-area or enable-area: %w", first)
 	}
 	second := open(cctx, "postgres", takeBack)
 	if second == nil {

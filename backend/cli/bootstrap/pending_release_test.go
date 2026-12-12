@@ -98,6 +98,10 @@ func TestApplyReleaseAsksTheLockBeforeSubmitting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep the earlier credential creation fence out of this submission test.
+	if err := ensureAreaMintSecrets(ctx, c, st); err != nil {
+		t.Fatal(err)
+	}
 	st.Claim = lostClaim(t)
 	submitted := false
 	err = applyRelease(ctx, c, st, nil, nil, set, vals, func(context.Context, map[string]interface{}) error {
