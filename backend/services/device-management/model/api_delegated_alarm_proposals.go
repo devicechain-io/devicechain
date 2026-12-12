@@ -88,7 +88,6 @@ type delegatedAlarmCaller struct {
 	claims                               *auth.Claims
 }
 
-//
 // forTargets is set by preview and submit, which need every target visible: a caller without
 // alarm:read is refused there before user-management is asked. Receipt reads leave it unset,
 // since a receipt stays listed with its targets withheld.
