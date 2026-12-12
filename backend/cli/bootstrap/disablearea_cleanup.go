@@ -185,9 +185,10 @@ var upgradeDatabaseSession = func(ctx context.Context, st *State, database strin
 
 // precheckAreaRemoval refuses, before the first write, what a disable-area run would otherwise
 // refuse after the area was already taken out of the release: a Secret this generation did not
-// write, and a database login that is not the one dcctl made, or that owns something. It reads
-// and writes nothing. Under --dry-run it reads no database (a session converges the
-// provisioner first, which is a write) and says what the real run checks.
+// write. It reads and writes nothing. The database login's half (one that is not the one dcctl
+// made, or that owns something) is precheckAreaRemovalLogin, asked under the cluster lock, because
+// opening a session converges the provisioner role, a write. Under --dry-run it reads no database
+// and says what the real run checks.
 func precheckAreaRemoval(ctx context.Context, typed kubernetes.Interface, st *State) error {
 	area := st.AreaChange.Removed
 	if _, err := presentAreaSecrets(ctx, typed, st, area); err != nil {
@@ -198,6 +199,15 @@ func precheckAreaRemoval(ctx context.Context, typed kubernetes.Interface, st *St
 			"before any change if it does", areaRoleName(st.Instance, area)))
 		return nil
 	}
+	return nil
+}
+
+// precheckAreaRemovalLogin is the database half of precheckAreaRemoval, asked once the cluster lock
+// is held and before the first write to the instance: the session it opens converges the
+// provisioner role first, a write to the shared store that must not be made by a run that does not
+// hold the lock. Not asked under --dry-run, which opens no session.
+func precheckAreaRemovalLogin(ctx context.Context, st *State) error {
+	area := st.AreaChange.Removed
 	doing("checking the area's database login")
 	err := upgradeLoginSession(ctx, st, func(q instanceDBQuerier) error {
 		role, found, err := validateAreaLoginForDrop(ctx, q, st.Instance, area)
@@ -385,6 +395,12 @@ func runSettledAreaRemoval(
 	if len(left) > 0 {
 		disagrees(left)
 		return false, nil
+	}
+
+	// The database login is judged under the lock, once the cluster has agreed the area is gone and
+	// before anything is removed, as the plain disable judges it before its first write.
+	if err := precheckAreaRemovalLogin(ctx, st); err != nil {
+		return true, err
 	}
 
 	actions, err := cleanupDisabledArea(ctx, typed, st)
