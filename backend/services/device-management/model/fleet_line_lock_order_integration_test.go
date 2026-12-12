@@ -283,3 +283,92 @@ func TestFleetBulkLineLockOrderOnPostgres(t *testing.T) {
 		})
 	}
 }
+
+// Shared resolution notes across chunks. The first device's lines span three operations and
+// two chunks: the first chunk resolves through R2 and R1, the second through R3, the lowest ID.
+// The second device fits one chunk and shares R2 and R3. Hold R2 so the first erasure queues on
+// it before the second; once released, an erasure that locked notes per chunk owns R2 and then
+// waits for R3, which the second already holds while it waits for R2. Locking every note once,
+// in ID order after the last chunk, cannot close that cycle.
+func TestFleetErasureSharedNotesAcrossChunksOnPostgres(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("notes%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	db := mgr.DB(ctx)
+	var ops []int64
+	for _, token := range []string{"o1", "o2", "o3"} {
+		op := FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 1,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 2, Intent: "{}", Initiator: "test"}
+		require.NoError(t, db.Create(&op).Error)
+		ops = append(ops, int64(op.ID))
+	}
+	// Created R3, R2, R1, so R3 has the lowest ID and R1 the highest.
+	notes := map[int64]int64{}
+	for _, op := range []int64{ops[2], ops[1], ops[0]} {
+		note := FleetOperationEvent{OperationId: op, Kind: "RESOLUTION", At: time.Now(), Note: sql.NullString{String: "shared", Valid: true}}
+		require.NoError(t, db.Create(&note).Error)
+		notes[op] = int64(note.ID)
+	}
+	line := func(op, device int64) {
+		require.NoError(t, db.Create(&FleetOperationLine{OperationId: op, Ordinal: int32(device), Posting: "POSTED",
+			Settlement: sql.NullString{String: "RESOLVED_CONFIRMED", Valid: true}, ResolutionId: sql.NullInt64{Int64: notes[op], Valid: true},
+			TargetId: sql.NullInt64{Int64: device, Valid: true}}).Error)
+	}
+	for _, op := range ops {
+		line(op, 1)
+	}
+	line(ops[1], 2)
+	line(ops[2], 2)
+	previous := fleetErasureChunk
+	fleetErasureChunk = 2
+	defer func() { fleetErasureChunk = previous }()
+
+	held := db.Begin()
+	require.NoError(t, held.Error)
+	defer held.Rollback()
+	var r2 FleetOperationEvent
+	require.NoError(t, held.Clauses(clause.Locking{Strength: "UPDATE"}).First(&r2, notes[ops[1]]).Error)
+	var holder int
+	require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
+
+	erase := func(device uint) (int, chan error) {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		var pid int
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		done := make(chan error, 1)
+		go func() {
+			err := redactFleetDeviceOnTx(tx, device)
+			if err == nil {
+				err = tx.Commit().Error
+			} else {
+				_ = tx.Rollback()
+			}
+			done <- err
+		}()
+		return pid, done
+	}
+	blocked := func(pid int) {
+		attributePoll(t, func() (bool, error) {
+			var n int
+			err := db.Raw("SELECT cardinality(pg_blocking_pids(?))", pid).Scan(&n).Error
+			return n > 0, err
+		})
+	}
+	firstPid, first := erase(1)
+	blocked(firstPid)
+	secondPid, second := erase(2)
+	blocked(secondPid)
+	require.NoError(t, held.Commit().Error)
+	for _, done := range []chan error{first, second} {
+		select {
+		case err := <-done:
+			require.NoError(t, err, "neither erasure may be the deadlock victim")
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	var cleared int64
+	require.NoError(t, db.Model(&FleetOperationEvent{}).Where("kind = 'RESOLUTION' AND note_redacted_at IS NOT NULL").Count(&cleared).Error)
+	require.EqualValues(t, 3, cleared)
+}
