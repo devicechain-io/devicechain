@@ -767,6 +767,50 @@ jobs:
       version: ${{ needs.guard.outputs.version }}
 
   # ---------------------------------------------------------------------------
+  # Every pushed image index, fetched anonymously by digest and checked by the same
+  # generator the cli job stamps dcctl with, BEFORE anything immutable is published.
+  #
+  # The cli job refuses a missing or malformed index, but npm and NuGet do not wait
+  # for the cli job: without this, a registry that answers 404 for a recorded digest
+  # after the signatures verified would stop the CLI Release while the npm and NuGet
+  # versions -- which can never be published again -- went out. Every publisher of an
+  # immutable version needs this job, so the index failure stops them all.
+  # ---------------------------------------------------------------------------
+  release-indexes:
+    needs: [guard, images, frontend, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: backend/cli/go.sum
+
+      - name: go mod download
+        run: hack/go-mod-download.sh backend/cli
+
+      - name: Fetch every pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ref-*
+          path: ${{ runner.temp }}/release-refs
+
+      - name: Every pushed image index is anonymously fetchable and complete
+        working-directory: backend/cli
+        env:
+          SIGN: ${{ needs.guard.outputs.sign }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
+          ../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"
+          "$RUNNER_TEMP/releasemanifest" generate --require-indexes --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > /dev/null
+
+  # ---------------------------------------------------------------------------
   # Publish the five @devicechain/* packages to npmjs.com.
   #
   # 🔴 AUTH IS OIDC — there is no NPM_TOKEN in this repo and there must not be one.
@@ -806,7 +850,7 @@ jobs:
   # number permanently. So this runs after everything in the release that can still
   # say "no".
   npm-packages:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -942,7 +986,7 @@ jobs:
   # version is immutable too — unlisting hides a package from search, it does not free
   # the number.
   nuget:
-    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures]
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1062,7 +1106,7 @@ jobs:
     # auditable release artifact, so it is not created unless the
     # correctness-under-load gate passed AND an existing instance's data was shown
     # to survive the upgrade to this tag.
-    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures]
+    needs: [guard, images, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
     runs-on: ubuntu-latest
     permissions:
       contents: write # goreleaser creates the GitHub Release
@@ -1203,26 +1247,7 @@ jobs:
           go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
           # Fetch the exact bytes by pushed digest. The generator checks their hash,
           # platform descriptors and correspondence to the complete sign matrix.
-          host="${REGISTRY%%/*}"
-          for dir in "$RUNNER_TEMP"/release-refs/ref-*; do
-            artifact="${dir##*/ref-}"
-            if [ "$artifact" = chart ]; then continue; fi
-            ref="$(head -n1 "$dir/ref.txt")"
-            if [[ "${ref%@*}" != "$REGISTRY/$artifact" || ! "${ref#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::Invalid pushed image record for $artifact"
-              exit 1
-            fi
-            path="${REGISTRY#*/}/$artifact"
-            # Anonymously, as a kubelet pulls: a package first pushed private fails here.
-            if ! token="$(curl -fsSL --retry 3 "https://$host/token?service=$host&scope=repository:$path:pull" | jq -er .token)" ||
-              ! curl -fsSL --retry 3 -o "$dir/index.json" \
-                -H "Authorization: Bearer $token" \
-                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-                "https://$host/v2/$path/manifests/${ref#*@}"; then
-              echo "::error::Cannot fetch the pushed index for $artifact anonymously: the package may be private, or the digest absent"
-              exit 1
-            fi
-          done
+          ../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"
           "$RUNNER_TEMP/releasemanifest" generate --require-indexes --release "$TAG" --registry "$REGISTRY" \
             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
           cat "$RUNNER_TEMP/release-manifest.env" >> "$GITHUB_ENV"

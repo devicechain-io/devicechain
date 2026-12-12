@@ -3,6 +3,17 @@
 
 package bootstrap
 
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
 const (
 	// brokerModuleDir is where DeviceChain's broker build lives, relative to the repository
 	// root, and brokerImageName what the infrastructure's nats module pulls it as
@@ -55,6 +66,8 @@ func brokerImageVars(st *State) []string {
 	repository, digest := brokerImageName, ""
 	if pin, ok := st.releaseImagePins[brokerImageName]; ok {
 		repository, digest = pin.Repository, pin.Digest
+	} else if st.carriedBrokerDigest != "" {
+		digest = st.carriedBrokerDigest
 	} else {
 		digest = brokerImageDigest(st)
 	}
@@ -87,4 +100,76 @@ func brokerImageDigest(st *State) string {
 		return ""
 	}
 	return DefaultBrokerImageDigest
+}
+
+var brokerDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// liveBrokerDigest is the digest the instance's broker StatefulSet runs its server by, or ""
+// when it runs it by tag or there is no broker to read.
+func liveBrokerDigest(ctx context.Context, typed kubernetes.Interface, st *State) (string, error) {
+	sts, err := typed.AppsV1().StatefulSets(InstanceNamespace(st.Instance)).Get(ctx, natsStatefulSetName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the broker StatefulSet's image: %w", err)
+	}
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		ref, digest, pinned := strings.Cut(c.Image, "@")
+		if name := ref[strings.LastIndex(ref, "/")+1:]; pinned && brokerDigestPattern.MatchString(digest) &&
+			(name == brokerImageName || strings.HasPrefix(name, brokerImageName+":")) {
+			return digest, nil
+		}
+	}
+	return "", nil
+}
+
+// precheckBrokerPin keeps an upgrade from silently turning a digest-pinned broker into a tag.
+// OpenTofu owns the broker's image, so the Helm-values refusal (carriedPinSource) never sees it,
+// and a run with no digest of its own for the release it applies would pull the broker by tag.
+// Run before the infrastructure is planned, since the plan renders the broker image.
+//
+//   - The Helm release pins exactly this release (a same-release repair): the broker keeps the
+//     digest it runs. The declaration is written before the infrastructure is applied, which is
+//     applied before the release, so a deployed release pinned at the declared version means the
+//     broker was last applied at that version too.
+//   - The Helm release pins another release: refused, as the release values would be.
+//   - There is no Helm release at all, so nothing says which release the running digest belongs
+//     to: refused, naming the dcctl or --version that has the pins.
+//   - A Helm release with no pins (one written before index pins) keeps the existing behaviour.
+func precheckBrokerPin(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	if !st.Evolving || st.BuildImages || !isPublishedRegistry(st.ImageRegistry) ||
+		len(st.releaseImagePins) != 0 || brokerImageDigest(st) != "" {
+		return nil
+	}
+	live, err := liveBrokerDigest(ctx, typed, st)
+	if err != nil || live == "" {
+		return err
+	}
+	cfg, err := helmActionConfigFor(st.KubeContext)
+	if err != nil {
+		return err
+	}
+	name := helmReleaseNameFor(st.Instance)
+	latest, err := previousReleaseValues(cfg, name)
+	if err != nil {
+		return err
+	}
+	deployed, err := deployedReleaseValues(cfg, name)
+	if err != nil {
+		return err
+	}
+	source, err := carriedPinSource(st, latest, deployed)
+	if err != nil {
+		return err
+	}
+	switch {
+	case source != nil:
+		st.carriedBrokerDigest = live
+	case latest == nil && deployed == nil:
+		return fmt.Errorf("refusing to replace the broker's pinned image (%s) with a tag for %s: the instance's release, "+
+			"which records the release those digests belong to, is missing. Use the dcctl for that release or specify "+
+			"--version with the intended target release", live, st.ImageVersion)
+	}
+	return nil
 }

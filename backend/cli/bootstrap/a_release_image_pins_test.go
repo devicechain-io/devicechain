@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -225,8 +226,10 @@ func TestInstallRefusesUnusableReleaseIndexBeforeCluster(t *testing.T) {
 	})
 }
 
-func TestFlaglessUpgradeCannotDiscardReleasePins(t *testing.T) {
-	const version = "v1.18.1"
+// pinnedReleaseFixture is an instance pinned to release version by that release's own dcctl: the
+// state it upgraded with and the Helm values it deployed.
+func pinnedReleaseFixture(t *testing.T, version string) (*State, map[string]interface{}, []string) {
+	t.Helper()
 	inst := atVersion(t, DefaultImageRegistry, version)
 	inst.Spec.Profile = "default"
 	areas, err := functionalarea.ResolveProfileAreas(inst.Spec.Profile, nil)
@@ -234,22 +237,143 @@ func TestFlaglessUpgradeCannotDiscardReleasePins(t *testing.T) {
 	names := append([]string{brokerImageName, brokerAdminImageName, "frontend"}, areas...)
 	stampPinTestManifest(t, pinTestManifest(version, names...))
 	st, _ := loginState(t)
+	st.Instance = "acme"
+	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	st.Evolving = true
 	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{}))
+	require.NotEmpty(t, st.releaseImagePins)
+	return st, helmValues(st), names
+}
+
+func pinTestRevision(st *State, version int, status release.Status, config map[string]interface{}) *release.Release {
 	rel := deviceChainRelease(helmReleaseNameFor(st.Instance), st.Instance)
-	rel.Config = helmValues(st)
-	cfg, _ := inMemoryHelm(t, rel)
+	rel.Version = version
+	rel.Info = &release.Info{Status: status}
+	rel.Config = config
+	return rel
+}
+
+func useHelm(t *testing.T, rels ...*release.Release) {
+	t.Helper()
+	cfg, _ := inMemoryHelm(t, rels...)
 	old := helmActionConfigFor
 	t.Cleanup(func() { helmActionConfigFor = old })
 	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
-	client := fake.NewClientset()
-	require.NoError(t, precheckCarriedRelease(t.Context(), client, st))
+}
+
+// A newer dcctl repairing an instance still on an older pinned release (the shared operator
+// moved on, so the older dcctl cannot run here and the newer one refuses --version of the
+// older release) keeps the deployed pins instead of refusing or replacing them with tags.
+func TestFlaglessUpgradeKeepsSameReleasePins(t *testing.T) {
+	const version = "v1.18.1"
+	old, deployed, names := pinnedReleaseFixture(t, version)
+	oldPins := old.releaseImagePins
+	useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed))
 
 	stampPinTestManifest(t, pinTestManifest("v1.18.2", names...))
+	st, _ := loginState(t)
+	st.Instance = old.Instance
+	st.Values["secretsRootKey"] = old.Values["secretsRootKey"]
+	st.Evolving = true
+	inst := atVersion(t, DefaultImageRegistry, version)
+	inst.Spec.Profile = "default"
 	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{}))
-	require.ErrorContains(t, precheckCarriedRelease(t.Context(), client, st), "replace pinned images with tags")
+	require.Equal(t, version, st.ImageVersion)
+	require.Empty(t, st.releaseImagePins)
+	require.NoError(t, precheckCarriedRelease(t.Context(), fake.NewClientset(), st))
+
+	vals, _, err := releaseValues(t.Context(), shippedChart(t), st, deployed)
+	require.NoError(t, err)
+	for name, pin := range oldPins {
+		want := pinnedImageRef(DefaultImageRegistry, version, pin)
+		switch name {
+		case brokerImageName:
+		case brokerAdminImageName:
+			require.Equal(t, want, valueAt2(vals, "brokerAdmin", "image"), name)
+		case "frontend":
+			require.Equal(t, version+"@"+pin.Digest, valueAt2(vals, "frontend", "image", "tag"), name)
+		default:
+			require.Equal(t, want, valueAt2(vals, "functionalAreas", name, "image"), name)
+		}
+	}
+
+	// A release that pins ANOTHER release is still refused: tags would replace those pins.
+	require.NoError(t, applyUpgradeDeclaration(st, atVersion(t, DefaultImageRegistry, "v1.18.0"), UpgradeOptions{}))
+	require.Equal(t, "v1.18.0", st.ImageVersion)
+	require.ErrorContains(t, precheckCarriedRelease(t.Context(), fake.NewClientset(), st), "replace pinned images with tags")
+	// And this dcctl's own release, with pins of its own, goes ahead.
 	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{ImageVersion: "v1.18.2"}}))
-	require.NoError(t, precheckCarriedRelease(t.Context(), client, st))
+	require.NoError(t, precheckCarriedRelease(t.Context(), fake.NewClientset(), st))
+}
+
+// Helm upgrades from the last DEPLOYED revision. A failed tag-only revision on top of it must
+// not hide the pins that revision still runs.
+func TestAFailedRevisionCannotHideDeployedPins(t *testing.T) {
+	old, deployed, _ := pinnedReleaseFixture(t, "v1.18.1")
+	failed := map[string]interface{}{"instance": map[string]interface{}{"id": old.Instance}}
+	stampPinTestManifest(t, pinTestManifest("v1.18.3", brokerImageName))
+	upgrade := func(t *testing.T) error {
+		st, _ := loginState(t)
+		st.Instance = old.Instance
+		st.Evolving = true
+		require.NoError(t, applyUpgradeDeclaration(st, atVersion(t, DefaultImageRegistry, "v1.18.2"), UpgradeOptions{}))
+		require.Empty(t, st.releaseImagePins)
+		return precheckCarriedRelease(t.Context(), fake.NewClientset(), st)
+	}
+	t.Run("deployed pins under a failed revision", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed), pinTestRevision(old, 2, release.StatusFailed, failed))
+		require.ErrorContains(t, upgrade(t), "replace pinned images with tags")
+	})
+	t.Run("control: nothing pinned", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, failed), pinTestRevision(old, 2, release.StatusFailed, failed))
+		require.NoError(t, upgrade(t))
+	})
+}
+
+// OpenTofu owns the broker's image, so the Helm values cannot speak for it when the instance's
+// release is missing: a broker pinned by digest is not quietly moved to a tag.
+func TestBrokerPinIsKeptOrRefusedNotDropped(t *testing.T) {
+	const version = "v1.18.1"
+	old, deployed, _ := pinnedReleaseFixture(t, version)
+	live := old.releaseImagePins[brokerImageName].Digest
+	broker := func(image string) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: natsStatefulSetName, Namespace: InstanceNamespace(old.Instance)},
+			Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "reloader", Image: "natsio/nats-server-config-reloader:0.16.1"},
+				{Name: "nats", Image: image},
+			}}}},
+		}
+	}
+	pinned := broker(DefaultImageRegistry + "/" + brokerImageName + "@" + live)
+	stampPinTestManifest(t, pinTestManifest("v1.18.2", brokerImageName))
+	repair := func(t *testing.T, sts *appsv1.StatefulSet) (*State, error) {
+		st, _ := loginState(t)
+		st.Instance = old.Instance
+		st.Evolving = true
+		require.NoError(t, applyUpgradeDeclaration(st, atVersion(t, DefaultImageRegistry, version), UpgradeOptions{}))
+		return st, precheckBrokerPin(t.Context(), fake.NewClientset(sts), st)
+	}
+
+	t.Run("missing release refuses", func(t *testing.T) {
+		useHelm(t)
+		_, err := repair(t, pinned)
+		require.ErrorContains(t, err, "replace the broker's pinned image")
+	})
+	t.Run("same-release repair keeps the digest", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed))
+		st, err := repair(t, pinned)
+		require.NoError(t, err)
+		require.Contains(t, brokerImageVars(st), "nats_server_image_digest="+live)
+	})
+	t.Run("control: a broker pulled by tag", func(t *testing.T) {
+		useHelm(t)
+		st, err := repair(t, broker(DefaultImageRegistry+"/"+brokerImageName+":"+version))
+		require.NoError(t, err)
+		for _, v := range brokerImageVars(st) {
+			require.NotContains(t, v, "nats_server_image_digest=")
+		}
+	})
 }
 
 func TestUpgradeRefusesMissingReleaseIndex(t *testing.T) {

@@ -285,6 +285,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// it plans and prints, and the apply below is never reached.
 	var infra *upgradeInfraPlan
 	if appliesInfrastructure(st) {
+		if err := precheckBrokerPin(ctx, typed, st); err != nil {
+			return err
+		}
 		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
 			var perr error
 			infra, perr = planUpgradeInfra(ctx, st)

@@ -169,6 +169,9 @@ func helmInstall(ctx context.Context, st *State) error {
 		if previous, err = previousReleaseValues(actionConfig, releaseName); err != nil {
 			return err
 		}
+		if st.deployedReleaseValues, err = deployedReleaseValues(actionConfig, releaseName); err != nil {
+			return err
+		}
 		if !st.ValuesOverlayIntent {
 			if err := refuseCarriedUnavailableValues(previous, "the previously installed release's user-supplied values", "upgrade"); err != nil {
 				return err
@@ -307,9 +310,11 @@ func helmInstall(ctx context.Context, st *State) error {
 // values from it, and precheckCarriedRelease runs it before the upgrade's first write, so a
 // refusal here comes while nothing has moved.
 func carriedRelease(st *State, previous map[string]interface{}) (map[string]interface{}, string, error) {
-	if !st.BuildImages && isPublishedRegistry(st.ImageRegistry) && len(st.releaseImagePins) == 0 && hasReleaseImagePins(previous) {
-		return nil, "", fmt.Errorf("refusing to replace pinned images with tags for %s: use the dcctl for that release or specify --version with the intended target release", st.ImageVersion)
+	source, err := carriedPinSource(st, previous, st.deployedReleaseValues)
+	if err != nil {
+		return nil, "", err
 	}
+	st.carriedImagePins = source
 	// A run that decides the Sparkplug sources (a file, or a withdrawal) is not carried over.
 	if st.SparkplugSourcesGiven {
 		previous = withoutSparkplugSources(previous)
@@ -352,6 +357,9 @@ func precheckCarriedRelease(ctx context.Context, typed kubernetes.Interface, st 
 	}
 	previous, err := previousReleaseValues(cfg, helmReleaseNameFor(st.Instance))
 	if err != nil || previous == nil {
+		return err
+	}
+	if st.deployedReleaseValues, err = deployedReleaseValues(cfg, helmReleaseNameFor(st.Instance)); err != nil {
 		return err
 	}
 	carried, _, err := carriedRelease(st, previous)
@@ -455,6 +463,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 			return nil, nil, err
 		}
 		carryReleaseValues(vals, previous)
+		carryReleaseImagePins(vals, st.carriedImagePins)
 		// Offline, before any write: a reference to the instance entry of a copy-shaped name is
 		// refused by its shape, as the chart refuses it.
 		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
@@ -521,6 +530,21 @@ func previousReleaseValues(cfg *action.Configuration, releaseName string) (map[s
 			"with, which this upgrade has to carry forward: %w", err)
 	}
 	return vals, nil
+}
+
+// deployedReleaseValues returns the user-supplied values of the release's last DEPLOYED revision,
+// or nil when it has none. previousReleaseValues reads the LATEST revision, which is a failed one
+// after an upgrade that did not finish; Helm upgrades from the deployed one, so what that
+// revision pins is what is running.
+func deployedReleaseValues(cfg *action.Configuration, releaseName string) (map[string]interface{}, error) {
+	rel, err := cfg.Releases.Deployed(releaseName)
+	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the deployed revision of the instance's release: %w", err)
+	}
+	return rel.Config, nil
 }
 
 // newHelmUpgrade builds the upgrade action every re-run of the chart goes through.

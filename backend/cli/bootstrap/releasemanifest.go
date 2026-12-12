@@ -133,3 +133,115 @@ func hasReleaseImagePins(previous map[string]interface{}) bool {
 	}
 	return false
 }
+
+// errDiscardedReleasePins is the refusal an upgrade gets when it has no index pins of its own
+// for a release whose deployed images are pinned to another one.
+func errDiscardedReleasePins(version string) error {
+	return fmt.Errorf("refusing to replace pinned images with tags for %s: use the dcctl for that release or specify --version with the intended target release", version)
+}
+
+// releasePinsVersion names the one release every digest pin in vals carries, from the published
+// registry. ok is false when vals hold no pin, when two pins disagree, or when a pin is from
+// another registry: none of those is a record this run can carry.
+func releasePinsVersion(vals map[string]interface{}, registry string) (version string, ok bool) {
+	consistent := true
+	note := func(ref string, frontendTag bool) {
+		if !strings.Contains(ref, "@sha256:") {
+			return
+		}
+		ref, _, _ = strings.Cut(ref, "@")
+		tag := ref
+		if !frontendTag {
+			slash := strings.LastIndex(ref, "/")
+			colon := strings.LastIndex(ref, ":")
+			if slash < 0 || colon < slash || normalizeRegistry(ref[:slash]) == "" ||
+				!strings.HasPrefix(normalizeRegistry(ref[:slash])+"/", normalizeRegistry(registry)+"/") {
+				consistent = false
+				return
+			}
+			tag = ref[colon+1:]
+		}
+		switch {
+		case tag == "":
+			consistent = false
+		case version == "":
+			version = tag
+		case version != tag:
+			consistent = false
+		}
+	}
+	if tag, _ := valueAt2(vals, "frontend", "image", "tag").(string); strings.Contains(tag, "@sha256:") {
+		repository, _ := valueAt2(vals, "frontend", "image", "repository").(string)
+		slash := strings.LastIndex(repository, "/")
+		if slash < 0 || normalizeRegistry(repository[:slash]) != normalizeRegistry(registry) {
+			consistent = false
+		}
+		note(tag, true)
+	}
+	if ref, _ := valueAt2(vals, "brokerAdmin", "image").(string); ref != "" {
+		note(ref, false)
+	}
+	for _, area := range asMap(vals["functionalAreas"]) {
+		if ref, _ := asMap(area)["image"].(string); ref != "" {
+			note(ref, false)
+		}
+	}
+	return version, consistent && version != ""
+}
+
+// carriedPinSource decides what a run with no index pins of its own does with the digest pins
+// its Helm release already holds, in the latest revision or in the last DEPLOYED one (a failed
+// tag-only revision on top of a pinned deployment must not hide the pins Helm still runs).
+//
+// A pin set for exactly the release this run applies is carried: it is a same-release repair,
+// and the digests are the ones the release's own dcctl validated when it wrote them. A pin set
+// for any other release is refused, because tags would replace it. nil means nothing to carry.
+func carriedPinSource(st *State, latest, deployed map[string]interface{}) (map[string]interface{}, error) {
+	if st.BuildImages || !isPublishedRegistry(st.ImageRegistry) || len(st.releaseImagePins) != 0 {
+		return nil, nil
+	}
+	var source map[string]interface{}
+	for _, vals := range []map[string]interface{}{latest, deployed} {
+		if !hasReleaseImagePins(vals) {
+			continue
+		}
+		if version, ok := releasePinsVersion(vals, st.ImageRegistry); !ok || version != st.ImageVersion {
+			return nil, errDiscardedReleasePins(st.ImageVersion)
+		}
+		if source == nil {
+			source = vals
+		}
+	}
+	return source, nil
+}
+
+// carryReleaseImagePins writes source's digest pins over the tag-based images vals would
+// otherwise deploy: the console, the broker admin and each area (with the index record the
+// release wrote beside it, when there is one). The broker is OpenTofu's: see precheckBrokerPin.
+func carryReleaseImagePins(vals, source map[string]interface{}) {
+	if source == nil {
+		return
+	}
+	if image := asMap(valueAt2(source, "frontend", "image")); image != nil {
+		if tag, _ := image["tag"].(string); strings.Contains(tag, "@sha256:") {
+			vals["frontend"] = map[string]interface{}{"image": map[string]interface{}{
+				"repository": image["repository"],
+				"tag":        tag,
+			}}
+		}
+	}
+	if ref, _ := valueAt2(source, "brokerAdmin", "image").(string); strings.Contains(ref, "@sha256:") {
+		mergeOverlay(vals, map[string]interface{}{"brokerAdmin": map[string]interface{}{"image": ref}})
+	}
+	for name, area := range asMap(source["functionalAreas"]) {
+		ref, _ := asMap(area)["image"].(string)
+		if !strings.Contains(ref, "@sha256:") {
+			continue
+		}
+		block := map[string]interface{}{"image": ref}
+		if index, _ := asMap(area)["imageIndex"].(string); index != "" {
+			block["imageIndex"] = index
+		}
+		mergeFunctionalArea(vals, name, block)
+	}
+}
