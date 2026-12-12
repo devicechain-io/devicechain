@@ -233,9 +233,11 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 	// The invitation-password refusal is decided again, and the membership written, under the
 	// identity's row lock, which an invitation redemption takes before it decides: a password
 	// a redemption sets while this waits is refused here, loudly, as it would be had it been
-	// set first.
+	// set first. FOR NO KEY UPDATE (LockIdentityForMembership) still conflicts with the
+	// redemption's FOR UPDATE, but not with an older pod's foreign-key check on the identity
+	// while it inserts the same membership: FOR UPDATE could deadlock with that insert.
 	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
-		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+		if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
 			return err
 		}
 		locked, err := tx.IdentityByID(ctx, id.ID)

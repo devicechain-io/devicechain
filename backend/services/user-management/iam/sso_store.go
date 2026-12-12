@@ -330,7 +330,11 @@ func (s *Store) CreateIdentityLink(ctx context.Context, l *IdentityLink) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// As with self-service linking, take the identity before the link's
 		// unique entries. Waiting for the FK check would reverse unlink's order.
-		if err := lockIdentityRow(tx, l.IdentityID); err != nil {
+		// FOR NO KEY UPDATE, not FOR UPDATE: a pod that predates this lock inserts the
+		// same link unique entry first and then takes FOR KEY SHARE on the identity for
+		// the foreign key, which FOR UPDATE would block while this insert waits on its
+		// unique entry. NO KEY UPDATE still conflicts with ClearPassword's FOR UPDATE.
+		if err := lockIdentityForMembership(tx, l.IdentityID); err != nil {
 			return err
 		}
 		return createIdentityLinkIn(tx, l)
@@ -410,11 +414,13 @@ func (s *Store) DeleteIdentityLinkByID(ctx context.Context, identityID, linkID u
 }
 
 // Both an administrator's unlink and a self-service rollback must serialize
-// with ClearPassword's check for another way in, through commit.
+// with ClearPassword's check for another way in, through commit. FOR NO KEY UPDATE
+// conflicts with ClearPassword's FOR UPDATE and a self-service link's FOR SHARE, and
+// leaves an older pod's foreign-key check on the identity free (see CreateIdentityLink).
 func (s *Store) deleteIdentityLink(ctx context.Context, identityID uint, predicate string, key uint) (bool, error) {
 	var removed bool
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockIdentityRow(tx, identityID); err != nil {
+		if err := lockIdentityForMembership(tx, identityID); err != nil {
 			return err
 		}
 		res := tx.Where("identity_id = ?", identityID).Where(predicate, key).Delete(&IdentityLink{})
@@ -731,8 +737,9 @@ func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connec
 	if errors.Is(err, gorm.ErrRecordNotFound) && len(roles) > 0 {
 		// A membership is about to be created: lock the identity first, as every membership
 		// creator does, and look again. Without the lock this insert's unique entry and an
-		// operator's addition holding the identity lock could each wait on the other.
-		if err := lockIdentityRow(tx, identityID); err != nil {
+		// operator's addition holding the identity lock could each wait on the other. FOR NO
+		// KEY UPDATE, as every membership writer takes it (lockIdentityForMembership).
+		if err := lockIdentityForMembership(tx, identityID); err != nil {
 			return err
 		}
 		mem, err = find()
