@@ -655,7 +655,8 @@ func (j *Journal) settle(ctx context.Context, pending []pendingGroup) {
 	}
 }
 
-// persist stamps rows with the tenant's policy and writes them once. It reports whether the
+// persist fills in a flush observation only for receipts without a decision-time
+// policy. It reports whether the
 // write found the tenant's capacity lock contended, leaving the rows for the caller to retry;
 // any other failure drops them.
 func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (contended bool) {
@@ -676,10 +677,12 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (conte
 	}
 	for i := range rows {
 		row := &rows[i]
-		row.Mode, row.PolicyRevision = mode, revision
-		row.PolicyRevisionSource = "FLUSH"
+		if row.PolicyRevisionSource != revisionDecision {
+			row.Mode, row.PolicyRevision = mode, revision
+			row.PolicyRevisionSource = revisionFlush
+		}
 		if row.Action == "" {
-			row.Action = control.V112Action(mode, row.Decision)
+			row.Action = j.Boundary(row.Stage, row.Decision)
 		}
 	}
 	return j.write(ctx, tenant, rows)

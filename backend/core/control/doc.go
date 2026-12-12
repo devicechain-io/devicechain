@@ -7,7 +7,7 @@
 // It owns the Class enum and its total order, the Stamp a writer records beside an effect, the
 // lenient reader of a stored class (Parse), and the derivation of a class and a writer reference
 // from a verified token (FromClaims, WriterFor). It also evaluates resolved claims
-// with Admit. Raw verdicts record arbitration; Verdict.Effective is the sole
+// with Admit. Raw verdicts record arbitration. ResolveAction is the sole
 // enforcement boundary and always admits in this build.
 //
 // 🔴 THE CLASS IS RECORDED, NEVER ENFORCED, AND NO CALLER CAN SET IT. It is derived from the token

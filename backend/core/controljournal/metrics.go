@@ -104,12 +104,23 @@ func (m *metrics) action(stage Stage, action control.Action) {
 	}
 }
 
-// Boundary records the observed adapter action before attempting the audit handoff.
-// The effect path keeps its baseline behavior regardless of the adapter result.
+// Boundary handles writers without a decision-time policy observation.
 func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
-	action := control.V112Action(control.ModeShadow, decision)
-	j.RecordBoundaryAction(stage, action)
-	return action
+	row := Row{Stage: stage, Decision: decision}
+	return j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+}
+
+// BoundaryFor captures the policy and action together before the audit handoff.
+// The raw decision remains unchanged even if its policy stamp is stale.
+func (j *Journal) BoundaryFor(row *Row, active control.Activation, evidence control.PolicyStamp) control.Action {
+	if evidence.Tenant != row.TenantId {
+		evidence = control.PolicyStamp{}
+	}
+	resolved := control.ResolveAction(active, evidence, row.Decision)
+	row.Mode, row.Action = resolved.Mode, resolved.Action
+	row.capturePolicy(active)
+	j.RecordBoundaryAction(row.Stage, row.Action)
+	return row.Action
 }
 
 // RecordBoundaryAction observes the adapter output independently of the journal sink.
