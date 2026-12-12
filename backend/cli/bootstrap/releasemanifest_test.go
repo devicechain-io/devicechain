@@ -97,6 +97,7 @@ func TestFailedStampVerificationStopsDCCtlPublication(t *testing.T) {
 
 type releaseWorkflow struct {
 	Jobs map[string]struct {
+		Needs           interface{}
 		ContinueOnError string `yaml:"continue-on-error"`
 		Steps           []struct {
 			ID              string
@@ -247,21 +248,57 @@ func TestReleaseRequiresPushedImageIndexes(t *testing.T) {
 	if provenance != "false" {
 		t.Error("frontend index may include non-platform Buildx provenance descriptors")
 	}
-	var generate string
-	for _, step := range wf.Jobs["cli"].Steps {
-		if strings.Contains(step.Run, `"$RUNNER_TEMP/releasemanifest" generate`) {
-			generate = step.Run
-		}
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch, err := os.ReadFile(filepath.Join(root, "hack", "fetch-release-indexes.sh"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`for dir in "$RUNNER_TEMP"/release-refs/ref-*`,
+		`for dir in "$refs"/ref-*`,
 		`ref="$(head -n1 "$dir/ref.txt")"`,
 		`-o "$dir/index.json"`,
 		`"https://$host/v2/$path/manifests/${ref#*@}"`,
-		`generate --require-indexes --release`,
 	} {
-		if !strings.Contains(generate, want) {
-			t.Errorf("release manifest generation lacks %q", want)
+		if !strings.Contains(string(fetch), want) {
+			t.Errorf("the index fetch lacks %q", want)
 		}
+	}
+	for _, job := range []string{"cli", "release-indexes"} {
+		var generate string
+		for _, step := range wf.Jobs[job].Steps {
+			if strings.Contains(step.Run, `"$RUNNER_TEMP/releasemanifest" generate`) {
+				generate = step.Run
+			}
+		}
+		for _, want := range []string{
+			`../../hack/fetch-release-indexes.sh "$RUNNER_TEMP/release-refs"`,
+			`generate --require-indexes --release`,
+		} {
+			if !strings.Contains(generate, want) {
+				t.Errorf("%s: release manifest generation lacks %q", job, want)
+			}
+		}
+	}
+}
+
+// A missing index stops every IMMUTABLE publication, not only the CLI Release: npm and NuGet
+// versions can never be published again, so each waits for the index check.
+func TestAMissingIndexStopsEveryImmutablePublication(t *testing.T) {
+	wf := loadReleaseWorkflow(t)
+	for _, job := range []string{"npm-packages", "nuget", "cli"} {
+		needs, _ := wf.Jobs[job].Needs.([]interface{})
+		found := false
+		for _, n := range needs {
+			found = found || n == "release-indexes"
+		}
+		if !found {
+			t.Errorf("%s publishes without waiting for release-indexes (needs %v)", job, wf.Jobs[job].Needs)
+		}
+	}
+	if wf.Jobs["release-indexes"].ContinueOnError != "" {
+		t.Error("the index check can be waived")
 	}
 }

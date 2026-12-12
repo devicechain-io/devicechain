@@ -108,6 +108,14 @@ type State struct {
 	ImageVersion     string
 	BuildImages      bool
 	releaseImagePins map[string]releasemanifest.Artifact
+	// The Helm release's last deployed revision, read beside the latest one so a failed
+	// revision cannot hide the digest pins still running (see carriedPinSource).
+	deployedReleaseValues map[string]interface{}
+	// Digest pins of exactly this run's release, carried from the Helm release when this
+	// dcctl has none of its own for it: a same-release repair keeps them.
+	carriedImagePins map[string]interface{}
+	// The running broker's digest, carried on that same repair (see precheckBrokerPin).
+	carriedBrokerDigest string
 	// IngressHost is the host the instance ingress is exposed on; NoTLS serves
 	// plain HTTP instead of a self-signed cert. See Options for the UX rationale.
 	IngressHost string
