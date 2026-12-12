@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/approval"
@@ -129,13 +130,14 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
 	}
 	review := answer.Review
-	if !wellFormedProposerProof(answer.ProposerProof) ||
-		!slices.Contains(review.Authorities, string(auth.AlarmDelegatedAckReview)) {
+	proofExpiresAt, ok := proposerProofExpiry(answer.ProposerProof)
+	if !ok || !slices.Contains(review.Authorities, string(auth.AlarmDelegatedAckReview)) {
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
 	}
 	return DelegatedAlarmGrant{
 		Membership:       answer.Membership,
 		ProposerProof:    answer.ProposerProof,
+		ProofExpiresAt:   proofExpiresAt,
 		TTLSeconds:       int64(answer.TTLSeconds),
 		ProposalsPerHour: int(answer.ProposalsPerHour),
 		Review: approval.Approvers{
@@ -146,39 +148,53 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 	}, nil
 }
 
-// wellFormedProposerProof checks the proof's SHAPE only: a compact JWS whose header names RS256
-// and a key, with a signature as long as one from user-management's keys. The signature itself
-// is verified by user-management, which holds the keys, when the proposal is reviewed; this
-// refuses the receipt now for a proof that could never pass then (unsigned, "none", truncated).
-func wellFormedProposerProof(proof string) bool {
+// proposerProofExpiry checks the proof's SHAPE only: a compact JWS whose header names RS256
+// and a key, with a signature as long as one from user-management's keys, and a payload that
+// names its expiry. The signature itself is verified by user-management, which holds the keys,
+// when the proposal is reviewed; this refuses the receipt now for a proof that could never pass
+// then (unsigned, "none", truncated, no expiry). The expiry it returns bounds the receipt's own,
+// so a receipt never stays open after the proof its review needs has lapsed.
+func proposerProofExpiry(proof string) (time.Time, bool) {
 	if len(proof) == 0 || len(proof) > maxDelegatedAlarmProposerProof {
-		return false
+		return time.Time{}, false
 	}
 	parts := strings.Split(proof, ".")
 	if len(parts) != 3 {
-		return false
+		return time.Time{}, false
 	}
 	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return false
+		return time.Time{}, false
 	}
 	var header struct {
 		Alg string `json:"alg"`
 		Kid string `json:"kid"`
 	}
 	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "RS256" || header.Kid == "" {
-		return false
+		return time.Time{}, false
 	}
-	if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil || len(payload) == 0 {
-		return false
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payload) == 0 {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp float64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp < 1 || claims.Exp > float64(1<<40) {
+		return time.Time{}, false
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	return err == nil && len(sig) >= minDelegatedAlarmProofSignature
+	if err != nil || len(sig) < minDelegatedAlarmProofSignature {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(claims.Exp), 0).UTC(), true
 }
 
 var errDuplicateMember = errors.New("a JSON object repeats a member")
 
 // rejectDuplicateMembers walks a JSON document and refuses any object that names a member twice.
+// Names are compared as encoding/json matches them to struct fields, case-insensitively: a
+// "session" followed by a "Session" lands in the same field, and is the same ambiguity.
 func rejectDuplicateMembers(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -208,10 +224,11 @@ func walkJSONValue(dec *json.Decoder) error {
 			if !ok {
 				return errors.New("a JSON object member has no name")
 			}
-			if _, dup := seen[name]; dup {
+			folded := foldMemberName(name)
+			if _, dup := seen[folded]; dup {
 				return errDuplicateMember
 			}
-			seen[name] = struct{}{}
+			seen[folded] = struct{}{}
 			if err := walkJSONValue(dec); err != nil {
 				return err
 			}
@@ -228,4 +245,20 @@ func walkJSONValue(dec *json.Decoder) error {
 		return err
 	}
 	return nil
+}
+
+// foldMemberName maps every rune to the smallest member of its case-folding orbit, so two
+// names that strings.EqualFold (and encoding/json's field matching) treat as one fold to one
+// key, the Kelvin sign and the long s included.
+func foldMemberName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
