@@ -82,6 +82,65 @@ func TestFacetBulkPlanSealsTypedIntentAndReplaysBeforeResolution(t *testing.T) {
 	requireFleetCode(t, err, FleetCodeConflict)
 }
 
+// seedLegacyFacetFleet writes the canonical request and digests the pre-#3917
+// writer would have stored, without using this build's admission path.
+func seedLegacyFacetFleet(t *testing.T, e *postEnv, req *FleetOperationCreateRequest, intent FleetFacetsSetIntent, ready bool) *FleetOperation {
+	t.Helper()
+	body, err := ledger.Canonical(intent)
+	require.NoError(t, err)
+	safety, err := normalizeFleetSafety(req.Safety)
+	require.NoError(t, err)
+	n := &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(body), tokens: req.DeviceTokens, safety: safety}
+	n.requestDigest, err = ledger.RequestDigest(ledger.RequestDigestInput{Kind: n.kind, Intent: intent, TargetTokens: n.tokens, Safety: safety})
+	require.NoError(t, err)
+	plan, err := buildFleetPlan(n, map[string]uint{e.dev.Token: e.dev.ID})
+	require.NoError(t, err)
+	tenant, _ := core.TenantFromContext(e.ctx)
+	op, err := e.api.fleetCreateStepOne(e.ctx, tenant, req, n, plan, "creator")
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchPlanning, op.Dispatch)
+	if ready {
+		op, err = e.api.fleetCreateStepTwo(e.ctx, tenant, op, plan, "creator")
+		require.NoError(t, err)
+	}
+	return op
+}
+
+func TestFacetBulkReplaysLegacyReadyAndPlanning(t *testing.T) {
+	for _, dispatch := range []string{FleetDispatchReady, FleetDispatchPlanning} {
+		t.Run(dispatch, func(t *testing.T) {
+			e := facetFleetFixture(t)
+			raw := facetFleetRequest("legacy", " score ", "LONG", "9007199254740993.0", e.dev.Token)
+			declareFleetFacet(t, e, "score", "LONG")
+			intent := FleetFacetsSetIntent{Key: "score", ValueType: "LONG", Value: "9007199254740992"}
+			op := seedLegacyFacetFleet(t, e, raw, intent, dispatch == FleetDispatchReady)
+			replayed, err := e.api.CreateFleetOperation(e.ctx, raw, "creator")
+			require.NoError(t, err)
+			require.Equal(t, op.ID, replayed.ID)
+			require.Equal(t, FleetDispatchReady, replayed.Dispatch)
+			require.Equal(t, op.Intent, replayed.Intent)
+			require.Equal(t, op.RequestDigest, replayed.RequestDigest)
+			var lines int64
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Count(&lines).Error)
+			require.EqualValues(t, 1, lines)
+			raw.FacetsSet.Value = "4"
+			_, err = e.api.CreateFleetOperation(e.ctx, raw, "creator")
+			requireFleetCode(t, err, FleetCodeConflict)
+		})
+	}
+}
+
+func TestFacetBulkCompletesLegacyPlanningWithoutNewConfigurationChecks(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "k", "JSON")
+	req := facetFleetRequest("legacy-json", "k", "JSON", `{"limit":1e400}`, e.dev.Token)
+	op := seedLegacyFacetFleet(t, e, req, *req.FacetsSet, false)
+	replayed, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
+	require.NoError(t, err)
+	require.Equal(t, op.ID, replayed.ID)
+	require.Equal(t, FleetDispatchReady, replayed.Dispatch)
+}
+
 func requireFacetBulkAdmissionRefused(t *testing.T, api *Api, ctx context.Context, req *FleetOperationCreateRequest) {
 	t.Helper()
 	t.Run("plan", func(t *testing.T) {
@@ -97,12 +156,28 @@ func requireFacetBulkAdmissionRefused(t *testing.T, api *Api, ctx context.Contex
 	require.Zero(t, count, "refusal must not reserve the operation token")
 }
 
+func TestFacetBulkAdmitsExactZeroWithLargeExponent(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "score", "LONG")
+	for _, raw := range []string{"0e9223372036854775808", "-0.0e-9223372036854775808", "0x0.0p9223372036854775808"} {
+		t.Run(raw, func(t *testing.T) {
+			req := facetFleetRequest(raw, "score", "LONG", raw, e.dev.Token)
+			plan, err := e.api.PlanFleetOperation(e.ctx, req)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"key":"score","valueType":"LONG","value":"0"}`, plan.Intent)
+			op, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
+			require.NoError(t, err)
+			require.Equal(t, plan.ContractDigest, op.ContractDigest)
+		})
+	}
+}
+
 func TestFacetBulkRefusesLossyLongAtAdmission(t *testing.T) {
 	api, ctx := fleetFixture(t, 1)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
 	armed(t)
 	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "score", "LONG")
-	for _, raw := range []string{"9007199254740993.0", "-9223372036854775809", "3.0000000000000001", "1e-400"} {
+	for _, raw := range []string{"9007199254740993.0", "-9223372036854775809", "3.0000000000000001", "1e-400", "0x0ep-9223372036854775808"} {
 		t.Run(raw, func(t *testing.T) {
 			requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest(raw, "score", "LONG", raw, "d1"))
 		})
@@ -155,6 +230,67 @@ func TestFacetBulkRefusesOverflowingJSONForMixedConfigurationTargets(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, 2, plan.Admitted)
 	require.Zero(t, plan.Refused)
+}
+
+func TestFacetBulkPostsOverflowingJSONAsAttributeOnly(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "limits", "JSON")
+	const value = `{"limit":1e400}`
+	e := startFacetFleet(t, p, facetFleetRequest("attribute-only", "limits", "JSON", value, p.dev.Token))
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	var attr EntityAttribute
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("entity_type = ? AND entity_id = ? AND scope = ? AND attr_key = ?", "device", e.dev.ID, "SHARED", "limits").First(&attr).Error)
+	require.Equal(t, value, attr.Value.String)
+	require.False(t, e.reload(t).PostedRevision.Valid)
+}
+
+func TestFacetBulkRefusesMixedConfigurationMismatchBeforeReservation(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "k", "LONG")
+	_, err := e.api.CreateDeviceType(e.ctx, &DeviceTypeCreateRequest{Token: "plain"})
+	require.NoError(t, err)
+	plain, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: "plain", DeviceTypeToken: "plain"})
+	require.NoError(t, err)
+	req := facetFleetRequest("mixed", "k", "LONG", "3", plain.Token, e.dev.Token)
+	_, err = e.api.PlanFleetOperation(e.ctx, req)
+	requireFleetCode(t, err, CodeConfigurationValueType)
+	_, err = e.api.CreateFleetOperation(e.ctx, req, "creator")
+	requireFleetCode(t, err, CodeConfigurationValueType)
+	db := e.api.RDB.DB(e.ctx)
+	var n int64
+	require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", req.Token).Count(&n).Error)
+	require.Zero(t, n)
+	require.NoError(t, db.Model(&EntityAttribute{}).Where("attr_key = ?", "k").Count(&n).Error)
+	require.Zero(t, n)
+}
+
+func TestFacetBulkRefusesMixedConfigurationSizeBeforeReservation(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "k", "STRING")
+	_, err := e.api.SetDeviceProfileConfigurationDeclaration(e.ctx, "prof", []ConfigurationKey{
+		{Key: "k", ValueType: "STRING"}, {Key: "fill", ValueType: "STRING"},
+	})
+	require.NoError(t, err)
+	_, err = e.api.PublishDeviceProfile(e.ctx, "prof", nil, nil, "tester")
+	require.NoError(t, err)
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "fill", AttributeValueString, strings.Repeat("x", MaxConfigurationDocumentBytes-12))
+	_, err = e.api.CreateDeviceType(e.ctx, &DeviceTypeCreateRequest{Token: "plain"})
+	require.NoError(t, err)
+	plain, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: "plain", DeviceTypeToken: "plain"})
+	require.NoError(t, err)
+	req := facetFleetRequest("oversize", "k", "STRING", "more", plain.Token, e.dev.Token)
+	before := countRevisions(t, e.api, e.ctx)
+	_, err = e.api.PlanFleetOperation(e.ctx, req)
+	requireFleetCode(t, err, CodeConfigurationTooLarge)
+	_, err = e.api.CreateFleetOperation(e.ctx, req, "creator")
+	requireFleetCode(t, err, CodeConfigurationTooLarge)
+	require.Equal(t, before, countRevisions(t, e.api, e.ctx))
+	db := e.api.RDB.DB(e.ctx)
+	var n int64
+	require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", req.Token).Count(&n).Error)
+	require.Zero(t, n)
+	require.NoError(t, db.Model(&EntityAttribute{}).Where("attr_key = ?", "k").Count(&n).Error)
+	require.Zero(t, n)
 }
 
 func TestFacetBulkStillReadsIntentSealedBeforeAdmissionChecks(t *testing.T) {
@@ -392,7 +528,9 @@ func TestFacetBulkClaimLossRollsBackAttributeAndVerdict(t *testing.T) {
 func TestFacetBulkConfigurationRefusalRollsBackAndMembershipRecomputes(t *testing.T) {
 	p := facetFleetFixture(t)
 	declareFleetFacet(t, p, "k", "LONG")
-	e := startFacetFleet(t, p, facetFleetRequest("conflict", "k", "LONG", "3", p.dev.Token))
+	req := facetFleetRequest("conflict", "k", "LONG", "3", p.dev.Token)
+	seedLegacyFacetFleet(t, p, req, *req.FacetsSet, true)
+	e := startFacetFleet(t, p, req)
 	require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: CodeConfigurationValueType}, e.post(t))
 	_, exists := attrOf(t, e)
 	require.False(t, exists)
