@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -590,4 +591,53 @@ func TestFacetBulkPostRefusesDisabledGuardAndStaleLease(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
 	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+}
+
+// The configuration preview reads in batches: its query count does not grow with the number
+// of targets, and its verdict per device is the one the per-device preview gives. A refusal still
+// names the device, past many attribute-only and configured devices that pass. Ordinal 1 is the fixture's configured device.
+func TestFacetBulkConfigurationPreviewQueriesDoNotScaleWithTargets(t *testing.T) {
+	e := facetFleetFixture(t)
+	declareFleetFacet(t, e, "k", "STRING")
+	_, err := e.api.CreateDeviceType(e.ctx, &DeviceTypeCreateRequest{Token: "plain"})
+	require.NoError(t, err)
+	queries := func(devices int) (int, error) {
+		tokens := []string{e.dev.Token}
+		for i := range devices {
+			for _, typ := range []string{"sensor", "plain"} {
+				token := fmt.Sprintf("%s-%d-%d", typ, devices, i)
+				_, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: typ})
+				require.NoError(t, err)
+				tokens = append(tokens, token)
+			}
+		}
+		n, err := normalizeFleetRequest(facetFleetRequest(fmt.Sprintf("q%d", devices), "k", "STRING", "v", tokens...))
+		require.NoError(t, err)
+		plan, err := e.api.planNormalized(e.ctx, n)
+		require.NoError(t, err)
+		count := 0
+		name := fmt.Sprintf("test:count-preview-%d", devices)
+		db := e.api.RDB.DB(e.ctx)
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(name, func(*gorm.DB) { count++ }))
+		defer func() { require.NoError(t, db.Callback().Query().Remove(name)) }()
+		err = previewFleetFacetConfiguration(db, n.intent.(FleetFacetsSetIntent), plan.Lines)
+		return count, err
+	}
+	few, err := queries(1)
+	require.NoError(t, err)
+	many, err := queries(40)
+	require.NoError(t, err)
+	require.Equal(t, few, many, "the preview's queries must not grow with the target count")
+
+	// A configured device whose document would exceed the cap is still refused.
+	_, err = e.api.SetDeviceProfileConfigurationDeclaration(e.ctx, "prof", []ConfigurationKey{
+		{Key: "k", ValueType: "STRING"}, {Key: "fill", ValueType: "STRING"},
+	})
+	require.NoError(t, err)
+	_, err = e.api.PublishDeviceProfile(e.ctx, "prof", nil, nil, "tester")
+	require.NoError(t, err)
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "fill", AttributeValueString, strings.Repeat("x", MaxConfigurationDocumentBytes-12))
+	_, err = queries(2)
+	requireFleetCode(t, err, CodeConfigurationTooLarge)
+	require.ErrorContains(t, err, "device at ordinal 1:")
 }

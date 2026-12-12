@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -99,15 +101,83 @@ func fleetFacetsIntentFrom(raw string) (FleetFacetsSetIntent, error) {
 
 // previewFleetFacetConfiguration checks the proposed write against each resolved
 // device's active configuration and leaves attribute-only values as stored text.
+//
+// 🔴 IT READS IN BATCHES, NOT PER DEVICE. A bulk change may name up to the target ceiling of
+// devices, and a per-device preview costs a declaration walk (device, type, profile, version)
+// and a document read each: tens of thousands of sequential queries inside one request's
+// deadline. The declaration depends only on the device type, so it is resolved once per type;
+// a device whose declaration does not carry the key is attribute-only and needs nothing more;
+// the others' SHARED attributes are read a chunk of devices at a time. The verdict for each
+// device is the one previewConfigurationAttribute gives, and the first refused line in plan
+// order is the one reported.
 func previewFleetFacetConfiguration(db *gorm.DB, intent FleetFacetsSetIntent, lines []FleetPlanLine) error {
-	attr := EntityAttribute{EntityType: "device", Scope: string(AttributeScopeShared), AttrKey: intent.Key,
-		ValueType: intent.ValueType, Value: sql.NullString{String: intent.Value, Valid: true}}
+	if !configurationScopeEligible("device", string(AttributeScopeShared)) {
+		return nil
+	}
+	var ids []uint
 	for _, line := range lines {
-		if line.TargetId == nil {
+		if line.TargetId != nil {
+			ids = append(ids, *line.TargetId)
+		}
+	}
+	typeOf := make(map[uint]uint, len(ids))
+	for start := 0; start < len(ids); start += rdb.MaxLookupKeys {
+		var devs []Device
+		if err := db.Select("id", "device_type_id").Where("id IN ?", ids[start:min(start+rdb.MaxLookupKeys, len(ids))]).
+			Find(&devs).Error; err != nil {
+			return err
+		}
+		for _, d := range devs {
+			typeOf[d.ID] = d.DeviceTypeId
+		}
+	}
+	declarations := map[uint][]ConfigurationKey{}
+	var configured []uint
+	for _, id := range ids {
+		typeId, ok := typeOf[id]
+		if !ok {
+			// Resolved by the plan in this request; gone now. Posting reports it per line.
 			continue
 		}
-		attr.EntityId = *line.TargetId
-		err := previewConfigurationAttribute(db, &attr)
+		declared, seen := declarations[typeId]
+		if !seen {
+			var err error
+			if declared, _, err = activeConfigurationDeclarationOfType(db, typeId); err != nil {
+				return err
+			}
+			declarations[typeId] = declared
+		}
+		if slices.ContainsFunc(declared, func(k ConfigurationKey) bool { return k.Key == intent.Key }) {
+			configured = append(configured, id)
+		}
+	}
+	others := make(map[uint][]*EntityAttribute, len(configured))
+	for start := 0; start < len(configured); start += rdb.MaxLookupKeys {
+		var attrs []*EntityAttribute
+		if err := db.Where("entity_type = ? AND scope = ? AND attr_key <> ? AND entity_id IN ?", "device",
+			string(AttributeScopeShared), intent.Key, configured[start:min(start+rdb.MaxLookupKeys, len(configured))]).
+			Find(&attrs).Error; err != nil {
+			return err
+		}
+		for _, a := range attrs {
+			others[a.EntityId] = append(others[a.EntityId], a)
+		}
+	}
+	isConfigured := make(map[uint]bool, len(configured))
+	for _, id := range configured {
+		isConfigured[id] = true
+	}
+	for _, line := range lines {
+		if line.TargetId == nil || !isConfigured[*line.TargetId] {
+			continue
+		}
+		id := *line.TargetId
+		attr := &EntityAttribute{EntityType: "device", EntityId: id, Scope: string(AttributeScopeShared), AttrKey: intent.Key,
+			ValueType: intent.ValueType, Value: sql.NullString{String: intent.Value, Valid: true}}
+		doc, err := BuildConfigurationDocument(declarations[typeOf[id]], append(others[id], attr))
+		if err == nil {
+			err = validateConfigurationWrite(doc, intent.Key, true)
+		}
 		if err == nil {
 			continue
 		}
