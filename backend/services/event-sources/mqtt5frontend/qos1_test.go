@@ -450,6 +450,12 @@ func TestQoS1CannotAppendAcrossTenants(t *testing.T) {
 	srv, addr := qos1Listener(t, app, queue, qos1Auth{Tenant: qos1Tenant, TenantIncarnation: qos1Stamp, Pub: []string{other}})
 	require.NoError(t, srv.probeRoute(t.Context(), qos1Probe))
 	socket := qos1Connect(t, addr, packets.ConnackSuccess)
+	// Both charges must land in ONE accounting window: the counter resets whenever the Unix second
+	// advances, and a PUBACK plus a stream round trip separate the two publishes. Pin the window
+	// into the future so a second rollover between them cannot make the count read 1.
+	srv.mu.Lock()
+	srv.tenantBudgets[qos1Tenant].second = time.Now().Add(time.Minute).Unix()
+	srv.mu.Unlock()
 	qos1Publish(t, socket, 1, other, "wrong tenant")
 	qos1Ack(t, socket, 1, packets.PubackNotAuthorized)
 	info, err := js.StreamInfo(qos1Target(t, other).Stream)
