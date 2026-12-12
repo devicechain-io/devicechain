@@ -5,10 +5,12 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	emconfig "github.com/devicechain-io/dc-event-management/config"
 	emmodel "github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventenvelope"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/prometheus/client_golang/prometheus"
@@ -333,8 +335,20 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 		log.Warn().Msg(fmt.Sprintf("Dropping invalid event with no parseable tenant in subject %q", msg.Subject))
 		return
 	}
+	message, payload := "message could not be parsed", msg.Value
+	if errors.Is(err, eventenvelope.ErrTenant) {
+		// 🔴 AN ENVELOPE FOR ANOTHER TENANT IS NOT THIS TENANT'S TO KEEP. The report is
+		// published on the SUBJECT's tenant and becomes that tenant's failed-events record, so
+		// it carries none of the envelope: not its bytes (the other tenant's events) and not the
+		// error, which names the tenant the envelope claimed and is shown to the subject
+		// tenant's administrators. The refusal is still reported; the operator's detail is here.
+		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
+			Msg(fmt.Sprintf("Refusing an event envelope whose tenant is not its subject's (%q); payload not retained", msg.Subject))
+		message, payload, err = "event envelope refused: its tenant is not the subject's; payload not retained",
+			nil, eventenvelope.ErrTenant
+	}
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), eproc.Microservice.FunctionalArea,
-		"message could not be parsed", err, msg.Value)
+		message, err, payload)
 	// The bytes came from the resolved stream. Upstream authority is unknown.
 	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
