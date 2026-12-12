@@ -21,13 +21,15 @@ func TestFleetDriverListingRotatesTenantsAndFiltersProtocol(t *testing.T) {
 	for i := range 12 {
 		ctx := core.WithTenant(context.Background(), fmt.Sprintf("tenant%02d", i))
 		for j := range 12 {
-			op := FleetOperation{Token: fmt.Sprintf("op%02d", j), Dispatch: FleetDispatchRunning, DriverProtocol: 1}
+			op := FleetOperation{Token: fmt.Sprintf("op%02d", j), Dispatch: FleetDispatchRunning,
+				Kind: FleetKindConfigSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: 1}
 			require.NoError(t, e.api.RDB.DB(ctx).Create(&op).Error)
 			require.NoError(t, e.api.RDB.DB(ctx).Create(&FleetOperationRuntime{OperationId: int64(op.ID)}).Error)
 		}
 	}
 	for _, protocol := range []int32{2} {
-		op := FleetOperation{Token: fmt.Sprintf("newer%d", protocol), Dispatch: FleetDispatchRunning, DriverProtocol: protocol}
+		op := FleetOperation{Token: fmt.Sprintf("newer%d", protocol), Dispatch: FleetDispatchRunning,
+			Kind: FleetKindConfigSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: protocol}
 		require.NoError(t, e.api.RDB.DB(core.WithTenant(e.ctx, "aaa")).Create(&op).Error)
 	}
 	first, err := e.api.fleetDriverCandidates(e.ctx)

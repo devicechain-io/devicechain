@@ -30,19 +30,58 @@ type FleetOperationReadinessResolver struct {
 func (r *FleetOperationReadinessResolver) ProtocolVersion() int32 { return r.protocolVersion }
 func (r *FleetOperationReadinessResolver) Enforcement() string    { return r.enforcement }
 
-// ExecutableKinds is what the caller can run now: the kinds this build registers, while the database
+func (r *FleetOperationReadinessResolver) DriverProtocol() int32 {
+	return int32(ledger.SupportedDriverProtocol)
+}
+
+type FleetKindAvailabilityResolver struct {
+	availability model.FleetKindAvailability
+}
+
+func (r *FleetKindAvailabilityResolver) Kind() string {
+	return r.availability.Kind
+}
+
+func (r *FleetKindAvailabilityResolver) RequiredDriverProtocol() int32 {
+	return r.availability.RequiredDriverProtocol
+}
+
+func (r *FleetKindAvailabilityResolver) Available() bool {
+	return r.availability.Available
+}
+
+func (r *FleetOperationReadinessResolver) KindAvailability() []*FleetKindAvailabilityResolver {
+	kinds := r.kindAvailability()
+	out := make([]*FleetKindAvailabilityResolver, 0, len(kinds))
+	for _, kind := range kinds {
+		out = append(out, &FleetKindAvailabilityResolver{availability: kind})
+	}
+	return out
+}
+
+// ExecutableKinds is what the caller can run now: the kinds with an implemented driver, while the database
 // enforces the writer protocol and the caller's tenant has no orphaned attribute rows. Those are the
 // two conditions start and resume check. An orphan count that cannot be read answers no kinds here and
 // its error on orphanedAttributeRows, in the same response.
 func (r *FleetOperationReadinessResolver) ExecutableKinds() []string {
+	out := []string{}
+	for _, kind := range r.kindAvailability() {
+		if kind.Available {
+			out = append(out, kind.Kind)
+		}
+	}
+	return out
+}
+
+func (r *FleetOperationReadinessResolver) kindAvailability() []model.FleetKindAvailability {
 	if r.enforcement != "ENFORCED" {
-		return []string{}
+		return model.FleetOperationKindAvailability(nil)
 	}
 	r.once.Do(func() { r.orphanRows, r.orphanErr = r.orphans() })
 	if r.orphanErr != nil || r.orphanRows != 0 {
-		return []string{}
+		return model.FleetOperationKindAvailability(nil)
 	}
-	return r.executableKinds
+	return model.FleetOperationKindAvailability(r.executableKinds)
 }
 
 // OrphanedAttributeRows is read at its own field so a count that cannot be read becomes a null

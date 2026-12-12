@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -62,7 +61,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		var lines []FleetOperationLine
 		query := tx.Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
 		if repair {
-			query = query.Where("operation_id IN (?)", fleetMaintenanceProtocol(tx.Model(&FleetOperation{}).Select("id")))
+			query = query.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
 		}
 		if err := query.Scopes(fleetLineLockOrder).Limit(fleetMaintenanceChunk).Find(&lines).Error; err != nil {
 			return err
@@ -92,7 +91,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 			{Name: "id"}, {Name: "tenant_id"}, {Name: "operation_id"}, {Name: "resolution_id"},
 		}}).Where("id IN ? AND redacted_at IS NULL", ids)
 		if repair {
-			update = update.Where("operation_id IN (?)", fleetMaintenanceProtocol(tx.Model(&FleetOperation{}).Select("id")))
+			update = update.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
 		}
 		if err := update.Updates(changes).Error; err != nil {
 			return err
@@ -146,10 +145,6 @@ func fleetMaintenanceNow(tx *gorm.DB) (time.Time, error) {
 	return now, err
 }
 
-func fleetMaintenanceProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("driver_protocol >= ? AND driver_protocol <= ?", 1, ledger.SupportedDriverProtocol)
-}
-
 // RepairFleetErasure covers deletes by previous-minor pods. The correlated
 // NOT EXISTS is an anti-join, including the tenant and soft-deletion predicate;
 // a nullable target_id is an unresolved input, not a deleted device.
@@ -185,7 +180,7 @@ func (api *Api) RepairFleetErasure(ctx context.Context) error {
 	lines := q("FleetOperationLine")
 	devices := db.Model(&Device{}).Select("1").Where(q("Device") + ".id = " + lines + ".target_id").
 		Where(q("Device") + ".tenant_id = " + lines + ".tenant_id")
-	ops := fleetMaintenanceProtocol(db.Model(&FleetOperation{}).Select("1")).
+	ops := fleetDrivableScope(db.Model(&FleetOperation{}).Select("1")).
 		Where(q("FleetOperation") + ".id = " + lines + ".operation_id").Where(q("FleetOperation") + ".tenant_id = " + lines + ".tenant_id")
 	window := db.Where("target_id > ?", after)
 	next := int64(0) // the cursor after a finished window: the window's last device, or the start again

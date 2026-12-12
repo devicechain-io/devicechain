@@ -3,7 +3,36 @@
 
 package model
 
-import "github.com/devicechain-io/dc-microservice/ledger"
+import (
+	"slices"
+
+	"github.com/devicechain-io/dc-microservice/ledger"
+)
+
+const (
+	FleetKindFacetsSet         = "facets.set"
+	FleetKindDevicesSetEnabled = "devices.setEnabled"
+	FleetKindGroupsMembership  = "groups.membership"
+)
+
+// FleetKindAvailability describes explicit-device execution on the answering build.
+type FleetKindAvailability struct {
+	Kind                   string
+	RequiredDriverProtocol int32
+	Available              bool
+}
+
+// FleetOperationKindAvailability includes planned kinds even while their drivers are dormant.
+func FleetOperationKindAvailability(executable []string) []FleetKindAvailability {
+	kinds := []string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership}
+	out := make([]FleetKindAvailability, 0, len(kinds))
+	for _, kind := range kinds {
+		protocol := fleetRequiredProtocol(kind, fleetTargetKindDeviceList)
+		available := fleetCanDrive(kind, protocol, fleetTargetKindDeviceList) && slices.Contains(executable, kind)
+		out = append(out, FleetKindAvailability{kind, int32(protocol), available})
+	}
+	return out
+}
 
 // fleetKind is a kind this area's engine posts.
 type fleetKind string
