@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,7 +184,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 			return err
 		}
 		return match(prior)
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +249,7 @@ type DelegatedAlarmReceipt struct {
 // receipts before anything leaves the model. Receipts are the caller's own submissions in
 // their current membership, so a receipt itself stays listed and counted; what it may
 // still say about each target is decided now, not at submit.
-func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delegatedAlarmCaller, rows []DelegatedAlarmProposal) ([]DelegatedAlarmReceipt, error) {
+func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delegatedAlarmCaller, rows []DelegatedAlarmProposal, within *gorm.DB) ([]DelegatedAlarmReceipt, error) {
 	stored := make([]delegatedAlarmTerms, len(rows))
 	var tokens []string
 	for i, row := range rows {
@@ -268,7 +269,7 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 	}
 	slices.Sort(tokens)
 	tokens = slices.Compact(tokens)
-	visible, err := api.visibleDelegatedAlarmTargets(ctx, caller, tokens, nil)
+	visible, err := api.visibleDelegatedAlarmTargets(ctx, caller, tokens, within)
 	if err != nil {
 		return nil, err
 	}
@@ -309,14 +310,14 @@ func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, tok
 	if err != nil {
 		return nil, err
 	}
-	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, []DelegatedAlarmProposal{*row})
+	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, []DelegatedAlarmProposal{*row}, nil)
 	if err != nil {
 		return nil, err
 	}
 	return &out[0], nil
 }
 
-// ListDelegatedAlarmProposals uses the same scope for the count and the page. Target
+// ListDelegatedAlarmProposals uses one snapshot for count, page and visibility. Target
 // visibility narrows each receipt's terms and never removes a receipt, so the count and
 // the page agree without a second visibility pass over the count.
 func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string, page rdb.Pagination) ([]DelegatedAlarmReceipt, rdb.SearchResultsPagination, error) {
@@ -324,12 +325,19 @@ func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}
-	db, pagination := api.RDB.ListOfDB(api.delegatedAlarmLedger(ctx, caller), &DelegatedAlarmProposal{}, caller.filterLedger, page)
-	var rows []DelegatedAlarmProposal
-	if err := db.Find(&rows).Error; err != nil {
-		return nil, rdb.SearchResultsPagination{}, err
-	}
-	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, rows)
+	var out []DelegatedAlarmReceipt
+	var pagination rdb.SearchResultsPagination
+	err = delegatedAlarmSnapshot(api.delegatedAlarmLedger(ctx, caller), func(tx *gorm.DB) error {
+		db, stats := api.RDB.ListOfDB(tx, &DelegatedAlarmProposal{}, caller.filterLedger, page)
+		var rows []DelegatedAlarmProposal
+		if err := db.Find(&rows).Error; err != nil {
+			return err
+		}
+		pagination = stats
+		var err error
+		out, err = api.delegatedAlarmVisibleReceipts(ctx, caller, rows, tx)
+		return err
+	})
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}

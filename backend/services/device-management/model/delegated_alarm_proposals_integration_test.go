@@ -196,6 +196,13 @@ func TestDelegatedAlarmSubmitKeepsOneVisibilitySnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, preview.Terms.Targets, 1)
 
+	// Give submit just one connection. The concurrent transfer uses a separate
+	// pool, so it can commit while submit still holds the counter locks.
+	pool, err := r.api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	writer := r
+	writer.api = NewApi(newPostgresRdbManager(t))
 	queries := r.api.RDB.Database.Callback().Query()
 	const hook = "test:delegated_alarm_transfer"
 	alarmReads := 0
@@ -206,16 +213,18 @@ func TestDelegatedAlarmSubmitKeepsOneVisibilitySnapshot(t *testing.T) {
 		alarmReads++
 		if alarmReads == 2 {
 			// Submit reads the alarm before taking the budget lock and again under it.
-			// Move the device through a separate connection before the locked device lookup.
-			removed, err := r.api.RemoveEntityRelationship(r.operator, "acme-pump-to-acme")
+			// Ownership must already have been read with the locked alarm.
+			removed, err := writer.api.RemoveEntityRelationship(writer.operator, "acme-pump-to-acme")
 			require.NoError(t, err)
 			require.True(t, removed)
-			r.assign(t, "acme-pump", "globex")
+			writer.assign(t, "acme-pump", "globex")
 		}
 	}))
 	t.Cleanup(func() { _ = queries.Remove(hook) })
 
-	submitted, err := r.api.SubmitDelegatedAlarmACK(ctx, req, "transfer", preview.Digest)
+	submitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	submitted, err := r.api.SubmitDelegatedAlarmACK(submitCtx, req, "transfer", preview.Digest)
 	require.NoError(t, err, "locked submit lost the ownership visible when its snapshot began")
 	require.Equal(t, 2, alarmReads)
 	require.NotNil(t, submitted)

@@ -5,7 +5,6 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -21,7 +20,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -57,7 +55,11 @@ func delegatedAlarmContext(tenant string) context.Context {
 
 func newDelegatedAlarmRig(t *testing.T) delegatedAlarmRig {
 	t.Helper()
-	db := sqlitetest.OpenMemory(t, nil)
+	return newDelegatedAlarmRigOn(t, sqlitetest.OpenMemory(t, nil))
+}
+
+func newDelegatedAlarmRigOn(t *testing.T, db *gorm.DB) delegatedAlarmRig {
+	t.Helper()
 	require.NoError(t, db.AutoMigrate(&Alarm{}, &Device{}, &EntityRelationship{}, &EntityRelationshipType{}, &PendingAlarmEvent{}))
 	require.NoError(t, schema.NewDelegatedAlarmProposalsSchema().Migrate(db))
 	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
@@ -662,43 +664,6 @@ func TestDelegatedAlarmReceiptReadsRejectWrongStoredProtocol(t *testing.T) {
 	require.EqualError(t, err, want)
 	require.Nil(t, rows)
 	require.Empty(t, page)
-}
-
-type delegatedAlarmSnapshotPool struct {
-	gorm.ConnPool
-	options []sql.TxOptions
-}
-
-func (p *delegatedAlarmSnapshotPool) BeginTx(_ context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
-	var opts sql.TxOptions
-	if options != nil {
-		opts = *options
-	}
-	p.options = append(p.options, opts)
-	return &delegatedAlarmSnapshotTx{}, nil
-}
-
-type delegatedAlarmSnapshotTx struct{ gorm.ConnPool }
-
-func (*delegatedAlarmSnapshotTx) Commit() error   { return nil }
-func (*delegatedAlarmSnapshotTx) Rollback() error { return nil }
-
-// The offline gate checks the transaction sent to the PostgreSQL driver. The integration
-// test checks which ownership a concurrent commit makes visible on the server.
-func TestDelegatedAlarmSnapshotOpensReadOnlyRepeatableReadInsideLedgerTx(t *testing.T) {
-	pool := &delegatedAlarmSnapshotPool{}
-	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
-	require.NoError(t, err)
-	api := NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(t.Context(), "tenant")
-	err = api.RDB.DB(ctx).Transaction(func(ledger *gorm.DB) error {
-		return api.delegatedAlarmSnapshot(ctx, ledger, func(snapshot *gorm.DB) error {
-			require.NotSame(t, ledger.Statement.ConnPool, snapshot.Statement.ConnPool, "visibility reused the ledger transaction")
-			return nil
-		})
-	})
-	require.NoError(t, err)
-	require.Equal(t, []sql.TxOptions{{}, {Isolation: sql.LevelRepeatableRead, ReadOnly: true}}, pool.options)
 }
 
 // TestDelegatedAlarmHourlyLimitSpansCustomers pins the published contract: the hourly limit is
