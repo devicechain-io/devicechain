@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -338,6 +339,92 @@ func TestPostgresMembershipAddRacingAnInvitationPassword(t *testing.T) {
 			require.False(t, has)
 		})
 	}
+}
+
+func TestPostgresInvitationPasswordWaitsForAnOperatorMembershipGrant(t *testing.T) {
+	t.Setenv("DC_IT_PGHOST", "127.0.0.1")
+	e := newMfaPgEnv(t)
+	const email, tenant = "new@example.com", "initech"
+	s, code, _ := inviteTwoTenants(t, e, email)
+	ctx, cancel := context.WithCancel(t.Context())
+	var workers sync.WaitGroup
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer func() {
+		cancel()
+		release()
+		workers.Wait()
+	}()
+	tier, err := e.store.TenantTierByToken(ctx, "silver")
+	require.NoError(t, err)
+	require.NoError(t, e.store.CreateTenant(ctx, &iam.Tenant{Token: tenant, Enabled: true, TierID: tier.ID, PurgeState: iam.PurgeActive}))
+
+	// Park the operator immediately before its INSERT, while its transaction
+	// should still hold the lock. Record the backend so we can identify the blocker.
+	parked := make(chan int, 1)
+	const hook = "test:park_operator_membership_insert"
+	require.NoError(t, e.db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
+		mem, ok := tx.Statement.Dest.(*iam.Membership)
+		if !ok || mem.TenantId != tenant || tx.Error != nil {
+			return
+		}
+		var pid int
+		err := tx.Statement.ConnPool.QueryRowContext(tx.Statement.Context, "SELECT pg_backend_pid()").Scan(&pid)
+		if err != nil {
+			tx.AddError(err)
+			return
+		}
+		parked <- pid
+		<-proceed
+	}))
+	t.Cleanup(func() { e.db.Callback().Create().Remove(hook) })
+	granted := make(chan error, 1)
+	workers.Go(func() {
+		_, err := s.AddMembership(ctx, email, tenant, nil)
+		granted <- err
+	})
+	var grantPID int
+	select {
+	case grantPID = <-parked:
+	case err := <-granted:
+		t.Fatalf("operator grant returned before reaching the insert barrier: %v", err)
+	}
+
+	accepted := make(chan error, 1)
+	workers.Go(func() {
+		password := "password-chosen-through-invitation"
+		_, err := e.m.AcceptInvitation(ctx, code, &password, nil)
+		accepted <- err
+	})
+	// Wait for PostgreSQL to report the dependency, or for the redemption to
+	// return while the insert is still parked. No elapsed time decides the order.
+	for {
+		select {
+		case err := <-accepted:
+			t.Fatalf("redemption returned while the operator grant was parked: %v", err)
+		default:
+		}
+		var blocked bool
+		require.NoError(t, e.db.WithContext(ctx).Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+				AND query LIKE '%iam_identities%FOR UPDATE%'
+				AND ? = ANY(pg_blocking_pids(pid))
+		)`, grantPID).Scan(&blocked).Error)
+		if blocked {
+			break
+		}
+	}
+
+	release()
+	require.NoError(t, <-granted)
+	require.ErrorIs(t, <-accepted, admin.ErrInvalidInvitation)
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	require.Empty(t, id.PasswordHash, "the refused redemption must leave the identity without a password")
+	membership, err := e.store.MembershipByIdentityTenant(ctx, id.ID, tenant)
+	require.NoError(t, err)
+	require.True(t, membership.Enabled)
 }
 
 // waitForOneLockWaiter returns once exactly one backend in this database is waiting on a lock.

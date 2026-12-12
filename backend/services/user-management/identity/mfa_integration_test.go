@@ -128,6 +128,13 @@ func (e *mfaPgEnv) member(t *testing.T, email, password string) {
 	}))
 }
 
+func TestMfaPgBeginEnrollmentRefusesRevocationAfterPasswordCheck(t *testing.T) {
+	t.Setenv("DC_IT_PGHOST", "127.0.0.1")
+	e := newMfaPgEnv(t)
+	e.member(t, "pat@example.com", "pw-1")
+	checkEnrollmentRevocation(t, e.m, e.db)
+}
+
 // enroll enrols a TOTP factor through the public API and returns its seed and recovery codes. The
 // proving code's step is then the factor's last accepted one.
 func (e *mfaPgEnv) enroll(t *testing.T, email, password string) ([]byte, []string) {
