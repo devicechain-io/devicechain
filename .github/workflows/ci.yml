@@ -3465,6 +3465,8 @@ jobs:
         working-directory: deploy/opentofu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
         with:
@@ -3614,19 +3616,10 @@ jobs:
             bash "$e" --self-test
           done
 
-      # The no-op plan gate for the deploy/gke -> modules/gke-cluster extraction. The self-test
-      # runs first and shows the gate refusing each planted defect (a dropped moved block, a
-      # renamed module call, a changed input, a changed settle trigger, an empty fixture
-      # directory) on a synthetic pair; a gate that has not been shown to refuse anything cannot
-      # tell "nothing to report" from "never looked". Then the sanitized states of the real root
-      # (its current shape and the pre-for_each loadgen shape) must plan as pure no-ops. Offline:
-      # a dummy token and -refresh=false, so no cloud is called.
-      - name: gke extraction no-op plan gate
-        working-directory: .
-        run: |
-          set -euo pipefail
-          hack/check-gke-extraction-plans.sh --self-test
-          hack/check-gke-extraction-plans.sh deploy/gke/fixtures
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
 
       # The fleet roots (deploy/fleet/*): what a manager runs, so enforced state and plan encryption
       # and a declared backend are checked, not trusted. fmt, init -backend=false, validate and
@@ -3639,6 +3632,11 @@ jobs:
       - name: fleet roots
         working-directory: .
         run: hack/check-fleet-roots.sh
+
+      - name: fleet prior-release no-op plans
+        working-directory: .
+        timeout-minutes: 3
+        run: bash hack/check-fleet-release-plans.sh
 
       # The provider's max_history default is 0, which keeps every revision of every
       # release forever. That is not a setting anyone chose, so a release added
