@@ -1,61 +1,252 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package frontend_test
+package frontend
 
 import (
+	"fmt"
+	"io"
+	"net"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-event-sources/mqtt5frontend"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/eclipse/paho.golang/packets"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
-// A listener whose broker login may not hear session kicks must not serve: the broker answers the
-// subscription's confirming round trip regardless and reports the refusal on the side, so a
-// listener that took the confirmation at its word would admit sessions that a device-management
-// pod revoking through the broker kick alone could never end.
-func TestAListenerThatCannotHearKicksDoesNotServe(t *testing.T) {
-	const instance = "inst-1"
-	grant, err := natsauth.MQTT5FrontendPermissions(instance, false)
+func controlBroker(t *testing.T, deny ...string) *natsserver.Server {
+	t.Helper()
+	grant, err := natsauth.MQTT5FrontendPermissions(qos1Instance, false)
 	require.NoError(t, err)
-	kicks := messaging.SessionKickSubject(instance)
-	for _, withKicks := range []bool{false, true} {
-		allow := grant.Subscribe.Allow
-		if !withKicks {
-			allow = slices.DeleteFunc(slices.Clone(allow), func(s string) bool { return s == kicks })
-		}
-		broker, err := natsserver.NewServer(&natsserver.Options{
-			Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(),
-			Users: []*natsserver.User{{Username: natsauth.MQTT5FrontendUser, Password: "listener", Permissions: &natsserver.Permissions{
+	allow := slices.DeleteFunc(grant.Subscribe.Allow, func(s string) bool { return slices.Contains(deny, s) })
+	broker, err := natsserver.NewServer(&natsserver.Options{
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(),
+		Users: []*natsserver.User{
+			{Username: "test-admin", Password: "admin"},
+			{Username: natsauth.MQTT5FrontendUser, Password: "listener", Permissions: &natsserver.Permissions{
 				Publish:   &natsserver.SubjectPermission{Allow: grant.Publish.Allow},
 				Subscribe: &natsserver.SubjectPermission{Allow: allow},
-			}}},
+			}},
+		},
+	})
+	require.NoError(t, err)
+	go broker.Start()
+	t.Cleanup(broker.WaitForShutdown)
+	t.Cleanup(broker.Shutdown)
+	require.True(t, broker.ReadyForConnections(5*time.Second))
+	admin, err := nats.Connect(broker.ClientURL(), nats.UserInfo("test-admin", "admin"))
+	require.NoError(t, err)
+	defer admin.Close()
+	js, err := admin.JetStream()
+	require.NoError(t, err)
+	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName(qos1Instance), TTL: 30 * time.Second})
+	require.NoError(t, err)
+	return broker
+}
+
+func controlListener(t *testing.T, urls string) *Server {
+	t.Helper()
+	nc, err := nats.Connect(urls, nats.UserInfo(natsauth.MQTT5FrontendUser, "listener"),
+		nats.DontRandomize(), nats.CustomInboxPrefix(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	cfg := DefaultConfig()
+	cfg.Instance = qos1Instance
+	srv, err := New(cfg, nc, qos1Auth{Tenant: qos1Tenant})
+	require.NoError(t, err)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestSessionControlGrants(t *testing.T) {
+	kick := messaging.SessionKickSubject(qos1Instance)
+	control := messaging.MQTT5ControlSubject(qos1Instance, "*")
+	for name, deny := range map[string][]string{
+		"kick": {kick}, "control": {control}, "both": {kick, control}, "full": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := controlListener(t, controlBroker(t, deny...).ClientURL())
+			sub, err := srv.ServeSessionControl()
+			if len(deny) != 0 {
+				require.ErrorIs(t, err, nats.ErrPermissionViolation)
+				require.Nil(t, sub)
+				require.Zero(t, srv.nc.NumSubscriptions(), "both subscriptions must be unwound before returning")
+				require.ErrorIs(t, srv.CheckRoute(t.Context(), qos1Probe), nats.ErrPermissionViolation)
+				require.False(t, srv.RouteReady())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, srv.nc.NumSubscriptions())
+			require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+			require.True(t, srv.RouteReady())
+
+			// A different member, another instance and a publish refusal on the
+			// actual subject must all leave the listener alone.
+			for _, subject := range []string{sub.Subject + "x", messaging.SessionKickSubject(qos1Instance + "x")} {
+				srv.nc.ErrorHandler()(srv.nc, nil, subscriptionDenied(subject))
+			}
+			srv.nc.ErrorHandler()(srv.nc, nil, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, sub.Subject))
+			require.True(t, srv.RouteReady())
 		})
-		require.NoError(t, err)
-		go broker.Start()
-		t.Cleanup(broker.WaitForShutdown)
-		t.Cleanup(broker.Shutdown)
-		require.True(t, broker.ReadyForConnections(5*time.Second))
-		nc, err := nats.Connect(broker.ClientURL(), nats.UserInfo(natsauth.MQTT5FrontendUser, "listener"),
-			nats.CustomInboxPrefix(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)))
-		require.NoError(t, err)
-		t.Cleanup(nc.Close)
-		cfg := frontend.DefaultConfig()
-		cfg.Instance = instance
-		srv, err := frontend.New(cfg, nc, managedTransportAuth{})
-		require.NoError(t, err)
-		t.Cleanup(srv.Close)
-		_, err = srv.ServeSessionControl()
-		if withKicks {
-			require.NoError(t, err, "the full grant starts session control")
-		} else {
-			require.ErrorIs(t, err, nats.ErrPermissionViolation, "a login without the kick grant must not start")
+	}
+}
+
+func subscriptionDenied(subject string) error {
+	return fmt.Errorf("%w: Permissions Violation for Subscription to %q", nats.ErrPermissionViolation, subject)
+}
+
+func TestSessionControlDelayedDenial(t *testing.T) {
+	control := messaging.MQTT5ControlSubject(qos1Instance, "")
+	srv := controlListener(t, controlBroker(t, control+"*").ClientURL())
+	nc := srv.nc
+	// Park the actual async dispatcher ahead of the SUB -ERR. Neither the
+	// subscription flushes nor a later unrelated -ERR can unblock it.
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if strings.Contains(err.Error(), "block.dispatcher") {
+			close(entered)
+			<-release
 		}
+	})
+	require.NoError(t, nc.Publish("block.dispatcher", nil))
+	require.NoError(t, nc.Flush())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dispatcher did not receive the publish refusal")
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := srv.ServeSessionControl()
+		result <- err
+	}()
+	require.Eventually(t, func() bool {
+		return strings.Contains(nc.LastError().Error(), control)
+	}, 5*time.Second, time.Millisecond)
+	require.NoError(t, nc.Publish("later.error", nil))
+	require.NoError(t, nc.Flush())
+	require.ErrorContains(t, nc.LastError(), "later.error")
+	select {
+	case err := <-result:
+		t.Fatalf("startup returned before the queued denial: %v", err)
+	default:
+	}
+	resume()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, nats.ErrPermissionViolation)
+		require.ErrorContains(t, err, control)
+		require.Zero(t, nc.NumSubscriptions())
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup did not observe the queued denial")
+	}
+}
+
+func TestControlDeniedOnReconnect(t *testing.T) {
+	first := controlBroker(t)
+	second := controlBroker(t, messaging.MQTT5ControlSubject(qos1Instance, "*"))
+	srv := controlListener(t, first.ClientURL()+","+second.ClientURL())
+	nc := srv.nc
+	events := make(chan error, 4)
+	nc.SetErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
+		if sub == nil {
+			events <- err
+		}
+	})
+	control, err := srv.ServeSessionControl()
+	require.NoError(t, err)
+	require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	addr := ln.Addr().String()
+	socket := qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackSuccess, 0)
+
+	first.Shutdown()
+	nextError := func(want string) {
+		t.Helper()
+		select {
+		case err := <-events:
+			require.ErrorIs(t, err, nats.ErrPermissionViolation)
+			require.ErrorContains(t, err, want)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no nil-subscription callback for %s", want)
+		}
+	}
+	nextError(control.Subject)
+	require.True(t, nc.IsConnected())
+	require.Nil(t, srv.leaseUntil.Load())
+	require.False(t, srv.RouteReady())
+	_, err = socket.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+
+	// Force LastError and the chained handler past the denial.
+	require.NoError(t, nc.Publish("unrelated.error", nil))
+	require.NoError(t, nc.Flush())
+	nextError("unrelated.error")
+	require.ErrorContains(t, nc.LastError(), "unrelated.error")
+	before := nc.Stats().OutMsgs
+	require.ErrorIs(t, srv.renewServingLease(t.Context()), nats.ErrPermissionViolation)
+	require.Equal(t, before, nc.Stats().OutMsgs, "renewal must stop before contacting JetStream")
+	require.ErrorIs(t, srv.probeRoute(t.Context(), qos1Probe), nats.ErrPermissionViolation)
+	require.False(t, srv.RouteReady())
+	qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackServerUnavailable, 0)
+}
+
+// Interpose a denial between a real JetStream operation committing and the
+// renewing goroutine receiving its result.
+type denyDuringRenewal struct {
+	nats.JetStreamContext
+	after     string
+	deny      func()
+	published []string
+}
+
+func (j *denyDuringRenewal) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	msg, err := j.JetStreamContext.GetLastMsg(stream, subject, opts...)
+	if j.after == "lookup" {
+		j.deny()
+	}
+	return msg, err
+}
+
+func (j *denyDuringRenewal) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	j.published = append(j.published, subject)
+	ack, err := j.JetStreamContext.Publish(subject, data, opts...)
+	if subject == j.after {
+		j.deny()
+	}
+	return ack, err
+}
+
+func TestControlDeniedDuringRenewal(t *testing.T) {
+	for writes, stage := range []string{"lookup", "owner", "member"} {
+		t.Run(stage, func(t *testing.T) {
+			srv := controlListener(t, controlBroker(t).ClientURL())
+			control, err := srv.ServeSessionControl()
+			require.NoError(t, err)
+			require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+			require.True(t, srv.RouteReady())
+			owner := messaging.MQTT5OwnerSubject(qos1Instance)
+			member := messaging.MQTT5MemberSubject(qos1Instance, srv.member)
+			js := &denyDuringRenewal{JetStreamContext: srv.js, after: []string{"lookup", owner, member}[writes], deny: func() {
+				srv.nc.ErrorHandler()(srv.nc, nil, subscriptionDenied(control.Subject))
+				require.Nil(t, srv.leaseUntil.Load(), "denial itself must immediately drop the lease")
+			}}
+			srv.js = js
+			require.ErrorIs(t, srv.renewServingLease(t.Context()), nats.ErrPermissionViolation)
+			require.Len(t, js.published, writes)
+			require.Nil(t, srv.leaseUntil.Load(), "late renewal must not reinstall the lease")
+			require.False(t, srv.RouteReady())
+		})
 	}
 }
