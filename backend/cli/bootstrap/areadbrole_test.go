@@ -20,7 +20,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // The catalog's one area with a database login of its own is automation, which only the full profile
@@ -1050,5 +1052,37 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	}
 	if got := restartAreasOnNewLogins(ctx, c, remint, gens, failed); got != failed {
 		t.Fatalf("with no Deployment the failure became %v", got)
+	}
+}
+
+func TestALockLostBetweenFailedReleaseRestartPatchesStopsTheNextPatch(t *testing.T) {
+	ctx := t.Context()
+	leases := fake.NewClientset()
+	claim, err := AcquireClaim(ctx, leases, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, claim)
+	first, second := "automation", "device-management"
+	st := &State{Claim: claim, mintedAreaLogins: map[string]bool{first: true, second: true}}
+	st.Instance = "prod"
+	ns := InstanceNamespace(st.Instance)
+	c := fake.NewClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: first, Namespace: ns}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: second, Namespace: ns}},
+	)
+	var patched []string
+	c.PrependReactor("patch", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		patched = append(patched, action.(clienttesting.PatchAction).GetName())
+		if len(patched) == 1 {
+			stealLease(t, leases, testClaimNS, "another-operator")
+		}
+		return false, nil, nil
+	})
+
+	failed := errors.New("helm: pre-upgrade hooks failed")
+	err = restartAreasOnNewLogins(ctx, c, st, map[string]string{first: "new", second: "new"}, failed)
+	if !errors.Is(err, failed) || !errors.Is(err, ErrClaimLost) || !slices.Equal(patched, []string{first}) {
+		t.Fatalf("restart patches %v, err %v; want only %s patched and both Helm failure and Lease loss reported", patched, err, first)
 	}
 }
