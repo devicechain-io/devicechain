@@ -13,7 +13,7 @@ import (
 
 const (
 	// defaultSecretCacheTTL bounds how stale a cached credential can be. The outbound-connectors
-	// service resolves an httpCall/connector SecretRef per dispatch; a short cache spares the store
+	// service resolves an httpCall SecretRef per dispatch; a short cache spares the store
 	// a decrypt on every event in a burst without holding a credential long after a Rotate. There is
 	// no cross-service Rotate signal (the secret is rotated in this service's own store, or a future
 	// authoring surface), so a short TTL — not invalidation — bounds staleness. Kept off any replay
@@ -28,8 +28,8 @@ const (
 )
 
 // SecretResolver resolves an ADR-059 secret handle to its cleartext credential for an outbound send,
-// with a short bounded in-process cache. It is the ONLY place cleartext is materialized in this
-// service, and it is SERVER-INTERNAL: the value is returned to the executor to present as a request
+// with a short bounded in-process cache. Connector destinations use model.Api.ResolveConnectorSecret
+// instead. This is SERVER-INTERNAL: the value is returned to the executor to present as a request
 // header and is never logged, never surfaced on the API, and never written to the wire beyond the
 // authenticated outbound call itself (the ADR-059 red line). A resolve failure is returned to the
 // caller, which fails the action CLOSED (never sends unauthenticated when a handle was specified).
@@ -71,7 +71,7 @@ func NewSecretResolver(store secrets.SecretStore) *SecretResolver {
 // Resolve returns the cleartext credential for a tenant-scoped secret handle. It serves a fresh
 // cache entry directly; otherwise it resolves through the store (envelope-decrypt), caches the
 // result under the TTL, and returns it. The handle is a tenant-scoped ADR-059 ref Name; an
-// instance-scoped credential is not addressable here (an httpCall/connector secret is a tenant's
+// instance-scoped credential is not addressable here (an httpCall secret is a tenant's
 // own). A store error (including secrets.ErrSecretNotFound) is returned unwrapped so the caller can
 // distinguish "no such secret" from a transient failure and fail closed either way.
 func (r *SecretResolver) Resolve(ctx context.Context, tenant, handle string) (string, error) {

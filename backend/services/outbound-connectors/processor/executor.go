@@ -354,7 +354,7 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 	// the parent connector's immutable id (rename-safe), matching the write path.
 	var secret string
 	resolveCtx, cancelResolve := context.WithTimeout(ctx, secretResolveTimeout)
-	resolved, err := e.secrets.Resolve(resolveCtx, req.Tenant, model.ConnectorSecretName(version.ConnectorID))
+	resolved, err := e.connectors.ResolveConnectorSecret(resolveCtx, version)
 	cancelResolve()
 	switch {
 	case errors.Is(err, secrets.ErrSecretNotFound):
