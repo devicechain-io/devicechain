@@ -446,9 +446,8 @@ func deviceStateQuery(db *gorm.DB) *gorm.DB {
 // available to writers and reconciliation but out of live lookups and page counts.
 // A first disconnect has presence_time even though it has no last_activity_time.
 func reportedDeviceStates(db *gorm.DB) *gorm.DB {
-	const reported = "scope_anchors_at IS NULL OR last_activity_time IS NOT NULL OR " +
-		"presence_time IS NOT NULL OR source <> '' OR external_id <> ''"
-	return deviceStateQuery(db.Where(reported))
+	return deviceStateQuery(db.Where("scope_anchors_at IS NULL OR last_activity_time IS NOT NULL OR " +
+		"presence_time IS NOT NULL OR source <> '' OR external_id <> ''"))
 }
 
 // Get device states by originating device token.
