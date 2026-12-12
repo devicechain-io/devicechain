@@ -20,20 +20,38 @@ type fleetServerAppliedLine struct {
 
 func (fleetServerAppliedLine) TableName() string { return "fleet_operation_lines" }
 
-// NewFleetServerAppliedSchema expands the verdict vocabulary. Both DDL statements
-// share a transaction so a failed attempt leaves the previous constraint in place.
+const (
+	fleetServerAppliedCheck     = "chk_fleet_operation_lines_settlement"
+	fleetServerAppliedCheckExpr = "settlement IS NULL OR (posting = 'POSTED' AND settlement IN ('CONFIRMED','FAILED','SUPERSEDED','AMBIGUOUS','RESOLVED_CONFIRMED','RESOLVED_FAILED','SERVER_APPLIED'))"
+)
+
+// NewFleetServerAppliedSchema expands the verdict vocabulary.
+//
+// On PostgreSQL the swap is one ALTER that drops the old check and adds the new one NOT VALID,
+// so no moment is left without a check and the ACCESS EXCLUSIVE lock it takes covers no scan.
+// The scan is the VALIDATE that follows, in its own transaction, under SHARE UPDATE EXCLUSIVE:
+// journal reads and line writes carry on while it reads a large retained journal. Every row
+// already satisfies the wider check, and new rows are checked from the swap on. Both
+// statements are re-runnable, and a validated check is stored exactly as one added validated.
 func NewFleetServerAppliedSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270216000000",
 		Migrate: func(db *gorm.DB) error {
-			return db.Transaction(func(tx *gorm.DB) error {
-				const check = "chk_fleet_operation_lines_settlement"
-				snapshot := &fleetServerAppliedLine{}
-				if err := tx.Migrator().DropConstraint(snapshot, check); err != nil {
-					return err
-				}
-				return tx.Migrator().CreateConstraint(snapshot, check)
-			})
+			if db.Dialector.Name() != "postgres" {
+				return db.Transaction(func(tx *gorm.DB) error {
+					snapshot := &fleetServerAppliedLine{}
+					if err := tx.Migrator().DropConstraint(snapshot, fleetServerAppliedCheck); err != nil {
+						return err
+					}
+					return tx.Migrator().CreateConstraint(snapshot, fleetServerAppliedCheck)
+				})
+			}
+			const table = `"device-management".fleet_operation_lines`
+			if err := db.Exec(`ALTER TABLE ` + table + ` DROP CONSTRAINT IF EXISTS ` + fleetServerAppliedCheck +
+				`, ADD CONSTRAINT ` + fleetServerAppliedCheck + ` CHECK (` + fleetServerAppliedCheckExpr + `) NOT VALID`).Error; err != nil {
+				return err
+			}
+			return db.Exec(`ALTER TABLE ` + table + ` VALIDATE CONSTRAINT ` + fleetServerAppliedCheck).Error
 		},
 		Rollback: func(*gorm.DB) error {
 			return errors.New("server-applied verdicts cannot be removed during a rolling upgrade")
