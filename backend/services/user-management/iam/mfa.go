@@ -78,7 +78,7 @@ var (
 	// enrolment, replacing the recovery codes, disabling the factor) for an identity whose session
 	// epoch rotated (sign out everywhere, a password reset) or that was disabled after the
 	// caller's sign-in was checked. Nothing changes and the epoch it rotated to is kept.
-	ErrMfaSessionEnded = errors.New("the sign-in confirming the enrolment has ended")
+	ErrMfaSessionEnded = errors.New("the sign-in making this second-factor change has ended")
 	// ErrMfaSourceKey: an attempt carried no source key to charge.
 	ErrMfaSourceKey = errors.New("a second-factor attempt needs a source key")
 )

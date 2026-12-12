@@ -26,6 +26,11 @@ func TestMfaSelfServiceWritesRefuseASignInThatEnded(t *testing.T) {
 		"identity disabled": func(t *testing.T, s *Store, live *Identity) {
 			require.NoError(t, s.SetIdentityEnabled(context.Background(), live, false))
 		},
+		// SetIdentityEnabled also rotates the epoch; this one leaves it, so the enabled
+		// condition is checked on its own.
+		"identity disabled, epoch unchanged": func(t *testing.T, s *Store, live *Identity) {
+			require.NoError(t, s.sys(context.Background()).Model(live).Update("enabled", false).Error)
+		},
 	}
 	for endName, end := range ends {
 		t.Run(endName, func(t *testing.T) {
