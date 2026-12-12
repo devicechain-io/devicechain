@@ -69,3 +69,44 @@ func TestValidateSingleTargetShape(t *testing.T) {
 		}
 	}
 }
+
+// A digest supplied on one side only adds metadata: identical explicit members stay the same target.
+func TestCompareMemberDigestSuppliedOnOneSide(t *testing.T) {
+	approved := intentTerms()
+	approved.Scope.Target.Members = devices(int(approved.Scope.Count))
+	approved.Scope.Target.MemberDigest = ""
+	requested := approved
+	requested.Scope.Target.MemberDigest = "sha256:ee"
+	for name, pair := range map[string][2]Terms{"added": {approved, requested}, "dropped": {requested, approved}} {
+		if got := Compare(pair[0], pair[1]); got != ledger.PolicySame {
+			t.Errorf("%s: Compare = %s, want same", name, got)
+		}
+	}
+}
+
+// When the approval deadline falls inside the cooling-off, no self-approval can count, so a
+// changed confirmation does not block reuse.
+func TestCompareChangedConfirmationInsideCoolingOff(t *testing.T) {
+	approved := intentTerms()
+	approved.Approvers.SelfRule = SelfSoleAdminCoolingOff
+	approved.Expiry.ApproveBy = approved.Expiry.RequestedAt.Add(30 * time.Minute)
+	requested := approved
+	requested.Scope.Count, requested.Scope.MaxDevices, requested.Bounds.MaxLinesPerOperation = 40, 40, 40
+	if err := Validate(requested); err != nil {
+		t.Fatalf("requested terms must be valid: %v", err)
+	}
+	if got := Compare(approved, requested); got != ledger.PolicyNarrower {
+		t.Errorf("Compare = %s, want narrower", got)
+	}
+}
+
+// Core caps one approval's life, so spans beyond the cap compare as the same life.
+func TestCompareStepApprovalLifeAboveTheCap(t *testing.T) {
+	approved := stepTerms()
+	approved.Expiry.ExpiresAt = approved.Expiry.ApproveBy.Add(60 * time.Minute)
+	requested := approved
+	requested.Expiry.ExpiresAt = requested.Expiry.ApproveBy.Add(45 * time.Minute)
+	if got := Compare(approved, requested); got != ledger.PolicyNarrower {
+		t.Errorf("Compare = %s, want narrower", got)
+	}
+}
