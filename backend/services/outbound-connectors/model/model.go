@@ -63,9 +63,9 @@ func (Connector) DefaultOrder() string {
 // integer, so it embeds TenantScoped (for isolation) but NOT TokenReference.
 //
 // A version snapshots {type, config} only, NOT the credential: the secret is keyed by
-// the parent connector's immutable id (ConnectorSecretRef), so rotating a credential
-// applies across every version without republishing, and dispatch resolves the live
-// secret for whichever version it runs. The publish timestamp is the row's CreatedAt.
+// the parent connector's immutable id (ConnectorSecretRef). Rotation takes effect
+// without republishing only while the credential destination still matches the
+// draft. The publish timestamp is the row's CreatedAt.
 type ConnectorVersion struct {
 	gorm.Model
 	rdb.TenantScoped
