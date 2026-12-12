@@ -140,10 +140,13 @@ func (m *Manager) BeginTotpEnrollment(ctx context.Context, identityToken, passwo
 	if err != nil {
 		return nil, err
 	}
-	factor, err := m.iam.BeginMfaEnrollment(ctx, m.secrets, id.ID, seed)
+	factor, err := m.iam.BeginMfaEnrollmentFor(ctx, m.secrets, id, seed)
 	if err != nil {
-		if errors.Is(err, iam.ErrMfaAlreadyEnrolled) {
+		switch {
+		case errors.Is(err, iam.ErrMfaAlreadyEnrolled):
 			return nil, ErrMfaAlreadyEnrolled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return nil, sessionRefusal(errSessionEnded)
 		}
 		return nil, err
 	}
@@ -245,9 +248,12 @@ func (m *Manager) RegenerateRecoveryCodes(ctx context.Context, identityToken, pa
 	if err != nil {
 		return nil, err
 	}
-	if err := m.iam.ReplaceMfaRecoveryCodes(ctx, id.ID, digests); err != nil {
-		if errors.Is(err, iam.ErrMfaFactorNotFound) {
+	if err := m.iam.ReplaceMfaRecoveryCodes(ctx, id, digests); err != nil {
+		switch {
+		case errors.Is(err, iam.ErrMfaFactorNotFound):
 			return nil, ErrMfaNotEnabled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return nil, sessionRefusal(errSessionEnded)
 		}
 		return nil, err
 	}
@@ -267,8 +273,11 @@ func (m *Manager) DisableTotp(ctx context.Context, identityToken, password, code
 		return err
 	}
 	if err := m.iam.DisableMfa(ctx, m.secrets, id); err != nil {
-		if errors.Is(err, iam.ErrMfaFactorNotFound) {
+		switch {
+		case errors.Is(err, iam.ErrMfaFactorNotFound):
 			return ErrMfaNotEnabled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return sessionRefusal(errSessionEnded)
 		}
 		return err
 	}
