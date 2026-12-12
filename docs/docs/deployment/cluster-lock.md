@@ -150,15 +150,18 @@ and then edits the CRD's status:
 
 - `list`, `get` and `update` on `instances.core.devicechain.io` (version `v1`),
   cluster-wide;
-- `get` on the ConfigMap `dc-instance-storage-snapshot`, plus `get`, `create` and `update`
-  on the ConfigMap `dc-instance-storage-checkpoint`, both in `dc-k8s-system`;
-- `patch` on `customresourcedefinitions/status` for `instances.core.devicechain.io`;
+- `get` on the ConfigMap `dc-instance-storage-snapshot` and `get` and `update` on the
+  ConfigMap `dc-instance-storage-checkpoint`, both in `dc-k8s-system`;
+- `create` on ConfigMaps in the `dc-k8s-system` namespace;
+- `get` on the CRD `instances.core.devicechain.io` and `patch` on its
+  `customresourcedefinitions/status` subresource;
 - `get` on the `kube-system` namespace, whose UID identifies the cluster.
 
-Once it holds the lock, it checks each of these with a self-subject access review before it
-changes anything else, and
-names the one that is missing instead of stopping partway through. A cluster-admin
-account already has all of them.
+After taking the lock and reading the CRD and checkpoint, the command uses self-subject
+access reviews before rewriting Instances if `status.storedVersions` still includes
+`v1beta1`. The reviews cover the Instance, ConfigMap and CRD status permissions above.
+The command reads `kube-system` directly to obtain the cluster UID. A cluster-admin
+account already has these permissions.
 
 ## Reclaiming a lock whose run is gone {#reclaim}
 

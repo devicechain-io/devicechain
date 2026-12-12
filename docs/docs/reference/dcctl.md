@@ -2944,12 +2944,14 @@ Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored 
 
 Start or resume the cluster-wide Instance storage rewrite.
 
-dcctl install switches new Instance writes to v1 storage. This command then rewrites every
-Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
-only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
-verified control-plane snapshot receipt the install required, and holds the cluster lock
-while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
-have completed.
+Run dcctl instances rewrite-storage --kube-context \<context> after dcctl install switches
+an existing CRD to v1 storage. The command uses the verified control-plane snapshot
+receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
+fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
+interrupted rewrite.
+
+A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
+checkpoint written by dcctl install already provides that proof.
 
 ```
 dcctl instances rewrite-storage [flags]
@@ -2959,7 +2961,7 @@ dcctl instances rewrite-storage [flags]
 
 ```
   -h, --help                  help for rewrite-storage
-      --kube-context string   Kubeconfig context of the cluster to rewrite
+      --kube-context string   Kubeconfig context of the cluster to rewrite (required)
 ```
 
 ### SEE ALSO

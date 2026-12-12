@@ -20,7 +20,7 @@
 //     guess about the shape of English; the gate is what turns a wrong guess into
 //     a build failure rather than a mangled sentence nobody reads closely.
 
-// A record number, including the compact multi-number form "-013/044".
+// A record number, including the compact form with slash-separated numbers.
 const NUMBER = String.raw`ADR-\d+(?:/\d+)*`;
 
 // Roadmap coordinates that ride along with a number: "§6", "S5c′", "G4", "P2",
@@ -55,11 +55,9 @@ const WEAK_COORDS = [
 ];
 
 // ANCHOR 1 — trailing a record number, however the two are separated. A newline,
-// a slash and a comma all count: the corpus has "— the ADR-043\n# decision 3
-// enqueue gate", "(ADR-061 G2 / SD-5)" and "(ADR-037 / ADR-057, slice 7c)", and a
-// same-line-space-only rule orphans the coordinate half of every one of them.
-// Widening the separator stays safe because the alternation only fires when a
-// coordinate actually follows — "(ADR-012, a device thing)" matches nothing.
+// a slash and a comma can each separate a record number from its coordinate.
+// Matching only same-line spaces would leave the coordinate behind. The wider
+// separator still requires a coordinate, so ordinary prose after a comma stays.
 const COORD_TAIL = String.raw`(?:[ \t\n]*[/,][ \t\n]*|[ \t\n]+)(?:`
   + [...COORDS, ...WEAK_COORDS].join('|') + String.raw`)`;
 
@@ -79,13 +77,13 @@ export function hasCitation(text) {
 
 // A sentinel standing in for a removed citation, so the cleanup rules below can
 // see WHERE the removal happened. Markers rather than one clever regex are what
-// make the article fix possible: "not an ADR-042 token" has to become "not a
-// token", and only the removal site knows which article is now wrong.
+// make the article fix possible. If removing a citation leaves "an token", the
+// marker locates the article that needs to become "a".
 const MARK = '\u0001';
 
 // Words that cannot end a parenthetical. One left dangling on any of these lost
-// its object to the strip — "(§4, re-homed by ADR-065)" collapses to "(re-homed
-// by)" — so the whole aside goes rather than being propped up.
+// its object to the strip. For example, removing the citation can leave
+// "(re-homed by)". Drop the whole aside in that case.
 const DANGLING = 'by|via|per|see|under|and|or|in|of|from|to|with|at|for|the|a|an';
 
 function article(nextWord, capitalized) {
@@ -95,8 +93,8 @@ function article(nextWord, capitalized) {
 
 /**
  * Rewrite one comment block's text. `text` may span lines: a citation can break
- * across two comment lines ("ADR-053 §5 /\nADR-045"), and a line-oriented pass
- * mangles both halves. When a strip consumes a newline the block comes back with
+ * across two comment lines, leaving fragments behind in a line-oriented pass.
+ * When a strip consumes a newline the block comes back with
  * fewer lines than it went in with, which is correct — the sentence rejoined.
  */
 export function sanitizeText(text) {
@@ -148,8 +146,7 @@ export function sanitizeText(text) {
   // pulling it up produces "null when!ok".
   s = s.replace(/\n[ \t]*([.,;:])[ \t]*/g, '$1\n');
 
-  // Leading whitespace a removal left at the head of a line — "# (ADR-038) the
-  // console applies …" loses the aside and keeps the space that followed it.
+  // Removing a citation at the start of a line can leave leading whitespace.
   s = s.replace(/\n[ \t]+/g, '\n');
 
   // Punctuation left floating by a removal.
@@ -158,7 +155,7 @@ export function sanitizeText(text) {
   s = s.replace(/,[ \t]*\./g, '.');
   s = s.replace(/[ \t]{2,}/g, ' ');
 
-  // A block that opened on its citation — "# (ADR-033). Identities, …".
+  // Removing a citation at the start of a block can leave punctuation behind.
   // Spaces and punctuation only, never a newline: several schemas open with a
   // bare "#" above the title as a box rule, and eating it leaves half a box.
   s = s.replace(/^[ \t.,;:/—–-]+/, '');

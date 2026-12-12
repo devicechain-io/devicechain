@@ -154,15 +154,18 @@ modifica el estado de la CRD:
 
 - `list`, `get` y `update` sobre `instances.core.devicechain.io` (versión `v1`), en todo el
   clúster;
-- `get` sobre el ConfigMap `dc-instance-storage-snapshot`, y `get`, `create` y `update` sobre
-  el ConfigMap `dc-instance-storage-checkpoint`, ambos en `dc-k8s-system`;
-- `patch` sobre `customresourcedefinitions/status` de `instances.core.devicechain.io`;
+- `get` sobre el ConfigMap `dc-instance-storage-snapshot` y `get` y `update` sobre el
+  ConfigMap `dc-instance-storage-checkpoint`, ambos en `dc-k8s-system`;
+- `create` sobre los ConfigMaps del espacio de nombres `dc-k8s-system`;
+- `get` sobre el CRD `instances.core.devicechain.io` y `patch` sobre su subrecurso
+  `customresourcedefinitions/status`;
 - `get` sobre el namespace `kube-system`, cuyo UID identifica el clúster.
 
-Una vez que tiene el bloqueo, comprueba cada uno con una revisión de sus propios permisos antes
-de modificar nada más, y
-nombra el que falta en lugar de detenerse a medio camino. Una cuenta con cluster-admin ya los
-tiene todos.
+Tras adquirir el bloqueo y leer el CRD y el punto de control, el comando revisa sus propios
+permisos antes de reescribir las instancias si `status.storedVersions` aún incluye `v1beta1`.
+Estas revisiones abarcan los permisos indicados para las instancias, los ConfigMaps y el estado
+del CRD. El comando lee directamente `kube-system` para obtener el UID del clúster. Una cuenta
+con `cluster-admin` ya tiene estos permisos.
 
 ## Reclamar un bloqueo cuya ejecución ya no está {#reclaim}
 
