@@ -361,9 +361,10 @@ func TestSnapshotPlannerTransactions(t *testing.T) {
 	}
 }
 
-func TestSnapshotPlanKeepsProtocolOneCeiling(t *testing.T) {
-	require.Equal(t, ledger.DriverProtocol(1), ledger.SupportedDriverProtocol)
+func TestSnapshotPlanRequiresProtocolTwoAndStaysDormant(t *testing.T) {
+	require.Equal(t, ledger.DriverProtocol(2), ledger.SupportedDriverProtocol)
 	require.Equal(t, ledger.DriverProtocol(2), ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true}))
+	require.False(t, fleetCanDrive(FleetKindConfigSet, 2, fleetTargetKindSnapshot))
 }
 
 func TestSnapshotPlanPostingFences(t *testing.T) {

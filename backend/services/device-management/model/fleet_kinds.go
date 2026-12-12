@@ -39,11 +39,12 @@ type fleetKind string
 
 func (k fleetKind) Name() string { return string(k) }
 
-// Device-management is the only area that registers a kind: config.set is posted by the driver,
-// settled by the reconciler and the deadline pass, and reversed by a reversal, all in this area.
+// Device-management registers the kinds it posts. Only config.set waits for device reports.
 // A registration refused here is a wiring defect, so the process does not start with it.
 func init() {
-	if err := ledger.Register(fleetKind(FleetKindConfigSet)); err != nil {
-		panic(err)
+	for _, kind := range []fleetKind{FleetKindConfigSet, FleetKindFacetsSet} {
+		if err := ledger.Register(kind); err != nil {
+			panic(err)
+		}
 	}
 }

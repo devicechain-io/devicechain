@@ -1,0 +1,373 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func declareFleetFacet(t *testing.T, e *postEnv, key, valueType string) {
+	t.Helper()
+	_, err := e.api.SetFacetKey(e.ctx, &FacetKeySetRequest{MemberType: "device", Key: key, ValueType: valueType})
+	require.NoError(t, err)
+}
+
+func facetFleetRequest(token, key, valueType, value string, devices ...string) *FleetOperationCreateRequest {
+	return &FleetOperationCreateRequest{Token: token, Name: token, Kind: FleetKindFacetsSet, DeviceTokens: devices,
+		FacetsSet: &FleetFacetsSetIntent{Key: key, ValueType: valueType, Value: value}}
+}
+
+func facetFleetFixture(t *testing.T) *postEnv {
+	t.Helper()
+	e := postFixture(t, "config", false)
+	require.NoError(t, e.api.RDB.DB(core.WithSystemContext(e.ctx)).AutoMigrate(&FacetKey{}))
+	return e
+}
+
+func startFacetFleet(t *testing.T, e *postEnv, req *FleetOperationCreateRequest) *postEnv {
+	t.Helper()
+	op, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
+	require.NoError(t, err)
+	op, err = e.api.StartFleetOperation(e.ctx, req.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	var line FleetOperationLine
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", op.ID).Order("ordinal").First(&line).Error)
+	out := *e
+	out.op, out.line, out.lease.Epoch = op, line, op.ExecutionEpoch
+	return &out
+}
+
+func TestFacetBulkPlanSealsTypedIntentAndReplaysBeforeResolution(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "score", "LONG")
+	req := facetFleetRequest("f", " score ", "LONG", "03", " d1 ", "d1", "other1")
+	plan, err := api.PlanFleetOperation(ctx, req)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"key":"score","valueType":"LONG","value":"3"}`, plan.Intent)
+	require.Equal(t, 1, plan.Admitted)
+	require.Equal(t, 1, plan.Refused)
+	require.Equal(t, []FleetPlanRefusal{{Ordinal: 2, Token: "other1", Code: FleetLineTargetNotFound}}, plan.Refusals)
+	canonical := facetFleetRequest("f", "score", "LONG", "3", "d1", "other1")
+	same, err := api.PlanFleetOperation(ctx, canonical)
+	require.NoError(t, err)
+	require.Equal(t, plan.RequestDigest, same.RequestDigest)
+	require.Equal(t, plan.ContractDigest, same.ContractDigest)
+	op, err := api.CreateFleetOperation(ctx, req, "creator")
+	require.NoError(t, err)
+	require.Equal(t, int32(2), op.DriverProtocol)
+	require.Equal(t, plan.ContractDigest, op.ContractDigest)
+	require.NoError(t, db.Where("attr_key = ?", "score").Delete(&FacetKey{}).Error)
+	require.NoError(t, db.Where("token = ?", "d1").Delete(&Device{}).Error)
+	replayed, err := api.CreateFleetOperation(ctx, canonical, "creator")
+	require.NoError(t, err)
+	require.Equal(t, op.ID, replayed.ID)
+	canonical.FacetsSet.Value = "4"
+	_, err = api.CreateFleetOperation(ctx, canonical, "creator")
+	requireFleetCode(t, err, FleetCodeConflict)
+}
+
+func TestFacetBulkPlanRefusesInvalidOrForeignDeclaration(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "score", "STRING")
+	declareFleetFacet(t, &postEnv{api: api, ctx: core.WithTenant(ctx, "other")}, "foreign", "STRING")
+	require.NoError(t, api.RDB.DB(ctx).Create(&FacetKey{MemberType: "device", Key: "system", ValueType: "STRING", Source: string(FacetSourceSystem)}).Error)
+	for _, tc := range []struct {
+		name, key, valueType, value, code string
+		wrongArm                          bool
+	}{
+		{"absent", "absent", "STRING", "x", FleetLineFacetUndeclared, false},
+		{"foreign", "foreign", "STRING", "x", FleetLineFacetUndeclared, false},
+		{"system", "system", "STRING", "x", FleetLineFacetNotWritable, false},
+		{"mismatch", "score", "LONG", "3", FleetLineFacetTypeChanged, false},
+		{"blank", "score", "STRING", "  ", FleetCodeInvalidRequest, false},
+		{"invalid type", "score", "UNKNOWN", "x", FleetCodeInvalidRequest, false},
+		{"invalid JSON", "score", "JSON", "{", FleetCodeInvalidRequest, false},
+		{"wrong arm", "score", "STRING", "x", FleetCodeInvalidRequest, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := facetFleetRequest("f", tc.key, tc.valueType, tc.value, "d1")
+			if tc.wrongArm {
+				req.ConfigSet = setReq("f", "d1").ConfigSet
+			}
+			_, err := api.PlanFleetOperation(ctx, req)
+			requireFleetCode(t, err, tc.code)
+		})
+	}
+}
+
+func TestFacetBulkCreateRefusesMissingActivation(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "f", "STRING")
+	req := facetFleetRequest("f", "f", "STRING", "yes", "d1")
+	_, err := api.PlanFleetOperation(ctx, req)
+	require.NoError(t, err, "planning has no effect and can run before activation")
+	_, err = api.CreateFleetOperation(ctx, req, "creator")
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	restore := OpenFleetActivationForTest(func(*gorm.DB) error { return nil })
+	defer restore()
+	prev := fleetKindExecutable
+	fleetKindExecutable = func(kind string) bool { return kind != FleetKindFacetsSet }
+	_, err = api.CreateFleetOperation(ctx, req, "creator")
+	fleetKindExecutable = prev
+	requireFleetCode(t, err, FleetCodeKindNotExecutable)
+
+	const hook = "test:facet-orphan-probe-fails"
+	query := api.RDB.Database.Callback().Query()
+	require.NoError(t, query.Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "entity_attributes" {
+			_ = tx.AddError(errors.New("orphan check unavailable"))
+		}
+	}))
+	_, err = api.CreateFleetOperation(ctx, req, "creator")
+	requireFleetCode(t, err, FleetCodeActivationUnverified)
+	require.NoError(t, query.Remove(hook))
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Create(&AttributeGeneration{DeviceId: 9_999_998, Scope: "SHARED", AttrKey: "f", Generation: 1}).Error)
+	_, err = api.CreateFleetOperation(ctx, req, "creator")
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	var n int64
+	require.NoError(t, db.Model(&FleetOperation{}).Count(&n).Error)
+	require.Zero(t, n)
+}
+
+func TestFacetBulkPostCommitsOneSharedEffectAndTerminalEvidence(t *testing.T) {
+	legacy := facetFleetFixture(t)
+	require.Equal(t, FleetPosted, legacy.post(t).Outcome)
+	require.True(t, legacy.reload(t).PostedRevision.Valid)
+	declareFleetFacet(t, legacy, "score", "LONG")
+	e := startFacetFleet(t, legacy, facetFleetRequest("f", "score", "LONG", "03", legacy.dev.Token))
+	db := e.api.RDB.DB(e.ctx)
+	_, oldCandidates, oldDrive, err := prevReleaseFleetSelections(db, e.op.Token, time.Now())
+	require.NoError(t, err)
+	require.Empty(t, oldCandidates)
+	require.Empty(t, oldDrive)
+	capture := &captureAttr{}
+	e.api.DeviceAttributePublisher = capture
+	controlObservationTables(t, e.api, e.ctx)
+	require.NoError(t, e.api.FlushControlObservations(e.ctx))
+	held := plantHold(t, e.api, e.ctx, ControlScopeDevice, controlDeviceScopeRef(e.dev.ID), "principal:holder", pointsAll)
+	settled := bulkMetrics.settled.WithLabelValues(string(ledger.SettlementServerApplied), bulkChangeNoBasis)
+	before := testutil.ToFloat64(settled)
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	require.Equal(t, FleetPostLostRace, e.post(t).Outcome)
+	require.Equal(t, before+1, testutil.ToFloat64(settled))
+	require.Len(t, capture.events, 1)
+	require.Equal(t, "score", capture.events[0].AttrKey)
+	require.Equal(t, 1, queuedObservations(e.api))
+	require.Contains(t, observedOn(t, e.api, e.ctx, ControlPathFleet), "WOULD_REFUSE/MANUAL/"+held.Token+"=1")
+
+	var attr EntityAttribute
+	require.NoError(t, db.Where("entity_type = ? AND entity_id = ? AND scope = ? AND attr_key = ?", "device", e.dev.ID, "SHARED", "score").First(&attr).Error)
+	require.Equal(t, "3", attr.Value.String)
+	require.Equal(t, "LONG", attr.ValueType)
+	var head AttributeGeneration
+	require.NoError(t, db.Where("device_id = ? AND scope = ? AND attr_key = ?", e.dev.ID, "SHARED", "score").First(&head).Error)
+	stamp, stamped := head.Origin()
+	require.True(t, stamped)
+	require.Equal(t, control.Stamp{Class: control.ClassManual, Writer: control.WriterFleetOpPrefix + e.op.Token}, stamp)
+
+	line := e.reload(t)
+	require.Equal(t, string(ledger.SettlementServerApplied), line.Settlement.String)
+	require.True(t, line.SettledAt.Valid)
+	require.Equal(t, line.PostedAt.Time, line.SettledAt.Time)
+	require.False(t, line.PostedRevision.Valid, "the config operation's revision is unrelated")
+	require.False(t, line.SettleBy.Valid)
+	require.False(t, line.EvidenceRevision.Valid)
+	var prior, posted fleetValueImage
+	require.NoError(t, json.Unmarshal([]byte(line.Prior.String), &prior))
+	require.NoError(t, json.Unmarshal([]byte(line.PostedValue.String), &posted))
+	require.False(t, prior.Present)
+	require.Positive(t, head.Generation)
+	require.Equal(t, fleetValueImage{Present: true, ValueType: "LONG", Value: sptr("3"), Generation: head.Generation}, posted)
+	progress, err := e.api.FleetOperationProgressOf(e.ctx, e.op)
+	require.NoError(t, err)
+	require.Equal(t, &FleetOperationProgress{Posted: 1, ServerApplied: 1}, progress)
+	complete, err := e.api.FleetReportCaptureComplete(e.ctx, e.op)
+	require.NoError(t, err)
+	require.False(t, complete)
+	open, err := fleetEvidenceOpenCount(db, e.op)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, open, "only the legacy config line still holds evidence quota")
+	done, err := e.api.DriveFleetOperation(e.ctx, e.op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.True(t, done.Dispatched)
+	closed, err := e.api.FleetOperationByToken(e.ctx, e.op.Token)
+	require.NoError(t, err)
+	require.Equal(t, fleetEvidenceClosedText, closed.Evidence)
+	_, err = e.api.DeleteDevice(e.ctx, e.dev.Token)
+	require.NoError(t, err)
+	erased := e.reload(t)
+	require.True(t, erased.RedactedAt.Valid)
+	require.Equal(t, line.Settlement, erased.Settlement)
+	require.False(t, erased.Prior.Valid)
+	require.False(t, erased.PostedValue.Valid)
+	require.NoError(t, e.api.RetainFleetOperations(e.ctx, closed.ClosedAt.Time.Add(fleetClosedRetention+time.Hour)))
+	retained, err := e.api.FleetOperationByToken(e.ctx, e.op.Token)
+	require.NoError(t, err)
+	require.True(t, retained.LinesPurgedAt.Valid)
+}
+
+func TestFacetBulkPostRefusalsLeaveNoEffect(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantCode string
+		change         func(t *testing.T, e *postEnv)
+	}{
+		{"deleted", FleetLineFacetUndeclared, func(t *testing.T, e *postEnv) {
+			ok, err := e.api.DeleteFacetKey(e.ctx, "device", "score")
+			require.NoError(t, err)
+			require.True(t, ok)
+		}},
+		{"changed type", FleetLineFacetTypeChanged, func(t *testing.T, e *postEnv) {
+			declareFleetFacet(t, e, "score", "STRING")
+		}},
+		{"became system", FleetLineFacetNotWritable, func(t *testing.T, e *postEnv) {
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FacetKey{}).Where("attr_key = ?", "score").Update("source", string(FacetSourceSystem)).Error)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := facetFleetFixture(t)
+			declareFleetFacet(t, p, "score", "LONG")
+			e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+			tc.change(t, e)
+			capture := &captureAttr{}
+			e.api.DeviceAttributePublisher = capture
+			require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: tc.wantCode}, e.post(t))
+			require.Empty(t, capture.events)
+			line := e.reload(t)
+			require.Equal(t, FleetPostingRefused, line.Posting)
+			require.False(t, line.Settlement.Valid)
+			generation, _, err := attributeGeneration(e.api.RDB.DB(e.ctx), e.dev.ID, "SHARED", "score")
+			require.NoError(t, err)
+			require.Zero(t, generation)
+		})
+	}
+}
+
+func TestFacetBulkNoopDoesNotAdvanceOrPublishAndAbortCloses(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	db := p.api.RDB.DB(p.ctx)
+	_, err := p.api.SetEntityAttribute(p.ctx, &EntityAttributeSetRequest{
+		EntityType: "device", Entity: p.dev.Token, Scope: "SHARED", AttrKey: "score", ValueType: "LONG", Value: sptr("3"),
+	})
+	require.NoError(t, err)
+	e := startFacetFleet(t, p, facetFleetRequest("noop", "score", "LONG", "03", p.dev.Token))
+	capture := &captureAttr{}
+	p.api.DeviceAttributePublisher = capture
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: FleetLineFacetUnchanged}, e.post(t))
+	require.Equal(t, FleetPostLostRace, e.post(t).Outcome)
+	require.Empty(t, capture.events)
+	require.False(t, e.reload(t).Settlement.Valid)
+	gen, _, err := attributeGeneration(db, p.dev.ID, "SHARED", "score")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, gen)
+	_, err = e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	e = startFacetFleet(t, p, facetFleetRequest("change", "score", "LONG", "4", p.dev.Token))
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	aborted, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	require.Equal(t, fleetEvidenceClosedText, aborted.Evidence)
+	require.True(t, aborted.ClosedAt.Valid)
+}
+
+func TestFacetBulkClaimLossRollsBackAttributeAndVerdict(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	cancelFromInside(e, "claim")
+	t.Cleanup(func() { fleetPostHook = nil })
+	capture := &captureAttr{}
+	p.api.DeviceAttributePublisher = capture
+	require.Equal(t, FleetPostLostRace, e.post(t).Outcome)
+	require.Empty(t, capture.events)
+	line := e.reload(t)
+	require.Equal(t, FleetPostingPlanned, line.Posting)
+	require.False(t, line.Settlement.Valid)
+	gen, _, err := attributeGeneration(e.api.RDB.DB(e.ctx), p.dev.ID, "SHARED", "score")
+	require.NoError(t, err)
+	require.Zero(t, gen)
+}
+
+func TestFacetBulkConfigurationRefusalRollsBackAndMembershipRecomputes(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "k", "LONG")
+	e := startFacetFleet(t, p, facetFleetRequest("conflict", "k", "LONG", "3", p.dev.Token))
+	require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: CodeConfigurationValueType}, e.post(t))
+	_, exists := attrOf(t, e)
+	require.False(t, exists)
+	require.False(t, e.reload(t).Settlement.Valid)
+	_, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+
+	declareFleetFacet(t, p, "climate", "STRING")
+	group, version := publishAridGroup(t, p.api, p.ctx, "arid-devices")
+	require.NoError(t, p.api.RegisterGroupVersionForScoping(p.ctx, group.Token, version))
+	require.False(t, isMemberOf(t, p.api, p.ctx, "device", p.dev.ID, group.ID, version))
+	e = startFacetFleet(t, p, facetFleetRequest("group", "climate", "STRING", " arid ", p.dev.Token))
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	require.True(t, isMemberOf(t, p.api, p.ctx, "device", p.dev.ID, group.ID, version))
+}
+
+func TestFacetBulkTakesDeclarationLockBeforeDeviceTry(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	db := e.api.RDB.Database
+	db.Dialector = membershipPostgresDialect{db.Dialector}
+	var facetConn gorm.ConnPool
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:facet-bulk-lock", func(tx *gorm.DB) {
+		query := tx.Statement.SQL.String()
+		if query == "SELECT pg_advisory_xact_lock(?)" {
+			require.Equal(t, []any{facetImportLockID("acme", "device", "score")}, tx.Statement.Vars)
+			facetConn = tx.Statement.ConnPool
+		}
+		if strings.Contains(query, "pg_advisory_xact_lock") || strings.Contains(query, "set_config") {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT 1")
+			tx.Statement.Vars = nil
+		}
+	}))
+	orig := fleetTryDeviceLock
+	t.Cleanup(func() { fleetTryDeviceLock = orig })
+	stop := errors.New("stop after observing lock order")
+	fleetTryDeviceLock = func(_ context.Context, tx *gorm.DB, _ uint) (bool, error) {
+		require.NotNil(t, facetConn, "the device try-lock must come after locking the current declaration")
+		require.Equal(t, facetConn, tx.Statement.ConnPool)
+		return false, stop
+	}
+	_, err := e.api.PostFleetLine(e.ctx, e.op.ID, e.line.ID, e.lease)
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+}
+
+func TestFacetBulkPostRefusesDisabledGuardAndStaleLease(t *testing.T) {
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	restore := OpenFleetActivationForTest(func(*gorm.DB) error { return ErrFleetOperationNotActivated })
+	require.Equal(t, FleetPostNotActivated, e.post(t).Outcome)
+	restore()
+	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
+	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+}

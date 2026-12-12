@@ -92,7 +92,7 @@ func TestFleetOperationReadinessCountsOrphansOnce(t *testing.T) {
 // executableKinds answers what the caller can run now: the build's kinds only while the guard is
 // ENFORCED and the tenant's orphan count reads zero.
 func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
-	kinds := []string{model.FleetKindConfigSet}
+	kinds := []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}
 	for _, tc := range []struct {
 		name        string
 		enforcement string
@@ -103,12 +103,17 @@ func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
 		{"activated", "ENFORCED", 0, nil, kinds},
 		{"orphans remain", "ENFORCED", 2, nil, []string{}},
 		{"orphans unreadable", "ENFORCED", 0, errors.New("scan failed"), []string{}},
+		{"membership missing", "ENFORCED", 0, nil, []string{model.FleetKindConfigSet}},
 		{"not installed", "NOT_INSTALLED", 0, nil, []string{}},
 		{"disabled", "DISABLED", 0, nil, []string{}},
 		{"unreadable", "UNREADABLE", 0, nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &FleetOperationReadinessResolver{enforcement: tc.enforcement, executableKinds: kinds,
+			registered := kinds
+			if tc.name == "membership missing" {
+				registered = []string{model.FleetKindConfigSet}
+			}
+			r := &FleetOperationReadinessResolver{enforcement: tc.enforcement, executableKinds: registered,
 				orphans: func() (int64, error) { return tc.orphans, tc.err }}
 			require.Equal(t, tc.want, r.ExecutableKinds())
 		})
@@ -124,7 +129,7 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 	data, errs := execFleet(t, ctx, query, nil)
 	require.Empty(t, errs)
 	require.JSONEq(t, `{"bulkChangeReadiness":{
-		"protocolVersion":1,"driverProtocol":1,"enforcement":"UNREADABLE","executableKinds":[],"orphanedAttributeRows":0,
+		"protocolVersion":1,"driverProtocol":2,"enforcement":"UNREADABLE","executableKinds":[],"orphanedAttributeRows":0,
 		"kindAvailability":[
 			{"kind":"config.set","requiredDriverProtocol":1,"available":false},
 			{"kind":"devices.setEnabled","requiredDriverProtocol":2,"available":false},
@@ -140,9 +145,9 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 		orphans:         func() (int64, error) { return 0, nil },
 	}
 	require.EqualValues(t, 42, r.ProtocolVersion())
-	require.EqualValues(t, 1, r.DriverProtocol())
-	require.Equal(t, []string{model.FleetKindConfigSet}, r.ExecutableKinds())
+	require.EqualValues(t, 2, r.DriverProtocol())
+	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, r.ExecutableKinds())
 	for _, kind := range r.KindAvailability() {
-		require.Equal(t, kind.Kind() == model.FleetKindConfigSet, kind.Available(), kind.Kind())
+		require.Equal(t, kind.Kind() == model.FleetKindConfigSet || kind.Kind() == model.FleetKindFacetsSet, kind.Available(), kind.Kind())
 	}
 }

@@ -67,11 +67,12 @@ const (
 	SettlementAmbiguous         Settlement = "AMBIGUOUS"
 	SettlementResolvedConfirmed Settlement = "RESOLVED_CONFIRMED"
 	SettlementResolvedFailed    Settlement = "RESOLVED_FAILED"
+	SettlementServerApplied     Settlement = "SERVER_APPLIED"
 )
 
 func (v Settlement) Valid() bool {
 	switch v {
-	case SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed:
+	case SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed, SettlementServerApplied:
 		return true
 	default:
 		return false
@@ -95,6 +96,7 @@ var legalLineStates = map[lineState]bool{
 	{PostingPosted, SettlementAmbiguous}:         true,
 	{PostingPosted, SettlementResolvedConfirmed}: true,
 	{PostingPosted, SettlementResolvedFailed}:    true,
+	{PostingPosted, SettlementServerApplied}:     true,
 }
 
 // LegalLineState accepts only listed pairs; settlement is possible only on POSTED.
@@ -123,6 +125,7 @@ var settlementTransitions = map[[2]Settlement]bool{
 	{"", SettlementFailed}:                             true,
 	{"", SettlementSuperseded}:                         true,
 	{"", SettlementAmbiguous}:                          true,
+	{"", SettlementServerApplied}:                      true,
 	{SettlementAmbiguous, SettlementConfirmed}:         true,
 	{SettlementAmbiguous, SettlementFailed}:            true,
 	{SettlementAmbiguous, SettlementSuperseded}:        true,

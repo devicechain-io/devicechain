@@ -135,7 +135,7 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		if err := tx.First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !fleetOperationDrivable(&op) {
+		if !fleetUsesDeviceReports(&op) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
 		// Sample again after any wait. Event and resolution timestamps are

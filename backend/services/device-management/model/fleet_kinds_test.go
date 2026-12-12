@@ -20,7 +20,7 @@ func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 }
 
 func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
-	for _, kind := range FleetOperationKindAvailability([]string{FleetKindConfigSet, FleetKindFacetsSet}) {
-		require.Equal(t, kind.Kind == FleetKindConfigSet, kind.Available, kind.Kind)
+	for _, kind := range FleetOperationKindAvailability([]string{FleetKindConfigSet, FleetKindFacetsSet, FleetKindGroupsMembership}) {
+		require.Equal(t, kind.Kind == FleetKindConfigSet || kind.Kind == FleetKindFacetsSet, kind.Available, kind.Kind)
 	}
 }
