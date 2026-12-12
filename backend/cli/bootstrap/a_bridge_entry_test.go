@@ -1,0 +1,1117 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dcctl/operator"
+	"github.com/devicechain-io/dcctl/releasemanifest"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/release"
+	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+const bridgeTestProfile = "default"
+
+func bridgeTestCRD() *apiextensionsv1.CustomResourceDefinition {
+	crd := betaStorageCRD()
+	crd.ResourceVersion = "12"
+	crd.Generation = 2
+	crd.Spec.Versions[0].Storage, crd.Spec.Versions[1].Storage = true, false
+	crd.Status.StoredVersions = []string{"v1"}
+	return crd
+}
+
+func bridgeTestDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition, objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(crd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects = append(objects, &unstructured.Unstructured{Object: raw})
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		instanceGVR: "InstanceList", instanceV1Resource: "InstanceList",
+	}, objects...)
+}
+
+func bridgeTestInstance(t *testing.T, version string) *unstructured.Unstructured {
+	t.Helper()
+	inst := &dcv1beta1.Instance{
+		TypeMeta:   metav1.TypeMeta{APIVersion: instanceGVR.GroupVersion().String(), Kind: "Instance"},
+		ObjectMeta: metav1.ObjectMeta{Name: "i", UID: "live-instance", ResourceVersion: "13"},
+		Spec:       dcv1beta1.InstanceSpec{Profile: bridgeTestProfile, ImageVersion: version, ImageRegistry: DefaultImageRegistry},
+	}
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &unstructured.Unstructured{Object: raw}
+}
+
+func bridgeTestReceipt(ns string) *corev1.ConfigMap {
+	cm := storageSnapshotReceipt()
+	cm.Namespace = ns
+	cm.UID = "verified-snapshot"
+	return cm
+}
+
+func bridgeTestTyped(ns string, extras ...runtime.Object) *kubefake.Clientset {
+	typed := kubefake.NewClientset(append([]runtime.Object{
+		bridgeTestReceipt(ns),
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: identityNamespace, UID: "live-cluster"}},
+	}, extras...)...)
+	allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+	return typed
+}
+
+func addBridgeTestCheckpoint(t *testing.T, typed kubernetes.Interface, ns string, crd *apiextensionsv1.CustomResourceDefinition) {
+	t.Helper()
+	binding, err := storageRewriteBinding(t.Context(), typed, ns, crd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding["state"], binding["rewriteID"] = "complete", "rewrite-01"
+	if _, err := typed.CoreV1().ConfigMaps(ns).Create(t.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instanceStorageCheckpoint},
+		Data:       binding,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func bridgeTestPod(area, version, digest string) *corev1.Pod {
+	pod := skipAreaPod(area, area, DefaultImageRegistry+"/"+area+":"+version, corev1.PodRunning)
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: area, ImageID: "docker-pullable://" + DefaultImageRegistry + "/" + area + "@" + digest,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}
+	return pod
+}
+
+func stampBridgeTestReleases(t *testing.T, areas []string, target string) {
+	t.Helper()
+	digest := func(char string) string { return "sha256:" + strings.Repeat(char, 64) }
+	stamp := func(version, char string) string {
+		manifest := releasemanifest.Manifest{
+			Schema: releasemanifest.Schema, Release: version, Registry: DefaultImageRegistry,
+			Artifacts: []releasemanifest.Artifact{{Name: "chart", Kind: releasemanifest.KindChart, Repository: "charts/devicechain", Digest: digest(char)}},
+		}
+		for _, area := range areas {
+			manifest.Artifacts = append(manifest.Artifacts, releasemanifest.Artifact{
+				Name: area, Kind: releasemanifest.KindImage, Repository: area, Digest: digest(char),
+			})
+		}
+		value, err := releasemanifest.Encode(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	oldBridge, oldTarget, oldVersion := ApprovedBridgeRelease, DefaultReleaseManifest, DefaultImageVersion
+	t.Cleanup(func() {
+		ApprovedBridgeRelease, DefaultReleaseManifest, DefaultImageVersion = oldBridge, oldTarget, oldVersion
+	})
+	ApprovedBridgeRelease = "v1.18.1:" + stamp("v1.18.1", "a")
+	DefaultReleaseManifest, DefaultImageVersion = stamp(target, "b"), target
+}
+
+func bridgeEntryFixture(t *testing.T, declared string, crd *apiextensionsv1.CustomResourceDefinition,
+	extras ...runtime.Object,
+) (*dynamicfake.FakeDynamicClient, *kubefake.Clientset, *State, string, []string) {
+	t.Helper()
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	areas, err := functionalarea.ResolveProfileAreas(bridgeTestProfile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampBridgeTestReleases(t, areas, "v2.0.0")
+	st := &State{Instance: "i", InstanceUID: "live-instance", Profile: bridgeTestProfile,
+		ImageVersion: DefaultImageVersion, FromImageVersion: declared, ImageRegistry: DefaultImageRegistry}
+	for _, area := range areas {
+		extras = append(extras, bridgeTestPod(area, "v1.18.1", "sha256:"+strings.Repeat("a", 64)))
+	}
+	typed := bridgeTestTyped(ns, extras...)
+	addBridgeTestCheckpoint(t, typed, ns, crd)
+	cfg, _ := inMemoryHelm(t, &release.Release{
+		Name: helmReleaseNameFor("i"), Namespace: helmReleaseNamespace, Version: 7,
+		Info:   &release.Info{Status: release.StatusDeployed},
+		Chart:  &chart.Chart{Metadata: &chart.Metadata{Name: helmChartName, AppVersion: "0.0.1", Version: "0.1.0"}},
+		Config: map[string]any{"instance": map[string]any{"id": "i"}},
+	})
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	return bridgeTestDynamic(t, crd, bridgeTestInstance(t, declared)), typed, st, ns, areas
+}
+
+func assertV2EntryReadOnly(t *testing.T, actions []k8stesting.Action) {
+	t.Helper()
+	for _, a := range actions {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Errorf("refused entry performed %s on %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+}
+
+func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
+	for _, name := range []string{"old terminating pod", "forged declaration", "mixed storedVersions", "missing area",
+		"unknown digest", "unapproved bridge manifest", "missing checkpoint", "unfinished checkpoint", "checkpoint for another CRD",
+		"unrolled deployment", "surge beside an old replica", "v2 chart stamp without storage proof"} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(name+map[bool]string{true: "/rehearsal", false: "/apply"}[dryRun], func(t *testing.T) {
+				crd := bridgeTestCRD()
+				if name == "mixed storedVersions" {
+					crd.Status.StoredVersions = []string{"v1beta1", "v1"}
+				}
+				declared := "v1.18.1"
+				if name == "forged declaration" {
+					declared = "v2.0.0"
+				}
+				dyn, typed, st, ns, areas := bridgeEntryFixture(t, declared, crd)
+				want := "has not completed v1.18"
+				pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+				badDigest := "sha256:" + strings.Repeat("f", 64)
+				switch name {
+				case "old terminating pod":
+					pod := bridgeTestPod(areas[0], "v1.17.3", badDigest)
+					pod.Name = "old-terminating"
+					pod.DeletionTimestamp = new(metav1.Now())
+					if _, err := pods.Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "old-terminating"
+				case "forged declaration", "unknown digest":
+					pod := bridgeTestPod(areas[0], "v1.18.1", badDigest)
+					if name == "forged declaration" {
+						pod.Spec.Containers[0].Image = DefaultImageRegistry + "/" + areas[0] + ":v1.17.3"
+					}
+					pod.ResourceVersion = ""
+					if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "unknown or unapproved running image"
+				case "mixed storedVersions":
+					want = "storedVersions [v1]"
+				case "missing area":
+					if err := pods.Delete(t.Context(), areas[0], metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "required ready Pods"
+				case "unrolled deployment":
+					// Every Pod is still the approved bridge and ready, but the template
+					// changed and the controller has not acted on it yet.
+					deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+						Name: areas[0], Namespace: InstanceNamespace(st.Instance), Generation: 5,
+						Labels: map[string]string{areaLabel: areas[0]},
+					}, Status: appsv1.DeploymentStatus{ObservedGeneration: 4, UpdatedReplicas: 1}}
+					if _, err := typed.AppsV1().Deployments(deploy.Namespace).Create(t.Context(), deploy, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "has not finished rolling out"
+				case "surge beside an old replica":
+					// The controller has seen the template and made one updated Pod, but the
+					// ready Pod is the previous ReplicaSet's: the update is not finished.
+					deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+						Name: areas[0], Namespace: InstanceNamespace(st.Instance), Generation: 3,
+						Labels: map[string]string{areaLabel: areas[0]},
+					}, Status: appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1}}
+					if _, err := typed.AppsV1().Deployments(deploy.Namespace).Create(t.Context(), deploy, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "has not finished rolling out"
+				case "v2 chart stamp without storage proof":
+					// A deployed chart claiming v2 is no evidence of how the CRD stores its
+					// objects: the storage proof is asked first.
+					cfg, err := helmActionConfigFor("")
+					if err != nil {
+						t.Fatal(err)
+					}
+					rel, err := cfg.Releases.Deployed(helmReleaseNameFor(st.Instance))
+					if err != nil {
+						t.Fatal(err)
+					}
+					rel.Chart.Metadata.AppVersion, rel.Chart.Metadata.Version = "v2.0.0", "v2.0.0"
+					if err := cfg.Releases.Update(rel); err != nil {
+						t.Fatal(err)
+					}
+					if err := typed.CoreV1().ConfigMaps(ns).Delete(t.Context(), instanceStorageCheckpoint, metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "reading the rewrite checkpoint"
+				case "unapproved bridge manifest":
+					ApprovedBridgeRelease = ""
+					want = "no approved v1.18 bridge release manifest"
+				case "missing checkpoint":
+					if err := typed.CoreV1().ConfigMaps(ns).Delete(t.Context(), instanceStorageCheckpoint, metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "reading the rewrite checkpoint"
+				case "unfinished checkpoint", "checkpoint for another CRD":
+					key, value := "state", "rewriting"
+					if name == "checkpoint for another CRD" {
+						key, value = "crdUID", "an-earlier-crd"
+					}
+					cms := typed.CoreV1().ConfigMaps(ns)
+					cm, err := cms.Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					cm.Data[key] = value
+					if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "unfinished or belongs to another"
+				}
+				typed.ClearActions()
+				runBridgeUpgradeToEntry(t, dyn, typed, st)
+				err := Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+					Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, DryRun: dryRun},
+					DcctlVersion: "2.0.0", AllowSkippedMinor: true, AllowEnvelopeDowngrade: true, SkipInfrastructure: true,
+				})
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("upgrade = %v, want refusal containing %q", err, want)
+				}
+				assertV2EntryReadOnly(t, dyn.Actions())
+				assertV2EntryReadOnly(t, typed.Actions())
+			})
+		}
+	}
+}
+
+func runBridgeUpgradeToEntry(t *testing.T, dyn dynamic.Interface, typed kubernetes.Interface, st *State) {
+	t.Helper()
+	fakeHome(t)
+	oldClients, oldHydrate := upgradeClients, upgradeHydrateState
+	t.Cleanup(func() { upgradeClients, upgradeHydrateState = oldClients, oldHydrate })
+	upgradeClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+	upgradeHydrateState = func(_ context.Context, _ kubernetes.Interface, _ Provider, binding ClusterBinding, opts UpgradeOptions) (*State, error) {
+		st.KubeContext, st.DryRun = binding.KubeContext, opts.DryRun
+		return st, nil
+	}
+}
+
+func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
+	crd := bridgeTestCRD()
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
+	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || entry == nil {
+		t.Fatalf("converged bridge did not earn an attempt: %v", err)
+	}
+	api := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+	pod := bridgeTestPod(areas[0], "v2.0.0", "sha256:"+strings.Repeat("b", 64))
+	if _, err := api.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil {
+		t.Fatal("mixed rollout without an admitted attempt passed")
+	}
+	cms := typed.CoreV1().ConfigMaps(ns)
+	if _, err := cms.Create(t.Context(), entry, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err != nil || next != nil {
+		t.Fatalf("resuming admitted target: %v, %v", next, err)
+	}
+	for _, key := range []string{"targetVersion", "targetRegistry", "targetManifest", "instanceUID", "crdUID", "clusterUID", "rewriteID", "helmRevision"} {
+		t.Run(key, func(t *testing.T) {
+			cm, err := cms.Get(t.Context(), entry.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm.Data[key] = "forged"
+			if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil {
+				t.Fatalf("mismatched attempt %s authorized a retry", key)
+			}
+			cm.Data[key] = entry.Data[key]
+			if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestV2InstallRefusesIfAnotherInstanceHasNotConverged(t *testing.T) {
+	crd := bridgeTestCRD()
+	_, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
+	st.OperatorNamespace = ns
+	first := bridgeTestInstance(t, "v1.18.1")
+	second := bridgeTestInstance(t, "v1.18.1")
+	second.SetName("another")
+	second.SetUID("another-instance")
+	asV1 := func(obj *unstructured.Unstructured) *unstructured.Unstructured {
+		out := obj.DeepCopy()
+		out.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+		return out
+	}
+	dyn := bridgeTestDynamic(t, crd, first, second, asV1(first), asV1(second))
+	cfg, err := helmActionConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Releases.Create(&release.Release{
+		Name: helmReleaseNameFor("another"), Namespace: helmReleaseNamespace, Version: 2,
+		Info:   &release.Info{Status: release.StatusDeployed},
+		Chart:  &chart.Chart{Metadata: &chart.Metadata{Name: helmChartName}},
+		Config: map[string]any{"instance": map[string]any{"id": "another"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pod := bridgeTestPod(areas[0], "v1.17.1", "sha256:"+strings.Repeat("f", 64))
+	pod.Namespace = InstanceNamespace("another")
+	if _, err := typed.CoreV1().Pods(pod.Namespace).Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	typed.ClearActions()
+	old := installClients
+	t.Cleanup(func() { installClients = old })
+	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+	gotDyn, gotTyped, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere())
+	if err == nil || !strings.Contains(err.Error(), "Instance \"another\" has not completed v1.18") || gotDyn != nil || gotTyped != nil {
+		t.Fatalf("v2 installer returned write clients or omitted the refusal for the other instance: %v", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	assertV2EntryReadOnly(t, typed.Actions())
+}
+
+// An existing CRD with no Instance and no release left on it still needs its storage proven
+// before the operator moves to v2: an empty cluster is not a fresh one.
+func TestV2InstallRefusesAnEmptyClusterWithoutStorageProof(t *testing.T) {
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := bridgeTestCRD()
+	dyn := bridgeTestDynamic(t, crd)
+	typed := bridgeTestTyped(ns)
+	cfg, _ := inMemoryHelm(t)
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	st := &State{OperatorNamespace: ns, ImageVersion: DefaultImageVersion, ImageRegistry: DefaultImageRegistry}
+	if _, err := precheckV2Install(t.Context(), dyn, typed, st, false); err == nil || !strings.Contains(err.Error(), "reading the rewrite checkpoint") {
+		t.Fatalf("an empty cluster with [v1] and no storage record was admitted to v2: %v", err)
+	}
+	addBridgeTestCheckpoint(t, typed, ns, crd)
+	got, err := precheckV2Install(t.Context(), dyn, typed, st, false)
+	if err != nil || got == nil || got.UID != crd.UID {
+		t.Fatalf("an empty cluster with proven storage = %v, %v", got, err)
+	}
+}
+
+func TestV1UpgradeKeepsLegacyPreflightAndSkipOverride(t *testing.T) {
+	dyn := storagePreflightDynamic(t, betaStorageCRD())
+	typed := kubefake.NewClientset(skipAreaPod("old", "event-management", DefaultImageRegistry+"/event-management:v1.15.0", corev1.PodRunning))
+	st := compactState(true)
+	st.Instance, st.FromImageVersion, st.ImageVersion = "i", "v1.15.0", "v1.17.1"
+	st.SkipInfrastructure = true
+	st.LiveVolumes.JetStream = "100Gi"
+	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	cfg, _ := inMemoryHelm(t)
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	opts := UpgradeOptions{
+		Options:      Options{Instance: "i", KubeContext: testKubeContext, ImageVersion: st.ImageVersion, DryRun: true},
+		DcctlVersion: "1.17.1",
+	}
+	if err := Upgrade(t.Context(), localProvider{}, opts); err == nil || !strings.Contains(err.Error(), "skips a minor release") {
+		t.Fatalf("legacy skip was allowed or refused for another reason: %v", err)
+	}
+	opts.AllowSkippedMinor = true
+	if err := Upgrade(t.Context(), localProvider{}, opts); err != nil {
+		t.Fatalf("legacy dry run with its existing override failed: %v", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	assertV2EntryReadOnly(t, typed.Actions())
+}
+
+func TestV2UpgradeRechecksAndRecordsItsAttemptUnderClaim(t *testing.T) {
+	t.Run("late old pod", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "late old pod") })
+	t.Run("certified attempt", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "certified attempt") })
+	// A refusal after the lease-held recheck (here the database login check) records no
+	// attempt: one left behind would pin a retry to a target nothing moved to.
+	t.Run("login refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "login refused") })
+}
+
+func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
+	plantOldPod := mode == "late old pod"
+	loginRefused := errors.New("login refused")
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+	st.Values = compactState(true).Values
+	st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, true
+	st.LiveVolumes.JetStream = "100Gi"
+	// The upgrade judges the install record again under the lock, so the one it planned
+	// against is on the cluster.
+	rec := aCompleteInstall()
+	rec.Outputs.Rdb.MaxConnections = 1000
+	if err := writeInstalled(t.Context(), typed, rec, installClock); err != nil {
+		t.Fatal(err)
+	}
+	st.ClusterUID = testClusterUID
+	var err error
+	if st.Install, err = readInstallRecord(t.Context(), typed, testClusterUID); err != nil {
+		t.Fatal(err)
+	}
+	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || attempt == nil {
+		t.Fatalf("eligible bridge did not produce an attempt: %v", err)
+	}
+
+	oldRequire, oldLogin := requireOperatorFor, upgradeLoginSession
+	oldClients, oldAcquire := claimClientsFor, acquireClaimFor
+	t.Cleanup(func() {
+		requireOperatorFor, upgradeLoginSession = oldRequire, oldLogin
+		claimClientsFor, acquireClaimFor = oldClients, oldAcquire
+	})
+	requireOperatorFor = func(context.Context, string, string, string) error { return nil }
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+		if mode == "login refused" {
+			return loginRefused
+		}
+		return nil
+	}
+	claimClientsFor = func(string) (string, kubernetes.Interface, error) { return ns, typed, nil }
+	acquireClaimFor = func(ctx context.Context, kube kubernetes.Interface, ns, name, kubeContext string) (*Claim, error) {
+		claim, err := AcquireClaim(ctx, kube, ns, name, kubeContext)
+		if err != nil || !plantOldPod {
+			return claim, err
+		}
+		old := bridgeTestPod(areas[0], "v1.17.1", "sha256:"+strings.Repeat("f", 64))
+		old.Name = "planted-under-claim"
+		if err := typed.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), old, old.Namespace); err != nil {
+			t.Fatal(err)
+		}
+		return claim, nil
+	}
+	typed.ClearActions()
+	err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+		Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
+		DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+	})
+	if mode == "login refused" {
+		if !errors.Is(err, loginRefused) {
+			t.Fatalf("upgrade = %v, want the login refusal", err)
+		}
+		if _, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("a refused upgrade left a v2 entry attempt behind: %v", err)
+		}
+	} else if !plantOldPod {
+		// The stubbed hydration has no plan, so the next step stops at the
+		// declaration boundary. The admitted attempt must be durable by then.
+		if err == nil || !strings.Contains(err.Error(), "has no declaration plan") {
+			t.Fatalf("upgrade did not reach the declaration boundary: %v", err)
+		}
+		if _, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{}); err != nil {
+			t.Fatalf("upgrade reached the declaration boundary without recording the attempt: %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "planted-under-claim") {
+		t.Fatalf("the lease-held recheck did not find the planted Pod: %v", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	for _, a := range typed.Actions() {
+		if a.GetResource().Resource != "leases" && (plantOldPod || !a.Matches("create", "configmaps")) {
+			assertV2EntryReadOnly(t, []k8stesting.Action{a})
+		}
+	}
+}
+
+// settleImmediately removes the rewrite's settle wait for a test that is not about it.
+func settleImmediately(t *testing.T) {
+	t.Helper()
+	orig := storageRewriteSettle
+	storageRewriteSettle = 0
+	t.Cleanup(func() { storageRewriteSettle = orig })
+}
+
+func TestStorageRewriteResumesBeforeRetiringBeta(t *testing.T) {
+	settleImmediately(t)
+	// As `dcctl install` leaves it: v1 storage, both versions still in the stored history.
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	first := bridgeTestInstance(t, "v1.18.1")
+	first.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+	first.SetName("a")
+	first.SetAnnotations(map[string]string{"preserve": "this"})
+	second := first.DeepCopy()
+	second.SetName("b")
+	second.SetUID("another-instance")
+	dyn := bridgeTestDynamic(t, crd, first, second)
+	typed := bridgeTestTyped(testClaimNS)
+	confirm := func(context.Context) error { return nil }
+	fault := errors.New("rewrite interrupted")
+	stopped := false
+	updates := map[string]int{}
+	dyn.PrependReactor("update", "instances", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetResource().Version != "v1" {
+			t.Fatal("rewrite did not use the v1 endpoint")
+		}
+		obj := a.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+		updates[obj.GetName()]++
+		if obj.GetName() == "b" && !stopped {
+			stopped = true
+			return true, nil, fault
+		}
+		return false, nil, nil
+	})
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, fault) {
+		t.Fatalf("interrupted rewrite = %v", err)
+	}
+	if updates["a"] != 1 {
+		t.Fatalf("the first Instance was not rewritten before the interruption: %v", updates)
+	}
+	live, storage, err := readLiveInstanceCRD(t.Context(), dyn, false)
+	if err != nil || storage != "v1" || !strings.Contains(strings.Join(live.Status.StoredVersions, ","), "v1beta1") {
+		t.Fatalf("interrupted rewrite advertised converged storage: %v, %s, %v", live, storage, err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, live, storage); err == nil {
+		t.Fatal("partial storage rewrite was accepted")
+	}
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); err != nil {
+		t.Fatal(err)
+	}
+	live, storage, err = readLiveInstanceCRD(t.Context(), dyn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, live, storage); err != nil {
+		t.Fatalf("completed rewrite did not certify storage: %v", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		obj, err := dyn.Resource(instanceV1Resource).Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil || obj.GetAnnotations()[storageRewriteAnnotation] == "" || obj.GetAnnotations()["preserve"] != "this" {
+			t.Fatalf("Instance %s lost its metadata or was not rewritten: %v, %v", name, obj, err)
+		}
+	}
+	if updates["a"] != 1 || updates["b"] != 2 {
+		t.Fatalf("the resume did not preserve completed progress: %v", updates)
+	}
+}
+
+func TestStorageRewriteRefusesBeforeWritingWithoutSnapshot(t *testing.T) {
+	dyn := storagePreflightDynamic(t, v1StorageCRD("v1beta1", "v1"))
+	typed := kubefake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: identityNamespace, UID: "live-cluster"}})
+	allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+	err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("missing verified receipt produced %v", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	assertV2EntryReadOnly(t, withoutAccessReviews(typed.Actions()))
+}
+
+// The rewrite does not flip storage: that is `dcctl install`'s, behind the snapshot receipt.
+func TestStorageRewriteRefusesBetaStorageWithTheInstallThatMovesIt(t *testing.T) {
+	dyn := storagePreflightDynamic(t, betaStorageCRD())
+	typed := bridgeTestTyped(testClaimNS)
+	err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "dcctl install") {
+		t.Fatalf("a v1beta1-storage CRD was not sent to dcctl install: %v", err)
+	}
+	assertV2EntryReadOnly(t, dyn.Actions())
+	assertV2EntryReadOnly(t, typed.Actions())
+}
+
+// storedVersions [v1] with no record behind it was cleared by hand: nothing proves what it hid.
+func TestStorageRewriteRefusesStoredVersionsClearedByHand(t *testing.T) {
+	settleImmediately(t)
+	dyn := storagePreflightDynamic(t, v1StorageCRD("v1"))
+	typed := bridgeTestTyped(testClaimNS)
+	err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "Restore v1beta1") {
+		t.Fatalf("hand-cleared storedVersions were accepted: %v", err)
+	}
+	live, storage, err := readLiveInstanceCRD(t.Context(), dyn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, live, storage); err == nil {
+		t.Fatal("hand-cleared storedVersions passed as a completed migration")
+	}
+}
+
+// A CRD the install created stores v1 from birth: its fresh-install record is proof, and a
+// record for another CRD UID is not.
+func TestFreshV1StorageRecordIsProofOnlyForItsOwnCRD(t *testing.T) {
+	crd := v1StorageCRD("v1")
+	dyn := storagePreflightDynamic(t, crd)
+	typed := kubefake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: identityNamespace, UID: "live-cluster"}})
+	if err := recordFreshV1Storage(t.Context(), dyn, typed, testClaimNS, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, crd, "v1"); err != nil {
+		t.Fatalf("a fresh v1 CRD's record was not accepted: %v", err)
+	}
+	other := crd.DeepCopy()
+	other.UID = "recreated-crd"
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, other, "v1"); err == nil {
+		t.Fatal("a fresh-install record proved another CRD's storage")
+	}
+
+	// A CRD with beta history is never recorded as fresh.
+	beta := storagePreflightDynamic(t, v1StorageCRD("v1beta1", "v1"))
+	typed2 := kubefake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: identityNamespace, UID: "live-cluster"}})
+	if err := recordFreshV1Storage(t.Context(), beta, typed2, testClaimNS, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := typed2.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a CRD with v1beta1 history got a fresh-install record: %v", err)
+	}
+
+	// A CRD replaced between the install's recheck and its record is not recorded.
+	typed3 := kubefake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: identityNamespace, UID: "live-cluster"}})
+	if err := recordFreshV1Storage(t.Context(), dyn, typed3, testClaimNS, "the-crd-the-recheck-saw"); err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatalf("a replaced CRD was recorded as this install's: %v", err)
+	}
+	if _, err := typed3.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a replaced CRD got a fresh-install record: %v", err)
+	}
+}
+
+// An update the API server acknowledged without storing it leaves the Instance unmarked; the
+// fresh inventory catches it and storedVersions keeps v1beta1.
+func TestStorageRewriteProvesAFreshInventoryBeforeRetiringBeta(t *testing.T) {
+	settleImmediately(t)
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+	inst.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	dyn := bridgeTestDynamic(t, crd, inst)
+	typed := bridgeTestTyped(testClaimNS)
+	dyn.PrependReactor("update", "instances", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, a.(k8stesting.UpdateAction).GetObject(), nil // acknowledged, never stored
+	})
+	err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "was not rewritten") {
+		t.Fatalf("an unstored rewrite passed the inventory proof: %v", err)
+	}
+	live, _, err := readLiveInstanceCRD(t.Context(), dyn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(live.Status.StoredVersions, "v1beta1") {
+		t.Fatal("v1beta1 was retired without a proven inventory")
+	}
+}
+
+// Instances are not rewritten until v1 storage has been in force for the settle period, as
+// the checkpoint first observed it; a resume waits only for what is left.
+func TestStorageRewriteWaitsForTheSettleBeforeRewriting(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	origNow, origSleep := storageRewriteNow, storageRewriteSleep
+	t.Cleanup(func() { storageRewriteNow, storageRewriteSleep = origNow, origSleep })
+	storageRewriteNow = func() time.Time { return now }
+	var slept []time.Duration
+	stop := errors.New("stop after the wait")
+	storageRewriteSleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return stop
+	}
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+	dyn := bridgeTestDynamic(t, crd, inst)
+	typed := bridgeTestTyped(testClaimNS)
+	updated := false
+	dyn.PrependReactor("update", "instances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		updated = true
+		return false, nil, nil
+	})
+	confirm := func(context.Context) error { return nil }
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, stop) {
+		t.Fatalf("first run = %v, want it to wait", err)
+	}
+	now = now.Add(20 * time.Second)
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, stop) {
+		t.Fatalf("resume = %v, want it to wait", err)
+	}
+	if len(slept) != 2 || slept[0] != storageRewriteSettle || slept[1] != storageRewriteSettle-20*time.Second {
+		t.Fatalf("settle waits = %v, want the full settle and then what was left", slept)
+	}
+	if updated {
+		t.Fatal("an Instance was rewritten before the settle")
+	}
+	// Once the settle has passed, the same resume rewrites without waiting again: the
+	// negative control for the wait above, which a walk with nothing to rewrite cannot be.
+	now = now.Add(storageRewriteSettle)
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); err != nil {
+		t.Fatalf("rewrite after the settle = %v", err)
+	}
+	if !updated || len(slept) != 2 {
+		t.Fatalf("after the settle: updated=%v, waits=%v; want a rewrite and no further wait", updated, slept)
+	}
+}
+
+// bumpBridgeTestCRDGeneration edits the CRD the way an applied manifest does: a new
+// generation, here with v1beta1 put back in storedVersions when beta is true.
+func bumpBridgeTestCRDGeneration(t *testing.T, dyn dynamic.Interface, generation int64) {
+	t.Helper()
+	api := dyn.Resource(instanceCRDResource)
+	obj, err := api.Get(t.Context(), instanceCRDName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj.SetGeneration(generation)
+	if _, err := api.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A rewrite interrupted, then resumed after the CRD was edited (its storage marker put back
+// and flipped forward again), waits the whole settle again: the first settle says nothing
+// about the CRD as it is now, however long ago it ran out.
+func TestStorageRewriteRestartsTheSettleAfterACRDEdit(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	origNow, origSleep := storageRewriteNow, storageRewriteSleep
+	t.Cleanup(func() { storageRewriteNow, storageRewriteSleep = origNow, origSleep })
+	storageRewriteNow = func() time.Time { return now }
+	var slept []time.Duration
+	stop := errors.New("stop after the wait")
+	storageRewriteSleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return stop
+	}
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	crd.Generation = 1
+	dyn := bridgeTestDynamic(t, crd)
+	typed := bridgeTestTyped(testClaimNS)
+	confirm := func(context.Context) error { return nil }
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, stop) {
+		t.Fatalf("first run = %v, want it to wait", err)
+	}
+	bumpBridgeTestCRDGeneration(t, dyn, 2)
+	now = now.Add(time.Hour)
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, stop) {
+		t.Fatalf("resume after a CRD edit = %v, want it to wait the settle again", err)
+	}
+	if len(slept) != 2 || slept[1] != storageRewriteSettle {
+		t.Fatalf("settle waits = %v, want a full settle after the CRD edit", slept)
+	}
+	cp, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{})
+	if err != nil || cp.Data["v1ObservedGeneration"] != "2" {
+		t.Fatalf("checkpoint did not move its settle to the edited CRD: %v, %v", cp, err)
+	}
+}
+
+// A run that retired v1beta1 and stopped before marking its checkpoint complete is finished
+// by a rerun, not refused as a hand-cleared history.
+func TestStorageRewriteFinishesARetirementCutShort(t *testing.T) {
+	settleImmediately(t)
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+	dyn := bridgeTestDynamic(t, crd, inst)
+	typed := bridgeTestTyped(testClaimNS)
+	fault := errors.New("lost the Lease after retiring")
+	failComplete := true
+	typed.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		cm := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap)
+		if failComplete && cm.Data["state"] == "complete" {
+			return true, nil, fault
+		}
+		return false, nil, nil
+	})
+	confirm := func(context.Context) error { return nil }
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); !errors.Is(err, fault) {
+		t.Fatalf("cut-short retirement = %v", err)
+	}
+	live, storage, err := readLiveInstanceCRD(t.Context(), dyn, false)
+	if err != nil || !slices.Equal(live.Status.StoredVersions, []string{"v1"}) {
+		t.Fatalf("v1beta1 was not retired before the cut: %v, %v", live, err)
+	}
+	failComplete = false
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); err != nil {
+		t.Fatalf("rerun after a cut-short retirement = %v", err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, live, storage); err != nil {
+		t.Fatalf("the finished retirement did not certify storage: %v", err)
+	}
+
+	// The same recorded retirement under another CRD generation proves nothing.
+	cp, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Data["state"], cp.Data["v1ObservedGeneration"] = "retiring", "7"
+	if _, err := typed.CoreV1().ConfigMaps(testClaimNS).Update(t.Context(), cp, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); err == nil || !strings.Contains(err.Error(), "Restore v1beta1") {
+		t.Fatalf("a retirement recorded for another CRD generation was finished: %v", err)
+	}
+}
+
+// A completed record made obsolete by v1beta1 coming back into storedVersions does not block
+// a new rewrite, and nothing proven under it carries over.
+func TestStorageRewriteStartsAgainOverAnObsoleteCompletedRecord(t *testing.T) {
+	settleImmediately(t)
+	crd := v1StorageCRD("v1beta1", "v1")
+	crd.ResourceVersion = "14"
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAPIVersion(instanceV1Resource.GroupVersion().String())
+	inst.SetAnnotations(map[string]string{storageRewriteAnnotation: "rewrite-01/0"})
+	inst.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	dyn := bridgeTestDynamic(t, crd, inst)
+	typed := bridgeTestTyped(testClaimNS)
+	addBridgeTestCheckpoint(t, typed, testClaimNS, crd)
+	updates := 0
+	dyn.PrependReactor("update", "instances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		updates++
+		return false, nil, nil
+	})
+	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("rewrite over an obsolete completed record = %v", err)
+	}
+	cp, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{})
+	if err != nil || cp.Data["rewriteID"] == "rewrite-01" || cp.Data["state"] != "complete" {
+		t.Fatalf("the obsolete record was reused rather than replaced: %v, %v", cp, err)
+	}
+	if updates != 1 {
+		t.Fatalf("an Instance marked under the obsolete record was not rewritten again: %d updates", updates)
+	}
+}
+
+// withoutAccessReviews drops the rewrite's self-subject access reviews, which ask and
+// change nothing, so a read-only judge sees only the cluster requests.
+func withoutAccessReviews(actions []k8stesting.Action) []k8stesting.Action {
+	var kept []k8stesting.Action
+	for _, a := range actions {
+		if !a.Matches("create", "selfsubjectaccessreviews") {
+			kept = append(kept, a)
+		}
+	}
+	return kept
+}
+
+// The rewrite confirms every permission it will use before its first write, and asks
+// for exactly these: a run refused halfway would leave a checkpoint for nothing.
+func TestStorageRewriteConfirmsItsPermissionsBeforeWriting(t *testing.T) {
+	want := []authorizationv1.ResourceAttributes{
+		{Verb: "list", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
+		{Verb: "get", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
+		{Verb: "update", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
+		{Verb: "get", Version: "v1", Resource: "configmaps", Namespace: testClaimNS, Name: instanceSnapshotReceipt},
+		{Verb: "get", Version: "v1", Resource: "configmaps", Namespace: testClaimNS, Name: instanceStorageCheckpoint},
+		{Verb: "create", Version: "v1", Resource: "configmaps", Namespace: testClaimNS},
+		{Verb: "update", Version: "v1", Resource: "configmaps", Namespace: testClaimNS, Name: instanceStorageCheckpoint},
+		{Verb: "patch", Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions", Subresource: "status", Name: instanceCRDName},
+	}
+	for _, missing := range want {
+		t.Run(missing.Verb+" "+missing.Resource+" "+missing.Name, func(t *testing.T) {
+			dyn := storagePreflightDynamic(t, v1StorageCRD("v1beta1", "v1"))
+			typed := bridgeTestTyped(testClaimNS)
+			var asked []authorizationv1.ResourceAttributes
+			allowExecutorReviews(typed, func(r *authorizationv1.SelfSubjectAccessReview) bool {
+				asked = append(asked, *r.Spec.ResourceAttributes)
+				return *r.Spec.ResourceAttributes != missing
+			})
+			err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), "permission to "+missing.Verb) || !strings.Contains(err.Error(), "RBAC") {
+				t.Fatalf("rewrite=%v, want a refusal naming %s and RBAC", err, missing.Verb)
+			}
+			if len(asked) == 0 || asked[len(asked)-1] != missing {
+				t.Fatalf("the refusal did not stop at the missing permission: asked %+v", asked)
+			}
+			assertV2EntryReadOnly(t, dyn.Actions())
+			assertV2EntryReadOnly(t, withoutAccessReviews(typed.Actions()))
+		})
+	}
+	t.Run("all asked", func(t *testing.T) {
+		crd := v1StorageCRD("v1beta1", "v1")
+		crd.ResourceVersion = "14"
+		dyn := bridgeTestDynamic(t, crd)
+		typed := bridgeTestTyped(testClaimNS)
+		var asked []authorizationv1.ResourceAttributes
+		allowExecutorReviews(typed, func(r *authorizationv1.SelfSubjectAccessReview) bool {
+			asked = append(asked, *r.Spec.ResourceAttributes)
+			return true
+		})
+		settleImmediately(t)
+		if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil }); err != nil {
+			t.Fatalf("a rewrite with every permission confirmed = %v", err)
+		}
+		if !reflect.DeepEqual(asked, want) {
+			t.Fatalf("access reviews = %+v, want %+v", asked, want)
+		}
+	})
+}
+
+func TestStorageRewriteRefusesAnUnconfirmedAccessReview(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status authorizationv1.SubjectAccessReviewStatus
+		err    error
+	}{
+		{name: "API error", err: errors.New("review unavailable")},
+		{name: "evaluation error", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "authorizer unavailable"}},
+		{name: "explicit denial", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dyn := storagePreflightDynamic(t, v1StorageCRD("v1beta1", "v1"))
+			typed := bridgeTestTyped(testClaimNS)
+			typed.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, &authorizationv1.SelfSubjectAccessReview{Status: tt.status}, tt.err
+			})
+			err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, func(context.Context) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), "permission to list instances.core.devicechain.io") {
+				t.Fatalf("rewrite=%v, want a refusal on the unconfirmed list permission", err)
+			}
+			assertV2EntryReadOnly(t, dyn.Actions())
+			assertV2EntryReadOnly(t, withoutAccessReviews(typed.Actions()))
+		})
+	}
+}
+
+// A completed rewrite stays proof when the snapshot receipt is rotated or recreated after it:
+// the receipt was the rewrite's precondition, not part of what it proved.
+func TestCompletedStorageProofSurvivesARotatedReceipt(t *testing.T) {
+	crd := bridgeTestCRD()
+	typed := bridgeTestTyped(testClaimNS)
+	addBridgeTestCheckpoint(t, typed, testClaimNS, crd)
+	receipts := typed.CoreV1().ConfigMaps(testClaimNS)
+	if err := receipts.Delete(t.Context(), instanceSnapshotReceipt, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, crd, "v1"); err != nil {
+		t.Fatalf("a completed rewrite lost its proof with its receipt: %v", err)
+	}
+	other := crd.DeepCopy()
+	other.UID = "recreated-crd"
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, other, "v1"); err == nil {
+		t.Fatal("a completed rewrite proved another CRD's storage")
+	}
+}
+
+// A retry of an admitted entry checks image identity only: a rollout the first attempt left
+// unready is repaired by the upgrade that would repair it. A later v2.0 patch replaces an
+// attempt nothing moved under, and a Pod already on the old target still refuses.
+func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || attempt == nil {
+		t.Fatalf("eligible bridge did not produce an attempt: %v", err)
+	}
+	if _, err := typed.CoreV1().ConfigMaps(ns).Create(t.Context(), attempt, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+	pod, err := pods.Get(t.Context(), areas[0], metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Conditions = nil // left unready by the first attempt
+	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err != nil || again != nil {
+		t.Fatalf("a retry of the admitted attempt = %v, %v; want it to proceed to the repair", again, err)
+	}
+
+	// Another target: a different attempt, and every Pod still the approved bridge.
+	cms := typed.CoreV1().ConfigMaps(ns)
+	recorded, err := cms.Get(t.Context(), attempt.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded.Data["targetVersion"] = "v2.0.0-an-earlier-candidate"
+	recorded.ResourceVersion = "42" // the fake keeps what it is given; a real API server stamps one
+	if _, err := cms.Update(t.Context(), recorded, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || replacement == nil || replacement.ResourceVersion == "" {
+		t.Fatalf("an attempt nothing moved under was not replaced conditionally: %v, %v", replacement, err)
+	}
+	// ...but not once a Pod has moved to that earlier target.
+	moved := bridgeTestPod(areas[0], "v2.0.0-an-earlier-candidate", "sha256:"+strings.Repeat("e", 64))
+	moved.Name = "moved-to-the-old-target"
+	if _, err := pods.Create(t.Context(), moved, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil || !strings.Contains(err.Error(), "moved-to-the-old-target") {
+		t.Fatalf("an attempt was replaced while a Pod ran its old target: %v", err)
+	}
+}
+
+// A first v2 install interrupted after it created the CRD (v1 from birth, [v1], no record
+// yet) is not refused by its own retry; anything but a first install still needs the proof.
+func TestV2InstallRetryAcceptsTheCRDItsEarlierAttemptCreated(t *testing.T) {
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := bridgeTestCRD()
+	dyn := bridgeTestDynamic(t, crd)
+	typed := bridgeTestTyped(ns)
+	cfg, _ := inMemoryHelm(t)
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	st := &State{OperatorNamespace: ns, ImageVersion: DefaultImageVersion, ImageRegistry: DefaultImageRegistry}
+	if got, err := precheckV2Install(t.Context(), dyn, typed, st, true); err != nil || got == nil {
+		t.Fatalf("the retry of an interrupted first install = %v, %v", got, err)
+	}
+	if _, err := precheckV2Install(t.Context(), dyn, typed, st, false); err == nil {
+		t.Fatal("a cluster with a completed install was admitted with no storage proof")
+	}
+	beta := bridgeTestCRD()
+	beta.Status.StoredVersions = []string{"v1beta1", "v1"}
+	if _, err := precheckV2Install(t.Context(), bridgeTestDynamic(t, beta), typed, st, true); err == nil {
+		t.Fatal("a first install accepted a CRD with v1beta1 history and no proof")
+	}
+}
+
+// Only the dcctl build decides the v2 path: a v1 dcctl handed a private tag that looks like 2.x
+// keeps its v1 behaviour.
+func TestV2PathIsChosenByTheBuildNotTheTargetFlag(t *testing.T) {
+	old := DefaultImageVersion
+	t.Cleanup(func() { DefaultImageVersion = old })
+	DefaultImageVersion = "v1.17.0"
+	if isV2Build("1.17.0") {
+		t.Fatal("a v1 build took the v2 path")
+	}
+	DefaultImageVersion = "v2.0.0"
+	if !isV2Build("2.0.0") {
+		t.Fatal("a v2 build skipped the v2 path")
+	}
+}

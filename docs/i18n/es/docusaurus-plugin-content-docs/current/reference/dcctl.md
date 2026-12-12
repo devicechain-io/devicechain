@@ -2728,6 +2728,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2931,6 +2932,36 @@ dcctl instances release <instance> [flags]
   -h, --help                  help for release
       --kube-context string   kube context of the cluster holding the declaration
       --yes                   skip the confirmation prompt
+```
+
+### SEE ALSO
+
+* [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+
+## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
+
+Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+
+### Synopsis
+
+Start or resume the cluster-wide Instance storage rewrite.
+
+dcctl install switches new Instance writes to v1 storage. This command then rewrites every
+Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
+only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
+verified control-plane snapshot receipt the install required, and holds the cluster lock
+while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
+have completed.
+
+```
+dcctl instances rewrite-storage [flags]
+```
+
+### Options
+
+```
+  -h, --help                  help for rewrite-storage
+      --kube-context string   Kubeconfig context of the cluster to rewrite
 ```
 
 ### SEE ALSO

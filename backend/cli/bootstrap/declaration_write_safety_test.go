@@ -267,7 +267,33 @@ func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
 	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {
 		t.Fatalf("install flow markers missing (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
 	}
+	// A move to v2 repeats its whole entry gate after the preparation and before the first
+	// write a refusal could not take back (the credentials, then the alert routing).
+	secrets := strings.Index(body, "writeClusterSecrets(ctx, typed, st)")
+	if v2 := strings.Index(body, "if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)"); v2 < prepare || secrets < 0 || v2 > secrets {
+		t.Fatalf("the v2 entry gate must be repeated after preparation and before the credentials are written (prepare %d, v2 %d, secrets %d)", prepare, v2, secrets)
+	}
 	if recheck < prepare || recheck > applying || applying > operator {
 		t.Fatalf("the receipt recheck must sit after preparation and before markInstallApplying and the operator apply (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
+	}
+}
+
+// Install records v1-from-birth storage only on a first install, only after the apply made
+// the CRD, and held to the CRD its recheck saw: read from the source, since the recorder's
+// own test cannot see where its caller puts it.
+func TestInstallRecordsFreshV1StorageOnlyForACRDItCreated(t *testing.T) {
+	src, err := os.ReadFile("install.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)[strings.Index(string(src), "func Install("):]
+	prior := strings.Index(body, "recheck, err := recheckInstanceStorage(ctx, dyn, typed, st)")
+	applying := strings.Index(body, "markInstallApplying(ctx, typed")
+	operator := strings.Index(body, "installOperator(ctx, st)")
+	guard := strings.Index(body, "if st.instanceStorageNewInstall {")
+	record := strings.Index(body, "recordFreshV1Storage(ctx, dyn, typed, st.OperatorNamespace, expectUID)")
+	if prior < 0 || guard < 0 || record < 0 || prior > applying || operator > guard || guard > record {
+		t.Fatalf("Install must read the CRD before applying and record fresh v1 storage only after the operator apply, guarded by a first install (prior %d, applying %d, operator %d, guard %d, record %d)",
+			prior, applying, operator, guard, record)
 	}
 }

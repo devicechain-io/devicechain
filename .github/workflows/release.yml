@@ -1201,6 +1201,21 @@ jobs:
           "$RUNNER_TEMP/releasemanifest" generate --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
           cat "$RUNNER_TEMP/release-manifest.env" >> "$GITHUB_ENV"
 
+      - name: Supply the approved v1.18 bridge manifest to v2 dcctl
+        if: startsWith(github.ref_name, 'v2.')
+        env:
+          APPROVED_BRIDGE: ${{ vars.DC_APPROVED_BRIDGE_RELEASE }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$APPROVED_BRIDGE" =~ ^v1\.18\.[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Set DC_APPROVED_BRIDGE_RELEASE to the approved stable v1.18 release tag followed by a colon and its canonical release manifest stamp."
+            exit 1
+          fi
+          # The pattern above is only a first filter: decode it as dcctl will, so a stamp
+          # dcctl would reject fails this release rather than an operator's upgrade.
+          "$RUNNER_TEMP/releasemanifest" check-bridge "$APPROVED_BRIDGE"
+          printf 'DC_APPROVED_BRIDGE_RELEASE=%s\n' "$APPROVED_BRIDGE" >> "$GITHUB_ENV"
+
       # Build ONE target first, with the same ldflags the release will use, so the
       # verification below can gate publication. Verifying after `release` would
       # only tell us the broken release is already public.

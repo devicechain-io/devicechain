@@ -133,6 +133,14 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err != nil {
 		return fmt.Errorf("loading embedded chart: %w", err)
 	}
+	if isV2Release(DefaultImageVersion) {
+		ch.Metadata.AppVersion = DefaultImageVersion
+		ch.Metadata.Version = strings.TrimPrefix(DefaultImageVersion, "v")
+		if ch.Metadata.Annotations == nil {
+			ch.Metadata.Annotations = map[string]string{}
+		}
+		ch.Metadata.Annotations[chartReleaseManifest] = DefaultReleaseManifest
+	}
 
 	// The release record lives in helmReleaseNamespace (matching the manual recipe);
 	// the chart templates place workloads in the instance's own namespace themselves.
