@@ -425,7 +425,7 @@ func TestDisableRemovesTheAreasRetainedFailedHooks(t *testing.T) {
 		areaHookPodFixture("guide-other-migrate-y", "other", corev1.PodFailed),
 		areaHookPodFixture("guide-automation-migrate-live", "automation", corev1.PodRunning),
 	)
-	actions, err := removeFailedAreaHooks(t.Context(), c, cleanupInstance, "automation")
+	actions, err := removeFailedAreaHooks(t.Context(), c, cleanupState(), "automation")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestDisableRemovesTheAreasRetainedFailedHooks(t *testing.T) {
 		t.Errorf("actions = %v, want one for the Job and one for the pod", actions)
 	}
 	// A second pass finds nothing.
-	if actions, err := removeFailedAreaHooks(t.Context(), c, cleanupInstance, "automation"); err != nil || len(actions) != 0 {
+	if actions, err := removeFailedAreaHooks(t.Context(), c, cleanupState(), "automation"); err != nil || len(actions) != 0 {
 		t.Errorf("a second pass did %v (err %v)", actions, err)
 	}
 }

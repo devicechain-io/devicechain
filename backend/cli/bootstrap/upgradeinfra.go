@@ -1550,6 +1550,13 @@ func (p *upgradeInfraPlan) Close() error {
 	return hardenStateFiles(p.rootdir)
 }
 
+func (p *upgradeInfraPlan) closeAfterUpgrade(ctx context.Context, runErr error) error {
+	if err := p.Close(); err != nil {
+		out(ctx).println(color.YellowString("warning: cleaning up the saved infrastructure plan: %v", err))
+	}
+	return runErr
+}
+
 // planUpgradeInfra settles the instance's inputs, opens the instance root (bootstrap's
 // extract, init and fences) and returns a judged plan of it. It changes nothing in the
 // cluster. The caller closes the plan.

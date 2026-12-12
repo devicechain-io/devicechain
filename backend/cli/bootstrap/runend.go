@@ -59,7 +59,7 @@ func finishBootstrapPhase(ctx context.Context, st *State, runErr error, connect 
 //
 // 🔴 A FENCED RUN WRITES NOTHING. Once the claim is lost the declaration belongs to
 // whoever reclaimed it, and stamping Failed would overwrite the phase of a run that is
-// live and doing well. CheckHeld is what establishes that — asked of the API server
+// live and doing well. ConfirmHeld is what establishes that — asked of the API server
 // here, not read from the renewal loop's cached flag, which can be a full interval out
 // of date at exactly this moment ("Wait for readiness" runs without a fence). A run
 // that never HELD the lock (claim == nil) DOES stamp. An upgrade now refuses rather than
@@ -88,22 +88,27 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	if claim != nil {
-		if err := claim.CheckHeld(cleanup); err != nil {
-			return runEndUnrecorded(out(ctx), verb, st, runErr,
-				fmt.Errorf("the cluster lock was taken over before the outcome could be recorded: %w", err))
-		}
-	}
 	phase := dcv1beta1.PhaseReady
 	if runErr != nil {
 		phase = dcv1beta1.PhaseFailed
 	}
-	// 🔑 A READ THAT FAILS NEEDS NO ARM OF ITS OWN: setInstancePhase reads the same
-	// declaration through the same client before it patches, so a read this could not
-	// make is a write that cannot happen either — and that reports below.
 	current, readErr := readInstanceCR(cleanup, dyn, instance)
-	if readErr == nil && current != nil &&
-		current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
+	if readErr != nil {
+		return runEndUnrecorded(out(ctx), verb, st, runErr, readErr)
+	}
+	if claim != nil {
+		if err := claim.ConfirmHeld(cleanup); err != nil {
+			err = fmt.Errorf("could not confirm the cluster lock before recording the outcome: %w", err)
+			if verb == "upgrade" {
+				return err
+			}
+			return runEndUnrecorded(out(ctx), verb, st, runErr, err)
+		}
+	}
+	if current == nil {
+		return nil
+	}
+	if current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
 		out(ctx).println(color.YellowString(
 			"warning: instance %q is part-way through being DESTROYED, so this %s left the "+
 				"declaration saying so rather than recording itself as %s.\n"+
@@ -111,7 +116,7 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 				"again with `dcctl bootstrap` afterwards.", instance, verb, phase, instance))
 		return nil
 	}
-	if err := setInstancePhase(cleanup, dyn, instance, phase); err != nil {
+	if err := patchInstancePhase(cleanup, dyn, current, phase, true); err != nil {
 		return runEndUnrecorded(out(ctx), verb, st, runErr, err)
 	}
 	return nil

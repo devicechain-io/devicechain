@@ -429,9 +429,12 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		// Read again from the cluster, not taken from the settle step above: a second dcctl
 		// run can have changed the routing during this apply. Best effort: the cluster is
 		// built, and an instance not patched now is patched by its next upgrade.
-		published, perrs := publishAlertRoutingToCluster(ctx, st.KubeContext)
+		published, perrs := publishAlertRoutingToCluster(ctx, st)
 		c.printf("  %s %s\n", color.WhiteString("Alert routing:"), SayAlertRouting(published))
 		for _, perr := range perrs {
+			if errors.Is(perr, ErrClaimLost) {
+				return perr
+			}
 			c.printf("  %s %v\n", color.YellowString("warning:"), perr)
 		}
 	}
@@ -449,7 +452,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		return err
 	}
 	c.doing("creating the base database identity")
-	if err := withProvisionerSession(ctx, st.KubeContext, outputs.Rdb, func(q instanceDBQuerier) error {
+	if err := withProvisionerSession(ctx, st, outputs.Rdb, func(q instanceDBQuerier) error {
 		return storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections)
 	}); err != nil {
 		return c.fail("creating the base database identity", err)

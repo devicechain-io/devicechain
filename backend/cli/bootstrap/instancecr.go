@@ -659,8 +659,7 @@ func SetInstancePhase(ctx context.Context, kubeContext, id, phase string) error 
 // setInstancePhase is SetInstancePhase with the client supplied, split for the
 // reason writeInstanceCR is split from WriteInstanceCR: a caller that already
 // holds a client should not build a second one from a kubeconfig, and a write
-// only reachable through a kubeconfig is a write no test can watch. The terminal
-// stamp both verbs share (recordRunEnded) is that caller.
+// only reachable through a kubeconfig is a write no test can watch.
 func setInstancePhase(ctx context.Context, dyn dynamic.Interface, id, phase string) error {
 	existing, err := readInstanceCR(ctx, dyn, id)
 	if err != nil {
@@ -669,32 +668,28 @@ func setInstancePhase(ctx context.Context, dyn dynamic.Interface, id, phase stri
 	if existing == nil {
 		return nil
 	}
+	return patchInstancePhase(ctx, dyn, existing, phase, false)
+}
 
-	// 🔴 A MERGE PATCH ON ONE ANNOTATION, NOT AN UPDATE OF THE WHOLE OBJECT, and
-	// the difference is not stylistic. An Update carries the resourceVersion it
-	// read, which makes it a compare-and-swap — correct for the spec, wrong here.
-	// The operator writes status.conditions on this same object, and a status
-	// write bumps resourceVersion like any other; a phase write that lost that
-	// race would fail, and by the spec path's own rule a failure refuses. That
-	// would let a routine status update abort a bootstrap, or worse, stop destroy
-	// recording that it had started.
-	//
-	// Nothing contends for this annotation. dcctl is its only writer, so there is
-	// no lost update to protect against, and a patch that touches one key leaves
-	// every other field — including whatever the operator just wrote — alone.
-	//
-	// 🔴 ONE KEY, OR TWO IN ONE PATCH. The first-bootstrap record follows the phase
-	// (firstBootstrapRecordSurvives), and it is removed in the SAME merge patch, so
-	// there is no moment at which the declaration reads Ready beside a record, or the
-	// record gone beside a phase that is not Ready.
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, dcv1beta1.AnnotationPhase, phase)
+// patchInstancePhase changes the phase and first-bootstrap record atomically.
+// Terminal stamps use the revision checked for teardown. Starting teardown can
+// still record Destroying across concurrent operator status updates.
+func patchInstancePhase(ctx context.Context, dyn dynamic.Interface, existing *dcv1beta1.Instance, phase string, conditional bool) error {
+	annotations := map[string]any{dcv1beta1.AnnotationPhase: phase}
 	if _, has := existing.Annotations[dcv1beta1.AnnotationBootstrapUnfinished]; has &&
 		!firstBootstrapRecordSurvives(existing.Annotations[dcv1beta1.AnnotationPhase], phase) {
-		patch = fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:null}}}`,
-			dcv1beta1.AnnotationPhase, phase, dcv1beta1.AnnotationBootstrapUnfinished)
+		annotations[dcv1beta1.AnnotationBootstrapUnfinished] = nil
 	}
-	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
-		return fmt.Errorf("recording phase %q on instance %q: %w", phase, id, err)
+	metadata := map[string]any{"annotations": annotations}
+	if conditional {
+		metadata["resourceVersion"] = existing.ResourceVersion
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": metadata})
+	if err != nil {
+		return err
+	}
+	if _, err := dyn.Resource(instanceGVR).Patch(ctx, existing.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("recording phase %q on instance %q: %w", phase, existing.Name, err)
 	}
 	return nil
 }

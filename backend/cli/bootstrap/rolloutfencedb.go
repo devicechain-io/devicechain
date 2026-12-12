@@ -44,7 +44,7 @@ func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err er
 	provisioner := pgx.Identifier{rdbProvisionerUsername}.Sanitize()
 
 	connect := func(ctx context.Context, statement string, want bool) error {
-		return fenceProvisionerSession(ctx, st.KubeContext, rdb, "postgres", func(q instanceDBQuerier) error {
+		return fenceProvisionerSession(ctx, st, rdb, "postgres", func(q instanceDBQuerier) error {
 			if want {
 				if err := ensureFenceOwner(ctx, q, st.Instance); err != nil {
 					return err
@@ -73,7 +73,7 @@ func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err er
 	if err := connect(ctx, "GRANT CONNECT ON DATABASE "+ident+" TO "+provisioner, true); err != nil {
 		return err
 	}
-	return fenceProvisionerSession(ctx, st.KubeContext, rdb, st.Instance, func(q instanceDBQuerier) error {
+	return fenceProvisionerSession(ctx, st, rdb, st.Instance, func(q instanceDBQuerier) error {
 		session, ok := q.(pgxSession)
 		if !ok {
 			return errors.New("installing the rollout fence requires a PostgreSQL session")

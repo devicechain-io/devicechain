@@ -230,7 +230,7 @@ func useTestFenceProvisioner(t *testing.T, provisioner *pgx.Conn) {
 	t.Helper()
 	openFence := fenceProvisionerSession
 	t.Cleanup(func() { fenceProvisionerSession = openFence })
-	fenceProvisionerSession = func(ctx context.Context, _ string, _ ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
+	fenceProvisionerSession = func(ctx context.Context, _ *State, _ ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
 		cfg := provisioner.Config()
 		cfg.Database = database
 		conn, err := pgx.ConnectConfig(ctx, cfg)
@@ -272,7 +272,7 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	st := orchestrationState(t, inst, c, p)
 	prev := provisionLoginSession
 	t.Cleanup(func() { provisionLoginSession = prev })
-	provisionLoginSession = func(_ context.Context, _ string, _ ClusterRdb, fn func(instanceDBQuerier) error) error { return fn(q) }
+	provisionLoginSession = func(_ context.Context, _ *State, _ ClusterRdb, fn func(instanceDBQuerier) error) error { return fn(q) }
 
 	need, err := instanceConnectionNeed(st)
 	if err != nil || len(need.Areas) != 1 {

@@ -1383,7 +1383,7 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
 	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
-	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
+	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }
 

@@ -76,7 +76,8 @@ func syncLwm2mIdentitiesSecret(ctx context.Context, typed kubernetes.Interface, 
 	switch {
 	case st.Lwm2mIdentitiesGiven:
 		if data = lwm2mSecretData(st.Lwm2mIdentities); len(data) == 0 {
-			return "", withdrawPostStep(typed, owner, ns, name, rerun), refuseForeignSecret(ctx, typed, owner, ns, name)
+			post, err := withdrawPostStep(ctx, typed, owner, ns, name, rerun)
+			return "", post, err
 		}
 		keep = data
 	case len(legacy) > 0:
@@ -105,7 +106,7 @@ func syncLwm2mIdentitiesSecret(ctx context.Context, typed kubernetes.Interface, 
 	}
 	var post postReleaseStep
 	if keep != nil {
-		post = prunePostStep(typed, owner, ns, name, keep, stampRevision(s), rerun)
+		post = prunePostStep(typed, owner, s, keep, rerun)
 	}
 	return lwm2mCredentialsStamp(st.InstanceUID, s), post, nil
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -86,7 +87,7 @@ func (a phasedArea) run(t *testing.T, typed kubernetes.Interface, st *State, rel
 		t.Fatal(err)
 	}
 	var warns []string
-	err = finishOwnedSecrets(context.Background(), releaseErr, []postReleaseStep{post}, func(m string) { warns = append(warns, m) })
+	err = finishOwnedSecrets(context.Background(), st, releaseErr, []postReleaseStep{post}, func(m string) { warns = append(warns, m) })
 	return stamp, err, warns
 }
 
@@ -162,22 +163,96 @@ func TestAForeignSecretIsNeverShrunkOrDeleted(t *testing.T) {
 					t.Fatalf("a foreign Secret was accepted by a run of %d credentials", n)
 				}
 			}
-			// ...and so does phase two, should the Secret have turned foreign since.
+			// Pruning also refuses a foreign snapshot, if the Secret was replaced
+			// between the additive write and the read used to stamp the release.
 			owner := instanceOwner("dctest", "uid-1")
-			for name, step := range map[string]postReleaseStep{
-				"prune":    prunePostStep(typed, owner, "dci-dctest", a.foreignName, map[string]string{a.key(1): "v"}, "7", "rerun"),
-				"withdraw": withdrawPostStep(typed, owner, "dci-dctest", a.foreignName, "rerun"),
-			} {
-				var warns []string
-				if err := finishOwnedSecrets(context.Background(), nil, []postReleaseStep{step}, func(m string) { warns = append(warns, m) }); err != nil || len(warns) != 1 {
-					t.Fatalf("%s: %v %v", name, err, warns)
-				}
+			step := prunePostStep(typed, owner, foreign, map[string]string{a.key(1): "v"}, "rerun")
+			var warns []string
+			if err := finishOwnedSecrets(t.Context(), &State{}, nil, []postReleaseStep{step}, func(m string) { warns = append(warns, m) }); err != nil || len(warns) != 1 {
+				t.Fatalf("prune: %v %v", err, warns)
 			}
 			data, ok := a.secret(t, typed)
 			if !ok || len(data) != 2 || string(data["theirs"]) != "theirs" {
 				t.Fatalf("the foreign Secret was touched: %v", secretKeys(data))
 			}
 		})
+	}
+}
+
+func TestCredentialCleanupUsesTheRevisionFromBeforeTheRelease(t *testing.T) {
+	a := phasedAreas()[0]
+	for _, next := range []struct {
+		verb string
+		n    int
+	}{{"delete", 0}, {"update", 1}} {
+		t.Run(next.verb, func(t *testing.T) {
+			ctx := t.Context()
+			typed := versionedCluster()
+			a.run(t, typed, a.state(2, "old"), nil)
+			api := typed.CoreV1().Secrets("dci-dctest")
+			sec, err := api.Get(ctx, a.foreignName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sec.UID = "old-uid"
+			if _, err := api.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			_, post, err := a.sync(typed, a.state(next.n, "next"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			observed, err := api.Get(ctx, a.foreignName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacement := observed.DeepCopy()
+			replacement.UID = "successor-uid"
+			replacement.StringData["successor"] = "keep"
+			if _, err := api.Update(ctx, replacement, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			called := false
+			typed.PrependReactor(next.verb, "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				called = true
+				switch a := action.(type) {
+				case k8stesting.DeleteAction:
+					p := a.GetDeleteOptions().Preconditions
+					if p == nil || p.UID == nil || *p.UID != observed.UID ||
+						p.ResourceVersion == nil || *p.ResourceVersion != observed.ResourceVersion {
+						return false, nil, nil
+					}
+				case k8stesting.UpdateAction:
+					s := a.GetObject().(*corev1.Secret)
+					if s.UID != observed.UID || s.ResourceVersion != observed.ResourceVersion {
+						return false, nil, nil
+					}
+				}
+				return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), observed.Name, errors.New("stale Secret"))
+			})
+			var warns []string
+			if err := finishOwnedSecrets(ctx, &State{}, nil, []postReleaseStep{post}, func(m string) {
+				warns = append(warns, m)
+			}); err != nil || len(warns) != 1 {
+				t.Errorf("cleanup returned %v with warnings %v, want a warning for the stale revision", err, warns)
+			}
+			if data, exists := a.secret(t, typed); !called || !exists || string(data["successor"]) != "keep" {
+				t.Fatalf("cleanup did not preserve the successor's Secret, attempted=%t, exists=%t", called, exists)
+			}
+		})
+	}
+}
+
+func TestCredentialCleanupStopsBetweenSecretsOnLeaseTakeover(t *testing.T) {
+	st, steal := heldState(t, &State{})
+	secondRan := false
+	err := finishOwnedSecrets(t.Context(), st, nil, []postReleaseStep{
+		{Secret: "first", run: func(context.Context) error { steal(); return nil }},
+		{Secret: "second", run: func(context.Context) error { secondRan = true; return nil }},
+	}, func(string) {})
+	if !errors.Is(err, ErrClaimLost) || secondRan {
+		t.Fatalf("cleanup returned %v, second step ran=%t, want Lease loss before the second step", err, secondRan)
 	}
 }
 
@@ -216,7 +291,7 @@ func TestAFailedPostStepWarnsWithTheCleanupAndTheNextRunConverges(t *testing.T) 
 				}
 				blocked = true
 				var warns []string
-				if err := finishOwnedSecrets(context.Background(), nil, []postReleaseStep{post}, func(m string) { warns = append(warns, m) }); err != nil {
+				if err := finishOwnedSecrets(context.Background(), next, nil, []postReleaseStep{post}, func(m string) { warns = append(warns, m) }); err != nil {
 					t.Fatalf("a failed post step failed a run whose release had succeeded: %v", err)
 				}
 				if len(warns) != 1 || !strings.Contains(warns[0], "Finish it with: ") || !strings.Contains(warns[0], "dci-dctest/") {
@@ -285,7 +360,7 @@ func TestAFailedReleaseRunsNoPostStep(t *testing.T) {
 	ran := false
 	step := postReleaseStep{run: func(context.Context) error { ran = true; return nil }}
 	boom := errors.New("boom")
-	if err := finishOwnedSecrets(context.Background(), boom, []postReleaseStep{step, {}}, func(string) {}); err != boom || ran {
+	if err := finishOwnedSecrets(context.Background(), &State{}, boom, []postReleaseStep{step, {}}, func(string) {}); err != boom || ran {
 		t.Fatalf("%v %v", err, ran)
 	}
 }
