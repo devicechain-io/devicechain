@@ -56,7 +56,7 @@ func TestFacetBulkPlanSealsTypedIntentAndReplaysBeforeResolution(t *testing.T) {
 	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
 	armed(t)
 	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "score", "LONG")
-	req := facetFleetRequest("f", " score ", "LONG", "03", " d1 ", "d1", "other1")
+	req := facetFleetRequest("f", "score", "LONG", "3.0", " d1 ", "d1", "other1")
 	plan, err := api.PlanFleetOperation(ctx, req)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"key":"score","valueType":"LONG","value":"3"}`, plan.Intent)
@@ -80,6 +80,88 @@ func TestFacetBulkPlanSealsTypedIntentAndReplaysBeforeResolution(t *testing.T) {
 	canonical.FacetsSet.Value = "4"
 	_, err = api.CreateFleetOperation(ctx, canonical, "creator")
 	requireFleetCode(t, err, FleetCodeConflict)
+}
+
+func requireFacetBulkAdmissionRefused(t *testing.T, api *Api, ctx context.Context, req *FleetOperationCreateRequest) {
+	t.Helper()
+	t.Run("plan", func(t *testing.T) {
+		_, err := api.PlanFleetOperation(ctx, req)
+		requireFleetCode(t, err, FleetCodeInvalidRequest)
+	})
+	t.Run("create", func(t *testing.T) {
+		_, err := api.CreateFleetOperation(ctx, req, "creator")
+		requireFleetCode(t, err, FleetCodeInvalidRequest)
+	})
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperation{}).Where("token = ?", req.Token).Count(&count).Error)
+	require.Zero(t, count, "refusal must not reserve the operation token")
+}
+
+func TestFacetBulkRefusesLossyLongAtAdmission(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "score", "LONG")
+	for _, raw := range []string{"9007199254740993.0", "-9223372036854775809", "3.0000000000000001", "1e-400"} {
+		t.Run(raw, func(t *testing.T) {
+			requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest(raw, "score", "LONG", raw, "d1"))
+		})
+	}
+	for _, exact := range []string{"9007199254740993", "-9223372036854775808", "9223372036854775807"} {
+		plan, err := api.PlanFleetOperation(ctx, facetFleetRequest("exact", "score", "LONG", exact, "d1"))
+		require.NoError(t, err)
+		var intent FleetFacetsSetIntent
+		require.NoError(t, json.Unmarshal([]byte(plan.Intent), &intent))
+		require.Equal(t, exact, intent.Value)
+	}
+}
+
+func TestFacetBulkRefusesNULAtAdmission(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	declareFleetFacet(t, &postEnv{api: api, ctx: ctx}, "region", "STRING")
+	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("nul", "region", "STRING", "north\x00west", "d1"))
+}
+
+func TestFacetBulkRefusesPaddedKeyEvenWhenBothKeysAreDeclared(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	e := &postEnv{api: api, ctx: ctx}
+	declareFleetFacet(t, e, "region", "STRING")
+	declareFleetFacet(t, e, " region ", "STRING")
+	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("padded", " region ", "STRING", "north", "d1"))
+}
+
+func TestFacetBulkRefusesOverflowingJSONForMixedConfigurationTargets(t *testing.T) {
+	e := postFixtureWithValueType(t, `{"limit":1}`, false, "JSON")
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, e.api.RDB.Database.AutoMigrate(&FacetKey{}))
+	declareFleetFacet(t, e, "k", "JSON")
+	_, err := e.api.CreateDeviceType(e.ctx, &DeviceTypeCreateRequest{Token: "plain"})
+	require.NoError(t, err)
+	plain, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: "plain", DeviceTypeToken: "plain"})
+	require.NoError(t, err)
+
+	req := facetFleetRequest("overflow", "k", "JSON", `{"limits":[{"high":1e400}]}`, plain.Token, e.dev.Token)
+	requireFacetBulkAdmissionRefused(t, e.api, e.ctx, req)
+	var count int64
+	require.NoError(t, db.Model(&EntityAttribute{}).Where("attr_key = ?", "k").Count(&count).Error)
+	require.Zero(t, count)
+
+	req.FacetsSet.Value = `{"limits":[{"high":1e300}]}`
+	plan, err := e.api.PlanFleetOperation(e.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 2, plan.Admitted)
+	require.Zero(t, plan.Refused)
+}
+
+func TestFacetBulkStillReadsIntentSealedBeforeAdmissionChecks(t *testing.T) {
+	raw := `{"key":"k","valueType":"JSON","value":"{\"limit\":1e400}"}`
+	intent, err := fleetFacetsIntentFrom(raw)
+	require.NoError(t, err)
+	require.Equal(t, FleetFacetsSetIntent{Key: "k", ValueType: "JSON", Value: `{"limit":1e400}`}, intent)
 }
 
 func TestFacetBulkPlanRefusesInvalidOrForeignDeclaration(t *testing.T) {

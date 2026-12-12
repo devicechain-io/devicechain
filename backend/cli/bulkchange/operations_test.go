@@ -75,6 +75,69 @@ func testAPI(t *testing.T, schema string, handle func(string, map[string]any) an
 
 func data(key string, value any) any { return map[string]any{"data": map[string]any{key: value}} }
 
+func TestFacetStatusReportsProgressAcrossPodVersions(t *testing.T) {
+	newSchema := bulkChangeTestSDL(t)
+	oldSchema := strings.Replace(newSchema, `"""Preview. Lines whose facet write the server committed."""`, "", 1)
+	oldSchema = strings.Replace(oldSchema, "serverApplied: Int!", "", 1)
+	for _, tc := range []struct {
+		name, schema, kind string
+		oldResponder       bool
+		wantPosts          int
+	}{
+		{"new pod", newSchema, "facets.set", false, 1},
+		{"old discovery and responder", oldSchema, "facets.set", true, 1},
+		{"new discovery and old responder", newSchema, "facets.set", true, 2},
+		{"config status on old pod", oldSchema, "config.set", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			a := testAPI(t, tc.schema, func(query string, _ map[string]any) any {
+				posts++
+				selected := strings.Contains(query, "serverApplied")
+				if tc.oldResponder && selected {
+					return map[string]any{"errors": []map[string]string{{"message": `Cannot query field "serverApplied" on type "BulkChangeProgress".`}}}
+				}
+				progress := map[string]int{"posted": 100, "awaitingEvidence": 100}
+				if selected {
+					progress["awaitingEvidence"], progress["serverApplied"] = 0, 100
+				}
+				return data("change", Change{Token: "t", Kind: tc.kind, Dispatch: "DISPATCHED", Evidence: "CLOSED", Progress: progress})
+			})
+			var out bytes.Buffer
+			err := a.Status(t.Context(), "t", &out, false, true)
+			if err != nil || posts != tc.wantPosts {
+				t.Fatalf("status err=%v, POSTs=%d want %d", err, posts, tc.wantPosts)
+			}
+			var got Change
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Progress["posted"] != 100 {
+				t.Fatalf("status lost the posted count: %s", out.String())
+			}
+			awaiting, hasAwaiting := got.Progress["awaitingEvidence"]
+			switch {
+			case !tc.oldResponder:
+				if got.Progress["serverApplied"] != 100 || !hasAwaiting || awaiting != 0 || got.ProgressNote != "" {
+					t.Fatalf("status lost the upgraded counters: %s", out.String())
+				}
+			case tc.kind == "facets.set":
+				if _, hasServerApplied := got.Progress["serverApplied"]; hasServerApplied || hasAwaiting || !strings.Contains(got.ProgressNote, "upgraded endpoint") {
+					t.Fatalf("status reported unreliable evidence: %s", out.String())
+				}
+				out.Reset()
+				if err := PrintChange(&out, &got, false); err != nil || !strings.Contains(out.String(), got.ProgressNote) {
+					t.Fatalf("text status lost the progress note: %s (%v)", out.String(), err)
+				}
+			default:
+				if !hasAwaiting || awaiting != 100 || got.ProgressNote != "" {
+					t.Fatalf("status lost legacy config evidence: %s", out.String())
+				}
+			}
+		})
+	}
+}
+
 func TestStatusEveryExitCodeAndWatchEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		dispatch, evidence string

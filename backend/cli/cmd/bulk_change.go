@@ -267,7 +267,11 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 	flags := cmd.Flags()
 	request.Kind, _ = flags.GetString("kind")
 	key, _ := flags.GetString("key")
-	key = strings.TrimSpace(key)
+	trimmedKey := strings.TrimSpace(key)
+	if request.Kind == "facets.set" && key != trimmedKey {
+		return request, fmt.Errorf("facets.set --key must not have leading or trailing whitespace")
+	}
+	key = trimmedKey
 	if (request.Kind != "config.set" && request.Kind != "facets.set") || key == "" {
 		return request, fmt.Errorf("--kind config.set or facets.set and --key are required")
 	}
