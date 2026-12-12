@@ -371,7 +371,10 @@ func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
 	}
 	require.NoError(t, db.Model(&lines[1]).Update("redacted_at", time.Now()).Error)
 	future, futureLines := f6sOperation(t, api, ctx, "future", []string{"dev"})
-	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+1).Error)
+	// Skip protocol 2: its lines are counted by a trigger from the moment they are written, so
+	// relabelling an operation whose lines were counted as protocol 1 would corrupt its totals.
+	// No code path changes an operation's protocol; any protocol above both will do here.
+	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+2).Error)
 	require.NoError(t, db.Model(&futureLines[0]).Update("posting", FleetPostingPosted).Error)
 
 	var ids []uint
@@ -477,4 +480,51 @@ func TestFleetPGBulkChangeEvidenceClose(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperation{}).Where("evidence = 'CLOSED'").Pluck("token", &closed).Error)
 	slices.Sort(closed)
 	f6sResult(t, "evidence closes only when every posted line permits it", []string{"erased", "resolved"}, closed)
+}
+
+// facets.set is the first drivable protocol-2 kind, so its lines are the first the storage
+// trigger counts outside tests. Drive one through the real create, start and post path and
+// check the operation totals the trigger kept against the lines themselves.
+func TestFleetPGBulkChangeFacetsSetCounters(t *testing.T) {
+	api, ctx := newF6SPostgres(t)
+	openTheEngine(t)
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev2", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	_, err = api.SetFacetKey(ctx, &FacetKeySetRequest{MemberType: "device", Key: "score", ValueType: "LONG"})
+	require.NoError(t, err)
+	op, err := api.CreateFleetOperation(ctx, &FleetOperationCreateRequest{Token: "facets", Name: "facets",
+		Kind: FleetKindFacetsSet, DeviceTokens: []string{"dev", "dev2"},
+		FacetsSet: &FleetFacetsSetIntent{Key: "score", ValueType: "LONG", Value: "3"}}, "creator")
+	require.NoError(t, err)
+	cleanupFleetTestOperation(t, api, ctx, op.Token)
+	require.EqualValues(t, 2, op.DriverProtocol)
+	db := api.RDB.DB(ctx)
+	counter := func() FleetOperationCounter {
+		var c FleetOperationCounter
+		require.NoError(t, db.Where("operation_id = ?", op.ID).Take(&c).Error)
+		return c
+	}
+	require.EqualValues(t, 2, counter().Planned)
+
+	op, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	lease := FleetLease{Epoch: op.ExecutionEpoch, Grantee: alice.Name, Deadline: time.Now().Add(time.Minute)}
+	var lines []FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+	for _, line := range lines {
+		got, err := api.PostFleetLine(ctx, op.ID, line.ID, lease)
+		require.NoError(t, err)
+		require.Equal(t, FleetPosted, got.Outcome)
+	}
+	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+	var want FleetOperationCountBuckets
+	for _, line := range lines {
+		require.Equal(t, FleetPostingPosted, line.Posting)
+		want.Posted++
+		if !line.Settlement.Valid {
+			want.AwaitingEvidence++
+		}
+	}
+	f6sResult(t, "facets.set totals follow its lines", want, counter().FleetOperationCountBuckets)
 }

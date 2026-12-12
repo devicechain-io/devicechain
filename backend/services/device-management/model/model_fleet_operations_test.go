@@ -103,11 +103,13 @@ func TestFleetOperationModelsMatchTheMigration(t *testing.T) {
 	// in place, so take the line indexes from before SQLite's rebuild.
 	lineIndexes := indexNames(t, migrated, "fleet_operation_lines")
 	require.NoError(t, schema.NewFleetServerAppliedSchema().Migrate(migrated))
+	require.NoError(t, schema.NewFleetExecutionV2Schema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(fleetModels...))
+	require.NoError(t, live.AutoMigrate(&FleetOperationCounter{}, &FleetOperationWave{}))
 
 	for _, table := range []string{"fleet_operations", "fleet_operation_runtime", "fleet_operation_contracts",
-		"fleet_operation_lines", "fleet_operation_events"} {
+		"fleet_operation_lines", "fleet_operation_events", "fleet_operation_counters", "fleet_operation_waves"} {
 		want := tableShape(t, migrated, table)
 		got := tableShape(t, live, table)
 		require.NotEmpty(t, want, table)

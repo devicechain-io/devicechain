@@ -289,11 +289,11 @@ if [ "$MODE" = "verify" ]; then
     if [ -n "${DC_F6S_REPORT_DIR:-}" ]; then
       env DC_FLEET_PG_DSN="$f6s_dsn" python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$DC_F6S_REPORT_DIR" &&
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12 < "$DC_F6S_REPORT_DIR/clean.jsonl"
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13 < "$DC_F6S_REPORT_DIR/clean.jsonl"
     else
       cd "$ROOT/backend/services/device-management" &&
         env DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13
     fi
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
@@ -361,6 +361,21 @@ if [ "$MODE" = "verify" ]; then
       ConcurrentConsumeSucceedsOnce HandoffClaimWaitsForRelease HandoffFence ReplayAfterDeviceChange; do
     if ! grep -q -- "--- PASS: TestEffectPermitPostgres$permit_test (" <<<"$permit_pg_out"; then
       echo "device-management's effect permit PostgreSQL suite did not pass $permit_test" >&2
+      exit 1
+    fi
+  done
+
+  # The trigger, rolling writes and purge must agree on both PostgreSQL majors.
+  echo "==> Running device-management's protocol-2 storage PostgreSQL suite"
+  if ! fleet_storage_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      go test -tags integration -count=1 -timeout 5m -v -run '^TestFleetExecutionV2Postgres' ./schema 2>&1)"; then
+    printf '%s\n' "$fleet_storage_out"
+    exit 1
+  fi
+  printf '%s\n' "$fleet_storage_out"
+  for storage_test in ReplayAndOldShape Counters; do
+    if ! grep -q -- "--- PASS: TestFleetExecutionV2Postgres$storage_test (" <<<"$fleet_storage_out"; then
+      echo "device-management's protocol-2 storage PostgreSQL suite did not pass $storage_test" >&2
       exit 1
     fi
   done

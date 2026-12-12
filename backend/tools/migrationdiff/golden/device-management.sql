@@ -298,6 +298,8 @@ ALTER TABLE ONLY "device-management".facet_keys ALTER COLUMN id SET DEFAULT next
 ALTER TABLE ONLY "device-management".fleet_operation_contracts
  ADD CONSTRAINT fleet_operation_contracts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operation_contracts ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operation_contracts_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".fleet_operation_counters
+ ADD CONSTRAINT fleet_operation_counters_pkey PRIMARY KEY (tenant_id, operation_id);
 ALTER TABLE ONLY "device-management".fleet_operation_events
  ADD CONSTRAINT fleet_operation_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operation_events ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operation_events_id_seq'::regclass);
@@ -306,6 +308,8 @@ ALTER TABLE ONLY "device-management".fleet_operation_lines
 ALTER TABLE ONLY "device-management".fleet_operation_lines ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operation_lines_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".fleet_operation_runtime
  ADD CONSTRAINT fleet_operation_runtime_pkey PRIMARY KEY (operation_id);
+ALTER TABLE ONLY "device-management".fleet_operation_waves
+ ADD CONSTRAINT fleet_operation_waves_pkey PRIMARY KEY (tenant_id, operation_id, wave_no);
 ALTER TABLE ONLY "device-management".fleet_operations
  ADD CONSTRAINT fleet_operations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operations ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operations_id_seq'::regclass);
@@ -575,6 +579,81 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".dc_count_fleet_execution_v2() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+DECLARE
+ source text;
+ d record;
+BEGIN
+ IF TG_TABLE_NAME = 'fleet_operations' THEN
+ -- Older pods can retire a dropped snapshot header after all of its lines are gone.
+ DELETE FROM "device-management".fleet_operation_counters
+ WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
+ DELETE FROM "device-management".fleet_operation_waves
+ WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
+ RETURN NULL;
+ ELSIF TG_OP = 'INSERT' THEN
+ source := 'SELECT new_lines.*, 1 AS direction FROM new_lines';
+ ELSIF TG_OP = 'UPDATE' THEN
+ source := 'SELECT new_lines.*, 1 AS direction FROM new_lines UNION ALL SELECT old_lines.*, -1 AS direction FROM old_lines';
+ ELSE
+ source := 'SELECT old_lines.*, -1 AS direction FROM old_lines';
+ END IF;
+ FOR d IN EXECUTE $delta$SELECT l.tenant_id, l.operation_id, CASE WHEN per_wave THEN l.wave_no END AS wave_no,
+ coalesce(sum(direction) FILTER (WHERE posting = 'PLANNED'), 0) AS planned,
+ coalesce(sum(direction) FILTER (WHERE posting = 'POSTED'), 0) AS posted,
+ coalesce(sum(direction) FILTER (WHERE posting = 'REFUSED'), 0) AS refused,
+ coalesce(sum(direction) FILTER (WHERE posting = 'SKIPPED'), 0) AS skipped,
+ coalesce(sum(direction) FILTER (WHERE posting = 'CANCELLED'), 0) AS cancelled,
+ coalesce(sum(direction) FILTER (WHERE posting = 'DISPATCHING'), 0) AS dispatching,
+ coalesce(sum(direction) FILTER (WHERE posting = 'POSTING_UNKNOWN'), 0) AS posting_unknown,
+ coalesce(sum(direction) FILTER (WHERE posting = 'REFUSED' AND NOT refused_at_plan), 0) AS post_time_refusals,
+ coalesce(sum(direction) FILTER (WHERE posting = 'POSTED' AND settlement IS NULL AND code <> 'TARGET_ERASED'), 0) AS awaiting_evidence,
+ coalesce(sum(direction) FILTER (WHERE (posting = 'POSTED' AND settlement = 'FAILED') OR (posting = 'REFUSED' AND NOT refused_at_plan)), 0) AS failures,
+ coalesce(sum(direction) FILTER (WHERE posting = 'POSTED' AND settlement = 'AMBIGUOUS' AND code <> 'TARGET_ERASED'), 0) AS ambiguities
+FROM ($delta$ || source || $delta$) l
+JOIN "device-management".fleet_operations o ON o.id = l.operation_id AND o.tenant_id = l.tenant_id
+CROSS JOIN (SELECT false AS per_wave UNION ALL SELECT true) scope
+WHERE o.driver_protocol = 2 AND (NOT per_wave OR l.wave_no IS NOT NULL)
+GROUP BY 1, 2, 3
+ORDER BY 1, 2, 3 NULLS FIRST$delta$
+ LOOP
+ -- The tenant sweep deletes the counter rows itself. Its existing transaction marker
+ -- also avoids taking counter locks while it deletes lines.
+ IF TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = d.tenant_id THEN
+ CONTINUE;
+ END IF;
+ IF d.wave_no IS NULL THEN
+ IF TG_OP <> 'DELETE' THEN
+ INSERT INTO "device-management".fleet_operation_counters (tenant_id, operation_id)
+ VALUES (d.tenant_id, d.operation_id) ON CONFLICT DO NOTHING;
+ END IF;
+ UPDATE "device-management".fleet_operation_counters
+ SET planned = planned + d.planned, posted = posted + d.posted, refused = refused + d.refused,
+ skipped = skipped + d.skipped, cancelled = cancelled + d.cancelled, dispatching = dispatching + d.dispatching,
+ posting_unknown = posting_unknown + d.posting_unknown, post_time_refusals = post_time_refusals + d.post_time_refusals,
+ awaiting_evidence = awaiting_evidence + d.awaiting_evidence, failures = failures + d.failures,
+ ambiguities = ambiguities + d.ambiguities
+ WHERE tenant_id = d.tenant_id AND operation_id = d.operation_id;
+ ELSE
+ UPDATE "device-management".fleet_operation_waves
+ SET planned = planned + d.planned, posted = posted + d.posted, refused = refused + d.refused,
+ skipped = skipped + d.skipped, cancelled = cancelled + d.cancelled, dispatching = dispatching + d.dispatching,
+ posting_unknown = posting_unknown + d.posting_unknown, post_time_refusals = post_time_refusals + d.post_time_refusals,
+ awaiting_evidence = awaiting_evidence + d.awaiting_evidence, failures = failures + d.failures,
+ ambiguities = ambiguities + d.ambiguities
+ WHERE tenant_id = d.tenant_id AND operation_id = d.operation_id AND wave_no = d.wave_no;
+ -- A purge may remove the waves before the lines, so only a write that adds
+ -- lines requires the wave to exist.
+ IF NOT FOUND AND TG_OP <> 'DELETE' THEN
+ RAISE EXCEPTION 'missing fleet operation wave for line counter delta';
+ END IF;
+ END IF;
+ END LOOP;
+ RETURN NULL;
+END;
+$_$;
 CREATE FUNCTION "device-management".dc_entity_attr_lock(p_type text, p_id bigint) RETURNS void
  LANGUAGE sql
  AS $$
@@ -975,6 +1054,7 @@ CREATE INDEX ix_entity_attributes_facet_lookup ON "device-management".entity_att
 CREATE INDEX ix_entity_attributes_facet_value ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, value) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_list_order ON "device-management".entity_attributes USING btree (tenant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_relationships_list_order ON "device-management".entity_relationships USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_fleet_lines_wave_due ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, wave_no, next_attempt_at, ordinal) WHERE (((posting)::text = 'PLANNED'::text) AND (wave_no IS NOT NULL));
 CREATE INDEX ix_fleet_operation_lines_due_first ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, ordinal) INCLUDE (id) WHERE (((posting)::text = 'PLANNED'::text) AND (next_attempt_at IS NULL));
 CREATE INDEX ix_fleet_operation_lines_due_retry ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at) INCLUDE (id, ordinal) WHERE (((posting)::text = 'PLANNED'::text) AND (next_attempt_at IS NOT NULL));
 CREATE INDEX ix_fleet_operation_lines_evidence_close ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id) WHERE (((posting)::text = 'POSTED'::text) AND ((settlement IS NULL) OR (((settlement)::text = 'AMBIGUOUS'::text) AND ((code)::text <> 'TARGET_ERASED'::text))));
@@ -2406,6 +2486,23 @@ CREATE TABLE "device-management".fleet_operation_contracts (
  expires_at timestamp with time zone,
  activated_at timestamp with time zone
 );
+CREATE TABLE "device-management".fleet_operation_counters (
+ tenant_id character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ plan_generation bigint DEFAULT 0 NOT NULL,
+ planned bigint DEFAULT 0 NOT NULL,
+ posted bigint DEFAULT 0 NOT NULL,
+ refused bigint DEFAULT 0 NOT NULL,
+ skipped bigint DEFAULT 0 NOT NULL,
+ cancelled bigint DEFAULT 0 NOT NULL,
+ dispatching bigint DEFAULT 0 NOT NULL,
+ posting_unknown bigint DEFAULT 0 NOT NULL,
+ post_time_refusals bigint DEFAULT 0 NOT NULL,
+ awaiting_evidence bigint DEFAULT 0 NOT NULL,
+ failures bigint DEFAULT 0 NOT NULL,
+ ambiguities bigint DEFAULT 0 NOT NULL,
+ CONSTRAINT chk_fleet_execution_counts CHECK (((planned >= 0) AND (posted >= 0) AND (refused >= 0) AND (skipped >= 0) AND (cancelled >= 0) AND (dispatching >= 0) AND (posting_unknown >= 0) AND (post_time_refusals >= 0) AND (awaiting_evidence >= 0) AND (failures >= 0) AND (ambiguities >= 0)))
+);
 CREATE TABLE "device-management".fleet_operation_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -2457,6 +2554,8 @@ CREATE TABLE "device-management".fleet_operation_lines (
  resolved_by character varying(320),
  resolved_at timestamp with time zone,
  target_incarnation bigint,
+ wave_no integer,
+ image_version integer DEFAULT 1 NOT NULL,
  CONSTRAINT chk_fleet_operation_lines_posting CHECK (((posting)::text = ANY ((ARRAY['PLANNED'::character varying, 'POSTED'::character varying, 'REFUSED'::character varying, 'SKIPPED'::character varying, 'CANCELLED'::character varying, 'DISPATCHING'::character varying, 'POSTING_UNKNOWN'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operation_lines_prior CHECK (((prior IS NULL) OR ((posting)::text = 'POSTED'::text))),
  CONSTRAINT chk_fleet_operation_lines_settlement CHECK (((settlement IS NULL) OR (((posting)::text = 'POSTED'::text) AND ((settlement)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'FAILED'::character varying, 'SUPERSEDED'::character varying, 'AMBIGUOUS'::character varying, 'RESOLVED_CONFIRMED'::character varying, 'RESOLVED_FAILED'::character varying, 'SERVER_APPLIED'::character varying])::text[])))))
@@ -2474,6 +2573,26 @@ CREATE TABLE "device-management".fleet_operation_runtime (
  hold_seen_at timestamp with time zone,
  last_error_code character varying(64) DEFAULT ''::character varying NOT NULL,
  last_error_at timestamp with time zone
+);
+CREATE TABLE "device-management".fleet_operation_waves (
+ tenant_id character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ wave_no integer NOT NULL,
+ frozen_size integer NOT NULL,
+ opened_at timestamp with time zone,
+ drained_at timestamp with time zone,
+ planned bigint DEFAULT 0 NOT NULL,
+ posted bigint DEFAULT 0 NOT NULL,
+ refused bigint DEFAULT 0 NOT NULL,
+ skipped bigint DEFAULT 0 NOT NULL,
+ cancelled bigint DEFAULT 0 NOT NULL,
+ dispatching bigint DEFAULT 0 NOT NULL,
+ posting_unknown bigint DEFAULT 0 NOT NULL,
+ post_time_refusals bigint DEFAULT 0 NOT NULL,
+ awaiting_evidence bigint DEFAULT 0 NOT NULL,
+ failures bigint DEFAULT 0 NOT NULL,
+ ambiguities bigint DEFAULT 0 NOT NULL,
+ CONSTRAINT chk_fleet_execution_counts CHECK (((planned >= 0) AND (posted >= 0) AND (refused >= 0) AND (skipped >= 0) AND (cancelled >= 0) AND (dispatching >= 0) AND (posting_unknown >= 0) AND (post_time_refusals >= 0) AND (awaiting_evidence >= 0) AND (failures >= 0) AND (ambiguities >= 0)))
 );
 CREATE TABLE "device-management".fleet_operations (
  id bigint NOT NULL,
@@ -2522,6 +2641,7 @@ CREATE TABLE "device-management".fleet_operations (
  planning_cursor integer,
  planning_copied integer,
  planning_digest character varying(71),
+ active_wave integer,
  CONSTRAINT chk_fleet_operations_dispatch CHECK (((dispatch)::text = ANY ((ARRAY['PLANNING'::character varying, 'READY'::character varying, 'RUNNING'::character varying, 'PAUSED'::character varying, 'DISPATCHED'::character varying, 'ABORTED'::character varying, 'DRAFT'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
@@ -2844,6 +2964,10 @@ CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-m
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
+CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations FOR EACH ROW WHEN ((old.driver_protocol = 2)) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
