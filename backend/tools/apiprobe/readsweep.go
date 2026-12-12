@@ -731,6 +731,13 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
+	"user-management.delegatedAlarmAckProposalAuthority": "answers null unless the user-management process " +
+		"enables delegated alarm acknowledgement, and then only to a person's own console token holding the " +
+		"staged alarm:propose-delegated-ack grant for a customer in its scope, which no role can hold yet; it " +
+		"holds no row of its own",
+	"user-management.delegatedAlarmAckReviewAuthority": "takes a signed proposer proof and the binding a " +
+		"proposal recorded, which only delegatedAlarmAckProposalAuthority issues, with a second person's " +
+		"console token holding the staged alarm:review-delegated-ack grant; it holds no row of its own",
 	"user-management.agentExecutionDecision": "takes what a stored agent proposal recorded (its proposer, " +
 		"client and grant session) and is asked by device-management when a person approves one; it holds no " +
 		"row of its own, and the policy rows it reads are swept through agentPolicy",

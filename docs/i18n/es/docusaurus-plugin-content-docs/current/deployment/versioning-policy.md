@@ -124,6 +124,9 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 `approveAutomationReview` y `rejectAutomationReview` de device-management, y `compareRuleVersions`
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
 promoción: **cubierta desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+El reconocimiento delegado de alarmas: `delegatedAlarmAckProposalAuthority` y
+`delegatedAlarmAckReviewAuthority` de user-management, que responden null salvo que el proceso las habilite;
+promoción: **cubierta desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.
 El campo `ServiceAccount.agent` no está en vista previa: está cubierto desde la versión que lo añade.

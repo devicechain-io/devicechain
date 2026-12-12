@@ -205,7 +205,8 @@ type Manager struct {
 	ssoLimiter beginLimiter
 	// agentActuation is the instance flag for agent actions (SetAgentActuation). False, the
 	// default, refuses every act:* scope and every agent decision on this instance.
-	agentActuation bool
+	agentActuation    bool
+	delegatedAlarmAck bool
 	// mfaKV holds the sign-ins waiting for their second factor (dc_mfa_challenges), apart from
 	// every other bucket. Nil means the instance cannot complete an enrolled person's sign-in,
 	// and it FAILS CLOSED: no token is minted without the factor.
@@ -233,6 +234,7 @@ type Manager struct {
 	mu         sync.RWMutex
 	issuer     *auth.Issuer
 	validator  *auth.Validator
+	activeKey  *rsa.PrivateKey
 	publicKeys []*rsa.PublicKey
 	activeKid  string
 	// followMu serializes follows and local rotations, including their publication.
@@ -375,6 +377,7 @@ func (m *Manager) applyKeys(set *signingKeySet) {
 		m.validator.SetKeys(keyMap)
 	}
 	m.publicKeys = set.publicKeys
+	m.activeKey = set.active
 	m.activeKid = auth.Thumbprint(&set.active.PublicKey)
 }
 

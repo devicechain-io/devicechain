@@ -5,6 +5,7 @@ package identity
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -28,16 +29,84 @@ type delegatedAckEnv struct {
 	*mintTestEnv
 	proposer *auth.Claims
 	reviewer *auth.Claims
+	access   map[string]string
+	members  map[string]string
 }
 
 func newDelegatedAckEnv(t *testing.T, db *rdb.RdbManager) *delegatedAckEnv {
 	t.Helper()
-	e := &delegatedAckEnv{mintTestEnv: newMintTestEnvOn(t, db)}
+	e := &delegatedAckEnv{
+		mintTestEnv: newMintTestEnvOn(t, db),
+		access:      make(map[string]string), members: make(map[string]string),
+	}
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	e.m.applyKeys(&signingKeySet{active: key, publicKeys: []*rsa.PublicKey{&key.PublicKey}})
+	e.validator = e.m.Validator()
 	e.m.refreshKV = &refreshKVStub{}
 	e.seedTenant(t, delegatedTenant)
 	e.proposer = e.member(t, delegatedTenant, "proposer@example.invalid", auth.AlarmDelegatedAckPropose, false)
 	e.reviewer = e.member(t, delegatedTenant, "reviewer@example.invalid", auth.AlarmDelegatedAckReview, true)
 	return e
+}
+
+// DelegatedAckWireFixture supplies real tokens and test control of the IAM and
+// session stores to the external package that can serve the GraphQL schema.
+type DelegatedAckWireFixture struct {
+	Manager                        *Manager
+	Store                          *iam.Store
+	Proposer, Reviewer             *auth.Claims
+	ProposerBearer, ReviewerBearer string
+	StaleLiveMFA                   func()
+	StaleSignedMFA                 func() string
+	FailSessionStore               func()
+	FailProposerSessionStore       func()
+	FailIAMStore                   func()
+	AdvanceClock                   func(time.Duration)
+}
+
+func NewDelegatedAckWireFixture(t *testing.T) DelegatedAckWireFixture {
+	t.Helper()
+	e := newDelegatedAckEnv(t, nil)
+	return DelegatedAckWireFixture{
+		Manager: e.m, Store: e.store, Proposer: e.proposer, Reviewer: e.reviewer,
+		ProposerBearer: e.access[e.proposer.Username], ReviewerBearer: e.access[e.reviewer.Username],
+		StaleLiveMFA: func() {
+			sid := e.reviewer.SessionID
+			rec, err := e.m.loadSession(sid, e.reviewer.Username)
+			require.NoError(t, err)
+			rec.MfaAt = new(time.Now().Add(-time.Hour))
+			data, err := json.Marshal(rec)
+			require.NoError(t, err)
+			_, err = e.m.refreshKV.Put(sessionKey(sid), data)
+			require.NoError(t, err)
+		},
+		StaleSignedMFA: func() string {
+			scope, err := auth.NewScope(e.reviewer.ScopeAnchors)
+			require.NoError(t, err)
+			token, err := e.m.issuer.IssueScopedTenantAccess(delegatedTenant, e.reviewer.Username,
+				e.reviewer.Roles, e.reviewer.Authorities, scope, "stale-mfa",
+				auth.WithSessionID(e.reviewer.SessionID), auth.WithAmr(auth.AmrPasswordOTP()),
+				auth.WithMfaTime(time.Now().Add(-time.Hour)))
+			require.NoError(t, err)
+			return token.Token
+		},
+		FailSessionStore: func() {
+			e.m.refreshKV = &sessionCountingKV{KeyValue: e.m.refreshKV, key: sessionKey(e.reviewer.SessionID), fault: errors.New("session store unavailable")}
+		},
+		FailProposerSessionStore: func() {
+			e.m.refreshKV = &sessionCountingKV{KeyValue: e.m.refreshKV, key: sessionKey(e.proposer.SessionID), fault: errors.New("session store unavailable")}
+		},
+		FailIAMStore: func() {
+			pool, err := e.m.db.Database.DB()
+			require.NoError(t, err)
+			require.NoError(t, pool.Close())
+		},
+		AdvanceClock: func(age time.Duration) {
+			now := time.Now().Add(age)
+			e.m.now = func() time.Time { return now }
+		},
+	}
 }
 
 func (e *delegatedAckEnv) member(t *testing.T, tenant, email string, authority auth.Authority, mfa bool) *auth.Claims {
@@ -63,13 +132,28 @@ func (e *delegatedAckEnv) consoleClaims(t *testing.T, tenant, email string, mfa 
 	}
 	sid, err := e.m.startSession(email, id.SessionEpoch, amr)
 	require.NoError(t, err)
-	roles, grants, scope, proof, err := e.m.resolveTenantGrant(ctx, sid, id, tenant, findMembership(id.Memberships, tenant), false)
+	mem := findMembership(id.Memberships, tenant)
+	roles, grants, scope, proof, err := e.m.resolveTenantGrant(ctx, sid, id, tenant, mem, false)
 	require.NoError(t, err)
 	pair, err := e.m.issueTenantTokens(tenant, email, auth.SessionEpoch(id.SessionEpoch), sid, roles, grants, scope, false, proof)
 	require.NoError(t, err)
 	claims, err := e.validator.Validate(pair.AccessToken)
 	require.NoError(t, err)
+	e.access[email] = pair.AccessToken
+	e.members[email] = delegatedAckMembership(mem)
 	return claims
+}
+
+func (e *delegatedAckEnv) decide(ctx context.Context, proposer, reviewer *auth.Claims, customer string) (delegatedAlarmAckDecision, error) {
+	anchor := auth.AnchorKindCustomer + ":" + customer
+	if proposer.Tenant != reviewer.Tenant ||
+		!delegatedAckClaim(ctx, proposer, anchor, auth.AlarmDelegatedAckPropose) ||
+		!delegatedAckClaim(ctx, reviewer, anchor, auth.AlarmDelegatedAckReview) {
+		return delegatedAlarmAckDecision{}, auth.ErrForbidden
+	}
+	return e.m.decideDelegatedAlarmAck(ctx, DelegatedAlarmAckBinding{
+		Principal: proposer.Username, Session: string(proposer.SessionID), Membership: e.members[proposer.Username],
+	}, reviewer, anchor)
 }
 
 func (e *delegatedAckEnv) membership(t *testing.T, claims *auth.Claims) *iam.Membership {
@@ -87,13 +171,13 @@ func assertDelegatedAckMemberships(t *testing.T, db *rdb.RdbManager) {
 	e := newDelegatedAckEnv(t, db)
 	for _, claims := range []*auth.Claims{e.proposer, e.reviewer} {
 		t.Run(claims.Username, func(t *testing.T) {
-			d, err := e.m.decideDelegatedAlarmAck(ctx, e.proposer, e.reviewer, delegatedCustomer)
+			d, err := e.decide(ctx, e.proposer, e.reviewer, delegatedCustomer)
 			require.NoError(t, err)
 			require.True(t, d.allows())
 			require.False(t, claims.HasAuthority(auth.AlarmWrite))
 			mem := e.membership(t, claims)
 			require.NoError(t, e.store.SetMembershipEnabled(ctx, mem, false))
-			d, err = e.m.decideDelegatedAlarmAck(ctx, e.proposer, e.reviewer, delegatedCustomer)
+			d, err = e.decide(ctx, e.proposer, e.reviewer, delegatedCustomer)
 			require.NoError(t, err)
 			require.False(t, d.allows(), "a signed grant must lose standing when its membership is disabled")
 			require.NoError(t, e.store.SetMembershipEnabled(ctx, mem, true))
@@ -108,7 +192,7 @@ func TestDelegatedAlarmAckLiveMemberships(t *testing.T) {
 func TestDelegatedAlarmAckUsesOneSnapshot(t *testing.T) {
 	e := newDelegatedAckEnv(t, nil)
 	assertDecisionTransaction(t, e.m.db.Database, func() {
-		d, err := e.m.decideDelegatedAlarmAck(context.Background(), e.proposer, e.reviewer, delegatedCustomer)
+		d, err := e.decide(context.Background(), e.proposer, e.reviewer, delegatedCustomer)
 		require.NoError(t, err)
 		require.True(t, d.allows())
 	})
@@ -123,7 +207,7 @@ func TestDelegatedAlarmAckCountsPeopleNotSessions(t *testing.T) {
 	otherLogin := e.consoleClaims(t, delegatedTenant, e.proposer.Username, true)
 	require.NotEqual(t, e.proposer.SessionID, otherLogin.SessionID)
 	require.True(t, otherLogin.HasAuthority(auth.AlarmDelegatedAckReview))
-	d, err := e.m.decideDelegatedAlarmAck(ctx, e.proposer, otherLogin, delegatedCustomer)
+	d, err := e.decide(ctx, e.proposer, otherLogin, delegatedCustomer)
 	require.NoError(t, err)
 	require.False(t, d.allows())
 }
@@ -158,14 +242,14 @@ func TestDelegatedAlarmAckCredentialBindings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, r := *e.proposer, *e.reviewer
 			tc.change(&p, &r)
-			d, err := e.m.decideDelegatedAlarmAck(context.Background(), &p, &r, delegatedCustomer)
+			d, err := e.decide(context.Background(), &p, &r, delegatedCustomer)
 			if err != nil {
 				require.ErrorIs(t, err, auth.ErrForbidden)
 			}
 			require.False(t, d.allows())
 		})
 	}
-	d, err := e.m.decideDelegatedAlarmAck(ctx, e.proposer, e.reviewer, "another-anchor")
+	d, err := e.decide(ctx, e.proposer, e.reviewer, "another-anchor")
 	require.ErrorIs(t, err, auth.ErrForbidden)
 	require.False(t, d.allows(), "the shared group anchor grants no delegated alarm eligibility")
 }
@@ -229,7 +313,7 @@ func TestDelegatedAlarmAckRechecksLiveGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDelegatedAckEnv(t, nil)
 			tc.change(t, e)
-			d, err := e.m.decideDelegatedAlarmAck(ctx, e.proposer, e.reviewer, delegatedCustomer)
+			d, err := e.decide(ctx, e.proposer, e.reviewer, delegatedCustomer)
 			require.NoError(t, err)
 			require.False(t, d.allows())
 		})
@@ -262,7 +346,7 @@ func TestDelegatedAlarmAckReviewRequiresBothMFAProofsWithinFifteenMinutes(t *tes
 			_, err = e.m.refreshKV.Put(sessionKey(sid), data)
 			require.NoError(t, err)
 
-			decision, err := e.m.decideDelegatedAlarmAck(t.Context(), e.proposer, &reviewer, delegatedCustomer)
+			decision, err := e.decide(t.Context(), e.proposer, &reviewer, delegatedCustomer)
 			require.NoError(t, err)
 			require.Equal(t, tc.allowed, decision.allows())
 		})
@@ -273,7 +357,7 @@ func TestDelegatedAlarmAckStoreFailureAndOlderIAM(t *testing.T) {
 	e := newDelegatedAckEnv(t, nil)
 	fault := errors.New("session store unavailable")
 	e.m.refreshKV = &sessionCountingKV{KeyValue: e.m.refreshKV, key: sessionKey(e.reviewer.SessionID), fault: fault}
-	d, err := e.m.decideDelegatedAlarmAck(context.Background(), e.proposer, e.reviewer, delegatedCustomer)
+	d, err := e.decide(context.Background(), e.proposer, e.reviewer, delegatedCustomer)
 	require.ErrorIs(t, err, fault)
 	require.False(t, d.allows())
 	for _, response := range []string{`{}`, `{"verdict":"APPROVE","validApprovers":["reviewer@example.invalid"]}`, `{"protocol":"delegated-alarm-ack/v2"}`} {
@@ -295,15 +379,51 @@ func TestDelegatedAlarmAckBindsTheSessionToItsOwner(t *testing.T) {
 	_, err := e.store.AddScopedMembership(ctx, third.ID, delegatedTenant, []iam.Role{proposeRole}, []string{delegatedAnchor}, true)
 	require.NoError(t, err)
 	thirdClaims := e.consoleClaims(t, delegatedTenant, third.Email, false)
-	d, err := e.m.decideDelegatedAlarmAck(ctx, thirdClaims, e.reviewer, delegatedCustomer)
+	d, err := e.decide(ctx, thirdClaims, e.reviewer, delegatedCustomer)
 	require.NoError(t, err)
 	require.True(t, d.allows(), "control: the third member is an eligible proposer")
 
 	borrowed := *e.proposer
 	borrowed.SessionID = thirdClaims.SessionID
-	d, err = e.m.decideDelegatedAlarmAck(ctx, &borrowed, e.reviewer, delegatedCustomer)
+	d, err = e.decide(ctx, &borrowed, e.reviewer, delegatedCustomer)
 	if err != nil {
 		require.ErrorIs(t, err, auth.ErrForbidden)
 	}
 	require.False(t, d.allows(), "a token presenting another person's sid is not that sign-in")
+}
+
+// The proposer proof is bound to the tenant it was signed for and to the policy version in
+// its binding: a valid proof answers for nothing else.
+func TestDelegatedAlarmAckProofDoesNotCrossTenantsOrPolicies(t *testing.T) {
+	ctx := context.Background()
+	e := newDelegatedAckEnv(t, nil)
+	binding := DelegatedAlarmAckBinding{
+		Customer: delegatedCustomer, Principal: e.proposer.Username, Session: string(e.proposer.SessionID),
+		Membership: e.members[e.proposer.Username], PolicyVersion: delegatedAckPolicyVersion,
+	}
+	proof, err := e.m.signDelegatedAckProof(delegatedTenant, binding)
+	require.NoError(t, err)
+	require.NoError(t, e.m.verifyDelegatedAckProof(ctx, delegatedTenant, binding, proof), "control: the proof verifies where it was signed")
+	require.ErrorIs(t, e.m.verifyDelegatedAckProof(ctx, "another-tenant", binding, proof), auth.ErrForbidden)
+
+	future := binding
+	future.PolicyVersion = "2"
+	futureProof, err := e.m.signDelegatedAckProof(delegatedTenant, future)
+	require.NoError(t, err)
+	require.ErrorIs(t, e.m.verifyDelegatedAckProof(ctx, delegatedTenant, future, futureProof), auth.ErrForbidden,
+		"a proof for a policy version this build does not enforce is refused")
+	require.ErrorIs(t, e.m.verifyDelegatedAckProof(ctx, delegatedTenant, binding, futureProof), auth.ErrForbidden)
+
+	// A proof signed by this key for another protocol version is not a v1 proof.
+	other := jwt.NewWithClaims(jwt.SigningMethodRS256, delegatedAckProof{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Audience:  jwt.ClaimStrings{delegatedAckProofAudience},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+		DelegatedAlarmAckBinding: binding, Tenant: delegatedTenant, Protocol: "delegated-alarm-ack/v2",
+	})
+	other.Header["kid"] = e.m.activeKid
+	otherProof, err := other.SignedString(e.m.activeKey)
+	require.NoError(t, err)
+	require.ErrorIs(t, e.m.verifyDelegatedAckProof(ctx, delegatedTenant, binding, otherProof), auth.ErrForbidden)
 }
