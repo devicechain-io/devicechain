@@ -484,6 +484,9 @@ jobs:
           context: frontend
           file: frontend/Dockerfile
           platforms: linux/amd64,linux/arm64
+          # Keep only runnable platforms in the index. The sign job attests
+          # provenance separately by digest, outside the image index.
+          provenance: false
           push: true
           tags: ${{ steps.tags.outputs.tags }}
 
@@ -1198,7 +1201,30 @@ jobs:
         run: |
           set -euo pipefail
           go build -o "$RUNNER_TEMP/releasemanifest" ./releasemanifest/cmd/releasemanifest
-          "$RUNNER_TEMP/releasemanifest" generate --release "$TAG" --registry "$REGISTRY"             --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
+          # Fetch the exact bytes by pushed digest. The generator checks their hash,
+          # platform descriptors and correspondence to the complete sign matrix.
+          host="${REGISTRY%%/*}"
+          for dir in "$RUNNER_TEMP"/release-refs/ref-*; do
+            artifact="${dir##*/ref-}"
+            if [ "$artifact" = chart ]; then continue; fi
+            ref="$(head -n1 "$dir/ref.txt")"
+            if [[ "${ref%@*}" != "$REGISTRY/$artifact" || ! "${ref#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid pushed image record for $artifact"
+              exit 1
+            fi
+            path="${REGISTRY#*/}/$artifact"
+            # Anonymously, as a kubelet pulls: a package first pushed private fails here.
+            if ! token="$(curl -fsSL --retry 3 "https://$host/token?service=$host&scope=repository:$path:pull" | jq -er .token)" ||
+              ! curl -fsSL --retry 3 -o "$dir/index.json" \
+                -H "Authorization: Bearer $token" \
+                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+                "https://$host/v2/$path/manifests/${ref#*@}"; then
+              echo "::error::Cannot fetch the pushed index for $artifact anonymously: the package may be private, or the digest absent"
+              exit 1
+            fi
+          done
+          "$RUNNER_TEMP/releasemanifest" generate --require-indexes --release "$TAG" --registry "$REGISTRY" \
+            --sign "$SIGN" --refs "$RUNNER_TEMP/release-refs" > "$RUNNER_TEMP/release-manifest.env"
           cat "$RUNNER_TEMP/release-manifest.env" >> "$GITHUB_ENV"
 
       - name: Supply the approved v1.18 bridge manifest to v2 dcctl

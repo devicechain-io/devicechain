@@ -189,7 +189,7 @@ func TestDisableAreaRefusesAnInstanceOnAnotherRelease(t *testing.T) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}
 	}
-	DefaultImageVersion = "v0.21.1"
+	stampRelease(t, testReleaseManifest("v0.21.1", 'a'))
 	if _, err := disableAreaState(t, automationEnabledGuide(dcv1beta1.PhaseReady), "automation"); err != nil {
 		t.Errorf("the matching release was refused: %v", err)
 	}

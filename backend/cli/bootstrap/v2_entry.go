@@ -117,7 +117,11 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	if err != nil {
 		return nil, err
 	}
-	if !isV2Release(target.Release) || target.Registry != st.ImageRegistry {
+	sameRegistry := target.Registry == st.ImageRegistry
+	if target.Schema == releasemanifest.IndexSchema {
+		sameRegistry = normalizeRegistry(target.Registry) == normalizeRegistry(st.ImageRegistry)
+	}
+	if !isV2Release(target.Release) || !sameRegistry {
 		return nil, fmt.Errorf("v2 entry requires the published target release manifest and registry")
 	}
 	targetImages := releaseInventory(target)
@@ -294,6 +298,10 @@ func (r v2ReleaseImages) matchesSpec(area, image string) bool {
 	if artifact.Digest == "" {
 		return false
 	}
+	if r.schema == releasemanifest.IndexSchema {
+		return matchesIndexRef(image, r.registry, artifact.Repository+"@"+artifact.Digest) ||
+			matchesIndexRef(image, r.registry, artifact.Repository+":"+r.version+"@"+artifact.Digest)
+	}
 	repo := r.registry + "/" + artifact.Repository
 	if r.schema == releasemanifest.Schema && image == repo+":"+r.version {
 		return true
@@ -320,29 +328,37 @@ func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev
 			}
 			continue
 		}
-		if pod.Spec.NodeName == "" {
-			return fmt.Errorf("has no node to verify the running image's platform")
-		}
-		platform, known := platforms[pod.Spec.NodeName]
-		if !known {
-			node, err := typed.CoreV1().Nodes().Get(ctx, pod.Spec.NodeName, metav1.GetOptions{})
-			if err != nil {
-				return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", pod.Spec.NodeName, err)
-			}
-			info := node.Status.NodeInfo
-			platform = info.OperatingSystem + "/" + info.Architecture
-			platforms[pod.Spec.NodeName] = platform
-		}
-		child, err := artifact.IndexChild(platform)
-		if err != nil {
-			return fmt.Errorf("cannot verify the running image: %w", err)
-		}
-		if digest != child {
-			return fmt.Errorf("has running image digest %q; expected index child %s for node platform %s", digest, child, platform)
-		}
-		return nil
+		return checkRunningIndex(ctx, typed, pod.Spec.NodeName, platforms, artifact, digest)
 	}
 	return specRefusal
+}
+
+// Runtimes may report the pulled index or the selected manifest. Even an
+// exact index match must have a child for the node running this Pod.
+func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName string, platforms map[string]string,
+	artifact releasemanifest.Artifact, digest string,
+) error {
+	if nodeName == "" {
+		return fmt.Errorf("has no node to verify the running image's platform")
+	}
+	platform, known := platforms[nodeName]
+	if !known {
+		node, err := typed.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
+		}
+		info := node.Status.NodeInfo
+		platform = info.OperatingSystem + "/" + info.Architecture
+		platforms[nodeName] = platform
+	}
+	child, err := artifact.IndexChild(platform)
+	if err != nil {
+		return fmt.Errorf("cannot verify the running image: %w", err)
+	}
+	if digest != child && digest != artifact.Digest {
+		return fmt.Errorf("has running image digest %q; expected index %s or child %s for node platform %s", digest, artifact.Digest, child, platform)
+	}
+	return nil
 }
 
 // precheckV2Install refuses to move the cluster's operator to v2 unless the Instance storage

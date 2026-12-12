@@ -197,9 +197,7 @@ func TestANewerDcctlIsNotPointedAtAnOlderRelease(t *testing.T) {
 // The wiring: applyUpgradeDeclaration makes the call, only for an explicit --version, and
 // never for the version a plain upgrade stays on.
 func TestAnUpgradeToAnOlderReleaseIsRefusedWhereTheVersionIsSettled(t *testing.T) {
-	saved := DefaultImageVersion
-	t.Cleanup(func() { DefaultImageVersion = saved })
-	DefaultImageVersion = "v1.3.0"
+	stampRelease(t, testReleaseManifest("v1.3.0", 'a'))
 
 	apply := func(version string) error {
 		st := &State{Instance: "guide", Provider: "local", Values: maps.Clone(compactState(false).Values)}
@@ -291,9 +289,7 @@ func TestANewerVersionIsNotAnInstallThenUpgradeLoop(t *testing.T) {
 // than this one is refused like an explicit --version, naming that release's dcctl; an older
 // declaration is the ordinary pre-upgrade state.
 func TestAFlaglessUpgradeOfADeclarationNewerThanThisDcctlIsRefused(t *testing.T) {
-	saved := DefaultImageVersion
-	t.Cleanup(func() { DefaultImageVersion = saved })
-	DefaultImageVersion = "v1.3.0"
+	stampRelease(t, testReleaseManifest("v1.3.0", 'a'))
 
 	apply := func(registry, version string) error {
 		inst := readyGuide()
@@ -428,6 +424,9 @@ func TestUpgradeDeclarationRefusesMovingBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			DefaultImageVersion = tc.own
+			if !IsUnpublishedImageVersion(tc.own) {
+				stampRelease(t, testReleaseManifest(tc.own, 'a'))
+			}
 			inst := readyGuide()
 			inst.Spec.ImageRegistry, inst.Spec.ImageVersion = tc.declaredRegistry, tc.declared
 			st := &State{Instance: "guide", Provider: "local", Values: maps.Clone(compactState(false).Values)}

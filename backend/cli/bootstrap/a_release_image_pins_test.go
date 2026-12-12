@@ -16,9 +16,11 @@ import (
 	"github.com/devicechain-io/dcctl/operator"
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func pinTestDigest(value string) string {
@@ -89,8 +91,11 @@ func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
 		return DefaultImageRegistry + "/" + artifact.Repository + ":" + version + "@" + artifact.Digest
 	}
 	seen := make(map[string]bool)
-	migrationSeen := false
-	for _, doc := range renderChartDocsAndHooks(t, shippedChart(t), helmValues(st)) {
+	migrationSeen, affinitySeen := false, false
+	st.ValuesOverlay = deviceAffinityOverlay(map[string]interface{}{
+		"projection": map[string]interface{}{"deviceAffinity": "on"},
+	})
+	for _, doc := range renderChartDocsAndHooks(t, shippedChart(t), authoringValues(st)) {
 		if doc["kind"] != "Deployment" && doc["kind"] != "Job" {
 			continue
 		}
@@ -106,6 +111,10 @@ func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
 				imageName = brokerAdminImageName
 			}
 			component, _ := lookupPath(doc, []string{"metadata", "labels", "devicechain.io/component"})
+			if doc["kind"] == "Job" && component == "device-state-affinity-bootstrap" && imageName == "bootstrap" {
+				require.Equal(t, wantRef(deviceStateArea), container["image"], "%s", name)
+				affinitySeen = true
+			}
 			if component == "area-migrate" && imageName == "migrate" {
 				area, ok := lookupPath(doc, []string{"metadata", "labels", "devicechain.io/area"})
 				require.True(t, ok, "migration Job has no area label")
@@ -122,6 +131,7 @@ func TestUpgradeRendersReleaseIndexPins(t *testing.T) {
 		require.True(t, seen[name], "missing rendered workload for %s", name)
 	}
 	require.True(t, migrationSeen, "no area migration Job rendered")
+	require.True(t, affinitySeen, "no device-state affinity bootstrap Job rendered")
 	require.Contains(t, infraVars(st), "nats_server_image_repository="+DefaultImageRegistry+"/"+images[brokerImageName].Repository)
 	require.Contains(t, infraVars(st), "nats_server_image_digest="+images[brokerImageName].Digest)
 
@@ -172,6 +182,27 @@ func TestInstallRefusesUnusableReleaseIndexBeforeCluster(t *testing.T) {
 	opts := InstallOptions{Options: Options{ImageVersion: version, ImageRegistry: DefaultImageRegistry}}
 	provider := &fakeProvider{ensureErr: errors.New("cluster was touched")}
 
+	t.Run("empty stamp", func(t *testing.T) {
+		setPinTestStamp(t, version, "")
+		require.ErrorIs(t, Install(t.Context(), provider, opts), releasemanifest.ErrNotStamped)
+		require.ErrorIs(t, (&State{ImageRegistry: DefaultImageRegistry, ImageVersion: version}).ResolveInstanceImagePins(), releasemanifest.ErrNotStamped)
+		pins, err := releaseIndexImages(DefaultImageRegistry, version, true)
+		require.NoError(t, err)
+		require.Nil(t, pins)
+	})
+	t.Run("published registry with explicit port", func(t *testing.T) {
+		const alias = "ghcr.io:443/devicechain-io"
+		m := pinTestManifest(version, operator.ImageName)
+		stampPinTestManifest(t, m)
+		pins, err := releaseIndexImages(alias, version, false)
+		require.NoError(t, err)
+		st := &State{ImageRegistry: alias, ImageVersion: version, releaseImagePins: pins}
+		require.Equal(t, alias+"/operator:"+version+"@"+m.Images()[0].Digest, operatorImageRef(st))
+		input := opts
+		input.ImageRegistry = alias
+		input.ImageVersion += "@" + pinTestChild(version, operator.ImageName, "amd64")
+		require.ErrorContains(t, Install(t.Context(), provider, input), "requires a multi-platform index digest")
+	})
 	t.Run("missing operator pin", func(t *testing.T) {
 		stampPinTestManifest(t, pinTestManifest(version, "frontend"))
 		require.ErrorContains(t, Install(t.Context(), provider, opts), `required multi-platform index digest for image "operator"`)
@@ -192,6 +223,33 @@ func TestInstallRefusesUnusableReleaseIndexBeforeCluster(t *testing.T) {
 		input.ImageVersion += "@" + pinTestChild(version, "operator", "amd64")
 		require.ErrorContains(t, Install(t.Context(), provider, input), "requires a multi-platform index digest")
 	})
+}
+
+func TestFlaglessUpgradeCannotDiscardReleasePins(t *testing.T) {
+	const version = "v1.18.1"
+	inst := atVersion(t, DefaultImageRegistry, version)
+	inst.Spec.Profile = "default"
+	areas, err := functionalarea.ResolveProfileAreas(inst.Spec.Profile, nil)
+	require.NoError(t, err)
+	names := append([]string{brokerImageName, brokerAdminImageName, "frontend"}, areas...)
+	stampPinTestManifest(t, pinTestManifest(version, names...))
+	st, _ := loginState(t)
+	st.Evolving = true
+	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{}))
+	rel := deviceChainRelease(helmReleaseNameFor(st.Instance), st.Instance)
+	rel.Config = helmValues(st)
+	cfg, _ := inMemoryHelm(t, rel)
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	client := fake.NewClientset()
+	require.NoError(t, precheckCarriedRelease(t.Context(), client, st))
+
+	stampPinTestManifest(t, pinTestManifest("v1.18.2", names...))
+	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{}))
+	require.ErrorContains(t, precheckCarriedRelease(t.Context(), client, st), "replace pinned images with tags")
+	require.NoError(t, applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{ImageVersion: "v1.18.2"}}))
+	require.NoError(t, precheckCarriedRelease(t.Context(), client, st))
 }
 
 func TestUpgradeRefusesMissingReleaseIndex(t *testing.T) {
@@ -226,8 +284,17 @@ func TestBridgeEntryChecksIndexPinsAndNodeChildren(t *testing.T) {
 		{name: "child for other architecture", want: "for node platform linux/amd64", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
 			p.Status.ContainerStatuses[0].ImageID = a.Repository + "@" + pinTestChild(version, a.Name, "arm64")
 		}},
-		{name: "index alone at runtime", want: "expected index child", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+		{name: "index at runtime", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
 			p.Status.ContainerStatuses[0].ImageID = a.Repository + "@" + a.Digest
+		}},
+		{name: "index on unsupported node", want: "has no child for node platform", edit: func(_ *appsv1.Deployment, p *corev1.Pod, a releasemanifest.Artifact) {
+			p.Status.ContainerStatuses[0].ImageID = a.Digest
+			p.Spec.NodeName = "other"
+		}},
+		{name: "published registry alias", edit: func(d *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
+			image := strings.Replace(p.Spec.Containers[0].Image, "ghcr.io/", "ghcr.io:443/", 1)
+			d.Spec.Template.Spec.Containers[0].Image = image
+			p.Spec.Containers[0].Image = image
 		}},
 		{name: "unknown node platform", want: "has no child for node platform", edit: func(_ *appsv1.Deployment, p *corev1.Pod, _ releasemanifest.Artifact) {
 			p.Spec.NodeName = "other"
@@ -241,6 +308,8 @@ func TestBridgeEntryChecksIndexPinsAndNodeChildren(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dyn, typed, st, ns, areas := bridgeEntryFixture(t, version, bridgeTestCRD())
+			stampPinTestManifest(t, pinTestManifest(st.ImageVersion, areas...))
+			st.ImageRegistry = "ghcr.io:443/devicechain-io"
 			m := pinTestManifest(version, areas...)
 			stamp, err := releasemanifest.Encode(m)
 			require.NoError(t, err)

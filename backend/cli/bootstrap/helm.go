@@ -307,6 +307,9 @@ func helmInstall(ctx context.Context, st *State) error {
 // values from it, and precheckCarriedRelease runs it before the upgrade's first write, so a
 // refusal here comes while nothing has moved.
 func carriedRelease(st *State, previous map[string]interface{}) (map[string]interface{}, string, error) {
+	if !st.BuildImages && isPublishedRegistry(st.ImageRegistry) && len(st.releaseImagePins) == 0 && hasReleaseImagePins(previous) {
+		return nil, "", fmt.Errorf("refusing to replace pinned images with tags for %s: use the dcctl for that release or specify --version with the intended target release", st.ImageVersion)
+	}
 	// A run that decides the Sparkplug sources (a file, or a withdrawal) is not carried over.
 	if st.SparkplugSourcesGiven {
 		previous = withoutSparkplugSources(previous)
