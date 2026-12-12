@@ -190,39 +190,41 @@ func TestEnvelopeSettlingRetriesALostRequest(t *testing.T) {
 	require.Equal(t, 2, calls)
 }
 
+// This test runs on the real clock, deliberately not inside a synctest bubble. nats.go keeps
+// its Flush/NextMsg/Request timers in a package-global sync.Pool: a timer allocated inside a
+// bubble belongs to the bubble's fake clock, survives the bubble in that pool, and the next
+// real-time test whose NATS call draws it resets it from outside the bubble, which the Go
+// runtime treats as a fatal error that kills the whole test binary. Never drive a real nats.go
+// client from inside synctest; the cost here is one settleAttempt of wall time.
 func TestEnvelopeConsumerInfoRetriesBeforeThePollingDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		// In-process connections use net.Pipe so the broker and client share the fake clock.
-		srv, err := natsserver.NewServer(&natsserver.Options{DontListen: true, NoLog: true, NoSigs: true})
-		require.NoError(t, err)
-		srv.Start()
-		defer srv.Shutdown()
-		nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(srv))
-		require.NoError(t, err)
-		defer nc.Close()
+	srv, err := natsserver.NewServer(&natsserver.Options{DontListen: true, NoLog: true, NoSigs: true})
+	require.NoError(t, err)
+	srv.Start()
+	defer srv.Shutdown()
+	nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(srv))
+	require.NoError(t, err)
+	defer nc.Close()
 
-		calls := 0
-		replied := make(chan error, 1)
-		_, err = nc.Subscribe("$JS.API.CONSUMER.INFO.inbound.durable", func(msg *nats.Msg) {
-			calls++
-			if calls == 2 {
-				replied <- msg.Respond([]byte(`{"stream_name":"inbound","name":"durable"}`))
-			}
-		})
-		require.NoError(t, err)
-		require.NoError(t, nc.Flush())
-		js, err := nc.JetStream(nats.MaxWait(settleWindow))
-		require.NoError(t, err)
-
-		// A single request using MaxWait would run past the whole polling deadline.
-		deadline := time.Now().Add(2 * settleAttempt)
-		info := consumerInfoWhileSettling(t, js, "inbound", "durable", deadline)
-		require.NoError(t, <-replied)
-		synctest.Wait()
-		require.Equal(t, 2, calls)
-		require.Equal(t, "durable", info.Name)
-		require.True(t, time.Now().Before(deadline), "ConsumerInfo exhausted the polling deadline")
+	calls := 0
+	replied := make(chan error, 1)
+	_, err = nc.Subscribe("$JS.API.CONSUMER.INFO.inbound.durable", func(msg *nats.Msg) {
+		calls++
+		if calls == 2 {
+			replied <- msg.Respond([]byte(`{"stream_name":"inbound","name":"durable"}`))
+		}
 	})
+	require.NoError(t, err)
+	require.NoError(t, nc.Flush())
+	js, err := nc.JetStream(nats.MaxWait(settleWindow))
+	require.NoError(t, err)
+
+	// A single request using MaxWait would run past the whole polling deadline.
+	deadline := time.Now().Add(2 * settleAttempt)
+	info := consumerInfoWhileSettling(t, js, "inbound", "durable", deadline)
+	require.NoError(t, <-replied)
+	require.Equal(t, 2, calls) // ordered after the handler's increment by the replied receive
+	require.Equal(t, "durable", info.Name)
+	require.True(t, time.Now().Before(deadline), "ConsumerInfo exhausted the polling deadline")
 }
 
 func TestEnvelopeSettlingKeepsTheEarlierPollingDeadline(t *testing.T) {
