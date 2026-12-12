@@ -604,6 +604,16 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 	return fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
 }
 
+// ReleaseSaying gives the lock back like Release, but a lock that could not be given back is
+// said, with the remedy, instead of being left on the cluster in silence: the next run is refused
+// by it, and the operator who is refused has no way to know this run could not delete it.
+func (c *Claim) ReleaseSaying(ctx context.Context, say func(format string, args ...any)) {
+	if err := c.ReleaseChecked(ctx); err != nil {
+		say("warning: this run could not give the cluster lock back (%v). The next run will be refused by "+
+			"it until it is reclaimed: run `dcctl instances reclaim` once this process has ended", err)
+	}
+}
+
 // releaseAttempts bounds ReleaseChecked's read-and-delete retries after a Conflict.
 const releaseAttempts = 5
 

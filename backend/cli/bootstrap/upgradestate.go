@@ -305,6 +305,12 @@ type upgradeDeclarationInputs struct {
 	imageVersion  string
 	profile       string
 	extraAreas    []string
+	// spec is the whole declaration the plan was made from. The four fields above name the
+	// inputs whose change gets a precise message; everything else the plan carries forward
+	// (the MQTT fail-closed and device-uplink choices, trusted proxies, broker connection
+	// ceiling, exposure) is compared here, so a declaration edited under the plan is refused
+	// rather than overwritten with the values this run read before the edit.
+	spec dcv1beta1.InstanceSpec
 }
 
 func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
@@ -313,6 +319,7 @@ func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
 		imageVersion:  spec.ImageVersion,
 		profile:       spec.Profile,
 		extraAreas:    slices.Clone(spec.ExtraFunctionalAreas),
+		spec:          *spec.DeepCopy(),
 	}
 }
 
