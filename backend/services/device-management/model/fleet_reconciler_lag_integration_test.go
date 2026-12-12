@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
@@ -34,7 +33,7 @@ func fleetReconcilerLagBeforeForTest(db *gorm.DB, tenant string) (time.Duration,
 	err := db.Raw(`SELECT EXTRACT(EPOCH FROM clock_timestamp() - min(r.created_at)) FROM `+r+` r JOIN `+l+` l ON l.target_id=r.device_id AND l.tenant_id=r.tenant_id AND l.posted_revision<=r.revision
  JOIN `+o+` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id
  WHERE r.tenant_id=? AND l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL
- AND (`+fleetSettlementProtocol+`)`, tenant, ledger.SupportedDriverProtocol).Scan(&age).Error
+ AND (`+fleetDrivableSQL+`)`, tenant).Scan(&age).Error
 	if err != nil || age == nil {
 		return 0, err
 	}

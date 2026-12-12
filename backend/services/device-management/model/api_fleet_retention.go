@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -76,7 +75,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
-				if !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) {
+				if !fleetOperationDrivable(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
 						return fleetDeleteTombstone(tx, &op, counts)
@@ -262,14 +261,11 @@ func fleetDeleteTombstone(tx *gorm.DB, op *FleetOperation, counts fleetRowCounts
 // the planner or the expiry sweep has already dropped. No build drives protocol 2 yet, so that
 // tombstone is the only protocol-2 row retention may touch, and it may only delete it.
 func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("(driver_protocol >= ? AND driver_protocol <= ?) OR (driver_protocol = ? AND target_kind = ? AND snapshot_id IS NOT NULL AND dispatch = ? AND lines_purged_at IS NOT NULL)",
-		1, ledger.SupportedDriverProtocol, int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})),
-		fleetTargetKindSnapshot, FleetDispatchAborted)
+	return db.Where("("+fleetDrivableSQL+") OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
 }
 
 func fleetDroppedSnapshotPlan(op *FleetOperation) bool {
-	return op.DriverProtocol == int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})) &&
-		op.TargetKind == fleetTargetKindSnapshot && op.SnapshotId.Valid && op.Dispatch == FleetDispatchAborted && op.LinesPurgedAt.Valid
+	return fleetIsSnapshotPlan(op) && op.Dispatch == FleetDispatchAborted && op.LinesPurgedAt.Valid
 }
 
 // Like the expiry sweep's cursor, this is advisory, process-local state. A new

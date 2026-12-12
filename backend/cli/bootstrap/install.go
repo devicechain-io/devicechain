@@ -179,7 +179,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// still hands the lock back.
 	defer func() {
 		if st.Claim != nil {
-			st.Claim.Release(ctx)
+			st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 			run.claimReleased()
 		}
 	}()
@@ -359,6 +359,11 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err != nil {
 		return err
 	}
+	// 🔴 THE ALERT-ROUTING WRITE ABOVE IS A WRITE TOO: ask again before the record that tells the
+	// next run an apply is under way, which a run that lost the lock must not stamp.
+	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
+		return err
+	}
 	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
 		return err
 	}
@@ -497,7 +502,7 @@ func recordInstallAndWaitForStore(ctx context.Context, st *State, typed kubernet
 	}
 	run.recordIs(installflow.RecordInstalled)
 	if st.Claim != nil {
-		st.Claim.Release(ctx)
+		st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 		st.Claim = nil
 		run.claimReleased()
 	}

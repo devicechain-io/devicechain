@@ -41,8 +41,8 @@ func TestFleetOperationReadinessIsPreviewAndAdditive(t *testing.T) {
 			}
 		}
 	}
-	if count != 22 {
-		t.Fatalf("found %d readiness coordinates, want 22", count)
+	if count != 28 {
+		t.Fatalf("found %d readiness coordinates, want 28", count)
 	}
 	old, err := sdlcompat.Parse(base)
 	if err != nil {
@@ -53,8 +53,8 @@ func TestFleetOperationReadinessIsPreviewAndAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := sdlcompat.Diff("device-management", old, cur)
-	if len(changes) != 6 {
-		t.Fatalf("expected four types and two queries added, got %v", changes)
+	if len(changes) != 7 {
+		t.Fatalf("expected five types and two queries added, got %v", changes)
 	}
 	for _, c := range changes {
 		if c.Kind != sdlcompat.TypeAdded && c.Kind != sdlcompat.FieldAdded {
@@ -85,8 +85,8 @@ func TestBulkChangeRenamePreservesV19Contract(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := sdlcompat.Diff("device-management", old, cur)
-	if len(changes) != 4 {
-		t.Fatalf("want two types, one query and one deprecation added: %v", changes)
+	if len(changes) != 5 {
+		t.Fatalf("want three types, one query and one deprecation added: %v", changes)
 	}
 	for _, change := range changes {
 		if change.Kind != sdlcompat.TypeAdded && change.Kind != sdlcompat.FieldAdded && change.Kind != sdlcompat.DeprecationAdded {

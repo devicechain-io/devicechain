@@ -174,7 +174,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !fleetOperationDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}
 		// 3. The erasure fence, then the guard.
@@ -521,7 +521,7 @@ func (api *Api) recordFleetRefusal(ctx context.Context, tenant string, opID, lin
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+		if !fleetOperationDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			result = FleetPostResult{Outcome: FleetPostFenceRefused}
 			return errPostAbandoned
 		}
@@ -592,7 +592,9 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	delay += time.Duration(rand.Int64N(int64(delay)/4 + 1))
 	postgres := db.Dialector.Name() == "postgres"
 	var stamp fleetLineRetryStamp
-	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned)
+	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
+	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).
+		Where("operation_id IN (?)", drivable)
 	if postgres {
 		record = record.Clauses(clause.Returning{Columns: []clause.Column{{Name: "clock_timestamp() AS recorded_at", Raw: true}}})
 	}

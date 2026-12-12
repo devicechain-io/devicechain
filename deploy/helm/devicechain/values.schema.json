@@ -589,6 +589,17 @@
       "type": "boolean",
       "description": "Apply each area's functionalAreas.<area>.measuredRequests (its CPU use at 6,000 events/s; event-processing's at 6,800) over the top-level resources.requests. dcctl install --compact sets false, so the top-level requests reach every area."
     },
+    "claimReadinessCensus": {
+      "type": "object",
+      "description": "Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Grant only user-management permission to list pods in the instance namespace for control-admission readiness."
+        }
+      }
+    },
     "serviceAccount": {
       "type": "object",
       "properties": {

@@ -4,9 +4,15 @@
 package usagereceipt
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -208,6 +214,105 @@ func TestConcurrentAdmissionsOnDistinctShardsProceedIndependently(t *testing.T) 
 	b.Flush(t.Context())
 	require.False(t, blocked, "tenant A's admission waited for tenant B's admission")
 	require.Equal(t, map[string][]int{tenantA: {1}, tenantB: {1}}, store.calls)
+}
+
+func TestConcurrentShardsCannotBothReserveTheLastPendingSlot(t *testing.T) {
+	// Give the two contenders and the barrier releaser their own processors.
+	procs := runtime.GOMAXPROCS(max(3, runtime.GOMAXPROCS(0)))
+	defer runtime.GOMAXPROCS(procs)
+	started, release := make(chan struct{}), make(chan struct{})
+	var firstWrite sync.Once
+	store := StoreFunc(func(context.Context, []string) error {
+		firstWrite.Do(func() {
+			close(started)
+			<-release
+		})
+		return nil
+	})
+	lost := &lossCount{}
+	b := NewBatcher(store, lost.record, "test")
+	defer func() {
+		close(release)
+		b.Flush(context.Background())
+	}()
+	const firstTenant = "first"
+	secondTenant := "second"
+	for b.shardFor(firstTenant) == b.shardFor(secondTenant) {
+		secondTenant += "2"
+	}
+	for i := range BatchMax {
+		b.Admit(firstTenant, "batch-"+strconv.Itoa(i))
+	}
+	<-started
+	b.Admit(firstTenant, "seed")
+	b.Admit(secondTenant, "seed")
+	for i := range PendingMax - 3 {
+		b.Admit("backlog", "pending-"+strconv.Itoa(i))
+	}
+	require.EqualValues(t, PendingMax-1, b.n.Load())
+
+	// Both shards have exactly one slot to compete for. Repeat because the
+	// interval between reading the count and reserving the slot is very short.
+	const key = "last-slot"
+	for attempt := 1; attempt <= 4096; attempt++ {
+		var ready, done sync.WaitGroup
+		ready.Add(2)
+		done.Add(2)
+		var start atomic.Bool
+		for _, tenant := range []string{firstTenant, secondTenant} {
+			go func() {
+				defer done.Done()
+				ready.Done()
+				for !start.Load() {
+				}
+				b.Admit(tenant, key)
+			}()
+		}
+		ready.Wait()
+		start.Store(true)
+		done.Wait()
+		require.EqualValues(t, PendingMax, b.n.Load(), "attempt %d", attempt)
+		require.Equal(t, attempt, lost.get(LostQueueFull))
+
+		admitted := 0
+		for _, tenant := range []string{firstTenant, secondTenant} {
+			shard := b.shardFor(tenant)
+			shard.mu.Lock()
+			keys := shard.tenants[tenant]
+			if _, ok := keys[key]; ok {
+				delete(keys, key)
+				b.n.Add(-1)
+				admitted++
+			}
+			shard.mu.Unlock()
+		}
+		require.Equal(t, 1, admitted)
+	}
+}
+
+func TestAdmitChecksThePendingCountInTheReservation(t *testing.T) {
+	// The concurrent test can only observe an overlap the scheduler gives it.
+	// Pin the checked reservation as well, so an unconditional increment
+	// fails even when both admissions happen to run in sequence.
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "batcher.go", nil, 0)
+	require.NoError(t, err)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "Admit" {
+			continue
+		}
+		for node := range ast.Preorder(fn.Body) {
+			if check, ok := node.(*ast.IfStmt); ok {
+				var condition bytes.Buffer
+				require.NoError(t, printer.Fprint(&condition, fset, check.Cond))
+				if condition.String() == "b.n.CompareAndSwap(n, n+1)" {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("Admit must conditionally reserve space against the pending count it checked")
 }
 
 func TestBatchDrainRotatesPastABusyShard(t *testing.T) {

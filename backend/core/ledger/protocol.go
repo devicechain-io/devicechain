@@ -20,19 +20,20 @@ const ControlClaimsSupported = false
 // ProtocolFeatures names what an operation uses that an older engine would mishandle silently.
 // Each field is true only for a capability that exists in a release that defines protocol 2: an
 // older engine would post such an operation without maintaining its counters, ignore its wave
-// gates, or settle a multi-key line by single-key rules.
+// gates, or apply a config.set effect or settlement rule to a different kind of line.
 type ProtocolFeatures struct {
-	Counters bool
-	Waves    bool
-	Snapshot bool
-	MultiKey bool
+	Counters     bool
+	Waves        bool
+	Snapshot     bool
+	MultiKey     bool
+	KindDispatch bool
 }
 
 // RequiredProtocol is the ONE place an operation's protocol is decided. A creator must call it
 // and store the answer; nothing may default it, because a defaulted protocol is a wrong one the
 // first time a release adds a feature. The column has no default and refuses less than 1.
 func RequiredProtocol(f ProtocolFeatures) DriverProtocol {
-	if f.Counters || f.Waves || f.Snapshot || f.MultiKey {
+	if f.Counters || f.Waves || f.Snapshot || f.MultiKey || f.KindDispatch {
 		return 2
 	}
 	return 1

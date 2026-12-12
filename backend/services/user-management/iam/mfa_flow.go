@@ -52,6 +52,14 @@ func lockIdentityRow(tx *gorm.DB, identityID uint) error {
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", identityID).Find(&held).Error
 }
 
+// LockIdentity takes an identity's row FOR UPDATE in the surrounding transaction (see
+// lockIdentityRow), so a decision read from the identity after it cannot be overtaken by
+// another writer that takes the same lock. An identity that does not exist is not an error:
+// the read after it says so.
+func (s *Store) LockIdentity(ctx context.Context, identityID uint) error {
+	return lockIdentityRow(s.sys(ctx), identityID)
+}
+
 // ResetMfa is the operator's removal of an identity's second factor, in ONE transaction: the
 // factors, recovery codes and sealed seeds go, the session epoch rotates (which kills every
 // outstanding sign-in challenge and session), and, when newPasswordHash is not empty, the

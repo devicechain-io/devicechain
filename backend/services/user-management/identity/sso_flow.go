@@ -951,10 +951,21 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// epoch first and then ends every recorded session, so a rotation that this re-read does not
 	// see will still find and end the one just recorded; one it does see refuses the code
 	// before a token is minted from the epoch it ended.
-	if now, err := m.iam.IdentityByEmail(ctx, rec.Email); err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+	//
+	// The token is minted from the re-read, as a password sign-in's is: a system role removed
+	// since the first read does not rotate the epoch, and must not be minted from the copy that
+	// still holds it. A role granted since then is refused through a tenant connection here, as
+	// the first read refuses it (Rule C.1).
+	now, err := m.iam.IdentityByEmail(ctx, rec.Email)
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch ||
+		conn.Kind == iam.IdpKindTenant && len(now.SystemRoles) > 0 {
 		m.discardSession(id.Email, sid)
+		if err == nil && conn.Kind == iam.IdpKindTenant && len(now.SystemRoles) > 0 {
+			m.countSso(conn.Token, SsoOutcomeRefusedSystemRole)
+		}
 		return nil, ErrSsoCodeInvalid
 	}
+	id = now
 	tok, err := m.issueFederatedIdentity(id, conn, sid)
 	if err != nil {
 		m.discardSession(id.Email, sid)

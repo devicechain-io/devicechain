@@ -236,6 +236,39 @@ func TestDelegatedAlarmAckRechecksLiveGrant(t *testing.T) {
 	}
 }
 
+func TestDelegatedAlarmAckReviewRequiresBothMFAProofsWithinFifteenMinutes(t *testing.T) {
+	e := newDelegatedAckEnv(t, nil)
+	now := e.m.clock().Truncate(time.Second)
+	e.m.now = func() time.Time { return now }
+	sid := e.reviewer.SessionID
+	record, err := e.m.loadSession(sid, e.reviewer.Username)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name          string
+		signedMinutes int
+		liveMinutes   int
+		allowed       bool
+	}{
+		{"both fresh", 14, 14, true},
+		{"signed proof stale", 16, 14, false},
+		{"live proof stale", 14, 16, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reviewer := *e.reviewer
+			reviewer.MfaTime = jwt.NewNumericDate(now.Add(-time.Duration(tc.signedMinutes) * time.Minute))
+			record.MfaAt = new(now.Add(-time.Duration(tc.liveMinutes) * time.Minute))
+			data, err := json.Marshal(record)
+			require.NoError(t, err)
+			_, err = e.m.refreshKV.Put(sessionKey(sid), data)
+			require.NoError(t, err)
+
+			decision, err := e.m.decideDelegatedAlarmAck(t.Context(), e.proposer, &reviewer, delegatedCustomer)
+			require.NoError(t, err)
+			require.Equal(t, tc.allowed, decision.allows())
+		})
+	}
+}
+
 func TestDelegatedAlarmAckStoreFailureAndOlderIAM(t *testing.T) {
 	e := newDelegatedAckEnv(t, nil)
 	fault := errors.New("session store unavailable")

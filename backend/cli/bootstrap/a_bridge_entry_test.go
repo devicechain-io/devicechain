@@ -460,8 +460,18 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 	st.Values = compactState(true).Values
 	st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, true
 	st.LiveVolumes.JetStream = "100Gi"
-	st.Install = &InstallRecord{}
-	st.Install.Outputs.Rdb.MaxConnections = 1000
+	// The upgrade judges the install record again under the lock, so the one it planned
+	// against is on the cluster.
+	rec := aCompleteInstall()
+	rec.Outputs.Rdb.MaxConnections = 1000
+	if err := writeInstalled(t.Context(), typed, rec, installClock); err != nil {
+		t.Fatal(err)
+	}
+	st.ClusterUID = testClusterUID
+	var err error
+	if st.Install, err = readInstallRecord(t.Context(), typed, testClusterUID); err != nil {
+		t.Fatal(err)
+	}
 	runBridgeUpgradeToEntry(t, dyn, typed, st)
 	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
 	if err != nil || attempt == nil {

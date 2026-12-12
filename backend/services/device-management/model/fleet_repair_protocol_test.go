@@ -13,16 +13,20 @@ import (
 
 func TestFleetRepairFiltersEachOperationProtocol(t *testing.T) {
 	api, ctx := fleetFixture(t, 0)
-	for _, token := range []string{"supported", "future"} {
+	tokens := []string{"supported", "future", "unknown-kind"}
+	for _, token := range tokens {
 		op := seedExpiryOperation(t, api, ctx, token, "RUNNING", time.Now())
 		require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).
 			Updates(map[string]any{"target_id": 999, "target_key": "gone"}).Error)
 		if token == "future" {
 			require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", 2).Error)
 		}
+		if token == "unknown-kind" {
+			require.NoError(t, api.RDB.DB(ctx).Model(op).Update("kind", FleetKindFacetsSet).Error)
+		}
 	}
 	require.NoError(t, api.RepairFleetErasure(ctx))
-	for _, token := range []string{"supported", "future"} {
+	for _, token := range tokens {
 		op, err := api.fleetOperationByToken(ctx, token)
 		require.NoError(t, err)
 		var line FleetOperationLine

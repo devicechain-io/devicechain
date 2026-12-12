@@ -136,9 +136,20 @@ type Claims struct {
 	MfaTime *jwt.NumericDate `json:"mfa_time,omitempty"`
 	// TokenType distinguishes access from refresh tokens (see TokenType*).
 	TokenType string `json:"typ"`
+	// Readiness is signed only by user-management's in-process evidence issuer.
+	Readiness *ReadinessBinding `json:"control_readiness,omitempty"`
 
 	jwt.RegisteredClaims
 }
+
+// ReadinessBinding limits an evidence credential to one tenant and writer pod.
+type ReadinessBinding struct {
+	Tenant    string `json:"tenant"`
+	Area      string `json:"area"`
+	WriterUID string `json:"writer_uid"`
+}
+
+const ReadinessCaller = "user-management-control-readiness"
 
 // SessionEpoch is an identity's session value as carried on a token (see
 // Claims.SessionEpoch). A distinct type rather than a bare string so an epoch can

@@ -305,6 +305,36 @@ type upgradeDeclarationInputs struct {
 	imageVersion  string
 	profile       string
 	extraAreas    []string
+	// settings are the other values the plan read out of the declaration and carries into the
+	// Helm values and the broker plan (the MQTT fail-closed and device-uplink choices, trusted
+	// proxies, the connection ceiling, exposure, size and the like). The four fields above name the
+	// inputs whose change gets a precise message; these are compared as one, so a declaration edited
+	// under the plan is refused rather than recorded as kept while the release applies the earlier
+	// value. Fields the write carries forward from its own fresh read (recovery, shard groups) are
+	// not here: a concurrent edit to them is meant to survive.
+	settings planSettings
+}
+
+// planSettings is the subset of a declaration an upgrade plan is built from and a concurrent edit
+// must not slip under.
+type planSettings struct {
+	HA, Compact, Monitoring, CNPG, GrafanaSSO, TLS, TrustedProxiesExplicit bool
+	Size, Sharding, Host, MQTTExposure, MQTTHost                           string
+	MQTTDeviceUplinks, MQTTFailClosed                                      *bool
+	BrokerMaxConnections                                                   int32
+	TrustedProxies                                                         []string
+	ObjectStore                                                            *dcv1beta1.ObjectStoreSpec
+}
+
+func planSettingsOf(s dcv1beta1.InstanceSpec) planSettings {
+	c := s.DeepCopy()
+	return planSettings{
+		HA: c.HA, Compact: c.Compact, Monitoring: c.Monitoring, CNPG: c.CNPG, GrafanaSSO: c.GrafanaSSO, TLS: c.TLS,
+		TrustedProxiesExplicit: c.TrustedProxiesExplicit,
+		Size:                   c.Size, Sharding: c.Sharding, Host: c.Host, MQTTExposure: c.MQTTExposure, MQTTHost: c.MQTTHost,
+		MQTTDeviceUplinks: c.MQTTDeviceUplinks, MQTTFailClosed: c.MQTTFailClosed,
+		BrokerMaxConnections: c.BrokerMaxConnections, TrustedProxies: c.TrustedProxies, ObjectStore: c.ObjectStore,
+	}
 }
 
 func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
@@ -313,6 +343,7 @@ func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
 		imageVersion:  spec.ImageVersion,
 		profile:       spec.Profile,
 		extraAreas:    slices.Clone(spec.ExtraFunctionalAreas),
+		settings:      planSettingsOf(spec),
 	}
 }
 
