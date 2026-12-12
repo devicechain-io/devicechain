@@ -5,13 +5,21 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"errors"
 	"go/ast"
+	"maps"
+	"math/big"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
@@ -145,6 +153,63 @@ func TestPublishingWithNoSecretOrNoDeclarationIsQuiet(t *testing.T) {
 	if _, has := readBack(t, dyn, testInstance).Annotations[dcv1beta1.AnnotationBrokerCertificateNotAfter]; has {
 		t.Error("an expiry was published with no certificate to read it from")
 	}
+}
+
+func TestBrokerExpiryIsNotPublishedAfterLeaseLossDuringVerification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, steal := heldState(t, &State{Instance: testInstance})
+		ns := InstanceNamespace(st.Instance)
+		expiry := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+		key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+		cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: expiry.AddDate(-1, 0, 0), NotAfter: expiry}
+		der, err := x509.CreateCertificate(nil, cert, cert, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		podName := natsStatefulSetName + "-0"
+		typed := fake.NewSimpleClientset(
+			&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: natsReleaseName + "-tls", Namespace: ns},
+				Data:       map[string][]byte{"tls.crt": []byte(encodePEM("CERTIFICATE", der))},
+			},
+			&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Name: podName, Namespace: ns,
+				Labels: map[string]string{"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "dc-nats", "app.kubernetes.io/component": "nats"},
+			}},
+		)
+		dyn := declarationClient(declaredInstance(t, st.Instance, func(inst *dcv1beta1.Instance) {
+			inst.Annotations[dcv1beta1.AnnotationBrokerCertificateNotAfter] = expiry.AddDate(0, -1, 0).Format(time.RFC3339)
+			inst.Annotations[dcv1beta1.AnnotationBrokerCANotAfter] = expiry.AddDate(1, 0, 0).Format(time.RFC3339)
+		}))
+		before := maps.Clone(readBack(t, dyn, st.Instance).Annotations)
+
+		probed := false
+		oldProbe := brokerServedNotAfter
+		t.Cleanup(func() { brokerServedNotAfter = oldProbe })
+		brokerServedNotAfter = func(ctx context.Context, _ kubernetes.Interface, namespace, pod string) (time.Time, error) {
+			if namespace != ns || pod != podName || probed {
+				t.Fatalf("unexpected broker probe of %s/%s (already probed: %t)", namespace, pod, probed)
+			}
+			if err := st.Claim.ConfirmHeld(ctx); err != nil {
+				t.Fatalf("the lease was lost before verification: %v", err)
+			}
+			probed = true
+			steal()
+			return expiry, nil
+		}
+		err = publishBrokerCertificateExpiry(t.Context(), typed, dyn, st)
+		if !probed || !errors.Is(err, ErrClaimLost) {
+			t.Errorf("expiry publication returned %v (broker probed: %t), want ErrClaimLost", err, probed)
+		}
+		for _, action := range dyn.Actions() {
+			if action.Matches("patch", "instances") {
+				t.Error("expiry publication patched an Instance after lease loss")
+			}
+		}
+		if after := readBack(t, dyn, st.Instance).Annotations; !maps.Equal(before, after) {
+			t.Errorf("expiry publication changed annotations from %v to %v after lease loss", before, after)
+		}
+	})
 }
 
 // 🔴 A RESTART THAT DOES NOT FINISH MUST NOT PUBLISH THE NEW DATE. The pods still present the

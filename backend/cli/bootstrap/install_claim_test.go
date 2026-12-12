@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,20 +33,10 @@ import (
 )
 
 func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.T) {
-	fakeHome(t)
-	stubIdentifyCluster(t, "install-claim-test", nil)
 	typed := kubefake.NewClientset()
 	dyn := storagePreflightDynamic(t, nil)
-	originalClients, originalApply := installClients, applyOperatorManifests
-	t.Cleanup(func() { installClients, applyOperatorManifests = originalClients, originalApply })
-	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
-	applyCalled := false
-	applyOperatorManifests = func(context.Context, dynamic.Interface, discovery.DiscoveryInterface, []byte, func(context.Context, *unstructured.Unstructured) error) error {
-		applyCalled = true
-		return errors.New("test stopped operator apply")
-	}
-
 	var revoked atomic.Bool
+	provider, applyCalled := installClaimFixture(t, dyn, typed, &revoked)
 	typed.PrependReactor("create", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		cm := action.(k8stesting.CreateAction).GetObject().(*corev1.ConfigMap)
 		if cm.Name != installRecordName || cm.Namespace != infraNamespace {
@@ -61,6 +52,92 @@ func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.
 		revoked.Store(true)
 		return true, cm, nil
 	})
+
+	err := Install(t.Context(), provider, installClaimOptions(true))
+	if !revoked.Load() || !errors.Is(err, ErrClaimLost) || *applyCalled {
+		t.Fatalf("install after writing applying: lease revoked=%t, operator apply called=%t, error=%v", revoked.Load(), *applyCalled, err)
+	}
+}
+
+func TestInstallStopsBeforeApplyingWhenBetaStorageAppearsWithoutAReceipt(t *testing.T) {
+	typed := kubefake.NewClientset()
+	dyn := storagePreflightDynamic(t, nil)
+	provider, applyCalled := installClaimFixture(t, dyn, typed, &atomic.Bool{})
+	reads := 0
+	dyn.PrependReactor("get", "customresourcedefinitions", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads++
+		if reads == 2 {
+			// The initial preflight saw no CRD. Another writer has now installed the beta-storage CRD.
+			beta := betaStorageCRD()
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(beta)
+			if err != nil {
+				return true, nil, err
+			}
+			if err := dyn.Tracker().Create(instanceCRDResource, &unstructured.Unstructured{Object: obj}, ""); err != nil {
+				return true, nil, err
+			}
+		}
+		return false, nil, nil
+	})
+
+	err := Install(t.Context(), provider, installClaimOptions(true))
+	require.GreaterOrEqual(t, reads, 2)
+	require.ErrorContains(t, err, "cannot read the control-plane snapshot receipt")
+	require.False(t, *applyCalled, "the operator and CRD apply ran")
+	for _, a := range typed.Actions() {
+		if a.Matches("create", "configmaps") {
+			cm := a.(k8stesting.CreateAction).GetObject().(*corev1.ConfigMap)
+			require.NotEqual(t, installRecordName, cm.Name, "install attempted to record an apply")
+		}
+	}
+}
+
+func TestInstallDoesNotWriteAlertRoutingAfterLeaseTakeover(t *testing.T) {
+	typed := kubefake.NewClientset()
+	dyn := storagePreflightDynamic(t, nil)
+	var revoked atomic.Bool
+	provider, applyCalled := installClaimFixture(t, dyn, typed, &revoked)
+	opts := installClaimOptions(false)
+	opts.NoCNPG = true
+	typed.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		secret := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+		if secret.Namespace == monitoringNamespace && secret.Name == grafanaSecretName {
+			revoked.Store(true)
+		}
+		return false, nil, nil
+	})
+
+	err := Install(t.Context(), provider, opts)
+	require.True(t, revoked.Load(), "install did not reach the last cluster credential write")
+	require.ErrorIs(t, err, ErrClaimLost)
+	require.False(t, *applyCalled)
+	for _, a := range typed.Actions() {
+		if a.Matches("create", "secrets") {
+			secret := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+			require.NotEqual(t, alertConfigSecretName, secret.Name, "install attempted a routing Secret write after takeover")
+		}
+	}
+}
+
+func installClaimOptions(noMonitoring bool) InstallOptions {
+	return InstallOptions{
+		Options:      Options{ImageRegistry: "example.invalid/dc", ImageVersion: "v1.16.0"},
+		NoMonitoring: noMonitoring,
+	}
+}
+
+func installClaimFixture(t *testing.T, dyn dynamic.Interface, typed kubernetes.Interface, revoked *atomic.Bool) (*fakeProvider, *bool) {
+	t.Helper()
+	fakeHome(t)
+	stubIdentifyCluster(t, "install-claim-test", nil)
+	originalClients, originalApply := installClients, applyOperatorManifests
+	t.Cleanup(func() { installClients, applyOperatorManifests = originalClients, originalApply })
+	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+	applyCalled := false
+	applyOperatorManifests = func(context.Context, dynamic.Interface, discovery.DiscoveryInterface, []byte, func(context.Context, *unstructured.Unstructured) error) error {
+		applyCalled = true
+		return errors.New("test stopped operator apply")
+	}
 
 	// ClaimCluster and the store-owner read build clients from kubeconfig.
 	// Serve only the fresh-cluster responses they need.
@@ -90,9 +167,14 @@ func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.
 			}
 			lease.TypeMeta = metav1.TypeMeta{APIVersion: "coordination.k8s.io/v1", Kind: "Lease"}
 			response = lease
-		case r.Method == http.MethodGet && lease != nil && !revoked.Load() &&
+		case r.Method == http.MethodGet && lease != nil &&
 			r.URL.Path == leaseAPI+lease.Namespace+"/leases/"+claimLeaseName:
-			response = lease
+			live := lease.DeepCopy()
+			if revoked.Load() {
+				successor := "successor"
+				live.Spec.HolderIdentity = &successor
+			}
+			response = live
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			response = &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
@@ -115,13 +197,5 @@ func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.
 	}
 	t.Setenv("KUBECONFIG", path)
 
-	provider := &fakeProvider{name: "local", ensureBind: ClusterBinding{KubeContext: kubeContext}}
-	opts := InstallOptions{
-		Options:      Options{ImageRegistry: "example.invalid/dc", ImageVersion: "v1.16.0"},
-		NoMonitoring: true,
-	}
-	err := Install(t.Context(), provider, opts)
-	if !revoked.Load() || !errors.Is(err, ErrClaimLost) || applyCalled {
-		t.Fatalf("install after writing applying: lease revoked=%t, operator apply called=%t, error=%v", revoked.Load(), applyCalled, err)
-	}
+	return &fakeProvider{name: "local", ensureBind: ClusterBinding{KubeContext: kubeContext}}, &applyCalled
 }

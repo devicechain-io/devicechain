@@ -4,18 +4,105 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/token"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
+
+func TestUpgradeMarksFailedAndReleasesLeaseWhenMQTTReadbackDisagrees(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		before := atVersion(t, DefaultImageRegistry, "v1.16.0")
+		before.SetResourceVersion("10")
+		obj, err := instanceToUnstructured(before)
+		require.NoError(t, err)
+		dyn := bridgeTestDynamic(t, v1StorageCRD("v1"), obj)
+		pod := skipAreaPod("event-management", "event-management", DefaultImageRegistry+"/event-management:v1.16.0", corev1.PodRunning)
+		pod.Namespace = InstanceNamespace(before.Name)
+		typed := fake.NewClientset(pod)
+		rec := aCompleteInstall()
+		rec.Outputs.Rdb.MaxConnections = 1000
+		require.NoError(t, writeInstalled(ctx, typed, rec, installClock))
+
+		st := compactState(true)
+		st.Instance = before.Name
+		st.ClusterUID = testClusterUID
+		st.SkipInfrastructure = true
+		st.LiveVolumes.JetStream = "100Gi"
+		st.Install, err = readInstallRecord(ctx, typed, st.ClusterUID)
+		require.NoError(t, err)
+		opts := UpgradeOptions{
+			Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: "v1.17.0"},
+			DcctlVersion: "1.17.0", SkipInfrastructure: true,
+		}
+		require.NoError(t, applyUpgradeDeclaration(st, before, opts))
+		yes := true
+		st.MqttFailClosedChange, st.MqttFailClosed = true, &yes
+		runBridgeUpgradeToEntry(t, dyn, typed, st)
+
+		cfg, _ := inMemoryHelm(t)
+		oldHelm, oldOperator, oldLogin := helmActionConfigFor, requireOperatorFor, upgradeLoginSession
+		oldClients, oldAcquire := claimClientsFor, acquireClaimFor
+		t.Cleanup(func() {
+			helmActionConfigFor, requireOperatorFor, upgradeLoginSession = oldHelm, oldOperator, oldLogin
+			claimClientsFor, acquireClaimFor = oldClients, oldAcquire
+		})
+		helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+		requireOperatorFor = func(context.Context, string, string, string) error { return nil }
+		upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error { return nil }
+		claimClientsFor = func(string) (string, kubernetes.Interface, error) { return testClaimNS, typed, nil }
+		acquireClaimFor = func(ctx context.Context, kube kubernetes.Interface, ns, instance, _ string) (*Claim, error) {
+			const holder = "upgrader"
+			lease := heldLease(ns, holder, instance, time.Now(), "1")
+			if _, err := kube.CoordinationV1().Leases(ns).Create(ctx, lease, metav1.CreateOptions{}); err != nil {
+				return nil, err
+			}
+			return newClaim(kube, ns, instance, holder), nil
+		}
+
+		wrote := false
+		dyn.PrependReactor("update", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			update := a.(clienttesting.UpdateAction).GetObject().(*unstructured.Unstructured)
+			if update.GetAnnotations()[dcv1beta1.AnnotationPhase] != dcv1beta1.PhaseUpgrading {
+				return false, nil, nil
+			}
+			value, found, err := unstructured.NestedBool(update.Object, "spec", "mqttFailClosed")
+			require.NoError(t, err)
+			require.True(t, found && value, "the declaration write did not carry mqttFailClosed=true")
+			stored := update.DeepCopy()
+			unstructured.RemoveNestedField(stored.Object, "spec", "mqttFailClosed")
+			require.NoError(t, dyn.Tracker().Update(a.GetResource(), stored, ""))
+			wrote = true
+			return true, stored, nil
+		})
+
+		err = Upgrade(ctx, localProvider{}, opts)
+		require.True(t, wrote, "upgrade stopped before the declaration write: %v", err)
+		require.ErrorContains(t, err, "the declaration came back without the choice this run asked it to keep")
+		require.Equal(t, dcv1beta1.PhaseFailed, phaseOf(t, dyn))
+		_, err = typed.CoordinationV1().Leases(testClaimNS).Get(ctx, claimLeaseName, metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "the upgrade's Lease was still held: %v", err)
+	})
+}
 
 // upgrading puts a declaration in the cluster mid-upgrade: the version already
 // recorded, the phase already saying what this run is doing.

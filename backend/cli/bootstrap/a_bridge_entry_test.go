@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -556,10 +557,22 @@ func settleImmediately(t *testing.T) {
 }
 
 func TestStorageRewriteResumesBeforeRetiringBeta(t *testing.T) {
+	resumeStorageRewrite(t, false)
+}
+
+func TestStorageRewriteResumesWithNewMarksAfterACRDEdit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resumeStorageRewrite(t, true)
+	})
+}
+
+func resumeStorageRewrite(t *testing.T, editCRD bool) {
+	t.Helper()
 	settleImmediately(t)
 	// As `dcctl install` leaves it: v1 storage, both versions still in the stored history.
 	crd := v1StorageCRD("v1beta1", "v1")
 	crd.ResourceVersion = "14"
+	crd.Generation = 2
 	first := bridgeTestInstance(t, "v1.18.1")
 	first.SetAPIVersion(instanceV1Resource.GroupVersion().String())
 	first.SetName("a")
@@ -598,6 +611,11 @@ func TestStorageRewriteResumesBeforeRetiringBeta(t *testing.T) {
 	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, live, storage); err == nil {
 		t.Fatal("partial storage rewrite was accepted")
 	}
+	wantFirstUpdates := 1
+	if editCRD {
+		bumpBridgeTestCRDGeneration(t, dyn, 3)
+		wantFirstUpdates = 2
+	}
 	if err := rewriteInstanceStorage(t.Context(), dyn, typed, testClaimNS, confirm); err != nil {
 		t.Fatal(err)
 	}
@@ -614,8 +632,8 @@ func TestStorageRewriteResumesBeforeRetiringBeta(t *testing.T) {
 			t.Fatalf("Instance %s lost its metadata or was not rewritten: %v, %v", name, obj, err)
 		}
 	}
-	if updates["a"] != 1 || updates["b"] != 2 {
-		t.Fatalf("the resume did not preserve completed progress: %v", updates)
+	if updates["a"] != wantFirstUpdates || updates["b"] != 2 {
+		t.Fatalf("rewrite updates = %v, want a:%d b:2 (CRD edited: %t)", updates, wantFirstUpdates, editCRD)
 	}
 }
 
