@@ -149,6 +149,10 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 	require.NoError(t, holder.Error)
 	defer holder.Rollback()
 	require.NoError(t, actiongate.LockCounters(holder, "delegated-alarm-ack-v1", r.tenant, "member", "proposer@example.com"))
+	// The wait below is recognised as a backend blocked by THIS holder, so another test's advisory
+	// lock on the same server cannot satisfy it before the submit reaches the budget lock.
+	var holderPID int64
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error)
 
 	type outcome struct {
 		row *DelegatedAlarmProposal
@@ -162,7 +166,8 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var waiting int64
 		require.NoError(t, r.api.RDB.DB(r.operator).Raw(
-			"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%'").
+			"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' "+
+				"AND query LIKE '%pg_advisory_xact_lock%' AND ? = ANY(pg_blocking_pids(pid))", holderPID).
 			Scan(&waiting).Error)
 		return waiting > 0
 	}, 10*time.Second, 20*time.Millisecond, "the submit never waited for the budget lock")
