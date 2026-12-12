@@ -86,10 +86,9 @@ export const SCHEMAS = [
   {
     source: 'backend/services/ai-inference/graphql/schema.graphql',
     area: 'ai-inference',
-    note: 'When the inference area is enabled, a tenant access token with ai:infer can call '
-      + 'inferRuleCandidate. Model entitlement and request limits apply, and external providers '
-      + 'require tenant consent. For rule authoring, use draftDetectionRuleFromText on '
-      + 'event-processing.',
+    plane: 'service',
+    note: 'Called by event-processing under its own service token when compiling a '
+      + 'natural-language rule description. Not reachable with a tenant access token.',
   },
   { source: 'backend/services/command-delivery/graphql/schema.graphql', area: 'command-delivery' },
   { source: 'backend/services/dashboard-management/graphql/schema.graphql', area: 'dashboard-management' },
