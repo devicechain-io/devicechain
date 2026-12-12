@@ -177,7 +177,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
-	if !opts.areaChangeRequested() && !isV2Release(DefaultImageVersion, opts.DcctlVersion, opts.ImageVersion) {
+	if !opts.areaChangeRequested() && !isV2Build(opts.DcctlVersion) {
 		// A missing endpoint otherwise looks like a missing declaration during hydration.
 		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
 			err = refuseNoInstanceDefinition(err, InstallCommand(provider.Name(), binding))
@@ -205,7 +205,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	st.Evolving = true
 	st.AlertRouting = opts.AlertRouting
-	v2Entry := isV2Release(DefaultImageVersion, opts.DcctlVersion, st.ImageVersion)
+	v2Entry := isV2Build(opts.DcctlVersion)
 	var v2OperatorNS string
 	if v2Entry {
 		v2OperatorNS, err = operator.Namespace()
@@ -405,7 +405,18 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// The v2 entry attempt is recorded only once every refusal above has passed: a record left
 	// by a refusal would pin a retry to a target nothing has moved to.
 	if v2Attempt != nil {
-		if _, err := typed.CoreV1().ConfigMaps(v2OperatorNS).Create(ctx, v2Attempt, metav1.CreateOptions{}); err != nil {
+		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("confirming the claim before recording the v2 entry attempt: %w", err)
+		}
+		attempts := typed.CoreV1().ConfigMaps(v2OperatorNS)
+		var err error
+		if v2Attempt.ResourceVersion == "" {
+			_, err = attempts.Create(ctx, v2Attempt, metav1.CreateOptions{})
+		} else {
+			_, err = attempts.Update(ctx, v2Attempt, metav1.UpdateOptions{})
+		}
+		if err != nil {
 			giveBackUpgradeClaim(ctx, upgradeClaim)
 			return fmt.Errorf("recording the v2 entry attempt for Instance %q: %w", st.Instance, err)
 		}

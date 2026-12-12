@@ -183,8 +183,8 @@ func assertV2EntryReadOnly(t *testing.T, actions []k8stesting.Action) {
 
 func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 	for _, name := range []string{"old terminating pod", "forged declaration", "mixed storedVersions", "missing area",
-		"unknown digest", "unapproved bridge manifest", "missing checkpoint", "unfinished checkpoint", "changed snapshot",
-		"unrolled deployment", "v2 chart stamp without storage proof"} {
+		"unknown digest", "unapproved bridge manifest", "missing checkpoint", "unfinished checkpoint", "checkpoint for another CRD",
+		"unrolled deployment", "surge beside an old replica", "v2 chart stamp without storage proof"} {
 		for _, dryRun := range []bool{false, true} {
 			t.Run(name+map[bool]string{true: "/rehearsal", false: "/apply"}[dryRun], func(t *testing.T) {
 				crd := bridgeTestCRD()
@@ -236,6 +236,17 @@ func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 						t.Fatal(err)
 					}
 					want = "has not finished rolling out"
+				case "surge beside an old replica":
+					// The controller has seen the template and made one updated Pod, but the
+					// ready Pod is the previous ReplicaSet's: the update is not finished.
+					deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+						Name: areas[0], Namespace: InstanceNamespace(st.Instance), Generation: 3,
+						Labels: map[string]string{areaLabel: areas[0]},
+					}, Status: appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1}}
+					if _, err := typed.AppsV1().Deployments(deploy.Namespace).Create(t.Context(), deploy, metav1.CreateOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					want = "has not finished rolling out"
 				case "v2 chart stamp without storage proof":
 					// A deployed chart claiming v2 is no evidence of how the CRD stores its
 					// objects: the storage proof is asked first.
@@ -263,10 +274,10 @@ func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 						t.Fatal(err)
 					}
 					want = "reading the rewrite checkpoint"
-				case "unfinished checkpoint", "changed snapshot":
+				case "unfinished checkpoint", "checkpoint for another CRD":
 					key, value := "state", "rewriting"
-					if name == "changed snapshot" {
-						key, value = "snapshotRefHash", "another-snapshot"
+					if name == "checkpoint for another CRD" {
+						key, value = "crdUID", "an-earlier-crd"
 					}
 					cms := typed.CoreV1().ConfigMaps(ns)
 					cm, err := cms.Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{})
@@ -983,5 +994,124 @@ func TestStorageRewriteRefusesAnUnconfirmedAccessReview(t *testing.T) {
 			assertV2EntryReadOnly(t, dyn.Actions())
 			assertV2EntryReadOnly(t, withoutAccessReviews(typed.Actions()))
 		})
+	}
+}
+
+// A completed rewrite stays proof when the snapshot receipt is rotated or recreated after it:
+// the receipt was the rewrite's precondition, not part of what it proved.
+func TestCompletedStorageProofSurvivesARotatedReceipt(t *testing.T) {
+	crd := bridgeTestCRD()
+	typed := bridgeTestTyped(testClaimNS)
+	addBridgeTestCheckpoint(t, typed, testClaimNS, crd)
+	receipts := typed.CoreV1().ConfigMaps(testClaimNS)
+	if err := receipts.Delete(t.Context(), instanceSnapshotReceipt, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, crd, "v1"); err != nil {
+		t.Fatalf("a completed rewrite lost its proof with its receipt: %v", err)
+	}
+	other := crd.DeepCopy()
+	other.UID = "recreated-crd"
+	if _, err := checkInstanceStorageProof(t.Context(), typed, testClaimNS, other, "v1"); err == nil {
+		t.Fatal("a completed rewrite proved another CRD's storage")
+	}
+}
+
+// A retry of an admitted entry checks image identity only: a rollout the first attempt left
+// unready is repaired by the upgrade that would repair it. A later v2.0 patch replaces an
+// attempt nothing moved under, and a Pod already on the old target still refuses.
+func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || attempt == nil {
+		t.Fatalf("eligible bridge did not produce an attempt: %v", err)
+	}
+	if _, err := typed.CoreV1().ConfigMaps(ns).Create(t.Context(), attempt, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+	pod, err := pods.Get(t.Context(), areas[0], metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Conditions = nil // left unready by the first attempt
+	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err != nil || again != nil {
+		t.Fatalf("a retry of the admitted attempt = %v, %v; want it to proceed to the repair", again, err)
+	}
+
+	// Another target: a different attempt, and every Pod still the approved bridge.
+	cms := typed.CoreV1().ConfigMaps(ns)
+	recorded, err := cms.Get(t.Context(), attempt.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded.Data["targetVersion"] = "v2.0.0-an-earlier-candidate"
+	recorded.ResourceVersion = "42" // the fake keeps what it is given; a real API server stamps one
+	if _, err := cms.Update(t.Context(), recorded, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	if err != nil || replacement == nil || replacement.ResourceVersion == "" {
+		t.Fatalf("an attempt nothing moved under was not replaced conditionally: %v, %v", replacement, err)
+	}
+	// ...but not once a Pod has moved to that earlier target.
+	moved := bridgeTestPod(areas[0], "v2.0.0-an-earlier-candidate", "sha256:"+strings.Repeat("e", 64))
+	moved.Name = "moved-to-the-old-target"
+	if _, err := pods.Create(t.Context(), moved, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil || !strings.Contains(err.Error(), "moved-to-the-old-target") {
+		t.Fatalf("an attempt was replaced while a Pod ran its old target: %v", err)
+	}
+}
+
+// A first v2 install interrupted after it created the CRD (v1 from birth, [v1], no record
+// yet) is not refused by its own retry; anything but a first install still needs the proof.
+func TestV2InstallRetryAcceptsTheCRDItsEarlierAttemptCreated(t *testing.T) {
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := bridgeTestCRD()
+	dyn := bridgeTestDynamic(t, crd)
+	typed := bridgeTestTyped(ns)
+	cfg, _ := inMemoryHelm(t)
+	old := helmActionConfigFor
+	t.Cleanup(func() { helmActionConfigFor = old })
+	helmActionConfigFor = func(string) (*action.Configuration, error) { return cfg, nil }
+	st := &State{OperatorNamespace: ns, ImageVersion: DefaultImageVersion, ImageRegistry: DefaultImageRegistry}
+	if got, err := precheckV2Install(t.Context(), dyn, typed, st, true); err != nil || got == nil {
+		t.Fatalf("the retry of an interrupted first install = %v, %v", got, err)
+	}
+	if _, err := precheckV2Install(t.Context(), dyn, typed, st, false); err == nil {
+		t.Fatal("a cluster with a completed install was admitted with no storage proof")
+	}
+	beta := bridgeTestCRD()
+	beta.Status.StoredVersions = []string{"v1beta1", "v1"}
+	if _, err := precheckV2Install(t.Context(), bridgeTestDynamic(t, beta), typed, st, true); err == nil {
+		t.Fatal("a first install accepted a CRD with v1beta1 history and no proof")
+	}
+}
+
+// Only the dcctl build decides the v2 path: a v1 dcctl handed a private tag that looks like 2.x
+// keeps its v1 behaviour.
+func TestV2PathIsChosenByTheBuildNotTheTargetFlag(t *testing.T) {
+	old := DefaultImageVersion
+	t.Cleanup(func() { DefaultImageVersion = old })
+	DefaultImageVersion = "v1.17.0"
+	if isV2Build("1.17.0") {
+		t.Fatal("a v1 build took the v2 path")
+	}
+	DefaultImageVersion = "v2.0.0"
+	if !isV2Build("2.0.0") {
+		t.Fatal("a v2 build skipped the v2 path")
 	}
 }

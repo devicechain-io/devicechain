@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
-	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"helm.sh/helm/v3/pkg/action"
 	corev1 "k8s.io/api/core/v1"
@@ -43,6 +42,14 @@ func isV2Release(versions ...string) bool {
 		}
 	}
 	return false
+}
+
+// isV2Build reports whether this dcctl is a v2 build: its own embedded release or its
+// version says so. A user-supplied --version is deliberately not consulted: a v1 dcctl
+// given a private tag that merely looks like 2.x (2.0.0-drill.1) keeps its v1 behaviour,
+// since only a v2 build carries the v2 chart, and a v2 build refuses any target but its own.
+func isV2Build(dcctlVersion string) bool {
+	return isV2Release(DefaultImageVersion, dcctlVersion)
 }
 
 func approvedBridgeManifest() (releasemanifest.Manifest, error) {
@@ -122,7 +129,9 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 			return nil, fmt.Errorf("reading the manifest on the deployed v2 Helm release for Instance %q: %w", st.Instance, err)
 		}
 		sourceImages := manifestAreaImages(source)
-		return nil, checkV2Pods(ctx, typed, st.Instance, areas, func(area, image, digest string) bool {
+		// Only the operator's move (installing) needs a converged v2 Instance; an upgrade
+		// between v2 releases may be the one repairing a rollout that stalled.
+		return nil, checkV2Pods(ctx, typed, st.Instance, areas, installing, func(area, image, digest string) bool {
 			return matchesReleaseImage(source, sourceImages[area], image, digest) ||
 				(!installing && matchesReleaseImage(target, targetImages[area], image, digest))
 		})
@@ -164,7 +173,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	if st.AreaChange != nil {
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
-	if err := checkV2Pods(ctx, typed, st.Instance, areas, func(area, image, digest string) bool {
+	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume, func(area, image, digest string) bool {
 		return matchesReleaseImage(bridge, bridgeImages[area], image, digest) ||
 			(resume && matchesReleaseImage(target, targetImages[area], image, digest))
 	}); err != nil {
@@ -174,7 +183,11 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, nil
 	}
 	if recorded != nil {
-		return nil, fmt.Errorf("Instance %q has a v2 entry attempt for different evidence or a different target. Review the existing attempt before retrying", st.Instance)
+		// An attempt for other evidence or another target (a later v2.0 patch, say), and every
+		// Pod has just been shown to run only the approved bridge: nothing moved under the old
+		// attempt, so it is replaced, conditionally on the version read here. A Pod already on
+		// the old target is not the bridge, and was refused above.
+		attempt.ResourceVersion = recorded.ResourceVersion
 	}
 	return attempt, nil
 }
@@ -183,8 +196,14 @@ func bridgeEntryRefusal(instance string, err error) error {
 	return fmt.Errorf("Instance %q has not completed v1.18. Finish that rollout before v2.0: %w", instance, err)
 }
 
+// checkV2Pods refuses an area Pod running anything approved() does not accept. With converged
+// it also requires every area's Deployment to have rolled out its current template, with no
+// Pod of an older ReplicaSet left, and every expected replica ready: that is the admission of
+// a first move. A retry of an admitted move (or a later v2 upgrade) checks identity only, so a
+// rollout that failed can be repaired by the upgrade that would repair it, which then waits
+// on readiness itself.
 func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance string, areas []string,
-	approved func(area, image, digest string) bool,
+	converged bool, approved func(area, image, digest string) bool,
 ) error {
 	ns := InstanceNamespace(instance)
 	deployments, err := typed.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: areaLabel})
@@ -206,7 +225,10 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 		// an older release, say) still has every old Pod ready until the controller acts.
 		// The controller must have observed the current template and brought every replica
 		// up to it.
-		if deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas < replicas {
+		// An updated Pod that is not ready beside a ready one of the previous ReplicaSet passes a
+		// count of updated replicas; the Deployment's total must be its updated ones too.
+		if converged && (deploy.Status.ObservedGeneration < deploy.Generation || deploy.Status.UpdatedReplicas < replicas ||
+			deploy.Status.Replicas > deploy.Status.UpdatedReplicas) {
 			return bridgeEntryRefusal(instance, fmt.Errorf("Deployment %s in area %q has not finished rolling out its current template", deploy.Name, area))
 		}
 	}
@@ -233,12 +255,12 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 		if image == "" || !approved(area, image, observed.ImageDigest) {
 			return bridgeEntryRefusal(instance, fmt.Errorf("Pod %s in area %q has an unknown or unapproved running image", pod.Name, area))
 		}
-		if observed.State == rolloutfence.Running && observed.ready {
+		if observed.runningReady() {
 			ready[area]++
 		}
 	}
 	for area, replicas := range expected {
-		if ready[area] < replicas {
+		if converged && ready[area] < replicas {
 			return bridgeEntryRefusal(instance, fmt.Errorf("area %q has %d of %d required ready Pods", area, ready[area], replicas))
 		}
 	}
@@ -288,9 +310,15 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		}
 		return nil, nil
 	}
-	// An existing CRD needs its storage proven whether or not any Instance is left on it.
+	// An existing CRD needs its storage proven whether or not any Instance is left on it, with
+	// one exception: a first install (no install ever completed here) that finds a CRD storing
+	// and reporting only v1 is the CRD an earlier attempt of this install created and did not
+	// live to record. This install records it after its apply, exactly as for a CRD it creates.
+	// Any Instance on such a CRD is still judged below, and that does need the proof.
 	if _, err := checkInstanceStorageProof(ctx, typed, st.OperatorNamespace, crd, storage); err != nil {
-		return nil, err
+		if !newInstall || storage != "v1" || !slices.Equal(crd.Status.StoredVersions, []string{"v1"}) {
+			return nil, err
+		}
 	}
 
 	checked := make(map[string]bool)

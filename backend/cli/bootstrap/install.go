@@ -326,6 +326,15 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
 		return err
 	}
+	// A move to v2 repeats its whole entry gate once the preparation (an image build, minutes
+	// on --build) is done, and BEFORE the credentials and the alert routing are written: a gate
+	// refusing after those would leave the cluster changed by a run that was refused. The
+	// storage recheck below still holds the apply to the CRD judged here.
+	if isV2Build(st.DcctlVersion) {
+		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
+			return err
+		}
+	}
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {
 		return err
@@ -348,13 +357,6 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// first install only when the first check classed it as one. The apply itself carries no
 	// resourceVersion precondition, so this narrows the window to the record write; the
 	// cluster Lease fences other dcctl runs, not other writers.
-	// A move to v2 repeats its whole entry gate here too: the bridge evidence (storage proof,
-	// every Instance on the approved bridge) is as old as the first check.
-	if isV2Release(DefaultImageVersion, st.DcctlVersion, st.ImageVersion) {
-		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
-			return err
-		}
-	}
 	recheck, err := recheckInstanceStorage(ctx, dyn, typed, st)
 	if err != nil {
 		return err
@@ -398,6 +400,9 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		expectUID := ""
 		if recheck != nil {
 			expectUID = string(recheck.UID)
+		}
+		if err := stillHoldsTheCluster(ctx, st, "recording the new Instance CRD's v1 storage"); err != nil {
+			return err
 		}
 		if err := recordFreshV1Storage(ctx, dyn, typed, st.OperatorNamespace, expectUID); err != nil {
 			return fmt.Errorf("recording the new Instance CRD's v1 storage: %w", err)
@@ -749,7 +754,7 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		c.done()
 	}
 	st.instanceStorageNewInstall = prev.lastCompleted() == nil
-	if isV2Release(DefaultImageVersion, st.DcctlVersion, st.ImageVersion) {
+	if isV2Build(st.DcctlVersion) {
 		crd, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)
 		if err != nil {
 			return nil, nil, err

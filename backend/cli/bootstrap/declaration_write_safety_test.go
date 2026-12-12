@@ -267,9 +267,11 @@ func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
 	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {
 		t.Fatalf("install flow markers missing (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
 	}
-	// A move to v2 repeats its whole entry gate in the same window.
-	if v2 := strings.Index(body, "if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)"); v2 < prepare || v2 > applying {
-		t.Fatalf("the v2 entry gate must be repeated after preparation and before markInstallApplying (prepare %d, v2 %d, applying %d)", prepare, v2, applying)
+	// A move to v2 repeats its whole entry gate after the preparation and before the first
+	// write a refusal could not take back (the credentials, then the alert routing).
+	secrets := strings.Index(body, "writeClusterSecrets(ctx, typed, st)")
+	if v2 := strings.Index(body, "if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)"); v2 < prepare || secrets < 0 || v2 > secrets {
+		t.Fatalf("the v2 entry gate must be repeated after preparation and before the credentials are written (prepare %d, v2 %d, secrets %d)", prepare, v2, secrets)
 	}
 	if recheck < prepare || recheck > applying || applying > operator {
 		t.Fatalf("the receipt recheck must sit after preparation and before markInstallApplying and the operator apply (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)

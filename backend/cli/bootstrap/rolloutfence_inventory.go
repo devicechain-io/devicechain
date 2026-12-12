@@ -340,6 +340,13 @@ func fenceWorkloadController(obj metav1.Object, kind string) *metav1.OwnerRefere
 	return owner
 }
 
+// runningReady reports a Pod observed running with its Ready condition true. It keeps the fence's
+// state vocabulary inside this file for readers, such as the v2 entry gate, that only need the
+// answer.
+func (p fencePod) runningReady() bool {
+	return p.State == rolloutfence.Running && p.ready
+}
+
 func observeFencePod(pod *corev1.Pod, area, set, container string) fencePod {
 	p := fencePod{
 		Process: rolloutfence.Process{Area: area, PodUID: string(pod.UID), PodName: pod.Name, State: rolloutfence.Pending},

@@ -156,7 +156,7 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 	}
 	cm, err := typed.CoreV1().ConfigMaps(ns).Get(ctx, instanceStorageCheckpoint, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("Instance storage migration is incomplete: reading the rewrite checkpoint: %w. Resume the v1 rewrite with `dcctl instances rewrite-storage`", err)
+		return nil, fmt.Errorf("Instance storage migration is incomplete: reading the rewrite checkpoint: %w. %s", err, rewriteStorageRemedy)
 	}
 	if cm.Data["origin"] == storageOriginFreshV1 {
 		// The installer created this CRD with v1 storage: nothing was ever stored as beta.
@@ -165,23 +165,33 @@ func checkInstanceStorageProof(ctx context.Context, typed kubernetes.Interface, 
 			return nil, err
 		}
 		if !checkpointMatches(cm, fresh) {
-			return nil, fmt.Errorf("Instance storage migration is incomplete: the fresh-install storage record belongs to another cluster or CRD. Resume the v1 rewrite with `dcctl instances rewrite-storage`")
+			return nil, fmt.Errorf("Instance storage migration is incomplete: the fresh-install storage record belongs to another cluster or CRD. %s", rewriteStorageRemedy)
 		}
 		return cm, nil
 	}
-	binding, err := storageRewriteBinding(ctx, typed, ns, crd)
+	// A completed rewrite is proof for its cluster and CRD alone. The snapshot receipt was the
+	// rewrite's precondition, not part of what it proved: rotating or recreating the receipt
+	// afterwards does not change how this CRD's objects are stored, and must not strand a
+	// finished migration with no way to prove it again.
+	clusterUID, err := ClusterUID(ctx, typed)
 	if err != nil {
 		return nil, err
 	}
+	binding := map[string]string{"schema": "1", "clusterUID": clusterUID, "crdUID": string(crd.UID)}
 	if !checkpointMatches(cm, binding) || cm.Data["state"] != "complete" {
-		return nil, fmt.Errorf("Instance storage migration is incomplete: the rewrite checkpoint is unfinished or belongs to another cluster, CRD or snapshot. Resume the v1 rewrite with `dcctl instances rewrite-storage`")
+		return nil, fmt.Errorf("Instance storage migration is incomplete: the rewrite checkpoint is unfinished or belongs to another cluster or CRD. %s", rewriteStorageRemedy)
 	}
 	return cm, nil
 }
 
+// rewriteStorageRemedy is the next step for a cluster whose storage move is unproven. The
+// rewrite runs under the dcctl that flipped storage or a later one; a CRD still storing
+// v1beta1 is flipped first by a v1 install, never by a v2 one.
+const rewriteStorageRemedy = "Run `dcctl instances rewrite-storage --kube-context <context>` (on a CRD still storing v1beta1, run the v1.18 `dcctl install` first), then retry"
+
 func requireV1Storage(crd *apiextensionsv1.CustomResourceDefinition, storage string) error {
 	if storage != "v1" || !slices.Equal(crd.Status.StoredVersions, []string{"v1"}) {
-		return fmt.Errorf("Instance storage migration is incomplete: the CRD must store only v1 and report storedVersions [v1]. Resume the v1 rewrite with `dcctl instances rewrite-storage`")
+		return fmt.Errorf("Instance storage migration is incomplete: the CRD must store only v1 and report storedVersions [v1]. %s", rewriteStorageRemedy)
 	}
 	return nil
 }
@@ -211,7 +221,7 @@ func rewriteInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed ku
 		return err
 	}
 	if storage != "v1" {
-		return fmt.Errorf("Instance storage still uses v1beta1. Run `dcctl install` from this release first: it switches new writes to v1 after verifying the control-plane snapshot receipt")
+		return fmt.Errorf("Instance storage still uses v1beta1. Run `dcctl install --kube-context <context>` from a v1 release (v1.16 or later; on the way to v2, the approved v1.18) first: it switches new writes to v1 after verifying the control-plane snapshot receipt. A v2 dcctl does not flip storage")
 	}
 	if len(crd.Status.StoredVersions) == 0 || slices.ContainsFunc(crd.Status.StoredVersions, func(v string) bool {
 		return v != "v1" && v != "v1beta1"
