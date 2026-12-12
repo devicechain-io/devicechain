@@ -106,6 +106,10 @@ read finds nothing, as it does for the canonical Secret. */ -}}
   {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" (first $mountKeys) "location" $mountLocation)) -}}
     {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $mountLocation) -}}
   {{- end -}}
+{{- else if $config -}}
+  {{- /* The canonical Secret was read live, so the copy's absence is known, not an offline
+  render: every pod that mounts it would wait on a Secret that is not there. */ -}}
+  {{- fail (printf "Secret %s/%s, named by instance.configMountSecret, does not exist. Create it as a copy of %s (both entries) and keep the deployed key unchanged, or remove the value to mount %s itself." $ns $mountName $configName $configName) -}}
 {{- end -}}
 {{- end -}}
 {{- /* A mount copy dcctl staged holds the instance documents, root key included, and only the

@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1376,7 +1377,25 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
 	// A failed release after this run re-passworded an area's login still restarts that area's pods
 	// onto the new password (restartAreasOnNewLogins).
+	// 🔴 THE RESTART PATCHES DEPLOYMENTS: a lock lost during the release stops them, keeping both errors.
+	if ferr := stillHoldsTheCluster(ctx, st, "restarting areas on their new database logins"); ferr != nil {
+		return errors.Join(releaseErr, ferr)
+	}
 	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
 	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
+}
+
+// fenceBeforePrune asks the cluster lock again once the release has succeeded and before the
+// second phase of the credentials Secrets removes keys the old pods referenced.
+//
+// 🔴 THE RELEASE IS MINUTES LONG. A run whose lock was reclaimed during it must not prune with
+// the keep-set it computed before, which would remove keys its successor has since added. A
+// failed release is passed through untouched: the post-release steps do not run then.
+func fenceBeforePrune(ctx context.Context, st *State, releaseErr error) error {
+	if releaseErr != nil {
+		return releaseErr
+	}
+	return stillHoldsTheCluster(ctx, st, "removing credentials the earlier release referenced")
 }

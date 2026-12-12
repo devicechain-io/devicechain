@@ -1366,15 +1366,17 @@ full config document needs the same key even when the dedicated Secret is extern
 {{- $encoded | b64dec | b64enc -}}
 {{- end -}}
 
-{{/* The runtime decoder matches JSON field names case-insensitively. Check each spelling. */}}
+{{/* The runtime decoder (encoding/json) matches JSON field names by Unicode case folding.
+Check each spelling: lower folds the Kelvin sign (U+212A) to k, and the long s (U+017F), which
+lower leaves alone, is folded to s first. */}}
 {{- define "devicechain.configRootKeys" -}}
 {{- $keys := list -}}
 {{- range $infrastructure, $infra := . -}}
-  {{- if eq (lower $infrastructure) "infrastructure" -}}
+  {{- if eq (lower (replace "\u017f" "s" $infrastructure)) "infrastructure" -}}
     {{- range $secrets, $entries := $infra -}}
-      {{- if eq (lower $secrets) "secrets" -}}
+      {{- if eq (lower (replace "\u017f" "s" $secrets)) "secrets" -}}
         {{- range $key, $value := $entries -}}
-          {{- if eq (lower $key) "rootkey" -}}
+          {{- if eq (lower (replace "\u017f" "s" $key)) "rootkey" -}}
             {{- $keys = append $keys $value -}}
           {{- end -}}
         {{- end -}}
