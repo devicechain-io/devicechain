@@ -81,6 +81,7 @@ func (r *InstanceReconciler) now() time.Time {
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list;watch
 //+kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+//+kubebuilder:rbac:groups="",resources=nodes,verbs=get
 
 // Reconcile observes an Instance and writes its OBSERVED status.
 //
@@ -134,7 +135,7 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	}
 
 	now := r.now()
-	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items)
+	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items, nodePlatforms(ctx, reader))
 	desired := computeStatus(instance, deployments.Items, versions, now)
 	// 🔴 TIME IS AN INPUT NO EVENT ANNOUNCES. A certificate crosses its warning window
 	// and then its expiry with nothing in the cluster changing, so every pass schedules

@@ -532,7 +532,25 @@ func TestReviewPinnedIndexRollout(t *testing.T) {
 		// read exactly as before the record existed: its reported tag still counts.
 		{"no record keeps the tag reading", pinned, pinned, foreign, "", newTag},
 		{"tag only ignores a record", reviewRepo + newTag, reviewRepo + newTag, foreign, record, newTag},
+		// Image only echoes the request: with a record and no ImageID nothing is claimed.
+		{"echoed index without ID", pinned, index, "", record, ""},
+		{"echoed tag without ID", pinned, pinned, "", record, ""},
+		// A child counts only on a node of its own platform.
+		{"arm64 child on amd64 node", pinned, arm64, arm64, record, ""},
+		{"amd64 child on arm64 node", pinned, amd64, amd64, record, ""},
+		{"child on unreadable node", pinned, amd64, amd64, record, ""},
+		{"child on unscheduled pod", pinned, amd64, amd64, record, ""},
 	} {
+		node := map[string]string{
+			"arm64 child":               "arm64-node",
+			"amd64 child on arm64 node": "arm64-node",
+			"child on unreadable node":  "missing-node",
+			"child on unscheduled pod":  "",
+		}
+		nodeName, ok := node[tc.name]
+		if !ok {
+			nodeName = "amd64-node"
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			i, d, objects := reviewObjects(newTag)
 			i.Status.LastUpgrade = &dc.ObservedUpgrade{From: oldTag, To: newTag, Result: upgradeActive}
@@ -542,6 +560,8 @@ func TestReviewPinnedIndexRollout(t *testing.T) {
 			pod.Annotations = map[string]string{"devicechain.io/image-index": tc.annotation}
 			pod.Status.ContainerStatuses[0].Image = tc.image
 			pod.Status.ContainerStatuses[0].ImageID = tc.imageID
+			pod.Spec.NodeName = nodeName
+			objects = append(objects, reviewNode("amd64-node", "amd64"), reviewNode("arm64-node", "arm64"))
 			st := readStatus(t, &InstanceReconciler{Client: statusClient(t, objects...).Build()})
 			if st.Version.Running != tc.want {
 				t.Errorf("running = %q, want %q", st.Version.Running, tc.want)
@@ -554,6 +574,13 @@ func TestReviewPinnedIndexRollout(t *testing.T) {
 				reviewRequireUpgrade(t, st, upgradeSucceeded)
 			}
 		})
+	}
+}
+
+func reviewNode(name, arch string) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: arch}},
 	}
 }
 
