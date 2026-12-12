@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -912,15 +914,41 @@ func stepInstallCore(ctx context.Context, st *State) error {
 	if err != nil {
 		return c.fail("building kube clients", err)
 	}
-	if err := applyOperatorManifests(ctx, dyn, disco, manifests); err != nil {
+	err = instanceCRDConflictRemedy(applyOperatorManifests(ctx, dyn, disco, manifests, operatorApplyFence(st, dyn)))
+	if err != nil {
 		return c.fail("applying operator manifests", err)
 	}
 	c.done()
 	return nil
 }
 
+// instanceCRDConflictRemedy adds the storage recheck's remedy to a conflict on the pinned
+// Instance CRD, and only to that: a conflict on any other object is not about storage.
+func instanceCRDConflictRemedy(err error) error {
+	var applyErr *operator.ObjectError
+	if errors.As(err, &applyErr) && applyErr.Kind == "CustomResourceDefinition" && applyErr.Name == instanceCRDName && apierrors.IsConflict(err) {
+		return fmt.Errorf("%w. Instance CRD %s changed after this install checked its storage; rerun dcctl install, which checks it again", err, instanceCRDName)
+	}
+	return err
+}
+
+// operatorApplyFence is asked before each object of the operator apply: every object asks
+// the cluster lock again, and the Instance CRD is written only as the storage recheck
+// judged it.
+func operatorApplyFence(st *State, dyn dynamic.Interface) func(context.Context, *unstructured.Unstructured) error {
+	return func(ctx context.Context, obj *unstructured.Unstructured) error {
+		if err := stillHoldsTheCluster(ctx, st, "applying "+obj.GetKind()+" "+obj.GetName()); err != nil {
+			return err
+		}
+		if obj.GetKind() == "CustomResourceDefinition" && obj.GetName() == instanceCRDName {
+			return pinInstanceCRDApply(ctx, dyn, st.instanceStorageCRDPin, obj)
+		}
+		return nil
+	}
+}
+
 // applyOperatorManifests lets console tests finish the step without a live API server.
-var applyOperatorManifests = operator.Apply
+var applyOperatorManifests = operator.ApplyFenced
 
 // stepHelmInstall installs (or upgrades) the per-instance chart via the Helm Go
 // SDK, blocking until the rendered workloads are ready.

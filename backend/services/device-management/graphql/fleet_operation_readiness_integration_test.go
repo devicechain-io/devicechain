@@ -52,7 +52,7 @@ func TestFleetOperationReadinessPostgres(t *testing.T) {
 		require.Zero(t, out.Readiness.OrphanedAttributeRows)
 		// Served: config.set is executable exactly while the guard is ENFORCED (no orphans here).
 		if out.Readiness.Enforcement == "ENFORCED" {
-			require.Equal(t, []string{model.FleetKindConfigSet}, out.Readiness.ExecutableKinds)
+			require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, out.Readiness.ExecutableKinds)
 		} else {
 			require.Equal(t, []string{}, out.Readiness.ExecutableKinds, out.Readiness.Enforcement)
 		}

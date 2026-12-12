@@ -145,7 +145,7 @@ func (api *Api) FleetReconcilerLag(ctx context.Context) (time.Duration, error) {
  WHERE r.device_id=l.target_id AND r.tenant_id=l.tenant_id AND r.revision>=l.posted_revision
  ORDER BY r.revision ASC, r.id ASC LIMIT 1) AS created_at
  FROM `+l+` l JOIN `+o+` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id
- WHERE l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL AND l.settlement IS NULL AND (`+fleetDrivableSQL+`)) x`,
+ WHERE l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL AND l.settlement IS NULL AND (`+fleetConfigSettlementSQL+`)) x`,
 		args...).Scan(&seconds).Error
 	if err != nil {
 		return 0, err

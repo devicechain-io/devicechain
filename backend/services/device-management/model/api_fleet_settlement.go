@@ -105,7 +105,7 @@ func fleetSettlementRead(db *gorm.DB, tenant string, after uint, limit int, fast
 	decidingRevision := "CASE WHEN r.id IS NOT NULL THEN r.revision WHEN " + tail + " THEN s.reported_revision END"
 	candidates := `
  SELECT l.*, o.intent FROM ` + l + ` l JOIN ` + o + ` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id` + recentJoin + `
- WHERE l.tenant_id=? AND l.id>? AND (` + fleetDrivableSQL + `)
+ WHERE l.tenant_id=? AND l.id>? AND (` + fleetConfigSettlementSQL + `)
  AND l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL` + where + `
  ORDER BY l.id LIMIT ?`
 	if !fast && !due {
@@ -118,7 +118,7 @@ func fleetSettlementRead(db *gorm.DB, tenant string, after uint, limit int, fast
 		// operation is joined afterwards, one row per line, for its intent.
 		candidates = `
  SELECT l.*, o.intent FROM (SELECT * FROM ` + l + ` l
- WHERE l.tenant_id=? AND l.id>? AND (SELECT ` + fleetDrivableSQL + ` FROM ` + o + ` p WHERE p.id=l.operation_id AND p.tenant_id=l.tenant_id)
+ WHERE l.tenant_id=? AND l.id>? AND (SELECT ` + fleetConfigSettlementSQL + ` FROM ` + o + ` p WHERE p.id=l.operation_id AND p.tenant_id=l.tenant_id)
  AND l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL
  ORDER BY l.id LIMIT ?) l JOIN ` + o + ` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id
  ORDER BY l.id`
@@ -231,7 +231,7 @@ func (row *fleetSettlementRow) verdict(documents map[fleetSettlementDocumentKey]
 	return ledger.Decide(p, report, value, current), nil
 }
 
-// applyFleetSettlement is the only settlement writer. Its predicate includes
+// applyFleetSettlement is the device-report settlement writer. Its predicate includes
 // the state read by the decision and excludes redaction and foreign protocols.
 func applyFleetSettlement(db *gorm.DB, row *fleetSettlementRow, verdict ledger.Verdict, deadline bool) (int64, error) {
 	if row.Code == "TARGET_ERASED" {
@@ -265,7 +265,7 @@ func applyFleetSettlement(db *gorm.DB, row *fleetSettlementRow, verdict ledger.V
 		changes = map[string]any{"settlement": "AMBIGUOUS", "code": code, "detail": detail, "settled_at": fleetSettlementNow(db)}
 	}
 	write := func(tx *gorm.DB) (int64, error) {
-		op := tx.Model(&FleetOperation{}).Select("id").Scopes(fleetDrivableScope)
+		op := tx.Model(&FleetOperation{}).Select("id").Scopes(fleetConfigSettlementScope)
 		q := tx.Model(&FleetOperationLine{}).Where("id = ? AND posting = 'POSTED' AND evidence_revision IS NULL AND redacted_at IS NULL AND code <> 'TARGET_ERASED' AND operation_id IN (?)", row.ID, op)
 		if row.Settlement.Valid {
 			q = q.Where("settlement = ?", row.Settlement.String)
@@ -300,7 +300,7 @@ func fleetEvidenceCompleteSQL(db *gorm.DB) string {
 
 func closeFleetEvidence(db *gorm.DB, operations map[int64]bool) error {
 	for id := range operations {
-		res := db.Model(&FleetOperation{}).Where("id = ? AND evidence='OPEN' AND dispatch IN ('DISPATCHED','ABORTED')", id).Scopes(fleetDrivableScope).
+		res := db.Model(&FleetOperation{}).Where("id = ? AND evidence='OPEN' AND dispatch IN ('DISPATCHED','ABORTED')", id).Scopes(fleetConfigSettlementScope).
 			Where(fleetEvidenceCompleteSQL(db)).
 			UpdateColumns(map[string]any{"evidence": "CLOSED", "closed_at": fleetSettlementNow(db)})
 		if res.Error != nil {
@@ -420,7 +420,7 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 	// Retry a prior pass's failed close after its last line left the awaiting
 	// index. Filter ready headers before LIMIT so unresolved ones cannot starve it.
 	var closable []FleetOperation
-	if err := db.Select("id").Scopes(fleetDrivableScope).
+	if err := db.Select("id").Scopes(fleetConfigSettlementScope).
 		Where("evidence='OPEN' AND dispatch IN ('DISPATCHED','ABORTED')").Where(fleetEvidenceCompleteSQL(db)).Order("id").Limit(100).Find(&closable).Error; err != nil {
 		return total, err
 	}
@@ -446,6 +446,9 @@ func (api *Api) FleetReportCaptureComplete(ctx context.Context, op *FleetOperati
 	}
 	if op.TenantId != tenant {
 		return false, gorm.ErrRecordNotFound
+	}
+	if op.Kind == FleetKindFacetsSet {
+		return false, nil
 	}
 	db := api.RDB.DB(ctx)
 	l, s := fleetSettlementTable(db, "FleetOperationLine"), fleetSettlementTable(db, "DeviceConfigurationState")
@@ -477,7 +480,7 @@ func (api *Api) settlementTenants(ctx context.Context, cursor *fleetSettlementCu
 			}
 			return fleetDueTenants(db, after, "", limit)
 		}
-		q := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope)
+		q := db.Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope)
 		if fast {
 			q = q.Where("dispatch IN " + fleetSettlementFastDispatch + " AND evidence='OPEN'")
 		}
@@ -546,7 +549,7 @@ func fleetDueTenants(db *gorm.DB, lo, hi string, limit int) ([]string, error) {
 )
 SELECT walk.tenant_id FROM walk WHERE walk.tenant_id IS NOT NULL` + bound + `
  AND EXISTS (SELECT 1 FROM ` + l + ` d WHERE d.tenant_id=walk.tenant_id AND d.posting='POSTED' AND d.settlement IS NULL AND d.settle_by <= ?
- AND (SELECT ` + fleetDrivableSQL + ` FROM ` + o + ` o WHERE o.id=d.operation_id AND o.tenant_id=d.tenant_id))
+ AND (SELECT ` + fleetConfigSettlementSQL + ` FROM ` + o + ` o WHERE o.id=d.operation_id AND o.tenant_id=d.tenant_id))
 ORDER BY walk.tenant_id LIMIT ?`
 	var tenants []string
 	err := db.Raw(query, args...).Scan(&tenants).Error
@@ -579,7 +582,7 @@ func (api *Api) SweepFleetSettlement(ctx context.Context) error {
 	pass := func() error {
 		var tenants []string
 		// System context lists tenant IDs only; each tenant's sweep runs under core.WithTenant.
-		err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Scopes(fleetDrivableScope).Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error
+		err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope).Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error
 		if err != nil {
 			return err
 		}

@@ -94,7 +94,7 @@ func TestTheFenceWaitsForEveryAreaPodToBeReady(t *testing.T) {
 	opened := 0
 	prev := fenceProvisionerSession
 	t.Cleanup(func() { fenceProvisionerSession = prev })
-	fenceProvisionerSession = func(context.Context, string, ClusterRdb, string, func(instanceDBQuerier) error) error {
+	fenceProvisionerSession = func(context.Context, *State, ClusterRdb, string, func(instanceDBQuerier) error) error {
 		opened++
 		return sentinel
 	}

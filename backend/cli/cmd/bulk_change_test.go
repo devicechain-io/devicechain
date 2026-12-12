@@ -137,6 +137,8 @@ func TestBulkChangeRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 	for _, args := range [][]string{
 		{"start", "t"}, {"status"}, {"status", "one", "two"}, {"lines", "t", "-o", "xml"},
 		{"create"}, {"create", "--kind", "config.set", "--key", "k", "--device", "d", "--value", "x"},
+		{"create", "--kind", "facets.set", "--key", "k", "--device", "d", "--unset"},
+		{"create", "--kind", "facets.set", "--key", "k", "--device", "d", "--value", " ", "--type", "STRING"},
 		append(append([]string{}, valid...), "--value", "x"),
 		append(append([]string{}, valid...), "--devices-file", "other.txt"),
 		append(append([]string{}, valid...), "--max-posts-per-second", "51"),
@@ -148,6 +150,27 @@ func TestBulkChangeRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 		if _, err := executeBulkCommand(t, args...); err == nil {
 			t.Errorf("accepted %v", args)
 		}
+	}
+}
+
+func TestBulkChangeFacetRequestSendsOnlyFacetArm(t *testing.T) {
+	previous := bulkChangeSession
+	t.Cleanup(func() { bulkChangeSession = previous })
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+		return bulkCommandClient(func(_ string, vars map[string]any) (any, error) {
+			request := vars["request"].(bulkchange.Request)
+			want := bulkchange.FacetsSet{Key: "score", ValueType: "LONG", Value: "3"}
+			token, _ := bulkchange.DefaultToken("tenant", bulkchange.DeviceBytes([]string{"d"}), "facets.set", want)
+			raw, err := json.Marshal(request)
+			if err != nil || request.FacetsSet == nil || *request.FacetsSet != want || request.Token != token ||
+				strings.Contains(string(raw), "configSet") || !strings.Contains(string(raw), "facetsSet") {
+				t.Fatalf("wrong facet request: %s (%v)", raw, err)
+			}
+			return map[string]any{"change": bulkchange.Change{Token: request.Token}}, nil
+		}), "test", nil
+	}
+	if _, err := executeBulkCommand(t, "create", "--tenant", "tenant", "--kind", "facets.set", "--key", "score", "--value", "3", "--type", "LONG", "--device", "d"); err != nil {
+		t.Fatal(err)
 	}
 }
 

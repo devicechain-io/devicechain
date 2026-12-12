@@ -93,6 +93,7 @@ type FleetOperationCreateRequest struct {
 	Name         string
 	Kind         string
 	ConfigSet    *FleetConfigSetIntent
+	FacetsSet    *FleetFacetsSetIntent
 	DeviceTokens []string
 	Safety       FleetSafetyRequest
 }
@@ -152,13 +153,7 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 	if req == nil {
 		return nil, fleetErr(FleetCodeInvalidRequest, "a request is required")
 	}
-	if req.Kind != FleetKindConfigSet {
-		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
-	}
-	if req.ConfigSet == nil {
-		return nil, fleetErr(FleetCodeInvalidRequest, "configSet is required for kind %s", FleetKindConfigSet)
-	}
-	intent, err := normalizeConfigSet(req.ConfigSet)
+	intent, err := normalizeFleetIntent(req)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +188,23 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 		return nil, err
 	}
 	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest}, nil
+}
+
+func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
+	switch req.Kind {
+	case FleetKindConfigSet:
+		if req.ConfigSet == nil || req.FacetsSet != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "configSet is the only intent accepted for kind %s", req.Kind)
+		}
+		return normalizeConfigSet(req.ConfigSet)
+	case FleetKindFacetsSet:
+		if req.FacetsSet == nil || req.ConfigSet != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
+		}
+		return normalizeFleetFacetsSet(*req.FacetsSet)
+	default:
+		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
+	}
 }
 
 func normalizeConfigSet(in *FleetConfigSetIntent) (FleetConfigSetIntent, error) {
@@ -294,6 +306,15 @@ func (api *Api) planNormalized(ctx context.Context, n *fleetNormalized) (*FleetP
 // planNormalizedOn is planNormalized on a given session, so the intent seam's preview can run the
 // same code inside its own read-only, time-bounded transaction.
 func planNormalizedOn(db *gorm.DB, n *fleetNormalized) (*FleetPlan, error) {
+	if intent, ok := n.intent.(FleetFacetsSetIntent); ok {
+		decision, err := fleetFacetDeclarationOn(db, intent)
+		if err != nil {
+			return nil, err
+		}
+		if decision != nil {
+			return nil, fleetErr(decision.code, "%s", decision.detail)
+		}
+	}
 	ids := make(map[string]uint, len(n.tokens))
 	for start := 0; start < len(n.tokens); start += rdb.MaxLookupKeys {
 		chunk := n.tokens[start:min(start+rdb.MaxLookupKeys, len(n.tokens))]

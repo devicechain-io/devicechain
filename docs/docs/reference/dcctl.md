@@ -678,11 +678,11 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device configuration bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device bulk change
 * [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device configuration bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device bulk change
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
@@ -730,13 +730,13 @@ dcctl bulk-change abort TOKEN [flags]
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device configuration bulk change
+Preview. Create a device bulk change
 
 ### Synopsis
 
-Preview. Create a device configuration bulk change.
+Preview. Create a device bulk change.
 
-Use --kind config.set and --key with either --value and --type or --unset.
+Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -752,8 +752,8 @@ dcctl bulk-change create [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 Preview. Declared SHARED key (required)
+      --kind string                Preview. Change kind: config.set or facets.set (required)
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -1035,13 +1035,13 @@ dcctl bulk-change pause TOKEN [flags]
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device configuration bulk change
+Preview. Plan a device bulk change
 
 ### Synopsis
 
-Preview. Plan a device configuration bulk change.
+Preview. Plan a device bulk change.
 
-Use --kind config.set and --key with either --value and --type or --unset.
+Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -1057,8 +1057,8 @@ dcctl bulk-change plan [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 Preview. Declared SHARED key (required)
+      --kind string                Preview. Change kind: config.set or facets.set (required)
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -2726,6 +2726,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2929,6 +2930,36 @@ dcctl instances release <instance> [flags]
   -h, --help                  help for release
       --kube-context string   kube context of the cluster holding the declaration
       --yes                   skip the confirmation prompt
+```
+
+### SEE ALSO
+
+* [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+
+## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
+
+Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions
+
+### Synopsis
+
+Start or resume the cluster-wide Instance storage rewrite.
+
+dcctl install switches new Instance writes to v1 storage. This command then rewrites every
+Instance stored before that switch through the v1 endpoint, checks a fresh inventory, and
+only then removes v1beta1 from the Instance CRD's status.storedVersions. It needs the
+verified control-plane snapshot receipt the install required, and holds the cluster lock
+while it runs. An interrupted run resumes where it stopped. A v2 upgrade requires it to
+have completed.
+
+```
+dcctl instances rewrite-storage [flags]
+```
+
+### Options
+
+```
+  -h, --help                  help for rewrite-storage
+      --kube-context string   Kubeconfig context of the cluster to rewrite
 ```
 
 ### SEE ALSO

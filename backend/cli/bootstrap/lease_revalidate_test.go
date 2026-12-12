@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -106,5 +107,56 @@ func TestAMissingInstanceDefinitionNamesTheInstallCommand(t *testing.T) {
 	other := errors.New("forbidden")
 	if got := refuseNoInstanceDefinition(other, "dcctl install kind"); got != other {
 		t.Fatalf("a different error was rewritten: %v", got)
+	}
+}
+
+// 🔴 THE SHARD GROUPS AND ANNOTATIONS THE RELEASE IS RENDERED FROM ARE JUDGED UNDER THE LOCK
+// TOO. A run that finished in between with a new values overlay leaves the image and profile
+// alone; this one would otherwise deploy the overlay it read while the declaration kept the
+// newer one. Negative control: an edit to an annotation the plan does not read goes through.
+func TestAnOverlayOrShardGroupEditAfterThePlanRefusesTheWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func(*dcv1beta1.Instance)
+		refused bool
+	}{
+		{"values overlay", func(i *dcv1beta1.Instance) { i.Annotations[AnnotationValuesOverlay] = "e30=" }, true},
+		{"front-end choice", func(i *dcv1beta1.Instance) { i.Annotations[AnnotationIngressController] = frontEndGateway }, true},
+		{"shard groups", func(i *dcv1beta1.Instance) { i.Spec.ShardGroups = &dcv1beta1.ShardGroupsSpec{} }, true},
+		{"an unrelated annotation", func(i *dcv1beta1.Instance) { i.Annotations["example.com/note"] = "x" }, false},
+		// The plan's own annotations, unchanged, are not an edit.
+		{"nothing the plan read", func(*dcv1beta1.Instance) {}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := atVersion(t, "localhost:5000", "v1.15.0")
+			inst.SetResourceVersion("10")
+			inst.Annotations = map[string]string{AnnotationIngressController: frontEndNginx}
+			st := upgradingTo("", "")
+			if err := applyUpgradeDeclaration(st, inst, UpgradeOptions{Options: Options{Instance: "prod"}}); err != nil {
+				t.Fatal(err)
+			}
+			edited := inst.DeepCopy()
+			edited.SetResourceVersion("11")
+			if edited.Annotations == nil {
+				edited.Annotations = map[string]string{}
+			}
+			tc.edit(edited)
+			dyn := declaring(t, edited)
+			updates := 0
+			dyn.PrependReactor("update", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+				updates++
+				return false, nil, nil
+			})
+			err := recordUpgradedVersion(context.Background(), dyn, "prod", st)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("an unrelated edit refused the write: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "re-run to plan from the new declaration") || updates != 0 {
+				t.Fatalf("err %v after %d updates; want a refusal to re-plan with no write", err, updates)
+			}
+		})
 	}
 }

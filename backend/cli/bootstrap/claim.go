@@ -660,8 +660,13 @@ const releaseAttempts = 5
 // resourceVersion from the confirming read, so a holder that wakes up and renews
 // between the confirmation and the steal wins — the reclaim fails with a Conflict
 // instead of silently overwriting a live claim.
-func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string) (*Claim, error) {
-	return reclaim(ctx, client, ns, kubeContext, sleepCtx)
+//
+// confirmed is the Lease the operator was shown and typed the holder of. The reclaim
+// takes only that Lease from that holder: one that was released and taken by somebody
+// else before the window was watched is refused, however abandoned it then looks,
+// because nobody confirmed its holder was gone.
+func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease) (*Claim, error) {
+	return reclaim(ctx, client, ns, kubeContext, confirmed, sleepCtx)
 }
 
 // reclaim is Reclaim with its wait injected.
@@ -675,13 +680,22 @@ func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext s
 //
 // A parameter rather than a package var: a var is mutable global state that one
 // test can leave pointing somewhere the next test does not expect.
-func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, sleep func(context.Context, time.Duration) error) (*Claim, error) {
+func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease,
+	sleep func(context.Context, time.Duration) error) (*Claim, error) {
 	abandoned, existing, err := confirmAbandoned(ctx, client, ns, sleep)
 	if err != nil {
 		return nil, fmt.Errorf("checking the cluster lock: %w", err)
 	}
 	if existing == nil {
 		return nil, errors.New("this cluster is not claimed; there is nothing to reclaim")
+	}
+	if confirmed == nil {
+		return nil, errors.New("no confirmed holder to reclaim the cluster lock from")
+	}
+	if existing.UID != confirmed.UID || ptrString(existing.Spec.HolderIdentity) != ptrString(confirmed.Spec.HolderIdentity) {
+		return nil, fmt.Errorf("the cluster lock changed hands after you confirmed its holder (%s, now %s); "+
+			"nothing was taken. Rerun `dcctl instances reclaim` to see and confirm the current holder",
+			ptrString(confirmed.Spec.HolderIdentity), ptrString(existing.Spec.HolderIdentity))
 	}
 	if !abandoned {
 		return nil, heldError(existing, kubeContext)

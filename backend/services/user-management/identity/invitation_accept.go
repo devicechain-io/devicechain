@@ -98,6 +98,33 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 	var email string
 	err := m.iam.InTransaction(ctx, func(tx *iam.Store) error {
 		now := time.Now().UTC()
+		// 🔴 LOCK ORDER: IDENTITY, THEN INVITATION. Deleting an identity locks the identity
+		// and then deletes its memberships, which cascades to their invitations. A redemption
+		// that locked the invitation first and then waited for the identity would close a
+		// cycle with it. So the invitation is read unlocked only to learn whose identity to
+		// lock, and everything below is decided from the re-read under both locks.
+		peek, err := tx.InvitationByDigest(ctx, digest)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return admin.ErrInvalidInvitation
+		}
+		if err != nil {
+			return err
+		}
+		owner, err := tx.MembershipByID(ctx, peek.MembershipID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return admin.ErrInvalidInvitation
+		}
+		if err != nil {
+			return err
+		}
+		// 🔴 THE IDENTITY IS LOCKED BEFORE IT IS READ. The invitation lock serializes only
+		// redemptions of THIS code. Two tenants' codes for one new address, or an operator
+		// granting a system role, would otherwise each read the identity as never used and
+		// the last to write would set a password the other's decision never saw. Every
+		// writer that decides on whether the identity was used takes this lock too.
+		if err := tx.LockIdentity(ctx, owner.IdentityID); err != nil {
+			return err
+		}
 		inv, err := tx.LockInvitationByDigest(ctx, digest)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return admin.ErrInvalidInvitation
@@ -115,6 +142,9 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		if err != nil {
 			return err
 		}
+		if mem.IdentityID != owner.IdentityID {
+			return admin.ErrInvalidInvitation
+		}
 		tenant, err := tx.TenantByToken(ctx, inv.TenantId)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return admin.ErrInvalidInvitation
@@ -124,14 +154,6 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		}
 		if tenant.PurgeState.Deleted() || !tenant.Enabled {
 			return admin.ErrInvalidInvitation
-		}
-		// 🔴 THE IDENTITY IS LOCKED BEFORE IT IS READ. The invitation lock serializes only
-		// redemptions of THIS code. Two tenants' codes for one new address, or an operator
-		// granting a system role, would otherwise each read the identity as never used and
-		// the last to write would set a password the other's decision never saw. Every
-		// writer that decides on whether the identity was used takes this lock too.
-		if err := tx.LockIdentity(ctx, mem.IdentityID); err != nil {
-			return err
 		}
 		id, err := tx.IdentityByID(ctx, mem.IdentityID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {

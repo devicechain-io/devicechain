@@ -45,7 +45,7 @@ func TestInstanceDatabaseResizeGrowsOnlyWhatTheBudgetHolds(t *testing.T) {
 	if got := loginLimit(t, q, "rs-a"); got != 30 {
 		t.Fatalf("the check changed the login's limit to %d", got)
 	}
-	if have, err := growInstanceLogin(ctx, q, "rs-a", fits); err != nil || have != 30 {
+	if have, err := growInstanceLogin(ctx, q, "rs-a", fits, noFence); err != nil || have != 30 {
 		t.Fatalf("growing within the budget returned (%d, %v), want (30, nil)", have, err)
 	}
 	if got := loginLimit(t, q, "rs-a"); got != 50 {
@@ -56,7 +56,7 @@ func TestInstanceDatabaseResizeGrowsOnlyWhatTheBudgetHolds(t *testing.T) {
 	if _, err := checkInstanceLoginResize(ctx, q, "rs-b", over); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("checking a grow over the budget was not refused: %v", err)
 	}
-	if _, err := growInstanceLogin(ctx, q, "rs-b", over); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceLogin(ctx, q, "rs-b", over, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow over the budget was not refused: %v", err)
 	}
 	if got := loginLimit(t, q, "rs-b"); got != 30 {
@@ -105,7 +105,7 @@ func TestInstanceDatabaseResizeOfAnUnchangedNeedIgnoresALoweredBudget(t *testing
 	if _, err := checkInstanceLoginResize(ctx, q, "rs-e", lowered); err != nil {
 		t.Fatalf("checking an unchanged need on a lowered budget was refused: %v", err)
 	}
-	if _, err := growInstanceLogin(ctx, q, "rs-e", lowered); err != nil {
+	if _, err := growInstanceLogin(ctx, q, "rs-e", lowered, noFence); err != nil {
 		t.Fatalf("growing to an unchanged need on a lowered budget was refused: %v", err)
 	}
 	if _, err := shrinkInstanceLogin(ctx, q, "rs-e", lowered); err != nil {
@@ -132,7 +132,7 @@ func TestInstanceDatabaseResizeLimitsAnUnlimitedOwnLogin(t *testing.T) {
 	if have, err := checkInstanceLoginResize(ctx, q, "rs-u", testAdmission); err != nil || have != -1 {
 		t.Fatalf("checking an unlimited login returned (%d, %v), want (-1, nil)", have, err)
 	}
-	if have, err := growInstanceLogin(ctx, q, "rs-u", testAdmission); err != nil || have != -1 {
+	if have, err := growInstanceLogin(ctx, q, "rs-u", testAdmission, noFence); err != nil || have != -1 {
 		t.Fatalf("growing an unlimited login returned (%d, %v), want (-1, nil)", have, err)
 	}
 	if got := loginLimit(t, q, "rs-u"); got != testAdmission.Limit {
@@ -151,7 +151,7 @@ func TestInstanceDatabaseResizeRefusesALoginThatIsMissingOrNotOurs(t *testing.T)
 	if !errors.Is(err, errInstanceDatabaseNotOurs) || !strings.Contains(err.Error(), "no login named") {
 		t.Fatalf("a missing login was not refused as an inconsistency: %v", err)
 	}
-	if _, err := growInstanceLogin(ctx, q, "rs-none", admit); !errors.Is(err, errInstanceDatabaseNotOurs) {
+	if _, err := growInstanceLogin(ctx, q, "rs-none", admit, noFence); !errors.Is(err, errInstanceDatabaseNotOurs) {
 		t.Fatalf("growing a missing login was not refused: %v", err)
 	}
 	var exists bool
@@ -166,7 +166,7 @@ func TestInstanceDatabaseResizeRefusesALoginThatIsMissingOrNotOurs(t *testing.T)
 	if _, err := su.Exec(ctx, `CREATE ROLE "rs-foreign" LOGIN CONNECTION LIMIT 10`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := growInstanceLogin(ctx, q, "rs-foreign", admit); !errors.Is(err, errInstanceDatabaseNotOurs) {
+	if _, err := growInstanceLogin(ctx, q, "rs-foreign", admit, noFence); !errors.Is(err, errInstanceDatabaseNotOurs) {
 		t.Fatalf("a login the provisioner did not make was re-sized: %v", err)
 	}
 	if got := loginLimit(t, pgxSession{su}, "rs-foreign"); got != 10 {
@@ -282,7 +282,7 @@ func TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission(t *
 		t.Fatalf("the precheck passed an upgrade whose owner login cannot accept a new connection and has no room to: %v", err)
 	}
 	unchanged("precheck")
-	if _, err := growInstanceLogin(ctx, q, "dl-a", admitA); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceLogin(ctx, q, "dl-a", admitA, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("the grow left the upgrade to roll out onto an owner login with no room to be enabled: %v", err)
 	}
 	unchanged("grow")
@@ -297,7 +297,7 @@ func TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission(t *
 	if canLogin(t, q, "dl-a") {
 		t.Fatal("the precheck enabled the login; it must write nothing")
 	}
-	if have, err := growInstanceLogin(ctx, q, "dl-a", admitA); err != nil || have != 40 {
+	if have, err := growInstanceLogin(ctx, q, "dl-a", admitA, noFence); err != nil || have != 40 {
 		t.Fatalf("with room again the grow returned (%d, %v), want (40, nil)", have, err)
 	}
 	if !canLogin(t, q, "dl-a") {

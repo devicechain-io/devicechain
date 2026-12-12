@@ -580,6 +580,9 @@ func publishAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dy
 		out(ctx).printf("  %s not publishing the alert routing: %v\n", color.YellowString("warning:"), err)
 		return nil
 	}
+	if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing"); err != nil {
+		return err
+	}
 	return patchAlertRouting(ctx, dyn, st.Instance, routing)
 }
 
@@ -593,8 +596,8 @@ func publishAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dy
 // The errors are returned for the caller to decide on: an install that has already built the
 // cluster prints them, an upgrade fails on them, because an instance left holding an older
 // "routed" claim would read as routed after the routing was cleared.
-func publishAlertRoutingToCluster(ctx context.Context, kubeContext string) (dcv1beta1.AlertRouting, []error) {
-	dyn, _, typed, err := kubeClients(kubeContext)
+func publishAlertRoutingToCluster(ctx context.Context, st *State) (dcv1beta1.AlertRouting, []error) {
+	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return dcv1beta1.AlertRouting{}, []error{err}
 	}
@@ -602,17 +605,24 @@ func publishAlertRoutingToCluster(ctx context.Context, kubeContext string) (dcv1
 	if err != nil {
 		return routing, []error{err}
 	}
-	held, err := readClusterInstances(ctx, kubeContext)
+	held, err := readClusterInstances(ctx, st.KubeContext)
 	if err != nil {
 		return routing, []error{err}
 	}
+	return routing, publishAlertRoutingForInstances(ctx, dyn, st, held.IDs, routing)
+}
+
+func publishAlertRoutingForInstances(ctx context.Context, dyn dynamic.Interface, st *State, ids []string, routing dcv1beta1.AlertRouting) []error {
 	var errs []error
-	for _, id := range held.IDs {
+	for _, id := range ids {
+		if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing on instance "+id); err != nil {
+			return append(errs, err)
+		}
 		if err := patchAlertRouting(ctx, dyn, id, routing); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return routing, errs
+	return errs
 }
 
 // SayAlertRouting says what the cluster's alerts do, in the install's and upgrade's output.

@@ -286,7 +286,7 @@ func TestWithdrawingTheLwm2mIdentitiesRemovesTheSecretAndTheCarriedLeaves(t *tes
 	if _, ok := lwm2mSecret(t, typed); !ok {
 		t.Fatal("the Secret was removed BEFORE the release")
 	}
-	if err := finishOwnedSecrets(context.Background(), nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
+	if err := finishOwnedSecrets(context.Background(), &State{}, nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lwm2mSecret(t, typed); ok {

@@ -78,6 +78,8 @@ type State struct {
 	// before the apply is held to both.
 	instanceStorageNewInstall bool
 	instanceStorageCRDUID     string
+	// The CRD the recheck just before the apply judged: the operator apply is pinned to it.
+	instanceStorageCRDPin *instanceCRDPin
 
 	RecoveryHold     bool
 	recoveryPassword string

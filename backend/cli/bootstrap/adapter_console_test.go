@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installplain"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 )
@@ -82,7 +83,7 @@ func TestOperatorStepPrintsOnlyToItsConsole(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dryRun := mode == "dry-run"
 			applied := false
-			applyOperatorManifests = func(_ context.Context, _ dynamic.Interface, _ discovery.DiscoveryInterface, manifests []byte) error {
+			applyOperatorManifests = func(_ context.Context, _ dynamic.Interface, _ discovery.DiscoveryInterface, manifests []byte, _ func(context.Context, *unstructured.Unstructured) error) error {
 				applied = true
 				if len(manifests) == 0 {
 					t.Error("no operator manifests")

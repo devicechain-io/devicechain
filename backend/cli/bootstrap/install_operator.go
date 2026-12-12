@@ -103,6 +103,12 @@ func stillHoldsTheCluster(ctx context.Context, st *State, before string) error {
 	return nil
 }
 
+// lockFence is stillHoldsTheCluster as a confirm function, for a writer that asks before each
+// attempt.
+func lockFence(st *State, before string) func(context.Context) error {
+	return func(ctx context.Context) error { return stillHoldsTheCluster(ctx, st, before) }
+}
+
 // installOperator puts the CRDs, RBAC and controller Deployment on the cluster,
 // building the controller image first on the developer path.
 //

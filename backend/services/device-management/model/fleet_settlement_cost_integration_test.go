@@ -262,7 +262,7 @@ func (f *costFixture) analyze(t *testing.T) {
 // the measurement's "before" and as the reference its answers are compared against.
 func fleetDueTenantsBeforeForTest(db *gorm.DB, after string, wrap bool, limit int) ([]string, error) {
 	var tenants []string
-	q := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope)
+	q := db.Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope)
 	l, o := fleetSettlementTable(db, "FleetOperationLine"), fleetSettlementTable(db, "FleetOperation")
 	q = q.Where("EXISTS (SELECT 1 FROM "+l+" l WHERE l.tenant_id="+o+".tenant_id AND l.operation_id="+o+".id AND l.posting='POSTED' AND l.settlement IS NULL AND l.settle_by<=?)", fleetSettlementCutoff(db, 0))
 	predicate := "tenant_id > ?"
@@ -389,7 +389,7 @@ func fleetSweepPageBeforeForTest(db *gorm.DB, tenant string, after uint, limit i
 	l, o := fleetSettlementTable(db, "FleetOperationLine"), fleetSettlementTable(db, "FleetOperation")
 	var ids []uint
 	err := db.Raw(`SELECT l.id FROM `+l+` l JOIN `+o+` o ON o.id=l.operation_id AND o.tenant_id=l.tenant_id
- WHERE l.tenant_id=? AND l.id>? AND (`+fleetDrivableSQL+`)
+ WHERE l.tenant_id=? AND l.id>? AND (`+fleetConfigSettlementSQL+`)
  AND l.posting='POSTED' AND l.evidence_revision IS NULL AND l.redacted_at IS NULL
  ORDER BY l.id LIMIT ?`, tenant, after, limit).Scan(&ids).Error
 	return ids, err

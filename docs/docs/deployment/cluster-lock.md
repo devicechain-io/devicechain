@@ -145,6 +145,21 @@ If your account lacks these permissions, `dcctl` shows the API server's own refu
 which verb, which resource, which namespace, which user — rather than reporting it as an
 outage.
 
+`dcctl instances rewrite-storage` needs more than that, because it rewrites every Instance
+and then edits the CRD's status:
+
+- `list`, `get` and `update` on `instances.core.devicechain.io` (version `v1`),
+  cluster-wide;
+- `get` on the ConfigMap `dc-instance-storage-snapshot`, plus `get`, `create` and `update`
+  on the ConfigMap `dc-instance-storage-checkpoint`, both in `dc-k8s-system`;
+- `patch` on `customresourcedefinitions/status` for `instances.core.devicechain.io`;
+- `get` on the `kube-system` namespace, whose UID identifies the cluster.
+
+Once it holds the lock, it checks each of these with a self-subject access review before it
+changes anything else, and
+names the one that is missing instead of stopping partway through. A cluster-admin
+account already has all of them.
+
 ## Reclaiming a lock whose run is gone {#reclaim}
 
 A run that is killed before it can give the lock back — a lost laptop, a dead SSH

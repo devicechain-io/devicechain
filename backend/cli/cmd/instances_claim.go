@@ -124,13 +124,17 @@ func runReclaim(ctx context.Context, out io.Writer, in io.Reader, kubeContext st
 
 	fmt.Fprintf(out, "\nchecking whether the holder is still renewing (this takes about %s)...\n",
 		bootstrap.ClaimLeaseDuration())
-	claim, err := bootstrap.Reclaim(ctx, typed, ns, kubeContext)
+	claim, err := bootstrap.Reclaim(ctx, typed, ns, kubeContext, lease)
 	if err != nil {
 		return err
 	}
 	// Nothing else runs under this lock, so hand it straight back. The point of
-	// the command is to clear a stranded lock, not to hold one.
-	claim.Release(ctx)
+	// the command is to clear a stranded lock, not to hold one. A lock that could not
+	// be given back is still on the cluster, now in this run's name, and is said so.
+	if err := claim.ReleaseChecked(ctx); err != nil {
+		return fmt.Errorf("the cluster lock was reclaimed but could not be released: %w. "+
+			"Rerun `dcctl instances reclaim` to clear it", err)
+	}
 	fmt.Fprintln(out, color.HiGreenString("the cluster lock is now free"))
 	return nil
 }

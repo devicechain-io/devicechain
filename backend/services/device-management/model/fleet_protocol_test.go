@@ -169,6 +169,7 @@ func TestProtocolScopeAndExpirySkipNewerOperations(t *testing.T) {
 }
 
 func TestFleetNewKindsAreStampedAtCreation(t *testing.T) {
+	armed(t)
 	api, ctx := fleetFixture(t, 1)
 	req := setReq("legacy", "d1")
 	n, err := normalizeFleetRequest(req)
@@ -184,8 +185,8 @@ func TestFleetNewKindsAreStampedAtCreation(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2},
 		{FleetKindGroupsMembership, 2},
 	} {
-		// Enter at the header insert, below the dormant public planner.
-		if tc.kind != FleetKindConfigSet {
+		// Enter at the header insert to cover even unsupported kinds.
+		if tc.kind != FleetKindConfigSet && tc.kind != FleetKindFacetsSet {
 			dormant := setReq(tc.kind, "d1")
 			dormant.Kind = tc.kind
 			_, err := api.PlanFleetOperation(ctx, dormant)
@@ -219,7 +220,7 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		protocol int32
 		target   string
 	}{
-		{FleetKindFacetsSet, 2, fleetTargetKindDeviceList},
+		{FleetKindFacetsSet, 2, fleetTargetKindSnapshot},
 		{FleetKindDevicesSetEnabled, 2, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 2, fleetTargetKindDeviceList},
 		// Also cover each field independently from the other two.
@@ -293,7 +294,7 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 	legacy := settlementRawOp(t, api, ctx, 900001, FleetDispatchDispatched, settlementGoodValue)
 	badKind := settlementRawOp(t, api, ctx, 900002, FleetDispatchDispatched, settlementGoodValue)
 	badTarget := settlementRawOp(t, api, ctx, 900003, FleetDispatchDispatched, settlementGoodValue)
-	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badKind.OperationId).Update("kind", FleetKindFacetsSet).Error)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badKind.OperationId).Updates(map[string]any{"kind": FleetKindFacetsSet, "driver_protocol": 2}).Error)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badTarget.OperationId).Update("target_kind", fleetTargetKindSnapshot).Error)
 	for _, pass := range []struct{ fast, due bool }{{true, false}, {false, false}, {false, true}} {
 		rows, err := fleetSettlementRead(db, legacy.TenantId, legacy.ID-1, 10, pass.fast, pass.due)
@@ -346,4 +347,24 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 		require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
 		require.Equal(t, FleetPostingPlanned, line.Posting)
 	}
+}
+
+// A kind is drivable only at the driver protocol that stamps it: protocol-1 workers must never
+// select a facets.set row, and a facets.set row is not drivable at any other protocol.
+func TestFleetCanDriveMatchesKindToProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		kind     string
+		protocol ledger.DriverProtocol
+		want     bool
+	}{
+		{FleetKindConfigSet, 1, true},
+		{FleetKindConfigSet, 2, false},
+		{FleetKindFacetsSet, 2, true},
+		{FleetKindFacetsSet, 1, false},
+		{FleetKindFacetsSet, 0, false},
+		{FleetKindFacetsSet, 3, false},
+	} {
+		require.Equal(t, tc.want, fleetCanDrive(tc.kind, tc.protocol, fleetTargetKindDeviceList), "%s at protocol %d", tc.kind, tc.protocol)
+	}
+	require.False(t, fleetCanDrive(FleetKindFacetsSet, 2, fleetTargetKindSnapshot))
 }

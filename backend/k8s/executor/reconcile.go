@@ -44,6 +44,12 @@ type OperationReconciler struct {
 }
 
 func updateStatus(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, error) {
+	result, _, err := writeStatus(ctx, c, obj)
+	return result, err
+}
+
+// writeStatus is updateStatus that also reports whether the status was written.
+func writeStatus(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, bool, error) {
 	err := c.Status().Update(ctx, obj)
 	result := "success"
 	if apierrors.IsConflict(err) {
@@ -57,9 +63,9 @@ func updateStatus(ctx context.Context, c client.Client, obj client.Object) (ctrl
 	}
 	statusWrites.WithLabelValues(kind, result).Inc()
 	if apierrors.IsConflict(err) {
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{Requeue: true}, false, nil
 	}
-	return ctrl.Result{}, client.IgnoreNotFound(err)
+	return ctrl.Result{}, err == nil, client.IgnoreNotFound(err)
 }
 
 func (r *EnrollmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -139,7 +145,6 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if Terminal(live.Status.Phase) {
 		return ctrl.Result{}, nil
 	}
-	decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
 	now := metav1.Now()
 	// A recorded input digest is kept whatever this verdict computed: the definition refuses a
 	// status that drops or changes it, and the spec it was computed from cannot change.
@@ -155,7 +160,13 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			ObservedGeneration: operation.Generation, LastTransitionTime: now,
 		})
 	}
-	return updateStatus(ctx, r.Client, &operation)
+	// A decision is counted once it is written: a write that conflicts or fails is retried and
+	// counted then, so the counter is the verdicts the requests actually carry.
+	result, written, err := writeStatus(ctx, r.Client, &operation)
+	if written {
+		decisions.WithLabelValues(string(verdict.Phase), verdict.Reason).Inc()
+	}
+	return result, err
 }
 
 func (r *OperationReconciler) enrollmentOperations(ctx context.Context, _ client.Object) []reconcile.Request {

@@ -775,7 +775,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 		t.Fatal("the precheck created the area login; it must change nothing")
 	}
 	for run := 1; run <= 2; run++ {
-		have, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, want)
+		have, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, want, noFence)
 		if err != nil || have != 40 {
 			t.Fatalf("grow run %d: have %d, err %v", run, have, err)
 		}
@@ -794,7 +794,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 
 	// A release needing less: the grow keeps the larger limit through the rollout; the shrink lowers it.
 	smaller := []areaLogin{{Area: "x", Password: "pw-x", Limit: 10}}
-	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, smaller); err != nil {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, smaller, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if got := loginLimit(t, q, role); got != 30 {
@@ -809,7 +809,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 
 	// A grow the store has no room for is refused, and creates nothing.
 	tight := connectionAdmission{Limit: 40, Budget: 70}
-	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", tight, []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", tight, []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow over the budget was not refused: %v", err)
 	}
 	if got := loginLimit(t, q, role); got != 10 {

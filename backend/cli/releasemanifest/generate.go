@@ -7,9 +7,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/devicechain-io/dcctl/internal/imageindex"
 )
 
 // SignItem is one entry of the release's signing matrix (release.yml, the guard job's `sign`
@@ -45,14 +48,25 @@ func ParseSignMatrix(raw string) ([]SignItem, error) {
 // the release: a manifest short of one image would let that image be deployed by tag alone, and
 // nothing downstream could tell it had been left out.
 func Generate(release, registry string, sign []SignItem, refsDir string) (Manifest, error) {
-	m := Manifest{Schema: Schema, Release: release, Registry: registry}
+	return generate(release, registry, sign, refsDir, Schema)
+}
+
+// GenerateWithIndexes builds an IndexSchema manifest. Each image's ref-<artifact> directory
+// must also contain index.json with the raw registry response for the pushed digest.
+func GenerateWithIndexes(release, registry string, sign []SignItem, refsDir string) (Manifest, error) {
+	return generate(release, registry, sign, refsDir, IndexSchema)
+}
+
+func generate(release, registry string, sign []SignItem, refsDir string, schema int) (Manifest, error) {
+	m := Manifest{Schema: schema, Release: release, Registry: registry}
 	want := map[string]bool{}
 	for _, it := range sign {
 		if want[it.Artifact] {
 			return Manifest{}, fmt.Errorf("sign matrix names %q twice", it.Artifact)
 		}
 		want[it.Artifact] = true
-		ref, err := readRef(filepath.Join(refsDir, "ref-"+it.Artifact, "ref.txt"))
+		dir := filepath.Join(refsDir, "ref-"+it.Artifact)
+		ref, err := readRef(filepath.Join(dir, "ref.txt"))
 		if err != nil {
 			return Manifest{}, fmt.Errorf("artifact %q: %w", it.Artifact, err)
 		}
@@ -63,7 +77,14 @@ func Generate(release, registry string, sign []SignItem, refsDir string) (Manife
 		if repo != registry+"/"+it.Path {
 			return Manifest{}, fmt.Errorf("artifact %q: pushed reference %q is not in %s/%s", it.Artifact, ref, registry, it.Path)
 		}
-		m.Artifacts = append(m.Artifacts, Artifact{Name: it.Artifact, Kind: it.Kind, Repository: it.Path, Digest: digest})
+		artifact := Artifact{Name: it.Artifact, Kind: it.Kind, Repository: it.Path, Digest: digest}
+		if schema == IndexSchema && it.Kind == KindImage {
+			artifact.Index, err = readIndex(filepath.Join(dir, "index.json"))
+			if err != nil {
+				return Manifest{}, fmt.Errorf("artifact %q: read image index: %w", it.Artifact, err)
+			}
+		}
+		m.Artifacts = append(m.Artifacts, artifact)
 	}
 	entries, err := os.ReadDir(refsDir)
 	if err != nil {
@@ -79,6 +100,15 @@ func Generate(release, registry string, sign []SignItem, refsDir string) (Manife
 		return Manifest{}, err
 	}
 	return m, nil
+}
+
+func readIndex(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, imageindex.MaxBytes+1))
 }
 
 func readRef(path string) (string, error) {

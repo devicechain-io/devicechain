@@ -178,7 +178,7 @@ ON CONFLICT (tenant_id, operation_id) DO NOTHING`
 // commit preserves the counters already maintained.
 func NewFleetExecutionV2Schema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270216000000",
+		ID: "20270217000000",
 		Migrate: func(db *gorm.DB) error {
 			if err := db.Transaction(func(tx *gorm.DB) error {
 				return tx.AutoMigrate(&fleetExecutionV2Header{}, &fleetExecutionV2Line{}, &fleetExecutionV2Counter{}, &fleetExecutionV2Wave{})

@@ -188,8 +188,9 @@ func sayDevAllowEgress(c console, st *State) {
 
 // recordDevAllowEgress writes (or removes) the annotation, a compare-and-swap like every
 // declaration write.
-func recordDevAllowEgress(ctx context.Context, dyn dynamic.Interface, instance string, list []string) error {
-	return updateInstanceMetadata(ctx, dyn, instance, "the development egress allowance", func(inst *dcv1beta1.Instance) (bool, error) {
+func recordDevAllowEgress(ctx context.Context, dyn dynamic.Interface, instance string, list []string,
+	confirm func(context.Context) error) error {
+	return updateInstanceMetadata(ctx, dyn, instance, "the development egress allowance", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
 		if len(list) == 0 {
 			if _, had := inst.Annotations[AnnotationDevAllowEgress]; !had {
 				return false, nil
@@ -210,10 +211,11 @@ func recordDevAllowEgress(ctx context.Context, dyn dynamic.Interface, instance s
 }
 
 // recordDevAllowEgressFor is the bootstrap path's entry, a seam like recordValuesOverlayFor.
-var recordDevAllowEgressFor = func(ctx context.Context, kubeContext, instance string, list []string) error {
+var recordDevAllowEgressFor = func(ctx context.Context, kubeContext, instance string, list []string,
+	confirm func(context.Context) error) error {
 	dyn, _, _, err := kubeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to record the development egress allowance: %w", err)
 	}
-	return recordDevAllowEgress(ctx, dyn, instance, list)
+	return recordDevAllowEgress(ctx, dyn, instance, list, confirm)
 }

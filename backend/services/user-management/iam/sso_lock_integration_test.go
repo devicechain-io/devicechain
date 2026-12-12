@@ -186,3 +186,28 @@ func TestSsoPgSyncGrantsNothingInATenantNoLongerServed(t *testing.T) {
 	require.True(t, changed)
 	require.EqualValues(t, 1, f.enabledManaged(t))
 }
+
+// An operator's membership addition in flight, holding the identity as it does before it
+// inserts: a sync that would create the managed membership must wait for the identity before
+// it writes, then find the operator's membership and leave it alone. Writing first leaves its
+// unique entry for the operator's insert to wait on while it waits on the identity, a cycle
+// Postgres breaks by aborting one of the two.
+func TestSsoPgSyncWaitsForAnOperatorAdditionInsteadOfDeadlocking(t *testing.T) {
+	f := newSsoPgFixture(t)
+	ctx := context.Background()
+	x := f.db.Begin()
+	require.NoError(t, x.Error)
+	require.NoError(t, lockIdentityRow(x, f.id.ID))
+
+	done := async(func() error {
+		_, err := f.s.SyncManagedMembership(ctx, f.id.ID, f.tenant, f.conn.ID, f.link.ID, []Role{f.role})
+		return err
+	})
+	requireWaiting(t, done, "the sync")
+	requireLockWaiter(t, f.db)
+	require.NoError(t, x.Create(&Membership{IdentityID: f.id.ID, TenantId: f.tenant, Enabled: true}).Error,
+		"the operator's insert must not wait on a membership the sync wrote")
+	require.NoError(t, x.Commit().Error)
+	require.NoError(t, receive(t, done))
+	require.Zero(t, f.enabledManaged(t), "the sync took over a membership an operator added")
+}

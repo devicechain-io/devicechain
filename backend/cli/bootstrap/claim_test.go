@@ -990,7 +990,7 @@ func TestReclaimRefusesWhenThereIsNothingToReclaim(t *testing.T) {
 	cs := fake.NewClientset()
 	sleep, calls := reclaimWindow(nil)
 
-	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 	if err == nil {
 		t.Fatalf("reclaiming an unclaimed cluster produced a claim: %+v", c)
 	}
@@ -1036,7 +1036,7 @@ func TestReclaimRefusesALiveHolder(t *testing.T) {
 		}
 	})
 
-	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 	if err == nil {
 		t.Fatalf("a live holder's lock was stolen: %+v", c)
 	}
@@ -1096,7 +1096,7 @@ func TestReclaimTakesAnAbandonedLock(t *testing.T) {
 			cs := fake.NewClientset(l)
 			sleep, calls := reclaimWindow(nil)
 
-			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 			if err != nil {
 				t.Fatalf("an untouched lock could not be reclaimed: %v", err)
 			}
@@ -1174,7 +1174,7 @@ func TestReclaimTreatsAConflictAsThePreviousHolderBeingAlive(t *testing.T) {
 		})
 		sleep, _ := reclaimWindow(nil)
 
-		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 		if err == nil {
 			t.Fatalf("a steal the API server refused was reported as a success: %+v", c)
 		}
@@ -1206,7 +1206,7 @@ func TestReclaimTreatsAConflictAsThePreviousHolderBeingAlive(t *testing.T) {
 		broken.Store(true)
 		sleep, _ := reclaimWindow(nil)
 
-		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 		if err == nil {
 			t.Fatalf("a failed steal was reported as a success: %+v", c)
 		}
@@ -1229,7 +1229,7 @@ func TestAnInterruptedReclaimLeavesTheHolderAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if c, err := Reclaim(ctx, cs, testClaimNS, testKubeContext); err == nil {
+	if c, err := Reclaim(ctx, cs, testClaimNS, testKubeContext, confirmedLease(t, cs)); err == nil {
 		t.Fatalf("a reclaim that never completed its window took the lock anyway: %+v", c)
 	}
 	cur, err := getLease(t, cs, testClaimNS)
@@ -1383,5 +1383,54 @@ func TestConfirmHeldNeedsAnAcknowledgedRenewalWhenTheClockIsSuspect(t *testing.T
 	})
 	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
 		t.Fatalf("err %v; want ErrClaimLost", err)
+	}
+}
+
+// confirmedLease is the Lease as the operator would be shown it before typing its holder
+// back: nil when there is none.
+func confirmedLease(t *testing.T, cs *fake.Clientset) *coordinationv1.Lease {
+	t.Helper()
+	l, err := cs.CoordinationV1().Leases(testClaimNS).Get(t.Context(), claimLeaseName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// 🔴 THE RECLAIM TAKES ONLY THE HOLDER THE OPERATOR CONFIRMED. One that released the lock,
+// with somebody else taking it before the window was watched, is refused however abandoned
+// the new holder then looks: nobody confirmed that one was gone.
+func TestReclaimRefusesAHolderNobodyConfirmed(t *testing.T) {
+	const theirs = "colleague@another-laptop/2222/eeff0011"
+	const next = "someone-else@third-laptop/3333/aabbccdd"
+	for _, change := range []string{"holder", "lease"} {
+		t.Run(change, func(t *testing.T) {
+			l := heldLease(testClaimNS, theirs, "prod", time.Now().Add(-3*time.Hour), "100")
+			l.UID = "first-lease"
+			cs := fake.NewClientset(l)
+			confirmed := confirmedLease(t, cs)
+			now := l.DeepCopy()
+			if change == "holder" {
+				h := next
+				now.Spec.HolderIdentity = &h
+			} else {
+				now.UID = "second-lease"
+			}
+			if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), now, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			sleep, _ := reclaimWindow(nil)
+			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmed, sleep)
+			if err == nil || !strings.Contains(err.Error(), "changed hands") {
+				t.Fatalf("reclaim of an unconfirmed holder = %+v, %v", c, err)
+			}
+			cur, err := getLease(t, cs, testClaimNS)
+			if err != nil || cur.UID != now.UID || ptrString(cur.Spec.HolderIdentity) != ptrString(now.Spec.HolderIdentity) {
+				t.Fatalf("the refused reclaim changed the lock: %+v, %v", cur, err)
+			}
+		})
 	}
 }

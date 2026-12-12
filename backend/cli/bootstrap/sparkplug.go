@@ -375,7 +375,8 @@ func syncSparkplugBrokerSecret(ctx context.Context, typed kubernetes.Interface, 
 	if st.SparkplugSourcesGiven {
 		keep = sparkplugBrokerSecretData(st.SparkplugSources)
 		if len(keep) == 0 {
-			return "", withdrawPostStep(typed, owner, ns, name, rerun), refuseForeignSecret(ctx, typed, owner, ns, name)
+			post, err := withdrawPostStep(ctx, typed, owner, ns, name, rerun)
+			return "", post, err
 		}
 		if err := writeOwnedSecret(ctx, typed, owner, ownedSecret{
 			Name: name, Namespace: ns, Type: corev1.SecretTypeOpaque, Merge: true,
@@ -393,28 +394,9 @@ func syncSparkplugBrokerSecret(ctx context.Context, typed kubernetes.Interface, 
 	}
 	var post postReleaseStep
 	if keep != nil {
-		post = prunePostStep(typed, owner, ns, name, keep, stampRevision(s), rerun)
+		post = prunePostStep(typed, owner, s, keep, rerun)
 	}
 	return sparkplugCredentialsStamp(st.InstanceUID, s), post, nil
-}
-
-// deleteOwnedSecretIfOurs removes a Secret dcctl wrote for this instance, and leaves one it did not.
-func deleteOwnedSecretIfOurs(ctx context.Context, typed kubernetes.Interface, owner secretOwner, ns, name string) error {
-	api := typed.CoreV1().Secrets(ns)
-	existing, err := api.Get(ctx, name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
-	}
-	if reason := foreignReason(readOwnership(existing), owner); reason != "" {
-		return &ErrForeignSecret{ns, name, reason}
-	}
-	if err := api.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("removing Secret %s/%s: %w", ns, name, err)
-	}
-	return nil
 }
 
 // withSparkplugCredentialsChecksum stamps the credentials stamp into the install values, on a copy of the

@@ -289,11 +289,11 @@ if [ "$MODE" = "verify" ]; then
     if [ -n "${DC_F6S_REPORT_DIR:-}" ]; then
       env DC_FLEET_PG_DSN="$f6s_dsn" python3 "$ROOT/hack/f6s-pg-controls.py" --pg-major "${DC_F6S_PG_MAJOR:?set the expected PostgreSQL major}" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$DC_F6S_REPORT_DIR" &&
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12 < "$DC_F6S_REPORT_DIR/clean.jsonl"
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13 < "$DC_F6S_REPORT_DIR/clean.jsonl"
     else
       cd "$ROOT/backend/services/device-management" &&
         env DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
-        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 12 12
+        "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGBulkChange 13 13
     fi
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2

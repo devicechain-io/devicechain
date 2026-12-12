@@ -114,6 +114,11 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, err
 	}
 	if existing == nil {
+		if n.kind == FleetKindFacetsSet {
+			if err := api.fleetCheckOrphans(ctx); err != nil {
+				return nil, err
+			}
+		}
 		plan, err := api.planNormalized(ctx, n)
 		if err != nil {
 			return nil, err
@@ -186,6 +191,14 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		}
 		if err := api.fleetAdmit(ctx, tx, len(plan.Lines)); err != nil {
 			return err
+		}
+		if n.kind == FleetKindFacetsSet {
+			if err := fleetActivationCheck(tx); err != nil {
+				if errors.Is(err, ErrFleetOperationNotActivated) {
+					return fleetErr(FleetCodeNotActivated, "%s", err.Error())
+				}
+				return err
+			}
 		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
@@ -534,6 +547,7 @@ func (api *Api) FleetOperationLines(ctx context.Context, token string, c FleetLi
 type FleetOperationProgress struct {
 	Planned, Posted, Refused, Skipped, Cancelled       int32
 	Confirmed, Failed, Superseded, Ambiguous, Resolved int32
+	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
 }
 
@@ -565,6 +579,8 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 			switch ledger.Settlement(r.Settlement.String) {
 			case ledger.SettlementConfirmed:
 				p.Confirmed += n
+			case ledger.SettlementServerApplied:
+				p.ServerApplied += n
 			case ledger.SettlementFailed:
 				p.Failed += n
 			case ledger.SettlementSuperseded:

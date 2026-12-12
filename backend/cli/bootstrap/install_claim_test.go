@@ -19,6 +19,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -39,7 +40,7 @@ func TestInstallStopsBeforeOperatorApplyWhenApplyingRecordLosesLease(t *testing.
 	t.Cleanup(func() { installClients, applyOperatorManifests = originalClients, originalApply })
 	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 	applyCalled := false
-	applyOperatorManifests = func(context.Context, dynamic.Interface, discovery.DiscoveryInterface, []byte) error {
+	applyOperatorManifests = func(context.Context, dynamic.Interface, discovery.DiscoveryInterface, []byte, func(context.Context, *unstructured.Unstructured) error) error {
 		applyCalled = true
 		return errors.New("test stopped operator apply")
 	}
