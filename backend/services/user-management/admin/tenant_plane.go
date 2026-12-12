@@ -560,7 +560,11 @@ type InvitationView struct {
 // epoch would add no revocation on top of that, and because the epoch is per IDENTITY it
 // would sign the person out of every OTHER tenant they belong to, letting this tenant's
 // administrator do that to them at will.
-func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email string, requireGrantCeiling bool,
+//
+// requireGrantCeiling decides, from the membership as it stands under the lock, whether the
+// change can widen what the member reaches; only then does the delegated ACK ceiling apply.
+// nil never applies it.
+func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email string, requireGrantCeiling func(mem *iam.Membership) bool,
 	fn func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error)) error {
 	return s.iam.InTransaction(ctx, func(tx *iam.Store) error {
 		if err := lockLiveTenant(ctx, tx, caller.Tenant); err != nil {
@@ -583,7 +587,7 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		if err := s.requireAbove(a, mem); err != nil {
 			return err
 		}
-		if requireGrantCeiling {
+		if requireGrantCeiling != nil && requireGrantCeiling(mem) {
 			if err := requireDelegatedAlarmGrantCeiling(a, roleAuthorities(mem.TenantRoles)); err != nil {
 				return err
 			}
@@ -598,6 +602,23 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		}
 		return requireAnAdminRemains(before, map[uint]*iam.Membership{mem.ID: after})
 	})
+}
+
+// scopeWithin reports whether next reaches no further than current. An empty scope is the
+// whole tenant: it is within only another empty scope, and every scope is within it.
+func scopeWithin(next, current []string) bool {
+	if len(current) == 0 {
+		return true
+	}
+	if len(next) == 0 {
+		return false
+	}
+	for _, anchor := range next {
+		if !slices.Contains(current, anchor) {
+			return false
+		}
+	}
+	return true
 }
 
 // lockLiveTenant takes the tenant lock and refuses a tenant that is being deleted.
@@ -621,7 +642,7 @@ func (s *Service) SetMemberRoles(ctx context.Context, email string, roleTokens [
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, false, func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		roles, err := tx.AssignableRolesByTokens(ctx, caller.Tenant, roleTokens)
 		if err != nil {
 			return nil, err
@@ -653,7 +674,10 @@ func (s *Service) SetMemberScope(ctx context.Context, email string, anchors []Sc
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, true, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	// Narrowing a scope (or replacing it with the same one) adds no reach, so it needs no
+	// more authority than any other change to the member.
+	widens := func(mem *iam.Membership) bool { return !scopeWithin(scope, mem.Scope) }
+	err = s.memberChange(ctx, caller, email, widens, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if err := tx.SetMembershipScope(ctx, mem, scope); err != nil {
 			return nil, err
 		}
@@ -680,7 +704,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens 
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, false, func(tx *iam.Store, a actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, a actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		roles, err := tx.AssignableRolesByTokens(ctx, caller.Tenant, roleTokens)
 		if err != nil {
 			return nil, err
@@ -710,7 +734,10 @@ func (s *Service) SetMemberEnabled(ctx context.Context, email string, enabled bo
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, enabled, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	// Only enabling a disabled membership restores reach; an enable that is already in
+	// effect (a retry) and every disable need no more than any other change.
+	restores := func(mem *iam.Membership) bool { return enabled && !mem.Enabled }
+	err = s.memberChange(ctx, caller, email, restores, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if enabled && !mem.Enabled {
 			invs, err := tx.InvitationsForMemberships(ctx, []uint{mem.ID})
 			if err != nil {
@@ -740,7 +767,7 @@ func (s *Service) RemoveMember(ctx context.Context, email string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	err = s.memberChange(ctx, caller, email, false, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if err := tx.RemoveMembership(ctx, mem); err != nil {
 			return nil, err
 		}
@@ -868,7 +895,11 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 // that has not been accepted yet, so acting on it is acting on that member.
 func (s *Service) invitationChange(ctx context.Context, caller TenantCaller, email string, requireGrantCeiling bool,
 	fn func(tx *iam.Store, mem *iam.Membership, invs []iam.Invitation) error) error {
-	return s.memberChange(ctx, caller, email, requireGrantCeiling, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	var ceiling func(*iam.Membership) bool
+	if requireGrantCeiling {
+		ceiling = func(*iam.Membership) bool { return true }
+	}
+	return s.memberChange(ctx, caller, email, ceiling, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		invs, err := tx.InvitationsForMemberships(ctx, []uint{mem.ID})
 		if err != nil {
 			return nil, err

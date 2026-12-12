@@ -110,3 +110,45 @@ func TestDelegatedAlarmAckMembershipCeiling(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, code)
 }
+
+// TestDelegatedAlarmAckCeilingSparesReductionsAndRetries pins what the ceiling is for: a
+// change that can widen a delegated-ACK member's reach. Narrowing the scope, replacing it
+// with the same one, disabling, and enabling a member who is already enabled add nothing,
+// so a caller who may otherwise change the member needs neither alarm:write nor role:write.
+func TestDelegatedAlarmAckCeilingSparesReductionsAndRetries(t *testing.T) {
+	e := newPlaneEnv(t)
+	const tenant, boss, target = "acme", "boss@acme.example", "worker@acme.example"
+	e.member(t, boss, tenant, []string{iam.TenantAdminRoleToken})
+	grant := string(auth.AlarmDelegatedAckReview)
+	role := &iam.Role{Scope: iam.ScopeTenant, Token: "staged-ack-review", Authorities: []string{grant}}
+	require.NoError(t, e.s.iam.CreateRole(context.Background(), role))
+	e.member(t, target, tenant, []string{role.Token}, "customer-a", "customer-b")
+	customer := func(tokens ...string) []ScopeAnchorInput {
+		var out []ScopeAnchorInput
+		for _, token := range tokens {
+			out = append(out, ScopeAnchorInput{Kind: auth.AnchorKindCustomer, Token: token})
+		}
+		return out
+	}
+	caller := as(boss, tenant, grant, string(auth.MemberWrite))
+
+	_, err := e.s.SetMemberEnabled(caller, target, true) // already enabled: a retry
+	require.NoError(t, err)
+	_, err = e.s.SetMemberScope(caller, target, customer("customer-a", "customer-b")) // unchanged
+	require.NoError(t, err)
+	member, err := e.s.SetMemberScope(caller, target, customer("customer-a")) // narrowed
+	require.NoError(t, err)
+	require.Equal(t, []string{auth.AnchorKindCustomer + ":customer-a"}, member.Membership.Scope)
+
+	// Widening back, to another customer or to the whole tenant, still needs the ceiling.
+	for name, scope := range map[string][]ScopeAnchorInput{
+		"restore": customer("customer-a", "customer-b"), "other": customer("customer-c"), "tenant": nil,
+	} {
+		_, err = e.s.SetMemberScope(caller, target, scope)
+		require.Equal(t, CodeEscalation, refusalCode(err), name)
+	}
+	_, err = e.s.SetMemberEnabled(caller, target, false)
+	require.NoError(t, err)
+	_, err = e.s.SetMemberEnabled(caller, target, true) // disabled to enabled restores reach
+	require.Equal(t, CodeEscalation, refusalCode(err))
+}

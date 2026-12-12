@@ -313,7 +313,8 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 	err = m.reauthenticate(ctx, id, password, func(ctx context.Context, ot credential.OneTime) error {
 		method, result, attemptErr = m.checkSecondFactorAttempt(ctx, ot, id, factor, code, source, true)
 		if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
-			return nil
+			// The code was never evaluated: a failure to decide, counted as one, not a success.
+			return attemptErr
 		}
 		m.countMfa(method, result)
 		if attemptErr != nil || result != "ok" {
@@ -321,11 +322,11 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, errCodeNotAccepted) {
-		return err
-	}
 	if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
 		return ErrInvalidToken
+	}
+	if err != nil && !errors.Is(err, errCodeNotAccepted) {
+		return err
 	}
 	if attemptErr != nil {
 		return ErrMfaUnavailable
