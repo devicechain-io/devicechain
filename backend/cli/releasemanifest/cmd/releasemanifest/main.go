@@ -6,9 +6,12 @@
 // part of dcctl and is not shipped.
 //
 //	releasemanifest generate --release T --registry R --sign JSON --refs DIR
+//	releasemanifest check-bridge v1.18.P:STAMP
 //
 // generate prints two lines for $GITHUB_ENV: DC_RELEASE_MANIFEST (the stamp goreleaser writes
 // into dcctl) and DC_RELEASE_MANIFEST_DIGEST (what the released binary must then report).
+// check-bridge decodes the approved v1.18 bridge manifest a v2 build is given, with the same
+// decoder dcctl runs, so a stamp dcctl would reject fails the release instead of the upgrade.
 package main
 
 import (
@@ -17,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/devicechain-io/dcctl/releasemanifest"
 )
@@ -29,8 +34,11 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 2 && args[0] == "check-bridge" {
+		return checkBridge(args[1], stderr)
+	}
 	if len(args) == 0 || args[0] != "generate" {
-		return errors.New("usage: releasemanifest generate --release T --registry R --sign JSON --refs DIR")
+		return errors.New("usage: releasemanifest generate --release T --registry R --sign JSON --refs DIR | releasemanifest check-bridge v1.18.P:STAMP")
 	}
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -70,5 +78,25 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stderr, "release manifest %s: %d artifacts, %s\n", m.Release, len(m.Artifacts), digest)
 	fmt.Fprintf(stdout, "DC_RELEASE_MANIFEST=%s\nDC_RELEASE_MANIFEST_DIGEST=%s\n", stamp, digest)
+	return nil
+}
+
+// bridgePattern is the approved bridge release: a stable v1.18 patch.
+var bridgePattern = regexp.MustCompile(`^v1\.18\.(0|[1-9][0-9]*)$`)
+
+func checkBridge(value string, stderr io.Writer) error {
+	version, stamp, ok := strings.Cut(value, ":")
+	if !ok || !bridgePattern.MatchString(version) {
+		return fmt.Errorf("the approved bridge must be a stable v1.18 release tag, a colon and its release manifest stamp; got %q", version)
+	}
+	m, err := releasemanifest.Decode(stamp, version)
+	if err != nil {
+		return fmt.Errorf("the approved bridge manifest does not decode as dcctl decodes it: %w", err)
+	}
+	digest, err := releasemanifest.Digest(m)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "approved bridge %s: %d artifacts, %s\n", m.Release, len(m.Artifacts), digest)
 	return nil
 }

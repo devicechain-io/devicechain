@@ -6,6 +6,9 @@ package operator
 import (
 	"strings"
 	"testing"
+
+	dcapply "github.com/devicechain-io/dc-k8s/apply"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // The lock lives in the operator's namespace, and that namespace is a kustomize
@@ -117,4 +120,37 @@ func TestTheRenderedOverlayCarriesAnIdentity(t *testing.T) {
 		t.Fatal("the rendered overlay carries an EMPTY identity, which every cluster would " +
 			"agree with, so the guards built on it would pass everything")
 	}
+}
+
+func TestOperatorOverlayKeepsBothInstanceEndpointsWithV1Storage(t *testing.T) {
+	rendered, err := Render("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := dcapply.Decode(rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range objs {
+		if obj.GetKind() != "CustomResourceDefinition" || obj.GetName() != "instances.core.devicechain.io" {
+			continue
+		}
+		versions, _, err := unstructured.NestedSlice(obj.Object, "spec", "versions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, value := range versions {
+			version := value.(map[string]any)
+			if version["served"] == true {
+				got[version["name"].(string)] = version["storage"] == true
+			}
+		}
+		beta, servesBeta := got["v1beta1"]
+		if !got["v1"] || !servesBeta || beta {
+			t.Fatalf("rendered Instance versions = %v, want both endpoints served with only v1 storage", got)
+		}
+		return
+	}
+	t.Fatal("missing Instance CRD")
 }

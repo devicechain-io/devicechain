@@ -80,6 +80,8 @@ builds:
       # built binary reports its digest. Absent outside a release: dcctl then has no manifest and
       # says so, and anything that needs one (the executor release allowlist) refuses.
       - -X github.com/devicechain-io/dcctl/bootstrap.DefaultReleaseManifest={{ index .Env "DC_RELEASE_MANIFEST" }}
+      # v2 release builds supply the approved stable bridge release and its canonical manifest stamp.
+      - -X github.com/devicechain-io/dcctl/bootstrap.ApprovedBridgeRelease={{ index .Env "DC_APPROVED_BRIDGE_RELEASE" }}
 
 archives:
   - id: dcctl

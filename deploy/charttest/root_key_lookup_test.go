@@ -101,13 +101,13 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 		{name: "missing external Secret", external: true, refusal: "dci-devicechain-root-key"},
 		// The runtime decoder folds U+017F (long s) to s and U+212A (Kelvin sign) to k.
 		{name: "root key in external runtime under folded spellings", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture,
-			runtime: "{\"Infraſtructure\":{\"ſecrets\":{\"rootKey\":\"planted\"}}}", refusal: "instance-runtime"},
+			runtime: "{\"Infra\u017ftructure\":{\"\u017fecrets\":{\"root\u212aey\":\"planted\"}}}", refusal: "entry instance-runtime must omit"},
 		{name: "same inline", inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with legacy retained", external: true, inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with external config", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "external config missing the legacy entry", external: true, externalConfig: true, dedicated: rootKeyFixture, refusal: "entry instance (infrastructure.secrets.rootKey)"},
 		{name: "external config missing the legacy key", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: "missing-key", refusal: "entry instance (infrastructure.secrets.rootKey)"},
-		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "instance-runtime"},
+		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "entry instance-runtime must omit"},
 		{name: "fresh inline", inline: rootKeyFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

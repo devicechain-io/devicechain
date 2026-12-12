@@ -69,3 +69,40 @@ func TestGeneratePrintsTheStampAndItsDigest(t *testing.T) {
 		t.Errorf("a sign matrix entry with an unknown field: err = %v", err)
 	}
 }
+
+// check-bridge accepts exactly what dcctl's own decoder accepts for the approved bridge, so a
+// stamp the release workflow's pattern lets through but dcctl would reject fails the release.
+func TestCheckBridgeDecodesAsDcctlDoes(t *testing.T) {
+	dir := t.TempDir()
+	for name, ref := range map[string]string{
+		"operator": "ghcr.io/devicechain-io/operator@sha256:" + strings.Repeat("a", 64),
+		"chart":    "ghcr.io/devicechain-io/charts/devicechain@sha256:" + strings.Repeat("b", 64),
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, "ref-"+name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ref-"+name, "ref.txt"), []byte(ref+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	if err := run([]string{"generate", "--release", "v1.18.2", "--registry", "ghcr.io/devicechain-io",
+		"--sign", `[{"artifact":"operator","path":"operator","kind":"image"},{"artifact":"chart","path":"charts/devicechain","kind":"chart"}]`, "--refs", dir}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(out.String(), "DC_RELEASE_MANIFEST="), "\n")
+	if err := run([]string{"check-bridge", "v1.18.2:" + stamp}, &out, &errOut); err != nil {
+		t.Fatalf("a valid bridge stamp was refused: %v", err)
+	}
+	for name, value := range map[string]string{
+		"undecodable stamp": "v1.18.1:eA",
+		"wrong release":     "v1.18.3:" + stamp,
+		"not a bridge":      "v1.17.0:" + stamp,
+		"pre-release":       "v1.18.2-rc.1:" + stamp,
+		"no stamp":          "v1.18.2",
+	} {
+		if err := run([]string{"check-bridge", value}, &out, &errOut); err == nil {
+			t.Errorf("%s: check-bridge accepted %q", name, value)
+		}
+	}
+}
