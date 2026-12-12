@@ -17,8 +17,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
-const changeFields = `token name kind dispatch evidence pauseReason holdCode holdSince executor lastProgressAt lastErrorCode executionEpoch requestDigest planDigest contractVersion contractDigest contract intent targetKind targetCount grantee initiator startedAt dispatchedAt closedAt expiresAt safety { maxPostsPerSecond effectivePostsPerSecond failureThreshold effectiveFailureThreshold ambiguityThreshold effectiveAmbiguityThreshold settleDeadlineSeconds } evidenceCapability { brokerFailClosed reportLog note } progress { planned posted refused skipped cancelled confirmed failed superseded ambiguous resolved awaitingEvidence }`
-const statusQuery = `query($token: String!) { change: bulkChange(token: $token) { ` + changeFields + ` } }`
+const changeHeaderFields = `token name kind dispatch evidence pauseReason holdCode holdSince executor lastProgressAt lastErrorCode executionEpoch requestDigest planDigest contractVersion contractDigest contract intent targetKind targetCount grantee initiator startedAt dispatchedAt closedAt expiresAt safety { maxPostsPerSecond effectivePostsPerSecond failureThreshold effectiveFailureThreshold ambiguityThreshold effectiveAmbiguityThreshold settleDeadlineSeconds } evidenceCapability { brokerFailClosed reportLog note }`
+const progressFields = `planned posted refused skipped cancelled confirmed failed superseded ambiguous resolved awaitingEvidence`
+const changeFields = changeHeaderFields + ` progress { ` + progressFields + ` }`
+const statusQuery = `query($token: String!) { change: bulkChange(token: $token) { ` + changeHeaderFields + ` progress { ` + progressFields + ` serverApplied } } }`
+const legacyStatusQuery = `query($token: String!) { change: bulkChange(token: $token) { ` + changeFields + ` } }`
 const planQuery = `query($request: BulkChangeCreateRequest!) { plan: planBulkChange(request: $request) { admittedCount refusedCount refusalCounts { code count } refusals { ordinal token code } requestDigest planDigest contractDigest } }`
 const createQuery = `mutation($request: BulkChangeCreateRequest!) { change: createBulkChange(request: $request) { ` + changeFields + ` } }`
 const startQuery = `mutation($token: String!, $digest: String!) { change: startBulkChange(token: $token, contractDigest: $digest) { ` + changeFields + ` } }`
@@ -58,6 +61,7 @@ type Change struct {
 	Safety             map[string]any `json:"safety"`
 	EvidenceCapability map[string]any `json:"evidenceCapability"`
 	Progress           map[string]int `json:"progress"`
+	ProgressNote       string         `json:"progressNote,omitempty"`
 }
 
 type Plan struct {
@@ -149,7 +153,10 @@ type typeProbe interface {
 // the feature's served types. A schema mismatch is never passed on as it is: the instance either
 // does not serve the feature, or is partway through an upgrade and the call should be retried.
 func (a API) queryServed(ctx context.Context, typeName, feature, document string, vars map[string]any, out any) error {
-	err := a.Client.Query(ctx, a.Endpoint, document, vars, out)
+	return a.queryError(ctx, typeName, feature, a.Client.Query(ctx, a.Endpoint, document, vars, out))
+}
+
+func (a API) queryError(ctx context.Context, typeName, feature string, err error) error {
 	if err == nil || !schemaMismatch(err) {
 		return err
 	}
@@ -191,6 +198,24 @@ func schemaMismatch(err error) bool {
 	return false
 }
 
+func rejectsServerApplied(err error) bool {
+	const missing = `Cannot query field "serverApplied" on type "BulkChangeProgress".`
+	var unsupported *userclient.UnsupportedFeatureError
+	if errors.As(err, &unsupported) {
+		return len(unsupported.Messages) == 1 && strings.HasPrefix(unsupported.Messages[0], missing)
+	}
+	var gql *userclient.GraphQLError
+	if !errors.As(err, &gql) || len(gql.Messages) != 1 {
+		return false
+	}
+	for _, code := range gql.Codes {
+		if code != "" && code != "GRAPHQL_VALIDATION_FAILED" {
+			return false
+		}
+	}
+	return strings.HasPrefix(gql.Messages[0], missing)
+}
+
 func (a API) Plan(ctx context.Context, request Request) (*Plan, error) {
 	var out struct {
 		Plan *Plan `json:"plan"`
@@ -209,11 +234,25 @@ func (a API) change(ctx context.Context, document string, vars map[string]any) (
 	var out struct {
 		Change *Change `json:"change"`
 	}
-	if err := a.query(ctx, document, vars, &out); err != nil {
+	err := a.Client.Query(ctx, a.Endpoint, document, vars, &out)
+	if document == statusQuery && rejectsServerApplied(err) {
+		// Discovery and the query can land on different pods. Retry this read with
+		// the older selection only when schema validation rejected the new counter.
+		out.Change = nil
+		err = a.Client.Query(ctx, a.Endpoint, legacyStatusQuery, vars, &out)
+	}
+	if err := a.queryError(ctx, bulkChangeType, "bulk changes", err); err != nil {
 		return nil, err
 	}
 	if out.Change == nil {
 		return nil, errors.New("bulk change token not found")
+	}
+	if document == statusQuery && out.Change.Kind == "facets.set" {
+		if _, known := out.Change.Progress["serverApplied"]; !known {
+			// Older pods put SERVER_APPLIED in awaitingEvidence.
+			delete(out.Change.Progress, "awaitingEvidence")
+			out.Change.ProgressNote = "Facet evidence counts unavailable. Retry against an upgraded endpoint."
+		}
 	}
 	return out.Change, nil
 }
@@ -318,6 +357,9 @@ func PrintChange(w io.Writer, change *Change, asJSON bool) error {
 	}
 	_, err := fmt.Fprintf(w, "token: %s\nname: %s\ndispatch: %s\nevidence: %s\nexecutor: %s\ncontractDigest: %s\ncontract: %s\nprogress: %v\n",
 		change.Token, change.Name, change.Dispatch, change.Evidence, change.Executor, change.ContractDigest, change.Contract, change.Progress)
+	if err == nil && change.ProgressNote != "" {
+		_, err = fmt.Fprintf(w, "progressNote: %s\n", change.ProgressNote)
+	}
 	return err
 }
 
