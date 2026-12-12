@@ -255,6 +255,21 @@ type MfaAttemptResult struct {
 // MfaVerifyTOTPAttempt is MfaVerifyTOTP returning MfaAttemptResult.
 func (s *Store) MfaVerifyTOTPAttempt(ctx context.Context, store secrets.SecretStore, factorID uint, sourceKey string,
 	verify func(seed []byte) (step int64, ok bool, err error)) (MfaAttemptResult, error) {
+	return s.verifyTOTPAttempt(ctx, store, nil, factorID, sourceKey, verify)
+}
+
+// MfaVerifyTOTPAttemptFor checks a code on behalf of a standing sign-in. An ended
+// sign-in cannot charge the factor's failure budget or consume an authenticator step.
+func (s *Store) MfaVerifyTOTPAttemptFor(ctx context.Context, store secrets.SecretStore, id *Identity, factorID uint,
+	sourceKey string, verify func(seed []byte) (step int64, ok bool, err error)) (MfaAttemptResult, error) {
+	if id == nil {
+		return MfaAttemptResult{Outcome: MfaAttemptInvalid}, ErrMfaSessionEnded
+	}
+	return s.verifyTOTPAttempt(ctx, store, id, factorID, sourceKey, verify)
+}
+
+func (s *Store) verifyTOTPAttempt(ctx context.Context, store secrets.SecretStore, id *Identity, factorID uint, sourceKey string,
+	verify func(seed []byte) (step int64, ok bool, err error)) (MfaAttemptResult, error) {
 	if sourceKey == "" || len(sourceKey) > mfaSourceKeySize {
 		return MfaAttemptResult{Outcome: MfaAttemptInvalid}, ErrMfaSourceKey
 	}
@@ -265,9 +280,17 @@ func (s *Store) MfaVerifyTOTPAttempt(ctx context.Context, store secrets.SecretSt
 	identityCount := 0
 	var verifierErr error
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if id != nil {
+			if err := lockSignedInIdentity(tx, id); err != nil {
+				return err
+			}
+		}
+		query := tx.Where("id = ? AND state = ?", factorID, MfaStateActive)
+		if id != nil {
+			query = query.Where("identity_id = ?", id.ID)
+		}
 		var locked []MfaFactor
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-			Where("id = ? AND state = ?", factorID, MfaStateActive).Find(&locked).Error; err != nil {
+		if err := query.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Find(&locked).Error; err != nil {
 			return err
 		}
 		if len(locked) == 0 {
@@ -654,6 +677,24 @@ func (s *Store) RedeemMfaRecoveryCode(ctx context.Context, identityID uint, dige
 			Where("identity_id = ? AND state = ?", identityID, MfaStateActive)).
 		Update("used_at", now)
 	return res.RowsAffected == 1, res.Error
+}
+
+// RedeemMfaRecoveryCodeFor spends a recovery code only while the sign-in that needs it
+// for reauthentication is still standing.
+func (s *Store) RedeemMfaRecoveryCodeFor(ctx context.Context, id *Identity, digest string, now time.Time) (bool, error) {
+	if id == nil {
+		return false, ErrMfaSessionEnded
+	}
+	var won bool
+	err := s.InTransaction(ctx, func(tx *Store) error {
+		if err := lockSignedInIdentity(tx.sys(ctx), id); err != nil {
+			return err
+		}
+		var err error
+		won, err = tx.RedeemMfaRecoveryCode(ctx, id.ID, digest, now)
+		return err
+	})
+	return err == nil && won, err
 }
 
 // MfaRecoveryCodesRemaining counts the identity's unused recovery codes.

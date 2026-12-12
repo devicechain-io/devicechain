@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Reintentos más seguros de `dcctl upgrade`.** La actualización solo publica la fecha de caducidad del certificado del bróker cuando todos los brókeres informan de la fecha que figura en el Secret. Si una ejecución anterior omitió el reinicio y los brókeres siguen sirviendo el certificado anterior, reinicie el StatefulSet del bróker y vuelva a iniciar la actualización. Si falla una versión de Helm, `dcctl` confirma que sigue manteniendo el arrendamiento del clúster antes de cada reinicio de recuperación de un Deployment de servicio.
+- **Reintentos más seguros de `dcctl upgrade`.** La actualización solo publica la fecha de caducidad del certificado del bróker cuando todos los brókeres informan de la fecha que figura en el Secret. Si una ejecución anterior omitió el reinicio y los brókeres siguen sirviendo el certificado anterior, reinicie el StatefulSet del bróker y vuelva a iniciar la actualización. Si falla la aplicación del release de Helm, `dcctl` confirma que sigue manteniendo el arrendamiento del clúster antes de cada reinicio de recuperación de un Deployment de servicio.
 
 ## zh-CN
 

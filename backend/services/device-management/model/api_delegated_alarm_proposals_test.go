@@ -682,3 +682,20 @@ func TestDelegatedAlarmHourlyLimitSpansCustomers(t *testing.T) {
 	require.ErrorContains(t, err, actiongate.ReasonClientRateExceeded)
 	require.Nil(t, row)
 }
+
+// TestDelegatedAlarmHourlyLimitSpansCustomers pins the published contract: the hourly limit is
+// the proposing membership's, counted across every customer it proposes for, not per customer.
+func TestDelegatedAlarmHourlyLimitSpansCustomers(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	r.authority.grant.ProposalsPerHour = 1
+	acme := r.req
+	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, acme, "acme-first", r.preview(t, acme).Digest)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+
+	globex := r.req
+	globex.Customer = "globex"
+	row, err = r.api.SubmitDelegatedAlarmACK(r.ctx, globex, "globex-first", r.preview(t, globex).Digest)
+	require.ErrorContains(t, err, actiongate.ReasonClientRateExceeded)
+	require.Nil(t, row)
+}

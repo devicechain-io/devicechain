@@ -34,6 +34,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/internal/concurrencytest"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
@@ -126,6 +127,69 @@ func (e *mfaPgEnv) member(t *testing.T, email, password string) {
 		Email: email, Enabled: true, PasswordHash: string(hash),
 		Memberships: []iam.Membership{{TenantId: "acme", Enabled: true}},
 	}))
+}
+
+func TestMfaPgWritesRefuseASessionThatEndedAfterTheRead(t *testing.T) {
+	for _, operation := range []string{"begin", "regenerate"} {
+		t.Run(operation, func(t *testing.T) {
+			e := newMfaPgEnv(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			const email, password = "pat@example.com", "pw-1"
+			e.member(t, email, password)
+			table := "iam_identities"
+			var run func(context.Context) error
+			if operation == "begin" {
+				login, err := e.m.Login(ctx, email, password)
+				require.NoError(t, err)
+				run = func(ctx context.Context) error {
+					_, err := e.m.BeginTotpEnrollment(ctx, login.IdentityToken, password)
+					return err
+				}
+			} else {
+				confirmed, _ := enrollForMfaSessionRace(t, e.m, email, password)
+				table = "iam_mfa_factors"
+				run = func(ctx context.Context) error {
+					_, err := e.m.RegenerateRecoveryCodes(ctx, confirmed.Auth.IdentityToken, password, confirmed.RecoveryCodes[0], "203.0.113.5")
+					return err
+				}
+			}
+			id, err := e.store.IdentityByEmail(ctx, email)
+			require.NoError(t, err)
+			ready := make(chan struct{})
+			var parked sync.Once
+			release := concurrencytest.Park(t, e.db, false, func(q *gorm.DB) bool {
+				if q.Statement.Table != table {
+					return false
+				}
+				parked.Do(func() { close(ready) })
+				return true
+			})
+			result := make(chan error, 1)
+			go func() { result <- run(concurrencytest.Context(ctx, false)) }()
+			select {
+			case <-ready:
+			case err := <-result:
+				t.Fatalf("the MFA call returned before its decision point: %v", err)
+			}
+			require.NoError(t, e.store.RotateSessionEpoch(ctx, id))
+			release(1)
+			require.Equal(t, ErrInvalidToken, <-result)
+
+			if operation == "begin" {
+				hasFactor, err := e.store.HasMfaFactor(ctx, id.ID)
+				require.NoError(t, err)
+				require.False(t, hasFactor)
+				var seeds int64
+				require.NoError(t, e.db.WithContext(core.WithSystemContext(ctx)).Model(&secrets.Secret{}).Count(&seeds).Error)
+				require.Zero(t, seeds)
+			} else {
+				remaining, err := e.store.MfaRecoveryCodesRemaining(ctx, id.ID)
+				require.NoError(t, err)
+				require.EqualValues(t, MfaRecoveryCodeCount, remaining)
+			}
+		})
+	}
 }
 
 func TestMfaPgBeginEnrollmentRefusesRevocationAfterPasswordCheck(t *testing.T) {

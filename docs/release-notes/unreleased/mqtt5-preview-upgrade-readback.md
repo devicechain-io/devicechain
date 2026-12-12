@@ -10,7 +10,7 @@ section: before-upgrade
 
 ## es
 
-- **`dcctl upgrade` comprueba el estado de la vista previa de MQTT 5 aunque esté desactivada.** Antes de aplicar cambios, comprueba los Secrets de acceso de la vista previa, la configuración del broker y el historial de versiones de Helm. Comprueba los Jobs, Deployments y Pods cuando ni Helm ni el broker muestran que se haya activado. Si falla una lectura necesaria, la actualización se detiene con un mensaje que termina en "Nothing has been changed". Restablece el acceso o corrige el objeto indicado y vuelve a intentarlo.
+- **`dcctl upgrade` comprueba el estado de la vista previa de MQTT 5 aunque esté desactivada.** Antes de aplicar cambios, comprueba los Secrets de acceso de la vista previa, la configuración del broker y el historial de revisiones del release de Helm. Comprueba los Jobs, Deployments y Pods cuando ni Helm ni el broker muestran que se haya activado. Si falla una lectura necesaria, la actualización se detiene con un mensaje que termina en "Nothing has been changed". Restablece el acceso o corrige el objeto indicado y vuelve a intentarlo.
 
 ## zh-CN
 

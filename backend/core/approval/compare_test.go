@@ -62,15 +62,15 @@ func TestCompare(t *testing.T) {
 		{"earlier expiry", func(x *Terms) { x.Expiry.ExpiresAt = x.Expiry.ExpiresAt.Add(-time.Hour) }, narrow},
 		{"later expiry", func(x *Terms) { x.Expiry.ExpiresAt = x.Expiry.ExpiresAt.Add(time.Hour) }, wide},
 		{"later start", func(x *Terms) { x.Expiry.NotBefore = at(time.Hour) }, narrow},
-		{"two approvers", func(x *Terms) { x.Approvers.Required = 2 }, narrow},
-		{"more authorities", func(x *Terms) { x.Approvers.Authorities = []string{"intent:approve", "x"} }, narrow},
-		{"younger step-up", func(x *Terms) { x.Approvers.StepUpMaxAgeSeconds = 300 }, narrow},
+		{"two approvers", func(x *Terms) { x.Approvers.Required = 2 }, incomp},
+		{"more authorities", func(x *Terms) { x.Approvers.Authorities = []string{"intent:approve", "x"} }, incomp},
+		{"younger step-up", func(x *Terms) { x.Approvers.StepUpMaxAgeSeconds = 300 }, incomp},
 		{"older step-up", func(x *Terms) { x.Approvers.StepUpMaxAgeSeconds = 1800 }, wide},
 		{"self-approval allowed", func(x *Terms) { x.Approvers.SelfRule = SelfSoleAdminCoolingOff }, wide},
 		{"another condition", func(x *Terms) { x.Conditions = append(x.Conditions, Condition{"no-hold", 30}) }, narrow},
 		{"condition dropped", func(x *Terms) { x.Conditions = nil }, wide},
 		{"older condition evidence", func(x *Terms) { x.Conditions[0].MaxAgeSeconds = 120 }, wide},
-		{"more evidence", func(x *Terms) { x.Evidence.Required = []string{"plan", "shadow"} }, narrow},
+		{"more evidence", func(x *Terms) { x.Evidence.Required = []string{"plan", "shadow"} }, incomp},
 		{"less evidence", func(x *Terms) { x.Evidence.Required = nil }, wide},
 		{"other shown digest", func(x *Terms) { x.Evidence.ShownDigest = "sha256:ff" }, incomp},
 		{"other subject digest", func(x *Terms) { x.Subject.Digest = "sha256:ff" }, incomp},
@@ -113,6 +113,41 @@ func TestCompareMembers(t *testing.T) {
 	}
 	if got := Compare(withMembers("a", "b"), withMembers("a", "c")); got != ledger.PolicyIncomparable {
 		t.Fatalf("overlap: %s", got)
+	}
+}
+
+func TestCompareMemberTargetIdentity(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*Target)
+	}{
+		{"different kind", func(x *Target) { x.Kind = TargetSnapshot }},
+		{"different reference", func(x *Target) { x.Ref = "lobby@4" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			approved := intentTerms()
+			approved.Scope.Target.Members = devices(int(approved.Scope.Count))
+			requested := approved
+			c.edit(&requested.Scope.Target)
+			if err := Validate(requested); err != nil {
+				t.Fatalf("requested terms must be valid: %v", err)
+			}
+			if got := Compare(approved, requested); got != ledger.PolicyIncomparable || Reusable(got) {
+				t.Errorf("Compare = %s, want incomparable and unusable", got)
+			}
+		})
+	}
+}
+
+func TestCompareDisallowsPreviouslyAllowedSelfApproval(t *testing.T) {
+	approved := intentTerms()
+	approved.Approvers.SelfRule = SelfSoleAdminCoolingOff
+	requested := intentTerms()
+	if err := Validate(approved); err != nil {
+		t.Fatalf("approved terms must be valid: %v", err)
+	}
+	if got := Compare(approved, requested); got != ledger.PolicyIncomparable || Reusable(got) {
+		t.Errorf("Compare = %s, want incomparable and unusable", got)
 	}
 }
 
