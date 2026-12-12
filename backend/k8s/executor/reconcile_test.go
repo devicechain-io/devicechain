@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -190,5 +191,56 @@ func TestATargetInstanceReadErrorIsNotAnAbsenceVerdict(t *testing.T) {
 	}
 	if got.Status.Phase != "" {
 		t.Fatalf("a failed read decided the request: %+v", got.Status)
+	}
+}
+
+// A decision is counted when it is written, not when it is computed: a status write that
+// conflicts is retried, and counting before the write would count the one verdict twice.
+func TestADecisionIsCountedOnlyWhenWritten(t *testing.T) {
+	in := input()
+	in.Enrollment.Name, in.Operation.Name = "cluster", "request"
+	in.Enrollment.Spec.ExecutorImage = "registry/operator@sha256:pin"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: "executor"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: in.Enrollment.Spec.ExecutorImage}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "manager", ImageID: "runtime"}}}}
+	scheme := runtime.NewScheme()
+	_ = api.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	total := func() float64 {
+		ch := make(chan prometheus.Metric, 64)
+		decisions.Collect(ch)
+		close(ch)
+		var n float64
+		for m := range ch {
+			var d dto.Metric
+			if err := m.Write(&d); err != nil {
+				t.Fatal(err)
+			}
+			n += d.GetCounter().GetValue()
+		}
+		return n
+	}
+	conflicting := true
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).
+		WithObjects(in.Operation, in.Enrollment.DeepCopy(), pod.DeepCopy(), in.Instance).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if conflicting {
+				return apierrors.NewConflict(schema.GroupResource{Group: "devicechain.io", Resource: "instanceoperations"}, obj.GetName(), nil)
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		}}).Build()
+	r := &OperationReconciler{Client: c, Reader: c, Self: SelfIdentity{"self", "executor"}}
+	before := total()
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}})
+	if err != nil || !result.Requeue {
+		t.Fatalf("a conflicting write is retried: %+v %v", result, err)
+	}
+	if got := total() - before; got != 0 {
+		t.Fatalf("a decision whose write conflicted was counted %v time(s)", got)
+	}
+	conflicting = false
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := total() - before; got != 1 {
+		t.Fatalf("the written decision was counted %v time(s), want 1", got)
 	}
 }

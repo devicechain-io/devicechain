@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/internal/concurrencytest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestPostgresInvitationIsRedeemedOnceConcurrently(t *testing.T) {
@@ -336,4 +338,89 @@ func TestPostgresMembershipAddRacingAnInvitationPassword(t *testing.T) {
 			require.False(t, has)
 		})
 	}
+}
+
+// waitForOneLockWaiter returns once exactly one backend in this database is waiting on a lock.
+func waitForOneLockWaiter(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var n int64
+		db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+		return n == 1
+	}, 15*time.Second, 10*time.Millisecond)
+}
+
+// lockIdentityIn holds the identity row FOR UPDATE in tx, as deleting an identity and an
+// operator's membership addition do before they write.
+func lockIdentityIn(t *testing.T, tx *gorm.DB, id uint) {
+	t.Helper()
+	var held []iam.Identity
+	require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", id).Find(&held).Error)
+	require.Len(t, held, 1)
+}
+
+// An identity's deletion holds the identity and then deletes its memberships, which cascades
+// to their invitations. A redemption of one of those invitations racing it must wait for the
+// identity rather than hold the invitation: the deletion completes and the redemption finds
+// the invitation gone. Holding the invitation first closes a cycle Postgres breaks by
+// aborting one of the two.
+func TestPostgresRedemptionRacingIdentityDeletionWaitsInsteadOfDeadlocking(t *testing.T) {
+	e := newMfaPgEnv(t)
+	_, codeA, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := e.store.IdentityByEmail(ctx, "new@example.com")
+	require.NoError(t, err)
+
+	holder := e.db.WithContext(core.WithSystemContext(ctx)).Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	lockIdentityIn(t, holder, id.ID)
+
+	accepted := make(chan error, 1)
+	go func() {
+		pw := "password-chosen-by-acme"
+		_, err := e.m.AcceptInvitation(ctx, codeA, &pw, nil)
+		accepted <- err
+	}()
+	waitForOneLockWaiter(t, e.db)
+
+	for i := range id.Memberships {
+		require.NoError(t, holder.Model(&id.Memberships[i]).Association("TenantRoles").Clear())
+	}
+	require.NoError(t, holder.Unscoped().Where("identity_id = ?", id.ID).Delete(&iam.Membership{}).Error,
+		"the deletion must not wait on an invitation the redemption holds")
+	require.NoError(t, holder.Commit().Error)
+	require.ErrorIs(t, <-accepted, admin.ErrInvalidInvitation)
+}
+
+// A tenant's invitation of an existing person racing an operator's addition of the same person
+// to the same tenant: the operator holds the identity, so the invitation must wait for it
+// before it writes a membership. Writing first leaves its unique entry for the operator's
+// insert to wait on while it waits on the identity, a cycle Postgres breaks by aborting one.
+func TestPostgresTenantInvitationRacingAnOperatorAdditionWaitsInsteadOfDeadlocking(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	person, err := e.store.IdentityByEmail(ctx, "boss-acme@example.com")
+	require.NoError(t, err)
+
+	holder := e.db.WithContext(core.WithSystemContext(ctx)).Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	lockIdentityIn(t, holder, person.ID)
+
+	invited := make(chan error, 1)
+	go func() {
+		boss := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "globex", Username: "boss-globex@example.com", Authorities: []string{"*"}})
+		_, _, err := s.InviteMember(boss, admin.InviteInput{Email: person.Email})
+		invited <- err
+	}()
+	waitForOneLockWaiter(t, e.db)
+
+	require.NoError(t, holder.Create(&iam.Membership{IdentityID: person.ID, TenantId: "globex", Enabled: true}).Error,
+		"the operator's insert must not wait on a membership the invitation wrote")
+	require.NoError(t, holder.Commit().Error)
+	require.ErrorIs(t, <-invited, admin.ErrAlreadyMember)
 }
