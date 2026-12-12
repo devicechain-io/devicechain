@@ -180,6 +180,9 @@ func TestBrokerDispatchIsolatesIdenticalTokensAcrossTenants(t *testing.T) {
 			len(adapter.snapshot()), perTenant*len(tenants))
 		time.Sleep(25 * time.Millisecond)
 	}
+	// The adapter records a call before the worker that made it has queued its ledger row or
+	// written its state: drain the workers first, so both are settled before they are judged.
+	require.NoError(t, np.Stop(context.Background()))
 	n.Ledger.Wait(context.Background())
 
 	perCtxTenant := map[string]int{}
