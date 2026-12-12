@@ -778,9 +778,7 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v1.16.0 — in development {#v1160-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v1.16.0 — Instance storage moves to v1 under a guarded rollout {#v1160-upgrade}
 
 #### Before you upgrade to v1.16.0 {#v1160-before-upgrade}
 

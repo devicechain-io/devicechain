@@ -824,9 +824,7 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
-### v1.16.0 — en desarrollo {#v1160-upgrade}
-
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+### v1.16.0 — el almacenamiento de Instance pasa a v1 con un despliegue protegido {#v1160-upgrade}
 
 #### Antes de actualizar a v1.16.0 {#v1160-before-upgrade}
 
