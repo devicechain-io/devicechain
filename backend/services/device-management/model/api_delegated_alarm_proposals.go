@@ -88,7 +88,11 @@ type delegatedAlarmCaller struct {
 	claims                               *auth.Claims
 }
 
-func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string) (delegatedAlarmCaller, error) {
+//
+// forTargets is set by preview and submit, which need every target visible: a caller without
+// alarm:read is refused there before user-management is asked. Receipt reads leave it unset,
+// since a receipt stays listed with its targets withheld.
+func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, forTargets bool) (delegatedAlarmCaller, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	tenant, hasTenant := core.TenantFromContext(ctx)
 	scope, scoped := auth.ScopeFromContext(ctx)
@@ -106,6 +110,14 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string) (d
 	// HasAuthority restricts it to the person's own session and does not honor "*".
 	if !claims.HasAuthority(auth.AlarmDelegatedAckPropose) {
 		return delegatedAlarmCaller{}, auth.ErrForbidden
+	}
+	if forTargets {
+		if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				return delegatedAlarmCaller{}, errDelegatedAlarmTarget
+			}
+			return delegatedAlarmCaller{}, err
+		}
 	}
 	if api.DelegatedAlarmAuthority == nil {
 		return delegatedAlarmCaller{}, actiongate.ErrPolicyUnavailable
@@ -134,7 +146,7 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string) (d
 // PreviewDelegatedAlarmACK resolves every explicit target and computes the terms
 // a customer would review. It creates no receipt or alarm effect.
 func (api *Api) PreviewDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmACKRequest) (*DelegatedAlarmPreview, error) {
-	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer, true)
 	if err != nil {
 		return nil, err
 	}

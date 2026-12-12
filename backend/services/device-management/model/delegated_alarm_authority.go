@@ -6,7 +6,9 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -23,6 +25,9 @@ const (
 	delegatedAlarmAckAuthorityProtocol = "delegated-alarm-ack/v1"
 	maxDelegatedAlarmAuthorityResponse = 64 << 10
 	maxDelegatedAlarmProposerProof     = 4096 // User-management's review proof limit.
+	// An RS256 signature is as long as the signing key's modulus, and user-management's
+	// keys are at least 2048 bits. Anything shorter is not a proof it signed.
+	minDelegatedAlarmProofSignature = 256
 )
 
 const delegatedAlarmAuthorityQuery = `query DelegatedAlarmAckProposalAuthority($customer: String!) {
@@ -104,6 +109,11 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 		} `json:"data"`
 		Errors []json.RawMessage `json:"errors"`
 	}
+	// A repeated member is ambiguous: encoding/json keeps the last, and a check of the decoded
+	// value would then pass an answer that also named someone else. It is refused, not resolved.
+	if rejectDuplicateMembers(raw) != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
 	}
@@ -119,7 +129,7 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
 	}
 	review := answer.Review
-	if strings.TrimSpace(answer.ProposerProof) == "" || len(answer.ProposerProof) > maxDelegatedAlarmProposerProof ||
+	if !wellFormedProposerProof(answer.ProposerProof) ||
 		!slices.Contains(review.Authorities, string(auth.AlarmDelegatedAckReview)) {
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
 	}
@@ -134,4 +144,88 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 			Policy: approval.Policy{Source: review.PolicySource, Version: review.PolicyVersion},
 		},
 	}, nil
+}
+
+// wellFormedProposerProof checks the proof's SHAPE only: a compact JWS whose header names RS256
+// and a key, with a signature as long as one from user-management's keys. The signature itself
+// is verified by user-management, which holds the keys, when the proposal is reviewed; this
+// refuses the receipt now for a proof that could never pass then (unsigned, "none", truncated).
+func wellFormedProposerProof(proof string) bool {
+	if len(proof) == 0 || len(proof) > maxDelegatedAlarmProposerProof {
+		return false
+	}
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "RS256" || header.Kid == "" {
+		return false
+	}
+	if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil || len(payload) == 0 {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	return err == nil && len(sig) >= minDelegatedAlarmProofSignature
+}
+
+var errDuplicateMember = errors.New("a JSON object repeats a member")
+
+// rejectDuplicateMembers walks a JSON document and refuses any object that names a member twice.
+func rejectDuplicateMembers(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := walkJSONValue(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data after the JSON document")
+	}
+	return nil
+}
+
+func walkJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]struct{}{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return errors.New("a JSON object member has no name")
+			}
+			if _, dup := seen[name]; dup {
+				return errDuplicateMember
+			}
+			seen[name] = struct{}{}
+			if err := walkJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token() // the closing brace
+		return err
+	case json.Delim('['):
+		for dec.More() {
+			if err := walkJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	}
+	return nil
 }

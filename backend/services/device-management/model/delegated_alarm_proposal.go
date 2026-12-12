@@ -77,7 +77,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	if len(requestID) == 0 || len(requestID) > MaxProposalRequestId || !printable(requestID) {
 		return nil, fmt.Errorf("request ID must be 1 to %d printable characters", MaxProposalRequestId)
 	}
-	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer, true)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,24 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	if err != nil {
 		return nil, err
 	}
-	return receipt, nil
+	return withoutProposerProof(receipt)
+}
+
+// withoutProposerProof is the receipt as its caller may see it: the stored terms without the
+// proposer proof, which is kept for user-management's review and never handed back. It serves
+// both a fresh insert and an identical retry, and a row an older release wrote without a proof.
+func withoutProposerProof(row *DelegatedAlarmProposal) (*DelegatedAlarmProposal, error) {
+	var terms delegatedAlarmTerms
+	if err := json.Unmarshal(row.Terms, &terms); err != nil {
+		return nil, fmt.Errorf("delegated ACK receipt %s: stored terms are unreadable", row.Token)
+	}
+	encoded, err := actiongate.Canonical(terms)
+	if err != nil {
+		return nil, err
+	}
+	out := *row
+	out.Terms = datatypes.JSON(encoded)
+	return &out, nil
 }
 
 func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, perHour int) error {
@@ -275,7 +292,7 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 // DelegatedAlarmProposalByToken reads a receipt within the caller's selected customer and
 // current membership, with the stored targets narrowed to those the caller can see now.
 func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, token string) (*DelegatedAlarmReceipt, error) {
-	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, customer, false)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +311,7 @@ func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, tok
 // visibility narrows each receipt's terms and never removes a receipt, so the count and
 // the page agree without a second visibility pass over the count.
 func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string, page rdb.Pagination) ([]DelegatedAlarmReceipt, rdb.SearchResultsPagination, error) {
-	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, customer, false)
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}
