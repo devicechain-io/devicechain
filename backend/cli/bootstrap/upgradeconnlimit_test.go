@@ -445,7 +445,9 @@ func TestTheRolloutIsBracketedByAGrowAndAShrink(t *testing.T) {
 // that then leaves the instance declared on a release it cannot run — or a helm upgrade
 // moved out of the bracket would break nothing above.
 func TestUpgradeChecksTheBudgetFirstAndRollsOutInsideTheBracket(t *testing.T) {
-	want := []string{"precheckUpgradeLogin", "recordUpgradedVersion", "upgradeRollout"}
+	// The lock first: the session the check opens converges the provisioner role, a write to the
+	// shared store that a run which does not hold the lock must not make.
+	want := []string{"takeUpgradeClaim", "precheckUpgradeLogin", "recordUpgradedVersion", "upgradeRollout"}
 	if got := callsWithin(t, "Upgrade", want...); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("Upgrade calls %v; want %v, in that order", got, want)
 	}

@@ -261,12 +261,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	fmt.Printf("  %s %s\n", color.WhiteString("Operator:"),
 		color.GreenString("the cluster's — checked, not moved (`dcctl install` moves it)"))
 
-	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE, while a refusal still
-	// means nothing has moved. See upgradeconnlimit.go.
-	if err := precheckUpgradeLogin(ctx, st); err != nil {
-		return err
-	}
-
 	// 🔴 THE INFRASTRUCTURE IS PLANNED AND JUDGED BEFORE THE FIRST WRITE, for the same
 	// reason as the budget above: every refusal it can raise — a plan that deletes or
 	// replaces, a state that does not describe this instance, a recovery window about to
@@ -352,13 +346,30 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			if err != nil {
 				return fmt.Errorf("resolving the operator namespace for Instance storage preflight: %w", err)
 			}
-			return preflightInstanceStorage(ctx, dyn, typed, ns, false)
+			return preflightInstanceStorage(ctx, dyn, typed, ns, false, false)
 		})
 		if err != nil {
 			return err
 		}
 		upgradeClaim = c
 		st.Claim = c
+	}
+
+	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
+	// only session dcctl can open converges the provisioner role first (CREATE or ALTER ROLE as the
+	// database superuser: its password and connection limit), a write to a store the lock's holder
+	// may be using, so it is not made until the lock is held. A refusal here still means nothing of
+	// the instance has moved, and the lock is given back. See upgradeconnlimit.go. A dry run opens
+	// no session and takes no lock; it only says what the real run checks.
+	if err := precheckUpgradeLogin(ctx, st); err != nil {
+		giveBackUpgradeClaim(ctx, upgradeClaim)
+		return err
+	}
+	if st.AreaChange != nil && st.AreaChange.Disabling() && !st.AreaChange.Settled && !opts.DryRun {
+		if err := precheckAreaRemovalLogin(ctx, st); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return err
+		}
 	}
 
 	// 🔴 THE DECLARATION IS UPDATED BEFORE ANYTHING MOVES, AND BOTH HALVES OF THAT
