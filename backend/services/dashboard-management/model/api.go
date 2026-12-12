@@ -563,7 +563,8 @@ func (api *Api) PublishedDashboard(ctx context.Context, token string) (*Dashboar
 	if dash.PublishedVersion == nil {
 		return nil, nil, ErrNotPublished
 	}
-	version, err := api.DashboardVersion(ctx, token, *dash.PublishedVersion)
+	// A replacement can reuse both the token and version number, but not the ID.
+	version, err := api.dashboardVersionByID(ctx, dash.ID, *dash.PublishedVersion)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -593,9 +594,13 @@ func (api *Api) DashboardVersion(ctx context.Context, token string, version int3
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
+	return api.dashboardVersionByID(ctx, matches[0].ID, version)
+}
+
+func (api *Api) dashboardVersionByID(ctx context.Context, dashboardID uint, version int32) (*DashboardVersion, error) {
 	var row DashboardVersion
 	if err := api.RDB.DB(ctx).
-		Where("dashboard_id = ? AND version = ?", matches[0].ID, version).
+		Where("dashboard_id = ? AND version = ?", dashboardID, version).
 		First(&row).Error; err != nil {
 		return nil, err
 	}
@@ -780,11 +785,18 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 	}
 	dashboardID := matches[0].ID
 
-	// Delete the versions and the dashboard atomically so a delete can't half-succeed
-	// and orphan rows. Hard deletes (Unscoped) remove the stored rows because a
-	// dashboard has no trash/restore; the tenant-scope callback still confines both
-	// statements to the caller's tenant.
+	var deleted bool
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Publishers lock this row before inserting. Hold it through cleanup so
+		// none can add a version after the sweep. Never follow a reused token.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ?", dashboardID).First(&Dashboard{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("dashboard_id = ?", dashboardID).Delete(&DashboardVersion{}).Error; err != nil {
 			return err
 		}
@@ -800,10 +812,12 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 			"dashboard_id = ?", dashboardID); err != nil {
 			return err
 		}
-		return tx.Unscoped().Where("token = ?", token).Delete(&Dashboard{}).Error
+		result := tx.Unscoped().Where("id = ?", dashboardID).Delete(&Dashboard{})
+		deleted = result.RowsAffected == 1
+		return result.Error
 	})
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return deleted, nil
 }
