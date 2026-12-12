@@ -80,19 +80,29 @@ func newPGRollouts(t *testing.T, n int) *pgRollouts {
 	}
 	e.groups.set(e.tenant, "fleet", fleet...)
 
-	// The artifact, through the real completion path.
+	e.availableArtifact(t, "fw-2", "1.0.0", []byte("firmware two"))
+	return e
+}
+
+func (e *pgRollouts) availableArtifact(t *testing.T, token, version string, content []byte) {
+	t.Helper()
 	a := e.replica()
 	a.Profiles = &fakeProfiles{known: map[string][]string{e.tenant: {"gateway"}}}
-	content := []byte("firmware two")
-	req := validRequest("fw-2", content)
+	req := validRequest(token, content)
+	req.Version = version
 	art, err := a.CreateArtifact(e.ctx(), req)
 	require.NoError(t, err)
-	ref, err := store.Put(e.ctx(), blobKey(e.tenant, "fw-2"), bytes.NewReader(content), blobPutOpts(int64(len(content))))
+	ref, err := e.store.Put(e.ctx(), blobKey(e.tenant, token), bytes.NewReader(content), blobPutOpts(int64(len(content))))
 	require.NoError(t, err)
 	stamp, err := a.ClaimUpload(e.ctx(), art)
 	require.NoError(t, err)
 	require.NoError(t, a.CompleteUpload(e.ctx(), art, stamp, ref))
-	return e
+}
+
+func TestDispatchDatabaseFailureDoesNotSkipCanaryOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 4)
+	e.availableArtifact(t, "fw-1", "0.9.0", []byte("firmware one"))
+	exerciseDispatchDatabaseFailure(t, e.replica(), e.ctx(), "fw-1", ota.StateUpdated)
 }
 
 func (e *pgRollouts) ctx() context.Context { return tenantCtx(e.tenant) }

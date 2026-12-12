@@ -8,10 +8,12 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // Uses the migration-backed PostgreSQL harness (DC_IT_PGPORT / DC_IT_PGHOST).
@@ -23,6 +25,34 @@ func TestAssignArtifactRefusesPausedOlderIncarnationOnPostgres(t *testing.T) {
 		return err
 	})
 	requireRefusal(t, err, "DEVICE_REPLACED")
+}
+
+func TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	a, b := e.replica(), e.replica()
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	e.devices.incarnations = map[string]uint64{e.tenant + "/dev-0": 17}
+
+	// The history SELECT already has its snapshot. Commit B on another connection
+	// before returning to A, whose current-row SELECT gets a fresh snapshot.
+	var before *UpdateAssignmentView
+	require.NoError(t, a.RDB.DB(ctx).Callback().Row().After("gorm:row").Register("test:replace", func(tx *gorm.DB) {
+		key := e.tenant + "/dev-0"
+		if e.devices.incarnations[key] != 17 || !slices.Contains(tx.Statement.Selects, "MAX(device_incarnation)") {
+			return
+		}
+		e.devices.incarnations[key] = 23
+		replacement, err := b.AssignArtifact(ctx, "dev-0", "fw-2")
+		require.NoError(t, err)
+		require.EqualValues(t, 23, replacement.Assignment.DeviceIncarnation.Int64)
+		before, err = b.AssignmentByToken(ctx, replacement.Assignment.Token)
+		require.NoError(t, err)
+	}))
+	_, err := a.AssignArtifact(ctx, "dev-0", "fw-2")
+	require.NotNil(t, before)
+	assertReplacementUnchanged(t, b, ctx, "dev-0", before)
+	requireRefusal(t, err, CodeDeviceReplaced)
 }
 
 func TestRolloutAdoptionWaitsForConcurrentSupersedeOnPostgres(t *testing.T) {

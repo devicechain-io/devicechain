@@ -574,6 +574,11 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	}
 	if len(current) == 1 {
 		cur := current[0]
+		// At READ COMMITTED this row may have appeared after the history read.
+		// The supersede CAS protects only against changes after this read.
+		if inc := cur.DeviceIncarnation; inc.Valid && inc.Int64 > 0 && uint64(inc.Int64) > facts.Incarnation {
+			return nil, refuse(CodeDeviceReplaced, "device %q was replaced after it was looked up", deviceToken)
+		}
 		var at []UpdateAttempt
 		if err := tx.Where("assignment_id = ?", cur.ID).Limit(1).Find(&at).Error; err != nil {
 			return nil, err
