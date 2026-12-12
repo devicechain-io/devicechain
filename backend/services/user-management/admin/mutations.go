@@ -113,19 +113,36 @@ var ErrInvitationPassword = &TenantRefusal{code: CodeInvitationPassword,
 
 // SetSystemRoles replaces an identity's system-role assignments. A non-empty set is refused
 // for an identity whose password came from an invitation (ErrInvitationPassword).
+//
+// The check and the grant hold the identity's row lock, which an invitation redemption takes
+// before it decides the identity was never used: a password set by a redemption that commits
+// while this waits is seen here, and a grant that commits first is seen there.
 func (s *Service) SetSystemRoles(ctx context.Context, email string, roleTokens []string) (*iam.Identity, error) {
 	id, err := s.loadIdentity(ctx, email)
 	if err != nil {
 		return nil, err
 	}
-	if len(roleTokens) > 0 && id.PasswordFromInvitation {
-		return nil, ErrInvitationPassword
-	}
-	roles, err := s.iam.CatalogueRolesByScopeTokens(ctx, iam.ScopeSystem, roleTokens)
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+			return err
+		}
+		locked, err := tx.IdentityByID(ctx, id.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if len(roleTokens) > 0 && locked.PasswordFromInvitation {
+			return ErrInvitationPassword
+		}
+		roles, err := tx.CatalogueRolesByScopeTokens(ctx, iam.ScopeSystem, roleTokens)
+		if err != nil {
+			return err
+		}
+		return tx.ReplaceSystemRoles(ctx, locked, roles)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := s.iam.ReplaceSystemRoles(ctx, id, roles); err != nil {
 		return nil, err
 	}
 	return s.loadIdentity(ctx, email)
