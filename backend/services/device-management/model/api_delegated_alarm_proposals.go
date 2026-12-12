@@ -32,7 +32,7 @@ var (
 // DelegatedAlarmAuthority checks the original caller's live console session, explicit
 // delegation grant and enabled membership for the selected customer in the context's
 // tenant. A successful answer supplies that membership's stable identity and the
-// customer review policy. Only the in-process tests wire this seam in this slice.
+// customer review policy, with signed evidence of the proposer binding.
 type DelegatedAlarmAuthority interface {
 	AuthorizeDelegatedAlarm(ctx context.Context, customer string) (DelegatedAlarmGrant, error)
 }
@@ -42,6 +42,7 @@ type DelegatedAlarmGrant struct {
 	Review           approval.Approvers
 	TTLSeconds       int64
 	ProposalsPerHour int
+	ProposerProof    string
 }
 
 type DelegatedAlarmACKRequest struct {
@@ -101,10 +102,8 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string) (d
 		!slices.Contains(scope.Anchors(), auth.AnchorKindCustomer+":"+customer) {
 		return delegatedAlarmCaller{}, auth.ErrForbidden
 	}
-	// The staged console grant comes first. It is not in the grantable vocabulary yet, so no
-	// role can carry it and every real caller stops here, before the policy seam or any
-	// ledger read. HasAuthority also refuses it on any token that is not a person's own
-	// console session: "*" does not satisfy it.
+	// The explicit console grant comes first, before any remote lookup or ledger read.
+	// HasAuthority restricts it to the person's own session and does not honor "*".
 	if !claims.HasAuthority(auth.AlarmDelegatedAckPropose) {
 		return delegatedAlarmCaller{}, auth.ErrForbidden
 	}
@@ -139,30 +138,29 @@ func (api *Api) PreviewDelegatedAlarmACK(ctx context.Context, req DelegatedAlarm
 	if err != nil {
 		return nil, err
 	}
-	preview, _, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
-	return preview, err
+	return api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 }
 
 // buildDelegatedAlarmPreview resolves the targets in a snapshot of their own. within is the
 // caller's open transaction, or nil; see delegatedAlarmSnapshot for how it is used.
-func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegatedAlarmCaller, req DelegatedAlarmACKRequest, within *gorm.DB) (*DelegatedAlarmPreview, []byte, error) {
+func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegatedAlarmCaller, req DelegatedAlarmACKRequest, within *gorm.DB) (*DelegatedAlarmPreview, error) {
 	if len(req.AlarmTokens) == 0 || len(req.AlarmTokens) > MaxProposalAlarms {
-		return nil, nil, fmt.Errorf("a delegated ACK names 1 to %d alarms", MaxProposalAlarms)
+		return nil, fmt.Errorf("a delegated ACK names 1 to %d alarms", MaxProposalAlarms)
 	}
 	if len(req.Rationale) > MaxProposalRationale || !utf8.ValidString(req.Rationale) || strings.ContainsRune(req.Rationale, 0) {
-		return nil, nil, fmt.Errorf("rationale must be valid text of at most %d bytes", MaxProposalRationale)
+		return nil, fmt.Errorf("rationale must be valid text of at most %d bytes", MaxProposalRationale)
 	}
 	tokens := slices.Clone(req.AlarmTokens)
 	for _, token := range tokens {
 		if err := core.ValidateToken(token); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	slices.Sort(tokens)
 	tokens = slices.Compact(tokens)
 	targets, err := api.delegatedAlarmTargets(ctx, caller, tokens, within)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	terms := delegatedAlarmTerms{
 		Protocol: delegatedAlarmAckV1, Tenant: caller.tenant, Customer: caller.customer,
@@ -172,9 +170,9 @@ func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegated
 	}
 	encoded, err := actiongate.Canonical(terms)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return &DelegatedAlarmPreview{Terms: terms, Digest: actiongate.Digest(delegatedAlarmAckV1, encoded, nil)}, encoded, nil
+	return &DelegatedAlarmPreview{Terms: terms, Digest: actiongate.Digest(delegatedAlarmAckV1, encoded, nil)}, nil
 }
 
 func (api *Api) delegatedAlarmTargets(ctx context.Context, caller delegatedAlarmCaller, tokens []string, within *gorm.DB) ([]delegatedAlarmTarget, error) {

@@ -39,6 +39,14 @@ type DelegatedAlarmProposal struct {
 
 func (DelegatedAlarmProposal) DefaultOrder() string { return "delegated_alarm_proposals.id DESC" }
 
+// Review will present the signed proof and the stored customer, principal,
+// session, membership and policy version to user-management under the reviewer's
+// own bearer. Proofs are minted afresh, so only the stable terms enter the digest.
+type delegatedAlarmStoredTerms struct {
+	delegatedAlarmTerms
+	ProposerProof string `json:"proposerProof,omitempty"`
+}
+
 var errDelegatedAlarmRequestUsed = conflict.New("delegated ACK request ID is already in use")
 
 // delegatedAlarmLedger retains the tenant fence and actor claims. The ledger
@@ -75,7 +83,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	}
 	// A cheap refusal before any lock. It is repeated once the counters are locked, because
 	// the wait for them can be long enough for an alarm to clear and re-raise.
-	preview, _, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
+	preview, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +99,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		}
 		// The terms recorded are the terms as they stand under the lock, never as they stood
 		// before the wait for it.
-		locked, lockedEncoded, err := api.buildDelegatedAlarmPreview(ctx, caller, req, tx)
+		locked, err := api.buildDelegatedAlarmPreview(ctx, caller, req, tx)
 		if err != nil {
 			return err
 		}
@@ -133,11 +141,17 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		if err != nil {
 			return err
 		}
+		stored, err := actiongate.Canonical(delegatedAlarmStoredTerms{
+			delegatedAlarmTerms: locked.Terms, ProposerProof: caller.grant.ProposerProof,
+		})
+		if err != nil {
+			return err
+		}
 		row := &DelegatedAlarmProposal{
 			CreatedAt: now, ExpiresAt: now.Add(time.Duration(caller.grant.TTLSeconds) * time.Second),
 			TenantId: caller.tenant, Customer: caller.customer, Membership: membership,
 			Token: "dap_" + token.String(), RequestId: requestID,
-			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(lockedEncoded),
+			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(stored),
 		}
 		// Customer is intentionally outside the idempotency key. A retry naming
 		// a different customer must conflict without reading its other receipt.
