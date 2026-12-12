@@ -785,6 +785,14 @@ func deleteOrder(order []Table, entries map[Table]*Entry, edges map[Table][]Link
 		// Visit children first: everything that references t must be emitted before
 		// t. The edge list is child -> parent, so this walks it backwards.
 		refs := []Table{}
+		// The protocol-2 line trigger takes counter locks after line locks.
+		// Mirror that dependency even though these journals have no FK.
+		if t == (Table{Schema: "device-management", Name: "fleet_operation_counters"}) {
+			lines := Table{Schema: t.Schema, Name: "fleet_operation_lines"}
+			if entries[lines] != nil {
+				refs = append(refs, lines)
+			}
+		}
 		for child, links := range edges {
 			if _, known := entries[child]; !known {
 				continue

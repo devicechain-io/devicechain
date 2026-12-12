@@ -17,6 +17,9 @@ import (
 
 const fleetMaintenanceChunk = 10000
 
+// A variable so tests can cross a foreground erasure chunk boundary with two lines.
+var fleetErasureChunk = fleetMaintenanceChunk
+
 // fleetErasureRepairWindow is how many of one tenant's lines one repair pass reads. A variable only
 // so a test can walk a window through a handful of lines.
 var fleetErasureRepairWindow = fleetMaintenanceChunk
@@ -55,19 +58,52 @@ func redactFleetDeviceOnTx(tx *gorm.DB, deviceID uint) error {
 	return redactFleetDeviceLinesOnTx(tx, deviceID, false, nil)
 }
 
+type fleetErasureLine struct {
+	ID        uint
+	Remaining int
+}
+
 // counts, when not nil, receives the rows redacted by table (the repair pass reports them).
 func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts fleetRowCounts) error {
-	for {
-		var lines []FleetOperationLine
-		query := tx.Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
-		if repair {
-			query = query.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
-		}
-		if err := query.Scopes(fleetLineLockOrder).Limit(fleetMaintenanceChunk).Find(&lines).Error; err != nil {
+	query := tx.Model(&FleetOperationLine{}).Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
+	if repair {
+		query = query.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
+	}
+	query = query.Limit(fleetErasureChunk).Session(&gorm.Session{})
+	var lines []fleetErasureLine
+	if err := query.Scopes(fleetLineLockOrder).Find(&lines).Error; err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	// A single UPDATE (including repair) gets counter order from the trigger.
+	// For a full foreground chunk, finish locking this device's lines by ID
+	// under K_dev before taking ANY counter lock. Keep both passes bounded.
+	remaining := len(lines)
+	for !repair && len(lines) == fleetErasureChunk {
+		after := lines[len(lines)-1].ID
+		if err := query.Where("id > ?", after).Scopes(fleetLineLockOrder).Find(&lines).Error; err != nil {
 			return err
 		}
-		if len(lines) == 0 {
-			return nil
+		remaining += len(lines)
+	}
+	for {
+		if len(lines) != remaining || remaining == 0 {
+			// Feed consecutive counter ranges to the trigger. The unique
+			// (operation_id, target_id) index allows one wave per device per
+			// operation. Locked rows cannot disappear, so count in the same
+			// snapshot to catch a planner inserting a line without K_dev.
+			if err := query.Select("id, count(*) OVER () AS remaining").
+				Order("tenant_id, operation_id, id").Find(&lines).Error; err != nil {
+				return err
+			}
+			if len(lines) == 0 && remaining == 0 {
+				return nil
+			}
+			if len(lines) == 0 || lines[0].Remaining != remaining {
+				return errors.New("bulk-change lines changed during device erasure")
+			}
 		}
 		ids := make([]uint, len(lines))
 		for i := range lines {
@@ -128,11 +164,11 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 				return err
 			}
 		}
-		// A delete must erase every line atomically. Repair commits one bounded
-		// chunk; remaining lines are eligible again on the next maintenance pass.
 		if repair {
 			return nil
 		}
+		remaining -= len(ids)
+		lines = lines[:0]
 	}
 }
 

@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,6 +16,73 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// The first device's lines run low operation to high, the second's high to
+// low. Pause the first erasure after one UPDATE until the second is blocked
+// on its counter. In line-ID chunk order it would already own the high one.
+func TestFleetExecutionV2PostgresErasureChunks(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("erase%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	db := mgr.DB(ctx)
+	var ops []int64
+	for _, token := range []string{"low", "high"} {
+		op := FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 2,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 2, Intent: "{}", Initiator: "test"}
+		require.NoError(t, db.Create(&op).Error)
+		ops = append(ops, int64(op.ID))
+	}
+	for i, op := range []int64{ops[0], ops[1], ops[1], ops[0]} {
+		device := int64(i/2 + 1)
+		require.NoError(t, db.Create(&FleetOperationLine{OperationId: op, Ordinal: int32(device), Posting: "PLANNED",
+			TargetId: sql.NullInt64{Int64: device, Valid: true}}).Error)
+	}
+	previous := fleetErasureChunk
+	fleetErasureChunk = 1
+	defer func() { fleetErasureChunk = previous }()
+	first, second := db.Begin(), db.Begin()
+	require.NoError(t, first.Error)
+	defer first.Rollback()
+	require.NoError(t, second.Error)
+	defer second.Rollback()
+	var waiter int
+	require.NoError(t, second.Raw("SELECT pg_backend_pid()").Scan(&waiter).Error)
+	var done chan error
+	const hook = "test:erasure-counter-wait"
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.ConnPool != first.Statement.ConnPool || done != nil || tx.Error != nil {
+			return
+		}
+		done = make(chan error, 1)
+		go func() {
+			err := redactFleetDeviceOnTx(second, 2)
+			if err == nil {
+				err = second.Commit().Error
+			} else {
+				_ = second.Rollback()
+			}
+			done <- err
+		}()
+		attributePoll(t, func() (bool, error) {
+			var blocked bool
+			err := first.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", waiter).Scan(&blocked).Error
+			return blocked, err
+		})
+	}))
+	defer func() { _ = db.Callback().Update().Remove(hook) }()
+	require.NoError(t, redactFleetDeviceOnTx(first, 1))
+	require.NotNil(t, done)
+	require.NoError(t, first.Commit().Error)
+	require.NoError(t, <-done)
+	for _, op := range ops {
+		var n int64
+		require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = 'SKIPPED' AND redacted_at IS NOT NULL", op).Count(&n).Error)
+		require.EqualValues(t, 2, n)
+		var total FleetOperationCounter
+		require.NoError(t, db.Where("operation_id = ?", op).Take(&total).Error)
+		require.Equal(t, FleetOperationCountBuckets{Skipped: n}, total.FleetOperationCountBuckets)
+	}
+}
 
 // Two devices have disjoint lines, but share resolutions in two operations.
 // Force opposite event scan plans and hold the lowest event: both deletions
