@@ -31,8 +31,10 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/restmapper"
 
 	dcapply "github.com/devicechain-io/dc-k8s/apply"
 	dck8s "github.com/devicechain-io/dc-k8s/config"
@@ -130,6 +132,38 @@ func NamespaceOf(manifests []byte) (string, error) {
 // would silently discard anything a later release added to them.
 func Apply(ctx context.Context, dyn dynamic.Interface, disco discovery.DiscoveryInterface, manifests []byte) error {
 	return dcapply.NewApplyOptions(dyn, disco).WithServerSide(true).Apply(ctx, manifests)
+}
+
+// ApplyFenced server-side applies a rendered stream as Apply does, one object at a time,
+// and calls before ahead of EVERY object. The hook may refuse (nothing more is written) or
+// adjust the object it is handed (a resourceVersion or UID precondition, say).
+//
+// 🔴 A FENCE TAKEN ONCE BEFORE A LOOP OF WRITES FENCES ONLY THE FIRST ONE. Apply walks
+// every object with no further question, so a run that lost its cluster lock part-way (a
+// suspended laptop, a reclaim) went on writing RBAC and the controller on its way to the
+// next check. The hook is where the caller asks again.
+func ApplyFenced(ctx context.Context, dyn dynamic.Interface, disco discovery.DiscoveryInterface, manifests []byte,
+	before func(context.Context, *unstructured.Unstructured) error,
+) error {
+	objs, err := dcapply.Decode(manifests)
+	if err != nil {
+		return err
+	}
+	groups, err := restmapper.GetAPIGroupResources(disco)
+	if err != nil {
+		return err
+	}
+	mapper := restmapper.NewDiscoveryRESTMapper(groups)
+	for i := range objs {
+		obj := &objs[i]
+		if err := before(ctx, obj); err != nil {
+			return err
+		}
+		if _, err := dcapply.ApplyUnstructured(ctx, dyn, mapper, *obj, true); err != nil {
+			return fmt.Errorf("applying %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // Identity is the value a cluster's operator install can be compared against —

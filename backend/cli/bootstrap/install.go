@@ -20,6 +20,9 @@ import (
 	"github.com/fatih/color"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -348,9 +351,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// connectAndRefuse judged the CRD minutes ago (credential settling and an image build sit
 	// between), and a v1beta1-storage CRD created in that gap, on a cluster that had none and
 	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is a
-	// first install only when the first check classed it as one. The apply itself carries no
-	// resourceVersion precondition, so this narrows the window to the record write; the
-	// cluster Lease fences other dcctl runs, not other writers.
+	// first install only when the first check classed it as one. The operator apply is then
+	// pinned to the CRD this recheck judged (pinInstanceCRDApply): conditional on its UID and
+	// resourceVersion, or create-only when there was none, because the cluster Lease fences
+	// other dcctl runs, not other writers.
 	if _, err := recheckInstanceStorage(ctx, dyn, typed, st); err != nil {
 		return err
 	}
@@ -1088,5 +1092,51 @@ func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed ku
 	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
 		return nil, fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
 	}
+	st.instanceStorageCRDPin = &instanceCRDPin{}
+	if recheck != nil {
+		st.instanceStorageCRDPin.uid, st.instanceStorageCRDPin.resourceVersion = string(recheck.UID), recheck.ResourceVersion
+	}
 	return recheck, nil
+}
+
+// instanceCRDPin is the Instance CRD the storage recheck judged: its UID and
+// resourceVersion, or no UID when there was none.
+type instanceCRDPin struct {
+	uid, resourceVersion string
+}
+
+// pinInstanceCRDApply holds the operator apply's write of the Instance CRD to the CRD the
+// storage recheck judged.
+//
+// 🔴 THE RECHECK IS EVIDENCE ABOUT ONE OBJECT, AND THE APPLY IS BY NAME. Without the pin, a
+// CRD replaced after the recheck (another writer, not another dcctl: the cluster Lease does
+// not fence those) would be flipped to v1 storage on a receipt verified for its
+// predecessor, and one created in the gap on a cluster that had none would be flipped with
+// no receipt at all. So the write is conditional on the judged UID and resourceVersion when
+// there was a CRD: the API server refuses a replaced or edited one. When there was none, the
+// apply goes ahead only if there is still none, read just before it. That leaves one round
+// trip in which a CRD created by another writer could still be applied over; it is not made
+// create-only because a CRD created by a plain create is co-owned by an Update entry that
+// later applies cannot remove fields from. Either refusal stops the install before anything
+// else is applied; a rerun judges the CRD as it is then.
+func pinInstanceCRDApply(ctx context.Context, dyn dynamic.Interface, pin *instanceCRDPin, obj *unstructured.Unstructured) error {
+	if pin == nil {
+		return fmt.Errorf("the Instance CRD apply has no storage recheck to be held to")
+	}
+	if pin.uid == "" {
+		_, err := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions")).Get(ctx, instanceCRDName, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Errorf("Instance CRD %s was created by something else after this install checked there was none. Find what created it, then rerun dcctl install, which checks it again", instanceCRDName)
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading the Instance CRD before creating it: %w", err)
+		}
+		return nil
+	}
+	if pin.resourceVersion == "" {
+		return fmt.Errorf("Instance CRD %s has no resourceVersion for a conditional apply", instanceCRDName)
+	}
+	obj.SetUID(types.UID(pin.uid))
+	obj.SetResourceVersion(pin.resourceVersion)
+	return nil
 }

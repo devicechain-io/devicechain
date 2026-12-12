@@ -285,10 +285,14 @@ func TestInstallRecheckRefusesADeletedOrReplacedCRD(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err := recheckInstanceStorage(t.Context(), dyn, typed, st)
+			judged, err := recheckInstanceStorage(t.Context(), dyn, typed, st)
 			if change == "none" {
 				if err != nil {
 					t.Fatalf("recheck of the unchanged CRD = %v", err)
+				}
+				// The operator apply is pinned to exactly the CRD this recheck judged.
+				if pin := st.instanceStorageCRDPin; pin == nil || pin.uid != "live-crd" || pin.resourceVersion != judged.ResourceVersion {
+					t.Fatalf("recheck pinned %+v, want the judged CRD live-crd at %q", pin, judged.ResourceVersion)
 				}
 				return
 			}
