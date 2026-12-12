@@ -15,6 +15,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -405,7 +406,8 @@ func TestACleanupEnteredWithALostLockDeletesNoHook(t *testing.T) {
 	steal()
 	st := cleanupState()
 	st.Claim = claim
-	cs := fake.NewSimpleClientset()
+	cs := fake.NewSimpleClientset(areaHookJobFixture("automation-migrate", "automation", true),
+		areaHookPodFixture("automation-migrate-x", "automation", corev1.PodFailed))
 	seedAreaSecrets(t, cs)
 	cs.PrependReactor("delete", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		t.Errorf("a delete reached the cluster after the lock was lost: %v", a)
