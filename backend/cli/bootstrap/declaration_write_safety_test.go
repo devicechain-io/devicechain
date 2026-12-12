@@ -260,7 +260,8 @@ func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
 	}
 	body := s[start:]
 	prepare := strings.Index(body, "buildOperatorImageForInstall(ctx, st)")
-	recheck := strings.Index(body, "preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, true, true)")
+	// What the recheck holds the CRD to is TestInstallRecheckRefusesADeletedOrReplacedCRD's.
+	recheck := strings.Index(body, "recheckInstanceStorage(ctx, dyn, typed, st)")
 	applying := strings.Index(body, "markInstallApplying(ctx, typed")
 	operator := strings.Index(body, "installOperator(ctx, st)")
 	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {

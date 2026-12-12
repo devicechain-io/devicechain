@@ -73,6 +73,12 @@ type State struct {
 	Instance    string
 	KubeContext string
 
+	// What install's first Instance storage preflight judged: whether a missing CRD was a
+	// first install, and the UID of the CRD it read ("" when there was none). The recheck
+	// before the apply is held to both.
+	instanceStorageNewInstall bool
+	instanceStorageCRDUID     string
+
 	RecoveryHold     bool
 	recoveryPassword string
 	recoveryHash     string

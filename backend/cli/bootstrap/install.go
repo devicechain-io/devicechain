@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/fatih/color"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -343,10 +344,11 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// the install is recorded as applying and the CRD apply that would flip it.
 	// connectAndRefuse judged the CRD minutes ago (credential settling and an image build sit
 	// between), and a v1beta1-storage CRD created in that gap, on a cluster that had none and
-	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is
-	// still a first install here. The apply itself carries no resourceVersion precondition,
-	// so this narrows the window to the record write; the cluster Lease covers the rest.
-	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, true, true); err != nil {
+	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is a
+	// first install only when the first check classed it as one. The apply itself carries no
+	// resourceVersion precondition, so this narrows the window to the record write; the
+	// cluster Lease fences other dcctl runs, not other writers.
+	if _, err := recheckInstanceStorage(ctx, dyn, typed, st); err != nil {
 		return err
 	}
 	// 🔴 THE ALERT-ROUTING WRITE ABOVE IS A WRITE TOO: ask again before the record that tells the
@@ -725,8 +727,13 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 		}
 		c.done()
 	}
-	if err := preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, prev.lastCompleted() == nil, !st.DryRun); err != nil {
+	st.instanceStorageNewInstall = prev.lastCompleted() == nil
+	crd, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, !st.DryRun)
+	if err != nil {
 		return nil, nil, err
+	}
+	if crd != nil {
+		st.instanceStorageCRDUID = string(crd.UID)
 	}
 	return dyn, typed, nil
 }
@@ -1064,4 +1071,19 @@ func storeRunsWithBudget(ctx context.Context, q instanceDBQuerier, want int) err
 			"and is being restarted onto %d", running, pending, want)
 	}
 	return nil
+}
+
+// recheckInstanceStorage repeats the storage preflight just before the install applies,
+// held to what connectAndRefuse first read: the same fresh-install classification, and the
+// same CRD. One deleted or replaced during the preparation is not silently treated as a
+// first install or as the CRD the receipt was checked against.
+func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, st *State) (*apiextensionsv1.CustomResourceDefinition, error) {
+	recheck, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)
+	if err != nil {
+		return nil, err
+	}
+	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
+	}
+	return recheck, nil
 }
