@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // The tenant plane's delegated administration (ADR-081), driven through the service with
@@ -101,6 +102,52 @@ func (e *planeEnv) epoch(t *testing.T, email string) string {
 	id, err := e.s.iam.IdentityByEmail(context.Background(), email)
 	require.NoError(t, err)
 	return id.SessionEpoch
+}
+
+// SQLite drops row locks from the SQL, so observe them in GORM. A cross-tenant invitation
+// locks the invitee FOR NO KEY UPDATE in the transaction that inserts the membership, and
+// takes no lock on the inviter that would block the other tenant's InvitedBy check (FOR KEY
+// SHARE): a FOR UPDATE on either side lets two administrators inviting each other deadlock.
+func TestMutualInvitationsLockOnlyTheInviteeForNoKeyUpdate(t *testing.T) {
+	e := newPlaneEnv(t)
+	const alice, bob = "alice@example.com", "bob@example.com"
+	e.member(t, alice, "acme", []string{iam.TenantAdminRoleToken})
+	e.member(t, bob, "globex", []string{iam.TenantAdminRoleToken})
+	a, err := e.s.iam.IdentityByEmail(t.Context(), alice)
+	require.NoError(t, err)
+	b, err := e.s.iam.IdentityByEmail(t.Context(), bob)
+	require.NoError(t, err)
+
+	var locks []string
+	var holder gorm.ConnPool
+	require.NoError(t, e.db.Callback().Query().After("gorm:query").Register("test:identity-locks", func(q *gorm.DB) {
+		lock, ok := q.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if q.Statement.Table == "iam_identities" && ok {
+			if holder != nil {
+				require.Same(t, holder, q.Statement.ConnPool)
+			}
+			holder = q.Statement.ConnPool
+			for _, id := range *q.Statement.Dest.(*[]iam.Identity) {
+				locks = append(locks, fmt.Sprintf("%s %d", lock.Strength, id.ID))
+			}
+		}
+	}))
+	var inserts [][]string
+	require.NoError(t, e.db.Callback().Create().Before("gorm:create").Register("test:invite-locks", func(q *gorm.DB) {
+		if q.Statement.Table == "iam_memberships" {
+			require.Same(t, holder, q.Statement.ConnPool)
+			inserts = append(inserts, locks)
+			locks, holder = nil, nil
+		}
+	}))
+	_, _, err = e.s.InviteMember(as(alice, "acme", "*"), InviteInput{Email: bob})
+	require.NoError(t, err)
+	_, _, err = e.s.InviteMember(as(bob, "globex", "*"), InviteInput{Email: alice})
+	require.NoError(t, err)
+	require.Equal(t, [][]string{
+		{fmt.Sprintf("NO KEY UPDATE %d", b.ID)},
+		{fmt.Sprintf("NO KEY UPDATE %d", a.ID)},
+	}, inserts)
 }
 
 // ---- the tenant stamp ----------------------------------------------------------------------

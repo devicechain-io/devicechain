@@ -414,6 +414,12 @@ func (s *Store) SetMembershipEnabled(ctx context.Context, mem *Membership, enabl
 // (identity, tenant) unique index — see DeleteIdentity.
 func (s *Store) RemoveMembership(ctx context.Context, mem *Membership) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// Acceptance locks the identity, then the invitation, then writes the
+		// membership. Serialize on that identity before the delete can hold the
+		// membership and wait for the invitation through ON DELETE CASCADE.
+		if err := lockIdentityForMembership(tx, mem.IdentityID); err != nil {
+			return err
+		}
 		if err := tx.Model(mem).Association("TenantRoles").Clear(); err != nil {
 			return err
 		}

@@ -328,6 +328,11 @@ func (s *Store) LinksForIdentity(ctx context.Context, identityID uint) ([]Identi
 // connection under a different subject (ErrIdentityAlreadyLinked).
 func (s *Store) CreateIdentityLink(ctx context.Context, l *IdentityLink) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// As with self-service linking, take the identity before the link's
+		// unique entries. Waiting for the FK check would reverse unlink's order.
+		if err := lockIdentityRow(tx, l.IdentityID); err != nil {
+			return err
+		}
 		return createIdentityLinkIn(tx, l)
 	})
 }
@@ -392,19 +397,31 @@ func createIdentityLinkIn(tx *gorm.DB, l *IdentityLink) error {
 // DeleteIdentityLink removes an identity's link on a connection, reporting whether there
 // was one.
 func (s *Store) DeleteIdentityLink(ctx context.Context, identityID, connectionID uint) (bool, error) {
-	res := s.sys(ctx).Where("identity_id = ? AND connection_id = ?", identityID, connectionID).
-		Delete(&IdentityLink{})
-	return res.RowsAffected > 0, res.Error
+	return s.deleteIdentityLink(ctx, identityID, "connection_id = ?", connectionID)
 }
 
 // DeleteIdentityLinkByID removes one link by its id, reporting whether it was there. A link
 // removed and made again is a new row, so this never removes a replacement.
-func (s *Store) DeleteIdentityLinkByID(ctx context.Context, linkID uint) (bool, error) {
+func (s *Store) DeleteIdentityLinkByID(ctx context.Context, identityID, linkID uint) (bool, error) {
 	if linkID == 0 {
 		return false, errors.New("a link to remove needs its id")
 	}
-	res := s.sys(ctx).Where("id = ?", linkID).Delete(&IdentityLink{})
-	return res.RowsAffected > 0, res.Error
+	return s.deleteIdentityLink(ctx, identityID, "id = ?", linkID)
+}
+
+// Both an administrator's unlink and a self-service rollback must serialize
+// with ClearPassword's check for another way in, through commit.
+func (s *Store) deleteIdentityLink(ctx context.Context, identityID uint, predicate string, key uint) (bool, error) {
+	var removed bool
+	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockIdentityRow(tx, identityID); err != nil {
+			return err
+		}
+		res := tx.Where("identity_id = ?", identityID).Where(predicate, key).Delete(&IdentityLink{})
+		removed = res.RowsAffected > 0
+		return res.Error
+	})
+	return removed && err == nil, err
 }
 
 // UpsertLinkRequest records a refused sign-in for a superuser to decide. The same external
