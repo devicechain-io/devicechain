@@ -230,7 +230,28 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.iam.AddScopedMembership(ctx, id.ID, tenant, roles, scope, true); err != nil {
+	// The invitation-password refusal is decided again, and the membership written, under the
+	// identity's row lock, which an invitation redemption takes before it decides: a password
+	// a redemption sets while this waits is refused here, loudly, as it would be had it been
+	// set first.
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+			return err
+		}
+		locked, err := tx.IdentityByID(ctx, id.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if locked.PasswordFromInvitation {
+			return ErrInvitationPassword
+		}
+		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, roles, scope, true)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	return s.loadIdentity(ctx, email)
