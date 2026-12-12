@@ -341,6 +341,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
+	IdentityManager.SetDelegatedAlarmAck(os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true")
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
 		return explainSeedRefusal(err)
 	}

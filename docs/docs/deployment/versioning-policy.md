@@ -123,6 +123,9 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
 promotion: **covered from v2.0, when approvals move to a common approval model**.
+Delegated alarm acknowledgement: user-management's `delegatedAlarmAckProposalAuthority` and
+`delegatedAlarmAckReviewAuthority`, which answer null unless the process enables them;
+promotion: **covered from v2.0, when approvals move to a common approval model**.
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
 field is not in preview: it is covered from the release that adds it. Ordinary service-account roles remain covered.
