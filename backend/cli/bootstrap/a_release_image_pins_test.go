@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -347,12 +348,29 @@ func TestBrokerPinIsKeptOrRefusedNotDropped(t *testing.T) {
 	}
 	pinned := broker(DefaultImageRegistry + "/" + brokerImageName + "@" + live)
 	stampPinTestManifest(t, pinTestManifest("v1.18.2", brokerImageName))
-	repair := func(t *testing.T, sts *appsv1.StatefulSet) (*State, error) {
+	// brokerRecord is the broker's own Helm release, as OpenTofu leaves it in the instance
+	// namespace, applied with the given tag and digest; "" records no release at all.
+	repairWith := func(t *testing.T, sts *appsv1.StatefulSet, tag, digest string) (*State, error) {
 		st, _ := loginState(t)
 		st.Instance = old.Instance
 		st.Evolving = true
 		require.NoError(t, applyUpgradeDeclaration(st, atVersion(t, DefaultImageRegistry, version), UpgradeOptions{}))
-		return st, precheckBrokerPin(t.Context(), fake.NewClientset(sts), st)
+		typed := fake.NewClientset(sts)
+		if tag != "" {
+			image := map[string]interface{}{"repository": DefaultImageRegistry + "/" + brokerImageName, "tag": tag}
+			if digest != "" {
+				image["digest"] = digest
+			}
+			rel := &release.Release{Name: natsReleaseName, Namespace: InstanceNamespace(st.Instance), Version: 1,
+				Info:   &release.Info{Status: release.StatusDeployed},
+				Config: map[string]interface{}{"container": map[string]interface{}{"image": image}}}
+			require.NoError(t, driver.NewSecrets(typed.CoreV1().Secrets(InstanceNamespace(st.Instance))).
+				Create("sh.helm.release.v1."+natsReleaseName+".v1", rel))
+		}
+		return st, precheckBrokerPin(t.Context(), typed, st)
+	}
+	repair := func(t *testing.T, sts *appsv1.StatefulSet) (*State, error) {
+		return repairWith(t, sts, version, live)
 	}
 
 	t.Run("missing release refuses", func(t *testing.T) {
@@ -365,6 +383,23 @@ func TestBrokerPinIsKeptOrRefusedNotDropped(t *testing.T) {
 		st, err := repair(t, pinned)
 		require.NoError(t, err)
 		require.Contains(t, brokerImageVars(st), "nats_server_image_digest="+live)
+	})
+	// An upgrade to this release with --skip-infrastructure moved the services and kept the
+	// older release's broker: the Helm release pins this release, the broker does not.
+	t.Run("broker kept by a skipped infrastructure refuses", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed))
+		_, err := repairWith(t, pinned, "v1.18.0", live)
+		require.ErrorContains(t, err, "applied for v1.18.0")
+	})
+	t.Run("broker digest its record does not name refuses", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed))
+		_, err := repairWith(t, pinned, version, pinTestDigest("another broker"))
+		require.ErrorContains(t, err, "keep the broker's pinned image")
+	})
+	t.Run("broker with no release record refuses", func(t *testing.T) {
+		useHelm(t, pinTestRevision(old, 1, release.StatusDeployed, deployed))
+		_, err := repairWith(t, pinned, "", "")
+		require.ErrorContains(t, err, "an unrecorded release")
 	})
 	t.Run("control: a broker pulled by tag", func(t *testing.T) {
 		useHelm(t)
@@ -480,4 +515,22 @@ func TestBridgeEntryChecksIndexPinsAndNodeChildren(t *testing.T) {
 			assertV2EntryReadOnly(t, typed.Actions())
 		})
 	}
+}
+
+// A carried console pin replaces the console's image, not its block: the replicas and resources
+// an overlay (or the HA preset) set beside it survive the repair.
+func TestCarriedFrontendPinKeepsTheConsoleSettings(t *testing.T) {
+	tag := "v1.18.1@" + pinTestDigest("console")
+	vals := map[string]interface{}{"frontend": map[string]interface{}{
+		"replicas":  3,
+		"resources": map[string]interface{}{"requests": map[string]interface{}{"cpu": "250m"}},
+		"image":     map[string]interface{}{"repository": DefaultImageRegistry + "/dc-console", "tag": "v1.18.1"},
+	}}
+	source := map[string]interface{}{"frontend": map[string]interface{}{
+		"image": map[string]interface{}{"repository": DefaultImageRegistry + "/dc-console", "tag": tag},
+	}}
+	carryReleaseImagePins(vals, source)
+	require.Equal(t, 3, valueAt2(vals, "frontend", "replicas"))
+	require.Equal(t, "250m", valueAt2(asMap(valueAt2(vals, "frontend", "resources")), "requests", "cpu"))
+	require.Equal(t, tag, valueAt2(vals, "frontend", "image", "tag"))
 }

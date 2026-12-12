@@ -224,10 +224,12 @@ func carryReleaseImagePins(vals, source map[string]interface{}) {
 	}
 	if image := asMap(valueAt2(source, "frontend", "image")); image != nil {
 		if tag, _ := image["tag"].(string); strings.Contains(tag, "@sha256:") {
-			vals["frontend"] = map[string]interface{}{"image": map[string]interface{}{
+			// Merged, not assigned: the console's replicas and resources (an overlay's, or
+			// the HA preset's) sit beside the image in the same block.
+			mergeOverlay(vals, map[string]interface{}{"frontend": map[string]interface{}{"image": map[string]interface{}{
 				"repository": image["repository"],
 				"tag":        tag,
-			}}
+			}}})
 		}
 	}
 	if ref, _ := valueAt2(source, "brokerAdmin", "image").(string); strings.Contains(ref, "@sha256:") {

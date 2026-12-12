@@ -5,10 +5,13 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -165,6 +168,23 @@ func precheckBrokerPin(ctx context.Context, typed kubernetes.Interface, st *Stat
 	}
 	switch {
 	case source != nil:
+		// The Helm release says which release the SERVICES run, not the broker: an upgrade
+		// with --skip-infrastructure moves the one and keeps the other. Only the broker's own
+		// release record says which release its digest was applied for.
+		tag, digest, err := brokerReleaseImage(typed, st)
+		if err != nil {
+			return err
+		}
+		if tag != st.ImageVersion || digest != live {
+			applied := tag
+			if applied == "" {
+				applied = "an unrecorded release"
+			}
+			return fmt.Errorf("refusing to keep the broker's pinned image (%s) for %s: its release record says it was "+
+				"applied for %s (an upgrade with --skip-infrastructure moves the services and keeps the broker). "+
+				"Use the dcctl for %s, which carries that release's broker digest, to apply the infrastructure",
+				live, st.ImageVersion, applied, st.ImageVersion)
+		}
 		st.carriedBrokerDigest = live
 	case latest == nil && deployed == nil:
 		return fmt.Errorf("refusing to replace the broker's pinned image (%s) with a tag for %s: the instance's release, "+
@@ -172,4 +192,22 @@ func precheckBrokerPin(ctx context.Context, typed kubernetes.Interface, st *Stat
 			"--version with the intended target release", live, st.ImageVersion)
 	}
 	return nil
+}
+
+// brokerReleaseImage is the broker image tag and digest the broker's last deployed Helm release
+// (OpenTofu's, recorded in the instance namespace) was applied with: "" for each when there is
+// no such release or it recorded none.
+func brokerReleaseImage(typed kubernetes.Interface, st *State) (tag, digest string, err error) {
+	store := storage.Init(driver.NewSecrets(typed.CoreV1().Secrets(InstanceNamespace(st.Instance))))
+	rel, err := store.Deployed(natsReleaseName)
+	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("reading the broker's release record: %w", err)
+	}
+	image := asMap(valueAt2(rel.Config, "container", "image"))
+	tag, _ = image["tag"].(string)
+	digest, _ = image["digest"].(string)
+	return tag, digest, nil
 }
