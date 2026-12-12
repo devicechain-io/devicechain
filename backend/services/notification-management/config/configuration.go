@@ -65,8 +65,11 @@ type NotificationManagementConfiguration struct {
 	RetentionSweepSeconds int
 	// EscalationSweepSeconds is how often the escalation scheduler (N.D) re-checks open
 	// alarms for a due re-notification — the granularity at which per-policy escalation
-	// windows are honored. Unset (0) defaults to 60s; a negative value disables
-	// escalation entirely (an alarm then pages only on its event transitions).
+	// windows are honored. Unset (0) defaults to 60s; a negative value disables timed
+	// escalation (an alarm then re-pages only on its event transitions). The scheduler
+	// still runs on the default period in that case, because it is also what releases
+	// notifications held for quiet hours or a suppression window and what sends pending
+	// clear notifications: those are deliveries owed, not escalations.
 	EscalationSweepSeconds int
 	// DefaultMaxEscalations bounds how many times the scheduler re-pages a single alarm
 	// when its matching policy does not set its own MaxEscalations. Escalation is always
