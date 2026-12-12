@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -24,6 +25,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,8 +113,9 @@ func TestAdmitDoesNotWaitForTheStore(t *testing.T) {
 		b.Admit(tenant, "k"+strconv.Itoa(i))
 	}
 	<-store.started // the full batch started a write, which is now hung
+	tenants := []string{"a", "b", "c"}
 	for i := range PendingMax + 1 {
-		b.Admit("a", "more-"+strconv.Itoa(i))
+		b.Admit(tenants[i%len(tenants)], "more-"+strconv.Itoa(i))
 	}
 	require.Less(t, time.Since(start), 2*time.Second, "Admit must never wait on the store")
 	require.Equal(t, 1, lost.get(LostQueueFull), "beyond the bound one receipt is dropped and counted")
@@ -126,6 +130,33 @@ func TestAdmitDoesNotWaitForTheStore(t *testing.T) {
 			require.LessOrEqual(t, n, BatchMax, "tenant %s: one write never carries more than a batch", tenant)
 		}
 	}
+}
+
+func TestPendingShareLeavesSpaceForAnotherTenant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newBlockingStore()
+		release := sync.OnceFunc(func() { close(store.release) })
+		defer release()
+		lost := &lossCount{}
+		b := NewBatcher(store, lost.record, "test")
+		b.SetLinger(time.Hour)
+		for i := range BatchMax {
+			b.Admit("busy", "batch-"+strconv.Itoa(i))
+		}
+		<-store.started
+
+		for i := range PendingMax {
+			b.Admit("busy", "pending-"+strconv.Itoa(i))
+		}
+		b.Admit("busy", "pending-0") // Duplicates use no space, even at the tenant's cap.
+		b.Admit("quiet", "one")
+		release()
+		b.Flush(t.Context())
+
+		require.Equal(t, []int{1}, store.calls["quiet"], "the busy tenant left space for the quiet tenant")
+		require.Equal(t, PendingMax/2, lost.get(LostQueueFull))
+		require.Equal(t, BatchMax+PendingMax/2+1, store.total())
+	})
 }
 
 func TestAdmitDoesNotWaitForAnotherTenantsBatch(t *testing.T) {
@@ -247,7 +278,7 @@ func TestConcurrentShardsCannotBothReserveTheLastPendingSlot(t *testing.T) {
 	b.Admit(firstTenant, "seed")
 	b.Admit(secondTenant, "seed")
 	for i := range PendingMax - 3 {
-		b.Admit("backlog", "pending-"+strconv.Itoa(i))
+		b.Admit("backlog-"+strconv.Itoa(i%2), "pending-"+strconv.Itoa(i))
 	}
 	require.EqualValues(t, PendingMax-1, b.n.Load())
 
@@ -521,6 +552,74 @@ func TestLossIsCountedByReason(t *testing.T) {
 	b.Flush(context.Background())
 	require.Equal(t, 2, lost.get(LostTenantPurged))
 	require.Equal(t, 1, lost.get(LostWriteFailed))
+}
+
+func TestLossMetricsKeepTenantAndReasonLabels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewPedanticRegistry()
+		ms := &core.Microservice{FunctionalArea: "ai-inference"}
+		ms.UseMetricsRegistry(reg)
+		total := ms.NewCounterVec("ai_inference_usage_receipts_lost_total", "Aggregate receipt losses.", []string{"reason"})
+		started, release := make(chan struct{}), make(chan struct{})
+		releaseStore := sync.OnceFunc(func() { close(release) })
+		defer releaseStore()
+		store := StoreFunc(func(ctx context.Context, _ []string) error {
+			tenant, _ := core.TenantFromContext(ctx)
+			switch tenant {
+			case "erased":
+				return rdb.ErrTenantPurged
+			case "flight-a", "flight-b":
+				close(started)
+				<-release // The late result must not count the same receipts again.
+			}
+			return errors.New("store unavailable")
+		})
+		b := NewMeteredBatcher(store, ms, "ai_inference_usage_receipts_lost_by_tenant_total", "test", func(reason string, n int) {
+			total.WithLabelValues(reason).Add(float64(n))
+		})
+		b.SetLinger(time.Hour)
+		b.now = func() time.Time { return time.Unix(1, 0) }
+		b.Admit("failed", "one")
+		b.Admit("erased", "one")
+		b.Admit("erased", "two")
+		b.Flush(t.Context())
+
+		flightTenants := []string{"flight-a", "flight-b"}
+		for i := range BatchMax {
+			b.Admit(flightTenants[i%len(flightTenants)], strconv.Itoa(i))
+		}
+		<-started
+		queuedTenants := []string{"queued-a", "queued-b"}
+		for i := range PendingMax {
+			b.Admit(queuedTenants[i%len(queuedTenants)], strconv.Itoa(i))
+		}
+		b.Admit("queued-a", "tenant-overflow")
+		b.Admit("queued-c", "global-overflow")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		b.Flush(ctx)
+		releaseStore()
+		b.Flush(t.Context())
+
+		want := fmt.Sprintf(`
+# HELP devicechain_aiinference_ai_inference_usage_receipts_lost_total Aggregate receipt losses.
+# TYPE devicechain_aiinference_ai_inference_usage_receipts_lost_total counter
+devicechain_aiinference_ai_inference_usage_receipts_lost_total{reason="queue_full"} 2
+devicechain_aiinference_ai_inference_usage_receipts_lost_total{reason="tenant_purged"} 2
+devicechain_aiinference_ai_inference_usage_receipts_lost_total{reason="write_failed"} %d
+# HELP devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total Usage receipts not written, by tenant and reason.
+# TYPE devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total counter
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="queue_full",tenant="queued-a"} 1
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="queue_full",tenant="queued-c"} 1
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="tenant_purged",tenant="erased"} 2
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="failed"} 1
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="flight-a"} %d
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="flight-b"} %d
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="queued-a"} %d
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="queued-b"} %d
+`, 1+BatchMax+PendingMax, BatchMax/2, BatchMax/2, PendingMax/2, PendingMax/2)
+		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want)))
+	})
 }
 
 func TestFailedShareWarningsAreRateLimitedWithoutLosingCounts(t *testing.T) {

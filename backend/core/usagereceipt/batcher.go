@@ -10,7 +10,7 @@
 // be able to take a customer's integrations or AI features down with it. So the action only
 // ADMITS a receipt to an in-memory Batcher and goes on; a background write commits batches,
 // through connections of its own (Pools) so a stalled write cannot hold a connection the action
-// path is waiting for; and whatever is not written is counted as lost, by reason.
+// path is waiting for; and whatever is not written is counted as lost, by tenant and reason.
 //
 // The cost of that is stated so nothing downstream assumes more: a receipt not yet written is
 // lost if the process is killed (at most Linger of admissions; a graceful stop drains with
@@ -34,8 +34,7 @@ import (
 
 // Loss reasons — the bounded reason label of a service's receipts-lost counter.
 const (
-	// LostQueueFull — the batcher already held PendingMax receipts, so this one was dropped
-	// rather than grow memory without bound while the store is slow or down.
+	// LostQueueFull — the batcher or the tenant's share of its pending queue was full.
 	LostQueueFull = "queue_full"
 	// LostWriteFailed — the write failed or ran out of time (database unavailable, a lock, a
 	// stop whose drain deadline passed).
@@ -45,8 +44,8 @@ const (
 	LostTenantPurged = "tenant_purged"
 )
 
-// LossReasons is every reason a Batcher counts a receipt lost under: the whole label set of
-// a service's receipts-lost counter. A reader that certifies usage as complete for a period
+// LossReasons lists every value of the reason label on a service's receipt loss counters.
+// A reader that certifies usage as complete for a period
 // must have seen every one of them, each at zero for that period; a reason it was not told
 // about is a loss it cannot rule out. Add a new reason here as well as above.
 func LossReasons() []string {
@@ -64,6 +63,8 @@ const (
 	Linger = 250 * time.Millisecond
 	// PendingMax bounds the receipts held in memory while writes fail or lag.
 	PendingMax = 8192
+	// A single tenant can occupy at most half the pending queue.
+	tenantPendingMax = PendingMax / 2
 	// WriteTimeout bounds one batch's write, every tenant in it together.
 	WriteTimeout = 5 * time.Second
 
@@ -91,7 +92,7 @@ func (f StoreFunc) WriteReceipts(ctx context.Context, keys []string) error { ret
 // connection's workers admitted.
 type Batcher struct {
 	store  Store
-	lost   func(reason string, n int)
+	lost   func(tenant, reason string, n int)
 	what   string
 	linger time.Duration
 	now    func() time.Time
@@ -106,7 +107,7 @@ type Batcher struct {
 
 	idle     chan struct{} // non-nil while a writer runs, closed when it exits
 	cancel   context.CancelFunc
-	inFlight int // receipts whose result the writer still needs to account for
+	inFlight map[string]*tenantBatch // shares whose results the writer still needs to account for
 
 	nextWriteFailedWarning time.Time // owned by the single writer
 }
@@ -120,7 +121,26 @@ type pendingShard struct {
 // nil counts nothing. what names the receipts in log lines ("connector dispatch").
 func NewBatcher(store Store, lost func(reason string, n int), what string) *Batcher {
 	if lost == nil {
-		lost = func(string, int) {}
+		return newBatcher(store, nil, what)
+	}
+	return newBatcher(store, func(_, reason string, n int) { lost(reason, n) }, what)
+}
+
+// NewMeteredBatcher builds a batcher that reports losses by tenant and reason alongside
+// the service's existing reason-only recorder. Call it once when the service initializes.
+func NewMeteredBatcher(store Store, ms *core.Microservice, tenantMetric, what string, lost func(reason string, n int)) *Batcher {
+	byTenant := ms.NewCounterVec(tenantMetric, "Usage receipts not written, by tenant and reason.", []string{"tenant", "reason"})
+	return newBatcher(store, func(tenant, reason string, n int) {
+		if lost != nil {
+			lost(reason, n)
+		}
+		byTenant.WithLabelValues(tenant, reason).Add(float64(n))
+	}, what)
+}
+
+func newBatcher(store Store, lost func(tenant, reason string, n int), what string) *Batcher {
+	if lost == nil {
+		lost = func(string, string, int) {}
 	}
 	return &Batcher{store: store, lost: lost, what: what, linger: Linger, now: time.Now, seed: maphash.MakeSeed()}
 }
@@ -148,9 +168,9 @@ func (b *Batcher) Admit(tenant, key string) {
 	var n int64
 	for {
 		n = b.n.Load()
-		if n >= PendingMax {
+		if len(keys) >= tenantPendingMax || n >= PendingMax {
 			shard.mu.Unlock()
-			b.lost(LostQueueFull, 1)
+			b.lost(tenant, LostQueueFull, 1)
 			return
 		}
 		if b.n.CompareAndSwap(n, n+1) {
@@ -216,10 +236,10 @@ func (b *Batcher) scheduleLocked() {
 
 // startLocked takes one batch and writes it on a goroutine of its own.
 func (b *Batcher) startLocked() {
-	batch, n := b.takeLocked(BatchMax)
+	batch, _ := b.takeLocked(BatchMax)
 	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
 	b.cancel = cancel
-	b.inFlight = n
+	b.inFlight = batch
 	b.idle = make(chan struct{})
 	go func() {
 		b.write(ctx, batch)
@@ -228,6 +248,7 @@ func (b *Batcher) startLocked() {
 		close(b.idle)
 		b.idle = nil
 		b.cancel = nil
+		b.inFlight = nil
 		b.scheduleLocked()
 		b.mu.Unlock()
 	}()
@@ -304,18 +325,19 @@ func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
 		tenants--
 
 		b.mu.Lock()
-		if b.inFlight == 0 { // Flush already counted the abandoned batch.
+		if b.inFlight == nil { // Flush already counted the abandoned batch.
 			b.mu.Unlock()
 			return
 		}
-		b.inFlight -= len(keys)
+		// Remove the accounted share from the batch so Flush only counts unresolved writes.
+		delete(b.inFlight, tenant)
 		b.mu.Unlock()
 		switch {
 		case err == nil:
 		case errors.Is(err, rdb.ErrTenantPurged):
-			b.lost(LostTenantPurged, len(keys))
+			b.lost(tenant, LostTenantPurged, len(keys))
 		default:
-			b.lost(LostWriteFailed, len(keys))
+			b.lost(tenant, LostWriteFailed, len(keys))
 			if now := time.Now(); attempted && !now.Before(b.nextWriteFailedWarning) {
 				b.nextWriteFailedWarning = now.Add(writeWarningInterval)
 				log.Warn().Err(err).Str("tenant", tenant).Int("receipts", len(keys)).
@@ -343,11 +365,14 @@ func (b *Batcher) Flush(ctx context.Context) {
 			if b.cancel != nil {
 				b.cancel()
 			}
-			lost := b.discardPendingLocked() + b.inFlight
-			b.inFlight = 0
+			lost := b.discardPendingLocked()
+			for tenant, share := range b.inFlight {
+				lost[tenant] += len(share.keys)
+			}
+			b.inFlight = nil
 			b.mu.Unlock()
-			if lost > 0 {
-				b.lost(LostWriteFailed, lost)
+			for tenant, n := range lost {
+				b.lost(tenant, LostWriteFailed, n)
 			}
 			return
 		}
@@ -367,13 +392,14 @@ func (b *Batcher) Flush(ctx context.Context) {
 	}
 }
 
-func (b *Batcher) discardPendingLocked() int {
-	dropped := 0
+func (b *Batcher) discardPendingLocked() map[string]int {
+	dropped := map[string]int{}
 	for i := range b.pending {
 		shard := &b.pending[i]
 		shard.mu.Lock()
 		n := 0
-		for _, keys := range shard.tenants {
+		for tenant, keys := range shard.tenants {
+			dropped[tenant] = len(keys)
 			n += len(keys)
 		}
 		clear(shard.tenants)
@@ -381,7 +407,6 @@ func (b *Batcher) discardPendingLocked() int {
 			b.n.Add(-int64(n))
 		}
 		shard.mu.Unlock()
-		dropped += n
 	}
 	return dropped
 }
