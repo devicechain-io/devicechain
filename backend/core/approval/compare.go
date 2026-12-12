@@ -163,8 +163,10 @@ func compareTarget(approved, requested Target) Change {
 	}
 	if len(approved.Members) > 0 && len(requested.Members) > 0 {
 		c := compareSubset(approved.Members, requested.Members)
-		if c == ledger.PolicySame {
-			// The same members under two digests: the terms disagree about what the set is.
+		if c == ledger.PolicySame && approved.MemberDigest != "" && requested.MemberDigest != "" &&
+			approved.MemberDigest != requested.MemberDigest {
+			// The same members under two digests: the terms disagree about what the set is. A
+			// digest supplied on only one side adds metadata and names no other set.
 			return ledger.PolicyIncomparable
 		}
 		return c
@@ -335,8 +337,9 @@ func compareStepApprovalLife(approved, requested Terms) Change {
 	if requested.Kind != KindExecutorStep {
 		return ledger.PolicySame
 	}
-	a := approved.Expiry.ExpiresAt.Sub(approved.Expiry.ApproveBy)
-	r := requested.Expiry.ExpiresAt.Sub(requested.Expiry.ApproveBy)
+	// Core caps one approval's life, so a longer recorded span is the same life.
+	a := min(approved.Expiry.ExpiresAt.Sub(approved.Expiry.ApproveBy), ExecutorStepApprovalLife)
+	r := min(requested.Expiry.ExpiresAt.Sub(requested.Expiry.ApproveBy), ExecutorStepApprovalLife)
 	if r < a {
 		return ledger.PolicyIncomparable
 	}
@@ -344,10 +347,13 @@ func compareStepApprovalLife(approved, requested Terms) Change {
 }
 
 // compareConfirmation: a sole administrator's typed confirmation names the scope count and the
-// effect kinds, so when the requested terms allow self-approval and that text changed, an earlier
+// effect kinds, so when the requested terms allow self-approval before their approval deadline
+// (after the cooling-off) and that text changed, an earlier
 // self-approval does not carry over.
 func compareConfirmation(approved, requested Terms) Change {
-	if requested.Approvers.SelfRule != SelfNever && ExpectedConfirmation(approved) != ExpectedConfirmation(requested) {
+	if requested.Approvers.SelfRule != SelfNever &&
+		requested.Expiry.ApproveBy.After(requested.Expiry.RequestedAt.Add(CoolingOff)) &&
+		ExpectedConfirmation(approved) != ExpectedConfirmation(requested) {
 		return ledger.PolicyIncomparable
 	}
 	return ledger.PolicySame
