@@ -183,13 +183,13 @@ func withRolloutFence(ctx context.Context, instance, kubeContext string, write, 
 	}
 	return runFenceSession(ctx, fenceSession{
 		dyn: dyn, typed: typed, kubeContext: binding.KubeContext, namespace: operator.Namespace,
-		openLedger: func(ctx context.Context, inst *dcv1beta1.Instance, fn func(*rolloutfence.Ledger) error) error {
+		openLedger: func(ctx context.Context, inst *dcv1beta1.Instance, claim *Claim, fn func(*rolloutfence.Ledger) error) error {
 			rec, err := readInstallRecord(ctx, typed, uid)
 			if err != nil {
 				return err
 			}
 			if activate {
-				if err := activateRolloutFence(ctx, typed, instance, binding.KubeContext, rec.Outputs.Rdb); err != nil {
+				if err := activateRolloutFence(ctx, typed, instance, binding.KubeContext, rec.Outputs.Rdb, claim); err != nil {
 					return err
 				}
 			}
@@ -218,7 +218,9 @@ type fenceSession struct {
 	typed       kubernetes.Interface
 	kubeContext string
 	namespace   func() (string, error)
-	openLedger  func(context.Context, *dcv1beta1.Instance, func(*rolloutfence.Ledger) error) error
+	// openLedger is handed the lease the session took (nil when it took none), so the database
+	// work it does under that lease asks it.
+	openLedger func(context.Context, *dcv1beta1.Instance, *Claim, func(*rolloutfence.Ledger) error) error
 }
 
 // runFenceSession takes the instance operation lease when write is set, reads the instance
@@ -232,6 +234,7 @@ func runFenceSession(ctx context.Context, s fenceSession, instance string, write
 	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
 ) (err error) {
 	inventory := &fenceInventory{kube: s.typed}
+	var held *Claim
 	if write {
 		ns, nerr := s.namespace()
 		if nerr != nil {
@@ -251,6 +254,7 @@ func runFenceSession(ctx context.Context, s fenceSession, instance string, write
 		}()
 		inventory.checkHeld = claim.CheckHeld
 		inventory.confirmHeld = claim.ConfirmHeld
+		held = claim
 	}
 	inst, err := readInstanceCR(ctx, s.dyn, instance)
 	if err != nil {
@@ -264,7 +268,7 @@ func runFenceSession(ctx context.Context, s fenceSession, instance string, write
 	if write && inst.DeletionTimestamp != nil {
 		return fmt.Errorf("instance %q is being deleted", instance)
 	}
-	return s.openLedger(ctx, inst, func(ledger *rolloutfence.Ledger) error {
+	return s.openLedger(ctx, inst, held, func(ledger *rolloutfence.Ledger) error {
 		return run(inst, ledger, inventory)
 	})
 }

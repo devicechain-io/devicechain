@@ -377,6 +377,7 @@ var terminal = map[approval.Code]bool{
 
 // bound reports how terms fail to describe this operation, or "" when they do.
 func bound(op opjournal.Operation, t approval.Terms) string {
+	authority, ok := stepapproval.Action(op.Action).RequiredAuthority()
 	switch {
 	case t.Token != op.ID || t.Tenant != op.Project:
 		return "the terms belong to another operation"
@@ -390,6 +391,8 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 		return "the terms name another requester"
 	case len(t.Approvers.Authorities) != 1:
 		return "a step's terms name exactly one authority"
+	case !ok || t.Approvers.Authorities[0] != authority:
+		return "the terms do not name the action's required authority"
 	case !t.Expiry.RequestedAt.Equal(op.CreatedAt):
 		// The cooling-off and the approval window both run from the request's journalled time.
 		return "the terms date the request at another time"

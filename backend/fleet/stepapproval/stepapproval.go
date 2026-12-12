@@ -74,6 +74,16 @@ func approvers(impact approval.Impact) (int, string, approval.SelfRule) {
 	return 1, AuthorityApprove, approval.SelfSoleAdminCoolingOff
 }
 
+// RequiredAuthority returns the authority required for the action, or false for an unknown action.
+func (a Action) RequiredAuthority() (string, bool) {
+	impact, ok := a.impact()
+	if !ok {
+		return "", false
+	}
+	_, authority, _ := approvers(impact)
+	return authority, true
+}
+
 // effectKind is the approved effect kind for the action, for example "instance.upgrade".
 func (a Action) effectKind() string { return "instance." + string(a) }
 

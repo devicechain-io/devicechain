@@ -106,7 +106,7 @@ func TestTheFenceWaitsForEveryAreaPodToBeReady(t *testing.T) {
 			pods, err := earlierReleaseFencePods(t.Context(), kube, instance)
 			require.NoError(t, err)
 			require.Equal(t, []string{"automation-old", "event-sources-old"}, pods)
-			err = activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{})
+			err = activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{}, nil)
 			var refused *ErrRolloutFenceEarlierPods
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, []string{"automation-old", "event-sources-old"}, refused.Pods)
@@ -126,7 +126,7 @@ func TestTheFenceWaitsForEveryAreaPodToBeReady(t *testing.T) {
 		t.Run("an earlier release's Pod Failed with "+name, func(t *testing.T) {
 			opened = 0
 			kube := fenceActivationCluster(instance, corev1.PodFailed, mark)
-			err := activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{})
+			err := activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{}, nil)
 			var refused *ErrRolloutFenceEarlierPods
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, []string{"automation-old", "event-sources-old"}, refused.Pods)
@@ -140,7 +140,7 @@ func TestTheFenceWaitsForEveryAreaPodToBeReady(t *testing.T) {
 		pods, err := earlierReleaseFencePods(t.Context(), kube, instance)
 		require.NoError(t, err)
 		require.Empty(t, pods)
-		require.ErrorIs(t, activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{}), sentinel)
+		require.ErrorIs(t, activateRolloutFence(t.Context(), kube, instance, "kind-"+instance, ClusterRdb{}, nil), sentinel)
 		require.NotZero(t, opened, "the routines are installed")
 	})
 }

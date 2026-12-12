@@ -112,6 +112,19 @@ func ensureInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance, 
 // every area login's. With no area logins it is exactly ensureInstanceDatabase.
 func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerier, instance, password string,
 	admit connectionAdmission, areas []areaLogin) error {
+	return ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, instance, password, admit, areas,
+		func(context.Context) error { return nil })
+}
+
+// ensureInstanceDatabaseAndAreaLoginsFenced asks confirm once the admission lock is held, before
+// the first login is created or re-passworded.
+//
+// 🔴 THE ADVISORY LOCK CAN BLOCK FOR AS LONG AS ANOTHER ADMISSION HOLDS IT, and the cluster lock
+// was last asked before the session opened. A bootstrap whose lock was reclaimed while it waited
+// must not then write its password and connection limit over the successor's; the upgrade's grow
+// asks at the same point (growInstanceAndAreaLogins).
+func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDBQuerier, instance, password string,
+	admit connectionAdmission, areas []areaLogin, confirm func(context.Context) error) error {
 	if err := validateAdmission(instance, admit); err != nil {
 		return err
 	}
@@ -132,6 +145,9 @@ func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerie
 	defer func() {
 		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
 	}()
+	if err := confirm(ctx); err != nil {
+		return err
+	}
 	if err := admitInstance(ctx, q, instance, admitted(admit, limitsOf(areas))); err != nil {
 		return err
 	}

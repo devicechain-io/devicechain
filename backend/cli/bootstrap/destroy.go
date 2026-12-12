@@ -447,7 +447,7 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	// later instance by the same name would be refused over a database it did not create.
 	// After the uninstall, which ends the services' sessions on it.
 	doing("dropping the instance's database and login")
-	leftDatabase, err = removeInstanceRelationalLogin(ctx, typed, kubeContext, opts.Instance)
+	leftDatabase, err = removeInstanceRelationalLogin(ctx, typed, &State{KubeContext: kubeContext, Claim: claim}, opts.Instance)
 	if err != nil {
 		return "", "", fail("removing the instance's database and login", err)
 	}

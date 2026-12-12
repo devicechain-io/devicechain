@@ -108,7 +108,8 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
 	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
-		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
+		return ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas,
+			lockFence(st, "creating the instance's database logins"))
 	})
 }
 
@@ -120,8 +121,13 @@ var provisionLoginSession = withProvisionerSession
 
 // removeInstanceDatabase drops this instance's database and login, verifying they are
 // gone. Indirected for the same reason as provisionInstanceDatabase.
-var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance string, rdb ClusterRdb) error {
-	return withProvisionerSession(ctx, &State{KubeContext: kubeContext}, rdb, func(q instanceDBQuerier) error {
+//
+// 🔴 st CARRIES THE DESTROY'S CLAIM. The drop is retried while a session holds the database,
+// and every attempt asks the lock first (retryProvisionerSession); a State without the claim
+// would answer "held" to every one, and a destroy whose lock was taken during a wait would
+// still drop the database WITH (FORCE).
+var removeInstanceDatabase = func(ctx context.Context, st *State, instance string, rdb ClusterRdb) error {
+	return withProvisionerSession(ctx, st, rdb, func(q instanceDBQuerier) error {
 		return dropInstanceDatabase(ctx, q, instance)
 	})
 }
@@ -376,7 +382,7 @@ func refuseAPreIsolationOwner(cl *unstructured.Unstructured) error {
 //
 // It returns why the database was left behind, or "" when it was dropped: a destroy that
 // skipped the drop must not close by saying the instance is gone.
-func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interface, kubeContext, instance string) (string, error) {
+func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interface, st *State, instance string) (string, error) {
 	clusterUID, err := ClusterUID(ctx, typed)
 	if err != nil {
 		return "", err
@@ -388,7 +394,7 @@ func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interfa
 	case err != nil:
 		return "", fmt.Errorf("finding the relational store through the install record: %w", err)
 	}
-	if err := removeInstanceDatabase(ctx, kubeContext, instance, rec.Outputs.Rdb); err != nil {
+	if err := removeInstanceDatabase(ctx, st, instance, rec.Outputs.Rdb); err != nil {
 		return "", err
 	}
 	name := instanceRdbSecretName(instance)

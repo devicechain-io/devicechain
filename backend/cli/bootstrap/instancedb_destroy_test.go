@@ -19,7 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func stubRemoveInstanceDatabase(t *testing.T, fn func(ctx context.Context, kubeContext, instance string, rdb ClusterRdb) error) {
+func stubRemoveInstanceDatabase(t *testing.T, fn func(ctx context.Context, st *State, instance string, rdb ClusterRdb) error) {
 	t.Helper()
 	orig := removeInstanceDatabase
 	removeInstanceDatabase = fn
@@ -40,11 +40,11 @@ func TestAnInstanceDestroyDropsItsLoginThroughTheRecordedStore(t *testing.T) {
 	}
 	var got ClusterRdb
 	var gotInstance string
-	stubRemoveInstanceDatabase(t, func(_ context.Context, _, instance string, rdb ClusterRdb) error {
+	stubRemoveInstanceDatabase(t, func(_ context.Context, _ *State, instance string, rdb ClusterRdb) error {
 		got, gotInstance = rdb, instance
 		return nil
 	})
-	if left, err := removeInstanceRelationalLogin(context.Background(), c, "kind-x", "acme"); err != nil || left != "" {
+	if left, err := removeInstanceRelationalLogin(context.Background(), c, &State{KubeContext: "kind-x"}, "acme"); err != nil || left != "" {
 		t.Fatalf("removing the instance's login: left=%q err=%v", left, err)
 	}
 	if gotInstance != "acme" || got != aRelationalStore() {
@@ -62,10 +62,10 @@ func TestAFailedDropKeepsTheLoginsSecret(t *testing.T) {
 	if err := writeInstalled(context.Background(), c, aCompleteInstall(), installClock); err != nil {
 		t.Fatal(err)
 	}
-	stubRemoveInstanceDatabase(t, func(context.Context, string, string, ClusterRdb) error {
+	stubRemoveInstanceDatabase(t, func(context.Context, *State, string, ClusterRdb) error {
 		return errors.New("store unreachable")
 	})
-	if _, err := removeInstanceRelationalLogin(context.Background(), c, "kind-x", "acme"); err == nil {
+	if _, err := removeInstanceRelationalLogin(context.Background(), c, &State{KubeContext: "kind-x"}, "acme"); err == nil {
 		t.Fatal("a failed drop was reported as success")
 	}
 	if _, err := c.CoreV1().Secrets(InstanceNamespace("acme")).Get(context.Background(), "dci-acme-rdb-credentials",
@@ -80,7 +80,7 @@ func TestAFailedDropKeepsTheLoginsSecret(t *testing.T) {
 // install record this dcctl cannot read is said and skipped, not guessed at.
 func TestTheDropAsksTheStoreAndNeedsARecord(t *testing.T) {
 	called := false
-	stubRemoveInstanceDatabase(t, func(context.Context, string, string, ClusterRdb) error {
+	stubRemoveInstanceDatabase(t, func(context.Context, *State, string, ClusterRdb) error {
 		called = true
 		return nil
 	})
@@ -88,13 +88,13 @@ func TestTheDropAsksTheStoreAndNeedsARecord(t *testing.T) {
 	if err := writeInstalled(context.Background(), withRecord, aCompleteInstall(), installClock); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := removeInstanceRelationalLogin(context.Background(), withRecord, "kind-x", "acme"); err != nil || !called || left != "" {
+	if left, err := removeInstanceRelationalLogin(context.Background(), withRecord, &State{KubeContext: "kind-x"}, "acme"); err != nil || !called || left != "" {
 		t.Errorf("an instance whose login Secret is already gone: left=%q err=%v, store asked=%t", left, err, called)
 	}
 
 	called = false
 	left, err := removeInstanceRelationalLogin(context.Background(),
-		fake.NewSimpleClientset(kubeSystem(testClusterUID), anInstanceLoginSecret()), "kind-x", "acme")
+		fake.NewSimpleClientset(kubeSystem(testClusterUID), anInstanceLoginSecret()), &State{KubeContext: "kind-x"}, "acme")
 	if err != nil || called || left == "" {
 		t.Errorf("a cluster with no install record: left=%q err=%v, store touched=%t — the skip must be reported, "+
 			"so the destroy does not close by saying the database is gone", left, err, called)

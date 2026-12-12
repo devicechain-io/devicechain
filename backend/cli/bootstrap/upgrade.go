@@ -1185,7 +1185,8 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	if !st.DryRun {
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
 		// The renewal loop can also detect a takeover while the stamp is in flight.
-		if err == nil && runErr == nil && claim != nil && claim.Lost() {
+		// After a failed rollout too: the loss is joined to the rollout's error, not dropped by it.
+		if err == nil && claim != nil && claim.Lost() {
 			err = fmt.Errorf("the cluster lock was taken over before the upgrade's outcome could be recorded, so it was not: %w",
 				ErrClaimLost)
 		}
