@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,57 @@ func TestFacetBulkRefusesLossyLongAtAdmission(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(plan.Intent), &intent))
 		require.Equal(t, exact, intent.Value)
 	}
+}
+
+func TestFacetBulkRefusesNULKeyAtAdmission(t *testing.T) {
+	api, ctx := fleetFixture(t, 1)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&FacetKey{}))
+	armed(t)
+	requireFacetBulkAdmissionRefused(t, api, ctx, facetFleetRequest("nul-key", "reg\x00ion", "STRING", "north", "d1"))
+}
+
+// A NUL an earlier build sealed into an operation can never be stored. Its line is refused,
+// terminally, instead of failing in the database on every attempt until the operation pauses.
+// A retry that finds the reservation still PLANNING (ready=false) finishes it, through the
+// create replay startFacetFleet makes, rather than leaving it to be abandoned.
+func TestFacetBulkRefusesSealedNULLineAtPost(t *testing.T) {
+	for name, intent := range map[string][2]string{"value": {"region", "north\x00west"}, "key": {"reg\x00ion", "north"}} {
+		for _, ready := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ready=%t", name, ready), func(t *testing.T) {
+				p := facetFleetFixture(t)
+				declareFleetFacet(t, p, "region", "STRING")
+				req := facetFleetRequest("nul", intent[0], "STRING", intent[1], p.dev.Token)
+				seedLegacyFacetFleet(t, p, req, *req.FacetsSet, ready)
+				e := startFacetFleet(t, p, req)
+				capture := &captureAttr{}
+				e.api.DeviceAttributePublisher = capture
+				require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: FleetLineFacetInvalid}, e.post(t))
+				require.Empty(t, capture.events)
+				line := e.reload(t)
+				require.Equal(t, FleetPostingRefused, line.Posting)
+				var n int64
+				require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("entity_id = ?", e.dev.ID).Count(&n).Error)
+				require.Zero(t, n)
+			})
+		}
+	}
+}
+
+// A facets.set line is settled by the server when it posts, so its plans add no open evidence:
+// a tenant at its evidence budget can still start one.
+func TestFacetBulkStartAddsNoEvidenceExposure(t *testing.T) {
+	restoreAdmissionBudgets(t)
+	p := facetFleetFixture(t)
+	declareFleetFacet(t, p, "score", "LONG")
+	// The fixture's own config.set operation is RUNNING, but another operation's PLANNED lines
+	// never count: only the candidate's plans are projected exposure.
+	fleetAdmissionBudgets.tenantEvidenceOpen = 0
+	fleetAdmissionBudgets.instanceEvidenceOpen = 0
+	e := startFacetFleet(t, p, facetFleetRequest("f", "score", "LONG", "3", p.dev.Token))
+	require.Equal(t, FleetDispatchRunning, e.op.Dispatch)
+	open, err := fleetEvidenceOpenCount(e.api.RDB.DB(e.ctx), e.op)
+	require.NoError(t, err)
+	require.Zero(t, open)
 }
 
 func TestFacetBulkRefusesNULAtAdmission(t *testing.T) {

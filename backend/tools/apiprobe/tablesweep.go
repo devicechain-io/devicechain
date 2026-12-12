@@ -164,13 +164,16 @@ var tableSweepExemptions = map[string]string{
 		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
 		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
 	"device-management.fleet_operation_counters": "a protocol-2 bulk change's per-operation totals, written only " +
-		"by the line-journal trigger when a protocol-2 (snapshot-targeted) operation's lines are written. The seed's " +
-		"bulk change is a protocol-1 device-list operation, whose lines the trigger deliberately does not count, so no " +
-		"row exists. The table's tenant column is proved by the purge coverage gate, and the counts by device-management's " +
-		"Postgres storage suite.",
+		"by the line-journal trigger when a protocol-2 operation's lines are written. Protocol 2 is live: a facets.set " +
+		"change on an explicit device list is created and posted at protocol 2, and its lines are counted here (snapshot " +
+		"targeting and waves are the parts still off). The probe's bulk changes are all config.set, protocol-1 " +
+		"device-list operations whose lines the trigger deliberately does not count, so no row exists. The table's tenant " +
+		"column is proved by the purge coverage gate, and the counts, facets.set included, by device-management's Postgres " +
+		"storage suite.",
 	"device-management.fleet_operation_waves": "a protocol-2 bulk change's wave records, which nothing creates yet: " +
-		"protocol-2 execution is not enabled in this release, so no operation is ever divided into waves. The table's " +
-		"tenant column is proved by the purge coverage gate, and its counts by device-management's Postgres storage suite.",
+		"wave execution is not enabled in this release, and the protocol-2 kind that does run (facets.set) posts without " +
+		"waves, so no operation is ever divided into waves. The table's tenant column is proved by the purge coverage " +
+		"gate, and its counts by device-management's Postgres storage suite.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +
