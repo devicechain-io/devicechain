@@ -167,21 +167,30 @@ WHERE wave_no IS NULL
 ON CONFLICT (tenant_id, operation_id) DO NOTHING`
 
 // NewFleetExecutionV2Schema expands the journals and counts existing protocol-2 lines.
-// One transaction keeps the backfill and trigger installation atomic even when gormigrate
-// runs without a transaction. The column DDL and explicit lock fence old-pod writes until
-// both are in place. Replaying after commit preserves already maintained counters.
+// It runs in two transactions because gormigrate runs without one. The first adds the
+// columns and tables. Each ADD COLUMN is a catalog-only change, so the ACCESS EXCLUSIVE
+// locks it takes are brief and are released at commit, before any table scan. The second
+// locks the header and then the lines in SHARE ROW EXCLUSIVE mode. That is the order the
+// first transaction's ALTERs take, and the order of the previous release's retention pass,
+// so a replay takes its locks in the same order as a first run. Readers
+// continue under that lock; writers wait while the index is built, the triggers are
+// installed and the backfill runs, so those three steps stay atomic. Replaying after
+// commit preserves the counters already maintained.
 func NewFleetExecutionV2Schema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270216000000",
 		Migrate: func(db *gorm.DB) error {
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				return tx.AutoMigrate(&fleetExecutionV2Header{}, &fleetExecutionV2Line{}, &fleetExecutionV2Counter{}, &fleetExecutionV2Wave{})
+			}); err != nil {
+				return err
+			}
+			if db.Dialector.Name() != "postgres" {
+				return nil
+			}
 			return db.Transaction(func(tx *gorm.DB) error {
-				if err := tx.AutoMigrate(&fleetExecutionV2Header{}, &fleetExecutionV2Line{}, &fleetExecutionV2Counter{}, &fleetExecutionV2Wave{}); err != nil {
-					return err
-				}
-				if tx.Dialector.Name() != "postgres" {
-					return nil
-				}
 				for _, ddl := range []string{
+					`LOCK TABLE "device-management".fleet_operations IN SHARE ROW EXCLUSIVE MODE`,
 					`LOCK TABLE "device-management".fleet_operation_lines IN SHARE ROW EXCLUSIVE MODE`,
 					fleetExecutionV2PlannedIndex,
 					fleetExecutionV2TriggerFunction,
