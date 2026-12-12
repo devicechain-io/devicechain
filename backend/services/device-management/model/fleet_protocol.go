@@ -9,13 +9,17 @@ import (
 )
 
 // A protocol ceiling on its own does not make a kind or target executable.
-// fleetDrivableSQL is the same predicate spelled for raw SQL: settlement uses it in its
-// batched SQL and conditional writes. Keep the two in step.
+// Keep the SQL and Go predicates in step. Report settlement uses only the config arm.
 // In joins these columns belong to the operation header.
-const fleetDrivableSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+const fleetConfigSettlementSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+const fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
-	return db.Where("kind = ? AND driver_protocol = ? AND target_kind = ?", FleetKindConfigSet, 1, fleetTargetKindDeviceList)
+	return db.Where("(" + fleetDrivableSQL + ")")
+}
+
+func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
+	return db.Where(fleetConfigSettlementSQL)
 }
 
 func fleetOperationDrivable(op *FleetOperation) bool {
@@ -23,7 +27,12 @@ func fleetOperationDrivable(op *FleetOperation) bool {
 }
 
 func fleetCanDrive(kind string, protocol ledger.DriverProtocol, target string) bool {
-	return kind == FleetKindConfigSet && protocol == 1 && target == fleetTargetKindDeviceList
+	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && protocol == 1) ||
+		(kind == FleetKindFacetsSet && protocol == 2))
+}
+
+func fleetUsesDeviceReports(op *FleetOperation) bool {
+	return op.Kind == FleetKindConfigSet && fleetOperationDrivable(op)
 }
 
 // The dormant snapshot planner can expire and remove its own config.set plans.

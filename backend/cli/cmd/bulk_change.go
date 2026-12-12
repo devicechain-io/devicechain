@@ -42,10 +42,10 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		switch name {
 		case "plan", "create":
 			c.Use, c.Args = name, cobra.NoArgs
-			c.Short = "Preview. " + strings.ToUpper(name[:1]) + name[1:] + " a device configuration bulk change"
-			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.\nPlanning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
-			c.Flags().String("kind", "", "Preview. Change kind: config.set (required)")
-			c.Flags().String("key", "", "Preview. Declared SHARED configuration key (required)")
+			c.Short = "Preview. " + strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
+			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.\nPlanning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
+			c.Flags().String("kind", "", "Preview. Change kind: config.set or facets.set (required)")
+			c.Flags().String("key", "", "Preview. Declared SHARED key (required)")
 			c.Flags().String("value", "", "Preview. Value as text; use with --type, including for an empty value")
 			c.Flags().String("type", "", "Preview. Value type: STRING, LONG, DOUBLE, BOOLEAN or JSON")
 			c.Flags().Bool("unset", false, "Preview. Remove the key instead of setting a value")
@@ -266,13 +266,17 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 	var request bulkchange.Request
 	flags := cmd.Flags()
 	request.Kind, _ = flags.GetString("kind")
-	request.ConfigSet.Key, _ = flags.GetString("key")
-	request.ConfigSet.Key = strings.TrimSpace(request.ConfigSet.Key)
-	if request.Kind != "config.set" || request.ConfigSet.Key == "" {
-		return request, fmt.Errorf("--kind config.set and --key are required")
+	key, _ := flags.GetString("key")
+	key = strings.TrimSpace(key)
+	if (request.Kind != "config.set" && request.Kind != "facets.set") || key == "" {
+		return request, fmt.Errorf("--kind config.set or facets.set and --key are required")
 	}
-	request.ConfigSet.Unset, _ = flags.GetBool("unset")
-	if request.ConfigSet.Unset {
+	config := &bulkchange.ConfigSet{Key: key}
+	config.Unset, _ = flags.GetBool("unset")
+	if config.Unset {
+		if request.Kind == "facets.set" {
+			return request, fmt.Errorf("--unset is supported only for config.set")
+		}
 		if flags.Changed("value") || flags.Changed("type") {
 			return request, fmt.Errorf("--unset cannot be combined with --value or --type")
 		}
@@ -281,13 +285,23 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 			return request, fmt.Errorf("--value and --type are required unless --unset is given")
 		}
 		value, _ := flags.GetString("value")
-		request.ConfigSet.Value = &value
-		request.ConfigSet.ValueType, _ = flags.GetString("type")
-		switch request.ConfigSet.ValueType {
+		config.Value = &value
+		config.ValueType, _ = flags.GetString("type")
+		switch config.ValueType {
 		case "STRING", "LONG", "DOUBLE", "BOOLEAN", "JSON":
 		default:
 			return request, fmt.Errorf("--type must be STRING, LONG, DOUBLE, BOOLEAN or JSON")
 		}
+	}
+	var intent any = config
+	if request.Kind == "facets.set" {
+		if strings.TrimSpace(*config.Value) == "" {
+			return request, fmt.Errorf("facets.set requires a nonblank --value")
+		}
+		request.FacetsSet = &bulkchange.FacetsSet{Key: key, ValueType: config.ValueType, Value: *config.Value}
+		intent = request.FacetsSet
+	} else {
+		request.ConfigSet = config
 	}
 	path, _ := flags.GetString("devices-file")
 	devices, _ := flags.GetStringArray("device")
@@ -317,7 +331,7 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 	request.Token, _ = flags.GetString("token")
 	if request.Token == "" {
 		tenant, _ := flags.GetString("tenant")
-		request.Token, err = bulkchange.DefaultToken(tenant, raw, request.Kind, request.ConfigSet)
+		request.Token, err = bulkchange.DefaultToken(tenant, raw, request.Kind, intent)
 		if err != nil {
 			return request, err
 		}

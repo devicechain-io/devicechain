@@ -226,7 +226,7 @@ func TestPlanCreateAndControlUseServerDigests(t *testing.T) {
 		return data("change", Change{Token: "chosen", ContractDigest: "server"})
 	})
 	value := "x"
-	request := Request{Token: "chosen", Name: "n", Kind: "config.set", ConfigSet: ConfigSet{Key: "k", Value: &value, ValueType: "STRING"}, DeviceTokens: []string{"d"}}
+	request := Request{Token: "chosen", Name: "n", Kind: "config.set", ConfigSet: &ConfigSet{Key: "k", Value: &value, ValueType: "STRING"}, DeviceTokens: []string{"d"}}
 	plan, err := a.Plan(t.Context(), request)
 	if err != nil || plan.ContractDigest != "server-plan-digest" || plan.Token != "chosen" {
 		t.Fatalf("plan: %+v %v", plan, err)
@@ -339,7 +339,7 @@ func TestUnknownFieldNeverRetriesAMutation(t *testing.T) {
 			})
 			var err error
 			if action == "create" {
-				_, err = a.Create(t.Context(), Request{Token: "t", Name: "n", Kind: "config.set", ConfigSet: ConfigSet{Key: "k", Unset: true}, DeviceTokens: []string{"d"}})
+				_, err = a.Create(t.Context(), Request{Token: "t", Name: "n", Kind: "config.set", ConfigSet: &ConfigSet{Key: "k", Unset: true}, DeviceTokens: []string{"d"}})
 			} else {
 				_, err = a.Control(t.Context(), action, "t", "reviewed", nil)
 			}

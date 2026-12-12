@@ -99,6 +99,10 @@ func TestFleetOperationModelsMatchTheMigration(t *testing.T) {
 	require.NoError(t, schema.NewFleetOperationPurgedLineCountSchema().Migrate(migrated))
 	require.NoError(t, schema.NewFleetSnapshotPlanningSchema().Migrate(migrated))
 	require.NoError(t, schema.NewFleetSnapshotPlanningSchema().Migrate(migrated))
+	// SQLite replaces the table to alter a check. PostgreSQL alters the constraint
+	// in place, so take the line indexes from before SQLite's rebuild.
+	lineIndexes := indexNames(t, migrated, "fleet_operation_lines")
+	require.NoError(t, schema.NewFleetServerAppliedSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(fleetModels...))
 
@@ -110,8 +114,12 @@ func TestFleetOperationModelsMatchTheMigration(t *testing.T) {
 		require.Equal(t, want, got, table)
 		// The migration adds its partial indexes by hand, so the live models (which declare only
 		// tag indexes) must be a subset of what the migration built.
+		migratedIndexes := indexNames(t, migrated, table)
+		if table == "fleet_operation_lines" {
+			migratedIndexes = lineIndexes
+		}
 		for _, name := range indexNames(t, live, table) {
-			require.Contains(t, indexNames(t, migrated, table), name, table)
+			require.Contains(t, migratedIndexes, name, table)
 		}
 		// And the CHECK constraints must be the same, expression for expression.
 		require.Equal(t, checkConstraints(t, migrated, table), checkConstraints(t, live, table), table)

@@ -46,7 +46,7 @@ func TestVocabularies(t *testing.T) {
 			t.Errorf("accepted %s", v)
 		}
 	}
-	for _, v := range []Settlement{SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed} {
+	for _, v := range []Settlement{SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed, SettlementServerApplied} {
 		if !v.Valid() {
 			t.Errorf("invalid %s", v)
 		}
@@ -59,12 +59,12 @@ func TestVocabularies(t *testing.T) {
 }
 func TestLegalLineState(t *testing.T) {
 	ps := []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled, PostingDispatching, PostingUnknown, "", "bad"}
-	ss := []*Settlement{nil, ptr(SettlementConfirmed), ptr(SettlementFailed), ptr(SettlementSuperseded), ptr(SettlementAmbiguous), ptr(SettlementResolvedConfirmed), ptr(SettlementResolvedFailed), ptr(Settlement("")), ptr(Settlement("bad"))}
+	ss := []*Settlement{nil, ptr(SettlementConfirmed), ptr(SettlementFailed), ptr(SettlementSuperseded), ptr(SettlementAmbiguous), ptr(SettlementResolvedConfirmed), ptr(SettlementResolvedFailed), ptr(SettlementServerApplied), ptr(Settlement("")), ptr(Settlement("bad"))}
 	allowed := map[[2]string]bool{}
 	for _, p := range []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled} {
 		allowed[[2]string{string(p), "NULL"}] = true
 	}
-	for _, s := range []string{"CONFIRMED", "FAILED", "SUPERSEDED", "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED"} {
+	for _, s := range []string{"CONFIRMED", "FAILED", "SUPERSEDED", "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED", "SERVER_APPLIED"} {
 		allowed[[2]string{"POSTED", s}] = true
 	}
 	for _, p := range ps {
@@ -104,8 +104,8 @@ func TestLegalTransitions(t *testing.T) {
 			})
 		}
 	}
-	s := []*Settlement{nil, ptr(SettlementConfirmed), ptr(SettlementFailed), ptr(SettlementSuperseded), ptr(SettlementAmbiguous), ptr(SettlementResolvedConfirmed), ptr(SettlementResolvedFailed), ptr(Settlement("")), ptr(Settlement("bad"))}
-	st := map[[2]string]bool{{"NULL", "CONFIRMED"}: true, {"NULL", "FAILED"}: true, {"NULL", "SUPERSEDED"}: true, {"NULL", "AMBIGUOUS"}: true, {"AMBIGUOUS", "CONFIRMED"}: true, {"AMBIGUOUS", "FAILED"}: true, {"AMBIGUOUS", "SUPERSEDED"}: true, {"AMBIGUOUS", "RESOLVED_CONFIRMED"}: true, {"AMBIGUOUS", "RESOLVED_FAILED"}: true}
+	s := []*Settlement{nil, ptr(SettlementConfirmed), ptr(SettlementFailed), ptr(SettlementSuperseded), ptr(SettlementAmbiguous), ptr(SettlementResolvedConfirmed), ptr(SettlementResolvedFailed), ptr(SettlementServerApplied), ptr(Settlement("")), ptr(Settlement("bad"))}
+	st := map[[2]string]bool{{"NULL", "CONFIRMED"}: true, {"NULL", "FAILED"}: true, {"NULL", "SUPERSEDED"}: true, {"NULL", "AMBIGUOUS"}: true, {"NULL", "SERVER_APPLIED"}: true, {"AMBIGUOUS", "CONFIRMED"}: true, {"AMBIGUOUS", "FAILED"}: true, {"AMBIGUOUS", "SUPERSEDED"}: true, {"AMBIGUOUS", "RESOLVED_CONFIRMED"}: true, {"AMBIGUOUS", "RESOLVED_FAILED"}: true}
 	for _, a := range s {
 		for _, b := range s {
 			an, bn := "NULL", "NULL"
@@ -464,7 +464,7 @@ func TestRequiredProtocolIsOneUntilAFeatureNeedsTwo(t *testing.T) {
 }
 
 func TestDrivableRefusesNewerAndNonPositiveProtocols(t *testing.T) {
-	for p, want := range map[DriverProtocol]bool{-1: false, 0: false, 1: true, 2: false, 3: false} {
+	for p, want := range map[DriverProtocol]bool{-1: false, 0: false, 1: true, 2: true, 3: false} {
 		if got := Drivable(p); got != want {
 			t.Fatalf("Drivable(%d) = %v, want %v", p, got, want)
 		}

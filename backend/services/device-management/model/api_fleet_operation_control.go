@@ -476,7 +476,7 @@ func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, re
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
 		"dispatched_at": sql.NullTime{Time: now, Valid: true}}
-	if posted == 0 {
+	if posted == 0 || op.Kind == FleetKindFacetsSet {
 		changes["evidence"] = fleetEvidenceClosedText
 		changes["closed_at"] = sql.NullTime{Time: now, Valid: true}
 	}

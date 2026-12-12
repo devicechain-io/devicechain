@@ -10,7 +10,7 @@ package ledger
 type DriverProtocol int32
 
 // SupportedDriverProtocol is the highest protocol this build's engine can drive.
-const SupportedDriverProtocol DriverProtocol = 1
+const SupportedDriverProtocol DriverProtocol = 2
 
 // ControlClaimsSupported is false until a driver can honor control claims at
 // posting and settlement. Readiness reports the build capability independently

@@ -562,7 +562,7 @@ func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *Fle
 			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchDispatched, "dispatched_at": now}
-		if posted == 0 {
+		if posted == 0 || cur.Kind == FleetKindFacetsSet {
 			changes["evidence"], changes["closed_at"] = fleetEvidenceClosedText, now
 		}
 		return changes, &FleetOperationEvent{Kind: fleetEventDispatched}, nil

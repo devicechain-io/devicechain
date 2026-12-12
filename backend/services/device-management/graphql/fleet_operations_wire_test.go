@@ -146,7 +146,7 @@ func TestBulkChangesAreServed(t *testing.T) {
 	} {
 		require.True(t, got[name], "%s is not served", name)
 	}
-	require.Equal(t, []string{model.FleetKindConfigSet}, ledger.ExecutableKinds(), "device-management registers config.set and nothing else")
+	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, ledger.ExecutableKinds())
 }
 
 func TestPlanAndCreateOverTheWire(t *testing.T) {
@@ -233,6 +233,44 @@ func TestPlanAndCreateOverTheWire(t *testing.T) {
 	require.Nil(t, reads.Lines.Results[1].TargetToken, "a refused input has no token to show")
 	require.Equal(t, "TARGET_NOT_FOUND", *reads.Lines.Results[1].Code)
 	require.Nil(t, reads.Missing)
+}
+
+func TestFacetBulkAcceptsItsOwnArmAndServesTerminalVerdict(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	db := api.RDB.DB(ctx)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.FacetKey{}))
+	_, err := api.SetFacetKey(ctx, &model.FacetKeySetRequest{MemberType: "device", Key: "site", ValueType: "STRING"})
+	require.NoError(t, err)
+	restore := model.OpenFleetActivationForTest(func(*gorm.DB) error { return nil })
+	t.Cleanup(restore)
+	vars := fleetWireRequest("facet", "d1")
+	request := vars["request"].(map[string]any)
+	request["kind"] = model.FleetKindFacetsSet
+	request["facetsSet"] = map[string]any{"key": "site", "value": " north ", "valueType": "STRING"}
+	_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], model.FleetCodeInvalidRequest)
+	delete(request, "configSet")
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Empty(t, errs)
+
+	// Verify the served vocabulary and accounting independently of posting.
+	var operation model.FleetOperation
+	require.NoError(t, db.Where("token = ?", "facet").First(&operation).Error)
+	require.NoError(t, db.Model(&model.FleetOperationLine{}).Where("operation_id = ?", operation.ID).
+		Updates(map[string]any{"posting": "POSTED", "settlement": "SERVER_APPLIED"}).Error)
+	data, errs := execFleet(t, ctx, `{
+		bulkChange(token: "facet") { progress { posted confirmed serverApplied awaitingEvidence } evidenceCapability { reportLog note } }
+		bulkChangeLines(token: "facet", criteria: {pageNumber: 1, pageSize: 10, settlement: "SERVER_APPLIED"}) {
+			results { settlement postedRevision settleBy }
+		}
+	}`, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{
+		"bulkChange": {"progress": {"posted":1,"confirmed":0,"serverApplied":1,"awaitingEvidence":0},
+			"evidenceCapability": {"reportLog":false,"note":"The platform records the committed facet write as SERVER_APPLIED. This verdict requires no device report."}},
+		"bulkChangeLines": {"results":[{"settlement":"SERVER_APPLIED","postedRevision":null,"settleBy":null}]}
+	}`, string(data))
 }
 
 // TestBulkChangeAuthorizationMatrix also carries a recorded consequence: every operation's contract
@@ -498,9 +536,9 @@ func TestStoppingNeedsOnlyDeviceWriteButStartingAndResumingNeedFleetOperate(t *t
 	require.Equal(t, int64(2), n)
 }
 
-func TestBulkChangeNewKindsAreDormantOnServedPaths(t *testing.T) {
+func TestUnsupportedBulkChangeKindsAreDormantOnServedPaths(t *testing.T) {
 	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate))
-	for _, kind := range []string{"facets.set", "devices.setEnabled", "groups.membership"} {
+	for _, kind := range []string{"devices.setEnabled", "groups.membership"} {
 		vars := fleetWireRequest(kind, "d1")
 		vars["request"].(map[string]any)["kind"] = kind
 		for _, query := range []string{fleetWirePlan, fleetWireCreate} {
