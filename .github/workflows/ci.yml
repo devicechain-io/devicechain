@@ -572,6 +572,9 @@ jobs:
       - name: release-signature verifier self-test
         run: hack/verify-release-signatures.sh --self-test
 
+      - name: Stamped CLI packaging and handoff self-test
+        run: bash hack/release-cli-candidate.sh --self-test
+
       # The govulncheck wrapper decides which findings are allowed to pass. Its
       # allowlist is the one place in CI where a known vulnerability is waved
       # through on purpose, so proving the checker can still fail — on an
