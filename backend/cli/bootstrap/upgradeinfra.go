@@ -1696,6 +1696,9 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 	// then fails, or an output read that fails after it, would leave the next (flagless) run
 	// deriving the value the operator had just replaced. The plan has been judged by now, so a
 	// refused one never gets here.
+	if err := stillHoldsTheCluster(ctx, st, "recording the event store tuning"); err != nil {
+		return err
+	}
 	if err := writeEventStoreVarFile(p.rootdir, st); err != nil {
 		return err
 	}

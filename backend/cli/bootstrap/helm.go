@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1368,6 +1369,10 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
 	// A failed release after this run re-passworded an area's login still restarts that area's pods
 	// onto the new password (restartAreasOnNewLogins).
+	// 🔴 THE RESTART PATCHES DEPLOYMENTS: a lock lost during the release stops them, keeping both errors.
+	if ferr := stillHoldsTheCluster(ctx, st, "restarting areas on their new database logins"); ferr != nil {
+		return errors.Join(releaseErr, ferr)
+	}
 	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
 	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
 	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},

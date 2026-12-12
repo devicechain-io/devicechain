@@ -125,6 +125,14 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		if tenant.PurgeState.Deleted() || !tenant.Enabled {
 			return admin.ErrInvalidInvitation
 		}
+		// 🔴 THE IDENTITY IS LOCKED BEFORE IT IS READ. The invitation lock serializes only
+		// redemptions of THIS code. Two tenants' codes for one new address, or an operator
+		// granting a system role, would otherwise each read the identity as never used and
+		// the last to write would set a password the other's decision never saw. Every
+		// writer that decides on whether the identity was used takes this lock too.
+		if err := tx.LockIdentity(ctx, mem.IdentityID); err != nil {
+			return err
+		}
 		id, err := tx.IdentityByID(ctx, mem.IdentityID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return admin.ErrInvalidInvitation

@@ -124,6 +124,10 @@ func applyClusterPrereqs(ctx context.Context, st *State, uid string, vars []stri
 	// chart can leave one of its two Certificates un-issued, which stalls the very
 	// release this apply is waiting on — see withBarmanCertHealer.
 	healed := barmanHealingApplier{tf: tf, kubeContext: st.KubeContext, namespace: cnpgNamespaceOf(rootdir)}
+	// 🔴 THE FIRST APPLY IS FENCED TOO, after the initialization and planning above it.
+	if err := stillHoldsTheCluster(ctx, st, "applying the cluster prerequisites"); err != nil {
+		return InstallOutputs{}, err
+	}
 	if err := applyWithCNPGAdmissionRetry(ctx, healed, opts, "tofu apply (cluster prerequisites)", func(ctx context.Context) error {
 		if err := waitForCNPGAdmission(ctx, st.KubeContext, cnpgAdmissionTimeout); err != nil {
 			return err
