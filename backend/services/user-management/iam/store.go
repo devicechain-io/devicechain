@@ -251,18 +251,29 @@ func (s *Store) SetPasswordHash(ctx context.Context, id *Identity, hash string) 
 	return nil
 }
 
+// ErrInvitedPasswordUnavailable means the identity no longer has an empty password slot.
+var ErrInvitedPasswordUnavailable = errors.New("the invitation can no longer set this identity's password")
+
 // SetInvitedPasswordHash sets the password of an identity redeeming an invitation code: the
 // hash, a fresh session epoch, PasswordFromInvitation, and the vouch of the accepting
 // membership alone. The password then admits a password sign-in only to that tenant until
 // another tenant vouches for it (AdmitInvitedPassword) or the operator sets a password.
+// During a rolling upgrade, this predicate protects a new redemption when an old writer
+// commits a password first. The reverse order and old membership writers still depend on
+// the rollout completing so every writer takes the identity lock.
 func (s *Store) SetInvitedPasswordHash(ctx context.Context, id *Identity, mem *Membership, hash string) error {
 	epoch := NewSessionEpoch()
-	if err := s.sys(ctx).Model(id).Updates(map[string]any{
+	var row Identity
+	res := s.sys(ctx).Model(&row).Where("id = ?", id.ID).Where("password_hash = ?", "").Updates(map[string]any{
 		"password_hash":            hash,
 		"session_epoch":            epoch,
 		"password_from_invitation": true,
-	}).Error; err != nil {
-		return err
+	})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrInvitedPasswordUnavailable
 	}
 	if err := s.AdmitInvitedPassword(ctx, mem); err != nil {
 		return err
@@ -270,6 +281,7 @@ func (s *Store) SetInvitedPasswordHash(ctx context.Context, id *Identity, mem *M
 	id.PasswordHash = hash
 	id.SessionEpoch = epoch
 	id.PasswordFromInvitation = true
+	id.UpdatedAt = row.UpdatedAt
 	return nil
 }
 

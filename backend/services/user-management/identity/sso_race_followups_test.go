@@ -106,6 +106,38 @@ func TestDeletingAConnectionAnotherDeleteRemovedIsIdempotent(t *testing.T) {
 	require.False(t, deleted)
 }
 
+func TestClearPasswordRechecksSystemRolesAfterLocking(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.linkedPat(t)
+	_, err := e.admin.SetPassword(ctx, linkedEmail, "pw-pat")
+	require.NoError(t, err)
+	before, err := e.store.IdentityByEmail(ctx, linkedEmail)
+	require.NoError(t, err)
+
+	// Grant a system role after the initial identity lookup has loaded its associations.
+	// The tenant connection can no longer be the identity's only way in.
+	const callback = "test:grant-before-clear-password-lock"
+	var granted bool
+	require.NoError(t, e.db().Callback().Query().After("gorm:after_query").Register(callback, func(q *gorm.DB) {
+		if q.Statement.Table == "iam_identities" && !granted {
+			granted = true
+			e.grantSuperuser(t, linkedEmail)
+		}
+	}))
+	t.Cleanup(func() { _ = e.db().Callback().Query().Remove(callback) })
+
+	cleared, err := e.m.ClearPassword(ctx, linkedEmail)
+	require.True(t, granted)
+	require.ErrorIs(t, err, ErrClearPasswordNoOtherWayIn)
+	require.Nil(t, cleared)
+	after, err := e.store.IdentityByID(ctx, before.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, after.SystemRoles)
+	require.Equal(t, before.PasswordHash, after.PasswordHash)
+	require.Equal(t, before.SessionEpoch, after.SessionEpoch)
+}
+
 // A confirmation whose sign-in a rotation ended is neither charged for a wrong code nor able to
 // activate with a right one. A rotation that commits before the confirmation takes the identity
 // row (which it holds from first to last, ahead of the factor) is seen there; the

@@ -200,7 +200,11 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 			// tenant: another tenant that later attaches a membership to the same address
 			// (inviting it, enabling it by hand, an operator adding it) is not entered with
 			// it unless that tenant vouches for it too.
-			if err := tx.SetInvitedPasswordHash(ctx, id, mem, string(hash)); err != nil {
+			err = tx.SetInvitedPasswordHash(ctx, id, mem, string(hash))
+			if errors.Is(err, iam.ErrInvitedPasswordUnavailable) {
+				return admin.ErrInvalidInvitation
+			}
+			if err != nil {
 				return err
 			}
 		}

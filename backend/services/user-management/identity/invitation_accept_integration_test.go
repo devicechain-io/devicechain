@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,10 +25,38 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// The old-pod controls remove both the row locks and the new password predicate.
+// The latter alone now prevents duplicate password writes even without the locks.
+func useOldInvitationPasswordWrite(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	const callback = "test:old-invitation-password-write"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "iam_identities" {
+			return
+		}
+		where, ok := tx.Statement.Clauses["WHERE"].Expression.(clause.Where)
+		if !ok {
+			return
+		}
+		where.Exprs = slices.DeleteFunc(where.Exprs, func(expr clause.Expression) bool {
+			predicate, ok := expr.(clause.Expr)
+			return ok && predicate.SQL == "password_hash = ?"
+		})
+		delete(tx.Statement.Clauses, "WHERE")
+		if len(where.Exprs) > 0 {
+			tx.Statement.AddClause(where)
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+}
+
 func TestPostgresInvitationIsRedeemedOnceConcurrently(t *testing.T) {
 	for _, unlocked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("without_invitation_lock=%t", unlocked), func(t *testing.T) {
 			e := newMfaPgEnv(t)
+			if unlocked {
+				useOldInvitationPasswordWrite(t, e.db)
+			}
 			s := admin.NewService(e.store, 0, 0, nil)
 			s.SetViewerBaseline(ViewerAuthorities())
 			require.NoError(t, e.store.CreateRole(context.Background(), &iam.Role{Scope: iam.ScopeTenant, Token: iam.TenantAdminRoleToken, Authorities: []string{"*"}}))
@@ -142,6 +171,9 @@ func TestPostgresTwoTenantsCannotBothSetTheNewPersonsPassword(t *testing.T) {
 		t.Run(fmt.Sprintf("without_identity_lock=%t", unlocked), func(t *testing.T) {
 			e := newMfaPgEnv(t)
 			_, codeA, codeB := inviteTwoTenants(t, e, "new@example.com")
+			if unlocked {
+				useOldInvitationPasswordWrite(t, e.db)
+			}
 			release := concurrencytest.Park(t, e.db, true, func(tx *gorm.DB) bool { return tx.Statement.Table == "iam_identities" })
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
