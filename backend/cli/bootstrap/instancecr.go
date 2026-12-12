@@ -730,7 +730,14 @@ func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, o
 	}
 	inst := existing.DeepCopy()
 	if !removeFinalizer(inst) && inst.DeletionTimestamp == nil {
-		return false, nil
+		// 🔴 NO FINALIZER IS NOT "ALREADY RELEASED". A run that lost the lock (or died)
+		// between the finalizer patch and the delete leaves exactly this: a live declaration,
+		// still reading Destroying, that refuses every later bootstrap. Delete it; the
+		// UID precondition still keeps the delete to the object that was read.
+		if err := deleteReadDeclaration(ctx, dyn, id, existing, confirm); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	// 🔴 A PATCH OF THE FINALIZERS ALONE, NOT AN UPDATE OF THE WHOLE OBJECT. This is the escape
 	// hatch for a cluster whose operator is gone or moved, which is exactly when the declaration
@@ -757,17 +764,26 @@ func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, o
 	// nothing a reader can see. The UID precondition keeps the delete to the object
 	// that was read: a declaration recreated under the same name in between is not it.
 	if inst.DeletionTimestamp == nil {
-		if err := confirm(ctx); err != nil {
+		if err := deleteReadDeclaration(ctx, dyn, id, existing, confirm); err != nil {
 			return false, err
-		}
-		uid := existing.UID
-		if err := dyn.Resource(instanceGVR).Delete(ctx, id, metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{UID: &uid},
-		}); err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("deleting the declaration for instance %q: %w", id, err)
 		}
 	}
 	return true, nil
+}
+
+// deleteReadDeclaration deletes the declaration that was read, and only that one.
+func deleteReadDeclaration(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
+	confirm func(context.Context) error) error {
+	if err := confirm(ctx); err != nil {
+		return err
+	}
+	uid := existing.UID
+	if err := dyn.Resource(instanceGVR).Delete(ctx, id, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("deleting the declaration for instance %q: %w", id, err)
+	}
+	return nil
 }
 
 // finalizerPatch is the merge patch that sets the finalizer list to exactly finalizers, guarded

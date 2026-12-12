@@ -167,6 +167,40 @@ func TestDestroyFencesNamespaceAndFinalizerWrites(t *testing.T) {
 	}
 }
 
+// A takeover between the finalizer patch and the delete leaves a live declaration with no
+// finalizer, still reading Destroying. The retried destroy deletes it rather than reporting
+// it released with nothing done.
+func TestARetriedDestroyDeletesTheDeclarationItUnfinalized(t *testing.T) {
+	st, steal := heldState(t, &State{})
+	obj := declaredInstance(t, "prod", nil)
+	obj.SetUID("original")
+	dyn := declarationClient(obj)
+	target := destroyTarget{dyn, readBack(t, dyn, "prod")}
+	dyn.PrependReactor("patch", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		steal()
+		return false, nil, nil
+	})
+	var first error
+	endDestroy(t.Context(), st.Claim, target, "prod", true, &first)
+	if !errors.Is(first, ErrClaimLost) || countVerb(dyn, "delete") != 0 {
+		t.Fatalf("interrupted run: result %v, actions %v", first, dyn.Actions())
+	}
+	left := readBack(t, dyn, "prod")
+	if left == nil || len(left.Finalizers) != 0 {
+		t.Fatalf("the interrupted run should leave the declaration unfinalized, got %+v", left)
+	}
+
+	retry, _ := heldState(t, &State{})
+	var second error
+	endDestroy(t.Context(), retry.Claim, destroyTarget{dyn, left}, "prod", true, &second)
+	if second != nil || countVerb(dyn, "delete") != 1 {
+		t.Fatalf("retry: result %v, actions %v", second, dyn.Actions())
+	}
+	if gone := readBack(t, dyn, "prod"); gone != nil {
+		t.Fatalf("the declaration is still there after the retried destroy: %+v", gone)
+	}
+}
+
 func TestTerminalStampRejectsDifferentOrDeletingInstance(t *testing.T) {
 	for _, change := range []string{"already replaced", "replaced", "deleting"} {
 		t.Run(change, func(t *testing.T) {
@@ -306,6 +340,47 @@ func TestLoginWritesReconfirmAfterReadsAndBetweenStatements(t *testing.T) {
 				t.Fatalf("statements %v, err %v", q.writes(), err)
 			}
 		})
+	}
+}
+
+// A run that loses the lock right after CREATE DATABASE still takes PUBLIC's access away
+// from the database it made, and then stops at its next fenced write.
+func TestALockLostAfterCreateDatabaseStillRevokesPublic(t *testing.T) {
+	st, steal := heldState(t, &State{
+		Instance: "prod", EnabledAreas: []string{"user-management"},
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}},
+	})
+	q := newDropScript(t).main
+	reads := q.reads
+	q.reads = func(sql string) (scriptedRow, bool) {
+		switch {
+		case sql == grantedLimitsSQL:
+			return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
+		case sql == instanceDatabaseOwnerSQL:
+			return scriptedRow{err: pgx.ErrNoRows}, true
+		case strings.HasPrefix(sql, "select has_database_privilege('public'"):
+			return scriptedRow{vals: []any{false}}, true
+		}
+		return reads(sql)
+	}
+	q.execErr = func(sql string) error {
+		if strings.HasPrefix(sql, "CREATE DATABASE ") {
+			steal()
+		}
+		return nil
+	}
+	err := ensureInstanceDatabaseAndAreaLoginsFenced(t.Context(), q, "prod", "pw",
+		connectionAdmission{Limit: 5, Budget: 600}, nil, lockFence(st, "writing credentials"))
+	writes := q.writes()
+	if !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v, statements %v", err, writes)
+	}
+	at := slices.IndexFunc(writes, func(s string) bool { return strings.HasPrefix(s, "CREATE DATABASE ") })
+	if at < 0 || !slices.Equal(writes[at+1:], []string{
+		`SET ROLE "prod"`, `REVOKE CONNECT, TEMPORARY ON DATABASE "prod" FROM PUBLIC`, "RESET ROLE",
+		"select pg_advisory_unlock($1)",
+	}) {
+		t.Fatalf("statements after the create: %v", writes)
 	}
 }
 

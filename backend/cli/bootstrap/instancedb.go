@@ -192,6 +192,8 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 		return err
 	}
 	defer unlock()
+	// closing is the unfenced session, for the one write that only takes access away.
+	closing := q
 	q = fencedLoginSession{q, confirm}
 	if err := admitInstance(ctx, q, instance, admitted(admit, limitsOf(areas))); err != nil {
 		return err
@@ -263,15 +265,24 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 	// 🔴 AS THE OWNER. REVOKE by anyone else who holds no grant option is not an error —
 	// it is a WARNING that nothing was revoked, and PUBLIC keeps CONNECT. So the revoke
 	// runs as the login, and the result is then read back rather than assumed.
-	if _, err := q.Exec(ctx, "SET ROLE "+ident); err != nil {
+	//
+	// 🔴 NOT FENCED. A run that lost the lock after CREATE DATABASE must still close the
+	// database it opened: fenced, the REVOKE was the write refused, and every login on the
+	// store could connect until some later run got this far. Taking PUBLIC's access away is
+	// what any holder wants and cannot undo a successor's work; the next fenced statement
+	// still stops this run.
+	if _, err := closing.Exec(ctx, "SET ROLE "+ident); err != nil {
 		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 	}
-	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
-	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
+	_, revokeErr := closing.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
+	if _, err := closing.Exec(ctx, "RESET ROLE"); err != nil {
 		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	if revokeErr != nil {
 		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
+	}
+	if err := confirm(ctx); err != nil {
+		return err
 	}
 	var publicCanConnect bool
 	if err := q.QueryRow(ctx,
