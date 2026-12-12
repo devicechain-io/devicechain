@@ -74,6 +74,9 @@ func TestValidateRefusesBelowFloorsAndUnknowns(t *testing.T) {
 		{"exponent decimal", intentTerms, func(x *Terms) { x.Bounds.Values["brightness"] = ValueBound{Max: str("1e3")} }, CodeInvalidEnvelope},
 		{"fraction decimal", intentTerms, func(x *Terms) { x.Bounds.Values["brightness"] = ValueBound{Max: str("1/3")} }, CodeInvalidEnvelope},
 		{"expiry before request", stepTerms, func(x *Terms) { x.Expiry.ExpiresAt = t0 }, CodeInvalidEnvelope},
+		{"single target with members", stepTerms, func(x *Terms) {
+			x.Scope.Target.Members = []string{x.Scope.Target.Ref}
+		}, CodeInvalidEnvelope},
 		{"member count disagrees", intentTerms, func(x *Terms) { x.Scope.Target.Members = []string{"d1"} }, CodeInvalidEnvelope},
 		{"duplicate condition", stepTerms, func(x *Terms) { x.Conditions = append(x.Conditions, x.Conditions[0]) }, CodeInvalidEnvelope},
 		{"condition without an evidence age", stepTerms, func(x *Terms) { x.Conditions[0].MaxAgeSeconds = 0 }, CodeInvalidEnvelope},
