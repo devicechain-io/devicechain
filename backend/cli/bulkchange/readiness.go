@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 type Client interface {
@@ -68,9 +69,13 @@ func runReadiness(ctx context.Context, client Client, endpoint string, w io.Writ
 	if ready.DriverProtocol == nil || *ready.DriverProtocol <= 0 {
 		ready.DriverProtocol, ready.KindAvailability = nil, nil
 	} else {
+		// A kind is reported available only when every fact the server answered agrees: the
+		// served contract derives it from the same capability as executableKinds, enforcement
+		// and the orphan count, so a contradictory answer is read as unavailable.
+		tenantReady := ready.Enforcement == "ENFORCED" && ready.OrphanedAttributeRows != nil && *ready.OrphanedAttributeRows == 0
 		for i, kind := range ready.KindAvailability {
-			ready.KindAvailability[i].Available = kind.Available && kind.RequiredDriverProtocol > 0 &&
-				kind.RequiredDriverProtocol <= *ready.DriverProtocol
+			ready.KindAvailability[i].Available = kind.Available && tenantReady && slices.Contains(ready.ExecutableKinds, kind.Kind) &&
+				kind.RequiredDriverProtocol > 0 && kind.RequiredDriverProtocol <= *ready.DriverProtocol
 		}
 	}
 	if asJSON {

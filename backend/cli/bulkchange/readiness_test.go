@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,7 @@ func TestReadinessOldResponderAfterSuccessfulDiscovery(t *testing.T) {
 	zero, driver := 0, 2
 	old := Readiness{ProtocolVersion: 1, Enforcement: "ENFORCED", ExecutableKinds: []string{"config.set"}, OrphanedAttributeRows: &zero}
 	newer := old
+	newer.ExecutableKinds = []string{"config.set", "facets.set"}
 	newer.DriverProtocol = &driver
 	newer.KindAvailability = []KindAvailability{{Kind: "facets.set", RequiredDriverProtocol: 2, Available: true}}
 
@@ -150,5 +152,42 @@ func TestReadinessOldResponderAfterSuccessfulDiscovery(t *testing.T) {
 	}
 	if _, err := a.Get(t.Context(), "absent"); err == nil || err.Error() != "bulk change token not found" {
 		t.Fatalf("a successful null token lookup must remain distinct from unavailable kind discovery: %v", err)
+	}
+}
+
+// A kind the server reports available is kept available only when the answer's other facts
+// agree with it; a contradictory answer reads as unavailable.
+func TestReadinessContradictoryKindAvailabilityIsUnavailable(t *testing.T) {
+	zero, many, driver := 0, 3, 2
+	agreeing := Readiness{ProtocolVersion: 1, Enforcement: "ENFORCED", ExecutableKinds: []string{"config.set", "facets.set"},
+		OrphanedAttributeRows: &zero, DriverProtocol: &driver,
+		KindAvailability: []KindAvailability{{Kind: "facets.set", RequiredDriverProtocol: 2, Available: true}}}
+	for name, edit := range map[string]func(*Readiness){
+		"agreeing":         func(*Readiness) {},
+		"not executable":   func(r *Readiness) { r.ExecutableKinds = []string{"config.set"} },
+		"not enforced":     func(r *Readiness) { r.Enforcement = "AUDIT" },
+		"orphans":          func(r *Readiness) { r.OrphanedAttributeRows = &many },
+		"orphans unknown":  func(r *Readiness) { r.OrphanedAttributeRows = nil },
+		"protocol too low": func(r *Readiness) { one := 1; r.DriverProtocol = &one },
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := agreeing
+			answer.ExecutableKinds = slices.Clone(agreeing.ExecutableKinds)
+			answer.KindAvailability = slices.Clone(agreeing.KindAvailability)
+			edit(&answer)
+			a := testAPI(t, bulkChangeTestSDL(t), func(query string, _ map[string]any) any {
+				return data("fleetOperationReadiness", answer)
+			})
+			var out bytes.Buffer
+			_ = RunReadiness(t.Context(), a.Client, a.Endpoint, &out, true)
+			var got Readiness
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("%v: %s", err, &out)
+			}
+			want := name == "agreeing"
+			if len(got.KindAvailability) != 1 || got.KindAvailability[0].Available != want {
+				t.Fatalf("facets.set available = %v, want %v: %s", got.KindAvailability, want, &out)
+			}
+		})
 	}
 }
