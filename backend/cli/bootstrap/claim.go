@@ -524,6 +524,20 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 		c.setLost(stale)
 		return stale
 	}
+	// 🔴 THE MONOTONIC CLOCK DOES NOT ALWAYS COUNT A SLEEP. time.Since reads the process's
+	// monotonic clock, which on some platforms stops while the machine is suspended, so a run
+	// that slept through several lease durations can still look freshly renewed to staleness
+	// above while a second operator has long since reclaimed the Lease. The Lease's own
+	// renewTime was written by THIS run, on THIS machine's wall clock (the holder matched
+	// above), so reading it back against this machine's wall clock compares one clock with
+	// itself, which the cross-machine rule at the top of this file does not forbid.
+	if rt := cur.Spec.RenewTime; rt != nil && time.Now().Round(0).Sub(rt.Time) > claimLeaseDuration {
+		lost := fmt.Errorf("%w: the cluster lock was last renewed %s ago by this machine's own clock, "+
+			"so another operator may already have reclaimed it", ErrClaimLost,
+			time.Now().Round(0).Sub(rt.Time).Round(time.Second))
+		c.setLost(lost)
+		return lost
+	}
 	return nil
 }
 
