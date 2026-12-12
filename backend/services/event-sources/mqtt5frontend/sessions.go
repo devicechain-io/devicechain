@@ -68,6 +68,8 @@ func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
 	s.mu.Lock()
 	s.member = member
 	s.brokerKicks = kicks
+	s.controlDenials = denied
+	s.controlConfirmed.Store(reconnects)
 	s.mu.Unlock()
 	s.watchBrokerConnection()
 	return directed, nil
@@ -115,6 +117,32 @@ func (s *Server) confirmControlPermissions(reconnects uint64, denied <-chan erro
 	if s.controlDenied.Load() {
 		return nats.ErrPermissionViolation
 	}
+	return nil
+}
+
+// reconfirmControlPermissions confirms both control grants again after every reconnect, before
+// a renewal may restore the serving lease. nats.go resends both SUBs when it reconnects, and a
+// broker that now refuses one answers with an -ERR whose callback is queued asynchronously:
+// the lease, dropped on the disconnect, must not come back (and admit devices) while that
+// denial is still in the queue. A device-management pod that predates the Preview revokes
+// through the broker kick alone, so a session admitted in that window could outlive its
+// revocation. The flush is the same round trip the startup SUBs end with: the broker answers
+// the resent SUBs before the PONG, so after it either nc.err holds the refusal or none came.
+func (s *Server) reconfirmControlPermissions() error {
+	reconnects := s.nc.Stats().Reconnects
+	if s.controlConfirmed.Load() == reconnects {
+		return nil
+	}
+	if err := s.nc.FlushTimeout(messaging.SubscribeConfirmTimeout); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	denied := s.controlDenials
+	s.mu.Unlock()
+	if err := s.confirmControlPermissions(reconnects, denied); err != nil {
+		return err
+	}
+	s.controlConfirmed.Store(reconnects)
 	return nil
 }
 
@@ -199,6 +227,9 @@ func (s *Server) renewMembership(ctx context.Context) error {
 	}
 	if s.member == "" {
 		return errors.New("MQTT 5 session control has not started")
+	}
+	if err := s.reconfirmControlPermissions(); err != nil {
+		return err
 	}
 	stream := messaging.KvStreamName(messaging.LockBucketName(s.cfg.Instance))
 	info, err := s.js.StreamInfo(stream, nats.Context(ctx))
@@ -357,6 +388,11 @@ func (s *Server) setServingLease(until time.Time) error {
 	if s.controlDenied.Load() {
 		s.mu.Unlock()
 		return nats.ErrPermissionViolation
+	}
+	// A reconnect during the renewal resends both SUBs, which have not been confirmed.
+	if s.controlDenials != nil && s.nc.Stats().Reconnects != s.controlConfirmed.Load() {
+		s.mu.Unlock()
+		return nats.ErrDisconnected
 	}
 	if s.closed || !time.Now().Before(until) {
 		s.mu.Unlock()

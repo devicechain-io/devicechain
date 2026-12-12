@@ -87,6 +87,12 @@ type Server struct {
 
 	Stats Stats
 
+	// controlDenials receives the latched control-subscription denial; controlConfirmed is the
+	// connection's reconnect count at which both control grants were last confirmed. Both are
+	// set by ServeSessionControl, under mu, before any renewal can succeed.
+	controlDenials   <-chan error
+	controlConfirmed atomic.Uint64
+
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
