@@ -203,6 +203,8 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return err
 	}
 	defer closePreview()
+	// ServeSessionControl chains this handler before subscribing. Installing it
+	// afterwards would replace the listener's permission checks.
 	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrSlowConsumer) {
 			srv.Stats.DownlinkSlowConsumer.Add(1)
