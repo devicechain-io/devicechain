@@ -116,7 +116,7 @@ func (r *OperationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	var instance *api.Instance
 	if operation.Spec.Action != api.ActionInstall && verification.Ready && enrollment.Status.ObservedGeneration == enrollment.Generation {
 		instance = &api.Instance{}
-		if err := r.Get(ctx, client.ObjectKey{Name: operation.Spec.Instance}, instance); err != nil {
+		if err := r.Reader.Get(ctx, client.ObjectKey{Name: operation.Spec.Instance}, instance); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, err
 			}
