@@ -400,7 +400,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// manager that consumes them.
 			buildMetrics()
 			ReceiptStore = model.NewDispatchReceipts(RdbManager)
-			Receipts = usagereceipt.NewBatcher(ReceiptStore, DispatchMetrics.RecordReceiptsLost, "connector dispatch")
+			Receipts = usagereceipt.NewMeteredBatcher(ReceiptStore, Microservice,
+				"connector_usage_receipts_lost_by_tenant_total", "connector dispatch", DispatchMetrics.RecordReceiptsLost)
 			return nil
 		},
 		// The secret store, the rate limiter and the Api must already exist when this runs,
