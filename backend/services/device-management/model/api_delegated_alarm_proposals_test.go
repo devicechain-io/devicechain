@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -594,4 +597,106 @@ func TestDelegatedAlarmReceiptReadsRequireAlarmRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, whole.Terms.Targets, 1)
 	require.Equal(t, submitted.Digest, whole.Digest)
+}
+
+func TestDelegatedAlarmReceiptReadsWithholdChangedSourceDevices(t *testing.T) {
+	for _, name := range []string{"same-token replacement", "renamed device"} {
+		t.Run(name, func(t *testing.T) {
+			r := newDelegatedAlarmRig(t)
+			req := r.req
+			req.Rationale = "planned outage on pump"
+			submitted := r.submit(t, req, "pump-outage")
+			original := r.preview(t, req).Terms.Targets[0]
+			db := r.api.RDB.DB(r.operator)
+			deviceID, deviceToken := original.DeviceID, original.DeviceToken
+			if name == "same-token replacement" {
+				require.NoError(t, db.Unscoped().Delete(&Device{}, deviceID).Error)
+				deviceID = seedAnchorDevice(t, r.api, r.operator, r.alarm.TenantId, deviceToken)
+				require.NotEqual(t, original.DeviceID, deviceID)
+				seedEdge(t, r.api, r.operator, r.alarm.TenantId, "replacement-edge", deviceID, r.relType, "customer", "acme")
+				require.NoError(t, db.Model(&Alarm{}).Where("id = ?", original.AlarmID).Update("originator_id", deviceID).Error)
+			} else {
+				deviceToken = "renamed-pump"
+				require.NoError(t, db.Model(&Device{}).Where("id = ?", deviceID).Update("token", deviceToken).Error)
+			}
+
+			// A fresh preview still sees the same alarm row for Acme, with only the source identity changed.
+			current := r.preview(t, req).Terms.Targets
+			want := original
+			want.DeviceID, want.DeviceToken = deviceID, deviceToken
+			require.Equal(t, []delegatedAlarmTarget{want}, current)
+
+			byToken, err := r.api.DelegatedAlarmProposalByToken(r.ctx, req.Customer, submitted.Token)
+			require.NoError(t, err)
+			require.NotNil(t, byToken)
+			rows, page, err := r.api.ListDelegatedAlarmProposals(r.ctx, req.Customer, rdb.Pagination{PageNumber: 1, PageSize: 10})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, page.TotalRecords)
+			require.Equal(t, []DelegatedAlarmReceipt{*byToken}, rows)
+			require.Equal(t, submitted.Token, byToken.Token)
+			require.True(t, byToken.TargetsWithheld)
+			require.Empty(t, byToken.Terms.Targets)
+			require.Empty(t, byToken.Terms.Rationale)
+			require.Empty(t, byToken.Digest)
+			require.Empty(t, byToken.RequestId)
+		})
+	}
+}
+
+func TestDelegatedAlarmReceiptReadsRejectWrongStoredProtocol(t *testing.T) {
+	r := newDelegatedAlarmRig(t)
+	submitted := r.submit(t, r.req, "wrong-protocol")
+	var terms delegatedAlarmTerms
+	require.NoError(t, json.Unmarshal(submitted.Terms, &terms))
+	terms.Protocol = "another-protocol"
+	encoded, err := json.Marshal(terms)
+	require.NoError(t, err)
+	ledger := r.api.RDB.DB(r.operator).Model(submitted)
+	require.NoError(t, ledger.Update("terms", string(encoded)).Error)
+
+	want := "delegated ACK receipt " + submitted.Token + ": stored terms do not match the ledger row"
+	byToken, err := r.api.DelegatedAlarmProposalByToken(r.ctx, r.req.Customer, submitted.Token)
+	require.EqualError(t, err, want)
+	require.Nil(t, byToken)
+	rows, page, err := r.api.ListDelegatedAlarmProposals(r.ctx, r.req.Customer, rdb.Pagination{PageNumber: 1, PageSize: 10})
+	require.EqualError(t, err, want)
+	require.Nil(t, rows)
+	require.Empty(t, page)
+}
+
+type delegatedAlarmSnapshotPool struct {
+	gorm.ConnPool
+	options []sql.TxOptions
+}
+
+func (p *delegatedAlarmSnapshotPool) BeginTx(_ context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	var opts sql.TxOptions
+	if options != nil {
+		opts = *options
+	}
+	p.options = append(p.options, opts)
+	return &delegatedAlarmSnapshotTx{}, nil
+}
+
+type delegatedAlarmSnapshotTx struct{ gorm.ConnPool }
+
+func (*delegatedAlarmSnapshotTx) Commit() error   { return nil }
+func (*delegatedAlarmSnapshotTx) Rollback() error { return nil }
+
+// The offline gate checks the transaction sent to the PostgreSQL driver. The integration
+// test checks which ownership a concurrent commit makes visible on the server.
+func TestDelegatedAlarmSnapshotOpensReadOnlyRepeatableReadInsideLedgerTx(t *testing.T) {
+	pool := &delegatedAlarmSnapshotPool{}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(t.Context(), "tenant")
+	err = api.RDB.DB(ctx).Transaction(func(ledger *gorm.DB) error {
+		return api.delegatedAlarmSnapshot(ctx, ledger, func(snapshot *gorm.DB) error {
+			require.NotSame(t, ledger.Statement.ConnPool, snapshot.Statement.ConnPool, "visibility reused the ledger transaction")
+			return nil
+		})
+	})
+	require.NoError(t, err)
+	require.Equal(t, []sql.TxOptions{{}, {Isolation: sql.LevelRepeatableRead, ReadOnly: true}}, pool.options)
 }
