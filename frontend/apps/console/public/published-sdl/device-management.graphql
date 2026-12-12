@@ -10899,7 +10899,7 @@ enum BulkChangeLineSettlement {
   RESOLVED_CONFIRMED
   """Preview. A person resolved an ambiguous line as failed."""
   RESOLVED_FAILED
-  """Preview. The server committed a facet write."""
+  """Preview. The server committed a facet or device enabled-state change."""
   SERVER_APPLIED
 }
 
@@ -10992,7 +10992,7 @@ type BulkChangeProgress {
   cancelled: Int!
   """Preview. Applied lines the device confirmed."""
   confirmed: Int!
-  """Preview. Lines whose facet write the server committed."""
+  """Preview. Lines whose facet or device enabled-state change the server committed."""
   serverApplied: Int!
   """Preview. Applied lines the device rejected."""
   failed: Int!
@@ -11216,18 +11216,26 @@ input BulkChangeFacetsSetInput {
   value: String!
 }
 
+"""Preview. Enable or disable the targeted devices."""
+input BulkChangeDevicesSetEnabledInput {
+  """Preview. True to enable each device, false to disable it."""
+  enabled: Boolean!
+}
+
 """Preview. A request to plan or create a bulk change."""
 input BulkChangeCreateRequest {
   """Preview. Identifier for the operation, unique within the tenant."""
   token: String!
   """Preview. Name shown to people."""
   name: String!
-  """Preview. The kind of operation, config.set or facets.set."""
+  """Preview. The kind of operation, config.set, facets.set or devices.setEnabled."""
   kind: String!
   """Preview. The change, for kind config.set."""
   configSet: BulkChangeConfigSetInput
   """Preview. The intent for kind facets.set."""
   facetsSet: BulkChangeFacetsSetInput
+  """Preview. The intent for kind devices.setEnabled."""
+  devicesSetEnabled: BulkChangeDevicesSetEnabledInput
   """Preview. Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
   """Preview. The limits to run under."""

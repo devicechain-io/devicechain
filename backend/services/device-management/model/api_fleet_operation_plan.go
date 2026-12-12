@@ -89,13 +89,14 @@ type FleetSafetyRequest struct {
 
 // FleetOperationCreateRequest is a plan or create request.
 type FleetOperationCreateRequest struct {
-	Token        string
-	Name         string
-	Kind         string
-	ConfigSet    *FleetConfigSetIntent
-	FacetsSet    *FleetFacetsSetIntent
-	DeviceTokens []string
-	Safety       FleetSafetyRequest
+	Token             string
+	Name              string
+	Kind              string
+	ConfigSet         *FleetConfigSetIntent
+	FacetsSet         *FleetFacetsSetIntent
+	DevicesSetEnabled *FleetDevicesSetEnabledIntent
+	DeviceTokens      []string
+	Safety            FleetSafetyRequest
 }
 
 // FleetPlanLine is one planned line: admitted when Code is empty, refused at plan time otherwise.
@@ -193,15 +194,20 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 	switch req.Kind {
 	case FleetKindConfigSet:
-		if req.ConfigSet == nil || req.FacetsSet != nil {
+		if req.ConfigSet == nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "configSet is the only intent accepted for kind %s", req.Kind)
 		}
 		return normalizeConfigSet(req.ConfigSet)
 	case FleetKindFacetsSet:
-		if req.FacetsSet == nil || req.ConfigSet != nil {
+		if req.FacetsSet == nil || req.ConfigSet != nil || req.DevicesSetEnabled != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
 		}
 		return canonicalFleetFacetsSet(*req.FacetsSet)
+	case FleetKindDevicesSetEnabled:
+		if req.DevicesSetEnabled == nil || req.ConfigSet != nil || req.FacetsSet != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "devicesSetEnabled is the only intent accepted for kind %s", req.Kind)
+		}
+		return *req.DevicesSetEnabled, nil
 	default:
 		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
 	}

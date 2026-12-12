@@ -64,6 +64,10 @@ type FleetFacetsSetInput struct {
 	Value     string
 }
 
+type FleetDevicesSetEnabledInput struct {
+	Enabled bool
+}
+
 type FleetOperationCreateSafetyInput struct {
 	MaxPostsPerSecond     *int32
 	FailureThreshold      *int32
@@ -72,13 +76,14 @@ type FleetOperationCreateSafetyInput struct {
 }
 
 type FleetOperationCreateRequestInput struct {
-	Token        string
-	Name         string
-	Kind         string
-	ConfigSet    *FleetConfigSetInput
-	FacetsSet    *FleetFacetsSetInput
-	DeviceTokens []string
-	Safety       *FleetOperationCreateSafetyInput
+	Token             string
+	Name              string
+	Kind              string
+	ConfigSet         *FleetConfigSetInput
+	FacetsSet         *FleetFacetsSetInput
+	DevicesSetEnabled *FleetDevicesSetEnabledInput
+	DeviceTokens      []string
+	Safety            *FleetOperationCreateSafetyInput
 }
 
 func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreateRequest {
@@ -95,6 +100,9 @@ func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreate
 	}
 	if in.FacetsSet != nil {
 		req.FacetsSet = &model.FleetFacetsSetIntent{Key: in.FacetsSet.Key, ValueType: in.FacetsSet.ValueType, Value: in.FacetsSet.Value}
+	}
+	if in.DevicesSetEnabled != nil {
+		req.DevicesSetEnabled = &model.FleetDevicesSetEnabledIntent{Enabled: in.DevicesSetEnabled.Enabled}
 	}
 	if in.Safety != nil {
 		req.Safety = model.FleetSafetyRequest{MaxPostsPerSecond: in.Safety.MaxPostsPerSecond, FailureThreshold: in.Safety.FailureThreshold,
@@ -521,7 +529,7 @@ func (r *FleetOperationResolver) EvidenceCapability() (*FleetEvidenceCapabilityR
 	if err != nil {
 		return nil, err
 	}
-	return &FleetEvidenceCapabilityResolver{brokerFailClosed: r.M.BrokerFailClosed, reportLog: complete, serverApplied: r.M.Kind == model.FleetKindFacetsSet}, nil
+	return &FleetEvidenceCapabilityResolver{brokerFailClosed: r.M.BrokerFailClosed, reportLog: complete, kind: r.M.Kind}, nil
 }
 
 func (r *FleetOperationResolver) Progress() (*FleetOperationProgressResolver, error) {
@@ -564,12 +572,18 @@ func nullable32(valid bool, v int32) *int32 {
 	return &v
 }
 
-type FleetEvidenceCapabilityResolver struct{ brokerFailClosed, reportLog, serverApplied bool }
+type FleetEvidenceCapabilityResolver struct {
+	brokerFailClosed, reportLog bool
+	kind                        string
+}
 
 func (r *FleetEvidenceCapabilityResolver) BrokerFailClosed() bool { return r.brokerFailClosed }
 func (r *FleetEvidenceCapabilityResolver) ReportLog() bool        { return r.reportLog }
 func (r *FleetEvidenceCapabilityResolver) Note() string {
-	if r.serverApplied {
+	switch r.kind {
+	case model.FleetKindDevicesSetEnabled:
+		return "The platform records the committed device enabled-state change as SERVER_APPLIED. This verdict requires no device report."
+	case model.FleetKindFacetsSet:
 		return "The platform records the committed facet write as SERVER_APPLIED. This verdict requires no device report."
 	}
 	if !r.reportLog {

@@ -447,7 +447,7 @@ func (api *Api) FleetReportCaptureComplete(ctx context.Context, op *FleetOperati
 	if op.TenantId != tenant {
 		return false, gorm.ErrRecordNotFound
 	}
-	if op.Kind == FleetKindFacetsSet {
+	if fleetServerAppliedKind(op.Kind) {
 		return false, nil
 	}
 	db := api.RDB.DB(ctx)
