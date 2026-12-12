@@ -9,8 +9,7 @@
 // A field is therefore added to BOTH versions in the same release, or to neither.
 // TestV1AndV1beta1SchemasAreIdentical pins this against the generated CRD.
 //
-// v1 is served beside v1beta1 and is a preview until the storage version moves;
-// storage stays v1beta1 and there is no conversion webhook.
+// v1 is the storage version. v1 and v1beta1 are both served with None conversion.
 // +kubebuilder:object:generate=true
 // +groupName=core.devicechain.io
 package v1

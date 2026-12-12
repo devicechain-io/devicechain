@@ -90,6 +90,28 @@ func TestQuery_MintsThenCachesAndPassesAuth(t *testing.T) {
 	}
 }
 
+func TestQueryWithServiceTokenUsesOnlyExplicitCredential(t *testing.T) {
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer local-evidence-token" || r.Header.Get(auth.ServiceTenantHeader) != "acme" {
+			http.Error(w, "missing explicitly issued credential or tenant", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"observed":true}}`))
+	}))
+	t.Cleanup(peer.Close)
+	client := NewExplicitToken(auth.ReadinessCaller)
+	var out struct{ Observed bool }
+	if err := client.QueryWithServiceToken(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out, "local-evidence-token"); err != nil || !out.Observed {
+		t.Fatalf("explicit credential query returned %+v, %v", out, err)
+	}
+	if err := client.QueryWithServiceToken(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out, ""); err != ErrServiceToken {
+		t.Fatalf("empty credential query returned %v, want %v", err, ErrServiceToken)
+	}
+	if err := client.Query(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out); !errors.Is(err, ErrServiceToken) {
+		t.Fatalf("an explicit-token client minted or sent without a credential: %v", err)
+	}
+}
+
 func TestQueryReturnsTypedStatusForServiceTokenCeilingRefusal(t *testing.T) {
 	const refusal = `{"code":"SERVICE_TOKEN_CEILING_VIOLATION","message":"request exceeds the caller's service-token authority ceiling"}`
 	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

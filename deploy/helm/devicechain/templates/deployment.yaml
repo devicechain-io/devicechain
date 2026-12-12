@@ -31,7 +31,9 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- $dbLoginAreas = append $dbLoginAreas "device-state" }}
 {{- end }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
+{{- $census := .Values.claimReadinessCensus | default dict }}
 {{- range $area := $enabledAreas }}
+{{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
@@ -296,10 +298,15 @@ spec:
       {{- with include "devicechain.eventPathSpread" (dict "areaCfg" $areaCfg) }}
       {{- . | nindent 6 }}
       {{- end }}
+      {{- if $claimReadinessCensus }}
+      serviceAccountName: {{ include "devicechain.claimReadinessCensusName" $root }}
+      automountServiceAccountToken: false
+      {{- else }}
       {{- if $root.Values.serviceAccount.create }}
       serviceAccountName: {{ include "devicechain.serviceAccountName" $root }}
       {{- end }}
       automountServiceAccountToken: {{ $root.Values.serviceAccount.automountToken }}
+      {{- end }}
       {{- with $root.Values.podSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}
@@ -319,6 +326,10 @@ spec:
             {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            {{- if $claimReadinessCensus }}
+            - name: DC_CLAIM_READINESS_CONFIG_SECRET
+              value: {{ include "devicechain.instanceConfigSecret" $root | quote }}
+            {{- end }}
             {{/* The pod's UID names this replica to failed-event replay's coverage ledger: it is
             unique per pod, unlike a hostname, and a restarted container keeps it. */}}
             - name: DC_POD_UID
@@ -506,6 +517,9 @@ spec:
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
             {{- end }}
+            {{- if and $claimReadinessCensus (eq (toString (get $e "name")) "DC_CLAIM_READINESS_CONFIG_SECRET") }}
+            {{- fail "user-management extraEnv cannot replace the claim readiness census's instance Secret name" }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
             {{- end }}
@@ -601,6 +615,11 @@ spec:
           resources:
             {{- include "devicechain.areaResources" (dict "area" $area "areaCfg" $areaCfg "root" $root) | nindent 12 }}
           volumeMounts:
+            {{- if $claimReadinessCensus }}
+            - name: claim-readiness-census
+              mountPath: /var/run/devicechain/claim-readiness
+              readOnly: true
+            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -631,6 +650,24 @@ spec:
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
       volumes:
+        {{- if $claimReadinessCensus }}
+        - name: claim-readiness-census
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
         {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
         at the same path, and never the instance document: that one carries every shared credential
         (the service-auth secret, the database owner's password, the broker logins).

@@ -524,6 +524,20 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 		c.setLost(stale)
 		return stale
 	}
+	// 🔴 THE MONOTONIC CLOCK DOES NOT ALWAYS COUNT A SLEEP. time.Since reads the process's
+	// monotonic clock, which on some platforms stops while the machine is suspended, so a run
+	// that slept through several lease durations can still look freshly renewed to staleness
+	// above while a second operator has long since reclaimed the Lease. The Lease's own
+	// renewTime was written by THIS run, on THIS machine's wall clock (the holder matched
+	// above), so reading it back against this machine's wall clock compares one clock with
+	// itself, which the cross-machine rule at the top of this file does not forbid.
+	if rt := cur.Spec.RenewTime; rt != nil && time.Now().Round(0).Sub(rt.Time) > claimLeaseDuration {
+		lost := fmt.Errorf("%w: the cluster lock was last renewed %s ago by this machine's own clock, "+
+			"so another operator may already have reclaimed it", ErrClaimLost,
+			time.Now().Round(0).Sub(rt.Time).Round(time.Second))
+		c.setLost(lost)
+		return lost
+	}
 	return nil
 }
 
@@ -602,6 +616,16 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
+}
+
+// ReleaseSaying gives the lock back like Release, but a lock that could not be given back is
+// said, with the remedy, instead of being left on the cluster in silence: the next run is refused
+// by it, and the operator who is refused has no way to know this run could not delete it.
+func (c *Claim) ReleaseSaying(ctx context.Context, say func(format string, args ...any)) {
+	if err := c.ReleaseChecked(ctx); err != nil {
+		say("warning: this run could not give the cluster lock back (%v). The next run will be refused by "+
+			"it until it is reclaimed: run `dcctl instances reclaim` once this process has ended", err)
+	}
 }
 
 // releaseAttempts bounds ReleaseChecked's read-and-delete retries after a Conflict.

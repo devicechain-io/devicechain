@@ -81,7 +81,7 @@ Instance `v1beta1` seguirá ofreciéndose durante toda la serie v2.x y se declar
 `spec.grafanaSSO`, `spec.compact` y el tipo `InstanceConfiguration` no se eliminan en v2.0.
 Siguen disponibles mientras están obsoletos; su eliminación es un proyecto de v3 y debe respetar las
 dos versiones menores de obsolescencia descritas en [Obsolescencia](#deprecation).
-El almacenamiento sigue en `v1beta1`; la migración de almacenamiento aún no se ha publicado.
+Desde v1.16, `dcctl install` almacena las nuevas escrituras de Instance como `v1`; las Instances existentes pasan al almacenamiento `v1` la próxima vez que se escriben, y ambas versiones siguen ofreciéndose.
 
 #### Promoción de la API del ejecutor {#executor-api-promotion}
 

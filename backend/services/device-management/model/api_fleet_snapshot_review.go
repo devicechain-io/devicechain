@@ -55,8 +55,8 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if op.Dispatch != FleetDispatchReady || op.DriverProtocol != 2 || op.TargetKind != fleetTargetKindSnapshot ||
-			op.ContractVersion != ledger.SnapshotPlanContractVersion || op.ContractDigest != expectedDigest || !op.SnapshotId.Valid ||
+		if op.Dispatch != FleetDispatchReady || !fleetIsSnapshotPlan(&op) ||
+			op.ContractVersion != ledger.SnapshotPlanContractVersion || op.ContractDigest != expectedDigest ||
 			op.TargetCount <= 0 || op.TargetCount > fleetSnapshotPlanCap {
 			return errFleetSnapshotReviewChanged
 		}

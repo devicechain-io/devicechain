@@ -497,3 +497,21 @@ func TestStoppingNeedsOnlyDeviceWriteButStartingAndResumingNeedFleetOperate(t *t
 	require.NoError(t, api.RDB.DB(owner).Model(&model.FleetOperationEvent{}).Where("kind IN ?", []string{"PAUSE", "ABORT"}).Count(&n).Error)
 	require.Equal(t, int64(2), n)
 }
+
+func TestBulkChangeNewKindsAreDormantOnServedPaths(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate))
+	for _, kind := range []string{"facets.set", "devices.setEnabled", "groups.membership"} {
+		vars := fleetWireRequest(kind, "d1")
+		vars["request"].(map[string]any)["kind"] = kind
+		for _, query := range []string{fleetWirePlan, fleetWireCreate} {
+			_, errs := execFleet(t, ctx, query, vars)
+			require.Len(t, errs, 1)
+			require.True(t, strings.HasPrefix(errs[0], model.FleetCodeKindNotExecutable+"|"), errs)
+		}
+		op, err := api.FleetOperationByToken(ctx, kind)
+		require.NoError(t, err)
+		require.Nil(t, op)
+	}
+	_, errs := execFleet(t, ctx, fleetWireCreate, fleetWireRequest("legacy", "d1"))
+	require.Empty(t, errs)
+}

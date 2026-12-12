@@ -4,10 +4,8 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -46,6 +44,13 @@ func betaStorageCRD() *apiextensionsv1.CustomResourceDefinition {
 	}
 }
 
+func v1StorageCRD(storedVersions ...string) *apiextensionsv1.CustomResourceDefinition {
+	crd := betaStorageCRD()
+	crd.Spec.Versions[0].Storage, crd.Spec.Versions[1].Storage = true, false
+	crd.Status.StoredVersions = storedVersions
+	return crd
+}
+
 func storagePreflightDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	if crd == nil {
@@ -69,7 +74,7 @@ func TestInstanceStoragePreflightOnlyReads(t *testing.T) {
 	dyn := storagePreflightDynamic(t, betaStorageCRD())
 	typed := kubefake.NewClientset(storageSnapshotReceipt())
 	allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
-	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false); err != nil {
+	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if actions := dyn.Actions(); len(actions) != 1 || !actions[0].Matches("get", "customresourcedefinitions") {
@@ -113,9 +118,12 @@ func TestInstanceStoragePreflightRejectsLiveCRDProblems(t *testing.T) {
 		{"webhook conversion", func(c *apiextensionsv1.CustomResourceDefinition) {
 			c.Spec.Conversion = &apiextensionsv1.CustomResourceConversion{Strategy: apiextensionsv1.WebhookConverter}
 		}, "None conversion"},
-		{"storage already flipped", func(c *apiextensionsv1.CustomResourceDefinition) {
-			c.Spec.Versions[0].Storage, c.Spec.Versions[1].Storage = true, false
-		}, "only storage version"},
+		{"two storage versions", func(c *apiextensionsv1.CustomResourceDefinition) {
+			c.Spec.Versions[0].Storage = true
+		}, "exactly one storage version"},
+		{"v1 missing from storage history after flip", func(c *apiextensionsv1.CustomResourceDefinition) {
+			*c = *v1StorageCRD("v1beta1")
+		}, "must report v1"},
 		{"stored versions changed", func(c *apiextensionsv1.CustomResourceDefinition) {
 			c.Status.StoredVersions = append(c.Status.StoredVersions, "v1")
 		}, "sole stored version"},
@@ -124,7 +132,7 @@ func TestInstanceStoragePreflightRejectsLiveCRDProblems(t *testing.T) {
 			crd := betaStorageCRD()
 			tt.edit(crd)
 			typed := kubefake.NewClientset(storageSnapshotReceipt())
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, crd), typed, testClaimNS, false)
+			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, crd), typed, testClaimNS, false, true)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || len(typed.Actions()) != 0 {
 				t.Fatalf("preflight=%v, actions=%v; want CRD refusal containing %q", err, typed.Actions(), tt.want)
 			}
@@ -135,27 +143,23 @@ func TestInstanceStoragePreflightRejectsLiveCRDProblems(t *testing.T) {
 func TestInstanceStoragePreflightDistinguishesMissingCRDFromFreshInstall(t *testing.T) {
 	dyn := storagePreflightDynamic(t, nil)
 	typed := kubefake.NewClientset()
-	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false); !apierrors.IsNotFound(err) {
+	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false, true); !apierrors.IsNotFound(err) {
 		t.Fatalf("missing CRD on installed cluster: %v", err)
 	}
-	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, true); err != nil {
+	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, true, true); err != nil {
 		t.Fatalf("fresh cluster should install its first CRD: %v", err)
 	}
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "customresourcedefinitions"}, instanceCRDName, errors.New("denied"))
 	dyn.PrependReactor("get", "customresourcedefinitions", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, forbidden
 	})
-	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, true); !apierrors.IsForbidden(err) {
+	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, true, true); !apierrors.IsForbidden(err) {
 		t.Fatalf("an unreadable CRD was treated as a fresh cluster: %v", err)
 	}
 }
 
-func TestInstanceSnapshotReceiptRejectsMissingEvidence(t *testing.T) {
-	crd, err := readInstanceStorageCRD(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"receipt", "crdUID", "snapshotRef", "restoreVerified"} {
+func TestInstallRefusesMissingSnapshotBeforeStorageFlip(t *testing.T) {
+	for _, key := range []string{"receipt", "crdUID", "snapshotRef", "restoreVerified", "unreadable"} {
 		t.Run(key, func(t *testing.T) {
 			typed := kubefake.NewClientset()
 			if key != "receipt" {
@@ -163,23 +167,60 @@ func TestInstanceSnapshotReceiptRejectsMissingEvidence(t *testing.T) {
 				delete(cm.Data, key)
 				typed = kubefake.NewClientset(cm)
 			}
+			if key == "unreadable" {
+				typed.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.GetAction).GetName() != instanceSnapshotReceipt {
+						return false, nil, nil
+					}
+					return true, nil, errors.New("receipt read denied")
+				})
+			}
 			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
-			err := checkInstanceSnapshotReceipt(t.Context(), typed, testClaimNS, crd)
-			if err == nil || !strings.Contains(err.Error(), "control-plane snapshot") ||
-				!strings.Contains(err.Error(), instanceSnapshotReceipt) {
-				t.Fatalf("receipt check=%v, want an actionable snapshot finding", err)
-			}
-			// This release moves no storage: a missing receipt is reported, and the
-			// install or upgrade of an existing, healthy instance goes on.
-			var stderr bytes.Buffer
-			ctx := withRun(t.Context(), &installRun{con: console{out: io.Discard, err: &stderr}})
 			dyn := storagePreflightDynamic(t, betaStorageCRD())
-			typed.ClearActions()
-			if err := preflightInstanceStorage(ctx, dyn, typed, testClaimNS, false); err != nil {
-				t.Fatalf("preflight refused a healthy instance over its snapshot receipt: %v", err)
+			orig := installClients
+			t.Cleanup(func() { installClients = orig })
+			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+			st := &State{OperatorNamespace: testClaimNS}
+			gotDyn, gotTyped, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere())
+			if gotDyn != nil || gotTyped != nil || err == nil {
+				t.Fatalf("install reached its write boundary with snapshot evidence %s missing: %v", key, err)
 			}
-			if !strings.Contains(stderr.String(), "Warning:") || !strings.Contains(stderr.String(), instanceSnapshotReceipt) {
-				t.Fatalf("preflight did not report the missing receipt: %q", stderr.String())
+			for _, want := range []string{"control-plane snapshot", testClaimNS + "/" + instanceSnapshotReceipt, "snapshotRef", "crdUID", "restoreVerified=true"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("receipt refusal %q lacks remedy detail %q", err, want)
+				}
+			}
+			for _, action := range actionsOf(typed, dyn) {
+				if verb := action.GetVerb(); verb != "get" && verb != "list" {
+					t.Errorf("install wrote to the cluster before refusing: %v", action)
+				}
+			}
+		})
+	}
+}
+
+func TestInstanceStoragePreflightWithoutAFlipNeedsNoReceipt(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		crd        *apiextensionsv1.CustomResourceDefinition
+		appliesCRD bool
+	}{
+		{"upgrade checks without applying the CRD", betaStorageCRD(), false},
+		{"reinstall with beta history", v1StorageCRD("v1beta1", "v1"), true},
+		{"reinstall with v1 history", v1StorageCRD("v1"), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			typed := kubefake.NewClientset()
+			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+			dyn := storagePreflightDynamic(t, tt.crd)
+			err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false, tt.appliesCRD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range typed.Actions() {
+				if action.Matches("get", "configmaps") {
+					t.Errorf("preflight looked up a receipt without a storage flip: %v", action)
+				}
 			}
 			if actions := dyn.Actions(); len(actions) != 1 || !actions[0].Matches("get", "customresourcedefinitions") {
 				t.Fatalf("expected only a CRD read, got %v", actions)
@@ -189,7 +230,7 @@ func TestInstanceSnapshotReceiptRejectsMissingEvidence(t *testing.T) {
 					t.Errorf("preflight made an unexpected cluster request: %s %s", action.GetVerb(), action.GetResource())
 				}
 			}
-			if _, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(ctx, instanceStorageCheckpoint, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			if _, err := typed.CoreV1().ConfigMaps(testClaimNS).Get(t.Context(), instanceStorageCheckpoint, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 				t.Errorf("expected no checkpoint ConfigMap after preflight, got %v", err)
 			}
 		})
@@ -216,7 +257,7 @@ func TestInstanceStoragePreflightRejectsEachMissingPermission(t *testing.T) {
 				attrs := review.Spec.ResourceAttributes
 				return attrs.Verb != missing.verb || attrs.Resource != missing.resource
 			})
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false)
+			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false, true)
 			if err == nil || !strings.Contains(err.Error(), "to "+missing.verb+" "+missing.target) ||
 				!strings.Contains(err.Error(), "RBAC") {
 				t.Fatalf("preflight=%v, want refusal naming %s %s and RBAC", err, missing.verb, missing.target)
@@ -240,7 +281,7 @@ func TestInstanceStoragePreflightRejectsFailedAccessReview(t *testing.T) {
 			typed.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, &authorizationv1.SelfSubjectAccessReview{Status: tt.status}, tt.err
 			})
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false)
+			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false, true)
 			if err == nil || !strings.Contains(err.Error(), "permission to list instances.core.devicechain.io") {
 				t.Fatalf("preflight=%v, want refusal on unconfirmed list permission", err)
 			}

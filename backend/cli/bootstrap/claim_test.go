@@ -837,6 +837,29 @@ func TestConfirmHeldRefusesALeaseUnrenewedForItsDuration(t *testing.T) {
 	}
 }
 
+// A machine that slept leaves the monotonic reading fresh while the Lease this run wrote
+// carries the pre-sleep wall time: the Lease's own renewTime must make it lost.
+func TestConfirmHeldReadsTheLeasesRenewTimeAgainstTheWallClock(t *testing.T) {
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, c)
+	l, err := getLease(t, cs, testClaimNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := metav1.NewMicroTime(time.Now().Add(-3 * claimLeaseDuration))
+	l.Spec.RenewTime = &old
+	if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), l, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err = %v, want a lease whose renewTime is past its window reported lost", err)
+	}
+}
+
 // A Conflict on the delete while this run is still the holder (something else wrote the Lease,
 // an annotation say) is retried, not taken for a reclaim; one that never clears is an error.
 func TestReleaseCheckedRetriesAConflictWhileStillTheHolder(t *testing.T) {
