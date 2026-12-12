@@ -10,7 +10,8 @@
 // be able to take a customer's integrations or AI features down with it. So the action only
 // ADMITS a receipt to an in-memory Batcher and goes on; a background write commits batches,
 // through connections of its own (Pools) so a stalled write cannot hold a connection the action
-// path is waiting for; and whatever is not written is counted as lost, by tenant and reason.
+// path is waiting for; and whatever is not written is counted as lost, by reason and, within
+// the metric's label budget, by tenant.
 //
 // The cost of that is stated so nothing downstream assumes more: a receipt not yet written is
 // lost if the process is killed (at most Linger of admissions; a graceful stop drains with
@@ -65,11 +66,15 @@ const (
 	PendingMax = 8192
 	// A single tenant can occupy at most half the pending queue.
 	tenantPendingMax = PendingMax / 2
+	// Reserve the last batch of slots for tenants with no pending receipts.
+	firstReceiptReserve = BatchMax
 	// WriteTimeout bounds one batch's write, every tenant in it together.
 	WriteTimeout = 5 * time.Second
 
 	pendingShards        = 64
 	writeWarningInterval = time.Minute
+	tenantLossLabelMax   = 256
+	tenantLossOverflow   = "__overflow__"
 )
 
 // Store writes one tenant's receipts; the tenant is the context's. A Store must write all of
@@ -105,9 +110,10 @@ type Batcher struct {
 	timer     *time.Timer
 	nextShard int
 
-	idle     chan struct{} // non-nil while a writer runs, closed when it exits
-	cancel   context.CancelFunc
-	inFlight map[string]*tenantBatch // shares whose results the writer still needs to account for
+	idle         chan struct{} // non-nil while a writer runs, closed when it exits
+	cancel       context.CancelFunc
+	inFlight     map[string]*tenantBatch // shares whose write results are unresolved
+	lossRecorded chan struct{}           // non-nil while the writer records a resolved share's loss
 
 	nextWriteFailedWarning time.Time // owned by the single writer
 }
@@ -127,13 +133,25 @@ func NewBatcher(store Store, lost func(reason string, n int), what string) *Batc
 }
 
 // NewMeteredBatcher builds a batcher that reports losses by tenant and reason alongside
-// the service's existing reason-only recorder. Call it once when the service initializes.
+// the service's existing reason-only recorder. Tenants beyond the fixed label budget share
+// an overflow label. Call it once when the service initializes.
 func NewMeteredBatcher(store Store, ms *core.Microservice, tenantMetric, what string, lost func(reason string, n int)) *Batcher {
 	byTenant := ms.NewCounterVec(tenantMetric, "Usage receipts not written, by tenant and reason.", []string{"tenant", "reason"})
+	var mu sync.Mutex
+	tenants := make(map[string]struct{})
 	return newBatcher(store, func(tenant, reason string, n int) {
 		if lost != nil {
 			lost(reason, n)
 		}
+		mu.Lock()
+		if _, known := tenants[tenant]; !known {
+			if len(tenants) < tenantLossLabelMax {
+				tenants[tenant] = struct{}{}
+			} else {
+				tenant = tenantLossOverflow
+			}
+		}
+		mu.Unlock()
 		byTenant.WithLabelValues(tenant, reason).Add(float64(n))
 	}, what)
 }
@@ -168,7 +186,8 @@ func (b *Batcher) Admit(tenant, key string) {
 	var n int64
 	for {
 		n = b.n.Load()
-		if len(keys) >= tenantPendingMax || n >= PendingMax {
+		if len(keys) >= tenantPendingMax || n >= PendingMax ||
+			(len(keys) > 0 && n >= PendingMax-firstReceiptReserve) {
 			shard.mu.Unlock()
 			b.lost(tenant, LostQueueFull, 1)
 			return
@@ -324,21 +343,35 @@ func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
 		}
 		tenants--
 
+		var reason string
+		switch {
+		case err == nil:
+		case errors.Is(err, rdb.ErrTenantPurged):
+			reason = LostTenantPurged
+		default:
+			reason = LostWriteFailed
+		}
 		b.mu.Lock()
 		if b.inFlight == nil { // Flush already counted the abandoned batch.
 			b.mu.Unlock()
 			return
 		}
-		// Remove the accounted share from the batch so Flush only counts unresolved writes.
+		// Transfer ownership of the loss to the writer before removing the share.
+		// Flush waits for that accounting and can count the unresolved shares itself.
+		if reason != "" {
+			b.lossRecorded = make(chan struct{})
+		}
 		delete(b.inFlight, tenant)
 		b.mu.Unlock()
-		switch {
-		case err == nil:
-		case errors.Is(err, rdb.ErrTenantPurged):
-			b.lost(tenant, LostTenantPurged, len(keys))
-		default:
-			b.lost(tenant, LostWriteFailed, len(keys))
-			if now := time.Now(); attempted && !now.Before(b.nextWriteFailedWarning) {
+		if reason != "" {
+			b.lost(tenant, reason, len(keys))
+			b.mu.Lock()
+			close(b.lossRecorded)
+			b.lossRecorded = nil
+			b.mu.Unlock()
+		}
+		if reason == LostWriteFailed && attempted {
+			if now := time.Now(); !now.Before(b.nextWriteFailedWarning) {
 				b.nextWriteFailedWarning = now.Add(writeWarningInterval)
 				log.Warn().Err(err).Str("tenant", tenant).Int("receipts", len(keys)).
 					Msgf("Could not write %s usage receipts; the actions went ahead unaffected and the receipts are counted as lost.", b.what)
@@ -348,7 +381,8 @@ func (b *Batcher) write(ctx context.Context, batch map[string]*tenantBatch) {
 }
 
 // Flush drains receipts until ctx ends. At that point it cancels the active write and counts
-// all outstanding receipts as lost. A store that ignores cancellation can keep the single
+// all outstanding receipts as lost, waiting for any loss the writer is already recording.
+// A store that ignores cancellation can keep the single
 // writer occupied, but Flush returns and the writer can resume with new admissions once that
 // call returns. Call Flush once admissions have stopped.
 func (b *Batcher) Flush(ctx context.Context) {
@@ -370,9 +404,13 @@ func (b *Batcher) Flush(ctx context.Context) {
 				lost[tenant] += len(share.keys)
 			}
 			b.inFlight = nil
+			lossRecorded := b.lossRecorded
 			b.mu.Unlock()
 			for tenant, n := range lost {
 				b.lost(tenant, LostWriteFailed, n)
+			}
+			if lossRecorded != nil {
+				<-lossRecorded
 			}
 			return
 		}
