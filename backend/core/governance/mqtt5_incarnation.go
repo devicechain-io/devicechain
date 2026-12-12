@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -25,11 +26,18 @@ func ReadTenantIncarnation(ctx context.Context, peer svcclient.Seam, tenant stri
 		}
 	}
 	if err := peer.Client.Query(ctx, peer.URL, tenant, `query { tenantGovernance { purgeState incarnation } }`, nil, &out); err != nil {
+		if failureCause(err) == core.CeilingUnknownTenant {
+			return time.Time{}, ErrNoTenantIncarnation
+		}
 		return time.Time{}, err
 	}
 	row := out.TenantGovernance
-	if row.PurgeState != LifecycleActive || row.Incarnation.IsZero() {
+	if lifecycleDeleted(row.PurgeState) {
 		return time.Time{}, ErrNoTenantIncarnation
+	}
+	// A partial response cannot establish absence or identify the active incarnation.
+	if row.PurgeState == "" || row.Incarnation.IsZero() {
+		return time.Time{}, errors.New("incomplete tenant incarnation response")
 	}
 	return row.Incarnation, nil
 }
