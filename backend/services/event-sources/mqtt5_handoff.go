@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/nats-io/nats.go"
 )
 
@@ -82,22 +83,31 @@ func startMQTT5Handoff() error {
 	go func() {
 		defer close(stopped)
 		frontend.RunHandoff(ctx, src, dst, Microservice.InstanceId, generation, cfg.MqttDeviceUplinks,
-			func(ctx context.Context, tenant string, recorded time.Time) error {
-				current, err := governance.ReadTenantIncarnation(ctx, peer, tenant)
-				return checkHandoffIncarnation(recorded, current, err)
-			})
+			handoffIncarnationCheck(peer))
 	}()
 	return nil
 }
 
+// handoffIncarnationCheck is the worker's tenant-incarnation check: user-management's
+// answer, classified by checkHandoffIncarnation. It is the callback RunHandoff is given, so
+// a test of it is a test of what production settles.
+func handoffIncarnationCheck(peer svcclient.Seam) func(context.Context, string, time.Time) error {
+	return func(ctx context.Context, tenant string, recorded time.Time) error {
+		current, err := governance.ReadTenantIncarnation(ctx, peer, tenant)
+		return checkHandoffIncarnation(recorded, current, err)
+	}
+}
+
 // checkHandoffIncarnation classifies a tenant-incarnation lookup for one queued record.
 // Only two answers are definite enough to drop the record (frontend.ErrStaleTenantIncarnation):
-// user-management says the tenant has no active incarnation, or its active incarnation is
+// user-management says the tenant is unknown or purging, or its active incarnation is
 // LATER than the record's, so the record was accepted for a tenant since recreated. A
 // lookup that failed, an incomplete answer, or a current incarnation EARLIER than the
 // record's (which no recreation can produce) leaves the record queued.
 func checkHandoffIncarnation(recorded, current time.Time, err error) error {
 	switch {
+	case errors.Is(err, governance.ErrUnrecognizedTenantLifecycle):
+		return err // no active incarnation, but not a known deletion: never settle on it
 	case errors.Is(err, governance.ErrNoTenantIncarnation):
 		return fmt.Errorf("%w: %w", frontend.ErrStaleTenantIncarnation, err)
 	case err != nil:
