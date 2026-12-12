@@ -365,6 +365,21 @@ if [ "$MODE" = "verify" ]; then
     fi
   done
 
+  # The trigger, rolling writes and purge must agree on both PostgreSQL majors.
+  echo "==> Running device-management's protocol-2 storage PostgreSQL suite"
+  if ! fleet_storage_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      go test -tags integration -count=1 -timeout 5m -v -run '^TestFleetExecutionV2Postgres' ./schema 2>&1)"; then
+    printf '%s\n' "$fleet_storage_out"
+    exit 1
+  fi
+  printf '%s\n' "$fleet_storage_out"
+  for storage_test in ReplayAndOldShape Counters; do
+    if ! grep -q -- "--- PASS: TestFleetExecutionV2Postgres$storage_test (" <<<"$fleet_storage_out"; then
+      echo "device-management's protocol-2 storage PostgreSQL suite did not pass $storage_test" >&2
+      exit 1
+    fi
+  done
+
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
   # and whether one instance's login is refused by another instance's database — the
   # property these exist for — is the server's behaviour, which nothing short of a

@@ -13,7 +13,6 @@ import (
 // below; TestFleetOperationModelsMatchTheMigration keeps the two in step, and a change to a model
 // is a new appended migration, never an edit of that one.
 //
-// Nothing writes these tables yet: the engine, the activation trigger and the served API follow.
 // There is deliberately no foreign key anywhere (a journal must not block or cascade a device
 // delete) and the names are not part of any served schema.
 //
@@ -38,6 +37,7 @@ type FleetOperation struct {
 	Evidence       string `gorm:"not null;size:8;default:OPEN;check:chk_fleet_operations_evidence,evidence IN ('OPEN','CLOSED')"`
 	PauseReason    string `gorm:"not null;size:32;default:''"`
 	ExecutionEpoch int64  `gorm:"not null;default:0"`
+	ActiveWave     sql.NullInt32
 
 	RequestDigest   string `gorm:"not null;size:71"`
 	PlanDigest      string `gorm:"not null;size:71;default:''"`
@@ -144,6 +144,8 @@ type FleetOperationLine struct {
 	TargetId          sql.NullInt64 `gorm:"type:bigint;index:idx_fleet_operation_lines_tenant_target,priority:2"`
 	TargetIncarnation sql.NullInt64
 	RefusedAtPlan     bool `gorm:"not null;default:false"`
+	WaveNo            sql.NullInt32
+	ImageVersion      int32 `gorm:"not null;default:1"`
 
 	Posting    string         `gorm:"not null;size:24;check:chk_fleet_operation_lines_posting,posting IN ('PLANNED','POSTED','REFUSED','SKIPPED','CANCELLED','DISPATCHING','POSTING_UNKNOWN')"`
 	Settlement sql.NullString `gorm:"size:24;index:idx_fleet_operation_lines_settlement,priority:2;check:chk_fleet_operation_lines_settlement,settlement IS NULL OR (posting = 'POSTED' AND settlement IN ('CONFIRMED','FAILED','SUPERSEDED','AMBIGUOUS','RESOLVED_CONFIRMED','RESOLVED_FAILED'))"`
@@ -177,6 +179,43 @@ type FleetOperationLine struct {
 }
 
 func (FleetOperationLine) TableName() string { return "fleet_operation_lines" }
+
+// FleetOperationCountBuckets follows the line journal. Failures includes post-time refusals
+// and FAILED settlements. Ambiguities excludes erased targets.
+type FleetOperationCountBuckets struct {
+	Planned          int64 `gorm:"not null;default:0;check:chk_fleet_execution_counts,planned >= 0 AND posted >= 0 AND refused >= 0 AND skipped >= 0 AND cancelled >= 0 AND dispatching >= 0 AND posting_unknown >= 0 AND post_time_refusals >= 0 AND awaiting_evidence >= 0 AND failures >= 0 AND ambiguities >= 0"`
+	Posted           int64 `gorm:"not null;default:0"`
+	Refused          int64 `gorm:"not null;default:0"`
+	Skipped          int64 `gorm:"not null;default:0"`
+	Cancelled        int64 `gorm:"not null;default:0"`
+	Dispatching      int64 `gorm:"not null;default:0"`
+	PostingUnknown   int64 `gorm:"not null;default:0"`
+	PostTimeRefusals int64 `gorm:"not null;default:0"`
+	AwaitingEvidence int64 `gorm:"not null;default:0"`
+	Failures         int64 `gorm:"not null;default:0"`
+	Ambiguities      int64 `gorm:"not null;default:0"`
+}
+
+type FleetOperationWave struct {
+	TenantId    string `gorm:"primaryKey;size:128"`
+	OperationId int64  `gorm:"primaryKey;autoIncrement:false"`
+	WaveNo      int32  `gorm:"primaryKey;autoIncrement:false"`
+	FrozenSize  int32  `gorm:"not null"`
+	OpenedAt    sql.NullTime
+	DrainedAt   sql.NullTime
+	FleetOperationCountBuckets
+}
+
+func (FleetOperationWave) TableName() string { return "fleet_operation_waves" }
+
+type FleetOperationCounter struct {
+	TenantId       string `gorm:"primaryKey;size:128"`
+	OperationId    int64  `gorm:"primaryKey;autoIncrement:false"`
+	PlanGeneration int64  `gorm:"not null;default:0"`
+	FleetOperationCountBuckets
+}
+
+func (FleetOperationCounter) TableName() string { return "fleet_operation_counters" }
 
 type FleetOperationEvent struct {
 	ID          uint          `gorm:"primarykey;index:idx_fleet_operation_events_operation,priority:2"`

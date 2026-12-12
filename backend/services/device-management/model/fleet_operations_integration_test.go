@@ -68,7 +68,8 @@ func TestFleetOperationModelsMatchThePostgresSchema(t *testing.T) {
 		"integer": "int4", "bigint": "int8", "bigserial": "int8", "varchar": "varchar", "text": "text",
 		"timestamptz": "timestamptz", "boolean": "bool",
 	}
-	for _, m := range []any{&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &FleetOperationLine{}, &FleetOperationEvent{}} {
+	for _, m := range []any{&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &FleetOperationLine{}, &FleetOperationEvent{},
+		&FleetOperationCounter{}, &FleetOperationWave{}} {
 		stmt := &gorm.Statement{DB: db}
 		require.NoError(t, stmt.Parse(m))
 		columns, err := db.Migrator().ColumnTypes(m)
