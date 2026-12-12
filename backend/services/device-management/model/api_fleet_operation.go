@@ -191,8 +191,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: n.intentJSON, ContractVersion: 1,
-			// The protocol is decided in one place: nothing here uses a feature a protocol-2 engine defines.
-			DriverProtocol: int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{})),
+			DriverProtocol: int32(fleetRequiredProtocol(n.kind, fleetTargetKindDeviceList)),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
 			MaxPostsPerSecond: int32(*n.safety.MaxPostsPerSecond), EffPostsPerSecond: int32(*n.safety.MaxPostsPerSecond),
 			FailureThreshold: nullInt32(n.safety.FailureThreshold), EffFailureThreshold: nullInt32(n.safety.FailureThreshold),
@@ -343,6 +342,9 @@ func (api *Api) fleetCreateStepTwo(ctx context.Context, tenant string, op *Fleet
 			// A concurrent finisher (or the abandoned-planning sweep) got here first.
 			out = &current
 			return nil
+		}
+		if !fleetOperationDrivable(&current) {
+			return fleetErr(FleetCodeNewerThanServer, "this bulk change cannot be planned by this build")
 		}
 		lines := make([]FleetOperationLine, 0, len(plan.Lines))
 		for _, l := range plan.Lines {

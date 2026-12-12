@@ -13,7 +13,7 @@ PREFIX = "TestFleetPGSnapshotPlan"
 PLANNER = "api_fleet_snapshot_planning.go"
 OPERATION = "api_fleet_operation.go"
 POST = "api_fleet_operation_post.go"
-POST_FENCE = """		if !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
+POST_FENCE = """		if !fleetOperationDrivable(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}"""
 PLANTS = {
@@ -35,7 +35,7 @@ PLANTS = {
                                'err := tx.Where("token <> ?", token).Where("token = ?", token).First(&op).Error'),
     "pre-start": ("PreStart", POST, POST_FENCE, POST_FENCE.replace("op.Dispatch != FleetDispatchRunning || ", "")),
     "direct-post": ("DirectPost", POST, POST_FENCE,
-                    POST_FENCE.replace("!ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) || ", "")),
+                    POST_FENCE.replace("!fleetOperationDrivable(&op) || ", "")),
     "driver-skip": ("DriverSkip", "api_fleet_operation_drive.go", "err := api.RDB.DB(ctx).Scopes(fleetDrivableScope).",
                     "err := api.RDB.DB(ctx)."),
     "background-recovery": ("AbandonedRecovery", "api_fleet_operation_control.go",
@@ -44,7 +44,7 @@ PLANTS = {
     "recovery-discovery": ("SealedRecovery", "api_fleet_expiry_sweep.go",
                            "{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates}", "{fleetExpiryCandidates}"),
     "tombstone-retention": ("AbandonedRecovery", "api_fleet_retention.go",
-                            "err := fleetRetentionProtocol(db).Select", "err := fleetMaintenanceProtocol(db).Select"),
+                            "err := fleetRetentionProtocol(db).Select", "err := fleetDrivableScope(db).Select"),
     "foreground-erasure": ("ForegroundErasure", "api_fleet_erasure.go",
                             "return redactFleetDeviceLinesOnTx(tx, deviceID, false, nil)",
                             "return redactFleetDeviceLinesOnTx(tx, deviceID, true, nil)"),

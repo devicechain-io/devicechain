@@ -5,6 +5,7 @@ package processor
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/eventlimit"
@@ -45,6 +46,20 @@ func newTestGate() (RateGate, *int) {
 	return func(source, tenant string, sentAt time.Time, redelivery bool, origin Origin) bool {
 		return inner(source, tenant, meter(tenant, sentAt), redelivery, origin)
 	}, &shed
+}
+
+func TestTestGateFreezesIntegrationAllowance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate, shed := newTestGate()
+		for range testBurst {
+			require.True(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration))
+		}
+		require.False(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration))
+		time.Sleep(time.Second)
+		require.False(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration),
+			"virtual time must not refill the fixture's frozen integration bucket")
+		require.Equal(t, 2, *shed)
+	})
 }
 
 // harnessMeter is the routing decision the capture-source test harness is built with: the

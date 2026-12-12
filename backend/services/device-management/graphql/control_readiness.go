@@ -10,7 +10,7 @@ import (
 )
 
 func (r *SchemaResolver) ControlAdmissionReadinessEvidence(ctx context.Context, args struct{ ProbeOnly bool }) (*controljournal.ReadinessEvidenceResolver, error) {
-	tenant, err := controljournal.AuthorizeReadinessEvidence(ctx)
+	tenant, err := controljournal.AuthorizeReadinessEvidence(ctx, controljournal.DeviceManagement)
 	if err != nil {
 		return nil, err
 	}

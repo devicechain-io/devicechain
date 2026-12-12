@@ -226,6 +226,49 @@ func TestIssueService_RoundTripAndTierIsolation(t *testing.T) {
 	}
 }
 
+func TestReadinessBindingIsLocalAndGrantsNoServiceAuthority(t *testing.T) {
+	key := mustKey(t)
+	issuer := NewIssuer(key, "test", time.Minute, time.Hour)
+	validator := NewValidator(&key.PublicKey)
+	token, err := issuer.IssueReadinessEvidence("tenant-a", "device-management", "writer-pod", "jti")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := validator.ValidateService(token.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ReadinessBinding{Tenant: "tenant-a", Area: "device-management", WriterUID: "writer-pod"}
+	if claims.Subject != ReadinessCaller || claims.Readiness == nil || *claims.Readiness != want || len(claims.Authorities) != 0 {
+		t.Fatalf("unexpected readiness claims: %+v", claims)
+	}
+	if life := claims.ExpiresAt.Sub(claims.IssuedAt.Time); life != 15*time.Second {
+		t.Fatalf("readiness evidence credential lives %s, want 15s", life)
+	}
+	if err := Authorize(WithClaims(t.Context(), claims), TenantRead); err == nil {
+		t.Fatal("a readiness evidence credential satisfied tenant:read")
+	}
+	if _, err := issuer.IssueReadinessEvidence("tenant-a", "device-management", "", "jti-unbound"); err == nil {
+		t.Fatal("a readiness evidence credential was issued without a writer UID")
+	}
+	forged, err := NewIssuer(mustKey(t), "test", time.Minute, time.Hour).
+		IssueReadinessEvidence("tenant-a", "device-management", "writer-pod", "jti-forged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validator.ValidateService(forged.Token); err == nil {
+		t.Fatal("a readiness evidence credential signed by another key validated")
+	}
+	spoof, err := issuer.IssueService(ReadinessCaller, []string{string(TenantRead)}, "jti-spoof")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = validator.ValidateService(spoof.Token)
+	if err != nil || claims.Readiness != nil {
+		t.Fatalf("ordinary mint stamped a readiness binding: %+v, %v", claims, err)
+	}
+}
+
 // Parse verifies the signature/expiry but asserts neither type nor tenant, so the
 // data-plane handler can branch on the token type itself.
 func TestParse_VerifiesSignatureWithoutTypeAssertion(t *testing.T) {

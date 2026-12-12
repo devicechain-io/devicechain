@@ -179,7 +179,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// still hands the lock back.
 	defer func() {
 		if st.Claim != nil {
-			st.Claim.Release(ctx)
+			st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 			run.claimReleased()
 		}
 	}()
@@ -476,7 +476,7 @@ func recordInstallAndWaitForStore(ctx context.Context, st *State, typed kubernet
 	}
 	run.recordIs(installflow.RecordInstalled)
 	if st.Claim != nil {
-		st.Claim.Release(ctx)
+		st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 		st.Claim = nil
 		run.claimReleased()
 	}

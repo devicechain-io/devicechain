@@ -112,6 +112,7 @@ type tokenSpec struct {
 	email             string
 	roles             []string
 	authorities       []string
+	readiness         *ReadinessBinding
 	actingAsSuperuser bool
 	// scope and audience are set only on OAuth 2.1 authorization-code tokens
 	// (ADR-047): scope is the space-delimited granted scope (carried for audit;
@@ -343,6 +344,19 @@ func (i *Issuer) IssueService(subject string, authorities []string, jti string) 
 	})
 }
 
+// IssueReadinessEvidence is called locally by user-management after the admin
+// resolver authorizes tenant:read. Neither HTTP mint can request this binding.
+// The credential grants only the bound evidence read and has no service authorities.
+func (i *Issuer) IssueReadinessEvidence(tenant, area, writerUID, jti string) (IssuedToken, error) {
+	if tenant == "" || area == "" || writerUID == "" {
+		return IssuedToken{}, errors.New("readiness evidence token requires a tenant, area and writer UID")
+	}
+	return i.sign(tokenSpec{
+		tokenType: TokenTypeService, username: ReadinessCaller, jti: jti, ttl: 15 * time.Second,
+		readiness: &ReadinessBinding{Tenant: tenant, Area: area, WriterUID: writerUID},
+	})
+}
+
 func (i *Issuer) sign(spec tokenSpec, opts ...MintOption) (IssuedToken, error) {
 	for _, o := range opts {
 		o(&spec)
@@ -365,6 +379,7 @@ func (i *Issuer) sign(spec tokenSpec, opts ...MintOption) (IssuedToken, error) {
 		Email:             spec.email,
 		Roles:             spec.roles,
 		Authorities:       spec.authorities,
+		Readiness:         spec.readiness,
 		ActingAsSuperuser: spec.actingAsSuperuser,
 		Scope:             spec.scope,
 		ScopeAnchors:      spec.scopeAnchors,

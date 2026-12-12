@@ -114,3 +114,35 @@ func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
 		})
 	}
 }
+
+func TestBulkChangeKindAvailability(t *testing.T) {
+	ctx, _ := fleetWireCtx(t, person(auth.FleetOperate))
+	const query = `{ bulkChangeReadiness {
+  protocolVersion driverProtocol enforcement executableKinds orphanedAttributeRows
+  kindAvailability { kind requiredDriverProtocol available }
+} }`
+	data, errs := execFleet(t, ctx, query, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeReadiness":{
+		"protocolVersion":1,"driverProtocol":1,"enforcement":"UNREADABLE","executableKinds":[],"orphanedAttributeRows":0,
+		"kindAvailability":[
+			{"kind":"config.set","requiredDriverProtocol":1,"available":false},
+			{"kind":"devices.setEnabled","requiredDriverProtocol":2,"available":false},
+			{"kind":"facets.set","requiredDriverProtocol":2,"available":false},
+			{"kind":"groups.membership","requiredDriverProtocol":2,"available":false}
+		]
+	}}`, string(data))
+
+	r := &FleetOperationReadinessResolver{
+		protocolVersion: 42,
+		enforcement:     "ENFORCED",
+		executableKinds: []string{model.FleetKindConfigSet, model.FleetKindFacetsSet},
+		orphans:         func() (int64, error) { return 0, nil },
+	}
+	require.EqualValues(t, 42, r.ProtocolVersion())
+	require.EqualValues(t, 1, r.DriverProtocol())
+	require.Equal(t, []string{model.FleetKindConfigSet}, r.ExecutableKinds())
+	for _, kind := range r.KindAvailability() {
+		require.Equal(t, kind.Kind() == model.FleetKindConfigSet, kind.Available(), kind.Kind())
+	}
+}

@@ -30,7 +30,7 @@ var errFleetSnapshotPlanExpired = fleetErr(FleetCodeSnapshotNotFound, "the snaps
 func FleetSnapshotCapabilities() ledger.SnapshotPlanCapabilities {
 	return ledger.SnapshotPlanCapabilities{
 		ContractVersion: ledger.SnapshotPlanContractVersion,
-		DriverProtocol:  ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true}),
+		DriverProtocol:  fleetRequiredProtocol(FleetKindConfigSet, fleetTargetKindSnapshot),
 		SupportedKinds:  []string{FleetKindConfigSet},
 		MaxTargets:      fleetSnapshotPlanCap,
 		MaxKeys:         1,
@@ -181,7 +181,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		op = FleetOperation{
 			Token: token, Name: input.Name, Kind: input.Kind, Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: digest, Intent: intent, ContractVersion: ledger.SnapshotPlanContractVersion,
-			DriverProtocol: int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})),
+			DriverProtocol: int32(fleetRequiredProtocol(input.Kind, fleetTargetKindSnapshot)),
 			TargetKind:     fleetTargetKindSnapshot, TargetCount: snap.DeviceCount,
 			SnapshotId:     sql.NullInt64{Int64: int64(snap.ID), Valid: true},
 			PlanningCursor: sql.NullInt32{Valid: true}, PlanningCopied: sql.NullInt32{Valid: true},
@@ -306,7 +306,7 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if err := tx.First(&op, opID).Error; err != nil {
 			return err
 		}
-		if op.DriverProtocol != 2 || op.TargetKind != fleetTargetKindSnapshot || !op.SnapshotId.Valid {
+		if !fleetIsSnapshotPlan(&op) {
 			return fleetErr(FleetCodeConflict, "the operation is not a snapshot plan")
 		}
 		if op.Dispatch != FleetDispatchPlanning && op.Dispatch != FleetDispatchReady {
@@ -499,8 +499,7 @@ func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotP
 // no build drives protocol 2; this one recovers their charge through the planner's own fenced
 // step. expires_at is the earlier of the snapshot's expiry and the planning deadline.
 func fleetSnapshotPlanExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
-	return db.Where("driver_protocol = ? AND target_kind = ? AND snapshot_id IS NOT NULL AND dispatch IN ? AND expires_at IS NOT NULL AND expires_at <= ?",
-		int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{Snapshot: true})), fleetTargetKindSnapshot,
+	return db.Where(fleetSnapshotPlanSQL+" AND dispatch IN ? AND expires_at IS NOT NULL AND expires_at <= ?",
 		[]string{FleetDispatchPlanning, FleetDispatchReady}, now)
 }
 

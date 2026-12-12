@@ -31,9 +31,10 @@ type pod struct {
 		DeletionTimestamp *string
 	}
 	Spec struct {
-		Containers     []container
-		InitContainers []container
-		Volumes        []struct {
+		Containers          []container
+		InitContainers      []container
+		EphemeralContainers []container
+		Volumes             []struct {
 			Secret    struct{ SecretName string }
 			Projected struct {
 				Sources []struct{ Secret struct{ Name string } }
@@ -54,7 +55,8 @@ type containerState struct {
 }
 
 type container struct {
-	Env []struct {
+	Name string
+	Env  []struct {
 		Name      string
 		ValueFrom struct {
 			SecretKeyRef struct{ Name string }
@@ -65,15 +67,12 @@ type container struct {
 	}
 }
 
-// InClusterInventory lists the instance's writer pods with the credential mounted at censusMount.
-// The chart does not mount one in this release: granting pod list to the release's shared
-// ServiceAccount would widen every workload's access, so the census waits for a dedicated
-// user-management account. Until then every call fails and each area reports
-// WRITER_INVENTORY_UNAVAILABLE, which keeps the tenant not ready.
+// InClusterInventory lists the namespace with user-management's dedicated projected credential.
 func InClusterInventory(instance string) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
 		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
-		if host == "" || port == "" || instance == "" {
+		configSecret := os.Getenv("DC_CLAIM_READINESS_CONFIG_SECRET")
+		if host == "" || port == "" || instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
 		namespace, nsErr := os.ReadFile(filepath.Join(censusMount, "namespace"))
@@ -94,7 +93,10 @@ func InClusterInventory(instance string) Inventory {
 		endpoint := "https://" + net.JoinHostPort(host, port) + "/api/v1/namespaces/" +
 			url.PathEscape(strings.TrimSpace(string(namespace))) + "/pods"
 		pods, err := listPods(ctx, client, endpoint, strings.TrimSpace(string(token)))
-		return classifyPods(instance, pods), err
+		if err != nil {
+			return nil, err
+		}
+		return classifyPods(instance, configSecret, pods), nil
 	}
 }
 
@@ -132,8 +134,14 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 	}
 }
 
-func classifyPods(instance string, pods []pod) map[string][]Writer {
+func classifyPods(instance, configSecret string, pods []pod) map[string][]Writer {
 	writers := make(map[string][]Writer)
+	// Both instance documents carry the shared database login. Count any pod
+	// referencing them, including one using a mount copy from an older rollout.
+	configName := "dci-" + instance + "-config"
+	shared := func(name string) bool {
+		return name != "" && (name == configSecret || name == configName || strings.HasPrefix(name, configName+"-mount-"))
+	}
 	for _, area := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
 		isArea := func(p pod) bool {
 			return p.Metadata.Labels["devicechain.io/instance"] == instance &&
@@ -151,18 +159,25 @@ func classifyPods(instance string, pods []pod) map[string][]Writer {
 				}
 			}
 		}
+		var named, possible []Writer
 		for _, p := range pods {
 			if terminalPod(p) {
 				continue
 			}
-			if isArea(p) || sharesCredentials(p, secrets) {
-				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID}
+			if isArea(p) || sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
+				writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isArea(p) ||
+					slices.ContainsFunc(p.Spec.Containers, func(c container) bool { return c.Name == area })}
 				if p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil {
 					writer.IP = p.Status.PodIP
 				}
-				writers[area] = append(writers[area], writer)
+				if writer.ExpectedArea {
+					named = append(named, writer)
+				} else {
+					possible = append(possible, writer)
+				}
 			}
 		}
+		writers[area] = append(named, possible...)
 	}
 	return writers
 }
@@ -180,27 +195,27 @@ func terminalPod(p pod) bool {
 	return !slices.ContainsFunc(states, func(c containerState) bool { return c.State.Running != nil })
 }
 
-func sharesCredentials(p pod, secrets map[string]bool) bool {
-	for _, containers := range [][]container{p.Spec.Containers, p.Spec.InitContainers} {
+func sharesCredentials(p pod, matches func(string) bool) bool {
+	for _, containers := range [][]container{p.Spec.Containers, p.Spec.InitContainers, p.Spec.EphemeralContainers} {
 		for _, c := range containers {
 			for _, env := range c.Env {
-				if secrets[env.ValueFrom.SecretKeyRef.Name] {
+				if matches(env.ValueFrom.SecretKeyRef.Name) {
 					return true
 				}
 			}
 			for _, env := range c.EnvFrom {
-				if secrets[env.SecretRef.Name] {
+				if matches(env.SecretRef.Name) {
 					return true
 				}
 			}
 		}
 	}
 	for _, volume := range p.Spec.Volumes {
-		if secrets[volume.Secret.SecretName] {
+		if matches(volume.Secret.SecretName) {
 			return true
 		}
 		for _, source := range volume.Projected.Sources {
-			if secrets[source.Secret.Name] {
+			if matches(source.Secret.Name) {
 				return true
 			}
 		}

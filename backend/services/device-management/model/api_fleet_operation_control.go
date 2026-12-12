@@ -163,6 +163,9 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if head == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
+	if transition != fleetEventPause && !fleetOperationDrivable(head) {
+		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
 	// capture exactly the value written, so completion cannot clear a newer caller.
 	db := api.RDB.DB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
@@ -190,7 +193,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if transition != fleetEventPause && !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) {
+		if transition != fleetEventPause && !fleetOperationDrivable(&op) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 		}
 		now, err := fleetDBNow(tx)
@@ -584,6 +587,9 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	}
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
+	}
+	if !fleetOperationDrivable(op) {
+		return nil, fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
 	}
 	rate, failure, ambiguity, err := effectiveSafety(op, in)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
@@ -166,4 +167,52 @@ func TestSsoRedemptionRefusedAfterRecordingLeavesNoSession(t *testing.T) {
 	require.True(t, fired.Load(), "the unlink was never staged")
 	require.Error(t, err)
 	require.ElementsMatch(t, before, sessionKeysFor(t, e.m.refreshKV, linkedEmail))
+}
+
+// A system role removed between the redemption's first read of the identity and its re-read
+// after recording the session is not minted into the token: the re-read is what the token is
+// issued from, as a password sign-in's is. A role granted in that window to an identity signing
+// in through a TENANT connection refuses the code, as the first read would have.
+func TestSsoRedemptionMintsFromTheIdentityItReread(t *testing.T) {
+	t.Run("instance connection, role removed", func(t *testing.T) {
+		e := newSsoEnv(t)
+		ctx := context.Background()
+		e.addConnection(t, "ops-idp", iam.IdpKindInstance, "")
+		e.ssoIdentity(t, "root@ops.example", "", "", "acme")
+		e.grantSuperuser(t, "root@ops.example")
+		require.NoError(t, e.m.LinkIdentity(ctx, "root@ops.example", "ops-idp", "sub-root"))
+		l, verifier, _, _ := e.signIn(t, "ops-idp", "sub-root", "root@ops.example")
+		require.NotEmpty(t, l.Code)
+		var fired atomic.Bool
+		e.m.refreshKV = &putHookKV{KeyValue: e.m.refreshKV, beforeSessionPut: func() {
+			fired.Store(true)
+			_, err := e.admin.SetSystemRoles(ctx, "root@ops.example", nil)
+			require.NoError(t, err)
+		}}
+		ia, err := e.m.CompleteSso(ctx, l.Code, verifier)
+		require.True(t, fired.Load(), "the removal was never staged")
+		require.NoError(t, err)
+		require.False(t, ia.Superuser, "the removed role must not be reported")
+		claims, err := e.m.validator.ValidateIdentity(ia.IdentityToken)
+		require.NoError(t, err)
+		require.Empty(t, claims.Roles, "the removed role must not be minted")
+		require.False(t, claims.HasAuthority(auth.UserWrite), "the removed authorities must not be minted")
+	})
+	t.Run("tenant connection, role granted", func(t *testing.T) {
+		e := newSsoEnv(t)
+		ctx := context.Background()
+		e.linkedPat(t)
+		l, verifier, _, _ := e.signIn(t, "acme-idp", "sub-pat", linkedEmail)
+		require.NotEmpty(t, l.Code)
+		before := sessionKeysFor(t, e.m.refreshKV, linkedEmail)
+		var fired atomic.Bool
+		e.m.refreshKV = &putHookKV{KeyValue: e.m.refreshKV, beforeSessionPut: func() {
+			fired.Store(true)
+			e.grantSuperuser(t, linkedEmail)
+		}}
+		_, err := e.m.CompleteSso(ctx, l.Code, verifier)
+		require.True(t, fired.Load(), "the grant was never staged")
+		require.ErrorIs(t, err, ErrSsoCodeInvalid)
+		require.ElementsMatch(t, before, sessionKeysFor(t, e.m.refreshKV, linkedEmail))
+	})
 }
