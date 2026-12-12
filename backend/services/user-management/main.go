@@ -631,7 +631,7 @@ func registerAdminHandler() {
 	}
 	if Microservice.FunctionalArea != "" {
 		infra := Microservice.InstanceConfiguration.Infrastructure
-		client := svcclient.New(infra.UserManagement, "", auth.ReadinessCaller, nil)
+		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(client, IdentityManager.IssueReadinessEvidenceToken,
 			claimreadiness.InClusterInventory(Microservice.InstanceId), infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint())
 	}

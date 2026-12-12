@@ -99,13 +99,16 @@ func TestQueryWithServiceTokenUsesOnlyExplicitCredential(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{"observed":true}}`))
 	}))
 	t.Cleanup(peer.Close)
-	client := New(config.UserManagementConfiguration{}, "", auth.ReadinessCaller, nil)
+	client := NewExplicitToken(auth.ReadinessCaller)
 	var out struct{ Observed bool }
 	if err := client.QueryWithServiceToken(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out, "local-evidence-token"); err != nil || !out.Observed {
 		t.Fatalf("explicit credential query returned %+v, %v", out, err)
 	}
 	if err := client.QueryWithServiceToken(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out, ""); err != ErrServiceToken {
 		t.Fatalf("empty credential query returned %v, want %v", err, ErrServiceToken)
+	}
+	if err := client.Query(t.Context(), peer.URL, "acme", `{ observed }`, nil, &out); !errors.Is(err, ErrServiceToken) {
+		t.Fatalf("an explicit-token client minted or sent without a credential: %v", err)
 	}
 }
 

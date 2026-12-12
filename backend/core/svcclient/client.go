@@ -206,6 +206,16 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // A bound SERVICE caller (auth.IsBoundServiceCaller, such as the fleet manager) mints the same way,
 // with the credential mounted for it, and has no tenant plane: its Client serves Token and refuses
 // Query.
+// NewExplicitToken returns a client that never mints. It sends only a credential its
+// caller issued, through QueryWithServiceToken; Query and QueryOnBehalfOfScopedCaller
+// fail with ErrServiceToken rather than fall back to a minted token. subject labels
+// its metrics and the bound-caller check only.
+func NewExplicitToken(subject string) *Client {
+	c := New(config.UserManagementConfiguration{}, "", subject, nil)
+	c.refused = errors.New("svcclient: this client sends only an explicitly issued credential and never mints")
+	return c
+}
+
 func New(umCfg config.UserManagementConfiguration, secret, subject string, authorities []string, opts ...Option) *Client {
 	c := &Client{
 		http:        &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: refuseRedirect},
