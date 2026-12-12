@@ -27,11 +27,15 @@ const (
 	FleetLineFacetNotWritable = "FACET_NOT_WRITABLE"
 	FleetLineFacetTypeChanged = "FACET_TYPE_CHANGED"
 	FleetLineFacetUnchanged   = "FACET_UNCHANGED"
+	FleetLineFacetInvalid     = "FACET_VALUE_INVALID"
 )
 
 func validateFleetFacetInput(in *FleetFacetsSetIntent, canonical FleetFacetsSetIntent) error {
 	if in.Key != strings.TrimSpace(in.Key) {
 		return fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
+	}
+	if strings.ContainsRune(in.Key, 0) {
+		return fleetErr(FleetCodeInvalidRequest, "facet key must not contain NUL")
 	}
 	if strings.ContainsRune(in.Value, 0) {
 		return fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
@@ -125,8 +129,18 @@ func previewFleetFacetConfiguration(db *gorm.DB, intent FleetFacetsSetIntent, li
 	return nil
 }
 
+func fleetFacetHasNUL(intent FleetFacetsSetIntent) bool {
+	return strings.ContainsRune(intent.Key, 0) || strings.ContainsRune(intent.Value, 0)
+}
+
 // Posting calls this under the same declaration lock as the facet import.
 func fleetFacetDeclarationOn(tx *gorm.DB, intent FleetFacetsSetIntent) (*fleetDecision, error) {
+	// Admission refuses a NUL now, but a build before that check could seal one. PostgreSQL
+	// cannot store it in text, so every attempt would fail the same way and the line would
+	// retry until the operation paused. Refuse the line instead: no retry can make it writable.
+	if fleetFacetHasNUL(intent) {
+		return &fleetDecision{FleetPostingRefused, FleetLineFacetInvalid, "the approved facet key or value contains NUL, which cannot be stored"}, nil
+	}
 	facet, err := writableFacetOn(tx, "device", intent.Key)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
