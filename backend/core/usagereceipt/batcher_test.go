@@ -114,8 +114,11 @@ func TestAdmitDoesNotWaitForTheStore(t *testing.T) {
 	}
 	<-store.started // the full batch started a write, which is now hung
 	tenants := []string{"a", "b", "c"}
-	for i := range PendingMax + 1 {
+	for i := range PendingMax - firstReceiptReserve {
 		b.Admit(tenants[i%len(tenants)], "more-"+strconv.Itoa(i))
+	}
+	for i := range firstReceiptReserve + 1 {
+		b.Admit("first-"+strconv.Itoa(i), "one")
 	}
 	require.Less(t, time.Since(start), 2*time.Second, "Admit must never wait on the store")
 	require.Equal(t, 1, lost.get(LostQueueFull), "beyond the bound one receipt is dropped and counted")
@@ -156,6 +159,37 @@ func TestPendingShareLeavesSpaceForAnotherTenant(t *testing.T) {
 		require.Equal(t, []int{1}, store.calls["quiet"], "the busy tenant left space for the quiet tenant")
 		require.Equal(t, PendingMax/2, lost.get(LostQueueFull))
 		require.Equal(t, BatchMax+PendingMax/2+1, store.total())
+	})
+}
+
+func TestTwoBusyTenantsLeaveRoomForFirstReceipts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newBlockingStore()
+		release := sync.OnceFunc(func() { close(store.release) })
+		defer release()
+		lost := &lossCount{}
+		b := NewBatcher(store, lost.record, "test")
+		b.SetLinger(time.Hour)
+		for i := range BatchMax {
+			b.Admit("busy-a", "batch-"+strconv.Itoa(i))
+		}
+		<-store.started
+
+		for i := range PendingMax / 2 {
+			b.Admit("busy-a", "pending-"+strconv.Itoa(i))
+			b.Admit("busy-b", "pending-"+strconv.Itoa(i))
+		}
+		b.Admit("quiet-a", "first")
+		b.Admit("quiet-a", "first")
+		b.Admit("quiet-a", "second")
+		b.Admit("quiet-b", "first")
+		release()
+		b.Flush(t.Context())
+
+		require.Equal(t, []int{1}, store.calls["quiet-a"], "the first receipt has room and its duplicate takes no space")
+		require.Equal(t, []int{1}, store.calls["quiet-b"], "room remains for another tenant's first receipt")
+		require.Equal(t, BatchMax+1, lost.get(LostQueueFull), "the reserve is for first receipts")
+		require.Equal(t, PendingMax+2, store.total())
 	})
 }
 
@@ -275,10 +309,11 @@ func TestConcurrentShardsCannotBothReserveTheLastPendingSlot(t *testing.T) {
 		b.Admit(firstTenant, "batch-"+strconv.Itoa(i))
 	}
 	<-started
-	b.Admit(firstTenant, "seed")
-	b.Admit(secondTenant, "seed")
-	for i := range PendingMax - 3 {
+	for i := range PendingMax - firstReceiptReserve {
 		b.Admit("backlog-"+strconv.Itoa(i%2), "pending-"+strconv.Itoa(i))
+	}
+	for i := range firstReceiptReserve - 1 {
+		b.Admit("first-"+strconv.Itoa(i), "one")
 	}
 	require.EqualValues(t, PendingMax-1, b.n.Load())
 
@@ -488,6 +523,53 @@ func TestFlushReturnsWhileAWriteIgnoresCancellation(t *testing.T) {
 	}
 }
 
+func TestExpiredFlushWaitsForFailedShareLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewPedanticRegistry()
+		ms := &core.Microservice{FunctionalArea: "ai-inference"}
+		ms.UseMetricsRegistry(reg)
+		total := ms.NewCounterVec("receipts_lost_total", "Aggregate receipt losses.", []string{"reason"})
+		recording, release := make(chan struct{}), make(chan struct{})
+		releaseRecorder := sync.OnceFunc(func() { close(release) })
+		defer releaseRecorder()
+		b := NewMeteredBatcher(StoreFunc(func(context.Context, []string) error {
+			return errors.New("store unavailable")
+		}), ms, "receipts_lost_by_tenant_total", "test", func(reason string, n int) {
+			close(recording)
+			<-release
+			total.WithLabelValues(reason).Add(float64(n))
+		})
+		b.SetLinger(time.Hour)
+		for i := range BatchMax {
+			b.Admit("failed", strconv.Itoa(i))
+		}
+		<-recording
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		flushed := make(chan struct{})
+		go func() {
+			b.Flush(ctx)
+			close(flushed)
+		}()
+		synctest.Wait()
+		select {
+		case <-flushed:
+			t.Fatal("Flush returned before the failed share's loss was recorded")
+		default:
+		}
+		releaseRecorder()
+		<-flushed
+
+		require.EqualValues(t, BatchMax, testutil.ToFloat64(total.WithLabelValues(LostWriteFailed)))
+		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP devicechain_aiinference_receipts_lost_by_tenant_total Usage receipts not written, by tenant and reason.
+# TYPE devicechain_aiinference_receipts_lost_by_tenant_total counter
+devicechain_aiinference_receipts_lost_by_tenant_total{reason="write_failed",tenant="failed"} %d
+`, BatchMax)), "devicechain_aiinference_receipts_lost_by_tenant_total"))
+	})
+}
+
 func TestAStalledTenantLeavesTimeForTheNextTenant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lost := &lossCount{}
@@ -590,11 +672,13 @@ func TestLossMetricsKeepTenantAndReasonLabels(t *testing.T) {
 		}
 		<-started
 		queuedTenants := []string{"queued-a", "queued-b"}
-		for i := range PendingMax {
+		const queuedPerBusyTenant = (PendingMax - firstReceiptReserve) / 2
+		for i := range 2 * queuedPerBusyTenant {
 			b.Admit(queuedTenants[i%len(queuedTenants)], strconv.Itoa(i))
 		}
-		b.Admit("queued-a", "tenant-overflow")
-		b.Admit("queued-c", "global-overflow")
+		b.Admit("queued-a", "overflow")
+		b.Admit("queued-c", "first")
+		b.Admit("queued-c", "overflow")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		b.Flush(ctx)
@@ -617,8 +701,57 @@ devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason=
 devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="flight-b"} %d
 devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="queued-a"} %d
 devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="queued-b"} %d
-`, 1+BatchMax+PendingMax, BatchMax/2, BatchMax/2, PendingMax/2, PendingMax/2)
+devicechain_aiinference_ai_inference_usage_receipts_lost_by_tenant_total{reason="write_failed",tenant="queued-c"} 1
+`, 2+BatchMax+2*queuedPerBusyTenant, BatchMax/2, BatchMax/2, queuedPerBusyTenant, queuedPerBusyTenant)
 		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want)))
+	})
+}
+
+func TestTenantLossMetricsBoundCardinalityUnderChurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const tenantLimit = 256
+		const churn = 2 * tenantLimit
+		const overflow = "__overflow__"
+		reg := prometheus.NewPedanticRegistry()
+		ms := &core.Microservice{FunctionalArea: "ai-inference"}
+		ms.UseMetricsRegistry(reg)
+		failure := errors.New("store unavailable")
+		b := NewMeteredBatcher(StoreFunc(func(_ context.Context, keys []string) error {
+			if keys[0] == "purged" {
+				return rdb.ErrTenantPurged
+			}
+			return failure
+		}), ms, "receipts_lost_by_tenant_total", "test", nil)
+		b.SetLinger(time.Hour)
+		lose := func(tenant, key string) {
+			b.Admit(tenant, key)
+			b.Flush(t.Context())
+		}
+		for i := range tenantLimit + churn {
+			lose("tenant-"+strconv.Itoa(i), "receipt")
+		}
+		lose("tenant-0", "receipt")
+		lose("tenant-0", "purged")
+		lose("another-tenant", "purged")
+
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		require.Len(t, families, 1)
+		require.Equal(t, tenantLimit+3, len(families[0].Metric), "churn must not grow the counter's tenant labels")
+		counts := map[string]map[string]float64{LostWriteFailed: {}, LostTenantPurged: {}}
+		for _, metric := range families[0].Metric {
+			labels := map[string]string{}
+			for _, label := range metric.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			counts[labels["reason"]][labels["tenant"]] = metric.GetCounter().GetValue()
+		}
+		require.EqualValues(t, 2, counts[LostWriteFailed]["tenant-0"], "a named tenant keeps its series")
+		for i := 1; i < tenantLimit; i++ {
+			require.EqualValues(t, 1, counts[LostWriteFailed]["tenant-"+strconv.Itoa(i)])
+		}
+		require.EqualValues(t, churn, counts[LostWriteFailed][overflow])
+		require.Equal(t, map[string]float64{"tenant-0": 1, overflow: 1}, counts[LostTenantPurged])
 	})
 }
 
