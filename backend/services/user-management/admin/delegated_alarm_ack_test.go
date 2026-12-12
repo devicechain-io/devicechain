@@ -54,6 +54,8 @@ func TestDelegatedAlarmAckRoleCeiling(t *testing.T) {
 			withoutRole := as(boss, tenant, string(grant), string(auth.AlarmWrite), string(auth.MemberWrite))
 			_, err = e.s.SetMemberRoles(withoutRole, target, []string{role.Token})
 			require.Equal(t, CodeEscalation, refusalCode(err))
+			_, err = e.s.SetMemberAccess(withoutRole, target, []string{role.Token}, customers("customer-a"))
+			require.Equal(t, CodeEscalation, refusalCode(err), "adding a delegated role still requires the ceiling")
 			full := as(boss, tenant, string(grant), string(auth.AlarmWrite), string(auth.RoleWrite), string(auth.MemberWrite))
 			_, err = e.s.SetMemberRoles(full, target, []string{role.Token})
 			require.NoError(t, err)
@@ -61,6 +63,55 @@ func TestDelegatedAlarmAckRoleCeiling(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestCombinedMemberAccessMatchesScopeReductionAndRetry(t *testing.T) {
+	e := newPlaneEnv(t)
+	const tenant, admin = "acme", "boss@acme.example"
+	const target, scopeOnly = "worker@acme.example", "scope-only@acme.example"
+	e.member(t, admin, tenant, []string{iam.TenantAdminRoleToken})
+	grant := string(auth.AlarmDelegatedAckReview)
+	role := &iam.Role{Scope: iam.ScopeTenant, Token: "staged-ack-review", Authorities: []string{grant}}
+	require.NoError(t, e.s.iam.CreateRole(t.Context(), role))
+	e.member(t, target, tenant, []string{role.Token, iam.ViewerRoleToken}, "customer-a", "customer-b")
+	e.member(t, scopeOnly, tenant, []string{role.Token, iam.ViewerRoleToken}, "customer-a", "customer-b")
+	caller := as(admin, tenant, grant, string(auth.MemberWrite))
+	tokens := []string{iam.ViewerRoleToken, role.Token, iam.ViewerRoleToken}
+
+	t.Run("role-only retry", func(t *testing.T) {
+		_, err := e.s.SetMemberRoles(caller, target, tokens)
+		require.NoError(t, err, "resubmitting the same roles is a retry")
+	})
+	for _, scope := range [][]ScopeAnchorInput{
+		customers("customer-b", "customer-a"), // reordered retry
+		customers("customer-a"),               // narrower
+		customers("customer-a"),               // retry after narrowing
+	} {
+		combined, err := e.s.SetMemberAccess(caller, target, tokens, scope)
+		require.NoError(t, err)
+		single, err := e.s.SetMemberScope(caller, scopeOnly, scope)
+		require.NoError(t, err)
+		wantScope, err := NormalizeScope(scope)
+		require.NoError(t, err)
+		require.Equal(t, wantScope, combined.Membership.Scope)
+		require.Equal(t, combined.Membership.Scope, single.Membership.Scope)
+		require.Len(t, combined.Membership.TenantRoles, 2)
+		require.ElementsMatch(t, []string{iam.ViewerRoleToken, role.Token},
+			[]string{combined.Membership.TenantRoles[0].Token, combined.Membership.TenantRoles[1].Token})
+	}
+
+	for _, scope := range [][]ScopeAnchorInput{customers("customer-a", "customer-b"), customers("customer-c"), nil} {
+		_, err := e.s.SetMemberScope(caller, scopeOnly, scope)
+		require.Equal(t, CodeEscalation, refusalCode(err))
+		_, err = e.s.SetMemberAccess(caller, target, tokens, scope)
+		require.Equal(t, CodeEscalation, refusalCode(err))
+	}
+	// Removing the delegated role and widening in one write grants no delegated reach.
+	member, err := e.s.SetMemberAccess(caller, target, []string{iam.ViewerRoleToken}, nil)
+	require.NoError(t, err)
+	require.Empty(t, member.Membership.Scope)
+	require.Len(t, member.Membership.TenantRoles, 1)
+	require.Equal(t, iam.ViewerRoleToken, member.Membership.TenantRoles[0].Token)
 }
 
 func TestDelegatedAlarmAckMembershipCeiling(t *testing.T) {

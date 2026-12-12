@@ -471,7 +471,7 @@ func (s *Service) Member(ctx context.Context, email string) (*MemberView, error)
 }
 
 func (s *Service) memberIn(ctx context.Context, tx *iam.Store, tenant, email string) (*MemberView, error) {
-	id, mem, err := loadTenantMember(ctx, tx, tenant, email)
+	id, mem, err := loadTenantMember(ctx, tx, tenant, email, false)
 	if err != nil {
 		return nil, err
 	}
@@ -484,12 +484,17 @@ func (s *Service) memberIn(ctx context.Context, tx *iam.Store, tenant, email str
 
 // loadTenantMember resolves an identity's membership in a tenant, answering NOT_FOUND —
 // the same answer — for an email that is malformed, unknown, or a member elsewhere only.
-func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string) (*iam.Identity, *iam.Membership, error) {
+func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string, lockIdentity bool) (*iam.Identity, *iam.Membership, error) {
 	canonical, err := iam.CanonicalEmail(email)
 	if err != nil {
 		return nil, nil, ErrMemberNotFound
 	}
-	id, err := tx.IdentityByEmail(ctx, canonical)
+	var id *iam.Identity
+	if lockIdentity {
+		id, err = tx.LockIdentityForMembershipChange(ctx, canonical)
+	} else {
+		id, err = tx.IdentityByEmail(ctx, canonical)
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, ErrMemberNotFound
 	}
@@ -546,13 +551,12 @@ type InvitationView struct {
 
 // ---- changing members -----------------------------------------------------------------------
 
-// memberChange runs fn for one member of the caller's tenant under the tenant lock, after
-// the checks every change shares: the tenant is live, the caller is resolved, the target
-// exists here, is not the caller, is not managed by an identity provider, and holds
-// nothing the caller does not. Changes that alter the reach or availability of existing
-// grants also check the delegated alarm grant ceiling. fn returns the membership's state
-// after the change (nil when it removes it); the last-administrator rule is then decided
-// over the whole tenant.
+// memberChange runs fn under the tenant lock and the target identity lock. Lock the
+// identity before reading the target membership or editing its invitations, in the same
+// order as identity deletion and invitation redemption. The shared checks require a live
+// tenant and a different member who is unmanaged and holds only authorities the caller
+// holds. fn returns the membership's state after the change (nil when it removes it).
+// The last-administrator rule is then decided over the whole tenant.
 //
 // 🔴 No change here touches the person's session epoch, narrowing included (ADR-081
 // decision 8, as amended 2026-10-16). Every token exchange re-reads the membership and
@@ -574,7 +578,7 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		if err != nil {
 			return err
 		}
-		id, mem, err := loadTenantMember(ctx, tx, caller.Tenant, email)
+		id, mem, err := loadTenantMember(ctx, tx, caller.Tenant, email, true)
 		if err != nil {
 			return err
 		}
@@ -621,6 +625,33 @@ func scopeWithin(next, current []string) bool {
 	return true
 }
 
+func sameRoleSet(current, next []iam.Role) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for _, role := range current {
+		if !slices.ContainsFunc(next, func(r iam.Role) bool { return r.ID == role.ID }) {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceMemberRoles applies the assignment checks when the role set changes. With
+// the same roles, only widening the scope calls for the delegated ACK ceiling.
+func replaceMemberRoles(ctx context.Context, tx *iam.Store, a actor, mem *iam.Membership, roles []iam.Role, scope []string) error {
+	if sameRoleSet(mem.TenantRoles, roles) {
+		if !scopeWithin(scope, mem.Scope) {
+			return requireDelegatedAlarmGrantCeiling(a, roleAuthorities(roles))
+		}
+		return nil
+	}
+	if err := requireAssignable(a, roles); err != nil {
+		return err
+	}
+	return tx.ReplaceMembershipRoles(ctx, mem, roles)
+}
+
 // lockLiveTenant takes the tenant lock and refuses a tenant that is being deleted.
 func lockLiveTenant(ctx context.Context, tx *iam.Store, tenant string) error {
 	t, err := tx.LockTenant(ctx, tenant)
@@ -647,10 +678,7 @@ func (s *Service) SetMemberRoles(ctx context.Context, email string, roleTokens [
 		if err != nil {
 			return nil, err
 		}
-		if err := requireAssignable(a, roles); err != nil {
-			return nil, err
-		}
-		if err := tx.ReplaceMembershipRoles(ctx, mem, roles); err != nil {
+		if err := replaceMemberRoles(ctx, tx, a, mem, roles, mem.Scope); err != nil {
 			return nil, err
 		}
 		next := *mem
@@ -692,9 +720,10 @@ func (s *Service) SetMemberScope(ctx context.Context, email string, anchors []Sc
 // SetMemberAccess replaces a member's roles and scope together in the caller's tenant, in
 // one transaction: both land or neither does. The two single-purpose changes above are each
 // atomic but not together, so a console that saved roles and then scope could leave the roles
-// changed when the scope was refused. Every check either change makes is made here, once
-// over the combined result, and the last-administrator rule is decided on the membership as
-// it will stand with both applied.
+// changed when the scope was refused. A role set that stays the same follows the scope-only
+// rule: keeping or narrowing the scope adds no reach. Changing the role set checks assignment
+// of the requested roles. Both the scope and last-administrator checks use the resulting
+// role set.
 func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens []string, anchors []ScopeAnchorInput) (*MemberView, error) {
 	caller, err := tenantCaller(ctx)
 	if err != nil {
@@ -709,10 +738,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens 
 		if err != nil {
 			return nil, err
 		}
-		if err := requireAssignable(a, roles); err != nil {
-			return nil, err
-		}
-		if err := tx.ReplaceMembershipRoles(ctx, mem, roles); err != nil {
+		if err := replaceMemberRoles(ctx, tx, a, mem, roles, scope); err != nil {
 			return nil, err
 		}
 		if err := tx.SetMembershipScope(ctx, mem, scope); err != nil {

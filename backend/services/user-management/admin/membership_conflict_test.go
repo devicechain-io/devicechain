@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // A second membership for the same identity in the same tenant is a uniqueness
@@ -59,4 +60,45 @@ func TestOperatorMembershipInsertSharesTheIdentityLockTransaction(t *testing.T) 
 	_, transactional := lockTx.(gorm.TxCommitter)
 	require.True(t, transactional, "the identity lock must be acquired in a transaction")
 	require.Same(t, lockTx, insertTx, "the membership must be inserted before the identity lock transaction ends")
+}
+
+func TestTenantMembershipChangeLocksIdentityBeforeReadingAndWritingMembership(t *testing.T) {
+	e := newPlaneEnv(t)
+	e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})
+	const target = "worker@acme.example"
+	e.member(t, target, "acme", nil)
+
+	// SQLite omits row locks in SQL. Observe the lock request, the membership read
+	// used for authorization, and the write at the GORM callback boundary.
+	var steps []string
+	var lockTx, readTx, writeTx gorm.ConnPool
+	require.NoError(t, e.db.Callback().Query().Before("gorm:query").Register("test:membership_edit_query_order", func(tx *gorm.DB) {
+		if locking, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok && tx.Statement.Table == (iam.Identity{}).TableName() {
+			require.Equal(t, "NO KEY UPDATE", locking.Strength)
+			where := tx.Statement.Clauses["WHERE"].Expression.(clause.Where)
+			require.Contains(t, where.Exprs, clause.Expr{SQL: "email = ?", Vars: []any{target}})
+			steps = append(steps, "identity lock")
+			lockTx = tx.Statement.ConnPool
+		}
+		if _, ok := tx.Statement.Dest.(*iam.Membership); ok {
+			if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx {
+				steps = append(steps, "membership read")
+				readTx = tx.Statement.ConnPool
+			}
+		}
+	}))
+	require.NoError(t, e.db.Callback().Update().Before("gorm:update").Register("test:membership_edit_update_order", func(tx *gorm.DB) {
+		if tx.Statement.Table == (iam.Membership{}).TableName() {
+			steps = append(steps, "membership write")
+			writeTx = tx.Statement.ConnPool
+		}
+	}))
+
+	_, err := e.s.SetMemberScope(boss(), target, customers("c1"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"identity lock", "membership read", "membership write"}, steps)
+	_, transactional := lockTx.(gorm.TxCommitter)
+	require.True(t, transactional, "the identity lock must be acquired in a transaction")
+	require.Same(t, lockTx, readTx)
+	require.Same(t, lockTx, writeTx)
 }
