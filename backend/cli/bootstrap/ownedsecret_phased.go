@@ -196,8 +196,11 @@ func withdrawPostStep(ctx context.Context, typed kubernetes.Interface, owner sec
 		return postReleaseStep{}, err
 	}
 	return postReleaseStep{
-		Secret:  ns + "/" + name,
-		Cleanup: fmt.Sprintf("kubectl -n %s delete secret %s (or %s)", ns, name, rerun),
+		Secret: ns + "/" + name,
+		// The re-run only, never a delete by name: the delete above was refused because the
+		// Secret is no longer the one this run read, and a name-only delete would remove the
+		// successor's credentials.
+		Cleanup: rerun,
 		run: func(ctx context.Context) error {
 			if err := typed.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{
 				Preconditions: deletePreconditions(existing.ObjectMeta),
