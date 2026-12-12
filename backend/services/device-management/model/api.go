@@ -146,9 +146,8 @@ type Api struct {
 	// caller's own token (actiongate.CallerDecider). Nil refuses every proposal and approval with
 	// POLICY_UNAVAILABLE: without the policy nothing is decided.
 	AgentDecider actiongate.Decider
-	// DelegatedAlarmAuthority supplies the membership identity and the customer's review
-	// policy. It stays unset until user-management serves its live decision; the staged
-	// propose grant is checked before it, and nothing can grant that yet.
+	// DelegatedAlarmAuthority supplies live membership and customer review terms from
+	// user-management under the caller's own token. A missing authority refuses proposals.
 	DelegatedAlarmAuthority DelegatedAlarmAuthority
 	// KillFeed is the liveness of the kill-event consumer that feeds the local actuation fence.
 	// Nil refuses every agent execution (fail closed).

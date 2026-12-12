@@ -1,0 +1,231 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/httptransport"
+)
+
+const (
+	delegatedAlarmAckAuthorityProtocol = "delegated-alarm-ack/v1"
+	maxDelegatedAlarmAuthorityResponse = 64 << 10
+	maxDelegatedAlarmProposerProof     = 4096 // User-management's review proof limit.
+	// An RS256 signature is as long as the signing key's modulus, and user-management's
+	// keys are at least 2048 bits. Anything shorter is not a proof it signed.
+	minDelegatedAlarmProofSignature = 256
+)
+
+const delegatedAlarmAuthorityQuery = `query DelegatedAlarmAckProposalAuthority($customer: String!) {
+  delegatedAlarmAckProposalAuthority(customer: $customer) {
+    protocol customer principal session membership ttlSeconds proposalsPerHour proposerProof
+    review { required authorities stepUpMaxAgeSeconds selfRule policySource policyVersion }
+  }
+}`
+
+// CallerDelegatedAlarmAuthority asks user-management under the original access token
+// on every invocation so the rollout switch and live standing are always consulted.
+type CallerDelegatedAlarmAuthority struct {
+	url  string
+	http *http.Client
+}
+
+func NewCallerDelegatedAlarmAuthority(url string) *CallerDelegatedAlarmAuthority {
+	return &CallerDelegatedAlarmAuthority{url: url, http: &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: httptransport.New(),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
+}
+
+type delegatedAlarmAuthorityResponse struct {
+	Protocol         string `json:"protocol"`
+	Customer         string `json:"customer"`
+	Principal        string `json:"principal"`
+	Session          string `json:"session"`
+	Membership       string `json:"membership"`
+	TTLSeconds       int32  `json:"ttlSeconds"`
+	ProposalsPerHour int32  `json:"proposalsPerHour"`
+	ProposerProof    string `json:"proposerProof"`
+	Review           struct {
+		Required            int32             `json:"required"`
+		Authorities         []string          `json:"authorities"`
+		StepUpMaxAgeSeconds int32             `json:"stepUpMaxAgeSeconds"`
+		SelfRule            approval.SelfRule `json:"selfRule"`
+		PolicySource        string            `json:"policySource"`
+		PolicyVersion       string            `json:"policyVersion"`
+	} `json:"review"`
+}
+
+func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Context, customer string) (DelegatedAlarmGrant, error) {
+	claims, hasClaims := auth.ClaimsFromContext(ctx)
+	bearer, hasBearer := auth.BearerFromContext(ctx)
+	if !hasClaims || !hasBearer {
+		return DelegatedAlarmGrant{}, auth.ErrForbidden
+	}
+	body, err := json.Marshal(map[string]any{
+		"query": delegatedAlarmAuthorityQuery, "variables": map[string]string{"customer": customer},
+	})
+	if err != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDelegatedAlarmAuthorityResponse+1))
+	if err != nil || len(raw) > maxDelegatedAlarmAuthorityResponse {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	var envelope struct {
+		Data struct {
+			Authority *delegatedAlarmAuthorityResponse `json:"delegatedAlarmAckProposalAuthority"`
+		} `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	// A repeated member is ambiguous: encoding/json keeps the last, and a check of the decoded
+	// value would then pass an answer that also named someone else. It is refused, not resolved.
+	if rejectDuplicateMembers(raw) != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	if len(envelope.Errors) != 0 {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	answer := envelope.Data.Authority
+	if answer == nil {
+		return DelegatedAlarmGrant{}, auth.ErrForbidden
+	}
+	if answer.Protocol != delegatedAlarmAckAuthorityProtocol ||
+		answer.Customer != customer || answer.Principal != claims.Username || answer.Session != string(claims.SessionID) {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	review := answer.Review
+	if !wellFormedProposerProof(answer.ProposerProof) ||
+		!slices.Contains(review.Authorities, string(auth.AlarmDelegatedAckReview)) {
+		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	}
+	return DelegatedAlarmGrant{
+		Membership:       answer.Membership,
+		ProposerProof:    answer.ProposerProof,
+		TTLSeconds:       int64(answer.TTLSeconds),
+		ProposalsPerHour: int(answer.ProposalsPerHour),
+		Review: approval.Approvers{
+			Required: int(review.Required), Authorities: review.Authorities,
+			StepUpMaxAgeSeconds: int64(review.StepUpMaxAgeSeconds), SelfRule: review.SelfRule,
+			Policy: approval.Policy{Source: review.PolicySource, Version: review.PolicyVersion},
+		},
+	}, nil
+}
+
+// wellFormedProposerProof checks the proof's SHAPE only: a compact JWS whose header names RS256
+// and a key, with a signature as long as one from user-management's keys. The signature itself
+// is verified by user-management, which holds the keys, when the proposal is reviewed; this
+// refuses the receipt now for a proof that could never pass then (unsigned, "none", truncated).
+func wellFormedProposerProof(proof string) bool {
+	if len(proof) == 0 || len(proof) > maxDelegatedAlarmProposerProof {
+		return false
+	}
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "RS256" || header.Kid == "" {
+		return false
+	}
+	if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil || len(payload) == 0 {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	return err == nil && len(sig) >= minDelegatedAlarmProofSignature
+}
+
+var errDuplicateMember = errors.New("a JSON object repeats a member")
+
+// rejectDuplicateMembers walks a JSON document and refuses any object that names a member twice.
+func rejectDuplicateMembers(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := walkJSONValue(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data after the JSON document")
+	}
+	return nil
+}
+
+func walkJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]struct{}{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return errors.New("a JSON object member has no name")
+			}
+			if _, dup := seen[name]; dup {
+				return errDuplicateMember
+			}
+			seen[name] = struct{}{}
+			if err := walkJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token() // the closing brace
+		return err
+	case json.Delim('['):
+		for dec.More() {
+			if err := walkJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	}
+	return nil
+}

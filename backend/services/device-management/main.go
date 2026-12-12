@@ -566,7 +566,10 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// OWN TOKEN (never a service token). Without its address every proposal and approval is
 	// refused with POLICY_UNAVAILABLE: nothing is decided without the policy.
 	if um := nmgr.Microservice.InstanceConfiguration.Infrastructure.UserManagement; um.Hostname != "" && um.Port != 0 {
-		api.AgentDecider = actiongate.NewCallerDecider(um.Endpoint().GraphQLURL())
+		endpoint := um.Endpoint().GraphQLURL()
+		api.AgentDecider = actiongate.NewCallerDecider(endpoint)
+		// User-management alone gates delegated ACK authority. Ask it on every request.
+		api.DelegatedAlarmAuthority = model.NewCallerDelegatedAlarmAuthority(endpoint)
 	}
 	cached := model.NewCachedApi(api, caches)
 	// The write paths evict the hot-path caches through this seam (ADR-044 F2). The GraphQL

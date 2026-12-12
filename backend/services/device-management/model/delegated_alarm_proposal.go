@@ -39,6 +39,14 @@ type DelegatedAlarmProposal struct {
 
 func (DelegatedAlarmProposal) DefaultOrder() string { return "delegated_alarm_proposals.id DESC" }
 
+// Review will present the signed proof and the stored customer, principal,
+// session, membership and policy version to user-management under the reviewer's
+// own bearer. Proofs are minted afresh, so only the stable terms enter the digest.
+type delegatedAlarmStoredTerms struct {
+	delegatedAlarmTerms
+	ProposerProof string `json:"proposerProof,omitempty"`
+}
+
 var errDelegatedAlarmRequestUsed = conflict.New("delegated ACK request ID is already in use")
 
 // delegatedAlarmLedger retains the tenant fence and actor claims. The ledger
@@ -69,13 +77,13 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	if len(requestID) == 0 || len(requestID) > MaxProposalRequestId || !printable(requestID) {
 		return nil, fmt.Errorf("request ID must be 1 to %d printable characters", MaxProposalRequestId)
 	}
-	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer, true)
 	if err != nil {
 		return nil, err
 	}
 	// A cheap refusal before any lock. It is repeated once the counters are locked, because
 	// the wait for them can be long enough for an alarm to clear and re-raise.
-	preview, _, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
+	preview, err := api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +99,7 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		}
 		// The terms recorded are the terms as they stand under the lock, never as they stood
 		// before the wait for it.
-		locked, lockedEncoded, err := api.buildDelegatedAlarmPreview(ctx, caller, req, tx)
+		locked, err := api.buildDelegatedAlarmPreview(ctx, caller, req, tx)
 		if err != nil {
 			return err
 		}
@@ -133,11 +141,17 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		if err != nil {
 			return err
 		}
+		stored, err := actiongate.Canonical(delegatedAlarmStoredTerms{
+			delegatedAlarmTerms: locked.Terms, ProposerProof: caller.grant.ProposerProof,
+		})
+		if err != nil {
+			return err
+		}
 		row := &DelegatedAlarmProposal{
 			CreatedAt: now, ExpiresAt: now.Add(time.Duration(caller.grant.TTLSeconds) * time.Second),
 			TenantId: caller.tenant, Customer: caller.customer, Membership: membership,
 			Token: "dap_" + token.String(), RequestId: requestID,
-			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(lockedEncoded),
+			Principal: caller.principal, SessionId: caller.session, Digest: digest, Terms: datatypes.JSON(stored),
 		}
 		// Customer is intentionally outside the idempotency key. A retry naming
 		// a different customer must conflict without reading its other receipt.
@@ -164,7 +178,24 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	if err != nil {
 		return nil, err
 	}
-	return receipt, nil
+	return withoutProposerProof(receipt)
+}
+
+// withoutProposerProof is the receipt as its caller may see it: the stored terms without the
+// proposer proof, which is kept for user-management's review and never handed back. It serves
+// both a fresh insert and an identical retry, and a row an older release wrote without a proof.
+func withoutProposerProof(row *DelegatedAlarmProposal) (*DelegatedAlarmProposal, error) {
+	var terms delegatedAlarmTerms
+	if err := json.Unmarshal(row.Terms, &terms); err != nil {
+		return nil, fmt.Errorf("delegated ACK receipt %s: stored terms are unreadable", row.Token)
+	}
+	encoded, err := actiongate.Canonical(terms)
+	if err != nil {
+		return nil, err
+	}
+	out := *row
+	out.Terms = datatypes.JSON(encoded)
+	return &out, nil
 }
 
 func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, perHour int) error {
@@ -261,7 +292,7 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 // DelegatedAlarmProposalByToken reads a receipt within the caller's selected customer and
 // current membership, with the stored targets narrowed to those the caller can see now.
 func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, token string) (*DelegatedAlarmReceipt, error) {
-	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, customer, false)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +311,7 @@ func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, tok
 // visibility narrows each receipt's terms and never removes a receipt, so the count and
 // the page agree without a second visibility pass over the count.
 func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string, page rdb.Pagination) ([]DelegatedAlarmReceipt, rdb.SearchResultsPagination, error) {
-	caller, err := api.authorizeDelegatedAlarm(ctx, customer)
+	caller, err := api.authorizeDelegatedAlarm(ctx, customer, false)
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}
