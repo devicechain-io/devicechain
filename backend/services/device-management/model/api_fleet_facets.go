@@ -6,6 +6,8 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"math/big"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -27,6 +29,43 @@ const (
 )
 
 func normalizeFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
+	if in.Key != strings.TrimSpace(in.Key) {
+		return in, fleetErr(FleetCodeInvalidRequest, "facetsSet.key must not have leading or trailing whitespace")
+	}
+	if strings.ContainsRune(in.Value, 0) {
+		return in, fleetErr(FleetCodeInvalidRequest, "facet value must not contain NUL")
+	}
+	normalized, err := canonicalFleetFacetsSet(in)
+	if err != nil {
+		return in, err
+	}
+	switch AttributeValueType(in.ValueType) {
+	case AttributeValueLong:
+		// The shared normalizer has a float fallback for integral spellings such as
+		// 3.0. Compare exactly before sealing its result into a bulk-change contract.
+		if !fleetLongMatches(in.Value, normalized.Value) {
+			return in, fleetErr(FleetCodeInvalidRequest, "facet LONG value cannot be normalized without changing its value; use an exact signed 64-bit integer")
+		}
+	case AttributeValueJson:
+		// A subset of targets may carry this facet in their configuration. Validate
+		// their numeric range at admission and preserve the original attribute text.
+		if _, err := canonicalConfigurationValue(in.ValueType, in.ValueType, normalized.Value); err != nil {
+			return in, fleetErr(FleetCodeInvalidRequest, "facet JSON numbers must fit in finite double precision")
+		}
+	}
+	return normalized, nil
+}
+
+func fleetLongMatches(raw, canonical string) bool {
+	if _, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return true
+	}
+	exact, ok := new(big.Rat).SetString(raw)
+	return ok && exact.IsInt() && exact.Num().String() == canonical
+}
+
+// canonicalFleetFacetsSet also reads operations sealed before the admission checks above.
+func canonicalFleetFacetsSet(in FleetFacetsSetIntent) (FleetFacetsSetIntent, error) {
 	in.Key = strings.TrimSpace(in.Key)
 	if in.Key == "" || len(in.Key) > MaxAttributeKeyBytes {
 		return in, fleetErr(FleetCodeInvalidRequest, "facetsSet.key must be 1-%d bytes", MaxAttributeKeyBytes)
@@ -53,7 +92,7 @@ func fleetFacetsIntentFrom(raw string) (FleetFacetsSetIntent, error) {
 	if err := json.Unmarshal([]byte(raw), &intent); err != nil {
 		return intent, err
 	}
-	return normalizeFleetFacetsSet(intent)
+	return canonicalFleetFacetsSet(intent)
 }
 
 // Posting calls this under the same declaration lock as the facet import.
