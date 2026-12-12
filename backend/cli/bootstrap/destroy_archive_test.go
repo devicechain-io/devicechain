@@ -93,7 +93,10 @@ func (s *fakeArchiveStore) ListPrefixes(_ context.Context, bucket, prefix string
 	return out, nil
 }
 
-func (s *fakeArchiveStore) Delete(_ context.Context, bucket string, keys []string) error {
+func (s *fakeArchiveStore) Delete(ctx context.Context, bucket string, keys []string, confirm func(context.Context) error) error {
+	if err := confirm(ctx); err != nil {
+		return err
+	}
 	if s.onDelete != nil {
 		s.onDelete(keys)
 	}
@@ -442,11 +445,11 @@ func TestAnArchiveIsNotRemovedWhileItsNamespaceIsStillThere(t *testing.T) {
 	r.withInstallRecord(t, false)
 	dyn := r.withEventStore(t, archivingEventStore(testArchivePath, inClusterEndpoint)...)
 	tofu := destroyInstanceInfrastructure
-	destroyInstanceInfrastructure = func(ctx context.Context, kubeContext, instance string) error {
+	destroyInstanceInfrastructure = func(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) error {
 		if err := dyn.Resource(clusterGVR).Namespace(InstanceNamespace("acme")).Delete(ctx, TsdbClusterName, metav1.DeleteOptions{}); err != nil {
 			t.Errorf("deleting the event store: %v", err)
 		}
-		return tofu(ctx, kubeContext, instance)
+		return tofu(ctx, kubeContext, instance, confirm)
 	}
 	store := acmeArchive()
 	opens := withArchiveStore(t, store, nil)

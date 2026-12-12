@@ -50,6 +50,54 @@ type instanceDBQuerier interface {
 // pgconn here for one type.
 type pgconnCommandTag = interface{ String() string }
 
+// All login writers take the same session lock on postgres. A writer paused
+// between a Lease check and SQL submission cannot overtake a successor's
+// changes. Confirm again after waiting, and before each subsequent write.
+func lockLoginChanges(ctx context.Context, q instanceDBQuerier, confirm func(context.Context) error) (func(), error) {
+	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
+		return nil, fmt.Errorf("serialising admission to the relational store: %w", err)
+	}
+	unlock := func() {
+		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
+	}
+	if err := confirm(ctx); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+const instanceSessionsSQL = `select count(*) filter (where pg_terminate_backend(pid, 5000))
+		from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`
+
+type fencedLoginSession struct {
+	instanceDBQuerier
+	confirm func(context.Context) error
+}
+
+func (s fencedLoginSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
+	if sql != "ROLLBACK" && sql != "RESET ROLE" {
+		if err := s.confirm(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.instanceDBQuerier.Exec(ctx, sql, args...)
+}
+
+func (s fencedLoginSession) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	// This SELECT terminates other sessions, once per round.
+	if sql == areaLoginSessionsSQL || sql == instanceSessionsSQL {
+		if err := s.confirm(ctx); err != nil {
+			return refusedLoginRow{err}
+		}
+	}
+	return s.instanceDBQuerier.QueryRow(ctx, sql, args...)
+}
+
+type refusedLoginRow struct{ err error }
+
+func (r refusedLoginRow) Scan(...any) error { return r.err }
+
 // pgxSession adapts *pgx.Conn to instanceDBQuerier.
 type pgxSession struct{ conn *pgx.Conn }
 
@@ -139,15 +187,12 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 		return err
 	}
 
-	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
-		return fmt.Errorf("serialising admission to the relational store: %w", err)
-	}
-	defer func() {
-		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
-	}()
-	if err := confirm(ctx); err != nil {
+	unlock, err := lockLoginChanges(ctx, q, confirm)
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	q = fencedLoginSession{q, confirm}
 	if err := admitInstance(ctx, q, instance, admitted(admit, limitsOf(areas))); err != nil {
 		return err
 	}
@@ -223,7 +268,7 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 	}
 	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	if revokeErr != nil {
 		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
@@ -432,7 +477,7 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 			dropErr = dropInstanceDatabaseWithoutForce(ctx, q, instance, ident)
 		}
 		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-			return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+			return errors.Join(dropErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 		}
 		if dropErr != nil {
 			// 🔴 A SESSION THIS ROLE CANNOT END IS A WAIT, NOT A REFUSAL. FORCE terminates
@@ -509,8 +554,7 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 // runs once per attempt, and the attempts are bounded by the caller's deadline.
 func dropInstanceDatabaseWithoutForce(ctx context.Context, q instanceDBQuerier, instance, ident string) error {
 	var ended int
-	if err := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
-		from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+	if err := q.QueryRow(ctx, instanceSessionsSQL,
 		instance).Scan(&ended); err != nil {
 		return fmt.Errorf("ending the sessions of the login for instance %q on its database: %w", instance, err)
 	}

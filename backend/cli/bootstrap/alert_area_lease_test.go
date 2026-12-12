@@ -36,7 +36,7 @@ func TestDisableAreaStopsSQLAfterTakeover(t *testing.T) {
 			}
 			lostAt := 0
 			d.main.execErr = func(string) error {
-				if len(d.log) == i+1 {
+				if len(d.log) == i+2 { // the admission lock precedes the drop
 					lostAt = len(d.log)
 					steal()
 				}
@@ -55,7 +55,7 @@ func TestDisableAreaStopsSQLAfterTakeover(t *testing.T) {
 				t.Fatalf("takeover at %d, got %v, want Lease loss", lostAt, err)
 			}
 			for _, stmt := range d.log[lostAt:] {
-				if stmt != "inst: ROLLBACK" && stmt != "main: RESET ROLE" {
+				if stmt != "inst: ROLLBACK" && stmt != "main: RESET ROLE" && stmt != "main: select pg_advisory_unlock($1)" {
 					t.Fatalf("sent %s after takeover", stmt)
 				}
 			}
@@ -139,7 +139,7 @@ func TestAlertPublicationPinsInstanceRevision(t *testing.T) {
 	st, steal := heldState(t, &State{Instance: "prod"})
 	obj := declaredInstance(t, "prod", nil)
 	obj.SetResourceVersion("20")
-	dyn := declarationClient(obj)
+	dyn := stackClient(alertConfigSecretName, obj)
 	dyn.PrependReactor("patch", "instances", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		var patch unstructured.Unstructured
 		if err := json.Unmarshal(a.(clienttesting.PatchAction).GetPatch(), &patch.Object); err != nil {
@@ -158,7 +158,7 @@ func TestAlertPublicationPinsInstanceRevision(t *testing.T) {
 		return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("stale Instance"))
 	})
 	routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
-	errs := publishAlertRoutingForInstances(t.Context(), dyn, st, []string{"prod"}, routing)
+	errs := publishAlertRoutingForInstances(t.Context(), fake.NewSimpleClientset(alertConfigSecret("config", routing)), dyn, st, []string{"prod"}, routing)
 	if len(errs) != 1 || !errors.Is(errs[0], ErrClaimLost) || readBack(t, dyn, "prod").Annotations[dcv1beta1.AnnotationAlertRouting] != "none" {
 		t.Fatalf("publication failed to protect the successor's clear, got %v", errs)
 	}
@@ -170,7 +170,7 @@ func TestAlertPublicationRetriesStatusConflict(t *testing.T) {
 	st, _ := heldState(t, &State{Instance: "prod"})
 	obj := declaredInstance(t, "prod", nil)
 	obj.SetResourceVersion("20")
-	dyn := declarationClient(obj)
+	dyn := stackClient(alertConfigSecretName, obj)
 	bumped := false
 	dyn.PrependReactor("patch", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
 		if bumped {
@@ -185,7 +185,7 @@ func TestAlertPublicationRetriesStatusConflict(t *testing.T) {
 		return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("status moved"))
 	})
 	routing := dcv1beta1.AlertRouting{Receivers: []string{"webhook"}}
-	errs := publishAlertRoutingForInstances(t.Context(), dyn, st, []string{"prod"}, routing)
+	errs := publishAlertRoutingForInstances(t.Context(), fake.NewSimpleClientset(alertConfigSecret("config", routing)), dyn, st, []string{"prod"}, routing)
 	if len(errs) != 0 || readBack(t, dyn, "prod").Annotations[dcv1beta1.AnnotationAlertRouting] != routing.Format() {
 		t.Fatalf("a status-only conflict failed the publication: %v", errs)
 	}

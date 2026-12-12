@@ -889,16 +889,16 @@ func helmValues(st *State) map[string]interface{} {
 // looked only under the new name would find nothing, take the idempotent-success branch,
 // and report success having left the release record behind — turning the one remedy this
 // release offers into a remedy that half-works. See uninstallLegacyRelease.
-func helmUninstall(ctx context.Context, kubeContext, instance string) error {
+func helmUninstall(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) error {
 	actionConfig, err := helmActionConfigFor(kubeContext)
 	if err != nil {
 		return err
 	}
-	removed, err := uninstallRelease(ctx, actionConfig, kubeContext, helmReleaseNameFor(instance), instance)
+	removed, err := uninstallRelease(ctx, actionConfig, kubeContext, helmReleaseNameFor(instance), instance, confirm)
 	if err != nil {
 		return err
 	}
-	sweptLegacy, err := uninstallLegacyRelease(ctx, actionConfig, kubeContext, instance)
+	sweptLegacy, err := uninstallLegacyRelease(ctx, actionConfig, kubeContext, instance, confirm)
 	if err != nil {
 		return err
 	}
@@ -956,7 +956,7 @@ var helmActionConfigFor = helmActionConfig
 // error — an absent release is idempotent success — and collapsing them is how a destroy
 // ends up reporting that it uninstalled a cluster it never touched. See
 // foreignReleaseRefusal.
-func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContext, releaseName, instance string) (bool, error) {
+func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContext, releaseName, instance string, confirm func(context.Context) error) (bool, error) {
 	owner, present, err := releaseInstanceNamed(cfg, releaseName)
 	if err != nil {
 		return false, err
@@ -974,6 +974,9 @@ func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContex
 	un.Wait = true
 	un.Timeout = helmTimeout
 	_, err = awaitUninstall(ctx, os.Stdout, kubeContext, func() (*release.UninstallReleaseResponse, error) {
+		if err := confirm(ctx); err != nil {
+			return nil, err
+		}
 		return un.Run(releaseName)
 	})
 	if err != nil && strings.Contains(err.Error(), "not found") {
@@ -1042,9 +1045,8 @@ func uninstallInterruptNotice(kubeContext string) string {
 		"is waiting for it to finish — its pre-delete hooks, the deletes and its post-delete hooks, each "+
 		"allowed up to %s — and will then stop and give back its lock on the cluster.\n"+
 		"  Pressing Ctrl-C again stops waiting immediately, but exits WITHOUT giving back this destroy's "+
-		"lock. Re-running `dcctl destroy` resumes where this one stopped either way, since a destroy or "+
-		"upgrade only warns about a held lock; a bootstrap on this cluster is refused until it is taken "+
-		"back, which you can do if you need to with `dcctl instances reclaim --kube-context %s`.",
+		"lock. Before re-running `dcctl destroy`, make sure the previous process has stopped. If it left "+
+		"the lock behind, use `dcctl instances reclaim --kube-context %s`.",
 		helmTimeout, kubeContext)
 }
 
@@ -1074,7 +1076,7 @@ func uninstallInterruptNotice(kubeContext string) string {
 // 🔑 AN UNATTRIBUTABLE LEGACY RELEASE STILL FAILS CLOSED. releaseInstanceNamed's third
 // answer is an error, and it stays an error here: "there is a DeviceChain release and I
 // cannot tell whose" must never resolve to the branch that deletes it.
-func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kubeContext, instance string) (bool, error) {
+func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kubeContext, instance string, confirm func(context.Context) error) (bool, error) {
 	owner, present, err := releaseInstanceNamed(cfg, legacyHelmReleaseName)
 	if err != nil {
 		return false, err
@@ -1085,7 +1087,7 @@ func uninstallLegacyRelease(ctx context.Context, cfg *action.Configuration, kube
 	out(ctx).println(color.YellowString(
 		"  Instance %q was built by a release that installed under the name %q; removing that "+
 			"release too.", instance, legacyHelmReleaseName))
-	return uninstallRelease(ctx, cfg, kubeContext, legacyHelmReleaseName, instance)
+	return uninstallRelease(ctx, cfg, kubeContext, legacyHelmReleaseName, instance, confirm)
 }
 
 // foreignReleaseError is the refusal below, as a value the CALLER can recognise.

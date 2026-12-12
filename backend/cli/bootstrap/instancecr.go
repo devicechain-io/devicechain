@@ -713,12 +713,20 @@ func ReleaseInstanceDeclaration(ctx context.Context, kubeContext, id string) (re
 // releaseInstanceDeclaration is ReleaseInstanceDeclaration with the client supplied, so the
 // writes it makes can be watched by a test.
 func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id string) (released bool, err error) {
+	return releaseDeclaration(ctx, dyn, id, nil, func(context.Context) error { return nil })
+}
+
+func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, original *dcv1beta1.Instance,
+	confirm func(context.Context) error) (released bool, err error) {
 	existing, err := readInstanceCR(ctx, dyn, id)
 	if err != nil {
 		return false, err
 	}
 	if existing == nil {
 		return false, fmt.Errorf("instance %q is not declared on this cluster", id)
+	}
+	if original != nil && existing.UID != original.UID {
+		return false, fmt.Errorf("refusing to release a replacement declaration for instance %q", id)
 	}
 	inst := existing.DeepCopy()
 	if !removeFinalizer(inst) && inst.DeletionTimestamp == nil {
@@ -731,6 +739,9 @@ func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id s
 	// spec change made since the read is refused rather than overwritten.
 	patch, err := finalizerPatch(existing.ResourceVersion, inst.Finalizers)
 	if err != nil {
+		return false, err
+	}
+	if err := confirm(ctx); err != nil {
 		return false, err
 	}
 	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
@@ -746,6 +757,9 @@ func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id s
 	// nothing a reader can see. The UID precondition keeps the delete to the object
 	// that was read: a declaration recreated under the same name in between is not it.
 	if inst.DeletionTimestamp == nil {
+		if err := confirm(ctx); err != nil {
+			return false, err
+		}
 		uid := existing.UID
 		if err := dyn.Resource(instanceGVR).Delete(ctx, id, metav1.DeleteOptions{
 			Preconditions: &metav1.Preconditions{UID: &uid},

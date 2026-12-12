@@ -84,7 +84,7 @@ func (s *s3ArchiveStore) ListPrefixes(ctx context.Context, bucket, prefix string
 // leave the archive in place on every destroy. A single-object delete needs no checksum
 // on any server; and the listing afterwards, not these calls' results, is what decides
 // whether the path is empty.
-func (s *s3ArchiveStore) Delete(ctx context.Context, bucket string, keys []string) error {
+func (s *s3ArchiveStore) Delete(ctx context.Context, bucket string, keys []string, confirm func(context.Context) error) error {
 	var (
 		wg    sync.WaitGroup
 		mu    sync.Mutex
@@ -102,7 +102,10 @@ func (s *s3ArchiveStore) Delete(ctx context.Context, bucket string, keys []strin
 		sem <- struct{}{}
 		go func(key string) {
 			defer func() { <-sem; wg.Done() }()
-			_, err := s.api.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+			err := confirm(ctx)
+			if err == nil {
+				_, err = s.api.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+			}
 			if err != nil {
 				mu.Lock()
 				if first == nil {

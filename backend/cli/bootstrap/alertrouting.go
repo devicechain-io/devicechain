@@ -533,9 +533,36 @@ func PrecheckAlertRoutingUpgrade(ctx context.Context, typed kubernetes.Interface
 //
 // The operator's status writes move the same resourceVersion, so a conflict is retried
 // from a fresh read, and every attempt confirms the Lease again before it patches.
-func patchAlertRouting(ctx context.Context, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
+func patchAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
+	var first *dcv1beta1.Instance
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		return patchAlertRoutingOnce(ctx, dyn, st, id, routing)
+		existing, err := readInstanceCR(ctx, dyn, id)
+		if err != nil || existing == nil {
+			return err
+		}
+		if existing.DeletionTimestamp != nil || (id == st.Instance && st.InstanceUID != "" && string(existing.UID) != st.InstanceUID) {
+			return fmt.Errorf("instance %q was replaced or is being deleted", id)
+		}
+		if first == nil {
+			first = existing
+		} else {
+			if err := stillHoldsTheCluster(ctx, st, "retrying alert routing publication"); err != nil {
+				return err
+			}
+			before, had := first.Annotations[dcv1beta1.AnnotationAlertRouting]
+			now, has := existing.Annotations[dcv1beta1.AnnotationAlertRouting]
+			if existing.UID != first.UID || had != has || before != now {
+				return fmt.Errorf("instance %q or its alert routing changed during publication", id)
+			}
+			current, err := effectiveAlertRouting(ctx, typed, dyn)
+			if err != nil {
+				return err
+			}
+			if current.Format() != routing.Format() {
+				return fmt.Errorf("Alertmanager routing changed while publishing on instance %q", id)
+			}
+		}
+		return patchAlertRoutingOnce(ctx, dyn, st, existing, routing)
 	})
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("publishing the alert routing on instance %q: %w", id, err)
@@ -543,11 +570,8 @@ func patchAlertRouting(ctx context.Context, dyn dynamic.Interface, st *State, id
 	return err
 }
 
-func patchAlertRoutingOnce(ctx context.Context, dyn dynamic.Interface, st *State, id string, routing dcv1beta1.AlertRouting) error {
-	existing, err := readInstanceCR(ctx, dyn, id)
-	if err != nil || existing == nil {
-		return err
-	}
+func patchAlertRoutingOnce(ctx context.Context, dyn dynamic.Interface, st *State, existing *dcv1beta1.Instance, routing dcv1beta1.AlertRouting) error {
+	id := existing.Name
 	if existing.ResourceVersion == "" {
 		return fmt.Errorf("refusing to publish the alert routing on instance %q without a resourceVersion", id)
 	}
@@ -615,7 +639,7 @@ func publishAlertRouting(ctx context.Context, typed kubernetes.Interface, dyn dy
 		out(ctx).printf("  %s not publishing the alert routing: %v\n", color.YellowString("warning:"), err)
 		return nil
 	}
-	return patchAlertRouting(ctx, dyn, st, st.Instance, routing)
+	return patchAlertRouting(ctx, typed, dyn, st, st.Instance, routing)
 }
 
 // publishAlertRoutingToCluster publishes the routing on every instance the cluster holds.
@@ -641,16 +665,16 @@ func publishAlertRoutingToCluster(ctx context.Context, st *State) (dcv1beta1.Ale
 	if err != nil {
 		return routing, []error{err}
 	}
-	return routing, publishAlertRoutingForInstances(ctx, dyn, st, held.IDs, routing)
+	return routing, publishAlertRoutingForInstances(ctx, typed, dyn, st, held.IDs, routing)
 }
 
-func publishAlertRoutingForInstances(ctx context.Context, dyn dynamic.Interface, st *State, ids []string, routing dcv1beta1.AlertRouting) []error {
+func publishAlertRoutingForInstances(ctx context.Context, typed kubernetes.Interface, dyn dynamic.Interface, st *State, ids []string, routing dcv1beta1.AlertRouting) []error {
 	var errs []error
 	for _, id := range ids {
 		if err := stillHoldsTheCluster(ctx, st, "publishing the alert routing on instance "+id); err != nil {
 			return append(errs, err)
 		}
-		if err := patchAlertRouting(ctx, dyn, st, id, routing); err != nil {
+		if err := patchAlertRouting(ctx, typed, dyn, st, id, routing); err != nil {
 			errs = append(errs, err)
 		}
 	}

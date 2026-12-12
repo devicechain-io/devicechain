@@ -442,7 +442,7 @@ type archiveStore interface {
 	// ListPrefixes returns the "directories" directly under prefix (delimiter "/").
 	ListPrefixes(ctx context.Context, bucket, prefix string) ([]string, error)
 	// Delete removes every key; any key that fails is an error.
-	Delete(ctx context.Context, bucket string, keys []string) error
+	Delete(ctx context.Context, bucket string, keys []string, confirm func(context.Context) error) error
 }
 
 type archiveObject struct {
@@ -458,7 +458,7 @@ var openInClusterArchiveStore = openArchiveStoreThroughPortForward
 // settleInstanceArchive carries out the plan, once the instance's namespace is gone. It
 // returns why the archive was left, "" when nothing of it was.
 //
-// 🔴 IT FAILS THE DESTROY ONLY WHEN THE COMMAND WAS INTERRUPTED. Everything else of the
+// Interrupts and a failed lock check stop destroy. Everything else of the
 // instance is already gone, and failing over an unreachable store or a refused delete
 // would keep a local state describing an instance that no longer exists: what was left is
 // said, and the closing line is not green. An interrupt is different, because the
@@ -467,8 +467,16 @@ var openInClusterArchiveStore = openArchiveStoreThroughPortForward
 // which archive this is with it, so the half-deleted archive could never be resumed. It is
 // returned as an error instead, and a re-run finishes the removal from that record.
 func settleInstanceArchive(ctx context.Context, kubeContext string, dyn dynamic.Interface,
-	typed kubernetes.Interface, instance string, p archivePlan) (string, error) {
-	leftArchive := settleArchive(ctx, kubeContext, dyn, typed, instance, p)
+	typed kubernetes.Interface, instance string, p archivePlan, confirm func(context.Context) error) (string, error) {
+	archiveCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	leftArchive := settleArchive(archiveCtx, kubeContext, dyn, typed, instance, p, func(ctx context.Context) error {
+		err := confirm(ctx)
+		if err != nil {
+			stop(err)
+		}
+		return err
+	})
 	if leftArchive != "" && p.Action == archiveRemove {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("stopped while removing the instance's event-store backups at %s because the "+
@@ -476,11 +484,11 @@ func settleInstanceArchive(ctx context.Context, kubeContext string, dyn dynamic.
 				"`dcctl destroy` finishes removing them: %w", p.location(), err)
 		}
 	}
-	return leftArchive, nil
+	return leftArchive, context.Cause(archiveCtx)
 }
 
 func settleArchive(ctx context.Context, kubeContext string, dyn dynamic.Interface,
-	typed kubernetes.Interface, instance string, p archivePlan) (leftArchive string) {
+	typed kubernetes.Interface, instance string, p archivePlan, confirm func(context.Context) error) (leftArchive string) {
 	switch p.Action {
 	case archiveNone:
 		return ""
@@ -513,13 +521,13 @@ func settleArchive(ctx context.Context, kubeContext string, dyn dynamic.Interfac
 	} else if !apierrors.IsNotFound(err) {
 		return left(fmt.Sprintf("could not confirm namespace %s is gone (%v)", InstanceNamespace(instance), err))
 	}
-	return removeInstanceArchive(ctx, kubeContext, typed, instance, p, left)
+	return removeInstanceArchive(ctx, kubeContext, typed, instance, p, left, confirm)
 }
 
 // removeInstanceArchive deletes everything under the plan's prefix and checks that
 // nothing is left.
 func removeInstanceArchive(ctx context.Context, kubeContext string, typed kubernetes.Interface, instance string,
-	p archivePlan, left func(string) string) string {
+	p archivePlan, left func(string) string, confirm func(context.Context) error) string {
 	doing(fmt.Sprintf("removing the instance's event-store backups from the in-cluster object store (%s)", p.location()))
 	store, closeStore, err := openInClusterArchiveStore(ctx, kubeContext, typed, p)
 	if err != nil {
@@ -540,7 +548,7 @@ func removeInstanceArchive(ctx context.Context, kubeContext string, typed kubern
 		bytes += o.Size
 	}
 	if len(keys) > 0 {
-		if err := store.Delete(ctx, p.Bucket, keys); err != nil {
+		if err := store.Delete(ctx, p.Bucket, keys, confirm); err != nil {
 			fmt.Println()
 			return left(fmt.Sprintf("deleting it failed: %v", err))
 		}

@@ -49,7 +49,7 @@ type destroyTofu interface {
 
 // providerReleaseUninstaller removes a Helm release OpenTofu's provider created, and
 // reports whether there was one. The seam over uninstallProviderRelease.
-type providerReleaseUninstaller func(ctx context.Context, kubeContext, namespace, name string) (bool, error)
+type providerReleaseUninstaller func(ctx context.Context, kubeContext, namespace, name string, confirm func(context.Context) error) (bool, error)
 
 // destroyInstanceRoot runs `tofu destroy` over the instance's own root: the broker,
 // the event store and the guards beside them.
@@ -66,7 +66,7 @@ type providerReleaseUninstaller func(ctx context.Context, kubeContext, namespace
 // DESTROY. A state from before the cluster prerequisites got their own root still holds
 // them — the shared relational database among them — and `tofu destroy` destroys what
 // state holds. See destroyOpenedInstanceRoot.
-func destroyInstanceRoot(ctx context.Context, kubeContext, instance string) (err error) {
+func destroyInstanceRoot(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) (err error) {
 	tofuBin, err := findTofu()
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func destroyInstanceRoot(ctx context.Context, kubeContext, instance string) (err
 	if err := tf.Init(ctx); err != nil {
 		return fmt.Errorf("tofu init: %w", err)
 	}
-	return destroyOpenedInstanceRoot(ctx, tf, kubeContext, instance, destroyUninstaller)
+	return destroyOpenedInstanceRoot(ctx, tf, kubeContext, instance, destroyUninstaller, confirm)
 }
 
 // destroyOpenedInstanceRoot is the teardown itself, over an initialised root.
@@ -114,7 +114,7 @@ func destroyInstanceRoot(ctx context.Context, kubeContext, instance string) (err
 // not-found), the state entry removed (state rm runs only when listed), the rest
 // destroyed (a destroy over an emptied state is "No changes"). The chart uninstall
 // before this is resumable for the same reason — see resolveForeignRelease.
-func destroyOpenedInstanceRoot(ctx context.Context, tf destroyTofu, kubeContext, instance string, uninstall providerReleaseUninstaller) error {
+func destroyOpenedInstanceRoot(ctx context.Context, tf destroyTofu, kubeContext, instance string, uninstall providerReleaseUninstaller, confirm func(context.Context) error) error {
 	if err := checkDestroyFences(ctx, tf, instance); err != nil {
 		return err
 	}
@@ -142,12 +142,15 @@ func destroyOpenedInstanceRoot(ctx context.Context, tf destroyTofu, kubeContext,
 	// where the release lives; removed first, a destroy that died in between would come
 	// back knowing only the default namespace. In this order the re-run still reads the
 	// entry, finds the release already gone, and finishes the removal.
-	if _, err := uninstall(ctx, kubeContext, namespace, name); err != nil {
+	if _, err := uninstall(ctx, kubeContext, namespace, name, confirm); err != nil {
 		return fmt.Errorf("uninstalling the event store release %s/%s: %w", namespace, name, err)
 	}
 	// 🔴 ONLY WHEN LISTED: `state rm` of an address the state does not hold exits 1
 	// (measured), which would fail every resumed destroy at this line.
 	if listed {
+		if err := confirm(ctx); err != nil {
+			return err
+		}
 		if err := tf.StateRm(ctx, tsdbReleaseAddress); err != nil {
 			return fmt.Errorf("removing %s from the infrastructure state: %w", tsdbReleaseAddress, err)
 		}
@@ -161,6 +164,9 @@ func destroyOpenedInstanceRoot(ctx context.Context, tf destroyTofu, kubeContext,
 	// instance's: tofuExec.Destroy leaves that list out instead of passing the instance's
 	// inputs, which a destroy of a half-removed instance must not depend on (see
 	// outputsBlockFilter).
+	if err := confirm(ctx); err != nil {
+		return err
+	}
 	if err := tf.Destroy(ctx,
 		tfexec.Var("instance_namespace="+InstanceNamespace(instance)),
 	); err != nil {
@@ -230,7 +236,7 @@ var destroyUninstaller providerReleaseUninstaller = uninstallProviderRelease
 // and a release OpenTofu's provider created carries no such stamp, so it would be
 // refused every time. The name and namespace here come from the instance's own state or
 // its own namespace, which is the attribution.
-func uninstallProviderRelease(ctx context.Context, kubeContext, namespace, name string) (bool, error) {
+func uninstallProviderRelease(ctx context.Context, kubeContext, namespace, name string, confirm func(context.Context) error) (bool, error) {
 	if _, err := RestConfig(kubeContext); err != nil {
 		return false, err // see helmActionConfig
 	}
@@ -249,6 +255,9 @@ func uninstallProviderRelease(ctx context.Context, kubeContext, namespace, name 
 	// Interruptible only in what it SAYS, for the reason the chart release's is: see
 	// awaitUninstall.
 	res, err := awaitUninstall(ctx, os.Stdout, kubeContext, func() (*release.UninstallReleaseResponse, error) {
+		if err := confirm(ctx); err != nil {
+			return nil, err
+		}
 		return un.Run(name)
 	})
 	if err != nil {
