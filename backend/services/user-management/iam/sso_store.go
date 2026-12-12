@@ -704,10 +704,22 @@ var ErrIdentityLinkGone = errors.New("the identity link the sign-in rests on was
 
 // syncManagedMembershipIn is SyncManagedMembership's membership half, inside its transaction.
 func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connectionID uint, roles []Role, changed *bool) error {
-
-	var mem Membership
-	err := tx.Preload("TenantRoles").
-		Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+	find := func() (Membership, error) {
+		var mem Membership
+		err := tx.Preload("TenantRoles").
+			Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+		return mem, err
+	}
+	mem, err := find()
+	if errors.Is(err, gorm.ErrRecordNotFound) && len(roles) > 0 {
+		// A membership is about to be created: lock the identity first, as every membership
+		// creator does, and look again. Without the lock this insert's unique entry and an
+		// operator's addition holding the identity lock could each wait on the other.
+		if err := lockIdentityRow(tx, identityID); err != nil {
+			return err
+		}
+		mem, err = find()
+	}
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		if len(roles) == 0 {

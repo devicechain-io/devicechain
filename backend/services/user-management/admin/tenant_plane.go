@@ -824,6 +824,12 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 		case err != nil:
 			return err
 		default:
+			// The identity is locked before its membership is looked for and written, as every
+			// membership creator does. Without it, this insert's unique entry and an operator's
+			// addition holding the identity lock could each wait on the other.
+			if err := tx.LockIdentity(ctx, id.ID); err != nil {
+				return err
+			}
 			if _, err := tx.MembershipByIdentityTenant(ctx, id.ID, caller.Tenant); err == nil {
 				return ErrAlreadyMember
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
