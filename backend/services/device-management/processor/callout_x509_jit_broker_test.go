@@ -309,7 +309,7 @@ func TestX509JitRegistersOnTheWireAndThenConnectsPinned(t *testing.T) {
 	assert.Zero(t, testutil.ToFloat64(r.metrics.JitInFlight), "the in-flight gauge is back to zero")
 }
 
-// The session a registered device is granted is clamped to its chain like a pinned one.
+// A renewal retires the predecessor only after the broker admits the replacement.
 func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 	for _, refuseGrant := range []bool{false, true} {
 		name := "accepted"
@@ -329,6 +329,7 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 			r.grants(x509ResultJitCreated, id, first)
 
 			next := reissueBrokerLeaf(t, r.ca, first)
+			result := x509ResultJitRenewed
 			if refuseGrant {
 				grantFence := r.resp.tenantFenced
 				r.resp.tenantFenced = func(context.Context, string) error { return errors.New("fenced for this grant") }
@@ -338,11 +339,18 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 				require.NotEmpty(t, refusal)
 				require.EqualValues(t, 2, r.rows().credentials, "a refused grant leaves both pins")
 				r.grants(x509ResultOK, id, first)
+				result = x509ResultOK
 			}
+			before := r.counts()
 			session, err := r.connect(id, r.user(), "", *presenting(next))
 			require.NoError(t, err)
 			require.True(t, session.IsConnectionOpen())
-			require.Eventually(t, func() bool { return r.rows().credentials == 1 }, time.Second, 10*time.Millisecond)
+			// The broker can admit the session and the transaction can commit before the
+			// responder counts the renewal. Let the callout finish before the next probe.
+			require.Eventually(t, func() bool { return r.resp.InFlight() == 0 },
+				time.Second, 10*time.Millisecond, "the renewal callout must finish")
+			require.EqualValues(t, 1, r.rows().credentials, "the admitted renewal retires the old pin")
+			r.moved(before, result)
 			r.refuses(x509ResultJitRevoked, id, first)
 		})
 	}
