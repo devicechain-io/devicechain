@@ -112,15 +112,31 @@ func startCloudBroker(t *testing.T) int {
 	return dctest.MQTTPort(t, srv)
 }
 
-func mqttConnect(t *testing.T, addr, clientID string) mqtt.Client {
-	t.Helper()
-	opts := mqtt.NewClientOptions().
+// testMQTTConnect bounds one test client's MQTT CONNECT. It is paho's own default, not a
+// latency bar: nats-server creates an account's $MQTT_* streams and consumers lazily, on the
+// FIRST MQTT CONNECT it serves, and on a contended runner each of those internal JetStream
+// requests has taken 2-7 s, so the first CONNECT of a fresh broker can take well over the
+// 5 s these helpers used to allow. Past that, paho gave up, fell back to MQTT 3.1
+// ("MQIsdp"), which nats-server refuses, and the test failed with a bare EOF.
+//
+// testMQTTOptions also pins MQTT 3.1.1, so a CONNECT that does fail reports its own error
+// rather than the refused 3.1 fallback's, and a rejection a test asserts is the broker's
+// answer, not a timeout.
+const testMQTTConnect = 30 * time.Second
+
+func testMQTTOptions(addr, clientID string) *mqtt.ClientOptions {
+	return mqtt.NewClientOptions().
 		AddBroker("tcp://" + addr).
 		SetClientID(clientID).
-		SetConnectTimeout(5 * time.Second)
-	c := mqtt.NewClient(opts)
+		SetProtocolVersion(4).
+		SetConnectTimeout(testMQTTConnect)
+}
+
+func mqttConnect(t *testing.T, addr, clientID string) mqtt.Client {
+	t.Helper()
+	c := mqtt.NewClient(testMQTTOptions(addr, clientID))
 	tok := c.Connect()
-	if !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
+	if !tok.WaitTimeout(testMQTTConnect+5*time.Second) || tok.Error() != nil {
 		t.Fatalf("mqtt connect %s: %v", addr, tok.Error())
 	}
 	t.Cleanup(func() { c.Disconnect(100) })
@@ -134,10 +150,7 @@ func mqttConnect(t *testing.T, addr, clientID string) mqtt.Client {
 // client is auto-disconnected only on a successful connect.
 func mqttConnectAuth(t *testing.T, addr, clientID, user, pass string) (mqtt.Client, error) {
 	t.Helper()
-	opts := mqtt.NewClientOptions().
-		AddBroker("tcp://" + addr).
-		SetClientID(clientID).
-		SetConnectTimeout(5 * time.Second)
+	opts := testMQTTOptions(addr, clientID)
 	if user != "" {
 		opts.SetUsername(user)
 	}
@@ -146,7 +159,7 @@ func mqttConnectAuth(t *testing.T, addr, clientID, user, pass string) (mqtt.Clie
 	}
 	c := mqtt.NewClient(opts)
 	tok := c.Connect()
-	if !tok.WaitTimeout(10 * time.Second) {
+	if !tok.WaitTimeout(testMQTTConnect + 5*time.Second) {
 		return c, fmt.Errorf("connect timed out")
 	}
 	if tok.Error() == nil {
