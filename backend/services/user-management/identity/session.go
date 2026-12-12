@@ -692,19 +692,36 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 		}
 		return nil, err
 	}
-	ok, err := m.hasSsoWayIn(ctx, id)
+	err = m.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+			return err
+		}
+		locked, err := tx.IdentityByID(ctx, id.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		ok, err := hasSsoWayIn(ctx, tx, locked)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrClearPasswordNoOtherWayIn
+		}
+		if err := tx.SetPasswordHash(ctx, locked, ""); err != nil {
+			return err
+		}
+		// The second factor protects only password sign-ins. Remove it, seed included,
+		// in the same transaction as the password.
+		if _, err := tx.RemoveMfa(ctx, m.secrets, locked.ID); err != nil {
+			return err
+		}
+		id = locked
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, ErrClearPasswordNoOtherWayIn
-	}
-	if err := m.iam.SetPasswordHash(ctx, id, ""); err != nil {
-		return nil, err
-	}
-	// The second factor protects only password sign-ins, so with the password gone it protects
-	// nothing: remove it, seed included, in one transaction.
-	if _, err := m.iam.RemoveMfa(ctx, m.secrets, id.ID); err != nil {
 		return nil, err
 	}
 	m.recordAuthLabeled(ctx, rdb.AuditOpPasswordCleared, actor(ctx), "", id.Email)
@@ -716,13 +733,13 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 
 // hasSsoWayIn reports whether the identity is linked to an enabled connection that would
 // let it sign in.
-func (m *Manager) hasSsoWayIn(ctx context.Context, id *iam.Identity) (bool, error) {
-	links, err := m.iam.LinksForIdentity(ctx, id.ID)
+func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, error) {
+	links, err := tx.LinksForIdentity(ctx, id.ID)
 	if err != nil {
 		return false, err
 	}
 	for _, l := range links {
-		conn, err := m.iam.IdpConnectionByID(ctx, l.ConnectionID)
+		conn, err := tx.IdpConnectionByID(ctx, l.ConnectionID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				continue
@@ -732,7 +749,7 @@ func (m *Manager) hasSsoWayIn(ctx context.Context, id *iam.Identity) (bool, erro
 		if !conn.Enabled {
 			continue
 		}
-		if conn.Kind == iam.IdpKindInstance || len(id.SystemRoles) == 0 {
+		if conn.Kind == iam.IdpKindInstance || (conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) == 0) {
 			return true, nil
 		}
 	}

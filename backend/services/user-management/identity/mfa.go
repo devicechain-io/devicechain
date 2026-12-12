@@ -323,13 +323,26 @@ func codeMethod(code string) string {
 // ErrMfaInvalidCode to the caller.
 func (m *Manager) checkSecondFactor(ctx context.Context, ot credential.OneTime, id *iam.Identity,
 	factor *iam.MfaFactor, code, source string) (method, result string, err error) {
+	return m.checkSecondFactorAttempt(ctx, ot, id, factor, code, source, false)
+}
+
+func (m *Manager) checkSecondFactorAttempt(ctx context.Context, ot credential.OneTime, id *iam.Identity,
+	factor *iam.MfaFactor, code, source string, reauthenticating bool) (method, result string, err error) {
 	method = codeMethod(code)
 	if method == "totp" && credential.IsTOTPCodeShape(code) {
-		res, err := m.iam.MfaVerifyTOTPAttempt(ctx, m.secrets, factor.ID, mfaSourceKey(source),
-			func(seed []byte) (int64, bool, error) {
-				step, ok := ot.VerifyTOTP(seed, code, m.clock(), MfaTOTPSkew)
-				return step, ok, nil
-			})
+		verify := func(seed []byte) (int64, bool, error) {
+			step, ok := ot.VerifyTOTP(seed, code, m.clock(), MfaTOTPSkew)
+			return step, ok, nil
+		}
+		var res iam.MfaAttemptResult
+		if reauthenticating {
+			res, err = m.iam.MfaVerifyTOTPAttemptFor(ctx, m.secrets, id, factor.ID, mfaSourceKey(source), verify)
+		} else {
+			res, err = m.iam.MfaVerifyTOTPAttempt(ctx, m.secrets, factor.ID, mfaSourceKey(source), verify)
+		}
+		if errors.Is(err, iam.ErrMfaSessionEnded) {
+			return method, "", err
+		}
 		if err != nil {
 			log.Error().Err(err).Msg("A second-factor attempt could not be checked.")
 			return method, "unavailable", err
@@ -355,7 +368,15 @@ func (m *Manager) checkSecondFactor(ctx context.Context, ot credential.OneTime, 
 		if derr != nil {
 			return method, "invalid", nil
 		}
-		won, err := m.iam.RedeemMfaRecoveryCode(ctx, id.ID, digest, m.clock())
+		var won bool
+		if reauthenticating {
+			won, err = m.iam.RedeemMfaRecoveryCodeFor(ctx, id, digest, m.clock())
+		} else {
+			won, err = m.iam.RedeemMfaRecoveryCode(ctx, id.ID, digest, m.clock())
+		}
+		if errors.Is(err, iam.ErrMfaSessionEnded) {
+			return method, "", err
+		}
 		if err != nil {
 			log.Error().Err(err).Msg("A recovery code could not be checked.")
 			return method, "unavailable", err
