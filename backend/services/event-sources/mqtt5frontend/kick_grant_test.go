@@ -250,3 +250,100 @@ func TestControlDeniedDuringRenewal(t *testing.T) {
 		})
 	}
 }
+
+// A reconnect resends both SUBs, and a broker that now refuses one queues the denial callback
+// asynchronously. Park the dispatcher ahead of it: no renewal may restore the lease, and no
+// device may connect, until the denial has latched.
+func TestControlDeniedOnReconnectWithDelayedCallback(t *testing.T) {
+	first := controlBroker(t)
+	second := controlBroker(t, messaging.MQTT5ControlSubject(qos1Instance, "*"))
+	srv := controlListener(t, first.ClientURL()+","+second.ClientURL())
+	nc := srv.nc
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if strings.Contains(err.Error(), "block.dispatcher") {
+			close(entered)
+			<-release
+		}
+	})
+	control, err := srv.ServeSessionControl()
+	require.NoError(t, err)
+	require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	addr := ln.Addr().String()
+
+	require.NoError(t, nc.Publish("block.dispatcher", nil))
+	require.NoError(t, nc.Flush())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dispatcher did not receive the publish refusal")
+	}
+	first.Shutdown()
+	require.Eventually(t, func() bool {
+		return nc.IsConnected() && nc.Stats().Reconnects == 1 && nc.LastError() != nil &&
+			strings.Contains(nc.LastError().Error(), control.Subject)
+	}, 10*time.Second, 5*time.Millisecond, "the second broker must refuse the resent SUB")
+	require.False(t, srv.controlDenied.Load(), "the denial callback must still be queued")
+
+	result := make(chan error, 1)
+	go func() { result <- srv.renewServingLease(t.Context()) }()
+	// Long enough for an unguarded renewal against the healthy broker to finish.
+	select {
+	case err := <-result:
+		t.Fatalf("renewal returned before the queued denial latched: %v", err)
+	case <-time.After(time.Second):
+	}
+	require.Nil(t, srv.leaseUntil.Load(), "no lease while the reconnect's grants are unconfirmed")
+	require.NoError(t, srv.probeRoute(t.Context(), qos1Probe))
+	require.False(t, srv.RouteReady())
+	qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackServerUnavailable, 0)
+
+	resume()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, nats.ErrPermissionViolation)
+		require.ErrorContains(t, err, control.Subject)
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal did not observe the queued denial")
+	}
+	require.True(t, srv.controlDenied.Load())
+	require.Nil(t, srv.leaseUntil.Load())
+	require.False(t, srv.RouteReady())
+}
+
+// A reconnect whose grants are intact is confirmed once, and renewal resumes.
+func TestControlConfirmedOnReconnect(t *testing.T) {
+	first, second := controlBroker(t), controlBroker(t)
+	srv := controlListener(t, first.ClientURL()+","+second.ClientURL())
+	_, err := srv.ServeSessionControl()
+	require.NoError(t, err)
+	require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+	first.Shutdown()
+	require.Eventually(t, func() bool { return srv.nc.IsConnected() && srv.nc.Stats().Reconnects == 1 },
+		10*time.Second, 5*time.Millisecond)
+	require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+	require.True(t, srv.RouteReady())
+	require.EqualValues(t, 1, srv.controlConfirmed.Load())
+}
+
+// A denial closes every socket by itself, with the broker connection still up.
+func TestControlDenialClosesSockets(t *testing.T) {
+	srv := controlListener(t, controlBroker(t).ClientURL())
+	control, err := srv.ServeSessionControl()
+	require.NoError(t, err)
+	require.NoError(t, srv.CheckRoute(t.Context(), qos1Probe))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	socket := qos1ConnectDevice(t, ln.Addr().String(), qos1Tenant, "sensor", packets.ConnackSuccess, 0)
+	srv.nc.ErrorHandler()(srv.nc, nil, subscriptionDenied(control.Subject))
+	require.True(t, srv.nc.IsConnected())
+	require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = socket.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+}
