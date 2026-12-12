@@ -65,12 +65,14 @@ func TestOperationTerminalConditionAndInstallLookup(t *testing.T) {
 				objects = append(objects, in.Instance)
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(objects...).Build()
-			var used client.Client = c
+			// Install must read no Instance through either client: the target is read past the
+			// cache, through Reader.
+			var used, reader client.Client = c, c
 			guard := &noInstanceReads{Client: c}
 			if action == api.ActionInstall {
-				used = guard
+				used, reader = guard, guard
 			}
-			r := &OperationReconciler{Client: used, Reader: c, Self: SelfIdentity{"self", "executor"}}
+			r := &OperationReconciler{Client: used, Reader: reader, Self: SelfIdentity{"self", "executor"}}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "request"}}); err != nil {
 				t.Fatal(err)
 			}
