@@ -6,11 +6,9 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -73,35 +71,31 @@ func storageSnapshotReceipt() *corev1.ConfigMap {
 func TestInstanceStoragePreflightOnlyReads(t *testing.T) {
 	dyn := storagePreflightDynamic(t, betaStorageCRD())
 	typed := kubefake.NewClientset(storageSnapshotReceipt())
-	allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
 	if err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if actions := dyn.Actions(); len(actions) != 1 || !actions[0].Matches("get", "customresourcedefinitions") {
 		t.Fatalf("expected only a CRD read, got %v", actions)
 	}
-	var reviews []authorizationv1.ResourceAttributes
-	for _, action := range typed.Actions() {
-		switch {
-		case action.Matches("get", "configmaps"):
-		case action.Matches("create", "selfsubjectaccessreviews"):
-			attrs := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).Spec.ResourceAttributes
-			reviews = append(reviews, *attrs)
-		default:
-			t.Fatalf("unexpected cluster action: %v", action)
-		}
+	// Install and upgrade write no checkpoint and no CRD status, so the preflight asks
+	// for no permission to: it reads the receipt and nothing else. The rewrite's own
+	// permissions belong to the command that rewrites.
+	if actions := typed.Actions(); len(actions) != 1 || !actions[0].Matches("get", "configmaps") {
+		t.Fatalf("expected only the receipt read, got %v", actions)
 	}
-	want := []authorizationv1.ResourceAttributes{
-		{Verb: "list", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
-		{Verb: "get", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
-		{Verb: "update", Group: "core.devicechain.io", Version: "v1", Resource: "instances"},
-		{Verb: "get", Version: "v1", Resource: "configmaps", Namespace: testClaimNS, Name: instanceStorageCheckpoint},
-		{Verb: "create", Version: "v1", Resource: "configmaps", Namespace: testClaimNS},
-		{Verb: "update", Version: "v1", Resource: "configmaps", Namespace: testClaimNS, Name: instanceStorageCheckpoint},
-		{Verb: "patch", Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions", Subresource: "status", Name: instanceCRDName},
+}
+
+func TestInstanceStoragePreflightReflipsARevertedBetaMarkerBehindTheReceipt(t *testing.T) {
+	crd := betaStorageCRD()
+	crd.Status.StoredVersions = []string{"v1beta1", "v1"}
+	typed := kubefake.NewClientset()
+	err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, crd), typed, testClaimNS, false, true)
+	if err == nil || !strings.Contains(err.Error(), "control-plane snapshot") {
+		t.Fatalf("a reverted beta marker flipped again without a receipt: %v", err)
 	}
-	if !reflect.DeepEqual(reviews, want) {
-		t.Fatalf("access reviews = %+v, want %+v", reviews, want)
+	typed = kubefake.NewClientset(storageSnapshotReceipt())
+	if err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, crd), typed, testClaimNS, false, true); err != nil {
+		t.Fatalf("a reverted beta marker with v1 history could not be flipped again behind its receipt: %v", err)
 	}
 }
 
@@ -124,9 +118,9 @@ func TestInstanceStoragePreflightRejectsLiveCRDProblems(t *testing.T) {
 		{"v1 missing from storage history after flip", func(c *apiextensionsv1.CustomResourceDefinition) {
 			*c = *v1StorageCRD("v1beta1")
 		}, "must report v1"},
-		{"stored versions changed", func(c *apiextensionsv1.CustomResourceDefinition) {
-			c.Status.StoredVersions = append(c.Status.StoredVersions, "v1")
-		}, "sole stored version"},
+		{"beta storage without beta history", func(c *apiextensionsv1.CustomResourceDefinition) {
+			c.Status.StoredVersions = []string{"v1"}
+		}, "must report v1beta1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			crd := betaStorageCRD()
@@ -175,7 +169,6 @@ func TestInstallRefusesMissingSnapshotBeforeStorageFlip(t *testing.T) {
 					return true, nil, errors.New("receipt read denied")
 				})
 			}
-			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
 			dyn := storagePreflightDynamic(t, betaStorageCRD())
 			orig := installClients
 			t.Cleanup(func() { installClients = orig })
@@ -211,7 +204,6 @@ func TestInstanceStoragePreflightWithoutAFlipNeedsNoReceipt(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			typed := kubefake.NewClientset()
-			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
 			dyn := storagePreflightDynamic(t, tt.crd)
 			err := preflightInstanceStorage(t.Context(), dyn, typed, testClaimNS, false, tt.appliesCRD)
 			if err != nil {
@@ -226,7 +218,7 @@ func TestInstanceStoragePreflightWithoutAFlipNeedsNoReceipt(t *testing.T) {
 				t.Fatalf("expected only a CRD read, got %v", actions)
 			}
 			for _, action := range typed.Actions() {
-				if !action.Matches("get", "configmaps") && !action.Matches("create", "selfsubjectaccessreviews") {
+				if !action.Matches("get", "configmaps") {
 					t.Errorf("preflight made an unexpected cluster request: %s %s", action.GetVerb(), action.GetResource())
 				}
 			}
@@ -237,73 +229,18 @@ func TestInstanceStoragePreflightWithoutAFlipNeedsNoReceipt(t *testing.T) {
 	}
 }
 
-func TestInstanceStoragePreflightRejectsEachMissingPermission(t *testing.T) {
-	for _, missing := range []struct {
-		verb     string
-		resource string
-		target   string
-	}{
-		{"list", "instances", "instances.core.devicechain.io"},
-		{"get", "instances", "instances.core.devicechain.io"},
-		{"update", "instances", "instances.core.devicechain.io"},
-		{"get", "configmaps", "the checkpoint ConfigMap"},
-		{"create", "configmaps", "the checkpoint ConfigMap"},
-		{"update", "configmaps", "the checkpoint ConfigMap"},
-		{"patch", "customresourcedefinitions", "the CRD instances.core.devicechain.io/status"},
-	} {
-		t.Run(missing.verb+" "+missing.resource, func(t *testing.T) {
-			typed := kubefake.NewClientset(storageSnapshotReceipt())
-			allowExecutorReviews(typed, func(review *authorizationv1.SelfSubjectAccessReview) bool {
-				attrs := review.Spec.ResourceAttributes
-				return attrs.Verb != missing.verb || attrs.Resource != missing.resource
-			})
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false, true)
-			if err == nil || !strings.Contains(err.Error(), "to "+missing.verb+" "+missing.target) ||
-				!strings.Contains(err.Error(), "RBAC") {
-				t.Fatalf("preflight=%v, want refusal naming %s %s and RBAC", err, missing.verb, missing.target)
-			}
-		})
-	}
-}
-
-func TestInstanceStoragePreflightRejectsFailedAccessReview(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		status authorizationv1.SubjectAccessReviewStatus
-		err    error
-	}{
-		{name: "API error", err: errors.New("review unavailable")},
-		{name: "evaluation error", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "authorizer unavailable"}},
-		{name: "explicit denial", status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			typed := kubefake.NewClientset(storageSnapshotReceipt())
-			typed.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, &authorizationv1.SelfSubjectAccessReview{Status: tt.status}, tt.err
-			})
-			err := preflightInstanceStorage(t.Context(), storagePreflightDynamic(t, betaStorageCRD()), typed, testClaimNS, false, true)
-			if err == nil || !strings.Contains(err.Error(), "permission to list instances.core.devicechain.io") {
-				t.Fatalf("preflight=%v, want refusal on unconfirmed list permission", err)
-			}
-		})
-	}
-}
-
 func TestInstallPreflightRefusalHandsBackNoWriteClients(t *testing.T) {
 	dyn := storagePreflightDynamic(t, betaStorageCRD())
-	typed := kubefake.NewClientset(storageSnapshotReceipt())
-	allowExecutorReviews(typed, func(review *authorizationv1.SelfSubjectAccessReview) bool {
-		return review.Spec.ResourceAttributes.Resource != "instances"
-	})
+	typed := kubefake.NewClientset() // no snapshot receipt
 	orig := installClients
 	t.Cleanup(func() { installClients = orig })
 	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 	st := &State{OperatorNamespace: testClaimNS}
 	gotDyn, gotTyped, err := connectAndRefuse(t.Context(), st, installSettingsFor(st), stateHere())
-	// An installer that cannot prove its Instance permissions is refused, and gets no
-	// write clients back.
-	if err == nil || !strings.Contains(err.Error(), "RBAC") || gotDyn != nil || gotTyped != nil {
-		t.Fatalf("install preflight returned write clients or omitted the permission refusal: %v", err)
+	// An install that would flip storage without its snapshot receipt is refused, and
+	// gets no write clients back.
+	if err == nil || !strings.Contains(err.Error(), "control-plane snapshot") || gotDyn != nil || gotTyped != nil {
+		t.Fatalf("install preflight returned write clients or omitted the receipt refusal: %v", err)
 	}
 }
 

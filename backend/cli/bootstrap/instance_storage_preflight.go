@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,8 +72,12 @@ func readInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, newInsta
 	}
 	stored := crd.Status.StoredVersions
 	if storageVersions[0] == "v1beta1" {
-		if !slices.Equal(stored, []string{"v1beta1"}) {
-			return nil, fmt.Errorf("Instance storage preflight: CRD %s with v1beta1 storage must report v1beta1 as its sole stored version. Check the cluster's storage migration history; leave storedVersions intact", instanceCRDName)
+		// [v1beta1] is a cluster that never flipped. [v1beta1, v1] is one whose storage marker
+		// was put back after a flip (an older manifest applied over it): the next install flips
+		// it forward again, behind the same receipt, and keeps both history entries.
+		if !slices.Equal(stored, []string{"v1beta1"}) &&
+			!(len(stored) == 2 && slices.Contains(stored, "v1beta1") && slices.Contains(stored, "v1")) {
+			return nil, fmt.Errorf("Instance storage preflight: CRD %s with v1beta1 storage must report v1beta1, optionally with v1, in storedVersions. Check the cluster's storage migration history; leave storedVersions intact", instanceCRDName)
 		}
 	} else if !slices.Equal(stored, []string{"v1"}) &&
 		!(len(stored) == 2 && slices.Contains(stored, "v1beta1") && slices.Contains(stored, "v1")) {
@@ -83,44 +86,43 @@ func readInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, newInsta
 	return &crd, nil
 }
 
-// preflightInstanceStorage refuses an install or upgrade whose live Instance CRD or
-// installer permissions could not carry the storage migration. An install that
-// will flip an existing CRD also needs a recovery receipt for that CRD's UID.
+// preflightInstanceStorage refuses an install or upgrade whose live Instance CRD could
+// not carry the storage migration. An install that will flip a CRD still storing v1beta1
+// also needs a recovery receipt for that CRD's UID.
+//
+// It asks for no write permission. An upgrade writes no checkpoint and no CRD status, and an
+// install's CRD apply is its own proof of access: demanding, up front, the permissions only
+// the later storage rewrite uses refused upgrades by accounts that could do everything the
+// upgrade itself does.
 func preflightInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, operatorNS string, newInstall, appliesCRD bool) error {
+	_, err := preflightInstanceStorageCRD(ctx, dyn, typed, operatorNS, newInstall, appliesCRD)
+	return err
+}
+
+// preflightInstanceStorageCRD is preflightInstanceStorage returning the CRD it judged (nil
+// when a first install found none), so the install can hold its recheck to the same object.
+func preflightInstanceStorageCRD(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, operatorNS string, newInstall, appliesCRD bool) (*apiextensionsv1.CustomResourceDefinition, error) {
 	crd, err := readInstanceStorageCRD(ctx, dyn, newInstall)
 	if err != nil || crd == nil {
-		return err
+		return nil, err
 	}
-	if appliesCRD && slices.Equal(crd.Status.StoredVersions, []string{"v1beta1"}) {
+	if appliesCRD && instanceStorageVersion(crd) == "v1beta1" {
 		if err := checkInstanceSnapshotReceipt(ctx, typed, operatorNS, crd); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	return crd, nil
+}
 
-	for _, verb := range []string{"list", "get", "update"} {
-		if err := requireInstanceStorageAccess(ctx, typed, authorizationv1.ResourceAttributes{
-			Verb: verb, Group: instanceGVR.Group, Version: "v1", Resource: instanceGVR.Resource,
-		}, "instances.core.devicechain.io (v1) across the cluster"); err != nil {
-			return err
+// instanceStorageVersion names the CRD's storage version; readInstanceStorageCRD has
+// already refused a CRD without exactly one.
+func instanceStorageVersion(crd *apiextensionsv1.CustomResourceDefinition) string {
+	for _, version := range crd.Spec.Versions {
+		if version.Storage {
+			return version.Name
 		}
 	}
-	// The later sweep will write its checkpoint in the operator namespace.
-	for _, verb := range []string{"get", "create", "update"} {
-		checkpoint := authorizationv1.ResourceAttributes{
-			Verb: verb, Version: "v1", Resource: "configmaps", Namespace: operatorNS,
-		}
-		// Kubernetes authorizes a create before there is a resource name.
-		if verb != "create" {
-			checkpoint.Name = instanceStorageCheckpoint
-		}
-		if err := requireInstanceStorageAccess(ctx, typed, checkpoint, "the checkpoint ConfigMap "+operatorNS+"/"+instanceStorageCheckpoint); err != nil {
-			return err
-		}
-	}
-	return requireInstanceStorageAccess(ctx, typed, authorizationv1.ResourceAttributes{
-		Verb: "patch", Group: apiextensionsv1.GroupName, Version: "v1",
-		Resource: "customresourcedefinitions", Subresource: "status", Name: instanceCRDName,
-	}, "the CRD "+instanceCRDName+"/status")
+	return ""
 }
 
 // checkInstanceSnapshotReceipt reads the snapshot owner's record of a verified restore,
@@ -135,19 +137,6 @@ func checkInstanceSnapshotReceipt(ctx context.Context, typed kubernetes.Interfac
 	}
 	if snapshot.Data["crdUID"] != string(crd.UID) || strings.TrimSpace(snapshot.Data["snapshotRef"]) == "" || snapshot.Data["restoreVerified"] != "true" {
 		return fmt.Errorf("Instance storage preflight: no verified control-plane snapshot receipt for the live Instance CRD UID %s; %s", crd.UID, remedy)
-	}
-	return nil
-}
-
-func requireInstanceStorageAccess(ctx context.Context, typed kubernetes.Interface, resource authorizationv1.ResourceAttributes, target string) error {
-	review, err := typed.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
-		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &resource},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		return fmt.Errorf("Instance storage preflight: cannot verify permission to %s %s: %w. Enable SelfSubjectAccessReview for the installer identity and retry", resource.Verb, target, err)
-	}
-	if !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
-		return fmt.Errorf("Instance storage preflight: installer permission to %s %s is unconfirmed. Check RBAC for the installer identity and retry", resource.Verb, target)
 	}
 	return nil
 }

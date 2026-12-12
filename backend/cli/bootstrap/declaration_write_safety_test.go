@@ -260,13 +260,16 @@ func TestInstallRechecksTheStorageFlipReceiptBeforeApplying(t *testing.T) {
 	}
 	body := s[start:]
 	prepare := strings.Index(body, "buildOperatorImageForInstall(ctx, st)")
-	recheck := strings.Index(body, "preflightInstanceStorage(ctx, dyn, typed, st.OperatorNamespace, true, true)")
+	// The recheck keeps the first read's classification (a cluster that had a CRD is
+	// not re-judged as a fresh install because the CRD vanished) and pins its UID.
+	recheck := strings.Index(body, "preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)")
+	uid := strings.Index(body, "string(recheck.UID) != st.instanceStorageCRDUID")
 	applying := strings.Index(body, "markInstallApplying(ctx, typed")
 	operator := strings.Index(body, "installOperator(ctx, st)")
-	if prepare < 0 || recheck < 0 || applying < 0 || operator < 0 {
-		t.Fatalf("install flow markers missing (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
+	if prepare < 0 || recheck < 0 || uid < 0 || applying < 0 || operator < 0 {
+		t.Fatalf("install flow markers missing (prepare %d, recheck %d, uid %d, applying %d, operator %d)", prepare, recheck, uid, applying, operator)
 	}
-	if recheck < prepare || recheck > applying || applying > operator {
+	if recheck < prepare || uid < recheck || uid > applying || applying > operator {
 		t.Fatalf("the receipt recheck must sit after preparation and before markInstallApplying and the operator apply (prepare %d, recheck %d, applying %d, operator %d)", prepare, recheck, applying, operator)
 	}
 }

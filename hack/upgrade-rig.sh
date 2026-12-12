@@ -1714,7 +1714,7 @@ it there. Read the two together before reading either as an upgrade defect."
 install_with_instance_storage_overlap() (
   local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
   local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
-  local leader holder original probe raw attempt overlap_uid install_pid="" paused=0 pending
+  local leader holder original probe="" raw attempt overlap_uid install_pid="" paused=0 pending
   if [[ "$(instance_storage_rendered "$repo_root")" != v1 ]]; then
     "$@"
     exit $?
@@ -1744,7 +1744,13 @@ install_with_instance_storage_overlap() (
 
   # Pause the rollout so a status write after the flip can only come from the old leader.
   trap 'if [[ -n "$install_pid" ]]; then kill "$install_pid" 2>/dev/null || true; wait "$install_pid" 2>/dev/null || true; fi
-        if [[ "$paused" == 1 ]]; then k -n "$ns" rollout resume "$deploy" >/dev/null 2>&1 || true; fi' EXIT
+        if [[ "$paused" == 1 ]]; then k -n "$ns" rollout resume "$deploy" >/dev/null 2>&1 || true; fi
+        # A run that dies after a probe write must not leave the seeded Instance asking
+        # for a version that does not exist: put back the one it was seeded with.
+        if [[ -n "$probe" ]]; then
+          k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '"'"'{spec:{imageVersion:$version}}'"'"')" >/dev/null 2>&1 ||
+            warn "could not restore the seeded Instance'"'"'s imageVersion $original after a failed storage flip drill"
+        fi' EXIT
   k -n "$ns" rollout pause "$deploy" || fail "could not keep the baseline operator running across the flip"
   paused=1
   "$@" &
@@ -1784,6 +1790,7 @@ install_with_instance_storage_overlap() (
   [[ -n "$holder" && "$holder" != "$leader" ]] || fail "the new operator never acquired leadership"
   k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '{spec:{imageVersion:$version}}')" >/dev/null ||
     fail "could not restore the seeded Instance's requested version through beta"
+  probe=""
   k wait "$v1/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$original" ||
     fail "the new leader did not observe the beta edit through v1"
   rm -f -- "$pending"
