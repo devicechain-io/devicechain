@@ -289,8 +289,8 @@ func (m *Manager) DisableTotp(ctx context.Context, identityToken, password, code
 
 // reauthenticateWithCode checks the password and then a TOTP or recovery code against the
 // identity's ACTIVE factor, through the same locks a sign-in is checked through. A recovery code
-// it accepts is spent, and journalled as a sign-in's is (labelled mfaReauthLabelRecovery): what
-// the re-authentication was for may never happen, and the code is gone either way.
+// it accepts is spent, and journalled as a sign-in's is (labelled mfaReauthLabelRecovery), even
+// if the subsequent change fails. A sign-in that ended before the attempt spends no code.
 func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, password, code, source string) error {
 	code = compactCode(code)
 	if len(code) == 0 || len(code) > maxMfaCodeLen {
@@ -311,13 +311,20 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 	var method, result string
 	var attemptErr error
 	err = m.reauthenticate(ctx, id, password, func(ctx context.Context, ot credential.OneTime) error {
-		method, result, attemptErr = m.checkSecondFactor(ctx, ot, id, factor, code, source)
+		method, result, attemptErr = m.checkSecondFactorAttempt(ctx, ot, id, factor, code, source, true)
+		if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
+			// The code was never evaluated: a failure to decide, counted as one, not a success.
+			return attemptErr
+		}
 		m.countMfa(method, result)
 		if attemptErr != nil || result != "ok" {
 			return credential.ErrMismatch
 		}
 		return nil
 	})
+	if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
+		return ErrInvalidToken
+	}
 	if err != nil && !errors.Is(err, errCodeNotAccepted) {
 		return err
 	}

@@ -56,9 +56,8 @@ func (e *ssoEnv) passwordSignIn(t *testing.T, email, password string) string {
 func (e *ssoEnv) invitedMember(t *testing.T, email, password string) {
 	t.Helper()
 	ctx := context.Background()
-	e.createMember(t, email, "operator-set")
-	id, err := e.store.IdentityByEmail(ctx, email)
-	require.NoError(t, err)
+	id := &iam.Identity{Email: email, Enabled: true, Memberships: []iam.Membership{{TenantId: "acme", Enabled: true}}}
+	require.NoError(t, e.store.CreateIdentity(ctx, id))
 	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
 	require.NoError(t, err)
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
