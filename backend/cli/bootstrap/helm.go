@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -871,7 +872,8 @@ func helmValues(st *State) map[string]interface{} {
 			}}
 		default:
 			mergeFunctionalArea(vals, name, map[string]interface{}{
-				"image": pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+				"image":      pinnedImageRef(st.ImageRegistry, st.ImageVersion, pin),
+				"imageIndex": base64.StdEncoding.EncodeToString(pin.Index),
 			})
 		}
 	}

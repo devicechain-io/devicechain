@@ -51,6 +51,11 @@ type PlatformImage struct {
 	Digest   string
 }
 
+// ValidateRelease checks the same release record at publication and during Pod observation.
+func ValidateRelease(raw []byte, digest string) ([]PlatformImage, error) {
+	return Validate(raw, digest, map[string]bool{"linux/amd64": true, "linux/arm64": true}, false)
+}
+
 // Validate hashes the exact bytes and checks for one image descriptor per required os/arch.
 // It returns the platform images in ascending order. Replay generation also accepts an index
 // that omits mediaType for compatibility with its existing input format.
