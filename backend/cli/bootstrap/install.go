@@ -351,6 +351,11 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if _, err := recheckInstanceStorage(ctx, dyn, typed, st); err != nil {
 		return err
 	}
+	// 🔴 THE ALERT-ROUTING WRITE ABOVE IS A WRITE TOO: ask again before the record that tells the
+	// next run an apply is under way, which a run that lost the lock must not stamp.
+	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
+		return err
+	}
 	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
 		return err
 	}
