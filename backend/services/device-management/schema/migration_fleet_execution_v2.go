@@ -156,6 +156,11 @@ BEGIN
 END;
 $fleet_counts$`
 
+// The NOT EXISTS skips, without waiting, an operation a replay finds already counted. ON CONFLICT
+// alone would wait on a counter row another transaction has deleted but not committed, while this
+// step holds the lines: a purge planned by an older build deletes counters before lines, and that
+// closes a cycle. The snapshot still sees such a row, so the insert is never attempted. A new
+// operation's counter cannot be in flight: its writer would hold the lines this step has locked.
 const fleetExecutionV2Backfill = `INSERT INTO "device-management".fleet_operation_counters
   (tenant_id, operation_id, planned, posted, refused, skipped, cancelled, dispatching, posting_unknown,
    post_time_refusals, awaiting_evidence, failures, ambiguities)
@@ -163,7 +168,8 @@ SELECT tenant_id, operation_id, planned, posted, refused, skipped, cancelled, di
        post_time_refusals, awaiting_evidence, failures, ambiguities
 FROM (` + fleetExecutionV2DeltaPrefix + `SELECT fleet_operation_lines.*, 1 AS direction FROM "device-management".fleet_operation_lines` +
 	fleetExecutionV2DeltaSuffix + `) counted
-WHERE wave_no IS NULL
+WHERE wave_no IS NULL AND NOT EXISTS (SELECT 1 FROM "device-management".fleet_operation_counters c
+  WHERE c.tenant_id = counted.tenant_id AND c.operation_id = counted.operation_id)
 ON CONFLICT (tenant_id, operation_id) DO NOTHING`
 
 // NewFleetExecutionV2Schema expands the journals and counts existing protocol-2 lines.
