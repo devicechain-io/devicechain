@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func newDelegatedAlarmPGRig(t *testing.T) (scopeAlarmRig, context.Context) {
@@ -180,4 +181,50 @@ func TestDelegatedAlarmSubmitRevalidatesTheDigestUnderTheLock(t *testing.T) {
 		t.Fatal("the submit did not finish after the lock was released")
 	}
 	require.Zero(t, r.delegatedRows(t))
+}
+
+func TestDelegatedAlarmSubmitKeepsOneVisibilitySnapshot(t *testing.T) {
+	r, ctx := newDelegatedAlarmPGRig(t)
+	r.raiseWithToken(t, "acme-pump", "k", "a-transfer", time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	req := DelegatedAlarmACKRequest{Customer: "acme", AlarmTokens: []string{"a-transfer"}, Rationale: "pump alarm"}
+	preview, err := r.api.PreviewDelegatedAlarmACK(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, preview.Terms.Targets, 1)
+
+	queries := r.api.RDB.Database.Callback().Query()
+	const hook = "test:delegated_alarm_transfer"
+	alarmReads := 0
+	require.NoError(t, queries.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table != "alarms" || tx.Error != nil || tx.RowsAffected != 1 {
+			return
+		}
+		alarmReads++
+		if alarmReads == 2 {
+			// Submit reads the alarm before taking the budget lock and again under it.
+			// Move the device through a separate connection before the locked device lookup.
+			removed, err := r.api.RemoveEntityRelationship(r.operator, "acme-pump-to-acme")
+			require.NoError(t, err)
+			require.True(t, removed)
+			r.assign(t, "acme-pump", "globex")
+		}
+	}))
+	t.Cleanup(func() { _ = queries.Remove(hook) })
+
+	submitted, err := r.api.SubmitDelegatedAlarmACK(ctx, req, "transfer", preview.Digest)
+	require.NoError(t, err, "locked submit lost the ownership visible when its snapshot began")
+	require.Equal(t, 2, alarmReads)
+	require.NotNil(t, submitted)
+	require.Equal(t, preview.Digest, submitted.Digest)
+	var terms delegatedAlarmTerms
+	require.NoError(t, json.Unmarshal(submitted.Terms, &terms))
+	require.Equal(t, preview.Terms.Targets, terms.Targets)
+
+	receipt, err := r.api.DelegatedAlarmProposalByToken(ctx, req.Customer, submitted.Token)
+	require.NoError(t, err)
+	require.NotNil(t, receipt)
+	require.True(t, receipt.TargetsWithheld)
+	require.Empty(t, receipt.Terms.Targets)
+	require.Empty(t, receipt.Terms.Rationale)
+	require.Empty(t, receipt.Digest)
+	require.Empty(t, receipt.RequestId)
 }

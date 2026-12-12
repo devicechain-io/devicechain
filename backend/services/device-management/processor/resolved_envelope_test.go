@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
@@ -581,52 +582,55 @@ func gid(tenant string, bucket uint64, round uint32) string {
 	return messaging.EnvelopeDedupID(messaging.EnvelopeDedupKind, tenant, bucketKey{Bucket: bucket}.Source(), round)
 }
 
-// A FULL WALK POOL MUST NOT WEDGE THE SHUTDOWN. The broker is down for rounds, so every bucket's
-// walk retries and holds a walker; the pool (16) fills, the next walk blocks the writer's settle
-// callback in startWalk, and the outbound loop that feeds it blocks with it. The walk-cancel
-// grace used to be armed only AFTER the outbound wait, so nothing could ever free the pool and
-// the stop never returned; it is armed before the waits now.
+type heldWalkPublisher struct {
+	messaging.RoundPublisher
+	started chan struct{}
+}
+
+func (p heldWalkPublisher) Publish(ctx context.Context, _ messaging.Message) (messaging.PubAckInfo, error) {
+	p.started <- struct{}{}
+	<-ctx.Done()
+	return messaging.PubAckInfo{}, ctx.Err()
+}
+
+// A full pool blocks the next walk in the outbound loop's inline settle callback. The
+// shutdown grace must cancel the occupied walkers before shutdown waits for that loop.
 func TestStopWithAFullWalkPoolIsFreedByTheWalkGrace(t *testing.T) {
-	w := newFakeAckedWriter()
-	w.fail = errors.New("broker down")
-	rounds := &fakeRounds{w: w}
-	iproc := readersProcessor(t, []messaging.MessageReader{&sliceReader{}})
-	iproc.ResolvedEventsWriter = w
-	WithResolvedEnvelopes(true, rounds)(iproc)
-	iproc.envWalkGrace = 100 * time.Millisecond
-	require.NoError(t, iproc.Start(context.Background()))
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 16
+		w := newFakeAckedWriter()
+		w.fail = errors.New("broker down")
+		rounds := heldWalkPublisher{started: make(chan struct{}, workers+2)}
+		iproc := readersProcessor(t, []messaging.MessageReader{&sliceReader{}})
+		iproc.ResolvedEventsWriter = w
+		WithResolvedEnvelopes(true, rounds)(iproc)
+		iproc.envelopeCollectMax = 1
+		iproc.envWalkGrace = 100 * time.Millisecond
+		ctx := context.Background()
+		require.NoError(t, iproc.Start(ctx))
 
-	// Far more buckets than the pool holds (one per 256 sequences), each its own walk.
-	// The feed runs beside the test and gives up when told to. Once the pool is full the loop stops
-	// reading, so a feed that sent in line would block on the full channel for good whenever a
-	// pause in the feed let the loop publish a short batch and wedge early (the loop collects what
-	// arrives within a few milliseconds), and the stop below, which bounds the real property,
-	// would never be reached.
-	var sent atomic.Int32
-	quit, fed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(fed)
-		for i := 0; i < 200; i++ {
-			src, _ := envTestSource(uint64(i)*256 + 1)
-			select {
-			case iproc.resolved <- envTestItem(&ackCoord{src: src, remaining: 1}, 0, "dev"):
-				sent.Add(1)
-			case <-quit:
-				return
-			}
+		for i := range workers + 2 {
+			src, _ := envTestSource(uint64(i)*bucketSize + 1)
+			iproc.resolved <- envTestItem(&ackCoord{src: src, remaining: 1}, 0, "dev")
 		}
-	}()
-	time.Sleep(500 * time.Millisecond) // the pool is full and the loop is wedged behind it
-	close(quit)
-	<-fed // nothing sends on the channel once the stop closes it
-	require.Greater(t, int(sent.Load()), 16, "the feed must outrun the 16-walk pool for the pool to fill")
+		synctest.Wait()
+		// Every worker is in Publish, the next rejected publish is waiting for a worker,
+		// and one more item is untouched in the outbound queue.
+		assert.Len(t, rounds.started, workers, "walk pool was not saturated")
+		assert.Len(t, w.msgs, workers+1, "next walk did not block admission")
+		assert.Len(t, iproc.resolved, 1)
 
-	stopped := make(chan error, 1)
-	go func() { stopped <- iproc.ExecuteStop(context.Background()) }()
-	select {
-	case err := <-stopped:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stop is wedged behind a full envelope walk pool")
-	}
+		started := time.Now()
+		stopped := make(chan error, 1)
+		go func() { stopped <- iproc.ExecuteStop(ctx) }()
+		select {
+		case err := <-stopped:
+			require.NoError(t, err)
+			require.Equal(t, iproc.envWalkGrace, time.Since(started))
+		case <-time.After(2 * iproc.envWalkGrace):
+			iproc.envCancel()
+			<-stopped
+			t.Fatal("shutdown wedged behind a full envelope walk pool")
+		}
+	})
 }
