@@ -60,6 +60,61 @@ func TestFleetExecutionV2PostgresReplayAndOldShape(t *testing.T) {
 	checkFleetExecutionV2ReplayAndOldShape(t, db)
 }
 
+func TestFleetExecutionV2PostgresPurgeLineWriter(t *testing.T) {
+	db := fleetExecutionV2Postgres(t)
+	require.NoError(t, NewFleetExecutionV2Schema().Migrate(db))
+	require.NoError(t, db.Exec(fmt.Sprintf(protocolInsert, "race", "2")).Error)
+	require.NoError(t, insertLn(db, 1, 1, "NULL", "PLANNED"))
+	ctx, cancel := context.WithTimeout(core.WithSystemContext(context.Background()), 30*time.Second)
+	defer cancel()
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	writer := db.WithContext(ctx).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	var holder int
+	require.NoError(t, writer.Raw("SELECT pg_backend_pid() FROM fleet_operation_lines WHERE operation_id = 1 FOR UPDATE").Scan(&holder).Error)
+	require.Positive(t, holder)
+
+	pid := make(chan int, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := tenantpurge.Sweep(ctx, db, plan, "acme", time.Now(), func(tx *gorm.DB) error {
+			var waiter int
+			if err := tx.Raw("SELECT pg_backend_pid()").Scan(&waiter).Error; err != nil {
+				return err
+			}
+			pid <- waiter
+			return tx.Exec("SET LOCAL devicechain.attr_purge_tenant = 'acme'").Error
+		})
+		done <- err
+	}()
+	var waiter int
+	select {
+	case waiter = <-pid:
+	case err := <-done:
+		t.Fatalf("sweep ended before its precondition: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return writer.Raw("SELECT ? = ANY(pg_blocking_pids(?))", holder, waiter).Scan(&blocked).Error == nil && blocked
+	}, 10*time.Second, 10*time.Millisecond)
+	// A counters-first sweep now holds the very row the CAS trigger needs.
+	cas := writer.Exec("UPDATE fleet_operation_lines SET posting = 'SKIPPED' WHERE operation_id = 1 AND posting = 'PLANNED'")
+	require.NoError(t, cas.Error)
+	require.EqualValues(t, 1, cas.RowsAffected)
+	checkFleetExecutionV2Recount(t, writer, 1)
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, <-done)
+	for _, table := range []string{"fleet_operation_lines", "fleet_operation_counters"} {
+		var n int64
+		require.NoError(t, db.Table(table).Where("tenant_id = ?", "acme").Count(&n).Error)
+		require.Zero(t, n, table)
+	}
+}
+
 func TestFleetExecutionV2PostgresCounters(t *testing.T) {
 	db := fleetExecutionV2Postgres(t)
 	require.NoError(t, db.Exec(fmt.Sprintf(protocolInsert, "snapshot", "2")).Error)
