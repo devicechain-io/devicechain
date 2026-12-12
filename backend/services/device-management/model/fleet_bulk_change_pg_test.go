@@ -371,7 +371,10 @@ func TestFleetPGBulkChangeSettlementPage(t *testing.T) {
 	}
 	require.NoError(t, db.Model(&lines[1]).Update("redacted_at", time.Now()).Error)
 	future, futureLines := f6sOperation(t, api, ctx, "future", []string{"dev"})
-	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+1).Error)
+	// Skip protocol 2: its lines are counted by a trigger from the moment they are written, so
+	// relabelling an operation whose lines were counted as protocol 1 would corrupt its totals.
+	// No code path changes an operation's protocol; any protocol above both will do here.
+	require.NoError(t, db.Model(future).Update("driver_protocol", int(ledger.SupportedDriverProtocol)+2).Error)
 	require.NoError(t, db.Model(&futureLines[0]).Update("posting", FleetPostingPosted).Error)
 
 	var ids []uint
