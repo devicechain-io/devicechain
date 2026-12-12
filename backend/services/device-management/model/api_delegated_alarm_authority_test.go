@@ -137,6 +137,8 @@ func TestDelegatedAlarmAuthoritySubmitFailsClosed(t *testing.T) {
 	withErrors := func(errors string) string {
 		return strings.TrimSuffix(delegatedAlarmAuthorityOK, "}") + `,"errors":` + errors + "}"
 	}
+	_, proofBody, _ := strings.Cut(previewProof, ".")
+	emptyKeyIDProof := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"","typ":"JWT"}`)) + "." + proofBody
 	unavailable := actiongate.ErrPolicyUnavailable
 	cases := []struct {
 		name        string
@@ -164,6 +166,7 @@ func TestDelegatedAlarmAuthoritySubmitFailsClosed(t *testing.T) {
 		{name: "short proposer proof", body: change(previewProof, "proof"), want: unavailable},
 		{name: "unsigned proposer proof", body: change(previewProof, unsignedProof()), want: unavailable},
 		{name: "proof naming another algorithm", body: change(previewProof, otherAlgorithmProof()), want: unavailable},
+		{name: "proof with an empty key ID", body: change(previewProof, emptyKeyIDProof), want: unavailable},
 		{name: "truncated proof signature", body: change(previewProof, previewProof[:len(previewProof)-8]), want: unavailable},
 		{name: "repeated session member", body: change(`"session":"login"`, `"session":"rotated","session":"login"`), want: unavailable},
 		{name: "repeated answer member", body: change(`{"delegatedAlarmAckProposalAuthority":{`, `{"delegatedAlarmAckProposalAuthority":null,"delegatedAlarmAckProposalAuthority":{`), want: unavailable},
