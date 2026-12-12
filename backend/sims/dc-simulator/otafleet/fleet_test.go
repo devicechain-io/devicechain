@@ -96,6 +96,7 @@ type platform struct {
 	assigned map[string][]byte // the assignment message per device, for the resend on sync
 	ranges   map[string][]string
 	grants   int
+	terminal chan<- string // optional notification for an accepted terminal report
 
 	ignoreRange bool // answer every GET with 200 and the whole object
 }
@@ -138,11 +139,17 @@ func (p *platform) onPublish(_, topic string, payload []byte) {
 	require.NoError(p.t, err, "the platform's own decoder refused a frame from %s: %s", dev, payload)
 	p.mu.Lock()
 	att := p.attempts[dev]
+	terminal := p.terminal
 	p.mu.Unlock()
 	switch rep.Kind {
 	case ota.KindProgress, ota.KindInventory:
 		if att != nil {
-			_, _ = att.Receive(payload)
+			if verdict, _ := att.Receive(payload); terminal != nil && verdict == ota.VerdictApplied && att.Attempt().State.Terminal() {
+				select {
+				case terminal <- dev:
+				case <-p.t.Context().Done():
+				}
+			}
 		}
 	case ota.KindDownloadRequest:
 		p.mu.Lock()
@@ -494,33 +501,44 @@ func TestUntrustedSignerIsRefused(t *testing.T) {
 // the injected faults say. The limit itself is the loop's, so it is not asserted.
 func TestRolloutWithMaxInFlight(t *testing.T) {
 	const maxInFlight = 2
+	const devices = 8
 	p := newPlatform(t)
+	terminal := make(chan string, devices)
+	p.mu.Lock()
+	p.terminal = terminal
+	p.mu.Unlock()
 	sg := newSigner(t)
 	faults := otafleet.Faults{BadHash: 1, Interrupted: 1, BadSignature: 1}
-	f := p.fleet(otafleet.Options{TrustedKeys: []string{sg.pem}, Faults: faults}, 8)
+	f := p.fleet(otafleet.Options{TrustedKeys: []string{sg.pem}, Faults: faults}, devices)
 	sig := sg.sign(t, p.img)
 
-	devs := make([]string, 8)
+	devs := make([]string, devices)
 	for i := range devs {
 		devs[i] = fmt.Sprintf("dev-%d", i)
 	}
+	inFlight := make(map[string]struct{}, maxInFlight)
 	next := 0
-	require.Eventually(t, func() bool {
-		open, ended := 0, 0
-		for _, d := range devs[:next] {
-			if p.attempt(d).State.Terminal() {
-				ended++
-			} else {
-				open++
-			}
-		}
-		for open < maxInFlight && next < len(devs) {
-			p.assign(devs[next], "att-"+devs[next], "2.0.0", p.img, sig)
+	for range devs {
+		for len(inFlight) < maxInFlight && next < len(devs) {
+			d := devs[next]
+			inFlight[d] = struct{}{}
+			p.assign(d, "att-"+d, "2.0.0", p.img, sig)
 			next++
-			open++
 		}
-		return ended == len(devs)
-	}, 30*time.Second, 10*time.Millisecond)
+		// Each accepted terminal report frees one slot. The watchdog only bounds a stall.
+		select {
+		case d := <-terminal:
+			require.Contains(t, inFlight, d)
+			require.True(t, p.attempt(d).State.Terminal(), "%s released a slot before finishing", d)
+			delete(inFlight, d)
+		case <-time.After(30 * time.Second):
+			for d := range inFlight {
+				sim, _ := f.Device(d)
+				t.Logf("%s: platform=%s sim=%+v", d, p.attempt(d).State, sim)
+			}
+			t.Fatal("rollout stalled waiting for a terminal attempt")
+		}
+	}
 
 	var updated, failed int
 	codes := map[string]int{}
