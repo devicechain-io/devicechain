@@ -59,14 +59,8 @@ type pgconnCommandTag = interface{ String() string }
 // would otherwise hold its successor here past every deadline the successor checks only
 // between attempts.
 func lockLoginChanges(ctx context.Context, q instanceDBQuerier, confirm func(context.Context) error) (func(), error) {
-	lockCtx, cancel := context.WithTimeout(ctx, admissionLockWait)
-	defer cancel()
-	if _, err := q.Exec(lockCtx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
-		if ctx.Err() == nil && errors.Is(lockCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("serialising admission to the relational store: another session has held its "+
-				"admission lock for %s; check pg_locks for the advisory lock's holder: %w", admissionLockWait, err)
-		}
-		return nil, fmt.Errorf("serialising admission to the relational store: %w", err)
+	if err := awaitAdmissionLock(ctx, q); err != nil {
+		return nil, err
 	}
 	unlock := func() {
 		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
@@ -76,6 +70,20 @@ func lockLoginChanges(ctx context.Context, q instanceDBQuerier, confirm func(con
 		return nil, err
 	}
 	return unlock, nil
+}
+
+// awaitAdmissionLock takes instanceAdmissionLock, waiting at most admissionLockWait.
+func awaitAdmissionLock(run context.Context, q instanceDBQuerier) error {
+	ctx, cancel := context.WithTimeout(run, admissionLockWait)
+	defer cancel()
+	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
+		if run.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("serialising admission to the relational store: another session has held its "+
+				"admission lock for %s; check pg_locks for the advisory lock's holder: %w", admissionLockWait, err)
+		}
+		return fmt.Errorf("serialising admission to the relational store: %w", err)
+	}
+	return nil
 }
 
 const instanceSessionsSQL = `select count(*) filter (where pg_terminate_backend(pid, 5000))
@@ -291,17 +299,8 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 	// 🔴 NOR CANCELLED WITH THE RUN. An interrupt that lands between CREATE DATABASE and here
 	// cancels ctx, and a revoke on ctx would then never be sent: the database would stay open
 	// to every login on the store. So the revoke has a bounded context of its own.
-	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), dropTakeBackTimeout)
-	defer cancelClose()
-	if _, err := closing.Exec(closeCtx, "SET ROLE "+ident); err != nil {
-		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
-	}
-	_, revokeErr := closing.Exec(closeCtx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
-	if _, err := closing.Exec(closeCtx, "RESET ROLE"); err != nil {
-		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
-	}
-	if revokeErr != nil {
-		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
+	if err := revokePublicAccess(ctx, closing, ident, instance); err != nil {
+		return err
 	}
 	if err := confirm(ctx); err != nil {
 		return err
@@ -642,4 +641,23 @@ func scramSHA256Verifier(password string) (string, error) {
 		return "", errors.New("a SCRAM verifier contained a quote, which base64 cannot produce")
 	}
 	return v, nil
+}
+
+// revokePublicAccess takes PUBLIC's CONNECT and TEMPORARY on the instance's database, as
+// its owner, on a bounded context detached from the run's: see the call site for why it is
+// neither fenced nor cancelled with the run.
+func revokePublicAccess(run context.Context, closing instanceDBQuerier, ident, instance string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run), dropTakeBackTimeout)
+	defer cancel()
+	if _, err := closing.Exec(ctx, "SET ROLE "+ident); err != nil {
+		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
+	}
+	_, revokeErr := closing.Exec(ctx, fmt.Sprintf("REVOKE CONNECT, TEMPORARY ON DATABASE %s FROM PUBLIC", ident))
+	if _, err := closing.Exec(ctx, "RESET ROLE"); err != nil {
+		return errors.Join(revokeErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
+	}
+	if revokeErr != nil {
+		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
+	}
+	return nil
 }
