@@ -194,6 +194,49 @@ func TestProjectionIncarnationRules(t *testing.T) {
 	}
 }
 
+func TestOwnershipFactBeforeFirstProjectionCannotRestoreFormerOwner(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "ownership-first")
+	ctx := core.WithTenant(t.Context(), "a")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	moved := at.Add(time.Minute)
+	_, err := api.ApplyDeviceOwnership(ctx, "pump-1", []string{"customer:globex"}, moved, 23)
+	require.NoError(t, err)
+	states, err := api.DeviceStatesByDeviceToken(ctx, []string{"pump-1"})
+	require.NoError(t, err)
+	require.Empty(t, states, "an ownership change alone is not a device report")
+	page, err := api.DeviceStates(ctx, DeviceStateSearchCriteria{})
+	require.NoError(t, err)
+	require.Empty(t, page.Results)
+	require.Zero(t, page.Pagination.TotalRecords)
+
+	late := withIncarnation(deletionUpdate("a", "pump-1", at), 23)
+	late.Identity.Owners.Anchors = []string{"customer:acme"}
+	require.NoError(t, api.MergeProjectionEvent(ctx, late))
+	requireLiveCounts(t, api, "a", "pump-1", 1)
+	states, err = api.DeviceStatesByDeviceToken(ctx, []string{"pump-1"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	require.Equal(t, ownerSet([]string{"customer:globex"}), states[0].ScopeAnchors)
+	require.Equal(t, moved.Add(ownershipSettle), states[0].ScopeAnchorsAt.Time)
+	require.True(t, states[0].Active)
+
+	// The same token in another tenant has its own first event.
+	late.Tenant = "b"
+	require.NoError(t, api.MergeProjectionEvent(ctx, late))
+	other, err := api.DeviceStatesByDeviceToken(core.WithTenant(ctx, "b"), []string{"pump-1"})
+	require.NoError(t, err)
+	require.Len(t, other, 1)
+	require.Equal(t, ownerSet([]string{"customer:acme"}), other[0].ScopeAnchors)
+}
+
+func TestOwnershipBeforeFirstReportRejectsInvalidIncarnation(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "ownership-overflow")
+	ctx := core.WithTenant(t.Context(), "a")
+	_, err := api.ApplyDeviceOwnership(ctx, "d", nil, time.Now(), 1<<63)
+	require.Error(t, err)
+	requireLiveCounts(t, api, "a", "d", 0)
+}
+
 func TestOwnershipIncarnationRules(t *testing.T) {
 	for _, tc := range []struct {
 		r, f          uint64
@@ -214,7 +257,21 @@ func TestOwnershipIncarnationRules(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.applies, applied)
 			if tc.gone {
-				requireLiveCounts(t, api, "a", "d", 0)
+				// The old projection is gone. Only the replacement's ownership
+				// stamp remains, invisible until it reports.
+				states, err := api.DeviceStatesByDeviceToken(ctx, []string{"d"})
+				require.NoError(t, err)
+				require.Empty(t, states)
+				for _, child := range []any{&LatestMeasurement{}, &LatestMeasurementText{}, &LatestLocation{}, &DroppedMeasurement{}} {
+					var n int64
+					require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(child).Count(&n).Error)
+					require.Zero(t, n, "%T", child)
+				}
+				late := withIncarnation(deletionUpdate("a", "d", changedAt.Add(-time.Minute)), tc.f)
+				require.NoError(t, api.MergeProjectionEvent(ctx, late))
+				row := stateOf(t, api, ctx, "d")
+				require.Equal(t, eventIncarnation(tc.f), row.Incarnation)
+				require.Equal(t, ownerSet([]string{"customer:new"}), row.ScopeAnchors)
 				return
 			}
 			var row DeviceState

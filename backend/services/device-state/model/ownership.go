@@ -7,12 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // Who owns a device, as the live view knows it (ADR-081). A member limited to some
@@ -62,9 +62,7 @@ import (
 // change's eviction (a broadcast lost with nobody disconnected, see the device-management
 // Caches doc) carries the old owners until that cache expires. The event-history stamp has
 // the same exposure for the same events; it is bounded by that cache's time to live, and
-// the next event resolved after it repairs the live view. And a fact for a device with no
-// live state yet stamps nothing — there is no row — so the device's first event stamps
-// whatever it was resolved with.
+// the next event resolved after it repairs the live view.
 //
 // 🔴 ONLY THE LIVE VIEW IS RESTAMPED. An alarm keeps the stamp it was raised with, as an event
 // does: ADR-081 decision 4 stamps history when it is written, so a customer that owned a
@@ -115,37 +113,48 @@ func applyOwners(row *DeviceState, o Owners) {
 }
 
 // ApplyDeviceOwnership restamps a device's live view with its complete current owners from a
-// device ownership-changed fact, and reports whether it did. It does not when the device has
-// no live state yet (no row: its first event stamps it), or when the stored stamp is not
-// older than the fact's precedence — an older fact redelivered, or an event received well
-// after this change, which already carries what this fact says.
+// device ownership-changed fact, and reports whether it did. Before the first report,
+// keep the stamp on an otherwise blank parent. Both old and new event writers already
+// fold into this row under lock and respect its precedence.
 //
 // ONE row is written, and every latest reading and position of the device moves with it:
 // they hold no stamp of their own (deviceOwners). The transaction locks the parent before
-// comparing incarnations. A newer fact deletes the old projection and its children;
-// the new device's first event will create its own row.
+// comparing incarnations. A newer incarnation replaces the old projection and its
+// children with just the incoming stamp.
 func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, anchors []string, changedAt time.Time, incarnation uint64) (bool, error) {
+	if incarnation > math.MaxInt64 {
+		return false, errors.New("device ownership incarnation exceeds bigint")
+	}
+	stamp := blankDeviceState(deviceToken)
+	stamp.Incarnation = eventIncarnation(incarnation)
+	stamp.ScopeAnchors = ownerSet(anchors)
+	stamp.ScopeAnchorsAt = sql.NullTime{Time: storedTime(changedAt).Add(ownershipSettle), Valid: true}
 	var applied bool
 	err := api.deviceTransaction(ctx, deviceToken, func(tx *gorm.DB) error {
-		var row DeviceState
-		err := deviceStateQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_token = ?", deviceToken).First(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+		// The same insert-or-lock as the event path serializes concurrent first
+		// reports and facts even when there was no row to SELECT FOR UPDATE.
+		n, err := upsertDeviceStates(tx, deviceStateLock, []DeviceState{*stamp})
+		if err != nil || n != 0 {
+			applied = n != 0
+			return err
 		}
-		if err != nil {
+		var row DeviceState
+		if err := deviceStateQuery(tx).Where("device_token = ?", deviceToken).First(&row).Error; err != nil {
 			return err
 		}
 		if staleIncarnation(row.Incarnation, incarnation) {
 			return nil
 		}
 		if row.Incarnation.Valid && incarnation > uint64(row.Incarnation.Int64) {
-			applied, err = deleteLiveProjection(tx, deviceToken, true, time.Time{})
-			return err
+			if _, err := deleteLiveProjection(tx, deviceToken, true, time.Time{}); err != nil {
+				return err
+			}
+			applied = true
+			return tx.Create(stamp).Error
 		}
-		at := storedTime(changedAt).Add(ownershipSettle)
 		res := tx.Model(&DeviceState{}).Where("device_token = ?", deviceToken).
-			Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", at).
-			Updates(map[string]any{"scope_anchors": ownerSet(anchors), "scope_anchors_at": sql.NullTime{Time: at, Valid: true}})
+			Where("scope_anchors_at IS NULL OR scope_anchors_at < ?", stamp.ScopeAnchorsAt.Time).
+			Updates(map[string]any{"scope_anchors": stamp.ScopeAnchors, "scope_anchors_at": stamp.ScopeAnchorsAt})
 		applied = res.RowsAffected > 0
 		return res.Error
 	})
