@@ -4,10 +4,12 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -16,9 +18,14 @@ import (
 	"gorm.io/gorm"
 )
 
-func setTestMembership(db *gorm.DB, token string, device uint, present bool) (staticMembershipChange, error) {
+// setTestMembership calls the primitive as its caller must: inside the device
+// attribute runner, holding the device's lock.
+func setTestMembership(api *Api, ctx context.Context, token string, device uint, present bool) (staticMembershipChange, error) {
 	var got staticMembershipChange
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := api.runDeviceAttributeTx(ctx, "test", func(tx *gorm.DB) error {
+		if err := lockDeviceAttributes(tx.Statement.Context, tx, device); err != nil {
+			return err
+		}
 		var err error
 		got, err = setStaticDeviceMembershipOnTx(tx, token, device, present)
 		return err
@@ -35,7 +42,10 @@ func TestStaticDeviceMembershipTransitions(t *testing.T) {
 	_, err = setStaticDeviceMembershipOnTx(db, g.Token, d, true)
 	require.Error(t, err, "a bare connection cannot hold a transaction lock")
 	abort := errors.New("abort caller")
-	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+	require.ErrorIs(t, api.runDeviceAttributeTx(ctx, "test", func(tx *gorm.DB) error {
+		if err := lockDeviceAttributes(ctx, tx, d); err != nil {
+			return err
+		}
 		_, err := setStaticDeviceMembershipOnTx(tx, g.Token, d, true)
 		if err != nil {
 			return err
@@ -53,7 +63,7 @@ func TestStaticDeviceMembershipTransitions(t *testing.T) {
 		{false, true, 0, 1}, {true, true, 1, 1},
 		{true, false, 1, 2}, {false, false, 2, 2}, {false, true, 2, 3},
 	} {
-		got, err := setTestMembership(db, g.Token, d, want.after)
+		got, err := setTestMembership(api, ctx, g.Token, d, want.after)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 		var head StaticMembershipGeneration
@@ -112,16 +122,16 @@ func TestStaticDeviceMembershipExactMatch(t *testing.T) {
 	}
 	var original []uint
 	require.NoError(t, db.Model(&EntityRelationship{}).Order("id").Pluck("id", &original).Error)
-	got, err := setTestMembership(db, g.Token, d, true)
+	got, err := setTestMembership(api, ctx, g.Token, d, true)
 	require.NoError(t, err)
 	require.Equal(t, staticMembershipChange{false, true, 0, 1}, got)
 	_, err = api.CreateEntityRelationship(ctx, &EntityRelationshipCreateRequest{Token: "duplicate",
 		RelationshipType: "member", SourceType: "group", Source: g.Token, TargetType: "device", Target: "pump"})
 	require.NoError(t, err)
-	got, err = setTestMembership(db, g.Token, d, true)
+	got, err = setTestMembership(api, ctx, g.Token, d, true)
 	require.NoError(t, err)
 	require.Equal(t, staticMembershipChange{true, true, 2, 2}, got)
-	got, err = setTestMembership(db, g.Token, d, false)
+	got, err = setTestMembership(api, ctx, g.Token, d, false)
 	require.NoError(t, err)
 	require.Equal(t, staticMembershipChange{true, false, 2, 4}, got)
 	var remaining []uint
@@ -149,32 +159,32 @@ func TestStaticDeviceMembershipEligibilityAndTenancy(t *testing.T) {
 		g.Token = uuid.NewString()
 		require.NoError(t, db.Create(&g).Error)
 		for _, add := range []bool{true, false} {
-			_, err := setTestMembership(db, g.Token, d, add)
+			_, err := setTestMembership(api, ctx, g.Token, d, add)
 			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		}
 	}
 	far, err := api.CreateEntityGroup(other, &EntityGroupCreateRequest{Token: "north", MemberType: "device"})
 	require.NoError(t, err)
-	_, err = setTestMembership(db, "north", d, true)
+	_, err = setTestMembership(api, ctx, "north", d, true)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	near, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "north", MemberType: "device"})
 	require.NoError(t, err)
-	_, err = setTestMembership(db, "north", foreign, true)
+	_, err = setTestMembership(api, ctx, "north", foreign, true)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	_, err = setTestMembership(api.RDB.DB(core.WithSystemContext(ctx)), "north", d, true)
+	_, err = setTestMembership(api, core.WithSystemContext(ctx), "north", d, true)
 	require.ErrorIs(t, err, core.ErrNoTenant)
 	var n int64
 	require.NoError(t, db.Model(&EntityRelationshipType{}).Count(&n).Error)
 	require.Zero(t, n)
 	for _, tc := range []struct {
-		db *gorm.DB
-		id uint
-	}{{db, d}, {api.RDB.DB(other), foreign}} {
-		got, err := setTestMembership(tc.db, "north", tc.id, true)
+		ctx context.Context
+		id  uint
+	}{{ctx, d}, {other, foreign}} {
+		got, err := setTestMembership(api, tc.ctx, "north", tc.id, true)
 		require.NoError(t, err)
 		require.Equal(t, staticMembershipChange{false, true, 0, 1}, got)
 	}
-	_, err = setTestMembership(db, "north", d, false)
+	_, err = setTestMembership(api, ctx, "north", d, false)
 	require.NoError(t, err)
 	var edge EntityRelationship
 	require.NoError(t, api.RDB.DB(other).Preload("RelationshipType").Take(&edge).Error)
@@ -202,10 +212,15 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	}
 	db := api.RDB.Database
 	db.Dialector = membershipPostgresDialect{db.Dialector}
+	// The primitive's caller holds the device lock; SQLite cannot run its functions.
+	stubAttributeProtocolPostgresSQL(t, db)
 	var keys, want []int64
 	denied := errors.New("group fence unavailable")
 	refuse, stale := false, false
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:group-lock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT 1" {
+			return // the device lock, already stubbed
+		}
 		require.Equal(t, "SELECT pg_advisory_xact_lock(?)", tx.Statement.SQL.String())
 		keys = append(keys, tx.Statement.Vars[0].(int64))
 		if refuse {
@@ -237,7 +252,7 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	require.ErrorIs(t, err, denied)
 	require.Equal(t, want, keys)
 	keys = nil
-	_, err = setTestMembership(api.RDB.DB(ctx), g1.Token, d, true)
+	_, err = setTestMembership(api, ctx, g1.Token, d, true)
 	require.ErrorIs(t, err, denied)
 	require.Equal(t, want, keys)
 	refuse, stale = false, true
@@ -246,7 +261,7 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.Equal(t, want, keys)
 	keys = nil
-	_, err = setTestMembership(api.RDB.DB(ctx), g1.Token, d, true)
+	_, err = setTestMembership(api, ctx, g1.Token, d, true)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.Equal(t, want, keys)
 	stale = false
@@ -262,4 +277,64 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, want, keys)
+}
+
+// The primitive verifies the device lock itself rather than trusting its caller:
+// a plain transaction, or one holding another device's lock, is refused before
+// anything is read or written.
+func TestStaticDeviceMembershipRequiresDeviceLock(t *testing.T) {
+	api, ctx := newGroupMemberTestApi(t)
+	db := api.RDB.DB(ctx)
+	d := seedDeviceWithClimate(t, api, ctx, "pump", "")
+	other := seedDeviceWithClimate(t, api, ctx, "valve", "")
+	g, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "north", MemberType: "device"})
+	require.NoError(t, err)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, err := setStaticDeviceMembershipOnTx(tx, g.Token, d, true)
+		return err
+	})
+	require.ErrorContains(t, err, "requires K_dev")
+	err = api.runDeviceAttributeTx(ctx, "test", func(tx *gorm.DB) error {
+		if err := lockDeviceAttributes(ctx, tx, other); err != nil {
+			return err
+		}
+		_, err := setStaticDeviceMembershipOnTx(tx, g.Token, d, true)
+		return err
+	})
+	require.ErrorContains(t, err, "requires K_dev")
+	for _, model := range []any{&EntityRelationship{}, &StaticMembershipGeneration{}} {
+		var n int64
+		require.NoError(t, db.Unscoped().Model(model).Count(&n).Error)
+		require.Zero(t, n, "a refused caller wrote %T", model)
+	}
+}
+
+// An already-satisfied request writes nothing, so no write callback reads the
+// erasure fence for it. The primitive reads it itself: a standing fence refuses
+// the no-op exactly as it refuses the write.
+func TestStaticDeviceMembershipFenceRefusesNoOp(t *testing.T) {
+	api, ctx := newGroupMemberTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
+	d := seedDeviceWithClimate(t, api, ctx, "pump", "")
+	in, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "in", MemberType: "device"})
+	require.NoError(t, err)
+	out, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "out", MemberType: "device"})
+	require.NoError(t, err)
+	_, err = setTestMembership(api, ctx, in.Token, d, true)
+	require.NoError(t, err)
+	got, err := setTestMembership(api, ctx, in.Token, d, true)
+	require.NoError(t, err, "counterweight: a clear fence lets the no-op through")
+	require.Equal(t, staticMembershipChange{true, true, 1, 1}, got)
+
+	tenant, _ := core.TenantFromContext(ctx)
+	now := time.Now().UTC()
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}).Error)
+	for _, tc := range []struct {
+		group   string
+		present bool
+	}{{in.Token, true}, {out.Token, false}} {
+		_, err := setTestMembership(api, ctx, tc.group, d, tc.present)
+		require.ErrorIs(t, err, rdb.ErrTenantPurged, "group %s present=%v", tc.group, tc.present)
+	}
 }

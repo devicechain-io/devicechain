@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // The group row itself must stay behind the family lock in deletion. This
@@ -65,6 +66,34 @@ func lockRelationshipGroupsForCreate(tx *gorm.DB, edges []EntityRelationship) er
 	if live != int64(len(ids)) {
 		return gorm.ErrRecordNotFound
 	}
+	// The device endpoints were resolved before that wait too, and device deletion
+	// takes no group lock, so recheck them here and hold them. KEY SHARE conflicts
+	// with the deleter's FOR UPDATE and its DELETE, and with no ordinary update: a
+	// deleter already holding the row commits first and leaves nothing to find; one
+	// arriving later waits for this commit and its edge scan removes the new edge.
+	// The deleter takes no group lock, so this wait cannot close a cycle.
+	var devices []uint
+	for i := range edges {
+		if edges[i].SourceType == string(entity.TypeDevice) {
+			devices = append(devices, edges[i].SourceId)
+		}
+		if edges[i].TargetType == string(entity.TypeDevice) {
+			devices = append(devices, edges[i].TargetId)
+		}
+	}
+	if len(devices) == 0 {
+		return nil
+	}
+	slices.Sort(devices)
+	devices = slices.Compact(devices)
+	var held []uint
+	if err := tx.Model(&Device{}).Clauses(clause.Locking{Strength: "KEY SHARE"}).
+		Where("id IN ?", devices).Order("id").Pluck("id", &held).Error; err != nil {
+		return err
+	}
+	if len(held) != len(devices) {
+		return gorm.ErrRecordNotFound
+	}
 	return nil
 }
 
@@ -74,15 +103,27 @@ type staticMembershipChange struct {
 }
 
 // setStaticDeviceMembershipOnTx runs inside the caller's device write
-// transaction. The caller holds the device lock and must roll back on error.
+// transaction. The caller must hold the device lock (K_dev, checked) and must
+// roll back on error. A standing erasure fence refuses even a no-op.
 // Keep this dormant until all group deleters participate in the fence.
 func setStaticDeviceMembershipOnTx(tx *gorm.DB, groupToken string, deviceID uint, present bool) (staticMembershipChange, error) {
 	var change staticMembershipChange
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return change, errors.New("static membership requires a transaction")
 	}
-	if core.IsSystemContext(tx.Statement.Context) {
+	tenant, ok := core.TenantFromContext(tx.Statement.Context)
+	if !ok || core.IsSystemContext(tx.Statement.Context) {
 		return change, core.ErrNoTenant
+	}
+	// Fail closed on both preconditions rather than trusting the caller: the device lock
+	// is what keeps the device row (re-read below) from being deleted under us, and an
+	// already-satisfied request writes nothing, so no write callback would read the
+	// erasure fence for it.
+	if err := assertMembershipDeviceOwner(tx, deviceID); err != nil {
+		return change, err
+	}
+	if err := rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, tenant); err != nil {
+		return change, err
 	}
 	var group EntityGroup
 	if err := tx.Select("id").Where("token = ?", groupToken).Take(&group).Error; err != nil {
