@@ -21,8 +21,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// snapshotTier serves the given ceilings. Every other selected key is an explicit
+// null, as the served schema returns an unset limit; a missing key is refused.
 func snapshotTier(t *testing.T, fields string) *governance.FleetCeilingResolver {
 	t.Helper()
+	set := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(fields), &set))
+	for key := range governance.FleetCeilingMaxima() {
+		if _, ok := set[key]; !ok {
+			set[key] = nil
+		}
+	}
+	full, err := json.Marshal(set)
+	require.NoError(t, err)
+	fields = string(full)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == auth.ServiceTokenPath {
 			_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "service", ExpiresAt: 1 << 40})
