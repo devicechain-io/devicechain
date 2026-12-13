@@ -879,6 +879,13 @@ jobs:
   # say "no".
   npm-packages:
     needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
+      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1015,6 +1022,13 @@ jobs:
   # the number.
   nuget:
     needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.loadtest-gate.result == 'success' &&
+      needs.upgrade-gate.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1651,6 +1665,12 @@ jobs:
   # flip to perform -- see the header.
   edge-agent:
     needs: [guard, images, loadtest-gate, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1728,6 +1748,12 @@ jobs:
   # the `provenance` job along with the dcctl and edge-agent archives.
   simulator:
     needs: [guard, images, loadtest-gate, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.loadtest-gate.result == 'success' && needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1815,6 +1841,12 @@ jobs:
   # ---------------------------------------------------------------------------
   replay-manifest:
     needs: [guard, images, cli]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' &&
+      needs.cli.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1901,6 +1933,11 @@ jobs:
 
   replay-manifest-sign:
     needs: [guard, replay-manifest]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.replay-manifest.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write # gh release upload
@@ -1957,6 +1994,12 @@ jobs:
 
   replay-manifest-verify:
     needs: [guard, replay-manifest-sign]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      needs.replay-manifest-sign.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read # gh release download
@@ -2012,6 +2055,12 @@ jobs:
   # offline with `--bundle`.
   provenance:
     needs: [guard, cli, edge-agent, simulator]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.cli.result == 'success' &&
+      needs.edge-agent.result == 'success' && needs.simulator.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write     # gh release download + upload
@@ -2082,6 +2131,13 @@ jobs:
   # and it does not expire; rotate it by adding a new key and replacing the secret.
   publish-manifest:
     needs: [guard, cli, edge-agent, simulator, provenance]
+    # The candidate-only cli-* jobs are skipped on an ordinary tag. A skipped job
+    # skips every job downstream of it that keeps the implicit success() check,
+    # so this job names its own needs instead.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.cli.result == 'success' &&
+      needs.edge-agent.result == 'success' && needs.simulator.result == 'success' &&
+      needs.provenance.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read  # gh release view; the website push uses its own deploy key
