@@ -237,6 +237,31 @@ func TestDeliveryRequiresCommittedIdentity(t *testing.T) {
 			require.Zero(t, f.kube.creates)
 		})
 	}
+	// A well-formed dispatchedAt that is not the journal's must be refused by the
+	// comparison itself, not by failing to parse. A zero time on both sides agrees
+	// with itself, so only the zero check refuses it.
+	for name, at := range map[string]string{
+		"dispatchedAt other time":      "2031-01-02T03:04:05Z",
+		"dispatchedAt zero time":       "0001-01-01T00:00:00Z",
+		"dispatchedAt zero both sides": "0001-01-01T00:00:00Z",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDelivery(t, "Upgrade")
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(f.dispatch.Record, &record))
+			record["dispatchedAt"] = at
+			if strings.HasSuffix(name, "both sides") {
+				f.dispatch.DispatchedAt = time.Time{}
+			}
+			raw, err := json.Marshal(record)
+			require.NoError(t, err)
+			f.dispatch.Record, f.dispatch.RecordDigest, err = opjournal.CanonicalRequest(raw)
+			require.NoError(t, err)
+			require.ErrorIs(t, f.reconcile(t.Context()), errInvalidRequest)
+			require.Zero(t, f.kube.reads)
+			require.Zero(t, f.kube.creates)
+		})
+	}
 	for _, field := range []string{"operation", "project", "cluster", "instance", "action", "requestDigest", "dispatchedAt"} {
 		t.Run(field, func(t *testing.T) {
 			f := newDelivery(t, "Upgrade")
@@ -568,6 +593,14 @@ func TestDeliveryNoBlindRetry(t *testing.T) {
 		f := newDelivery(t, "Upgrade")
 		f.kube.createErr = err
 		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+		// The reason is the record of what happened: a refused create is denied, an
+		// unknown outcome is a missing operation. Falling through to the read after a
+		// denial would still quarantine, under the wrong name.
+		if apierrors.IsForbidden(err) {
+			require.Equal(t, "CreateDenied", f.d.Quarantine)
+		} else {
+			require.Equal(t, "OperationMissing", f.d.Quarantine)
+		}
 		f.kube.createErr = nil
 		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
 		require.Equal(t, 1, f.kube.creates)
