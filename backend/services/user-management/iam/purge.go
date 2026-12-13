@@ -236,6 +236,17 @@ func (s *Store) WithdrawPurgeErased(ctx context.Context, rec *TenantPurge) (bool
 	return out.RowsAffected > 0, nil
 }
 
+// LockOpenPurge holds the deletion record through one store operation. Completion
+// must update this same row before releasing the token, including on older pods.
+// Use inside InTransaction. Locking the tenant itself would block the object
+// store clearing its references.
+func (s *Store) LockOpenPurge(ctx context.Context, rec *TenantPurge) error {
+	var current TenantPurge
+	return s.sys(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND token = ? AND epoch = ? AND completed_at IS NULL", rec.ID, rec.Token, rec.Epoch).
+		First(&current).Error
+}
+
 // RecordPurgeStore writes one store's line of the ledger, replacing whatever the previous
 // pass recorded for that store.
 //
