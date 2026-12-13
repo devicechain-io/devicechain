@@ -2583,7 +2583,10 @@ CREATE TABLE "device-management".fleet_operation_runtime (
  hold_since timestamp with time zone,
  hold_seen_at timestamp with time zone,
  last_error_code character varying(64) DEFAULT ''::character varying NOT NULL,
- last_error_at timestamp with time zone
+ last_error_at timestamp with time zone,
+ verified_cursor integer,
+ verified_digest text,
+ cleanup_pending boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".fleet_operation_waves (
  tenant_id character varying(128) NOT NULL,
@@ -2653,6 +2656,7 @@ CREATE TABLE "device-management".fleet_operations (
  planning_copied integer,
  planning_digest character varying(71),
  active_wave integer,
+ planning_spec text,
  CONSTRAINT chk_fleet_operations_dispatch CHECK (((dispatch)::text = ANY ((ARRAY['PLANNING'::character varying, 'READY'::character varying, 'RUNNING'::character varying, 'PAUSED'::character varying, 'DISPATCHED'::character varying, 'ABORTED'::character varying, 'DRAFT'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
