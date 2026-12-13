@@ -141,3 +141,37 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 		WHERE operation_id = ? AND consumed_at = ?`, op.ID, dispatch.DispatchedAt).Scan(&count).Error)
 	require.EqualValues(t, 1, count)
 }
+
+// The migration runs without a transaction and replays from the top after a failure.
+// A replay that finds the table must still install the reference a crash left out,
+// and one that finds the reference must change nothing.
+func TestFleetPGRequesterDeliveryMigrationReplaysPartialFailure(t *testing.T) {
+	db := pgtest.OpenArea(t, "fleet").Gorm
+	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
+	const fk = "fk_provider_instance_operation_deliveries_dispatch"
+	present := func() int64 {
+		var n int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM pg_constraint WHERE conname = ?
+			AND conrelid = 'provider_instance_operation_deliveries'::regclass`, fk).Scan(&n).Error)
+		return n
+	}
+	replay := func() {
+		for _, m := range schema.Migrations {
+			if m.ID == "20270219004200" {
+				require.NoError(t, m.Migrate(db))
+			}
+		}
+	}
+	require.EqualValues(t, 1, present())
+	replay()
+	require.EqualValues(t, 1, present(), "a complete schema replays to itself")
+	// The failure left the table without its reference.
+	require.NoError(t, db.Exec(`ALTER TABLE provider_instance_operation_deliveries DROP CONSTRAINT `+fk).Error)
+	require.Zero(t, present())
+	replay()
+	require.EqualValues(t, 1, present(), "replay must reinstall the missing reference")
+	// The failure left nothing at all.
+	require.NoError(t, db.Exec(`DROP TABLE provider_instance_operation_deliveries`).Error)
+	replay()
+	require.EqualValues(t, 1, present(), "replay must rebuild the table and its reference")
+}
