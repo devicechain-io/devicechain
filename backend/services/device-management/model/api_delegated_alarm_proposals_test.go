@@ -206,11 +206,15 @@ func TestDelegatedAlarmPreviewBindsReviewedFacts(t *testing.T) {
 func TestDelegatedAlarmDigestBindsTheCycleAndTheSession(t *testing.T) {
 	r := newDelegatedAlarmRig(t)
 	before := r.preview(t, r.req).Digest
+	committed := r.submit(t, r.req, "lost-response")
 
 	// A reactivation on the same row with the same event time is still a fresh cycle.
 	require.NoError(t, r.api.RDB.DB(r.operator).Model(&r.alarm).
 		Update("contributor_version", r.alarm.ContributorVersion+1).Error)
 	require.NotEqual(t, before, r.preview(t, r.req).Digest)
+	retry, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, committed.RequestId, before)
+	require.NoError(t, err)
+	require.Equal(t, committed, retry)
 	row, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "same-raise-time", before)
 	require.ErrorIs(t, err, errDelegatedAlarmDigest)
 	require.Nil(t, row)
@@ -220,6 +224,9 @@ func TestDelegatedAlarmDigestBindsTheCycleAndTheSession(t *testing.T) {
 	claims, _ := auth.ClaimsFromContext(r.ctx)
 	other := *claims
 	other.SessionID = "another-login"
+	row, err = r.api.SubmitDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req, committed.RequestId, before)
+	require.Error(t, err)
+	require.Nil(t, row)
 	row, err = r.api.SubmitDelegatedAlarmACK(auth.WithClaims(r.ctx, &other), r.req, "other-session", current)
 	require.ErrorIs(t, err, errDelegatedAlarmDigest)
 	require.Nil(t, row)

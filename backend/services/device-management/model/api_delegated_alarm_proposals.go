@@ -161,26 +161,33 @@ func (api *Api) PreviewDelegatedAlarmACK(ctx context.Context, req DelegatedAlarm
 	if err != nil {
 		return nil, err
 	}
+	if err := req.normalize(); err != nil {
+		return nil, err
+	}
 	return api.buildDelegatedAlarmPreview(ctx, caller, req, nil)
 }
 
-// A submit passes its ledger transaction for the check after LockCounters.
-func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegatedAlarmCaller, req DelegatedAlarmACKRequest, within *gorm.DB) (*DelegatedAlarmPreview, error) {
+func (req *DelegatedAlarmACKRequest) normalize() error {
 	if len(req.AlarmTokens) == 0 || len(req.AlarmTokens) > MaxProposalAlarms {
-		return nil, fmt.Errorf("a delegated ACK names 1 to %d alarms", MaxProposalAlarms)
+		return fmt.Errorf("a delegated ACK names 1 to %d alarms", MaxProposalAlarms)
 	}
 	if len(req.Rationale) > MaxProposalRationale || !utf8.ValidString(req.Rationale) || strings.ContainsRune(req.Rationale, 0) {
-		return nil, fmt.Errorf("rationale must be valid text of at most %d bytes", MaxProposalRationale)
+		return fmt.Errorf("rationale must be valid text of at most %d bytes", MaxProposalRationale)
 	}
 	tokens := slices.Clone(req.AlarmTokens)
 	for _, token := range tokens {
 		if err := core.ValidateToken(token); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	slices.Sort(tokens)
-	tokens = slices.Compact(tokens)
-	targets, err := api.delegatedAlarmTargets(ctx, caller, tokens, within)
+	req.AlarmTokens = slices.Compact(tokens)
+	return nil
+}
+
+// A submit passes its ledger transaction for the check after LockCounters.
+func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegatedAlarmCaller, req DelegatedAlarmACKRequest, within *gorm.DB) (*DelegatedAlarmPreview, error) {
+	targets, err := api.delegatedAlarmTargets(ctx, caller, req.AlarmTokens, within)
 	if err != nil {
 		return nil, err
 	}

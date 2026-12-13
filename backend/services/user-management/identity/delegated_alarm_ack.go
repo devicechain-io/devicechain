@@ -159,6 +159,12 @@ func (m *Manager) decideDelegatedAlarmAck(ctx context.Context, proposer Delegate
 		if err != nil || reviewerMember == nil || proposerMember.IdentityID == reviewerMember.IdentityID {
 			return err
 		}
+		// Device-management uses the bearer's location grant to show position-derived
+		// alarms. At review and again at commit, refuse a bearer that overstates it.
+		live := auth.Claims{Authorities: reviewerMember.TenantAuthorities()}
+		if reviewer.HasAuthority(auth.LocationRead) && !live.HasAuthority(auth.LocationRead) {
+			return nil
+		}
 		now := m.clock()
 		stepUp := auth.StepUp{MaxAge: delegatedAckMFA}
 		if !auth.StepUpFresh(reviewer, stepUp, now) || !auth.StepUpFreshAt(proof.amr, proof.mfaAt, stepUp, now) {
