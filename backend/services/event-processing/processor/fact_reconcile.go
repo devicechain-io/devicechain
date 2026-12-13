@@ -99,7 +99,11 @@ type absentSeen struct {
 
 type pendingRuleRepair struct {
 	profile, version string
-	tokens           []string
+	// activeSince is when the version this retry installs became active in device-management.
+	// It orders the retry against whatever the projection holds when it runs: only a version
+	// that became active LATER supersedes it.
+	activeSince time.Time
+	tokens      []string
 }
 
 func newAbsentSeen() *absentSeen {
@@ -302,7 +306,14 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		if err != nil {
 			return counts, err
 		}
-		if found && current.ActiveVersionToken != retry.version {
+		//
+		// Only a LATER activation supersedes the retry. The version still active when the retry's
+		// own activation failed — its predecessor — differs too, and dropping on that would lose
+		// the rows the failed sweep committed: the ordinary diff below sees them as present and
+		// skips them, so the version would go live without them. Installing the retry under the
+		// predecessor's active version is harmless (superseded versions' rules are retained) and
+		// the sweep below then activates the version itself.
+		if found && current.ActiveVersionToken != retry.version && current.PublishedAt.After(retry.activeSince) {
 			delete(rp.factAbsent.ruleRetries, tenant)
 			goto sweep
 		}
@@ -348,7 +359,7 @@ sweep:
 		held := rulesByVersion[p.VersionToken]
 		var changed []dmcontract.PublishedDetectionRule
 		var removed []string
-		retry := pendingRuleRepair{profile: wantActive.ProfileToken, version: p.VersionToken}
+		retry := pendingRuleRepair{profile: wantActive.ProfileToken, version: p.VersionToken, activeSince: wantActive.PublishedAt}
 		activeChanged := false
 		// A write that committed before a later one failed is invisible to the next sweep's
 		// ordinary diff, so any early return after one must leave the handoff to be retried.
@@ -446,6 +457,10 @@ func (rp *ResolvedEventsProcessor) signalRuleRepair(ctx context.Context, tenant,
 		return err
 	}
 	rp = owner
+	// Taken BEFORE the fence check below: an eviction the worker applies after this point moves
+	// the mark, and the worker then refuses the update (see installMark). One applied before it
+	// was asked for behind a planted fence, which the check below reads.
+	mark := rp.installMarkFor(tenant)
 	compiled, _ := runtime.CompilePublishedRules(tenant, versionToken, changed)
 	if !rp.seedFencesForPublishedRules(compiled) {
 		return errReconcileShutdown
@@ -461,13 +476,14 @@ func (rp *ResolvedEventsProcessor) signalRuleRepair(ctx context.Context, tenant,
 				ActiveVersionToken: row.ActiveVersionToken, PublishedAt: row.PublishedAt}
 		}
 	}
-	// Installation is the last moment the tenant can be purged ahead of this repair, and the
-	// sweep's own fence check ran before the remote and database reads above.
+	// The sweep's own fence check ran before the remote and database reads above. This one
+	// covers a purge that began since; one that reaches the worker after it is caught there,
+	// by the mark.
 	if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
 		return err
 	}
 	select {
-	case rp.ruleUpdates <- ruleUpdate{upserts: compiled, removals: removed, active: active}:
+	case rp.ruleUpdates <- ruleUpdate{upserts: compiled, removals: removed, active: active, mark: &mark}:
 		return nil
 	case <-rp.pctx().Done():
 		return errReconcileShutdown

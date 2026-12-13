@@ -486,6 +486,9 @@ type ResolvedEventsProcessor struct {
 	// back, because the caller's whole purpose is to learn whether the state is gone. It is
 	// the only inbound command on this loop that another SERVICE waits on.
 	tenantPurges chan tenantPurgeRequest
+	// evictions counts, per tenant, the evictions this worker's loop has applied. Rule senders
+	// read it off the loop, so it carries its own lock (see installMark).
+	evictions tenantEvictions
 
 	// engine and the checkpoint bookkeeping below are owned exclusively by the
 	// startup goroutine (restore/replay) and then the live loop goroutine; nothing
@@ -699,6 +702,10 @@ type ruleUpdate struct {
 	// depends on (a rule must be in the engine before a dead-man referencing it is armed). Nil for a
 	// rule fact with no resolvable active version (malformed token) or the scaffold path.
 	active *runtime.ActiveEntry
+	// mark, when set, is the worker's eviction mark for the update's tenant as the sender read it
+	// before its last fence check. applyRuleUpdate refuses the update if an eviction of that
+	// tenant has been applied since (see installMark). Nil (tests, the scaffold) is unchecked.
+	mark *installMark
 }
 
 // armUpdate is a signal to RE-CHECK one device's dead-man arming on the single-writer loop (ADR-051
@@ -2650,6 +2657,13 @@ func (rp *ResolvedEventsProcessor) detectStaleOwner(ctx context.Context) bool {
 // concern is inert; the deferred teardown path (ADR-023/052) that adds removal-driving facts
 // owns making them replay-durable.
 func (rp *ResolvedEventsProcessor) applyRuleUpdate(upd ruleUpdate) {
+	if upd.mark != nil && !rp.installMarkCurrent(*upd.mark) {
+		// The tenant was evicted after the sender's last fence check: installing now would put a
+		// purged tenant's rules back into an engine that has just reported them gone.
+		log.Debug().Str("tenant", upd.mark.tenant).
+			Msg("Dropped a rule update for a tenant evicted from the DETECT engine after it was sent.")
+		return
+	}
 	if upd.active != nil {
 		if err := rp.ownsRuleTenant(upd.active.Tenant); err != nil {
 			rp.refuseRulePlacement(err)
@@ -3003,6 +3017,9 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 		return false // leave the fact unacked; placement is an instance failure
 	}
 	rp = owner // persistence is shared; only this worker's channel receives the update
+	// Taken before the fenced writes below, so an eviction the worker applies after them makes
+	// the worker refuse this fact's update rather than reinstall the purged tenant's rules.
+	mark := rp.installMarkFor(tenant)
 	// A purge can fence either write. Ack the rejected fact without ever handing
 	// its payload to the engine. Shutdown still leaves it unacked for redelivery.
 	stop := func(result persistResult) bool {
@@ -3074,7 +3091,7 @@ func (rp *ResolvedEventsProcessor) handleRuleFact(msg messaging.Message, signal 
 		}
 		if len(rules) > 0 || activeEntry != nil {
 			select {
-			case rp.ruleUpdates <- ruleUpdate{upserts: rules, active: activeEntry}:
+			case rp.ruleUpdates <- ruleUpdate{upserts: rules, active: activeEntry, mark: &mark}:
 			case <-rp.pctx().Done():
 				return false // shutdown before hand-off: leave unacked; the persisted rows rebuild it
 			}
