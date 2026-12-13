@@ -401,45 +401,52 @@ func (api *Api) applyConnectorSecret(ctx context.Context, tx *gorm.DB, id uint, 
 // caller loaded it — otherwise publish could snapshot another writer's content while
 // the author believes they froze their own view.
 func (api *Api) PublishConnector(ctx context.Context, token string, label, description *string, publishedBy string, expectedUpdatedAt *string) (*ConnectorVersion, error) {
-	matches, err := api.ConnectorsByToken(ctx, []string{token})
+	var version *ConnectorVersion
+	// The draft is read FOR UPDATE and frozen in the same transaction, so a destination
+	// update cannot slip in between the precondition check and the snapshot. An update that
+	// arrives meanwhile waits for the lock and lands after this version.
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var conn Connector
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).First(&conn).Error; err != nil {
+			return err
+		}
+
+		// A stored row of a type this build cannot deliver to must not be frozen into a
+		// version a rule can then select.
+		if !connectorspec.Supported(conn.Type) {
+			return &UnsupportedTypeError{Type: conn.Type}
+		}
+
+		// The same check as UpdateConnector's, rdb.RefuseIfMoved, against the locked row.
+		if err := rdb.RefuseIfMoved(conn.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
+			return err
+		}
+
+		// Next version = max existing + 1 for this connector (tenant-confined already, both
+		// because conn was loaded tenant-scoped and via the scope callback here).
+		var maxVersion int32
+		if err := tx.Model(&ConnectorVersion{}).
+			Where("connector_id = ?", conn.ID).
+			Select("COALESCE(MAX(version), 0)").Scan(&maxVersion).Error; err != nil {
+			return err
+		}
+
+		created := &ConnectorVersion{
+			ConnectorID: conn.ID,
+			Version:     maxVersion + 1,
+			Type:        conn.Type,
+			Config:      conn.Config,
+			Label:       rdb.NullStrOf(label),
+			Description: rdb.NullStrOf(description),
+			PublishedBy: publishedBy,
+		}
+		if err := tx.Create(created).Error; err != nil {
+			return err
+		}
+		version = created
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	if len(matches) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	conn := matches[0]
-
-	// A stored row of a type this build cannot deliver to must not be frozen into a
-	// version a rule can then select.
-	if !connectorspec.Supported(conn.Type) {
-		return nil, &UnsupportedTypeError{Type: conn.Type}
-	}
-
-	// The same check as UpdateConnector's, rdb.RefuseIfMoved.
-	if err := rdb.RefuseIfMoved(conn.UpdatedAt, expectedUpdatedAt, ErrConflict); err != nil {
-		return nil, err
-	}
-
-	// Next version = max existing + 1 for this connector (tenant-confined already, both
-	// because conn was loaded tenant-scoped and via the scope callback here).
-	var maxVersion int32
-	if err := api.RDB.DB(ctx).Model(&ConnectorVersion{}).
-		Where("connector_id = ?", conn.ID).
-		Select("COALESCE(MAX(version), 0)").Scan(&maxVersion).Error; err != nil {
-		return nil, err
-	}
-
-	version := &ConnectorVersion{
-		ConnectorID: conn.ID,
-		Version:     maxVersion + 1,
-		Type:        conn.Type,
-		Config:      conn.Config,
-		Label:       rdb.NullStrOf(label),
-		Description: rdb.NullStrOf(description),
-		PublishedBy: publishedBy,
-	}
-	if err := api.RDB.DB(ctx).Create(version).Error; err != nil {
 		return nil, err
 	}
 	return version, nil

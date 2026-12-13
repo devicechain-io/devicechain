@@ -294,10 +294,32 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
 			return counts, err
 		}
+		// The rows above were read before the remote profile read, so a newer publication
+		// may have been installed since. Decide from rows read NOW: if the profile's active
+		// version has moved on, the live engine already holds what that fact installed and
+		// this retry must not put an older version back over it.
+		current, found, err := rp.ProfileActiveStore.Load(ctx, tenant, retry.profile)
+		if err != nil {
+			return counts, err
+		}
+		if found && current.ActiveVersionToken != retry.version {
+			delete(rp.factAbsent.ruleRetries, tenant)
+			goto sweep
+		}
+		fresh, err := rp.RuleStore.LoadTenant(ctx, tenant)
+		if err != nil {
+			return counts, err
+		}
+		retryRows := make(map[string]model.DetectRule)
+		for _, r := range fresh {
+			if r.ProfileVersionToken == retry.version {
+				retryRows[r.RuleToken] = r
+			}
+		}
 		var changed []dmcontract.PublishedDetectionRule
 		var removed []string
 		for _, token := range retry.tokens {
-			if row, present := rulesByVersion[retry.version][token]; present {
+			if row, present := retryRows[token]; present {
 				changed = append(changed, publishedRuleOf(row))
 			} else {
 				removed = append(removed, runtime.PublishedRuleID(tenant, retry.version, token))
@@ -309,6 +331,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		delete(rp.factAbsent.ruleRetries, tenant)
 	}
 
+sweep:
 	for _, p := range profiles {
 		if p.ActiveSince.After(settledBefore) {
 			continue // activated moments ago: its fact may be in flight (see factSettle)
@@ -326,6 +349,14 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		var changed []dmcontract.PublishedDetectionRule
 		var removed []string
 		retry := pendingRuleRepair{profile: wantActive.ProfileToken, version: p.VersionToken}
+		activeChanged := false
+		// A write that committed before a later one failed is invisible to the next sweep's
+		// ordinary diff, so any early return after one must leave the handoff to be retried.
+		rememberRetry := func() {
+			if len(retry.tokens) > 0 || activeChanged {
+				rp.factAbsent.ruleRetries[tenant] = retry
+			}
+		}
 		wanted := make(map[string]bool)
 		for _, want := range factRuleRows(tenant, ev) {
 			wanted[want.RuleToken] = true
@@ -340,6 +371,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 				applied, err = rp.RuleStore.InsertIfAbsent(ctx, &want)
 			}
 			if err != nil {
+				rememberRetry()
 				return counts, err
 			}
 			if applied {
@@ -353,6 +385,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 			}
 			applied, err := rp.RuleStore.DeleteIf(ctx, observed)
 			if err != nil {
+				rememberRetry()
 				return counts, err
 			}
 			if applied {
@@ -362,13 +395,13 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		}
 		counts[projectionRules] += len(changed) + len(removed)
 
-		activeChanged := false
 		if observed, present := activeByProfile[wantActive.ProfileToken]; !present {
 			activeChanged, err = rp.ProfileActiveStore.InsertIfAbsent(ctx, wantActive)
 		} else if observed.ActiveVersionToken != wantActive.ActiveVersionToken {
 			activeChanged, err = rp.ProfileActiveStore.ReplaceIf(ctx, wantActive, observed)
 		}
 		if err != nil {
+			rememberRetry()
 			return counts, err
 		}
 		if activeChanged {
@@ -376,7 +409,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		}
 		if len(changed) > 0 || len(removed) > 0 || activeChanged {
 			if err := rp.signalRuleRepair(ctx, tenant, wantActive.ProfileToken, p.VersionToken, changed, removed); err != nil {
-				rp.factAbsent.ruleRetries[tenant] = retry
+				rememberRetry()
 				return counts, err
 			}
 		}
@@ -427,6 +460,11 @@ func (rp *ResolvedEventsProcessor) signalRuleRepair(ctx context.Context, tenant,
 			active = &runtime.ActiveEntry{Tenant: row.Tenant, ProfileToken: row.ProfileToken,
 				ActiveVersionToken: row.ActiveVersionToken, PublishedAt: row.PublishedAt}
 		}
+	}
+	// Installation is the last moment the tenant can be purged ahead of this repair, and the
+	// sweep's own fence check ran before the remote and database reads above.
+	if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
+		return err
 	}
 	select {
 	case rp.ruleUpdates <- ruleUpdate{upserts: compiled, removals: removed, active: active}:

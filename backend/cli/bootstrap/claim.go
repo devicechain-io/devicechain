@@ -562,6 +562,63 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 	return nil
 }
 
+// ConfirmHeldFor is ConfirmHeld for a write that starts now and may take up to window. Being
+// confirmed is not enough when the last renewal is old: the lease can expire, and a successor
+// reclaim it, inside the write. So the lease must outlast the window by BOTH clocks this run
+// can read: its own monotonic one (lastHeld) and the Lease's renewTime on its own wall clock,
+// which keeps counting while a machine is suspended and the monotonic clock may not (see
+// ConfirmHeld). When either falls short it renews once and asks again; a renewal that does not
+// land refuses the write rather than running it on an expiring lease.
+func (c *Claim) ConfirmHeldFor(ctx context.Context, window time.Duration) error {
+	if err := c.ConfirmHeld(ctx); err != nil {
+		return err
+	}
+	if c.outlasts(ctx, window) == nil {
+		return nil
+	}
+	if err := c.renewOnce(); err != nil {
+		return err
+	}
+	if err := c.ConfirmHeld(ctx); err != nil {
+		return err
+	}
+	return c.outlasts(ctx, window)
+}
+
+// outlasts reports whether the lease still has window left by both clocks.
+func (c *Claim) outlasts(ctx context.Context, window time.Duration) error {
+	short := func(age time.Duration, clock string) error {
+		return fmt.Errorf("the cluster lock was last renewed %s ago by %s and could not be renewed now, so it "+
+			"may expire inside a write of up to %s; nothing was written, try again", age.Round(time.Second), clock, window)
+	}
+	if age := c.heldFor(); age+window > claimLeaseDuration {
+		return short(age, "this run's own clock")
+	}
+	cur, err := c.client.CoordinationV1().Leases(c.ns).Get(ctx, claimLeaseName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("confirming this run still holds the cluster lock: %w", err)
+	}
+	if got := ptrString(cur.Spec.HolderIdentity); got != c.holder {
+		lost := fmt.Errorf("%w: it is now held by %s", ErrClaimLost, got)
+		c.setLost(lost)
+		return lost
+	}
+	if cur.Spec.RenewTime == nil {
+		return errors.New("the cluster lock carries no renewal time, so how long it has left cannot be told")
+	}
+	if age := time.Now().Round(0).Sub(cur.Spec.RenewTime.Time); age+window > claimLeaseDuration {
+		return short(age, "the lock's own renewal time")
+	}
+	return nil
+}
+
+// heldFor is how long ago this run last renewed the lease, by its own monotonic clock.
+func (c *Claim) heldFor() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastHeld)
+}
+
 func (c *Claim) cachedLoss() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
