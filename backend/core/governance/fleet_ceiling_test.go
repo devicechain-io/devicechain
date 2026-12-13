@@ -56,7 +56,8 @@ func TestFleetCeilingTenantIsolationAndInheritance(t *testing.T) {
 		switch tenant {
 		case "entitled":
 			if reduced.Load() {
-				return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":17,"fleetAttemptsPerSecond":null}}}`
+				return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":17,"fleetUnpostedLines":null,
+					"fleetEvidenceOpenLines":null,"fleetRetainedLines":null,"fleetAttemptsPerSecond":null}}}`
 			}
 			return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":100000,"fleetUnpostedLines":100000,
 				"fleetEvidenceOpenLines":100000,"fleetRetainedLines":500000,"fleetAttemptsPerSecond":400}}}`
@@ -64,7 +65,8 @@ func TestFleetCeilingTenantIsolationAndInheritance(t *testing.T) {
 			return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":1,"fleetUnpostedLines":2,
 				"fleetEvidenceOpenLines":3,"fleetRetainedLines":4,"fleetAttemptsPerSecond":5}}}`
 		case "legacy":
-			return `{"data":{"tenantGovernance":{}}}`
+			return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":null,"fleetUnpostedLines":null,
+				"fleetEvidenceOpenLines":null,"fleetRetainedLines":null,"fleetAttemptsPerSecond":null}}}`
 		default:
 			return `{"data":{"tenantGovernance":{"fleetTargetsPerOperation":1}}}`
 		}
@@ -80,12 +82,22 @@ func TestFleetCeilingTenantIsolationAndInheritance(t *testing.T) {
 	read("small", FleetCeilings{1, 2, 3, 4, 5})
 	reduced.Store(true)
 	read("entitled", FleetCeilings{17, 20_000, 100_000, 500_000, 50})
-	for _, tenant := range []string{"", " ", " entitled", "entitled"} {
-		_, err := r.Resolve(core.WithTenant(t.Context(), "legacy"), tenant)
-		require.Error(t, err)
-	}
-	_, err := r.Resolve(t.Context(), "")
+	_, err := r.Resolve(core.WithTenant(t.Context(), "legacy"), "entitled")
 	require.Error(t, err)
+}
+
+func TestFleetCeilingRejectsInvalidTenantBeforeLookup(t *testing.T) {
+	var calls atomic.Int32
+	r := fleetResolverForTest(t, func(string) string {
+		calls.Add(1)
+		return ""
+	})
+	for _, tenant := range []string{"", " ", " entitled", "entitled "} {
+		got, err := r.Resolve(t.Context(), tenant)
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
+	require.Zero(t, calls.Load())
 }
 
 func TestFleetCeilingRefusesFailedOrInvalidReads(t *testing.T) {
@@ -103,15 +115,30 @@ func TestFleetCeilingRefusesFailedOrInvalidReads(t *testing.T) {
 	deny(`{"data":{"tenantGovernance":{"fleetAttemptsPerSecond":400}},"errors":[{"message":"partial"}]}`)
 	deny(`{"data":{"tenantGovernance":null}}`)
 	deny(`{"data":{}}`)
+	deny(`{"data":{"tenantGovernance":{}}}`)
 	maxima := map[string]int{
 		"fleetTargetsPerOperation": 100000, "fleetUnpostedLines": 100000, "fleetEvidenceOpenLines": 100000,
 		"fleetRetainedLines": 500000, "fleetAttemptsPerSecond": 400,
 	}
 	require.Equal(t, maxima, FleetCeilingMaxima())
+	fields := make(map[string]any)
+	for key := range maxima {
+		fields[key] = nil
+	}
+	denyFields := func() {
+		t.Helper()
+		body, err := json.Marshal(fields)
+		require.NoError(t, err)
+		deny(fmt.Sprintf(`{"data":{"tenantGovernance":%s}}`, body))
+	}
 	for key, max := range maxima {
-		for _, bad := range []string{"0", "-1", "1.5", "true", `"1"`, fmt.Sprint(max + 1)} {
-			deny(fmt.Sprintf(`{"data":{"tenantGovernance":{%q:%s}}}`, key, bad))
+		delete(fields, key)
+		denyFields()
+		for _, bad := range []any{0, -1, 1.5, true, "1", max + 1} {
+			fields[key] = bad
+			denyFields()
 		}
+		fields[key] = nil
 	}
 	require.LessOrEqual(t, maxima[FleetUnpostedLinesField], ledger.InstanceUnpostedLines)
 	require.LessOrEqual(t, maxima[FleetEvidenceOpenLinesField], ledger.InstanceEvidenceOpenLines)

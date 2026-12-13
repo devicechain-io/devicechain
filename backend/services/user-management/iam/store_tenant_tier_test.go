@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // seedTier creates a tier and returns it — the test-side stand-in for the seeds the
@@ -174,6 +175,61 @@ func TestListTenantsPreloadsTheTier(t *testing.T) {
 	require.Len(t, tenants, 1)
 	require.NotNil(t, tenants[0].Tier, "the admin list resolves each tenant's tier + effective settings")
 	require.Equal(t, TierGoldToken, tenants[0].Tier.Token)
+}
+
+func TestTenantFleetBudgetUsesOneSnapshot(t *testing.T) {
+	for _, read := range []string{"governance", "admin list"} {
+		for _, action := range []string{"delete", "edit"} {
+			t.Run(read+"/"+action, func(t *testing.T) {
+				s := newTestStore(t)
+				ctx := t.Context()
+				const key = "fleetTargetsPerOperation"
+				a := &TenantTier{Token: "silver", Config: map[string]any{key: 5}}
+				b := &TenantTier{Token: "gold", Config: map[string]any{key: 5}}
+				require.NoError(t, s.CreateTenantTier(ctx, a))
+				require.NoError(t, s.CreateTenantTier(ctx, b))
+				tenant := &Tenant{Token: "acme", TierID: a.ID}
+				require.NoError(t, s.CreateTenant(ctx, tenant))
+
+				// Move after the tenant SELECT, before any separate tier SELECT.
+				// The tenant was never entitled to the default or to 99 targets.
+				moved := false
+				require.NoError(t, s.sys(ctx).Callback().Query().After("gorm:query").Before("gorm:preload").
+					Register("test:move_tenant", func(tx *gorm.DB) {
+						if moved || tx.Statement.Table != tenant.TableName() {
+							return
+						}
+						moved = true
+						tenant.TierID = b.ID
+						require.NoError(t, s.UpdateTenant(ctx, tenant))
+						if action == "delete" {
+							require.NoError(t, s.DeleteTenantTier(ctx, a))
+						} else {
+							a.Config[key] = 99
+							require.NoError(t, s.sys(ctx).Model(a).Select("config").Updates(a).Error)
+						}
+					}))
+
+				var got *Tenant
+				if read == "governance" {
+					var err error
+					got, err = s.TenantByToken(ctx, tenant.Token)
+					require.NoError(t, err)
+				} else {
+					rows, err := s.ListTenants(ctx)
+					require.NoError(t, err)
+					require.Len(t, rows, 1)
+					got = &rows[0]
+				}
+				require.True(t, moved)
+				limit, source, err := got.EffectiveFleetCeiling(key)
+				require.NoError(t, err)
+				require.Equal(t, SourceTier, source)
+				require.NotNil(t, limit)
+				require.Equal(t, 5, *limit)
+			})
+		}
+	}
 }
 
 // TestListTenantTiersOrdersByDisplayOrder pins the S5c sort: display_order ascending,

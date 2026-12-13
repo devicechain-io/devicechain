@@ -62,12 +62,13 @@ func fullInfra() mscfg.InfrastructureConfiguration {
 
 func TestFleetCeilingWiring(t *testing.T) {
 	infra := fullInfra()
-	r := fleetCeilingResolver(svcclient.NewPeers(infra, "device-management"))
-	require.NotNil(t, r)
+	api := &model.Api{}
+	wireFleetCeilingResolver(api, svcclient.NewPeers(infra, "device-management"))
+	require.NotNil(t, api.FleetCeiling)
 	infra.ServiceAuth.Secret = ""
-	r = fleetCeilingResolver(svcclient.NewPeers(infra, "device-management"))
-	require.Nil(t, r)
-	limits, err := r.Resolve(t.Context(), "tenant")
+	wireFleetCeilingResolver(api, svcclient.NewPeers(infra, "device-management"))
+	require.Nil(t, api.FleetCeiling)
+	limits, err := api.FleetCeiling.Resolve(t.Context(), "tenant")
 	require.Error(t, err)
 	require.Zero(t, limits)
 	require.False(t, model.FleetSnapshotCapabilities().StartActivated)
@@ -150,6 +151,14 @@ func TestEveryGateDecisionIsCalledWithTheServiceGates(t *testing.T) {
 			case *ast.SelectorExpr:
 				name = f.Sel.Name
 			}
+			if name == "wireFleetCeilingResolver" && fn.Name.Name == "afterMicroserviceInitialized" {
+				calls[name]++
+				require.Len(t, call.Args, 2)
+				for i, want := range []string{"Api", "servicePeers"} {
+					id, ok := call.Args[i].(*ast.Ident)
+					require.True(t, ok && id.Name == want, "fleet wiring must use %s", want)
+				}
+			}
 			if name == "SafetyGates" {
 				sel, ok := call.Fun.(*ast.SelectorExpr)
 				require.True(t, ok)
@@ -174,6 +183,7 @@ func TestEveryGateDecisionIsCalledWithTheServiceGates(t *testing.T) {
 		return false
 	})
 	assert.Equal(t, 1, built, "Svc.SafetyGates must be called exactly once")
+	assert.Equal(t, 1, calls["wireFleetCeilingResolver"], "startup must install the fleet resolver")
 	for _, want := range decisions {
 		assert.GreaterOrEqualf(t, calls[want], 1, "no call to %s found: renamed, or no longer wired", want)
 	}
