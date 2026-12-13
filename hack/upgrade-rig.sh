@@ -2612,6 +2612,14 @@ This is a finding about the release, not about the upgrade: verify and the read 
 have already passed, so the rows carried across and every door still answers. What
 failed is a CREATE, on an instance that is running the code under test."
 
+  # A quiet device need not have a state row, but presence alone can give it
+  # one. Drive the projection on purpose and read it back for THIS tenant.
+  stringmetric_forward
+  probe_stringmetric "$sweep_receipt" ||
+    fail "the sweep tenant's text reading did not round-trip (apiprobe exit $?)"
+  stringmetric_cleanup
+  trap - EXIT
+
   local pod user secret port rc=0
   pod="$(pg_pod)"
   rdb_db="$(rdb_database "$pod" devices)"
@@ -2628,27 +2636,10 @@ failed is a CREATE, on an instance that is running the code under test."
   pg_pw="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "$secret" \
     -o jsonpath='{.data.password}' | base64 -d)"
 
-  # 🔴 A COVERAGE answer is re-asked for a bounded time, and only a COVERAGE answer.
-  # Some tables are not written by the API call that seeds them: event-processing
-  # projects device-management's roster, attribute and active-version facts into its
-  # own tables, and it consumes them only while it holds its detection partition. An
-  # upgrade that rolls the broker can leave the previous replica's lease to EXPIRE
-  # rather than be released, and the new replica then waits out the lease and its
-  # handover slack (about fifty seconds) before it reads a single fact. The facts are
-  # durable and arrive; a sweep taken seconds after the seed simply reads before
-  # they have. The bound stays well short of anything that would let a table no
-  # entity writes to pass: that one is still empty when the window closes, and fails
-  # exactly as before.
-  local deadline=$((SECONDS + 180))
-  while :; do
-    rc=0
-    PGPASSWORD="$pg_pw" "$apiprobe" tablesweep \
-      --dsn "postgres://${user}@127.0.0.1:${port}/${rdb_db}?sslmode=disable" \
-      --tenant "$sweep_tenant" --deployed-areas "$deployed_areas" || rc=$?
-    [[ $rc -eq $APIPROBE_EXIT_COVERAGE && $SECONDS -lt $deadline ]] || break
-    note "not every table holds a row yet; asking again in 10s (event-processing's projections are written asynchronously)"
-    sleep 10
-  done
+  # apiprobe waits for asynchronous writes before printing its verdict.
+  PGPASSWORD="$pg_pw" "$apiprobe" tablesweep \
+    --dsn "postgres://${user}@127.0.0.1:${port}/${rdb_db}?sslmode=disable" \
+    --tenant "$sweep_tenant" --deployed-areas "$deployed_areas" || rc=$?
   stop_forward
   trap - EXIT
 
@@ -4323,15 +4314,9 @@ stringmetric_cleanup() {
   stringmetric_pid=""
 }
 
-cmd_stringmetric() {
-  need kubectl
-  need jq
-  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first: the reading is posted as the seed's tenant"
-  [[ -x "$apiprobe" ]] || build_apiprobe
-  load_exit_codes
-  local ns deploy i args rc
+stringmetric_forward() {
+  local ns deploy i
   ns="$(instance_namespace)"
-  say "STRING METRIC — a text reading declared, posted and read back on the upgraded instance"
   deploy="$(kubectl --context "$kube_context" -n "$ns" get deployments \
     -l "devicechain.io/functional-area=event-sources,!$oldpod_label" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)" || deploy=""
   [[ -n "$deploy" ]] || fail "this instance runs no event-sources Deployment, so there is no HTTP ingress to post the reading to"
@@ -4345,11 +4330,26 @@ cmd_stringmetric() {
   done
   (exec 3<>"/dev/tcp/127.0.0.1/$stringmetric_port") 2>/dev/null ||
     fail "the port-forward to event-sources' HTTP ingress never opened on $stringmetric_port: $(cat "$work/stringmetric-forward.log")"
+}
 
-  args=(--server "$api_server" --scheme "$api_scheme" --receipt "$receipt" --schemas "$repo_root/backend/services"
-    --events-url "http://127.0.0.1:$stringmetric_port")
+probe_stringmetric() {
+  local tenant_receipt="$1"
+  shift
+  "$apiprobe" stringmetric --server "$api_server" --scheme "$api_scheme" --receipt "$tenant_receipt" \
+    --schemas "$repo_root/backend/services" --events-url "http://127.0.0.1:$stringmetric_port" "$@"
+}
+
+cmd_stringmetric() {
+  need kubectl
+  need jq
+  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first: the reading is posted as the seed's tenant"
+  [[ -x "$apiprobe" ]] || build_apiprobe
+  load_exit_codes
+  local rc
+  say "STRING METRIC — a text reading declared, posted and read back on the upgraded instance"
+  stringmetric_forward
   rc=0
-  "$apiprobe" stringmetric "${args[@]}" || rc=$?
+  probe_stringmetric "$receipt" || rc=$?
   [[ "$rc" -eq 0 ]] || fail "THE STRING METRIC PHASE FAILED on the upgraded instance (apiprobe exit $rc; output above).
 $APIPROBE_EXIT_MISMATCH a read door answered something other than the text, $APIPROBE_EXIT_MISSING the reading never became readable,
 $APIPROBE_EXIT_REFUSED a declaration, a create or the ingress refused, $APIPROBE_EXIT_SETUP the phase could not run (no finding)."
@@ -4360,7 +4360,7 @@ $APIPROBE_EXIT_REFUSED a declaration, a create or the ingress refused, $APIPROBE
     note "no read-value control: this tree serves no text producer, so the phase above asserted the declaration is refused"
   else
     rc=0
-    "$apiprobe" stringmetric "${args[@]}" --control read-value || rc=$?
+    probe_stringmetric "$receipt" --control read-value || rc=$?
     [[ "$rc" -ne 0 ]] || fail "THE STRING METRIC CONTROL DID NOT FAIL: a probe reading \`value\` where the text lives passed, so the
 read-back above would pass a reading that lost its text"
     [[ "$rc" -eq "$APIPROBE_EXIT_MISMATCH" ]] || fail "THE STRING METRIC CONTROL IS INCONCLUSIVE: it failed with exit $rc where
@@ -9292,6 +9292,8 @@ install_target: $line"
     fail "SELF-TEST FAILED: cmd_up does not let update-management assign an unverified artifact before it
 seeds a baseline that cannot sign, so the seed's update-assignment is refused on such a baseline"
   body="$(declare -f cmd_tablesweep)"
+  [[ "$body" == *'" seed '*'probe_stringmetric "$sweep_receipt"'*'" tablesweep '* ]] ||
+    fail "SELF-TEST FAILED: the table sweep must round-trip a reading under its own receipt before counting"
   [[ "$body" != *allow_unverified_artifacts* ]] ||
     fail "SELF-TEST FAILED: cmd_tablesweep allows unverified artifacts, although its seed signs the artifact it
 assigns: the sweep would run against a deviation from the shipped default in the area under test"
