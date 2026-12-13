@@ -77,9 +77,7 @@ func refreshRetentionRollup(t *testing.T, sys *gorm.DB) {
 	}
 }
 
-// rollupChunkInterval is the chunk width of a materialization hypertable, read from the catalog.
-// It is fixed when the aggregate is created (ten times the raw chunk width at that moment), not
-// by the data-lifecycle policy, so the minute level's is not derivable from the raw tables'.
+// rollupChunkInterval reads the interval for new minute materialization chunks.
 func rollupChunkInterval(t *testing.T, sys *gorm.DB) time.Duration {
 	t.Helper()
 	var seconds float64
@@ -107,13 +105,25 @@ func rollupChunkEndOf(t *testing.T, sys *gorm.DB, bucket time.Time) time.Time {
 	return ends[0]
 }
 
-// Retention drops whole chunks, and only once a chunk's whole range is older than the window.
-// Chunk ranges are aligned to fixed boundaries, so whether a bucket at a FIXED age is droppable
-// depends on the calendar date: the minute level's materialization chunks are 70 days wide, and a
-// bucket 80 days old sits in a chunk that has not yet fully left a 31-day window for 21 days out
-// of every 70. The old bucket is therefore seeded one whole chunk interval past the window, where
-// its chunk is fully expired on any date, and the test proves that from the catalog before it
-// runs the job.
+func TestIntegrationMinuteRollupChunkInterval(t *testing.T) {
+	const id = "20270218000000"
+	inst := freshInstance(t, "itminutechunk")
+	before := systemDB(newPostgresManagerWith(t, inst, migrationsBefore(t, id)))
+	bucket := time.Now().UTC().Truncate(time.Minute).Add(-24 * time.Hour)
+	seedRollupRetentionReading(t, before, "existing", bucket)
+	refreshRetentionRollup(t, before)
+	end := rollupChunkEndOf(t, before, bucket)
+
+	sys := systemDB(newPostgresManagerWith(t, inst, migrationsThrough(t, id)))
+	require.Equal(t, 7*24*time.Hour, rollupChunkInterval(t, sys))
+	// Replay the migration body as if startup failed before recording its ID.
+	require.NoError(t, Migrations[migrationIndex(t, id)].Migrate(sys))
+	require.Equal(t, 7*24*time.Hour, rollupChunkInterval(t, sys))
+	require.Equal(t, end, rollupChunkEndOf(t, sys, bucket))
+}
+
+// Retention drops only whole chunks. Seed a full chunk interval past the window
+// so the old bucket's chunk is eligible regardless of calendar alignment.
 func TestIntegrationRetentionReachesTheRollup(t *testing.T) {
 	mgr := newPostgresManager(t, freshInstance(t, "itrollupretention"))
 	sys := systemDB(mgr)
