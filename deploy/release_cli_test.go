@@ -111,8 +111,78 @@ func TestCandidateRouting(t *testing.T) {
 			if job.If != "needs.guard.outputs.candidate == 'true'" {
 				t.Errorf("%s is not candidate-only", name)
 			}
-		} else if job.If != "" {
-			t.Errorf("%s lost the default success condition", name)
+		}
+		// The conditions of the jobs downstream of cli-check are checked by
+		// TestCandidateSkipDoesNotSkipTheRelease.
+	}
+}
+
+// jobNeeds decodes a job's needs, written as one name or as a list.
+func jobNeeds(t *testing.T, name string, job candidateJob) []string {
+	t.Helper()
+	if job.Needs.Kind == 0 {
+		return nil
+	}
+	var one string
+	if job.Needs.Decode(&one) == nil {
+		return []string{one}
+	}
+	var deps []string
+	if err := job.Needs.Decode(&deps); err != nil {
+		t.Fatalf("%s needs: %v", name, err)
+	}
+	return deps
+}
+
+// On an ordinary tag the candidate-only cli-* jobs are skipped, and GitHub
+// skips every job downstream of a skipped one that keeps the implicit
+// success() check, even when its direct needs all succeeded. v1.16.0-rc.1
+// published its images and its GitHub release but skipped npm, NuGet, the
+// edge agent, the simulator, the replay manifest, provenance and the release
+// manifest. Every job downstream of a candidate-only job must therefore
+// name each of its needs itself.
+func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
+	jobs := releaseJobs(t, "release")
+	skipped := map[string]bool{}
+	for name, job := range jobs {
+		if job.If == "needs.guard.outputs.candidate == 'true'" {
+			skipped[name] = true
+		}
+	}
+	if len(skipped) == 0 {
+		t.Fatal("no candidate-only job found; the check below would pass over nothing")
+	}
+	downstream := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for name, job := range jobs {
+			if downstream[name] || skipped[name] {
+				continue
+			}
+			for _, dep := range jobNeeds(t, name, job) {
+				if skipped[dep] || downstream[dep] {
+					downstream[name], changed = true, true
+					break
+				}
+			}
+		}
+	}
+	for _, name := range []string{"cli", "upgrade-gate", "npm-packages", "nuget", "edge-agent", "simulator",
+		"replay-manifest", "replay-manifest-sign", "replay-manifest-verify", "provenance", "publish-manifest"} {
+		if !downstream[name] {
+			t.Errorf("%s is not downstream of a candidate-only job; the graph changed under this test", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(downstream)) {
+		if name == "cli" || name == "upgrade-gate" {
+			continue // their candidate routing is checked in full by TestCandidateRouting
+		}
+		want := "!cancelled()"
+		for _, dep := range jobNeeds(t, name, jobs[name]) {
+			want += " && needs." + dep + ".result == 'success'"
+		}
+		if got := strings.Join(strings.Fields(jobs[name].If), " "); got != want {
+			t.Errorf("%s is downstream of a skipped candidate job and would be skipped with it:\n got: %s\nwant: %s", name, got, want)
 		}
 	}
 }
