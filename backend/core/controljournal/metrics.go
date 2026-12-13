@@ -106,6 +106,10 @@ func (m *metrics) action(stage Stage, action control.Action) {
 	}
 }
 
+// resolveActionAt is the build gate the boundary consults. Only a test replaces it, to see the
+// effect instant the boundary forwards while the real gate stays closed.
+var resolveActionAt = control.ResolveActionAt
+
 // Boundary handles writers without a decision-time policy observation.
 func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
 	row := Row{Stage: stage, Decision: decision}
@@ -123,7 +127,7 @@ func (j *Journal) BoundaryFor(row *Row, active control.Activation, evidence cont
 	if at.IsZero() {
 		at = time.Now()
 	}
-	resolved := control.ResolveActionAt(active, evidence, row.Decision, at)
+	resolved := resolveActionAt(active, evidence, row.Decision, at)
 	row.Mode, row.Action = resolved.Mode, resolved.Action
 	row.capturePolicy(active)
 	j.RecordBoundaryAction(row.Stage, row.Action)

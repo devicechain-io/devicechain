@@ -27,14 +27,15 @@ type Resolution struct {
 }
 
 // ResolveAction is ResolveActionAt with no effect instant: a decision that carries a
-// ValidUntil cannot be shown current, so under enforcement it defers.
+// ValidUntil or an ObservedAt cannot be shown current, so under enforcement it defers.
 func ResolveAction(active Activation, evidence PolicyStamp, raw Decision) Resolution {
 	return ResolveActionAt(active, evidence, raw, time.Time{})
 }
 
 // ResolveActionAt is the only build gate for control admission. Evidence must
-// belong to the current tenant, activation epoch and policy revision, and must
-// still be valid at the effect instant at, which the caller supplies.
+// belong to the current tenant, activation epoch and policy revision, must have
+// been observed no later than the effect instant at, which the caller supplies,
+// and must still be valid at it.
 func ResolveActionAt(active Activation, evidence PolicyStamp, raw Decision, at time.Time) Resolution {
 	return resolveGate(Enforced, active, evidence, raw, at)
 }
@@ -65,6 +66,12 @@ func resolveEnabled(active Activation, evidence PolicyStamp, raw Decision, at ti
 	// Expired evidence neither authorizes nor refuses. Expiry is at ValidUntil itself,
 	// and an unknown instant cannot show it has not passed.
 	if raw.ValidUntil != nil && (at.IsZero() || !at.Before(*raw.ValidUntil)) {
+		return Resolution{ModeEnforce, ActionDefer}
+	}
+	// Evidence observed after the effect instant was not there to decide the effect: a hold
+	// that ended in between would be skipped. An observation at the instant itself is current,
+	// and an unknown (zero) instant precedes every observation, so it cannot show one came first.
+	if raw.ObservedAt != nil && raw.ObservedAt.After(at) {
 		return Resolution{ModeEnforce, ActionDefer}
 	}
 	switch raw.Result {

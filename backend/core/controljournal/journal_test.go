@@ -180,6 +180,30 @@ func TestBoundaryOnlyAttributesVerifiedTenantPolicy(t *testing.T) {
 	}
 }
 
+// The boundary hands the gate the row's capture instant, so evidence is judged at the effect and
+// not at whatever later moment the row is resolved; an uncaptured row is being decided now.
+func TestBoundaryForwardsTheEffectInstantToTheGate(t *testing.T) {
+	var seen []time.Time
+	resolveActionAt = func(active control.Activation, evidence control.PolicyStamp, raw control.Decision,
+		at time.Time) control.Resolution {
+		seen = append(seen, at)
+		return control.ResolveActionAt(active, evidence, raw, at)
+	}
+	t.Cleanup(func() { resolveActionAt = control.ResolveActionAt })
+	var j *Journal
+	captured := time.Date(2027, 2, 1, 12, 0, 0, 0, time.UTC)
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, CapturedAt: captured,
+		Decision: control.UnknownDecision(control.ReasonTimeout)}
+	j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+	require.Equal(t, []time.Time{captured}, seen)
+	row.CapturedAt = time.Time{}
+	before := time.Now()
+	j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+	after := time.Now()
+	require.Len(t, seen, 2)
+	require.False(t, seen[1].Before(before) || seen[1].After(after), "an uncaptured row is decided now: %v", seen[1])
+}
+
 func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
 	db := journalDB(t)
 	for _, p := range []Policy{

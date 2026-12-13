@@ -155,3 +155,37 @@ func TestExpiredDecisionNeverAuthorizes(t *testing.T) {
 		}
 	}
 }
+
+// Evidence observed after the effect instant was not available when the effect was decided: a
+// hold that ended in between must not be skipped by a later admission. An observation at the
+// instant itself is current, and without an instant the order cannot be shown.
+func TestEvidenceObservedAfterTheEffectNeverDecides(t *testing.T) {
+	now, effect, claim := admissionFixture()
+	active := enforcingFixture()
+	refuse := DecisionFromVerdict(Admit(effect, []Claim{claim}, now))
+	until := now.Add(time.Minute)
+	for _, raw := range []Decision{
+		DecisionFromVerdict(Verdict{Outcome: OutcomeAdmitted}),
+		{Result: OutcomeManualOverHold, Reason: ReasonNone, ClaimToken: "hold"},
+		refuse,
+	} {
+		live := resolveGate(true, active, active.PolicyStamp, raw, now)
+		require.NotEqual(t, ActionDefer, live.Action, "counterweight: unobserved evidence still decides")
+		raw.ValidUntil = &until
+		for _, observed := range []time.Time{now, now.Add(-time.Second)} {
+			raw.ObservedAt = &observed
+			require.Equal(t, live, resolveGate(true, active, active.PolicyStamp, raw, now),
+				"%s observed at or before the effect decides as before", raw.Result)
+		}
+		for _, observed := range []time.Time{now.Add(time.Nanosecond), now.Add(2 * time.Second)} {
+			raw.ObservedAt = &observed
+			require.Equal(t, Resolution{ModeEnforce, ActionDefer},
+				resolveGate(true, active, active.PolicyStamp, raw, now), "%s observed after the effect", raw.Result)
+			require.Equal(t, Resolution{ModeShadow, ActionContinue},
+				resolveGate(false, active, active.PolicyStamp, raw, now), "the closed gate still admits")
+		}
+		raw.ObservedAt, raw.ValidUntil = &now, nil
+		require.Equal(t, Resolution{ModeEnforce, ActionDefer},
+			resolveGate(true, active, active.PolicyStamp, raw, time.Time{}), "%s with no effect instant", raw.Result)
+	}
+}
