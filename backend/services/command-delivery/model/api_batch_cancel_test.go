@@ -31,6 +31,9 @@ func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token st
 			BatchToken:  sql.NullString{String: token, Valid: true},
 		}
 		cmd.Token = "cmd-" + device
+		if status == CommandSent.String() {
+			cmd.DispatchNonce = sql.NullString{String: newDispatchNonce(), Valid: true}
+		}
 		if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 			t.Fatalf("seed command %s: %v", device, err)
 		}
@@ -225,7 +228,7 @@ func TestReleaseClaimRetiresACancelledBatchsCommand(t *testing.T) {
 	if err := api.RDB.DB(ctx).Where("token = ?", "cmd-sent-1").First(claimed).Error; err != nil {
 		t.Fatalf("read command: %v", err)
 	}
-	landed, released, err := api.ReleaseClaim(ctx, claimed.ID)
+	landed, released, err := api.ReleaseClaim(ctx, claimed.ID, claimed.DispatchNonce.String)
 	if err != nil {
 		t.Fatalf("release: %v", err)
 	}
@@ -256,7 +259,7 @@ func TestReleaseClaimStillQueuesWhenTheBatchIsLive(t *testing.T) {
 	if err := api.RDB.DB(ctx).Where("token = ?", "cmd-sent-1").First(claimed).Error; err != nil {
 		t.Fatalf("read command: %v", err)
 	}
-	if _, _, err := api.ReleaseClaim(ctx, claimed.ID); err != nil {
+	if _, _, err := api.ReleaseClaim(ctx, claimed.ID, claimed.DispatchNonce.String); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	if got := statusByToken(t, api, ctx, "cmd-sent-1"); got != CommandQueued.String() {

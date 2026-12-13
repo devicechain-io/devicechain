@@ -911,7 +911,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// one: the same envelope will not marshal on the next tick either. It goes through
 		// the same counted release as a publish failure, so it reaches the bound and stops,
 		// rather than being retried forever because it never touched the network.
-		cproc.releaseFailedClaim(tenantCtx, cmd,
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
 			"Could not release a command whose envelope would not marshal.")
 		return err
 	}
@@ -923,14 +923,10 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 
 	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
 		cproc.DeviceCommandsWriter.HandleResponse(err)
-		// The claim is now a lie unless it is undone: the row reads SENT with a
-		// sent_time for a command that never went out, and nothing would ever pick it
-		// up again. Release failures are logged rather than returned — the publish error
-		// is the one worth propagating, and a swallowed release is exactly the kind of
-		// silence that produced this whole class of defect, so it gets a counter too.
-		cproc.releaseFailedClaim(tenantCtx, cmd,
-			"Could not release a command whose publish failed; it will read SENT until its TTL "+
-				"expires it as TIMEOUT, which wrongly blames the device.")
+		// The transport may already have confirmed the publish despite a lost
+		// acknowledgement. Only release the dispatch we published.
+		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
+			"Could not release a command whose publish failed.")
 		return err
 	}
 	cproc.DeviceCommandsWriter.HandleResponse(nil)
@@ -971,8 +967,8 @@ func (cproc *CommandDeliveryProcessor) refusedForDisabled(ctx context.Context, c
 // release itself fails — the case that leaves the row reading SENT and is why
 // ClaimsStranded exists.
 func (cproc *CommandDeliveryProcessor) releaseFailedClaim(tenantCtx context.Context,
-	cmd *model.Command, strandedMsg string) {
-	landed, _, rerr := cproc.Api.ReleaseClaim(tenantCtx, cmd.ID)
+	cmd *model.Command, nonce, strandedMsg string) {
+	landed, _, rerr := cproc.Api.ReleaseClaim(tenantCtx, cmd.ID, nonce)
 	if rerr != nil {
 		incr(cproc.ClaimsStranded, 1)
 		log.Error().Err(rerr).Str("command", cmd.Token).Msg(strandedMsg)

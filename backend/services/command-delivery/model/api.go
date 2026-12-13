@@ -358,7 +358,7 @@ type CommandDeliveryApi interface {
 	// ReleaseClaim undoes a claim whose dispatch then failed, counting the failure and
 	// clearing sent_time. It reports the status the row landed on as well as whether it
 	// moved: QUEUED for another try, or FAILED once the failures reach the bound.
-	ReleaseClaim(ctx context.Context, id uint) (CommandStatus, bool, error)
+	ReleaseClaim(ctx context.Context, id uint, nonce string) (CommandStatus, bool, error)
 	// HoldCommand withholds a queued command whose device is authoritatively absent.
 	HoldCommand(ctx context.Context, id uint) (bool, error)
 	// MarkUndeliverable fails a queued command whose transport carries no command path.
@@ -1342,10 +1342,9 @@ func newDispatchNonce() string {
 // and park a deliverable command behind a wake that may never come, because the device
 // never left.
 //
-// The from-state predicate is what makes this safe to run after a failure whose outcome
-// is uncertain. If the publish actually landed and only its acknowledgement was lost,
-// the device may already have answered and moved the row to a terminal state — the
-// release then matches nothing and correctly does nothing.
+// A lost publish acknowledgement can race a response or a transport confirmation.
+// A response leaves SENT, but ConfirmDispatch only rotates the nonce. All three
+// writes must still own the original claim, including the cancelled-batch write.
 // 🔴 A COMMAND WHOSE BATCH HAS BEEN CANCELLED IS RELEASED TO CANCELLED, NOT TO QUEUED,
 // AND WITHOUT THAT THE BATCH CANCEL IS NOT A BRAKE. The sequence is entirely ordinary:
 // the sweep claims a batch's command QUEUED->SENT; the cancel arrives, correctly skips
@@ -1396,8 +1395,11 @@ func newDispatchNonce() string {
 // events and only this write knows which happened: QUEUED means "we will try again",
 // FAILED means "we have stopped trying", and CANCELLED means the batch was called off. The
 // caller meters the middle one — it is the whole reason the wedge was invisible.
-func (api *Api) ReleaseClaim(ctx context.Context, id uint) (CommandStatus, bool, error) {
-	where, args := "id = ?", []any{id}
+func (api *Api) ReleaseClaim(ctx context.Context, id uint, nonce string) (CommandStatus, bool, error) {
+	if nonce == "" {
+		return "", false, nil
+	}
+	where, args := "id = ? AND dispatch_nonce = ?", []any{id, nonce}
 
 	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
 	if err != nil {
