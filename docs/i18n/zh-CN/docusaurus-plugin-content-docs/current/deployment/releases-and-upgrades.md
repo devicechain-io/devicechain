@@ -24,9 +24,9 @@ DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
 
 每个次版本开启一条发布线，其补丁版本属于该发布线。最近三条发布线的完整说明在下方按从新到旧排列。较早的发布线在[较早版本](#older-releases)中保留简短条目。
 
+- **[v1.17](#v1170-upgrade)**: [v1.17.0](#v1170-upgrade)
 - **[v1.16](#v1160-upgrade)**: [v1.16.0](#v1160-upgrade)
 - **[v1.15](#v1150-upgrade)**: [v1.15.0](#v1150-upgrade)
-- **[v1.14](#v1140-upgrade)**: [v1.14.0](#v1140-upgrade)
 
 ## 版本模型 {#versioning-model}
 
@@ -532,6 +532,14 @@ dcctl bootstrap local devicechain
 
 最近三条发布线的完整说明按从新到旧排列。同一发布线内，补丁版本的说明位于其所修补版本的说明之前。
 
+### v1.17.0 — 开发中 {#v1170-upgrade}
+
+这些说明针对开发中的版本，会持续补充直到发布。
+
+#### 升级到 v1.17.0 前 {#v1170-before-upgrade}
+
+#### v1.17.0 新增内容 {#v1170-whats-new}
+
 ### v1.16.0 — Instance 存储在受保护的滚动升级下切换到 v1 {#v1160-upgrade}
 
 #### 升级到 v1.16.0 前 {#v1160-before-upgrade}
@@ -647,80 +655,15 @@ dcctl bootstrap local devicechain
 - **重新关联单点登录账户不再恢复因解除关联而结束的会话。** 解除某人与身份提供方的关联，一直会结束通过该关联进行的登录。此前，如果在同一连接上再次关联此人（无论是同一外部账户还是另一个），解除关联之前的登录会话在其令牌尚未过期时仍可刷新，并再次被视为有效会话。现在，单点登录会话与其所使用的具体关联绑定，因此解除关联后，此人必须通过新的关联重新登录。升级前建立的登录会话同样会因重新关联而结束。所有 Pod 都升级完成后还会出现另外两个效果。单点登录在更新此人的受管成员关系期间，如果其关联被移除，或其连接被删除或变得不可用，会被以需要关联或连接不可用为由拒绝，正在更新的租户的成员关系更改会回滚，但已更新的其他租户会保留更改；待连接恢复可用后，此人重新登录即可。此外，已结束的登录会话不能再确认第二因素注册；此人需要先重新登录。
 - **租户事件用量现在以一致的快照读取。** 用量总数与标记某一天已完成的标志现在一起读取，因此与当天最后一次按小时汇总同时发生的请求，不会再显示标记为已完成的旧总数。无需更改任何设置，升级时也无需任何操作。
 
-### v1.14.0 — 批量变更证据经过签名供审计人员离线核验，仪表板可以通过链接共享 {#v1140-upgrade}
-
-#### 升级到 v1.14.0 前 {#v1140-before-upgrade}
-
-- **签名的批量变更证据需要暂存磁盘和已初始化的签发者。** 证据路由和基于磁盘的暂存卷默认安装，但在实例运维人员初始化证据签发者之前，所有下载都会被拒绝；该调用是使用身份令牌的 API，`dcctl` 只能通过 HTTPS 访问。首次使用之前，请确认集群能为 device-management 的 Pod 提供该磁盘：chart 只在 device-management 中挂载一个 `320Mi` 的 emptyDir（根文件系统仍为只读），`functionalAreas.device-management.evidenceSpoolMiB` 可在 288 至 65,536 MiB 之间设置其大小。288 MiB 的最小值可容纳两个 128 MiB 的下载，并为文件系统开销预留 32 MiB。`dcctl bootstrap --values` 和 `dcctl upgrade --values` 都接受该键。然后初始化签发者，把 `device:read` 和 `fleet:export-evidence` 授予需要的成员，并把信任文档和签发者 ID 交给审计人员。
-- **device-management 和 event-management 现在始终监听 TCP 8082 端口。** 该端口用于仪表板分享链接，只要部署了这些服务就会开放，无论分享链接是否启用。它们的 Service 新增了对应的 `internal-share` 端口。启用 `networkPolicy.enabled` 时，chart 仅允许实例命名空间内的 Pod 访问该端口，但 `extraPorts` 中针对 TCP 8082 的条目会向所有来源开放，请检查是否存在此类条目。如果您使用自己的网络策略、服务网格或端口清单，请在启用分享链接之前，允许 dashboard-management 访问这两个服务的 8082 端口；阻止该访问的策略会导致分享链接失败。
-- **分享链接读取端口仅限实例命名空间访问。** 启用 `networkPolicy.enabled` 时，chart 现在还会为
-  device-management 和 event-management 生成 NetworkPolicy，仅允许实例命名空间内的 Pod 访问其分享链接
-  读取端口（8082），与 user-management 内部端口的现有做法一致。它们的公共端口、运维端口和
-  `extraPorts` 端口保持原样开放；针对 TCP 8082 的自定义 `extraPorts` 条目会允许任何来源访问该端口。
-- **在升级之后为指定租户开启仪表板分享链接。** 分享链接默认关闭。仅在升级到 v1.14 已在所有 Pod 上完成之后
-  再开启，不要在同一次升级中开启，因为 v1.13 的 dashboard-management Pod 重新保存仪表板受众时可能悄悄使其
-  链接失效。然后为指定租户启用：使用 `dcctl` 时，在传给 `dcctl upgrade --values` 的文件中将
-  `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的 YAML 列表；直接使用 Helm 时，
-  设置同一个值，或继续在 `functionalAreas.dashboard-management.extraEnv` 中设置
-  `DC_DASHBOARD_SHARE_LINK_TENANTS`（以逗号分隔的租户令牌列表），两者同时设置时以后者为准。使用
-  `dcctl upgrade` 时，`--values` 会替换实例上已记录的覆盖文件，因此请在所传文件中包含所有要保留的现有调优
-  值。启用分享还需要受信任的代理，并会涉及 device-management 和 event-management 的 TCP 8082 端口；请参见
-  关于这两者的单独说明。恢复备份后，在重新开放链接之前，将 `DC_DASHBOARD_SHARE_LINK_EPOCH` 设为新值
-  （例如 `2`），以终止备份中存在的所有链接。使用 Helm 时通过
-  `functionalAreas.dashboard-management.extraEnv` 设置；`dcctl --values` 覆盖文件不接受 `extraEnv`。
-- **dashboard-management 现在挂载实例根密钥。** 它从根密钥派生分享链接的签名密钥，因此与其他使用该密钥的区域一样，无论分享链接是否开启，其 Pod 都会挂载专用的 `dci-<id>-root-key` Secret 和完整的 `instance` 文档。如果您维护着可读取根密钥的工作负载清单，请将 dashboard-management 加入其中。如果您自行管理 `dci-<id>-config`，请保留其 `instance` 条目，dashboard-management 现在会读取它。
-- **仪表板公开分享链接需要配置受信任的代理。** 当 `DC_DASHBOARD_SHARE_LINK_TENANTS`
-  列出任何租户时，如果未设置 `infrastructure.http.trustedProxies`，dashboard-management
-  将拒绝启动，因为否则公开查看器在每个副本上按来源计算的请求配额会以入口代理的地址为键，通过同一代理到达的所有查看者会共用一份配额。该列表必须覆盖入口控制器以及其前面
-  转发客户端地址的任何代理。`dcctl` 优先使用显式给出的 `--trusted-proxies`，并在之后的升级中保留该列表；
-  否则根据集群的 Pod 网段设置，无法读取时回退到实例已记录的列表，若也没有，则需要提供
-  `--trusted-proxies`。直接使用 Helm 时，请在启用分享链接之前将
-  `instance.config.infrastructure.http.trustedProxies` 设置为入口控制器的 CIDR 范围。未启用分享链接的实例不受影响。
-- **dcctl 拒绝含义不明确的实例配置文档。** `dcctl bootstrap` 和 `dcctl upgrade` 现在会在更改实例配置之前，逐个键读取实例配置 Secret 的 `instance` 条目（以及存在时的 `instance-runtime` 条目）；当任一条目在同一对象内重复某个键、以不止一种写法拼写 `infrastructure.messaging.failedEventReplay`（服务匹配键时不区分大小写），或为该设置赋予不是 JSON 布尔值的值时，命令会停止。值为 `true` 同样会被拒绝：本版本中失败事件重放仍然被锁定关闭。`dcctl upgrade --dry-run` 执行同样的检查。`dcctl bootstrap --dry-run` 不执行，因为它只是尽力读取已有的 Secret；正式运行的 `dcctl bootstrap` 在取得集群占用并可能已构建本地镜像之后才进行该检查，因此在那里的拒绝不会立刻出现。`dcctl backup` 执行同样的检查；HA 辅助命令直接解码 `instance` 条目，不执行此检查。dcctl 写入的文档从不会出现这些情况，只有手工编辑或外部提供的 Secret 才可能出现。请删除重复的键或多余的写法，删除非布尔值的重放设置或将其设为 JSON 的 `false`，然后重新运行命令。
-
-#### v1.14.0 新增内容 {#v1140-whats-new}
-
-- **`dcctl backup` 可以挺过集群代理上的消费者领导者选举。** 在集群代理上，代理导出一个流时会向该流的每个消费者询问其状态；如果某个消费者在两秒内没有可达的领导者（例如在代理 Pod 滚动重启期间其领导者正在重新选举），代理就会放弃。此前 `dcctl backup` 会直接失败并报告 `snapshot status: 500 failed to get consumer state`。现在它会在最多十秒内重新请求，且仅在该流的归档尚未写入任何内容时才会这样做。同样的重试也适用于集群代理的 `stream assignment not present in clustered mode` 拒绝，已恢复的流在其分配尚未挂接的短暂时间内可能给出该拒绝。任何其他拒绝，或在已写入归档字节之后才出现的拒绝，仍会使备份失败，并且已经开始的快照尝试可能运行超过十秒。
-- **`dcctl bulk-change evidence` 用于导出和验证签名证据（Preview）。** `export TOKEN --out FILE --tenant TENANT` 通过 HTTPS 下载（拒绝明文 HTTP；请传入 `--tls`，或使用 `--instance` 从实例的声明中获取该设置）一次批量变更的签名证据，只有当文件完整到达、并且写明了你的租户和该变更时，才会写入 `--out`。`verify FILE --trust TRUST.json --issuer ID --tenant ID [--change TOKEN]` 只读取本地文件，离线检查文件，并且只有在全部检查通过之后才打印它所验证的内容。对于实例运维人员，`initialize` 创建证据签发者，`trust --out FILE` 写出要交给审计人员的公开信任文档；两者都使用身份令牌登录，不选择租户，并且同样要求 HTTPS。参见[签名证据](../guides/bulk-changes.md#signed-evidence)。
-- **证据下载拒绝带请求体的请求，并在发送前再次检查授权。** 对 `/api/device-management/bulk-change-evidence` 发出的声明了请求体的 `GET` 会以 HTTP 400 被拒绝，在 HTTP/1 上还会关闭连接。`dcctl` 和普通 HTTP 客户端不会发送请求体，不受影响。在文件准备期间失去 `device:read` 或 `fleet:export-evidence` 授权的成员，现在会收到 `forbidden`，而不是文件。格式错误的变更令牌会在任何成员资格检查之前被拒绝；副本已能看出会因繁忙而拒绝的下载（该租户在此副本上已有下载正在进行，或此副本上已有两个下载正在进行）同样如此。这一提前检查不预留任何名额：通过它的下载，如果在此期间名额被其他下载占用，仍可能在成员资格检查之后因繁忙被拒绝。每个租户的成员资格检查在每个 device-management 副本上同时最多进行两个。`dcctl bulk-change evidence verify` 也会拒绝签名时间早于捕获时间的文件。
-- **可以下载已签名的批量变更证据（Preview）。** 拥有整个租户成员资格并持有 `device:read` 和 `fleet:export-evidence` 的人员，可以把一次批量变更的证据下载为一个已签名的文件，供审计人员离线验证。device-management 上的 `bulkChangeEvidenceExport(token)` 查询会检查调用者的资格和该变更的证据状态。令牌未指向你租户中的任何批量变更时返回 null；变更无法导出时，`ready` 为 false，`code` 说明原因，且没有下载路径；否则返回其下载路径 `/api/device-management/bulk-change-evidence?token=…`。其 `ready` 标志仅供参考，因为下载时会另外检查签发者是否已初始化、暂存磁盘是否可用且不繁忙。文件取自数据库的同一个一致视图，在发送第一个字节之前就已完整签名并暂存，因此中断的下载永远不会看起来是完整的。代理、服务和有范围限制的成员会被拒绝；令牌签发后被撤销授权的成员同样会被拒绝。`fleet:export-evidence` 已在上一版本中预留，现在开始检查。持有全部权限（`*`）的角色（例如内置的租户管理员）已经拥有它；请把它授予其他需要的人员。
-- **证据签发者归实例运维人员所有。** device-management 现在在 `/api/device-management/admin/graphql` 提供一个仅接受身份令牌的管理 API。`initializeBulkChangeEvidenceIssuer`（需要 `settings:write`）创建实例的证据签发者及其签名密钥；在它运行之前，所有下载都会被拒绝。`bulkChangeEvidenceTrust`（需要 `settings:read`）返回签发者 ID 以及验证者用来核对文件的公开信任文档。请通过你自己的渠道把这两者交给审计人员，并在任何密钥变更或恢复之后重新获取信任文档。`@devicechain/client` 在 `AREAS` 中加入了 `device-management/admin`，并使用身份令牌调用它。
-- **仪表板公开分享链接（Preview）。** 租户管理员可以向任何人提供一个只读链接，无需登录即可
-  查看某个仪表板的一个已发布版本，显示该仪表板已共享给的某一个客户的设备读数。链接通过 GraphQL API
-  创建、列出和撤销（控制台尚未显示分享链接），并在浏览器中通过 `/dash/share.html` 打开；参见公开仪表板
-  查看器的说明。链接只显示该版本明确指定的设备和测量值的最新值及有限历史（最近一小时、六小时或一天），
-  并且只显示大约从该客户拥有每台设备之时起的数据：截止点是设备当前所有权的起始时间加上实例的
-  `maxEventFutureSkewSeconds` 容许值，因此时钟偏快的设备在转移之后补传的积压数据仍可能出现，调低该设置
-  会使截止点提前。链接最长七天后过期（默认一天）。在被撤销、仪表板被删除或不再共享给该客户、以及创建者
-  失去所需权限之后，链接会在下一次请求时被拒绝。使用告警、命令、地图、表格、分组、关系或没有固定设备的
-  插槽的版本会被拒绝。GraphQL 操作为 `createDashboardShareLink`、`dashboardShareLinks`、
-  `revokeDashboardShareLink` 和 `revokeDashboardShareLinks`；需要不受范围限制的成员同时持有
-  `dashboard:write` 和 `member:write`。凭据只返回一次，并且只以带密钥的摘要形式存储；查看者以 bearer
-  令牌的方式携带它调用 `POST /api/dashboard-management/public/graphql`。分享链接**默认关闭**；如何开启请
-  参见“升级前”部分。
-- **用尽配额的分享链接会返回 HTTP 429。** 公开查看器端点会限制每个链接的请求配额，以及所有链接合计同时处理的
-  请求数量。超过任一限制的请求都会被拒绝，返回状态 `429` 和 `request limit exceeded`，收到该响应的客户端
-  应等待后再重试。
-- **公开仪表板查看器（预览）。** 持有分享链接的任何人现在都可以在浏览器中打开已发布的仪表板，
-  无需登录。通过仪表板 API 创建链接，然后将实例地址加上 `/dash/share.html#` 和链接凭据发给接收者。
-  该页面为只读，不能嵌入其他网站，并会在读取凭据后将其从地址栏中移除，因此重新加载页面需要使用原始链接。
-  **刷新**会读取最新数值并再次检查链接：已撤销或已过期的链接会显示为不可用。链接始终显示创建时对应的版本，
-  因此重新发布后若要停止分享某个小组件，请撤销该链接。
-- **device-state 在关闭时可以干净地停止。** 如果在不活动扫描仍在运行时开始关闭，已排队的扫描可能在关闭信号之后启动。现在不活动监控会先检查是否正在关闭，不再开始新的扫描。
-- **文档版本历史。** 版本菜单显示近期版本和下一版本。已归档版本（不再出现在菜单中）的链接会打开最新版本中的对应页面。如果该页面已移除，则会打开相应语言的文档首页。
-- **MQTT 捕获丢失告警允许个别读数落在界限内。** 对于已稳定的事件，如果在覆盖至少 10 秒的窗口内，最新一次读取和至少三分之二的读取显示缺口超过恢复阶段的上界与容差之和，该事件现在会以原因 `deficit_grew` 记录，并计入 `MqttCaptureGapUnestimated`（原因记录在事件指标上，告警读取的是汇总计数器）。落在界限内的读取会使该事件在该次采样时无法被确认，同一事件仍可能在之后的读取中满足条件；回落的缺口仍由估算涵盖。
-- **固定的基础镜像和集群内 MinIO 默认镜像已更新为较新的构建。** DeviceChain 服务镜像（使用 `ko` 构建的镜像；前端镜像有自己的基础镜像）的基础镜像，以及用于备份的集群内对象存储的默认镜像，都按摘要固定，现在两者都指向较新的上游构建。集群的对象存储会在 v1.14.0 的 `dcctl install` 应用集群先决组件时采用新镜像，而升级本来就要求在 `dcctl upgrade` 之前运行该命令；集群根不提供覆盖该镜像的选项。
-- **在命令被声明期间过期的保持仍会记录为拒绝。** 如果匹配的控制保持裁决在设备声明命令之后、写入日志之前过期，`SHADOW` 日志现在会将该次声明记录为 `WOULD_REFUSE` / `CONTROL_HOLD`。
-- **在仍然有效的保持下由设备拉取的命令，即使其他控制证据发生变化，也会记录为拒绝。** 此前，当设备在保持有效期间拉取命令、而命令投递在该次声明期间收到了更新的控制证据时，这次派发有时会被记录为 `WOULD_DEFER` / `FLOOR_STALE`。现在，只要命令投递已持有的证据仍能证明声明时刻保持有效，就会记录为 `WOULD_REFUSE` / `CONTROL_HOLD`。该回退仅适用于控制证据的修订在声明期间发生变化的情况；没有保持的声明，或证据已过时的声明，仍记录为 `WOULD_DEFER` / `FLOOR_STALE`，其他情况可能记录为 `FLOOR_UNINITIALIZED` 或 `VERDICT_EXPIRED`，或采用当前决定。不会额外读取证据。
-- **每个租户最多同时进行两次令牌检查。** 在解析事件之前，device-management 会确认发送设备仍持有其令牌。
-  过去每个 pod 对每个租户同一时间最多只执行一次这样的数据库读取，因此在负载下，繁忙租户的事件会排队等待该读取。
-  现在每个 pod 对每个租户最多同时执行两次，且所有租户的读取总数受其解析器数量和数据库连接池余量的限制。
-  保证不变：每次检查都由在该检查发起之后才开始的读取来回答，
-  因此来自已删除或已更换令牌的设备的事件仍会被拒绝，而失败或超时的读取永远不会确认令牌。无需修改任何设置。
-
 ## 较早版本 {#older-releases}
 
 新增次版本发布线时，最早一条完整记录的发布线会以简短条目移到此处。在网站仍发布该版本期间，每个条目链接到该版本文档中的完整说明（保持其发布时的内容）；网站保留最近的四个版本，指向更早版本的链接会改为打开本页中该版本的条目。每个条目还链接到其 GitHub 发布页面。所有版本都列在 [GitHub Releases](https://github.com/devicechain-io/devicechain/releases) 上。
+
+### v1.14.0 — 批量变更证据经过签名供审计人员离线核验，仪表板可以通过链接共享 {#v1140-upgrade}
+
+<ReleaseNoteAnchor id="v1140-before-upgrade" /><ReleaseNoteAnchor id="v1140-whats-new" />
+
+完整说明：[v1.14 文档](/1.14/deployment/releases-and-upgrades#v1140-upgrade)。GitHub 发布：[v1.14.0](https://github.com/devicechain-io/devicechain/releases/tag/v1.14.0)。
 
 ### v1.13.0 — 控制决策在影子模式下记录，意图的变化可以持续跟踪 {#v1130-upgrade}
 

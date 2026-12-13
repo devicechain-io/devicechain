@@ -28,9 +28,9 @@ solo después a una versión posterior. Consulte
 
 Cada versión menor inicia una línea de versiones, y sus versiones de parche pertenecen a esa línea. Las tres líneas más recientes tienen sus notas completas más abajo, de la más nueva a la más antigua. Las líneas anteriores tienen una entrada breve en [Versiones anteriores](#older-releases).
 
+- **[v1.17](#v1170-upgrade)**: [v1.17.0](#v1170-upgrade)
 - **[v1.16](#v1160-upgrade)**: [v1.16.0](#v1160-upgrade)
 - **[v1.15](#v1150-upgrade)**: [v1.15.0](#v1150-upgrade)
-- **[v1.14](#v1140-upgrade)**: [v1.14.0](#v1140-upgrade)
 
 ## Modelo de versionado
 
@@ -824,6 +824,14 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
+### v1.17.0 — en desarrollo {#v1170-upgrade}
+
+Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+
+#### Antes de actualizar a v1.17.0 {#v1170-before-upgrade}
+
+#### Novedades de v1.17.0 {#v1170-whats-new}
+
 ### v1.16.0 — el almacenamiento de Instance pasa a v1 con un despliegue protegido {#v1160-upgrade}
 
 #### Antes de actualizar a v1.16.0 {#v1160-before-upgrade}
@@ -939,113 +947,15 @@ Las tres líneas de versiones más recientes se documentan completas, de la más
 - **Volver a vincular una cuenta de inicio de sesión único ya no reactiva las sesiones que una desvinculación terminó.** Quitar el vínculo de una persona con un proveedor de identidad siempre ha terminado los inicios de sesión hechos a través de él. Hasta ahora, vincular de nuevo a la persona en la misma conexión, con la misma cuenta externa o con otra, permitía que un inicio de sesión anterior a la desvinculación se renovara y volviera a contar como sesión abierta mientras su token no hubiera caducado. Ahora un inicio de sesión único queda ligado al vínculo concreto por el que se hizo, así que después de una desvinculación la persona debe iniciar sesión de nuevo a través del nuevo vínculo. Los inicios de sesión hechos antes de la actualización también terminan con una nueva vinculación. Cuando todos los pods están actualizados se producen otros dos efectos. Un inicio de sesión único cuyo vínculo se elimina, o cuya conexión se borra o deja de ser utilizable, mientras actualiza las membresías gestionadas de la persona se rechaza como vínculo requerido o conexión no utilizable; la actualización del inquilino en curso se revierte, pero los inquilinos que ya había actualizado conservan el cambio; la persona inicia sesión de nuevo cuando la conexión vuelve a ser utilizable. Y un inicio de sesión que ya terminó no puede confirmar el alta de un segundo factor; la persona debe iniciar sesión de nuevo antes.
 - **El uso de eventos de un inquilino se lee como una instantánea coherente.** Los totales de uso y el indicador que marca un día como completo se leen ahora juntos, de modo que una solicitud que coincida con el último cálculo horario del día ya no puede mostrar totales anteriores marcados como completos. No cambia ningún ajuste y no hay que hacer nada al actualizar.
 
-### v1.14.0 — la evidencia de los cambios masivos se firma para los auditores y los paneles se pueden compartir mediante enlace {#v1140-upgrade}
-
-#### Antes de actualizar a v1.14.0 {#v1140-before-upgrade}
-
-- **La evidencia firmada de cambios masivos necesita un disco de preparación y un emisor inicializado.** Las rutas de evidencia y un volumen de preparación respaldado en disco se instalan por defecto, pero las descargas se rechazan hasta que el operador de la instancia haya inicializado el emisor de evidencia, y esa llamada es una API con token de identidad a la que `dcctl` solo llega por HTTPS. Antes del primer uso, compruebe que el clúster puede dar ese disco a los pods de device-management: el chart monta un emptyDir de `320Mi` solo en device-management (el sistema de archivos raíz sigue siendo de solo lectura), y `functionalAreas.device-management.evidenceSpoolMiB` fija su tamaño entre 288 y 65.536 MiB. El mínimo de 288 MiB cubre dos descargas de 128 MiB más 32 MiB para la sobrecarga del sistema de archivos. Tanto `dcctl bootstrap --values` como `dcctl upgrade --values` aceptan esta clave. Después inicialice el emisor, conceda `device:read` y `fleet:export-evidence` a los miembros que los necesiten y entregue a los auditores el documento de confianza y el ID del emisor.
-- **device-management y event-management ahora escuchan siempre en el puerto TCP 8082.** El puerto atiende los enlaces compartidos de paneles y se abre siempre que esos servicios están desplegados, con los enlaces compartidos activados o no. Sus Services incorporan un puerto `internal-share` equivalente. Con `networkPolicy.enabled`, el chart solo lo admite desde pods del namespace de la instancia, pero una entrada de `extraPorts` para el puerto TCP 8082 lo abriría a cualquier origen, así que compruebe si existe. Si usa sus propias políticas de red, una malla de servicios o un inventario de puertos, permita que dashboard-management llegue al puerto 8082 de ambos servicios antes de activar los enlaces compartidos; una política que lo bloquee hace fallar los enlaces compartidos.
-- **Los lectores de enlaces compartidos quedan limitados al namespace de la instancia.** Con
-  `networkPolicy.enabled`, el chart ahora también genera una NetworkPolicy para device-management y
-  event-management que solo admite su puerto de lectura de enlaces compartidos (8082) desde pods
-  del namespace de la instancia, como ya hacía con el puerto interno de user-management. Sus
-  puertos públicos, de operaciones y de `extraPorts` siguen abiertos como antes; una entrada
-  `extraPorts` personalizada para el puerto TCP 8082 admite cualquier origen en ese puerto.
-- **Active los enlaces públicos de paneles después de la actualización, para tenants concretos.**
-  Los enlaces están desactivados por defecto. Actívalos solo cuando la actualización a v1.14 haya
-  terminado en todos los pods, no en la misma actualización, porque un pod v1.13 de
-  dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces
-  sin avisar. Después actívelos para tenants concretos: con `dcctl`, defina
-  `functionalAreas.dashboard-management.shareLinks.tenants` como una lista YAML de tokens de
-  tenant en un archivo que pase a `dcctl upgrade --values`; con Helm directamente, defina el mismo
-  valor o siga configurando `DC_DASHBOARD_SHARE_LINK_TENANTS` (una lista de tokens de tenant
-  separados por comas) en `functionalAreas.dashboard-management.extraEnv`, que tiene prioridad si
-  se definen ambos. En `dcctl upgrade`, `--values` reemplaza el overlay registrado en la
-  instancia, así que incluya en el archivo todos los ajustes existentes que quiera conservar.
-  Activar los enlaces también requiere proxies de confianza y alcanza device-management y
-  event-management por el puerto TCP 8082; consulte las notas aparte sobre ambos. Tras restaurar
-  una copia de seguridad, asigne a `DC_DASHBOARD_SHARE_LINK_EPOCH` un valor nuevo (por ejemplo `2`)
-  antes de volver a abrir los enlaces, para terminar todos los enlaces que existían en la copia.
-  Con Helm se define mediante `functionalAreas.dashboard-management.extraEnv`; el overlay de
-  `dcctl --values` no acepta `extraEnv`.
-- **dashboard-management ahora monta la clave raíz de la instancia.** Deriva de ella la clave con la que firma los enlaces compartidos, así que, como las demás áreas que usan la clave, sus pods montan el Secret dedicado `dci-<id>-root-key` y el documento `instance` completo, estén activados o no los enlaces compartidos. Si mantiene un inventario de las cargas de trabajo que pueden leer la clave raíz, añada dashboard-management. Si gestiona usted mismo `dci-<id>-config`, conserve su entrada `instance`, que dashboard-management ahora lee.
-- **Los enlaces públicos de paneles requieren proxies de confianza.** Cuando
-  `DC_DASHBOARD_SHARE_LINK_TENANTS` nombra algún tenant, dashboard-management se niega a arrancar
-  si `infrastructure.http.trustedProxies` no está definido, porque sin él la cuota de peticiones por
-  origen del visor público en cada réplica se asigna a la dirección del proxy de ingress, y todos
-  los espectadores que llegan por el mismo proxy comparten una única cuota. La lista debe cubrir el controlador
-  de ingress y cualquier proxy situado delante que reenvíe la dirección del cliente. `dcctl` usa
-  primero un `--trusted-proxies` explícito y conserva esa lista en las siguientes actualizaciones;
-  si no se indica, define la lista a partir del rango de pods del clúster y, cuando no puede
-  leerlo, recurre a la lista ya registrada para la instancia o, si no existe, necesita
-  `--trusted-proxies`. Si usa Helm directamente, defina
-  `instance.config.infrastructure.http.trustedProxies` con los rangos CIDR de su controlador de
-  ingress antes de activar los enlaces. Las instancias que no activan los enlaces no se ven
-  afectadas.
-- **dcctl rechaza un documento de configuración de instancia ambiguo.** `dcctl bootstrap` y `dcctl upgrade` ahora leen clave por clave la entrada `instance` del Secret de configuración de la instancia, y su entrada `instance-runtime` cuando existe, antes de cambiar la configuración de la instancia, y se detienen cuando alguna de ellas repite una clave dentro de un mismo objeto, escribe `infrastructure.messaging.failedEventReplay` de más de una forma (los servicios comparan las claves sin distinguir mayúsculas y minúsculas) o da a ese ajuste un valor que no es un booleano JSON. Un valor `true` también se rechaza: la repetición de eventos fallidos sigue bloqueada en esta versión. `dcctl upgrade --dry-run` hace la misma comprobación. `dcctl bootstrap --dry-run` no la hace, porque solo lee un Secret existente cuando puede; un `dcctl bootstrap` real hace la comprobación después de tomar su reclamación del clúster y quizá de construir imágenes locales, así que el rechazo no llega de inmediato. `dcctl backup` hace la misma comprobación; el asistente de HA decodifica directamente la entrada `instance` y no la hace. Un documento escrito por dcctl nunca tiene ninguno de estos casos; solo puede tenerlos un Secret editado a mano o suministrado externamente. Quite la clave repetida o la grafía sobrante, quite un ajuste de repetición que no sea booleano o póngalo en `false` de JSON, y vuelva a ejecutar el comando.
-
-#### Novedades de v1.14.0 {#v1140-whats-new}
-
-- **`dcctl backup` soporta la elección de líder de un consumidor en un bróker en clúster.** En un bróker en clúster, el bróker atiende la exportación de un stream pidiendo su estado a cada uno de los consumidores del stream, y desiste a los dos segundos si un consumidor no tiene un líder alcanzable, por ejemplo mientras se vuelve a elegir su líder durante el reinicio escalonado de los pods del bróker. Antes `dcctl backup` fallaba directamente con `snapshot status: 500 failed to get consumer state`. Ahora lo vuelve a pedir durante un máximo de diez segundos, y solo mientras no se haya escrito nada del archivo de ese stream. El mismo reintento cubre el rechazo `stream assignment not present in clustered mode` del bróker en clúster, que un stream restaurado puede dar un momento antes de que se asocie su asignación. Cualquier otro rechazo, o uno que llegue después de escribir bytes del archivo, sigue haciendo fallar la copia de seguridad, y un intento de instantánea que ya está en curso puede durar más de diez segundos.
-- **`dcctl bulk-change evidence` exporta y verifica evidencia firmada (Preview).** `export TOKEN --out FILE --tenant TENANT` descarga la evidencia firmada de un cambio masivo por HTTPS (rechaza HTTP sin cifrar; indique `--tls` o use `--instance` para tomar el ajuste de la declaración de la instancia) y escribe `--out` solo cuando el archivo ha llegado completo y nombra su tenant y ese cambio. `verify FILE --trust TRUST.json --issuer ID --tenant ID [--change TOKEN]` comprueba un archivo sin conexión, leyendo solo archivos locales, e imprime lo que verificó solo después de superar todas las comprobaciones. Para el operador de la instancia, `initialize` crea el emisor de evidencia y `trust --out FILE` escribe el documento de confianza público que se entrega a los auditores; ambos inician sesión con un token de identidad, no seleccionan ningún tenant y también exigen HTTPS. Consulte [evidencia firmada](../guides/bulk-changes.md#signed-evidence).
-- **Las descargas de evidencia rechazan un cuerpo de solicitud y vuelven a comprobar el permiso antes de enviar.** Un `GET` a `/api/device-management/bulk-change-evidence` que declara un cuerpo se rechaza con HTTP 400 y, en HTTP/1, se cierra la conexión. `dcctl` y los clientes HTTP habituales no envían cuerpo y no se ven afectados. Un miembro que pierde `device:read` o `fleet:export-evidence` mientras se prepara su archivo recibe ahora `forbidden` en lugar del archivo. Un token de cambio mal formado se rechaza antes de hacer ninguna comprobación de membresía, y también una descarga que la réplica ya ve que rechazaría por estar ocupada (porque ya hay una en curso para el tenant en esa réplica, o dos en curso en ella). Esa comprobación previa no reserva nada: una descarga que la supera aún puede rechazarse por ocupación después de su comprobación de membresía, si otra descarga ocupó el puesto entretanto. Las comprobaciones de membresía de cada tenant se limitan a dos a la vez por réplica de device-management. `dcctl bulk-change evidence verify` también rechaza un archivo cuya hora de firma es anterior a su hora de captura.
-- **La evidencia firmada de un cambio masivo se puede descargar (Preview).** Una persona con membresía en todo el tenant que tenga `device:read` y `fleet:export-evidence` puede descargar la evidencia de un cambio masivo como un único archivo firmado, para que un auditor la verifique sin conexión. La consulta `bulkChangeEvidenceExport(token)` de device-management comprueba la situación de quien consulta y el estado de la evidencia del cambio. Devuelve null para un token que no nombra ningún cambio masivo de su tenant; para un cambio que no se puede exportar, `ready` es false, `code` indica el motivo y no hay ruta de descarga; en otro caso devuelve la ruta de descarga, `/api/device-management/bulk-change-evidence?token=…`. Su indicador `ready` es orientativo, porque la descarga comprueba por separado que el emisor esté inicializado y que el disco de preparación esté disponible y no ocupado. El archivo se captura de una vista coherente de la base de datos, y se firma y se prepara completo antes de enviar su primer byte, de modo que una descarga interrumpida nunca parece completa. Se rechazan los agentes, los servicios y los miembros con alcance, y también un miembro al que se le quitó el permiso después de emitirse su token. `fleet:export-evidence` quedó reservado en la versión anterior y ahora se comprueba. Un rol que tiene todas las autoridades (`*`), como el administrador de tenant integrado, ya lo tiene; asígnelo a cualquier otra persona que lo necesite.
-- **El operador de la instancia es el dueño del emisor de evidencia.** device-management sirve ahora una API de administración en `/api/device-management/admin/graphql`, que solo acepta tokens de identidad. `initializeBulkChangeEvidenceIssuer` (requiere `settings:write`) crea el emisor de evidencia de la instancia y su clave de firma, y las descargas se rechazan hasta que se haya ejecutado. `bulkChangeEvidenceTrust` (requiere `settings:read`) devuelve el ID del emisor y el documento de confianza público con el que un verificador comprueba los archivos. Entregue ambos a los auditores por un canal propio y vuelva a obtener el documento de confianza después de cualquier cambio de clave o restauración. `@devicechain/client` añade `device-management/admin` a `AREAS` y lo llama con el token de identidad.
-- **Enlaces públicos de paneles (Preview).** Un administrador del tenant puede dar a cualquiera
-  un enlace de solo lectura a una versión publicada de un panel, que muestra las lecturas de los
-  dispositivos de un cliente con el que el panel ya está compartido, sin iniciar sesión. Los
-  enlaces se crean, listan y revocan mediante la API GraphQL (la consola aún no los muestra) y se
-  abren en un navegador en `/dash/share.html`; consulte la nota del visor público de paneles. Un
-  enlace muestra solo los últimos valores y un historial acotado (la última hora, seis horas o un
-  día) de los dispositivos y medidas que la versión nombra de forma explícita, y solo desde
-  aproximadamente el momento en que el cliente pasó a ser propietario de cada dispositivo: el
-  límite es el inicio de la propiedad actual del dispositivo más el margen
-  `maxEventFutureSkewSeconds` de la instancia, de modo que un historial acumulado que suba tras un
-  traspaso un dispositivo con el reloj adelantado aún puede aparecer, y reducir ese ajuste adelanta
-  el límite. Un enlace caduca como máximo a los siete días (un día por defecto). Se rechaza en la
-  siguiente petición tras revocarlo, tras eliminar el panel o dejar de compartirlo con el cliente,
-  y cuando quien lo creó pierde las autoridades necesarias. Se rechazan las versiones que usan
-  alarmas, comandos, mapas, tablas, grupos, relaciones o ranuras sin un dispositivo fijo. Las
-  operaciones GraphQL son `createDashboardShareLink`, `dashboardShareLinks`,
-  `revokeDashboardShareLink` y `revokeDashboardShareLinks`; requieren `dashboard:write` y
-  `member:write` en un miembro sin alcance limitado. La credencial se devuelve una sola vez y solo
-  se guarda como un resumen con clave; los visitantes llaman a
-  `POST /api/dashboard-management/public/graphql` con ella como token bearer. Los enlaces están
-  **desactivados por defecto**; la sección Antes de actualizar explica cómo activarlos.
-- **Un enlace compartido que agotó su cuota responde HTTP 429.** El punto de acceso público del
-  visor limita la cuota de peticiones de cada enlace y el número de peticiones que atiende a la
-  vez entre todos los enlaces. Una petición que supere cualquiera de los dos límites se rechaza
-  con el estado `429` y `request limit exceeded`, así que un cliente que lo reciba debe esperar
-  antes de reintentar.
-- **Visor público de paneles (versión preliminar).** Quien tenga un enlace compartido puede abrir
-  un panel publicado en el navegador sin iniciar sesión. Crea el enlace con la API de paneles y
-  envía al destinatario la dirección de tu instancia seguida de `/dash/share.html#` y la credencial
-  del enlace. La página es de solo lectura, no se puede insertar en otro sitio y quita la
-  credencial de la barra de direcciones después de leerla, así que para recargar la página hace
-  falta el enlace original. **Actualizar** lee los valores más recientes y vuelve a comprobar el
-  enlace: un enlace revocado o caducado aparece como no disponible. Un enlace sigue mostrando la
-  versión para la que se creó, así que, para dejar de compartir un widget después de volver a
-  publicar, revoca el enlace.
-- **device-state se detiene limpiamente al apagarse.** Si el apagado comenzaba mientras aún se ejecutaba un barrido de inactividad, un barrido que ya estaba en cola podía empezar después de la señal de apagado. El monitor de inactividad ahora comprueba primero el apagado y no inicia otro barrido.
-- **Historial de versiones de la documentación.** El menú de versiones muestra las versiones recientes y la próxima versión. Los enlaces a versiones archivadas, que ya no están en el menú, abren la página correspondiente de la última versión o, si la página se ha eliminado, la página de inicio de la documentación en ese idioma.
-- **Las alertas de pérdida de captura MQTT toleran lecturas aisladas dentro del límite.** Un incidente estabilizado que cumple esta condición se registra ahora con el motivo `deficit_grew` y cuenta para `MqttCaptureGapUnestimated` (el motivo figura en la métrica del incidente; la alerta lee el contador agregado) si la última lectura y al menos dos tercios de las lecturas de una ventana de al menos 10 segundos sitúan el déficit por encima del límite superior de recuperación más la tolerancia. Una lectura dentro del límite impide confirmar el incidente en esa muestra, y el mismo incidente aún puede cumplir la condición en una lectura posterior; un aumento que se drena sigue cubierto por la estimación.
-- **La imagen base fijada y la imagen predeterminada de MinIO en el clúster pasaron a compilaciones más recientes.** La imagen base de las imágenes de servicio de DeviceChain (las que se construyen con `ko`; la imagen del frontend tiene su propia base) y la imagen predeterminada del almacén de objetos del clúster que se usa para las copias de seguridad están fijadas por digest, y ambas apuntan ahora a compilaciones más recientes. El almacén de objetos del clúster toma la nueva imagen cuando `dcctl install` de v1.14.0 aplica los requisitos previos del clúster, lo que la actualización ya exige antes de `dcctl upgrade`; la raíz del clúster no ofrece ninguna opción para sustituirla.
-- **Una retención que caduca mientras se reclama un comando se sigue registrando como rechazo.** Si un veredicto de retención de control aplicable caduca entre el momento en que el dispositivo reclama un comando y el registro de la reclamación, el diario en modo `SHADOW` ahora registra `WOULD_REFUSE` / `CONTROL_HOLD`.
-- **Un comando recogido por el dispositivo bajo una retención vigente se registra como rechazo aunque cambie otra evidencia de control.** Cuando un dispositivo recogía un comando mientras una retención estaba vigente y la entrega de comandos recibía evidencia de control más reciente durante esa reclamación, el despacho a veces se registraba como `WOULD_DEFER` / `FLOOR_STALE`. Ahora se registra como `WOULD_REFUSE` / `CONTROL_HOLD` cuando la evidencia que la entrega de comandos ya tiene sigue demostrando la retención en el momento de la reclamación. Esta alternativa solo se aplica cuando la revisión de la evidencia de control cambió durante la reclamación; una reclamación sin retención, o con evidencia desactualizada, se sigue registrando como `WOULD_DEFER` / `FLOOR_STALE`, y otros casos pueden registrarse como `FLOOR_UNINITIALIZED` o `VERDICT_EXPIRED` o tomar la decisión vigente. No se lee evidencia adicional.
-- **Hasta dos comprobaciones de token por inquilino a la vez.** Antes de resolver un evento,
-  device-management confirma que el dispositivo emisor aún posee su token. Cada pod ejecutaba como
-  máximo una de esas lecturas de base de datos por inquilino a la vez, de modo que, bajo carga, los
-  eventos de un inquilino activo esperaban en cola detrás de esa lectura. Ahora un pod ejecuta hasta
-  dos por inquilino, y sus lecturas en total, entre todos los inquilinos, quedan limitadas por su
-  número de resolvedores y por el margen libre de su pool de conexiones a la base de datos. La
-  garantía no cambia: cada comprobación se responde con una lectura que empezó después de hacerse la
-  comprobación, por lo que un evento de un dispositivo eliminado o con un token nuevo se sigue
-  rechazando, y una lectura que falla o agota su tiempo nunca confirma un token. No hay ningún ajuste
-  que cambiar.
-
 ## Versiones anteriores {#older-releases}
 
 Cuando se añade una nueva línea de versiones menor, la línea más antigua documentada completa pasa aquí como una entrada breve. Cada entrada enlaza con las notas completas en la documentación de esa versión, tal como estaban en su publicación, mientras el sitio siga publicando esa versión; el sitio conserva las cuatro versiones más recientes, y un enlace a una versión anterior abre en su lugar la entrada de esa versión en esta página. Cada entrada enlaza también con su versión en GitHub. Todas las versiones aparecen en [GitHub Releases](https://github.com/devicechain-io/devicechain/releases).
+
+### v1.14.0 — la evidencia de los cambios masivos se firma para los auditores y los paneles se pueden compartir mediante enlace {#v1140-upgrade}
+
+<ReleaseNoteAnchor id="v1140-before-upgrade" /><ReleaseNoteAnchor id="v1140-whats-new" />
+
+Notas completas: [documentación de v1.14](/1.14/deployment/releases-and-upgrades#v1140-upgrade). Versión en GitHub: [v1.14.0](https://github.com/devicechain-io/devicechain/releases/tag/v1.14.0).
 
 ### v1.13.0 — las decisiones de control se registran en modo sombra y las intenciones se pueden seguir a medida que cambian {#v1130-upgrade}
 
