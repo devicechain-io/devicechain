@@ -350,28 +350,38 @@ func TestDelegatedAlarmReviewFenceBeforeWrites(t *testing.T) {
 func TestDelegatedAlarmReviewLockOrderAndCommitPoint(t *testing.T) {
 	r, ctx, row := newAlarmReview(t)
 	var locks []string
-	final := false
-	// SQLite ignores FOR clauses. Inspect the actual operations sent to the
-	// dialect, including the ordering and the absence of a post-review query.
+	// SQLite ignores FOR clauses. Inspect the operations sent to the dialect, and the
+	// order each locked table is read in.
 	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:review_locks", func(tx *gorm.DB) {
-		require.False(t, final)
 		if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok {
 			locks = append(locks, tx.Statement.Table+" "+lock.Strength)
-			if tx.Statement.Table == "alarms" {
-				require.Equal(t, "token", tx.Statement.Clauses["ORDER BY"].Expression.(clause.OrderBy).Columns[0].Column.Name)
+			if tx.Statement.Table != "delegated_alarm_proposals" {
+				want := "id"
+				if tx.Statement.Table == "alarms" {
+					want = "token"
+				}
+				require.Equal(t, want, tx.Statement.Clauses["ORDER BY"].Expression.(clause.OrderBy).Columns[0].Column.Name, tx.Statement.Table)
 			}
 		}
 	}))
-	require.NoError(t, r.db.Callback().Create().Before("gorm:create").Register("test:review_tail", func(tx *gorm.DB) {
-		require.False(t, final)
-	}))
+	// Every statement kind, raw SQL included, after the final live verdict.
+	w := watchCommitPointStatements(t, r.db)
+	final := false
 	r.api.DelegatedAlarmReviewAuthority = reviewAuthorityFunc(func(ctx context.Context, stored *DelegatedAlarmProposal) error {
-		_, final = ctx.Deadline()
+		if _, final = ctx.Deadline(); final {
+			w.arm()
+		}
 		return nil
 	})
 	result, err := r.api.ApproveDelegatedAlarmACK(ctx, "acme", row.Token, row.Digest)
+	w.armed = false
 	require.NoError(t, err)
 	require.True(t, final)
 	require.Equal(t, "APPROVED", result.Status)
-	require.Equal(t, []string{"delegated_alarm_proposals UPDATE", "entity_relationships SHARE", "alarms UPDATE"}, locks)
+	require.NotEmpty(t, w.armedPools, "must observe the review transaction")
+	require.Empty(t, w.statements, "statements after the final verdict: %v", w.statements)
+	require.Equal(t, []string{
+		"delegated_alarm_proposals UPDATE", "devices SHARE", "entity_relationships SHARE",
+		"entity_relationship_types SHARE", "alarms UPDATE",
+	}, locks)
 }

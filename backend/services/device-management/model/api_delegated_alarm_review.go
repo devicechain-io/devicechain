@@ -189,9 +189,16 @@ func acknowledgeDelegatedAlarms(ctx context.Context, tx *gorm.DB, alarms []*Alar
 	return nil
 }
 
-// Lock a tracked edge to the selected customer for every device. FOR SHARE covers all
-// three joined rows, blocking device replacement, edge removal and untracking
-// even by old writers. A newly inserted edge cannot stand in for a missing lock.
+// Lock a tracked edge to the selected customer for every device, blocking device
+// replacement, edge removal and untracking even by old writers. A newly inserted edge cannot
+// stand in for a missing lock.
+//
+// LOCK ORDER: devices in ascending ID, then their edges in ascending edge ID, then the
+// relationship types. Device deletion holds its device row before it removes edges, and
+// customer and device deletion both remove edges in ascending ID
+// (removeRelationshipsWithGenerationTx). One statement joining all three tables would lock
+// rows in whatever order the plan scans them, and a device with a lower ID can hold a higher
+// edge ID, so a review waiting on one edge could hold the edge a deletion takes next.
 func lockDelegatedAlarmOwnership(tx *gorm.DB, customer string, targets []delegatedAlarmTarget) error {
 	ids := make([]uint, len(targets))
 	for i, target := range targets {
@@ -199,18 +206,40 @@ func lockDelegatedAlarmOwnership(tx *gorm.DB, customer string, targets []delegat
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	var edges []EntityRelationship
-	query := tx.Select("entity_relationships.source_id").
-		Joins("JOIN devices d ON d.id = entity_relationships.source_id AND d.tenant_id = entity_relationships.tenant_id AND d.deleted_at IS NULL").
-		Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id AND rt.deleted_at IS NULL AND rt.tracked").
-		Where("source_type = ? AND target_type = ? AND target_token = ?", string(entity.TypeDevice), auth.AnchorKindCustomer, customer).
-		Order("entity_relationships.source_id, entity_relationships.id").Clauses(clause.Locking{Strength: "SHARE"})
-	if err := rdb.FindByKeys(query, &edges, "source_id", ids); err != nil {
+	var devices []Device
+	if err := rdb.FindByKeys(tx.Select("id").Order("id").Clauses(clause.Locking{Strength: "SHARE"}),
+		&devices, "id", ids); err != nil {
 		return err
+	}
+	if len(devices) != len(ids) {
+		return errDelegatedAlarmTarget
+	}
+	var edges []EntityRelationship
+	if err := rdb.FindByKeys(tx.Select("id", "source_id", "relationship_type_id").
+		Where("source_type = ? AND target_type = ? AND target_token = ?", string(entity.TypeDevice), auth.AnchorKindCustomer, customer).
+		Order("id").Clauses(clause.Locking{Strength: "SHARE"}), &edges, "source_id", ids); err != nil {
+		return err
+	}
+	typeIDs := make([]uint, 0, len(edges))
+	for _, edge := range edges {
+		typeIDs = append(typeIDs, edge.RelationshipTypeId)
+	}
+	slices.Sort(typeIDs)
+	typeIDs = slices.Compact(typeIDs)
+	var tracked []EntityRelationshipType
+	if err := rdb.FindByKeys(tx.Select("id").Where("tracked").Order("id").Clauses(clause.Locking{Strength: "SHARE"}),
+		&tracked, "id", typeIDs); err != nil {
+		return err
+	}
+	isTracked := make(map[uint]bool, len(tracked))
+	for _, rt := range tracked {
+		isTracked[rt.ID] = true
 	}
 	owned := make(map[uint]bool, len(ids))
 	for _, edge := range edges {
-		owned[edge.SourceId] = true
+		if isTracked[edge.RelationshipTypeId] {
+			owned[edge.SourceId] = true
+		}
 	}
 	if len(owned) != len(ids) {
 		return errDelegatedAlarmTarget
