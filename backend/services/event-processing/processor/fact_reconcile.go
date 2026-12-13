@@ -529,6 +529,31 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 	}
 	seen := make(map[string]bool, len(entries))
 	var changed []string
+	tombstoned := make(map[string]bool)
+	// Every committed row is handed to the loop, including when a later write fails: the next
+	// sweep finds a committed row already current and would never signal it.
+	signal := func() error {
+		counts[projectionRoster] = len(changed)
+		for _, token := range changed {
+			// A tombstone also forgets the device's keyed detection state, as a delivered deletion
+			// does (handleEntityDeletedFact): a device re-created under the token would otherwise
+			// inherit the deleted one's raised latch. Signalled after the tombstone is persisted,
+			// since the loop decides what to drop from the row.
+			if tombstoned[token] && !rp.signalSeriesDrop(tenant, token) {
+				return errReconcileShutdown
+			}
+			if !rp.signalArmRecheck(tenant, token) {
+				return errReconcileShutdown
+			}
+		}
+		return nil
+	}
+	failed := func(err error) (map[reconcileProjection]int, error) {
+		if serr := signal(); serr != nil {
+			return counts, serr
+		}
+		return counts, err
+	}
 	for _, e := range entries {
 		seen[e.DeviceToken] = true
 		// The roster consumer's own drop rule: what the live path refuses, the repair path does
@@ -554,7 +579,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 			applied, err = rp.RosterStore.InsertIfAbsent(ctx, want)
 		}
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			changed = append(changed, e.DeviceToken)
@@ -572,20 +597,15 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 		}
 		applied, err := rp.RosterStore.TombstoneIf(ctx, observed)
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			changed = append(changed, token)
+			tombstoned[token] = true
 		}
 	}
 	rp.factAbsent.roster[tenant] = next
-	counts[projectionRoster] = len(changed)
-	for _, token := range changed {
-		if !rp.signalArmRecheck(tenant, token) {
-			return counts, errReconcileShutdown
-		}
-	}
-	return counts, nil
+	return counts, signal()
 }
 
 // sameRosterRow reports whether two reads of a roster row saw the same row.
@@ -623,6 +643,21 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 	}
 	seen := make(map[attributeKey]bool, len(entries))
 	changed := make(map[string]bool)
+	// As for the roster: a committed value reaches the live view even when a later write fails.
+	signal := func() error {
+		for device := range changed {
+			if !rp.signalAttrRecheck(tenant, device) {
+				return errReconcileShutdown
+			}
+		}
+		return nil
+	}
+	failed := func(err error) (map[reconcileProjection]int, error) {
+		if serr := signal(); serr != nil {
+			return counts, serr
+		}
+		return counts, err
+	}
 	for _, e := range entries {
 		k := attributeKey{e.DeviceToken, e.Scope, e.AttrKey}
 		seen[k] = true
@@ -650,7 +685,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 			applied, err = rp.AttributeStore.InsertIfAbsent(ctx, want)
 		}
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			counts[projectionAttributes]++
@@ -669,7 +704,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 		}
 		applied, err := rp.AttributeStore.TombstoneIf(ctx, observed)
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			counts[projectionAttributes]++
@@ -677,12 +712,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 		}
 	}
 	rp.factAbsent.attributes[tenant] = next
-	for device := range changed {
-		if !rp.signalAttrRecheck(tenant, device) {
-			return counts, errReconcileShutdown
-		}
-	}
-	return counts, nil
+	return counts, signal()
 }
 
 // sameAttributeRow reports whether two reads of an attribute row saw the same row.

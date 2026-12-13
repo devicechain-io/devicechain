@@ -347,6 +347,7 @@ func newReconcileRig(t *testing.T, dm *dmWorld) *reconcileRig {
 		procCtx:            context.Background(),
 		ruleUpdates:        make(chan ruleUpdate, 64),
 		armUpdates:         make(chan armUpdate, 256),
+		seriesDrops:        make(chan seriesDrop, 256),
 		attrUpdates:        make(chan attrUpdate, 256),
 		fenceUpdates:       make(chan fenceUpdate, 8),
 		factAbsent:         newAbsentSeen(),
@@ -381,6 +382,8 @@ func (r *reconcileRig) pump() {
 			r.rp.applyRuleUpdate(upd)
 		case au := <-r.rp.armUpdates:
 			r.rp.applyArmRecheck(au)
+		case sd := <-r.rp.seriesDrops:
+			r.rp.applySeriesDrop(sd)
 		case at := <-r.rp.attrUpdates:
 			r.rp.applyAttrRecheck(at)
 		default:
@@ -447,6 +450,8 @@ func (r *reconcileRig) sweep() {
 			r.rp.applyRuleUpdate(upd)
 		case au := <-r.rp.armUpdates:
 			r.rp.applyArmRecheck(au)
+		case sd := <-r.rp.seriesDrops:
+			r.rp.applySeriesDrop(sd)
 		case at := <-r.rp.attrUpdates:
 			r.rp.applyAttrRecheck(at)
 		case <-done:
