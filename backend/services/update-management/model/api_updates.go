@@ -703,7 +703,7 @@ func (api *Api) pinSignature(tx *gorm.DB, artifact *Artifact) (*SignaturePin, er
 
 // saveAttempt writes the columns a reducer step decided, only if nobody changed the row since it
 // was read. It reports whether it won; a loser re-reads and tries again.
-func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Attempt) (bool, error) {
+func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Attempt, guards ...clause.Expression) (bool, error) {
 	if api.beforeSave != nil {
 		api.beforeSave(row)
 	}
@@ -713,7 +713,7 @@ func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Att
 	}
 	cols["version"] = row.Version + 1
 	cols["updated_at"] = api.now()
-	res := api.RDB.DB(ctx).Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).
+	res := api.RDB.DB(ctx).Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).Clauses(guards...).
 		Where("id = ? AND version = ?", row.ID, row.Version).Updates(cols)
 	if res.Error != nil {
 		return false, res.Error
@@ -1000,9 +1000,10 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 	}
 	// Whatever the device says it runs is recorded first, whether or not there is an attempt to reconcile:
 	// the installed version is an observation in its own right.
+	observed := api.observedAt(ctx)
 	if rep.Running != nil && rep.Running.Version != "" {
 		if err := api.recordInstalled(ctx, deviceToken, facts.Incarnation, rep.Component, rep.Running.Version, rep.Running.Digest,
-			api.observedAt(ctx), InstalledSourceInventory); err != nil {
+			observed, InstalledSourceInventory); err != nil {
 			return "", err
 		}
 	}
@@ -1026,15 +1027,36 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 		if verdict != ota.VerdictApplied {
 			return verdict, nil
 		}
-		won, err := api.saveAttempt(ctx, *row, next)
+		// Require this observation to still be current at the attempt write. The upsert may have
+		// lost to newer inventory, or another replica may have overtaken it since. A redelivery
+		// of the winning observation can still finish an interrupted reconciliation.
+		evidence := api.inventoryStillCurrent(ctx, deviceToken, facts.Incarnation, rep.Component, *rep.Running, observed)
+		won, err := api.saveAttempt(WithObservedAt(ctx, observed), *row, next, gorm.Expr("EXISTS (?)", evidence))
 		if err != nil {
 			return "", err
 		}
 		if won {
 			return ota.VerdictApplied, nil
 		}
+		// Retry a lost attempt version, but never retry superseded evidence.
+		var matches int64
+		if err := evidence.Count(&matches).Error; err != nil {
+			return "", err
+		}
+		if matches == 0 {
+			return ota.VerdictUnconfirmed, nil
+		}
 	}
 	return "", errors.New("update attempt changed too often to reconcile an inventory")
+}
+
+// inventoryStillCurrent selects the installed-version row only while it still holds exactly this
+// inventory observation: the same broker time, source, version and digest. A newer observation that
+// overtook it, or one that lost the upsert in the first place, selects nothing.
+func (api *Api) inventoryStillCurrent(ctx context.Context, deviceToken string, incarnation uint64, component string, running ota.Running, observed time.Time) *gorm.DB {
+	return api.RDB.DB(ctx).Model(&DeviceInstalledComponent{}).Select("id").
+		Where("device_token = ? AND device_incarnation = ? AND component = ?", deviceToken, incarnation, component).
+		Where("observed_at = ? AND source = ? AND version = ? AND digest = ?", observed, InstalledSourceInventory, running.Version, running.Digest)
 }
 
 // CurrentUpdates returns the device's current assignments whose attempt is still live, for a sync
