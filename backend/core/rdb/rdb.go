@@ -279,6 +279,14 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 	// whole start is in initializeVerifyOnly.
 	switch rdb.Mode {
 	case ModeOwner:
+		// The migration advisory lock pins one connection for the whole chain, so a
+		// pool of one leaves the chain waiting forever for a second. A negative value
+		// falls through to the pool sizing's own refusal.
+		if c := rdb.MicroserviceConfig.MaxOpenConnections; c >= 0 && EffectiveMaxOpenConnections(rdb.MicroserviceConfig) < 2 {
+			return fmt.Errorf("%s: maxOpenConnections must be at least 2 for migrations "+
+				"(one connection for the advisory lock and one for the migration chain), or 0 for the default",
+				rdb.Microservice.FunctionalArea)
+		}
 	case ModeVerifyOnly:
 		return rdb.initializeVerifyOnly(ctx)
 	default:
