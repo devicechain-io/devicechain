@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrProviderInUse refuses the delete of a provider that anything still points at: a
@@ -287,18 +288,12 @@ func (api *Api) GrantProviderToTier(ctx context.Context, tierToken, providerToke
 		return err
 	}
 
-	return api.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing AIProviderTierGrant
-		err := tx.Where("tier_token = ? AND provider_id = ?", tierToken, providerID).First(&existing).Error
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, gorm.ErrRecordNotFound):
-		default:
-			return err
-		}
-		return tx.Create(&AIProviderTierGrant{TierToken: tierToken, ProviderID: providerID}).Error
-	})
+	// Let the unique index arbitrate simultaneous grants. A duplicate leaves
+	// the default mark untouched and affects zero rows for the audit journal.
+	return api.sys(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tier_token"}, {Name: "provider_id"}},
+		DoNothing: true,
+	}).Create(&AIProviderTierGrant{TierToken: tierToken, ProviderID: providerID}).Error
 }
 
 // RevokeProviderFromTier withdraws a tier's offer of a provider, reporting whether a
@@ -332,10 +327,8 @@ func (api *Api) RevokeProviderFromTier(ctx context.Context, tierToken, providerT
 	case err != nil:
 		return false, err
 	}
-	if err := api.sys(ctx).Delete(&existing).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	result := api.sys(ctx).Delete(&existing)
+	return result.Error == nil && result.RowsAffected == 1, result.Error
 }
 
 // ListTierGrants returns every tier grant with its provider, for the operator surface.
@@ -512,19 +505,12 @@ func (api *Api) GrantProviderToTenant(ctx context.Context, tenantToken, provider
 	if err != nil {
 		return err
 	}
-	return api.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing AIProviderTenantGrant
-		err := tx.Where("tenant_id = ? AND provider_id = ?", tenantToken, providerID).First(&existing).Error
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		grant := AIProviderTenantGrant{ProviderID: providerID}
-		grant.TenantId = tenantToken
-		return tx.Create(&grant).Error
-	})
+	grant := AIProviderTenantGrant{ProviderID: providerID}
+	grant.TenantId = tenantToken
+	return api.sys(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "provider_id"}},
+		DoNothing: true,
+	}).Create(&grant).Error
 }
 
 // RevokeProviderFromTenant removes a tenant's additive grant, reporting whether one was
@@ -548,10 +534,8 @@ func (api *Api) RevokeProviderFromTenant(ctx context.Context, tenantToken, provi
 	case err != nil:
 		return false, err
 	}
-	if err := api.sys(ctx).Delete(&existing).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	result := api.sys(ctx).Delete(&existing)
+	return result.Error == nil && result.RowsAffected == 1, result.Error
 }
 
 // ListTenantGrants returns the additive grants for one tenant (operator surface, system
