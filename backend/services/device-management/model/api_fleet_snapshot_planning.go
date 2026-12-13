@@ -33,7 +33,7 @@ func FleetSnapshotCapabilities() ledger.SnapshotPlanCapabilities {
 		DriverProtocol:  fleetRequiredProtocol(FleetKindConfigSet, fleetTargetKindSnapshot),
 		SupportedKinds:  []string{FleetKindConfigSet},
 		MaxTargets:      fleetSnapshotPlanCap,
-		MaxKeys:         1,
+		MaxKeys:         ledger.MaxSnapshotKeys,
 		MaxIntentBytes:  ledger.MaxIntentBytes,
 		StartActivated:  false,
 	}
@@ -46,51 +46,47 @@ type fleetSnapshotPlanHooks struct {
 }
 
 type fleetSnapshotPlanRequest struct {
-	V          int                  `json:"v"`
-	Tenant     string               `json:"tenant"`
-	SnapshotID uint                 `json:"snapshotId"`
-	Name       string               `json:"name"`
-	Actor      string               `json:"actor"`
-	Kind       string               `json:"kind"`
-	Intent     FleetConfigSetIntent `json:"intent"`
-	Safety     ledger.Safety        `json:"safety"`
+	// The request envelope already used v=2 for contract v1. Preserve its
+	// scalar intent byte for byte. Only a v2 contract carries a patch.
+	V          int                   `json:"v"`
+	Tenant     string                `json:"tenant"`
+	SnapshotID uint                  `json:"snapshotId"`
+	Name       string                `json:"name"`
+	Actor      string                `json:"actor"`
+	Kind       string                `json:"kind"`
+	Intent     *FleetConfigSetIntent `json:"intent,omitempty"`
+	Patch      *fleetSnapshotPatch   `json:"patch,omitempty"`
+	Safety     ledger.Safety         `json:"safety"`
 }
 
 // planFleetSnapshot is a test-invoked planner. Its input names the frozen row
 // by ID, so reusing a snapshot token can never retarget an existing request.
-func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *FleetOperationCreateRequest, actor string, hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
+func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *FleetOperationCreateRequest, actor string, patch *fleetSnapshotPatch, hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
 	tenant, err := fleetSnapshotPlanTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if req == nil || req.Kind != FleetKindConfigSet || req.ConfigSet == nil || len(req.DeviceTokens) != 0 ||
+	if req == nil || req.Kind != FleetKindConfigSet || req.FacetsSet != nil || len(req.DeviceTokens) != 0 ||
 		snapshotID == 0 || req.Token == "" || len(req.Token) > 128 || req.Name == "" || len(req.Name) > 128 || actor == "" || len(actor) > 320 {
-		return nil, fleetErr(FleetCodeInvalidRequest, "a request token, name, initiator, one snapshot and one config.set key are required")
-	}
-	if req.ConfigSet.Reverse || req.ConfigSet.OverrideAll {
-		return nil, fleetErr(FleetCodeInvalidRequest, "a snapshot plan cannot reverse another operation")
-	}
-	intent, err := normalizeConfigSet(req.ConfigSet)
-	if err != nil {
-		return nil, err
-	}
-	intentJSON, err := ledger.Canonical(intent)
-	if err != nil {
-		return nil, err
-	}
-	if len(intentJSON) > ledger.MaxIntentBytes {
-		return nil, fleetErr(FleetCodeInputTooLarge, "the intent exceeds %d bytes", ledger.MaxIntentBytes)
+		return nil, fleetErr(FleetCodeInvalidRequest, "a request token, name, initiator, one snapshot and config.set are required")
 	}
 	safety, err := normalizeFleetSafety(req.Safety)
 	if err != nil {
 		return nil, err
 	}
-	input := fleetSnapshotPlanRequest{2, tenant, snapshotID, req.Name, actor, req.Kind, intent, safety}
+	input := fleetSnapshotPlanRequest{
+		V: 2, Tenant: tenant, SnapshotID: snapshotID, Name: req.Name, Actor: actor,
+		Kind: req.Kind, Intent: req.ConfigSet, Patch: patch, Safety: safety,
+	}
+	intentJSON, err := input.normalizeIntent()
+	if err != nil {
+		return nil, err
+	}
 	digest, err := ledger.Digest(input)
 	if err != nil {
 		return nil, err
 	}
-	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, string(intentJSON), digest)
+	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +139,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		// both locks. A racing request may have spent the capacity already.
 		err := tx.Where("token = ?", token).First(&op).Error
 		if err == nil {
-			if op.RequestDigest != digest {
+			if op.RequestDigest != digest || op.ContractVersion != input.contractVersion() {
 				return fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", token)
 			}
 			return nil
@@ -180,7 +176,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		s := input.Safety
 		op = FleetOperation{
 			Token: token, Name: input.Name, Kind: input.Kind, Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
-			RequestDigest: digest, Intent: intent, ContractVersion: ledger.SnapshotPlanContractVersion,
+			RequestDigest: digest, Intent: intent, ContractVersion: input.contractVersion(),
 			DriverProtocol: int32(fleetRequiredProtocol(input.Kind, fleetTargetKindSnapshot)),
 			TargetKind:     fleetTargetKindSnapshot, TargetCount: snap.DeviceCount,
 			SnapshotId:     sql.NullInt64{Int64: int64(snap.ID), Valid: true},
@@ -317,7 +313,7 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 			return err
 		}
 		if op.Dispatch == FleetDispatchReady {
-			// No build drives protocol 2 yet, so a sealed plan only ever expires unstarted.
+			// Snapshot execution is dormant, so a sealed plan only ever expires unstarted.
 			// Dropping it releases its sealed lines' charge in the same fenced transaction.
 			if input == nil && op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
 				return fleetDropSnapshotPlan(tx, &op, now, FleetAbortExpiredUnstarted)
@@ -495,8 +491,8 @@ func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotP
 
 // fleetSnapshotPlanExpiryCandidates are the protocol-2 snapshot plans whose deadline has
 // passed: an abandoned PLANNING copy (a crash after the reservation or a chunk commit) or a
-// sealed READY plan nobody can start. The protocol-1 expiry sweep never selects them, because
-// no build drives protocol 2; this one recovers their charge through the planner's own fenced
+// sealed READY plan nobody can start. The device-list expiry sweep never selects them.
+// This one recovers their charge through the planner's own fenced
 // step. expires_at is the earlier of the snapshot's expiry and the planning deadline.
 func fleetSnapshotPlanExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
 	return db.Where(fleetSnapshotPlanSQL+" AND dispatch IN ? AND expires_at IS NOT NULL AND expires_at <= ?",
