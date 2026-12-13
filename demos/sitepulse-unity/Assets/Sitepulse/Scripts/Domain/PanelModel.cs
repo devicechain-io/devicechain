@@ -49,7 +49,7 @@ namespace DeviceChain.Sitepulse.Domain
         /// <param name="keys">The measurement keys the machine's profile reports (the simulation's own list for its kind).</param>
         public static PanelView Build(DeviceReading r, string kindLabel, IReadOnlyList<string> keys, DateTimeOffset now, bool streamLive)
         {
-            var view = new PanelView { Title = r.DeviceId, Kind = kindLabel };
+            var view = new PanelView { Title = MachineNames.Of(r.DeviceId), Kind = kindLabel + " · " + r.DeviceId };
             var observed = r.Provenance != Provenance.Illustrative;
             DateTimeOffset? newest = null;
             foreach (var key in keys)
@@ -62,8 +62,8 @@ namespace DeviceChain.Sitepulse.Domain
                 view.Rows.Add(new PanelRow(MeasurementKeys.Label(key), shown, when, row.Shown ? row.Tone : RowTone.Grey));
             }
 
-            view.Footer = !observed ? "illustrative values (no platform time)"
-                : newest.HasValue ? "last observed " + Clock(newest.Value) + " UTC" : "nothing observed yet";
+            view.Footer = !observed ? "preview readings, not from DeviceChain"
+                : newest.HasValue ? "latest reading " + Clock(newest.Value) + " UTC" : "waiting for readings";
             return view;
         }
     }

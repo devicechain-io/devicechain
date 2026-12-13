@@ -59,7 +59,7 @@ namespace DeviceChain.Sitepulse.Tests
             Fill(Source(st), r);
             Assert.IsTrue(r.TryGet("fuel_pct", out var fuel));
             Assert.AreEqual(72.95, fuel);
-            Assert.AreEqual("73 %", r.Format("fuel_pct"));
+            Assert.AreEqual("72.9 %", r.Format("fuel_pct"), "rounded down: a fuel reading never prints higher than it is");
             Assert.IsTrue(r.TryGetStamp("fuel_pct", out var s));
             Assert.AreEqual(T0, s.OccurredAt);
             Assert.AreEqual(T0.AddMilliseconds(80), s.ObservedAt);

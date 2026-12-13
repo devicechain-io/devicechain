@@ -265,6 +265,48 @@ namespace DeviceChain.Sitepulse.Tests
             Assert.AreEqual(VideoRun.SteadyFirstSeconds, steps[1].GetProperty("atSeconds").GetDouble(), 1.1);
         }
 
+        // the replay converter's chapter grammar (tools/recording_to_board.py GRAMMAR chapterName and chapterNote)
+        static readonly System.Text.RegularExpressions.Regex ChapterName = new System.Text.RegularExpressions.Regex(@"^[A-Za-z][A-Za-z0-9 -]{0,63}$");
+        static readonly System.Text.RegularExpressions.Regex ChapterNote = new System.Text.RegularExpressions.Regex(@"^[A-Za-z0-9 .,:;%()'>/+_-]{0,240}$");
+
+        [Test]
+        public void EveryStepOfATakeCarriesAViewersChapterThatTheConverterAccepts()
+        {
+            var names = new[]
+            {
+                "fleet observed", "low fuel", "refuel cycle complete", "refuel cycle NOT seen", "puncture", "tyre alarm", "tyre alarm NOT seen",
+                "operator", "operator command complete", "operator command NOT seen", "done", "fleet NOT observed",
+            };
+            foreach (var name in names)
+                foreach (var complete in new[] { true, false })
+                {
+                    var c = VideoChapters.For(name, complete);
+                    Assert.IsTrue(c.HasValue, name + " has a chapter");
+                    StringAssert.IsMatch(ChapterName.ToString(), c.Value.title, name);
+                    StringAssert.IsMatch(ChapterNote.ToString(), c.Value.note, name);
+                    StringAssert.DoesNotContain("platform says", c.Value.note, "a viewer's chapter is not the take's log");
+                }
+
+            Assert.AreEqual("", VideoChapters.For("done", true).Value.note);
+            StringAssert.Contains("not recorded", VideoChapters.For("done", false).Value.note, "an incomplete take says so");
+            Assert.IsNull(VideoChapters.For("a step nobody wrote a chapter for"));
+        }
+
+        [Test]
+        public void TheChapterIsWrittenBesideTheStepsOwnLogAndTheLogIsUnchanged()
+        {
+            var f = new Fake { Observed = true };
+            var run = new VideoRun(f.World());
+            f.Advance(run, (int)VideoRun.SteadyFirstSeconds + 5);
+            using var doc = JsonDocument.Parse(run.ToJson());
+            var low = doc.RootElement.GetProperty("steps")[1];
+            Assert.AreEqual("low fuel", low.GetProperty("name").GetString());
+            Assert.AreEqual("SP-HL-0006: prepared", low.GetProperty("note").GetString(), "the note is still the presenter's action, which the converter matches");
+            Assert.AreEqual("Truck 6 is running low", low.GetProperty("chapter").GetString());
+            StringAssert.Contains("15%", low.GetProperty("chapterNote").GetString());
+            Assert.IsTrue(f.Log.Any(l => l.Contains("low fuel · SP-HL-0006: prepared")), "and the log line the tools read is the take's own");
+        }
+
         [Test]
         public void TheFlagIsAPlainSwitch()
         {

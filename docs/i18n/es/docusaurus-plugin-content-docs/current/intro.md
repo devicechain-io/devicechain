@@ -12,11 +12,11 @@ DeviceChain es una **plataforma IoT** de código abierto que se ejecuta en Kuber
 
 DeviceChain es una reconstrucción desde cero de la plataforma SiteWhere. Conserva el modelo de dominio probado de SiteWhere y reemplaza el pesado stack Java/Spring por microservicios eficientes y operativamente simples que se ejecutan en cualquier clúster de Kubernetes.
 
-## Velo de principio a fin {#see-it-end-to-end}
+## Una cantera en plena jornada {#see-it-end-to-end}
 
-Una cantera simulada en una instancia real, desde una lectura hasta una regla, una alarma y un comando.
+Cuando a un camión le queda menos del 15 % de combustible, DeviceChain lo manda a repostar sin que nadie tenga que intervenir. Después, otro camión empieza a perder presión en un neumático, y esta vez es un operador quien decide adónde va.
 
-<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain en una cantera simulada: lectura, regla, alarma, comando" />
+<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain en una cantera simulada: un camión con poco combustible y una alarma de neumático" />
 
 ## Por qué DeviceChain
 

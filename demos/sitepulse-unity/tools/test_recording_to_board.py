@@ -537,6 +537,41 @@ class Chapters(Base):
         with self.assertRaisesRegex(c.Refusal, "from the alarm"):
             self.convert(video_patch=video)
 
+    def test_a_step_with_a_viewer_chapter_is_shown_in_the_viewers_words(self):
+        video = {
+            "steps": [
+                {"name": "low fuel", "atSeconds": 1.0, "note": STEP_NOTE, "chapter": "Truck 6 is running low", "chapterNote": "Its tank is set just above 15%."},
+                {"name": "fleet observed", "atSeconds": 2.0, "note": "the fleet works undisturbed"},
+            ]
+        }
+        doc, _ = self.convert(video_patch=video)
+        self.assertEqual(
+            [("Truck 6 is running low", "Its tank is set just above 15%."), ("fleet observed", "the fleet works undisturbed")],
+            [(ch["name"], ch["note"]) for ch in doc["chapters"]],
+            "a run recorded before chapters were written keeps its own step text",
+        )
+
+    def test_a_viewer_chapter_does_not_hide_the_alarm_its_step_claims(self):
+        # the viewer's words name no alarm; the step's own note does, and it is still held to the recording
+        video = {
+            "steps": [
+                {"name": "low fuel", "atSeconds": 1.0, "note": STEP_NOTE},
+                {"name": "x", "atSeconds": 3.0, "note": "the platform says engine-overheat is ACTIVE", "chapter": "Engine running hot", "chapterNote": "Truck 6 is hot."},
+            ]
+        }
+        with self.assertRaisesRegex(c.Refusal, "no such alarm"):
+            self.convert(video_patch=video)
+        video["steps"][1]["note"] = "the platform says low-fuel is ACTIVE"
+        video["steps"][1]["atSeconds"] = 1.46
+        doc, _ = self.convert(video_patch=video)
+        self.assertEqual(3000, {x["name"]: x["tMs"] for x in doc["chapters"]}["Engine running hot"], "moved up to the alarm its step reports")
+
+    def test_a_viewer_chapter_outside_its_grammar_is_refused(self):
+        for chapter, note in (("Truck 6 · low", "ok"), ("Low fuel", "fuel — low")):
+            video = {"steps": [{"name": "low fuel", "atSeconds": 1.0, "note": STEP_NOTE, "chapter": chapter, "chapterNote": note}]}
+            with self.subTest(chapter=chapter), self.assertRaises(c.Refusal):
+                self.convert(video_patch=video)
+
 
 class FieldGrammars(Base):
     def test_a_structured_or_free_form_header_value_is_refused(self):

@@ -597,15 +597,15 @@ namespace DeviceChain.Sitepulse.Tests
         [Test]
         public void TheDotAndTagFollowTheFreshnessOfTheDevicesOwnTelemetry()
         {
-            Assert.AreEqual(new StatusView(DotTone.Ok, "observed"), Status(1));
+            Assert.AreEqual(new StatusView(DotTone.Ok, "live"), Status(1));
             var stale = Status(5);
             Assert.AreEqual(DotTone.Warn, stale.Dot);
-            Assert.AreEqual("stale 5 s", stale.Tag);
+            Assert.AreEqual("5 s old", stale.Tag);
             var old = Status(30);
             Assert.AreEqual(DotTone.Grey, old.Dot);
-            Assert.AreEqual("no data 30 s", old.Tag);
-            Assert.AreEqual("no data > 1 min", Status(90).Tag);
-            Assert.AreEqual("no data", Status(null).Tag);
+            Assert.AreEqual("last reading 30 s ago", old.Tag);
+            Assert.AreEqual("no reading for 1 min+", Status(90).Tag);
+            Assert.AreEqual("no reading", Status(null).Tag);
             Assert.AreEqual(DotTone.Grey, Status(null).Dot);
         }
 
@@ -614,14 +614,14 @@ namespace DeviceChain.Sitepulse.Tests
         {
             var s = Status(1, live: false);
             Assert.AreEqual(DotTone.Grey, s.Dot);
-            Assert.AreNotEqual("observed", s.Tag);
-            Assert.AreEqual("no data 1 s", s.Tag);
+            Assert.AreNotEqual("live", s.Tag);
+            Assert.AreEqual("last reading 1 s ago", s.Tag);
         }
 
         [Test]
         public void AnIllustrativeCardSaysSoWhateverItsAge()
         {
-            Assert.AreEqual(new StatusView(DotTone.Ok, "illustrative"), CardPresenter.Status(Provenance.Illustrative, null, Now, true, false, false));
+            Assert.AreEqual(new StatusView(DotTone.Ok, "preview"), CardPresenter.Status(Provenance.Illustrative, null, Now, true, false, false));
             Assert.AreEqual(DotTone.Warn, CardPresenter.Status(Provenance.Illustrative, null, Now, true, true, false).Dot);
             Assert.AreEqual(DotTone.Muted, CardPresenter.Status(Provenance.Illustrative, null, Now, true, false, true).Dot);
         }
@@ -676,7 +676,7 @@ namespace DeviceChain.Sitepulse.Tests
                 var observed = new ObservedReadingSource(st, id => "sp-hauler-06", () => true);
                 var r = new DeviceReading("SP-HL-0006", DeviceReading.Profile.Equipment, Provenance.Observed);
                 observed.Fill(new ReadingSubject("SP-HL-0006"), r, T0);
-                Assert.AreEqual("50 %", r.Format("fuel_pct"), "the card was filled from the state");
+                Assert.AreEqual("50.0 %", r.Format("fuel_pct"), "the card was filled from the state");
                 Assert.IsNull(r.SpeedKmh);
                 var kmh = Sentinel * 3.6;
                 foreach (var key in MeasurementKeys.Equipment)

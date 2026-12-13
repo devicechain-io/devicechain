@@ -561,10 +561,13 @@ def build_chapters(video, presenter, events):
     _require(0 <= offset <= FLEET_WAIT_S, "chapter clock offset %.3f s is outside [0, %d]" % (offset, FLEET_WAIT_S))
     chapters = []
     for s in steps:
-        name = _g("chapterName", s.get("name"), "chapter name")
-        note = _g("chapterNote", s.get("note"), "chapter note")
+        # a step carries the viewer's chapter beside the take's own log (a run recorded before chapters were written has only the log);
+        # the claim check below always reads the log's note, which the viewer's chapter restates and never extends
+        name = _g("chapterName", s["chapter"] if "chapter" in s else s.get("name"), "chapter name")
+        note = _g("chapterNote", s["chapterNote"] if "chapter" in s else s.get("note"), "chapter note")
+        claim = _g("chapterNote", s.get("note"), "step note")
         t = _ms(_number(s.get("atSeconds"), "step atSeconds", 0, 1e6) + offset)
-        m = ALARM_CLAIM.search(note)
+        m = ALARM_CLAIM.search(claim)
         if m:
             at = [e["tMs"] for e in events if e["key"] == m.group(1) and e["state"] == m.group(2)]
             _require(at, "chapter %r says %s is %s but the recording has no such alarm event" % (name, m.group(1), m.group(2)))

@@ -135,7 +135,7 @@ namespace DeviceChain.Sitepulse.Replay
         /// <summary>The screen-space HUD (badge, panels, key help) exists at all.</summary>
         public bool Hud { get; }
 
-        /// <summary>The cards say "replayed" in their status tag.</summary>
+        /// <summary>The cards say "replay" in their status tag.</summary>
         public bool ReplayTag { get; }
 
         public bool WritesRenderJson { get; }
