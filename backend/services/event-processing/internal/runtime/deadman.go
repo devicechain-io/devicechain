@@ -158,9 +158,18 @@ func (d *DeadmanArmer) ApplyDeviceMembership(e RosterEntry, present bool) {
 // in the registry so AbsenceRulesFor can see them). It records the active version, disarms a
 // superseded version's dead-men across the profile's fleet, then arms every rostered device of the
 // profile under the new active version.
+//
+// 🔴 AN ENTRY OLDER THAN THE ONE HELD IS IGNORED. Each sender re-reads the projection, which
+// is monotonic on PublishedAt, but the read and the hand-off to the loop are not atomic, so two
+// senders (a fact consumer and the fact reconcile) can deliver in the reverse of the order they
+// read. Applied last, the older entry would disarm the newer version's dead-men and arm the
+// superseded version's. PublishedAt is the activation instant, so it orders a rollback too.
 func (d *DeadmanArmer) ApplyActiveVersion(a ActiveEntry) {
 	pk := profKey{a.Tenant, a.ProfileToken}
 	prev, had := d.active[pk]
+	if had && a.PublishedAt.Before(prev.publishedAt) {
+		return
+	}
 	d.active[pk] = activeState{version: a.ActiveVersionToken, publishedAt: a.PublishedAt}
 	if had && prev.version != a.ActiveVersionToken {
 		for dev := range d.byProfile[pk] {

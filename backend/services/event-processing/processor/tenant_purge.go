@@ -52,6 +52,52 @@ import (
 // That is the same convergence argument every other store rests on, and it is why the
 // engine needs no notion of a purge that is "in progress".
 
+// tenantEvictions counts the evictions a worker's loop has applied, per tenant. The loop
+// writes it; rule senders read it from their own goroutines.
+type tenantEvictions struct {
+	mu     sync.Mutex
+	counts map[string]uint64
+}
+
+func (e *tenantEvictions) get(tenant string) uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.counts[tenant]
+}
+
+func (e *tenantEvictions) bump(tenant string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.counts == nil {
+		e.counts = make(map[string]uint64)
+	}
+	e.counts[tenant]++
+}
+
+// installMark is a rule sender's reading of the worker's eviction count for one tenant,
+// taken BEFORE the sender's last check of the tenant's erasure fence.
+//
+// 🔴 THE FENCE CHECK ALONE CANNOT ORDER AN INSTALLATION AFTER AN EVICTION. It runs on the
+// sender's goroutine, and the update then waits in the worker's channel, where the loop is
+// free to apply an eviction of the same tenant first: its select chooses among ready cases
+// at random. The installation that follows would put the purged tenant's rules back into an
+// engine that has just answered that they are gone. The mark closes that gap from the side
+// that owns the order: an eviction applied after the reading moves the count, and the loop
+// refuses an update whose mark is behind it. An eviction applied BEFORE the reading was
+// requested behind a fence the coordinator had planted, so the sender's check sees it.
+type installMark struct {
+	tenant string
+	count  uint64
+}
+
+func (rp *ResolvedEventsProcessor) installMarkFor(tenant string) installMark {
+	return installMark{tenant: tenant, count: rp.evictions.get(tenant)}
+}
+
+func (rp *ResolvedEventsProcessor) installMarkCurrent(m installMark) bool {
+	return rp.evictions.get(m.tenant) == m.count
+}
+
 // tenantPurgeRequest is one eviction marshalled onto the single-writer loop.
 type tenantPurgeRequest struct {
 	tenant string
@@ -187,6 +233,9 @@ func (rp *ResolvedEventsProcessor) termHeldForEviction() error {
 // rule, which the engine holds by design (a restored dead-man arming for a rule the
 // rebuilt rule set no longer contains).
 func (rp *ResolvedEventsProcessor) applyTenantPurge(tenant string) tenantPurgeResult {
+	// First, before anything can refuse: every rule update sent for this tenant before this
+	// point is now stale, whatever this pass manages to answer.
+	rp.evictions.bump(tenant)
 	if rp.stale {
 		// A halted split-brain writer. Its engine is no longer the durable truth for this
 		// partition and its checkpoint would be refused, so it must not answer for one.
