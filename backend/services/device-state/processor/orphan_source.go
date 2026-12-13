@@ -51,7 +51,19 @@ func (s *DeviceLookup) Devices(ctx context.Context, tenant string, tokens []stri
 		if out.DevicesByToken == nil {
 			return nil, fmt.Errorf("device-management returned no devicesByToken answer")
 		}
+		// An omitted token authorizes deletion. Accept only a subset of this
+		// request, with exactly one identity per returned token.
+		requested := make(map[string]bool, len(chunk))
+		for _, token := range chunk {
+			requested[token] = true
+		}
 		for _, d := range *out.DevicesByToken {
+			if !requested[d.Token] {
+				return nil, fmt.Errorf("unexpected device token %q", d.Token)
+			}
+			if _, duplicate := live[d.Token]; duplicate {
+				return nil, fmt.Errorf("duplicate device token %q", d.Token)
+			}
 			id, err := strconv.ParseInt(d.ID, 10, 64)
 			if err != nil || id <= 0 || d.CreatedAt.IsZero() || d.Token == "" {
 				return nil, fmt.Errorf("invalid identity for device %q", d.Token)
