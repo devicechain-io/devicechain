@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,10 +188,10 @@ func TestDelegatedAlarmAckTransfer(t *testing.T) {
 	preview := ackResult(t, proposer, ackPreview, nil, "previewDelegatedAlarmAck")
 	vars := map[string]any{"id": "acme-pump", "digest": preview["digest"]}
 	// Transfer after the insert commits but before submit reads back the receipt.
-	grants := 0
+	// Query fields resolve concurrently, so the grant counter is atomic.
+	var grants atomic.Int32
 	f.api.DelegatedAlarmAuthority.(*delegatedWireAuthority).beforeGrant = func() error {
-		grants++
-		if grants != 2 {
+		if grants.Add(1) != 2 {
 			return nil
 		}
 		_, err := f.api.RemoveEntityRelationship(f.operator(), "acme-pump-to-acme")
