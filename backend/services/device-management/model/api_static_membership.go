@@ -26,8 +26,11 @@ func lockRelationshipGroup(tx *gorm.DB, id uint) error {
 	if tx.Dialector.Name() != "postgres" {
 		return nil
 	}
-	key := rdb.AdvisoryLockKey(tenant + "\x00static-membership\x00" + strconv.FormatUint(uint64(id), 10))
-	return tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error
+	return tx.Exec("SELECT pg_advisory_xact_lock(?)", relationshipGroupLockKey(tenant, id)).Error
+}
+
+func relationshipGroupLockKey(tenant string, id uint) int64 {
+	return rdb.AdvisoryLockKey(tenant + "\x00static-membership\x00" + strconv.FormatUint(uint64(id), 10))
 }
 
 // Resolve IDs first, then take every group lock in ID order before any edge

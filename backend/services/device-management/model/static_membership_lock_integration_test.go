@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -134,15 +135,19 @@ func TestStaticMembershipDeviceDeletionInterleavings(t *testing.T) {
 		holder, parkTable string
 		insert            bool
 		addFails          bool
+		// seed gives the device an edge to the group before the race, so a
+		// deletion that fenced the groups of the edges it removes would wait.
+		seed bool
 	}{
-		// A group writer holds the fence; the add waits on it while the device is deleted.
-		{name: "add-waits-group-fence", holder: "group", addFails: true},
+		// A group writer holds the fence; the add waits on it while the device, already
+		// a member, is deleted.
+		{name: "add-waits-group-fence", holder: "group", addFails: true, seed: true},
 		// The deleter holds the device row; the add takes the fence and waits on the row.
 		{name: "delete-holds-device", holder: "delete", parkTable: "entity_relationships", addFails: true},
 		// The add holds the row with its edge written; the deleter waits, then removes the edge.
 		{name: "add-holds-device", holder: "add", parkTable: "entity_relationships", insert: true},
 		// Group deletion holds the fence mid-cleanup; device deletion must not need it.
-		{name: "group-delete-holds-fence", holder: "group-delete", parkTable: "entity_attributes"},
+		{name: "group-delete-holds-fence", holder: "group-delete", parkTable: "entity_attributes", seed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, ctx := membershipPostgres(t)
@@ -151,7 +156,7 @@ func TestStaticMembershipDeviceDeletionInterleavings(t *testing.T) {
 			require.NoError(t, err)
 			_, err = api.EnsureMembershipType(ctx)
 			require.NoError(t, err)
-			if tc.holder == "group-delete" {
+			if tc.seed {
 				_, err = api.CreateEntityRelationships(ctx, []*EntityRelationshipCreateRequest{{Token: "seed",
 					RelationshipType: "member", SourceType: "group", Source: g.Token, TargetType: "device", Target: "pump"}})
 				require.NoError(t, err)
@@ -240,12 +245,21 @@ func TestStaticMembershipDeviceDeletionInterleavings(t *testing.T) {
 				workers.Go(func() { results[i] <- w(ctx) })
 				if tc.holder == "group" && i == 0 {
 					// The add must be parked on the fence before the device goes.
-					attributePoll(t, func() (bool, error) { n, err := blockedBy(db, pid); return n == 1, err })
+					attributePoll(t, func() (bool, error) { n, err := membershipWaiters(db, pid); return n == 1, err })
 				}
 			}
 			if tc.holder == "group" {
-				// Device deletion completes while the add still waits on the group fence.
+				// Device deletion completes while the add still waits on the group fence:
+				// the deletion took no group lock, and the add has not given up its wait.
 				membershipWriterDone(t, ctx, results[1])
+				select {
+				case err := <-results[0]:
+					t.Fatalf("the add finished before the fence was released (%v)", err)
+				default:
+				}
+				n, err := membershipWaiters(db, pid)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, n, "the add must still wait on the group fence after the deletion commits")
 			} else {
 				attributePoll(t, func() (bool, error) {
 					select {
@@ -256,6 +270,13 @@ func TestStaticMembershipDeviceDeletionInterleavings(t *testing.T) {
 					n, err := blockedBy(db, pid)
 					return n == 1, err
 				})
+				if tc.holder == "group-delete" {
+					// Device deletion waits on the edge row the group deletion removed,
+					// never on the group's fence.
+					n, err := membershipWaiters(db, pid)
+					require.NoError(t, err)
+					require.Zero(t, n, "device deletion waits on the group fence")
+				}
 			}
 			unblock()
 			membershipWriterDone(t, ctx, held)
@@ -272,5 +293,89 @@ func TestStaticMembershipDeviceDeletionInterleavings(t *testing.T) {
 				Where("(target_type = 'device' AND target_id = ?) OR (source_type = 'device' AND source_id = ?)", d, d).Count(&n).Error)
 			require.Zero(t, n, "orphaned edge names the deleted device")
 		})
+	}
+}
+
+type membershipFenceOrderRole struct{}
+
+// Two batches name the same two groups in opposite orders. The first parks
+// between its two group fences and the second is observed waiting; both must
+// then commit, which holds only while every caller takes the fences in ID order.
+func TestStaticMembershipMultiGroupFenceOrder(t *testing.T) {
+	api, ctx := membershipPostgres(t)
+	membershipRaceEntity(t, api, ctx, "device", "pump")
+	low, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "east", MemberType: "device"})
+	require.NoError(t, err)
+	high, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "west", MemberType: "device"})
+	require.NoError(t, err)
+	require.Less(t, low.ID, high.ID)
+	_, err = api.EnsureMembershipType(ctx)
+	require.NoError(t, err)
+	tenant, ok := core.TenantFromContext(ctx)
+	require.True(t, ok)
+	highKey := relationshipGroupLockKey(tenant, high.ID)
+	db := api.RDB.DB(ctx)
+
+	parked, release, secondPID := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+	var parkOnce, pidOnce, releaseOnce sync.Once
+	resume := func() { releaseOnce.Do(func() { close(release) }) }
+	const name = "test:membership-multi-group-fence"
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() != "SELECT pg_advisory_xact_lock($1)" || len(tx.Statement.Vars) != 1 {
+			return
+		}
+		switch tx.Statement.Context.Value(membershipFenceOrderRole{}) {
+		case "first":
+			// Hold the lower fence, not yet the higher one.
+			if key, ok := tx.Statement.Vars[0].(int64); !ok || key != highKey {
+				return
+			}
+			parkOnce.Do(func() {
+				close(parked)
+				select {
+				case <-release:
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				}
+			})
+		case "second":
+			pidOnce.Do(func() {
+				var pid int
+				if err := tx.Session(&gorm.Session{NewDB: true}).Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+					tx.AddError(err)
+					return
+				}
+				secondPID <- pid
+			})
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Raw().Remove(name) })
+
+	member := func(token string, group *EntityGroup) *EntityRelationshipCreateRequest {
+		return &EntityRelationshipCreateRequest{Token: token, RelationshipType: MembershipRelationshipType,
+			SourceType: "group", Source: group.Token, TargetType: "device", Target: "pump"}
+	}
+	var workers sync.WaitGroup
+	defer func() { resume(); workers.Wait() }()
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		_, err := api.CreateEntityRelationships(context.WithValue(ctx, membershipFenceOrderRole{}, "first"),
+			[]*EntityRelationshipCreateRequest{member("first-low", low), member("first-high", high)})
+		firstDone <- err
+	})
+	attributeAwait(t, parked)
+	workers.Go(func() {
+		_, err := api.CreateEntityRelationships(context.WithValue(ctx, membershipFenceOrderRole{}, "second"),
+			[]*EntityRelationshipCreateRequest{member("second-high", high), member("second-low", low)})
+		secondDone <- err
+	})
+	attributeWaitPID(t, db, attributeAwait(t, secondPID), "advisory")
+	resume()
+	require.NoError(t, attributeAwait(t, firstDone), "first batch must succeed without 40P01")
+	require.NoError(t, attributeAwait(t, secondDone), "opposite-order batch must succeed without 40P01")
+	for _, group := range []*EntityGroup{low, high} {
+		var n int64
+		require.NoError(t, db.Model(&EntityRelationship{}).Where("source_type = ? AND source_id = ?", "group", group.ID).Count(&n).Error)
+		require.EqualValues(t, 2, n)
 	}
 }
