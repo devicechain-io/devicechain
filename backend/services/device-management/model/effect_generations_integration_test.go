@@ -216,3 +216,84 @@ func testStaticMembershipOppositeBatchOrder(t *testing.T, initialGeneration int6
 		require.Equal(t, want, edge.MembershipGeneration.Int64)
 	}
 }
+
+// During a rolling upgrade a pod from before the group fence still writes heads
+// without it, so the fence cannot order a new pod against it: only the key order
+// of the head upsert does. The unfenced peer holds one head and then wants the
+// other, while the writer under test names them in the opposite order. Both must
+// commit; a writer that upserts in request order closes a 40P01 cycle.
+func TestIntegrationStaticMembershipHeadsUnfencedPeer(t *testing.T) {
+	t.Run("existing-heads", func(t *testing.T) { testStaticMembershipHeadsUnfencedPeer(t, true) })
+	t.Run("missing-heads", func(t *testing.T) { testStaticMembershipHeadsUnfencedPeer(t, false) })
+}
+
+func testStaticMembershipHeadsUnfencedPeer(t *testing.T, existing bool) {
+	t.Helper()
+	api, ctx, first := attributeLockFixture(t)
+	other, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "other", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	group, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "fleet", MemberType: "device"})
+	require.NoError(t, err)
+	_, err = api.EnsureMembershipType(ctx)
+	require.NoError(t, err)
+	_, err = api.CreateEntityRelationships(ctx, []*EntityRelationshipCreateRequest{
+		{Token: "edge-a", SourceType: "group", Source: group.Token, TargetType: "device", Target: first.Token,
+			RelationshipType: MembershipRelationshipType},
+		{Token: "edge-b", SourceType: "group", Source: group.Token, TargetType: "device", Target: other.Token,
+			RelationshipType: MembershipRelationshipType}})
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	edge := func(token string) EntityRelationship {
+		t.Helper()
+		var edges []EntityRelationship
+		require.NoError(t, db.Where("token = ?", token).Find(&edges).Error)
+		require.Len(t, edges, 1)
+		return edges[0]
+	}
+	low, high := edge("edge-a"), edge("edge-b")
+	require.Less(t, low.TargetId, high.TargetId, "the head key order follows member ID")
+	var base int64 = 1
+	if !existing {
+		require.NoError(t, db.Where("group_id = ?", group.ID).Delete(&StaticMembershipGeneration{}).Error)
+		base = 0
+	}
+	advance := func(tx *gorm.DB, edges ...EntityRelationship) error {
+		_, err := advanceStaticMembershipHeadsTx(tx, newStaticMembershipClassifier(tx), edges)
+		return err
+	}
+
+	// The peer takes the lower head and keeps its transaction open.
+	peer := db.Begin()
+	require.NoError(t, peer.Error)
+	defer func() { _ = peer.Rollback().Error }()
+	require.NoError(t, advance(peer, low))
+
+	writerPID, writerDone := make(chan int, 1), make(chan error, 1)
+	go func() {
+		writerDone <- db.Transaction(func(tx *gorm.DB) error {
+			var pid int
+			if err := tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+				return err
+			}
+			writerPID <- pid
+			return advance(tx, high, low)
+		})
+	}()
+	pid := attributeAwait(t, writerPID)
+	attributePoll(t, func() (bool, error) {
+		var n int64
+		err := db.Raw("SELECT cardinality(pg_blocking_pids(?))", pid).Scan(&n).Error
+		return n > 0, err
+	})
+	// The peer now wants the higher head. In key order the writer holds nothing yet.
+	require.NoError(t, advance(peer, high), "the unfenced peer must not deadlock (40P01)")
+	require.NoError(t, peer.Commit().Error)
+	require.NoError(t, attributeAwait(t, writerDone), "the writer must not deadlock (40P01)")
+
+	var heads []StaticMembershipGeneration
+	require.NoError(t, db.Where("group_id = ?", group.ID).Order("member_id ASC").Find(&heads).Error)
+	require.Len(t, heads, 2)
+	for _, head := range heads {
+		require.Equal(t, base+2, head.Generation, "the peer and the writer each advance every head once")
+	}
+}
