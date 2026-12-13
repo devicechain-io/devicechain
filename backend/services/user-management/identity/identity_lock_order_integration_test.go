@@ -311,3 +311,48 @@ func TestPostgresOperatorNarrowingRacingATenantScopeRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"customer:c1"}, []string(mem.Scope), "the operator's narrowing was overwritten")
 }
+
+// An operator whose system roles do not cover a membership may not change it. The resolver
+// judges that before the write transaction begins, so a tenant administrator can promote the
+// member in between; the operator's write must be judged again on the membership as read
+// under the identity's membership lock, which the tenant plane's promotion also takes. The
+// promotion parks before it writes, holding the lock, and the operator's removal waits for it:
+// what it then reads is the promoted membership, which it has no authority over.
+func TestPostgresOperatorAuthorityIsJudgedOnTheMembershipItChanges(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const worker, desk = "worker@example.com", "desk@example.com"
+	deskAuthorities := []string{"user:read", "user:write"}
+	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeSystem, Token: "member-desk", Authorities: deskAuthorities}))
+	_, err := s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: desk, Password: "pw", Enabled: true, SystemRoles: []string{"member-desk"}})
+	require.NoError(t, err)
+	_, err = s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: worker, Password: "pw", Enabled: true})
+	require.NoError(t, err)
+	_, err = s.AddScopedMembership(ctx, worker, "acme", nil, nil)
+	require.NoError(t, err)
+	operator := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: desk, Authorities: deskAuthorities})
+	boss := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme",
+		Username: "boss-acme@example.com", Authorities: []string{"*"}})
+
+	// What the resolver does first: a roleless member is within the desk's authority.
+	require.NoError(t, s.CheckAdminMembership(operator, worker, "acme"))
+	promote := func() error {
+		_, err := s.SetMemberRoles(boss, worker, []string{iam.TenantAdminRoleToken})
+		return err
+	}
+	remove := func() error {
+		_, err := s.RemoveMembership(operator, worker, "acme")
+		return err
+	}
+	err = raceAtWrite(t, e.db, "iam_membership_tenant_roles:create", true, promote, remove)
+	require.ErrorContains(t, err, "which you do not hold", "the operator changed a membership it has no authority over")
+
+	id, err := e.store.IdentityByEmail(ctx, worker)
+	require.NoError(t, err)
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err, "the promoted membership was removed")
+	require.Len(t, mem.TenantRoles, 1)
+	require.Equal(t, iam.TenantAdminRoleToken, mem.TenantRoles[0].Token)
+}

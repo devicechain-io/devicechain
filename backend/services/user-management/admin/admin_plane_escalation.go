@@ -16,11 +16,16 @@ import (
 // These checks belong at the served resolver boundary: internal service callers may
 // intentionally operate without claims (for example during bootstrap).
 func (s *Service) adminHeld(ctx context.Context) (authSet, error) {
+	return adminHeldIn(ctx, s.iam)
+}
+
+// adminHeldIn is adminHeld read through st, so a write transaction can judge with it.
+func adminHeldIn(ctx context.Context, st *iam.Store) (authSet, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.Username == "" {
 		return authSet{}, auth.ErrForbidden
 	}
-	caller, err := s.iam.IdentityByEmail(ctx, claims.Username)
+	caller, err := st.IdentityByEmail(ctx, claims.Username)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return authSet{}, auth.ErrForbidden
 	}
@@ -234,6 +239,34 @@ func (s *Service) CheckAdminMembership(ctx context.Context, email, tenant string
 		return err
 	}
 	return checkAdminMembership(held, id.Email, tenant, mem)
+}
+
+// recheckAdminMembership judges, inside a membership write's transaction and under the
+// identity's membership lock, the membership that write is about to change, and any roles it
+// is about to grant. The resolver's check ran before the transaction began: a tenant
+// administrator could promote the member in between (the tenant plane takes the same lock),
+// and an operator without the authority to manage the promoted membership would then change
+// it anyway. This is the same check on the row the write actually uses.
+//
+// Only a served caller carries claims; an internal caller (bootstrap, tests of the service
+// itself) carries none and is not judged here, exactly as it is not judged at the resolver.
+func recheckAdminMembership(ctx context.Context, tx *iam.Store, email, tenant string, mem *iam.Membership, granting []iam.Role) error {
+	if _, ok := auth.ClaimsFromContext(ctx); !ok {
+		return nil
+	}
+	held, err := adminHeldIn(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := checkAdminMembership(held, email, tenant, mem); err != nil {
+		return err
+	}
+	for _, role := range granting {
+		if err := checkAdminGrant(held, role.Authorities); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func checkAdminMembership(held authSet, email, tenant string, mem *iam.Membership) error {

@@ -105,3 +105,28 @@ func exerciseDispatchDatabaseFailure(t *testing.T, api *Api, ctx context.Context
 	require.Len(t, desired.sent, 1)
 	require.Equal(t, "dev-3", desired.sent[0].device)
 }
+
+// A failed assignment insert is a race only when it is a unique-constraint conflict. Any
+// other failure stays an error even when a current row happens to be readable.
+func TestAssignmentInsertFailureIsNotReportedAsUpdateInProgress(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.availableArtifact(t, "acme", "fw-1", "1.0.0", []byte("firmware"))
+	boom := errors.New("storage unavailable")
+	armed := true
+	require.NoError(t, e.api.RDB.DB(ctx).Callback().Create().Before("gorm:create").Register("test:fail_assignment", func(tx *gorm.DB) {
+		dest, ok := tx.Statement.Dest.(*UpdateAssignment)
+		if !ok || !armed || dest.Token == "rival" {
+			return
+		}
+		armed = false
+		rival := *dest
+		rival.ID, rival.Token = 0, "rival"
+		require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Create(&rival).Error)
+		_ = tx.AddError(boom)
+	}))
+	_, err := e.api.AssignArtifact(ctx, "dev-1", "fw-1")
+	require.ErrorIs(t, err, boom)
+	var re *RefusalError
+	require.False(t, errors.As(err, &re), "a non-conflict failure must not become %v", re)
+}
