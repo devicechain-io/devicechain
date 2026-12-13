@@ -90,23 +90,6 @@ ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT fk_writer_slots_cluster_uid FOREIGN KEY (cluster_uid) REFERENCES fleet.cloud_identities(cluster_uid);
 ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT writer_slots_pkey PRIMARY KEY (cluster_uid);
-BEGIN
- EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_events
- WHERE operation_id = $1 AND type = $2 AND at = $3)', TG_TABLE_SCHEMA)
- INTO found USING NEW.id, NEW.state, NEW.last_progress_at;
-BEGIN
- IF NEW.state <> 'DISPATCHED' OR OLD.state = 'DISPATCHED' THEN
- RETURN NULL;
-BEGIN
- IF TG_OP <> 'INSERT' THEN
- RAISE EXCEPTION 'provider_instance_operation_dispatches: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
-BEGIN
- IF TG_OP <> 'INSERT' THEN
- RAISE EXCEPTION 'provider_instance_operation_events: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
-BEGIN
- IF TG_OP = 'INSERT' THEN
- EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
- INTO op_state USING NEW.operation_id;
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
 CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
@@ -115,26 +98,114 @@ CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
 BEGIN
  IF NEW.cluster_uid IS DISTINCT FROM OLD.cluster_uid THEN
  RAISE EXCEPTION 'cloud_identities.cluster_uid is immutable' USING ERRCODE = 'integrity_constraint_violation';
+ END IF;
+ IF NEW.management_mode IS DISTINCT FROM OLD.management_mode THEN
+ RAISE EXCEPTION 'cloud_identities.management_mode is immutable' USING ERRCODE = 'integrity_constraint_violation';
+ END IF;
+ IF NEW.data_class IS DISTINCT FROM OLD.data_class THEN
+ RAISE EXCEPTION 'cloud_identities.data_class is immutable' USING ERRCODE = 'integrity_constraint_violation';
+ END IF;
+ IF OLD.ownership_nonce IS NOT NULL AND NEW.ownership_nonce IS DISTINCT FROM OLD.ownership_nonce THEN
+ RAISE EXCEPTION 'cloud_identities.ownership_nonce is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
+ END IF;
+ IF OLD.cloud_resource_id IS NOT NULL AND NEW.cloud_resource_id IS DISTINCT FROM OLD.cloud_resource_id THEN
+ RAISE EXCEPTION 'cloud_identities.cloud_resource_id is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
+ END IF;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION fleet.provider_instance_operation_approvals_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  op_state text;
+ BEGIN
+ IF TG_OP = 'INSERT' THEN
+ EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
+ INTO op_state USING NEW.operation_id;
+ IF op_state IS DISTINCT FROM 'REQUESTED' THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: the operation is %, not REQUESTED', op_state
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF NEW.consumed_at IS NOT NULL THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: an approval is given unconsumed'
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF TG_OP <> 'UPDATE' THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL
+ OR (to_jsonb(NEW) - 'consumed_at') IS DISTINCT FROM (to_jsonb(OLD) - 'consumed_at') THEN
+ RAISE EXCEPTION 'provider_instance_operation_approvals: only consumption is written, once'
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END
+ $_$;
 CREATE FUNCTION fleet.provider_instance_operation_dispatches_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  op_state text;
+ BEGIN
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'provider_instance_operation_dispatches: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+ END IF;
+ EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
+ INTO op_state USING NEW.operation_id;
+ IF op_state IS DISTINCT FROM 'APPROVED' THEN
+ RAISE EXCEPTION 'provider_instance_operation_dispatches: the operation is %, not APPROVED', op_state
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END
+ $_$;
 CREATE FUNCTION fleet.provider_instance_operation_events_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  head bigint;
+ op_state text;
+ op_progress timestamptz;
+ BEGIN
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'provider_instance_operation_events: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+ END IF;
+ EXECUTE format('SELECT coalesce(max(seq), 0) FROM %I.provider_instance_operation_events WHERE instance_id = $1',
+ TG_TABLE_SCHEMA) INTO head USING NEW.instance_id;
+ IF NEW.seq <> head + 1 THEN
+ RAISE EXCEPTION 'provider_instance_operation_events: seq % does not follow %', NEW.seq, head
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ EXECUTE format('SELECT state, last_progress_at FROM %I.provider_instance_operations WHERE id = $1 AND instance_id = $2',
+ TG_TABLE_SCHEMA) INTO op_state, op_progress USING NEW.operation_id, NEW.instance_id;
+ IF op_state IS DISTINCT FROM NEW.type OR op_progress IS DISTINCT FROM NEW.at THEN
+ RAISE EXCEPTION 'provider_instance_operation_events: % at % does not match the operation (% at %)',
+ NEW.type, NEW.at, op_state, op_progress USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END
+ $_$;
 CREATE FUNCTION fleet.provider_instance_operations_dispatched() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  found boolean;
+ BEGIN
+ IF NEW.state <> 'DISPATCHED' OR OLD.state = 'DISPATCHED' THEN
+ RETURN NULL;
+ END IF;
+ EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_dispatches WHERE operation_id = $1)',
+ TG_TABLE_SCHEMA) INTO found USING NEW.id;
+ IF NOT found THEN
+ RAISE EXCEPTION 'provider_instance_operations: % was dispatched with no dispatch record', NEW.id
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NULL;
+ END
+ $_$;
 CREATE FUNCTION fleet.provider_instance_operations_guard() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -143,16 +214,56 @@ CREATE FUNCTION fleet.provider_instance_operations_guard() RETURNS trigger
  IF NEW.state <> 'REQUESTED' THEN
  RAISE EXCEPTION 'provider_instance_operations: an operation starts REQUESTED, not %', NEW.state
  USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END IF;
+ IF TG_OP <> 'UPDATE' THEN
+ RAISE EXCEPTION 'provider_instance_operations: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF NEW.id IS DISTINCT FROM OLD.id OR NEW.project_id IS DISTINCT FROM OLD.project_id
+ OR NEW.cluster_id IS DISTINCT FROM OLD.cluster_id OR NEW.instance_id IS DISTINCT FROM OLD.instance_id
+ OR NEW.action IS DISTINCT FROM OLD.action OR NEW.request IS DISTINCT FROM OLD.request
+ OR NEW.request_digest IS DISTINCT FROM OLD.request_digest
+ OR NEW.requester_issuer IS DISTINCT FROM OLD.requester_issuer
+ OR NEW.requester_subject IS DISTINCT FROM OLD.requester_subject
+ OR NEW.requester_incarnation IS DISTINCT FROM OLD.requester_incarnation
+ OR NEW.requester_sid IS DISTINCT FROM OLD.requester_sid
+ OR NEW.request_id IS DISTINCT FROM OLD.request_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+ RAISE EXCEPTION 'provider_instance_operations: the request is immutable' USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF OLD.state NOT IN ('REQUESTED','APPROVED','DISPATCHED') THEN
+ RAISE EXCEPTION 'provider_instance_operations: % is terminal', OLD.state USING ERRCODE = 'restrict_violation';
+ END IF;
+ IF (OLD.state, NEW.state) NOT IN (('REQUESTED','APPROVED'),('REQUESTED','REFUSED'),('REQUESTED','EXPIRED'),('REQUESTED','CANCELLED'),('APPROVED','DISPATCHED'),('APPROVED','EXPIRED'),('APPROVED','CANCELLED'),('DISPATCHED','SUCCEEDED'),('DISPATCHED','FAILED')) THEN
+ RAISE EXCEPTION 'provider_instance_operations: % to % is illegal', OLD.state, NEW.state
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NEW;
+ END
+ $$;
 CREATE FUNCTION fleet.provider_instance_operations_journalled() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
  DECLARE
  found boolean;
+ BEGIN
+ EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_events
+ WHERE operation_id = $1 AND type = $2 AND at = $3)', TG_TABLE_SCHEMA)
+ INTO found USING NEW.id, NEW.state, NEW.last_progress_at;
+ IF NOT found THEN
+ RAISE EXCEPTION 'provider_instance_operations: % entered % with no event', NEW.id, NEW.state
+ USING ERRCODE = 'restrict_violation';
+ END IF;
+ RETURN NULL;
+ END
+ $_$;
 CREATE FUNCTION fleet.writer_slot_transitions_append_only() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
 BEGIN
  RAISE EXCEPTION 'writer_slot_transitions is append-only' USING ERRCODE = 'integrity_constraint_violation';
+END
+$$;
 CREATE INDEX idx_audit_tenant_time ON fleet.audit_events USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX ix_cloud_identities_onboarding_id ON fleet.cloud_identities USING btree (onboarding_id);
 CREATE INDEX ix_cloud_operations_unsettled ON fleet.cloud_operations USING btree (cluster_uid) WHERE (NOT ((status = 'DONE'::text) AND ((error_code IS NULL) OR COALESCE((resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])), false))));
@@ -524,114 +635,3 @@ CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.clou
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);
-END
- $$;
-END
- $_$;
-END
- $_$;
-END
- $_$;
-END
- $_$;
-END
- $_$;
-END
-$$;
-END
-$$;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-END IF;
-EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.provider_instance_operation_dispatches WHERE operation_id = $1)',
- TG_TABLE_SCHEMA) INTO found USING NEW.id;
-EXECUTE format('SELECT coalesce(max(seq), 0) FROM %I.provider_instance_operation_events WHERE instance_id = $1',
- TG_TABLE_SCHEMA) INTO head USING NEW.instance_id;
-EXECUTE format('SELECT state FROM %I.provider_instance_operations WHERE id = $1 FOR SHARE', TG_TABLE_SCHEMA)
- INTO op_state USING NEW.operation_id;
-EXECUTE format('SELECT state, last_progress_at FROM %I.provider_instance_operations WHERE id = $1 AND instance_id = $2',
- TG_TABLE_SCHEMA) INTO op_state, op_progress USING NEW.operation_id, NEW.instance_id;
-IF (OLD.state, NEW.state) NOT IN (('REQUESTED','APPROVED'),('REQUESTED','REFUSED'),('REQUESTED','EXPIRED'),('REQUESTED','CANCELLED'),('APPROVED','DISPATCHED'),('APPROVED','EXPIRED'),('APPROVED','CANCELLED'),('DISPATCHED','SUCCEEDED'),('DISPATCHED','FAILED')) THEN
- RAISE EXCEPTION 'provider_instance_operations: % to % is illegal', OLD.state, NEW.state
- USING ERRCODE = 'restrict_violation';
-IF NEW.consumed_at IS NOT NULL THEN
- RAISE EXCEPTION 'provider_instance_operation_approvals: an approval is given unconsumed'
- USING ERRCODE = 'restrict_violation';
-IF NEW.data_class IS DISTINCT FROM OLD.data_class THEN
- RAISE EXCEPTION 'cloud_identities.data_class is immutable' USING ERRCODE = 'integrity_constraint_violation';
-IF NEW.id IS DISTINCT FROM OLD.id OR NEW.project_id IS DISTINCT FROM OLD.project_id
- OR NEW.cluster_id IS DISTINCT FROM OLD.cluster_id OR NEW.instance_id IS DISTINCT FROM OLD.instance_id
- OR NEW.action IS DISTINCT FROM OLD.action OR NEW.request IS DISTINCT FROM OLD.request
- OR NEW.request_digest IS DISTINCT FROM OLD.request_digest
- OR NEW.requester_issuer IS DISTINCT FROM OLD.requester_issuer
- OR NEW.requester_subject IS DISTINCT FROM OLD.requester_subject
- OR NEW.requester_incarnation IS DISTINCT FROM OLD.requester_incarnation
- OR NEW.requester_sid IS DISTINCT FROM OLD.requester_sid
- OR NEW.request_id IS DISTINCT FROM OLD.request_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
- RAISE EXCEPTION 'provider_instance_operations: the request is immutable' USING ERRCODE = 'restrict_violation';
-IF NEW.management_mode IS DISTINCT FROM OLD.management_mode THEN
- RAISE EXCEPTION 'cloud_identities.management_mode is immutable' USING ERRCODE = 'integrity_constraint_violation';
-IF NEW.seq <> head + 1 THEN
- RAISE EXCEPTION 'provider_instance_operation_events: seq % does not follow %', NEW.seq, head
- USING ERRCODE = 'restrict_violation';
-IF NOT found THEN
- RAISE EXCEPTION 'provider_instance_operations: % entered % with no event', NEW.id, NEW.state
- USING ERRCODE = 'restrict_violation';
-IF NOT found THEN
- RAISE EXCEPTION 'provider_instance_operations: % was dispatched with no dispatch record', NEW.id
- USING ERRCODE = 'restrict_violation';
-IF OLD.cloud_resource_id IS NOT NULL AND NEW.cloud_resource_id IS DISTINCT FROM OLD.cloud_resource_id THEN
- RAISE EXCEPTION 'cloud_identities.cloud_resource_id is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
-IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL
- OR (to_jsonb(NEW) - 'consumed_at') IS DISTINCT FROM (to_jsonb(OLD) - 'consumed_at') THEN
- RAISE EXCEPTION 'provider_instance_operation_approvals: only consumption is written, once'
- USING ERRCODE = 'restrict_violation';
-IF OLD.ownership_nonce IS NOT NULL AND NEW.ownership_nonce IS DISTINCT FROM OLD.ownership_nonce THEN
- RAISE EXCEPTION 'cloud_identities.ownership_nonce is immutable once set' USING ERRCODE = 'integrity_constraint_violation';
-IF OLD.state NOT IN ('REQUESTED','APPROVED','DISPATCHED') THEN
- RAISE EXCEPTION 'provider_instance_operations: % is terminal', OLD.state USING ERRCODE = 'restrict_violation';
-IF TG_OP <> 'UPDATE' THEN
- RAISE EXCEPTION 'provider_instance_operation_approvals: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
-IF TG_OP <> 'UPDATE' THEN
- RAISE EXCEPTION 'provider_instance_operations: % is not permitted', TG_OP USING ERRCODE = 'restrict_violation';
-IF op_state IS DISTINCT FROM 'APPROVED' THEN
- RAISE EXCEPTION 'provider_instance_operation_dispatches: the operation is %, not APPROVED', op_state
- USING ERRCODE = 'restrict_violation';
-IF op_state IS DISTINCT FROM 'REQUESTED' THEN
- RAISE EXCEPTION 'provider_instance_operation_approvals: the operation is %, not REQUESTED', op_state
- USING ERRCODE = 'restrict_violation';
-IF op_state IS DISTINCT FROM NEW.type OR op_progress IS DISTINCT FROM NEW.at THEN
- RAISE EXCEPTION 'provider_instance_operation_events: % at % does not match the operation (% at %)',
- NEW.type, NEW.at, op_state, op_progress USING ERRCODE = 'restrict_violation';
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NEW;
-RETURN NULL;
-RETURN NULL;
-op_progress timestamptz;
-op_state text;
