@@ -109,6 +109,9 @@ type staticMembershipChange struct {
 // transaction. The caller must hold the device lock (K_dev, checked) and must
 // roll back on error. A standing erasure fence refuses even a no-op.
 // Keep this dormant until all group deleters participate in the fence.
+// Lock order: the group fence (K_grp) is taken here, and group deletion holds it
+// before it takes the device's family lock (K_fam), so a caller must not already
+// hold K_fam when it calls this.
 func setStaticDeviceMembershipOnTx(tx *gorm.DB, groupToken string, deviceID uint, present bool) (staticMembershipChange, error) {
 	var change staticMembershipChange
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
@@ -143,7 +146,21 @@ func setStaticDeviceMembershipOnTx(tx *gorm.DB, groupToken string, deviceID uint
 	if err := tx.Select("id", "token").Where("id = ?", deviceID).Take(&device).Error; err != nil {
 		return change, err
 	}
-	rt, err := ensureMembershipTypeOnDB(tx)
+	var rt *EntityRelationshipType
+	var err error
+	if present {
+		rt, err = ensureMembershipTypeOnDB(tx)
+	} else {
+		// Removal never creates the reserved type: with none, no member edge exists.
+		var found []*EntityRelationshipType
+		if err = rdb.FindByKeys(tx, &found, "token", []string{MembershipRelationshipType}); err == nil && len(found) == 0 {
+			change.beforeGeneration, err = staticDeviceMembershipGeneration(tx, group.ID, device.ID)
+			change.afterGeneration = change.beforeGeneration
+			return change, err
+		} else if err == nil {
+			rt = found[0]
+		}
+	}
 	if err != nil {
 		return change, err
 	}

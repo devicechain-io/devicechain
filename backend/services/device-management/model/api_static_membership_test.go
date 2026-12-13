@@ -217,6 +217,8 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	var keys, want []int64
 	denied := errors.New("group fence unavailable")
 	refuse, stale := false, false
+	discovery := false         // removal reads the edge endpoints, unlocked, to learn which groups to fence
+	var swap func(tx *gorm.DB) // runs while the group fence is being waited on
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:group-lock", func(tx *gorm.DB) {
 		if tx.Statement.SQL.String() == "SELECT 1" {
 			return // the device lock, already stubbed
@@ -230,12 +232,20 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 			// Simulate the endpoint vanishing during the advisory wait.
 			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Delete(&EntityGroup{}, g1.ID).Error)
 		}
+		if swap != nil {
+			fn := swap
+			swap = nil
+			fn(tx.Session(&gorm.Session{NewDB: true}))
+		}
 		tx.Statement.SQL.Reset()
 		tx.Statement.SQL.WriteString("SELECT 1")
 		tx.Statement.Vars = nil
 	}))
 	check := func(tx *gorm.DB) {
-		if tx.Statement.Table == "static_membership_generations" || (refuse && tx.Statement.Table == "entity_relationships") {
+		if discovery && tx.Statement.Table == "entity_relationships" {
+			return
+		}
+		if tx.Statement.Table == "static_membership_generations" || (refuse && !discovery && tx.Statement.Table == "entity_relationships") {
 			require.Equal(t, want, keys, "all group locks must precede the protected work")
 			require.False(t, refuse, "continued after lock refusal")
 		}
@@ -277,6 +287,68 @@ func TestStaticMembershipGroupFence(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, want, keys)
+
+	// An edge may name the group at its TARGET end: a device-sourced create must
+	// take the same fence and recheck the group, not only the group-sourced one.
+	_, err = api.CreateEntityRelationshipType(ctx, &EntityRelationshipTypeCreateRequest{Token: "watches"})
+	require.NoError(t, err)
+	watch := func(token string) *EntityRelationshipCreateRequest {
+		return &EntityRelationshipCreateRequest{Token: token, SourceType: "device", Source: "pump",
+			TargetType: "group", Target: g1.Token, RelationshipType: "watches"}
+	}
+	want = []int64{groupKey(g1.ID)}
+	keys = nil
+	refuse, discovery = true, true // the create's own pre-fence reads are not the protected work
+	_, err = api.CreateEntityRelationship(ctx, watch("dev-src"))
+	require.ErrorIs(t, err, denied)
+	require.Equal(t, want, keys)
+	var n int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&EntityRelationship{}).Where("token = ?", "dev-src").Count(&n).Error)
+	require.Zero(t, n, "a refused fence must leave no edge")
+	refuse, discovery, stale = false, false, true
+	keys = nil
+	_, err = api.CreateEntityRelationship(ctx, watch("dev-src"))
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Equal(t, want, keys)
+	stale = false
+	keys = nil
+	_, err = api.CreateEntityRelationship(ctx, watch("dev-src"))
+	require.NoError(t, err)
+	require.Equal(t, want, keys)
+
+	// The single-edge removal is the same fenced path, not a bare delete.
+	keys = nil
+	refuse, discovery = true, true
+	_, err = api.RemoveEntityRelationship(ctx, "dev-src")
+	require.ErrorIs(t, err, denied)
+	require.Equal(t, want, keys)
+	refuse, discovery = false, false
+	keys = nil
+	ok, err = api.RemoveEntityRelationship(ctx, "dev-src")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, want, keys)
+
+	// A token freed and reused for an edge to another group while the removal waits
+	// on the fence must not be removed: the removal is pinned to the edge it found.
+	_, err = api.CreateEntityRelationship(ctx, watch("reused"))
+	require.NoError(t, err)
+	swap = func(tx *gorm.DB) {
+		var old EntityRelationship
+		require.NoError(t, tx.Unscoped().Where("token = ?", "reused").Take(&old).Error)
+		require.NoError(t, tx.Unscoped().Delete(&EntityRelationship{}, old.ID).Error)
+		repl := old
+		repl.ID, repl.TargetId = 0, g2.ID
+		require.NoError(t, tx.Create(&repl).Error)
+	}
+	keys = nil
+	ok, err = api.RemoveEntityRelationship(ctx, "reused")
+	require.NoError(t, err)
+	require.False(t, ok, "the edge that was found is gone; nothing else is removed")
+	var survivors []EntityRelationship
+	require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "reused").Find(&survivors).Error)
+	require.Len(t, survivors, 1, "the reused token's new edge must survive")
+	require.Equal(t, g2.ID, survivors[0].TargetId)
 }
 
 // The primitive verifies the device lock itself rather than trusting its caller:
@@ -336,5 +408,22 @@ func TestStaticDeviceMembershipFenceRefusesNoOp(t *testing.T) {
 	}{{in.Token, true}, {out.Token, false}} {
 		_, err := setTestMembership(api, ctx, tc.group, d, tc.present)
 		require.ErrorIs(t, err, rdb.ErrTenantPurged, "group %s present=%v", tc.group, tc.present)
+	}
+}
+
+// Removing a member that is not one is already satisfied and writes nothing, so a
+// tenant that has never used membership must not gain the reserved type from it.
+func TestStaticDeviceMembershipAbsentRemovalWritesNothing(t *testing.T) {
+	api, ctx := newGroupMemberTestApi(t)
+	d := seedDeviceWithClimate(t, api, ctx, "pump", "")
+	g, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "north", MemberType: "device"})
+	require.NoError(t, err)
+	got, err := setTestMembership(api, ctx, g.Token, d, false)
+	require.NoError(t, err)
+	require.Equal(t, staticMembershipChange{}, got)
+	for _, model := range []any{&EntityRelationshipType{}, &EntityRelationship{}, &StaticMembershipGeneration{}} {
+		var n int64
+		require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(model).Count(&n).Error)
+		require.Zero(t, n, "a no-op removal wrote %T", model)
 	}
 }
