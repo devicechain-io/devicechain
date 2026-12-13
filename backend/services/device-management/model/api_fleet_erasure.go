@@ -7,10 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,6 +21,10 @@ const fleetMaintenanceChunk = 10000
 
 // A variable so tests can cross a foreground erasure chunk boundary with two lines.
 var fleetErasureChunk = fleetMaintenanceChunk
+
+// fleetErasureNoteBatch bounds the resolution notes one statement binds. A variable only so a test
+// can cross a batch boundary with a handful of notes.
+var fleetErasureNoteBatch = rdb.MaxLookupKeys
 
 // fleetErasureRepairWindow is how many of one tenant's lines one repair pass reads. A variable only
 // so a test can walk a window through a handful of lines.
@@ -170,21 +176,27 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 // a later chunk's lower IDs after an earlier chunk's higher ones while an erasure whose lines fit
 // one chunk takes them in ID order: a cycle (40P01). Locking them all here, after every line and
 // counter lock, keeps the order lines, counters, events that retention uses too.
+//
+// The notes are bound in batches of fleetErasureNoteBatch because a device can hold more distinct
+// retained resolutions than one statement can bind (Postgres allows 65,535 parameters). The IDs
+// are sorted first and the batches taken in ascending order, so the pass as a whole still locks
+// in event-ID order, the same order a single statement would have used.
 func redactFleetResolutionNotesOnTx(tx *gorm.DB, notes []int64, now time.Time, counts fleetRowCounts) error {
-	if len(notes) == 0 {
-		return nil
+	notes = slices.Clone(notes)
+	slices.Sort(notes)
+	for batch := range slices.Chunk(notes, fleetErasureNoteBatch) {
+		var locked []FleetOperationEvent
+		if err := tx.Select("id").Where("id IN ? AND kind = 'RESOLUTION'", batch).
+			Scopes(fleetEventLockOrder).Find(&locked).Error; err != nil {
+			return err
+		}
+		res := tx.Model(&FleetOperationEvent{}).Where("id IN ? AND kind = 'RESOLUTION'", batch).
+			Updates(map[string]any{"note": "", "note_redacted_at": now})
+		if res.Error != nil {
+			return res.Error
+		}
+		counts.add("events", res.RowsAffected)
 	}
-	var locked []FleetOperationEvent
-	if err := tx.Select("id").Where("id IN ? AND kind = 'RESOLUTION'", notes).
-		Scopes(fleetEventLockOrder).Find(&locked).Error; err != nil {
-		return err
-	}
-	res := tx.Model(&FleetOperationEvent{}).Where("id IN ? AND kind = 'RESOLUTION'", notes).
-		Updates(map[string]any{"note": "", "note_redacted_at": now})
-	if res.Error != nil {
-		return res.Error
-	}
-	counts.add("events", res.RowsAffected)
 	return nil
 }
 
