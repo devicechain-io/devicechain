@@ -30,22 +30,22 @@ func issueTestToken(_, _, uid string) (auth.IssuedToken, error) {
 }
 
 func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
-	// A probe carries only the writer's identity. A full read carries that same
-	// identity and evidence from the store.
+	// A probe and a full read must attest to the same writer capabilities.
 	peer := queryFunc(func(_ context.Context, url, tenant, _ string, vars map[string]any, out any) error {
 		if strings.Contains(url, "127.0.0.2") {
 			return &svcclient.GraphQLError{Messages: []string{`Cannot query field "controlAdmissionReadinessEvidence" on type "Query".`}}
 		}
-		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: url, Paths: []string{}}
+		evidence := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: url, Paths: []string{},
+			WriterProtocol: controljournal.WriterProtocol, CanEnforce: true,
+			Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
 		if vars["probe"] != true {
 			if strings.Contains(url, "127.0.0.5") {
 				return context.DeadlineExceeded
 			}
-			evidence = controljournal.ReadinessEvidence{
-				Tenant: tenant, WriterUID: url, Guard: controljournal.GuardDormant, PolicyRevision: "1", Floor: "shared",
-				FloorCurrent: true, VerdictsCurrent: true, Paths: []string{controljournal.SharedAttribute, controljournal.BulkAttribute,
-					string(controljournal.StageCommandEnqueue), string(controljournal.StageCommandDispatch), string(controljournal.StageCampaignFiring)},
-			}
+			evidence.Guard, evidence.PolicyRevision, evidence.Floor = controljournal.GuardDormant, "1", "shared"
+			evidence.FloorCurrent, evidence.VerdictsCurrent = true, true
+			evidence.Paths = []string{controljournal.SharedAttribute, controljournal.BulkAttribute,
+				string(controljournal.StageCommandEnqueue), string(controljournal.StageCommandDispatch), string(controljournal.StageCampaignFiring)}
 			if strings.Contains(url, "127.0.0.6") {
 				evidence.WriterUID = "different writer after probe"
 			}
@@ -95,6 +95,76 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "WRITER_UNVERIFIED", Subject: "dm-reused-ip"}}, want...)
 		}
 		require.Equal(t, want, check(t.Context(), "acme", "1"))
+	}
+}
+
+func TestEveryWriterMustProveCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		plant, code string
+	}{
+		{"v1.16", "LIVE_OLD_WRITER"},
+		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED"},
+		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE"},
+		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED"},
+		{"changed capabilities", "WRITER_UNVERIFIED"},
+		{"wrong tenant", "WRITER_UNVERIFIED"},
+	} {
+		t.Run(tc.plant, func(t *testing.T) {
+			writers := []Writer{{Name: "first", IP: "127.0.0.1", UID: "a", ExpectedArea: true},
+				{Name: "second", IP: "127.0.0.2", UID: "b", ExpectedArea: true}}
+			peer := queryFunc(func(_ context.Context, url, tenant, query string, vars map[string]any, out any) error {
+				for _, field := range []string{"writerProtocol", "canEnforce", "transports"} {
+					require.Contains(t, query, field)
+				}
+				e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: "a", WriterProtocol: 1,
+					CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "sparkplug", "lpwan", "http_pull"}}
+				if strings.Contains(url, writers[1].IP) {
+					e.WriterUID = "b"
+					switch tc.plant {
+					case "v1.16":
+						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
+					case "unknown protocol":
+						e.WriterProtocol++
+					case "shadow only":
+						e.CanEnforce = false
+					case "missing pull":
+						e.Transports = e.Transports[:4]
+					case "wrong tenant":
+						e.Tenant = "other"
+					}
+				} else if tc.plant == "changed capabilities" && vars["probe"] == false {
+					e.CanEnforce = false
+				}
+				data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
+				require.NoError(t, err)
+				return json.Unmarshal(data, out)
+			})
+			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.CommandDelivery,
+				config.ServiceEndpoint{Port: 8080}, writers)
+			want, subject := "a", "second"
+			if tc.plant == "changed capabilities" {
+				want, subject = "b", "first"
+			}
+			require.NotNil(t, full)
+			require.Equal(t, want, full.WriterUID)
+			require.Equal(t, []controljournal.ReadinessBlocker{{Area: controljournal.CommandDelivery, Code: tc.code, Subject: subject}}, blockers)
+		})
+	}
+}
+
+func TestInventoryRejectsIncompleteLastPage(t *testing.T) {
+	for _, last := range []string{`{}`, `{"metadata":{"remainingItemCount":1},"items":[]}`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("continue") == "" {
+				_, _ = w.Write([]byte(`{"metadata":{"continue":"next"},"items":[{}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(last))
+		}))
+		t.Cleanup(server.Close)
+		pods, err := listPods(t.Context(), server.Client(), server.URL, "token")
+		require.Error(t, err)
+		require.Nil(t, pods)
 	}
 }
 

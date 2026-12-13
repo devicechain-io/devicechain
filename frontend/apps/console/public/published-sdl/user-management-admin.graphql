@@ -1920,6 +1920,10 @@ type TenantControlAdmissionReadiness {
     effectiveMode: String!
     """True when every readiness prerequisite is satisfied."""
     ready: Boolean!
+    """Whether all prerequisites were verified. Like ready, this is advisory only."""
+    prepared: Boolean!
+    """Whether enforcement is active for the tenant. Always false in this preview."""
+    active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!
 }

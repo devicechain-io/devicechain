@@ -20,7 +20,15 @@ type ControlAdmissionReadinessResolver struct {
 
 func (r *ControlAdmissionReadinessResolver) Tenant() string        { return r.tenant }
 func (r *ControlAdmissionReadinessResolver) EffectiveMode() string { return r.mode }
-func (r *ControlAdmissionReadinessResolver) Ready() bool           { return len(r.blockers) == 0 }
+func (r *ControlAdmissionReadinessResolver) Ready() bool           { return r.Prepared() }
+func (r *ControlAdmissionReadinessResolver) Prepared() bool {
+	return r.blockers != nil && len(r.blockers) == 0
+}
+
+// No verified activation is served in this build. Even a clean census is
+// advisory and cannot establish a committed, acknowledged epoch.
+func (r *ControlAdmissionReadinessResolver) Active() bool { return false }
+
 func (r *ControlAdmissionReadinessResolver) Blockers() []*ControlAdmissionBlockerResolver {
 	result := make([]*ControlAdmissionBlockerResolver, 0, len(r.blockers))
 	for _, blocker := range r.blockers {

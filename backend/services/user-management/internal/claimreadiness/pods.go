@@ -118,12 +118,16 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 			return nil, err
 		}
 		var page struct {
-			Metadata struct{ Continue string }
-			Items    []pod
+			Metadata struct {
+				Continue           string
+				RemainingItemCount int64
+			}
+			Items []pod
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&page)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || err != nil {
+		if resp.StatusCode != http.StatusOK || err != nil || page.Items == nil ||
+			(page.Metadata.Continue == "" && page.Metadata.RemainingItemCount != 0) {
 			return nil, errors.New("could not list claim writer pods")
 		}
 		pods = append(pods, page.Items...)
