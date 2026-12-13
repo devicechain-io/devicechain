@@ -77,6 +77,11 @@ func (s *Store) advanceActivation(ctx context.Context, req activationRequest) (a
 		return progress, ErrOutsideSnapshot
 	}
 	db := s.sys(ctx)
+	// A nested GORM transaction uses a savepoint and inherits the outer
+	// snapshot, ignoring the READ COMMITTED option below.
+	if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		return progress, errActivationFenced
+	}
 	var opts *sql.TxOptions
 	if db.Dialector.Name() == "postgres" {
 		// Keep the tenant-first lock order of policy writers. At REPEATABLE READ

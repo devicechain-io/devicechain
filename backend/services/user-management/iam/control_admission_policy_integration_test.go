@@ -99,7 +99,8 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	checkActivationWaitsForInstanceWriter(t, s, req)
 }
 
-func TestFinalAckWaitsForInstanceWriterOnPostgres(t *testing.T) {
+func finalAckFixture(t *testing.T) (*Store, activationRequest) {
+	t.Helper()
 	s := newPlacementPostgres(t)
 	ctx := t.Context()
 	tier := seedTier(t, s, "it-tier")
@@ -117,6 +118,34 @@ func TestFinalAckWaitsForInstanceWriterOnPostgres(t *testing.T) {
 		req.Epoch = p.Epoch
 	}
 	req.Step = controljournal.CommandDelivery
+	return s, req
+}
+
+func TestFinalAckRejectsOuterTransactionOnPostgres(t *testing.T) {
+	s, req := finalAckFixture(t)
+	ctx := t.Context()
+	require.NoError(t, s.InTransaction(ctx, func(tx *Store) error {
+		require.NoError(t, tx.sys(ctx).Exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").Error)
+		// Freeze the outer snapshot, then let an old pod supersede the revision
+		// on another connection before the coordinator takes its SHARE lock.
+		_, err := tx.TenantByToken(ctx, req.Tenant)
+		require.NoError(t, err)
+		_, err = s.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "first default")
+		require.NoError(t, err)
+		p, err := tx.advanceActivation(ctx, req)
+		require.ErrorIs(t, err, errActivationFenced)
+		require.Zero(t, p)
+		return nil
+	}))
+	var receipts int64
+	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).
+		Where("tenant_id = ? AND step = ?", req.Tenant, req.Step).Count(&receipts).Error)
+	require.Zero(t, receipts)
+}
+
+func TestFinalAckWaitsForInstanceWriterOnPostgres(t *testing.T) {
+	s, req := finalAckFixture(t)
+	ctx := t.Context()
 	checkActivationWaitsForInstanceWriter(t, s, req)
 	var receipts int64
 	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).

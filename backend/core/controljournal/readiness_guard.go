@@ -80,8 +80,8 @@ SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
   EXISTS (SELECT 1 FROM epoch) AS epoch_present,
   EXISTS (SELECT 1 FROM epoch WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) AS epoch_correct,
   (SELECT count(*) FROM prepared) = 2 AS prepared_present,
-  (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND attnotnull AND NOT atthasdef) = 2
-    AS prepared_correct,
+  (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND attnotnull
+    AND NOT atthasdef AND attidentity = '') = 2 AS prepared_correct,
   EXISTS (SELECT 1 FROM stage_table s
     JOIN pg_catalog.pg_attribute a ON a.attrelid = s.oid
     JOIN pg_catalog.pg_constraint k ON k.conrelid = s.oid

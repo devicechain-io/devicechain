@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,6 +236,27 @@ func TestReadinessEvidencePreservesScopedRefusal(t *testing.T) {
 	ctx := core.WithTenant(auth.WithClaims(t.Context(), claims), "acme")
 	_, err := AuthorizeReadinessEvidence(ctx, DeviceManagement)
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+}
+
+// Exercise the prepared-column predicate without a PostgreSQL server. Identity
+// columns have no default expression, so atthasdef is false in all three cases.
+func TestPreparedStampsRequireExplicitValues(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &Row{})
+	dry := db.Session(&gorm.Session{DryRun: true, Initialized: true})
+	_, err := readGuard(dry, GuardContract{})
+	require.ErrorIs(t, err, gorm.ErrDryRunModeUnsupported)
+	_, predicate, ok := strings.Cut(dry.Statement.SQL.String(), "FROM prepared WHERE ")
+	require.True(t, ok)
+	predicate, _, ok = strings.Cut(predicate, ") = 2")
+	require.True(t, ok)
+	predicate = strings.ReplaceAll(predicate, "::regtype", "")
+	for _, identity := range []string{"", "a", "d"} {
+		var correct bool
+		require.NoError(t, db.Raw("SELECT "+predicate+
+			" FROM (SELECT 'bigint' AS atttypid, true AS attnotnull, false AS atthasdef, ? AS attidentity)", identity).
+			Row().Scan(&correct))
+		require.Equal(t, identity == "", correct, "attidentity = %q", identity)
+	}
 }
 
 func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
