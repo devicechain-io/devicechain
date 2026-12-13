@@ -515,6 +515,24 @@ func TestAcknowledgedDownlinkSurvivesPublishFailureAndInterveningSweep(t *testin
 	require.Zero(t, r.pend.size())
 }
 
+func TestRecordedAcknowledgementWinsOverLaterNegativeReport(t *testing.T) {
+	for _, kind := range []string{"ack", "failed"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newAckRig(t)
+			r.seed(t, nil)
+			r.resp.fail = errors.New("broker down")
+			require.False(t, r.deliver(t, report("ack", true), 1).acked)
+
+			r.resp.fail = nil
+			r.now = r.now.Add(SettleLease + time.Second)
+			require.True(t, r.deliver(t, report(kind, false), 1).acked)
+			require.Len(t, r.resp.envs, 1)
+			require.True(t, r.resp.envs[0].Success)
+			require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":7}`, *r.resp.envs[0].Payload)
+		})
+	}
+}
+
 func TestAStoreFaultLeavesTheReportUnacked(t *testing.T) {
 	r := newAckRig(t)
 	r.seed(t, nil)

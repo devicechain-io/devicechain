@@ -681,17 +681,40 @@ func (api *Api) DeleteConnector(ctx context.Context, token string) (bool, error)
 	// Match both identity and token: a rename may have freed the token for reuse.
 	// Delete the parent first so we wait for any publisher holding its row lock
 	// before removing snapshots, including the one that publisher just committed.
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	var deleted bool
+	remove := func(tx *gorm.DB) error {
 		res := tx.Unscoped().Where("id = ? AND token = ?", connectorID, token).Delete(&Connector{})
 		if res.Error != nil {
 			return res.Error
 		}
-		if res.RowsAffected != 1 {
+		deleted = res.RowsAffected == 1
+		if !deleted {
+			if res.RowsAffected != 0 {
+				return ErrConflict
+			}
+			// Another delete is a no-op only if neither the original connector
+			// nor a new owner of its token remains in this tenant.
+			var remaining int64
+			if err := tx.Model(&Connector{}).Where("id = ? OR token = ?", connectorID, token).Count(&remaining).Error; err != nil {
+				return err
+			}
+			if remaining == 0 {
+				return nil
+			}
 			return ErrConflict
 		}
 		return tx.Unscoped().Where("connector_id = ?", connectorID).Delete(&ConnectorVersion{}).Error
-	})
-	if err != nil {
+	}
+	// v1.16 deletes versions first. If PostgreSQL aborts us during overlap,
+	// retry the whole transaction once, still bound to the original identity.
+	err = api.RDB.DB(ctx).Transaction(remove)
+	if rdb.IsTransactionConflict(err) {
+		err = api.RDB.DB(ctx).Transaction(remove)
+		if rdb.IsTransactionConflict(err) {
+			return false, ErrConflict
+		}
+	}
+	if err != nil || !deleted {
 		return false, err
 	}
 
