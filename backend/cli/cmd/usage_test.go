@@ -24,6 +24,13 @@ import (
 const usageLoginPath = "/api/user-management/graphql"
 const usageRegistryPath = "/api/user-management/admin/graphql"
 const usageEventsPath = "/api/event-management/admin/graphql"
+const usageAIPath = "/api/ai-inference/admin/graphql"
+const usageConnectorsPath = "/api/outbound-connectors/admin/graphql"
+
+const usageAdmissionSDL = `
+type Query { %s(tenant: String!, from: String!, to: String!): [AdmissionDay!]! }
+type AdmissionDay { tenant: String!, day: String!, count: Float!, quality: String! }
+`
 
 // Only expose the v1.14 fields used by the export. The two disjoint schemas
 // also exercise negotiation on each admin URL.
@@ -51,6 +58,7 @@ type usageHTTPFixture struct {
 	mu     sync.Mutex
 	calls  []string
 	refuse string
+	legacy string
 	wantTo string
 }
 
@@ -68,7 +76,19 @@ func (f *usageHTTPFixture) start(t *testing.T) string {
 		}
 		if r.Method == http.MethodOptions {
 			f.calls = append(f.calls, "OPTIONS "+r.URL.Path)
-			sdl := map[string]string{usageRegistryPath: usageRegistrySDL, usageEventsPath: usageEventsSDL}[r.URL.Path]
+			sdl := map[string]string{
+				usageRegistryPath:   usageRegistrySDL,
+				usageEventsPath:     usageEventsSDL,
+				usageAIPath:         fmt.Sprintf(usageAdmissionSDL, "tenantInferenceUsage"),
+				usageConnectorsPath: fmt.Sprintf(usageAdmissionSDL, "tenantConnectorUsage"),
+			}[r.URL.Path]
+			if f.legacy == r.URL.Path {
+				if r.URL.Path == usageConnectorsPath {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				sdl = "type Query { aiProviders: [String!]! }"
+			}
 			if sdl == "" {
 				t.Errorf("unexpected discovery request %s", r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
@@ -107,6 +127,25 @@ func (f *usageHTTPFixture) start(t *testing.T) string {
 				return
 			}
 			fmt.Fprint(w, usageRegistryData)
+		case usageAIPath, usageConnectorsPath:
+			f.calls = append(f.calls, r.URL.Path)
+			if f.legacy == r.URL.Path {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			field, count := "tenantInferenceUsage", 0
+			if r.URL.Path == usageConnectorsPath {
+				field, count = "tenantConnectorUsage", 6
+			}
+			if op.Variables["tenant"] != "alpha" || op.Variables["from"] != "2024-01-01" || op.Variables["to"] != f.wantTo ||
+				!strings.Contains(op.Query, field+"(tenant: $tenant, from: $from, to: $to)") {
+				t.Errorf("unexpected admissions operation: %+v", op)
+			}
+			fmt.Fprintf(w, `{"data":{%q:[{"tenant":"alpha","day":"2024-01-01","count":%d,"quality":"LOWER_BOUND"}]}`, field, count)
+			if f.refuse == r.URL.Path {
+				fmt.Fprint(w, `,"errors":[{"message":"forbidden"}]`)
+			}
+			fmt.Fprint(w, "}")
 		case usageEventsPath:
 			tenant := op.Variables["tenant"]
 			f.calls = append(f.calls, "usage "+tenant)
@@ -191,6 +230,9 @@ func TestUsageExportValidatesBeforeSignIn(t *testing.T) {
 		{"no positional args", []string{"--from", "2024-01-01", "--to", "2024-01-01", "alpha"}, "unknown command"},
 		{"empty explicit token", []string{"--from", "2024-01-01", "--to", "2024-01-01", "--tenant="}, "non-empty token"},
 		{"unknown format", []string{"--from", "2024-01-01", "--to", "2024-01-01", "--format", "yaml"}, "--format"},
+		{"empty dimension", []string{"--from", "2024-01-01", "--to", "2024-01-01", "--include-admissions="}, "--include-admissions"},
+		{"unknown dimension", []string{"--from", "2024-01-01", "--to", "2024-01-01", "--include-admissions=ai,other"}, "--include-admissions"},
+		{"duplicate dimension", []string{"--from", "2024-01-01", "--to", "2024-01-01", "--include-admissions=ai,ai"}, "--include-admissions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, status := executeUsage(t, server, tc.args...)
@@ -200,6 +242,62 @@ func TestUsageExportValidatesBeforeSignIn(t *testing.T) {
 		})
 	}
 	f.assertCalls(t)
+}
+
+func TestUsageExportOnlyContactsSelectedServices(t *testing.T) {
+	for _, tc := range []struct {
+		selection, header, values string
+		paths                     []string
+	}{
+		{"ai", "aiAdmissions,aiQuality", "0,LOWER_BOUND", []string{usageAIPath}},
+		{"connectors", "connectorAdmissions,connectorQuality", "6,LOWER_BOUND", []string{usageConnectorsPath}},
+		{"connectors,ai", "aiAdmissions,aiQuality,connectorAdmissions,connectorQuality", "0,LOWER_BOUND,6,LOWER_BOUND", []string{usageAIPath, usageConnectorsPath}},
+	} {
+		t.Run(tc.selection, func(t *testing.T) {
+			f := usageHTTPFixture{wantTo: "2024-01-01"}
+			out, stderr, status := executeUsage(t, f.start(t), "--tenant", "alpha", "--from", f.wantTo, "--to", f.wantTo, "--include-admissions", tc.selection)
+			want := "tenant,tier,day,eventsIngested,devicesActive,devicesPeak,devicesAvg,complete," + tc.header + "\n" +
+				"alpha,partner,2024-01-01,4294967297,2,1,0.5,true," + tc.values + "\n"
+			if status != 0 || stderr != "" || out != want {
+				t.Fatalf("exit %d, stderr %q, got %q, want %q", status, stderr, out, want)
+			}
+			calls := []string{"login", "verify MFA", "OPTIONS " + usageRegistryPath, "registry", "OPTIONS " + usageEventsPath, "usage alpha"}
+			for _, path := range tc.paths {
+				calls = append(calls, "OPTIONS "+path, path)
+			}
+			f.assertCalls(t, append(calls, "registry")...)
+		})
+	}
+}
+
+func TestUsageExportUnavailableAdmissionsLeaveNoExport(t *testing.T) {
+	for _, tc := range []struct{ name, legacy, refuse, want string }{
+		{"old AI schema", usageAIPath, "", "AI admissions"},
+		{"missing connector endpoint", usageConnectorsPath, "", "connector admissions"},
+		{"AI refused", "", usageAIPath, "AI admissions"},
+		{"connectors refused", "", usageConnectorsPath, "connector admissions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "usage.json")
+			if err := os.WriteFile(path, []byte("previous"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, output := range []string{"-", path} {
+				f := usageHTTPFixture{wantTo: "2024-01-01", legacy: tc.legacy, refuse: tc.refuse}
+				out, stderr, status := executeUsage(t, f.start(t), "--tenant", "alpha", "--from", f.wantTo, "--to", f.wantTo,
+					"--include-admissions=ai", "--include-admissions=connectors", "--format=json", "--output", output)
+				if out != "" || status != 1 || !strings.Contains(stderr, tc.want) || !strings.Contains(stderr, "usage:read") {
+					t.Fatalf("exit %d, stdout %q, stderr %q", status, out, stderr)
+				}
+				if tc.refuse != "" && (!strings.Contains(stderr, "GraphQL request refused") || strings.Contains(stderr, "forbidden")) {
+					t.Fatalf("unexpected refusal: %q", stderr)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "previous" {
+					t.Fatalf("existing export changed: %q, %v", data, err)
+				}
+			}
+		})
+	}
 }
 
 func TestUsageExportAuthorityRefusalsLeaveNoExport(t *testing.T) {

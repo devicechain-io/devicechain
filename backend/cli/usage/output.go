@@ -22,21 +22,40 @@ type row struct {
 	DevicesPeak    int32   `json:"devicesPeak"`
 	DevicesAvg     float64 `json:"devicesAvg"`
 	Complete       bool    `json:"complete"`
+
+	AIAdmissions        *int64 `json:"aiAdmissions,omitempty"`
+	AIQuality           string `json:"aiQuality,omitempty"`
+	ConnectorAdmissions *int64 `json:"connectorAdmissions,omitempty"`
+	ConnectorQuality    string `json:"connectorQuality,omitempty"`
 }
 
-func writeRows(w io.Writer, format string, collect func(func(row) error) error) error {
+func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row) error) error) error {
 	switch format {
 	case "csv":
 		cw := csv.NewWriter(w)
-		if err := cw.Write([]string{"tenant", "tier", "day", "eventsIngested", "devicesActive", "devicesPeak", "devicesAvg", "complete"}); err != nil {
+		header := []string{"tenant", "tier", "day", "eventsIngested", "devicesActive", "devicesPeak", "devicesAvg", "complete"}
+		if urls.AI != "" {
+			header = append(header, "aiAdmissions", "aiQuality")
+		}
+		if urls.Connectors != "" {
+			header = append(header, "connectorAdmissions", "connectorQuality")
+		}
+		if err := cw.Write(header); err != nil {
 			return err
 		}
 		if err := collect(func(r row) error {
-			return cw.Write([]string{
+			fields := []string{
 				r.Tenant, r.Tier, r.Day, strconv.FormatInt(r.EventsIngested, 10),
 				strconv.FormatInt(int64(r.DevicesActive), 10), strconv.FormatInt(int64(r.DevicesPeak), 10),
 				strconv.FormatFloat(r.DevicesAvg, 'g', -1, 64), strconv.FormatBool(r.Complete),
-			})
+			}
+			if r.AIAdmissions != nil {
+				fields = append(fields, strconv.FormatInt(*r.AIAdmissions, 10), r.AIQuality)
+			}
+			if r.ConnectorAdmissions != nil {
+				fields = append(fields, strconv.FormatInt(*r.ConnectorAdmissions, 10), r.ConnectorQuality)
+			}
+			return cw.Write(fields)
 		}); err != nil {
 			return err
 		}
