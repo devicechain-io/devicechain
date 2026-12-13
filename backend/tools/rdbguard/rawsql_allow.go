@@ -617,6 +617,18 @@ var rawJoinAllowList = []siteEntry{
 			"write that resolves the entity token under the same tenant",
 	},
 	{
+		Path: "backend/services/user-management/iam/store.go", Func: "Store.ListTenants", Count: 1,
+		Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
+			"context. Both tables are instance-scoped catalogue rows with no tenant column; the join reads " +
+			"tenant and tier in one statement so a concurrent tier reassignment cannot be seen half-applied",
+	},
+	{
+		Path: "backend/services/user-management/iam/store.go", Func: "Store.TenantByToken", Count: 1,
+		Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
+			"context. Both tables are instance-scoped catalogue rows with no tenant column; the join reads " +
+			"tenant and tier in one statement so a concurrent tier reassignment cannot be seen half-applied",
+	},
+	{
 		Path: "backend/services/device-management/model/api_alarm_state.go", Func: "Api.AlarmCountsByDeviceType", Count: 1,
 		Why: "joins a DERIVED table built through gorm (Model(&Device{}), alarmDevices), so the tenant " +
 			"and scope callbacks filter it as its own statement; the ON clause also equates " +
