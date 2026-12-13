@@ -121,3 +121,18 @@ func TestAContendedDestroyLeavesNoNewMarker(t *testing.T) {
 		}
 	}
 }
+
+// The archive a destroy records names the incarnation it confirmed against, so a resumed
+// run can tell its own record from an earlier incarnation's.
+func TestTheRecordedArchiveCarriesItsIncarnation(t *testing.T) {
+	fakeHome(t)
+	plan := archivePlan{Action: archiveRemove, Bucket: testArchiveBucket, Prefix: testArchivePath + "/",
+		Endpoint: inClusterEndpoint, declaration: declarationSeen{read: true, present: true, uid: "first"}}
+	if err := recordArchivePlan("acme", plan); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readRecordedArchive("acme")
+	if err != nil || got == nil || got.Declaration != "first" {
+		t.Fatalf("recorded %+v, err %v: want the declaration UID kept with the archive", got, err)
+	}
+}

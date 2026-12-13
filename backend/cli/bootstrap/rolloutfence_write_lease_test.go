@@ -98,3 +98,82 @@ func TestConfirmHeldForNeedsTheLeaseToOutlastTheWrite(t *testing.T) {
 		claim.Release(context.Background())
 	}
 }
+
+// ageLeaseRenewal moves the Lease's renewTime back by age, as a machine waking from suspend
+// sees it while its monotonic clock may still read fresh.
+func ageLeaseRenewal(t *testing.T, cs *fake.Clientset, age time.Duration) {
+	t.Helper()
+	lease, err := getLease(t, cs, testClaimNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := metav1.NewMicroTime(time.Now().Add(-age))
+	lease.Spec.RenewTime = &old
+	if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(context.Background(), lease, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func refuseLeaseUpdates(cs *fake.Clientset) {
+	cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("update refused")
+	})
+}
+
+// After a suspend the Lease's renewTime can be nearly a lease old while this run's monotonic
+// clock reads fresh. The write window is bounded by the wall clock too: a run that cannot renew
+// refuses, one that can renews and goes on.
+func TestConfirmHeldForCountsTheLeasesOwnRenewalTime(t *testing.T) {
+	for _, renews := range []bool{false, true} {
+		cs := fake.NewClientset()
+		claim, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ageLeaseRenewal(t, cs, claimLeaseDuration-5*time.Second)
+		if !renews {
+			refuseLeaseUpdates(cs)
+		}
+		err = claim.ConfirmHeldFor(t.Context(), fenceWriteWindow)
+		switch {
+		case renews && err != nil:
+			t.Errorf("a run that renewed was refused: %v", err)
+		case !renews && err == nil:
+			t.Error("a write was allowed on a lease whose renewal time leaves less than the write")
+		}
+		claim.Release(context.Background())
+	}
+}
+
+// The fence session's production wiring is the windowed check, not plain ConfirmHeld: with the
+// Lease's renewal nearly a lease old and no renewal possible, its check refuses. Plain
+// ConfirmHeld accepts the same Lease (still inside the lease duration).
+func TestFenceSessionChecksTheWriteWindow(t *testing.T) {
+	typed := fake.NewClientset()
+	inst, err := instanceToUnstructured(&dcv1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "lab", UID: "uid-lab"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fenceSession{
+		dyn: declarationClient(inst), typed: typed, kubeContext: testKubeContext,
+		namespace: func() (string, error) { return testClaimNS, nil },
+		openLedger: func(_ context.Context, _ *dcv1beta1.Instance, _ *Claim, fn func(*rolloutfence.Ledger) error) error {
+			return fn(nil)
+		},
+	}
+	var plain, windowed error
+	err = runFenceSession(t.Context(), s, "lab", true, func(_ *dcv1beta1.Instance, _ *rolloutfence.Ledger, inventory *fenceInventory) error {
+		ageLeaseRenewal(t, typed, claimLeaseDuration-5*time.Second)
+		refuseLeaseUpdates(typed)
+		plain = inventory.confirmHeld(t.Context())
+		windowed = inventory.checkHeld(t.Context())
+		return nil
+	})
+	if plain != nil {
+		t.Fatalf("control: plain ConfirmHeld refused a lease still inside its duration: %v", plain)
+	}
+	if windowed == nil {
+		t.Fatal("the fence session's lease check allowed a write the lease may not outlast")
+	}
+	_ = err // the release may be refused by the update reactor; not under test here
+}

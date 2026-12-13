@@ -688,3 +688,53 @@ func TestDestroyChecksBeforeEveryInfrastructureWrite(t *testing.T) {
 		}
 	}
 }
+
+// PostgreSQL can commit CREATE DATABASE and the reply be lost (a cancellation, a dropped
+// connection), so the create returns an error over a database that exists. The run still
+// closes it to PUBLIC before it returns that error, on a context of its own. Control: a create
+// that failed with nothing made revokes nothing.
+func TestACreateDatabaseWhoseReplyIsLostStillRevokesPublic(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		st, _ := heldState(t, &State{
+			Instance: "prod", EnabledAreas: []string{"user-management"},
+			Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}},
+		})
+		q := newDropScript(t).main
+		reads := q.reads
+		created := false
+		q.reads = func(sql string) (scriptedRow, bool) {
+			switch {
+			case sql == grantedLimitsSQL:
+				return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
+			case sql == instanceDatabaseOwnerSQL:
+				if created && committed {
+					return scriptedRow{vals: []any{"prod"}}, true
+				}
+				return scriptedRow{err: pgx.ErrNoRows}, true
+			}
+			return reads(sql)
+		}
+		ctx, interrupt := context.WithCancel(t.Context())
+		q.execErr = func(sql string) error {
+			if strings.HasPrefix(sql, "CREATE DATABASE ") {
+				created = true
+				interrupt()
+				return context.Canceled
+			}
+			return nil
+		}
+		err := ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, "prod", "pw",
+			connectionAdmission{Limit: 5, Budget: 600}, nil, lockFence(st, "writing credentials"))
+		interrupt()
+		if err == nil {
+			t.Fatalf("committed=%v: a failed create returned no error", committed)
+		}
+		revoked := slices.Contains(q.writes(), `REVOKE CONNECT, TEMPORARY ON DATABASE "prod" FROM PUBLIC`)
+		if revoked != committed {
+			t.Fatalf("committed=%v: revoked=%v, statements %v", committed, revoked, q.writes())
+		}
+		if slices.Contains(q.overCtx, `REVOKE CONNECT, TEMPORARY ON DATABASE "prod" FROM PUBLIC`) {
+			t.Fatalf("the revoke was sent on the cancelled context")
+		}
+	}
+}

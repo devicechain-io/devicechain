@@ -273,7 +273,8 @@ func ensureInstanceDatabaseAndAreaLoginsFenced(ctx context.Context, q instanceDB
 		// CREATE DATABASE cannot run inside a transaction block, and does not here: each
 		// Exec on a plain connection is its own implicit transaction.
 		if _, err := q.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", ident, ident)); err != nil {
-			return fmt.Errorf("creating the database for instance %q: %w", instance, err)
+			return closeAfterFailedCreate(ctx, closing, ident, instance,
+				fmt.Errorf("creating the database for instance %q: %w", instance, err))
 		}
 	case storeStateForeign:
 		return refuseAPreIsolationDatabase(instance, store)
@@ -660,4 +661,28 @@ func revokePublicAccess(run context.Context, closing instanceDBQuerier, ident, i
 		return fmt.Errorf("revoking PUBLIC's access to the database for instance %q: %w", instance, revokeErr)
 	}
 	return nil
+}
+
+// closeAfterFailedCreate answers a CREATE DATABASE that returned an error, which does not
+// mean the database was not made: PostgreSQL can commit it and the reply be lost to a
+// cancellation or a dropped connection. Asked on a detached, bounded context, a database
+// that is there and this instance's is closed to PUBLIC before the error is returned. One
+// that cannot be checked is named in the error; the next run that reaches it (the "ours"
+// path) revokes again.
+func closeAfterFailedCreate(run context.Context, closing instanceDBQuerier, ident, instance string, createErr error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run), dropTakeBackTimeout)
+	defer cancel()
+	store, err := readInstanceStore(ctx, closing, instance)
+	if err != nil {
+		return errors.Join(createErr, fmt.Errorf("could not tell whether the database for instance %q was "+
+			"created anyway, so it may still be open to every login on the relational store until a "+
+			"re-run of this command closes it: %w", instance, err))
+	}
+	if store.State != storeStateOurs {
+		return createErr
+	}
+	if err := revokePublicAccess(run, closing, ident, instance); err != nil {
+		return errors.Join(createErr, err)
+	}
+	return createErr
 }

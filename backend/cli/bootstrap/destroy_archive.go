@@ -129,6 +129,9 @@ type archiveFacts struct {
 	// when the Cluster is gone.
 	Recorded    *recordedArchive
 	RecordedErr error
+	// Declaration is the instance declaration read with these facts. A recorded archive is
+	// adopted only for the incarnation that recorded it.
+	Declaration declarationSeen
 }
 
 // restoredArchiveStamp is the stamp RestoredArchivePath appends.
@@ -241,6 +244,14 @@ func planArchiveRemoval(instance string, f archiveFacts) archivePlan {
 	case f.RecordedErr != nil:
 		return unknown("the event store is gone and what an earlier run of this destroy recorded about its "+
 			"archive cannot be read (%v); nothing was removed", f.RecordedErr)
+	case f.Recorded != nil && f.Declaration.present && types.UID(f.Recorded.Declaration) != f.Declaration.uid:
+		// 🔴 AN EARLIER INCARNATION'S RECORD. A destroy that died after the event store went
+		// left this behind; the instance has since been rebuilt under the same name, and the
+		// archive it names is not the one the declaration here writes. Adopting it would
+		// remove the wrong backups, or keep the right ones while saying they were removed.
+		return unknown("what an earlier run of this destroy recorded about the archive belongs to another "+
+			"incarnation of this instance (declaration UID %q, declared now %q); nothing was removed",
+			f.Recorded.Declaration, f.Declaration.uid)
 	case f.Recorded != nil:
 		bucket, path, endpoint = f.Recorded.Bucket, strings.TrimSuffix(f.Recorded.Prefix, "/"), f.Recorded.Endpoint
 		fromRecorded = true
@@ -320,10 +331,12 @@ func readArchivePlan(ctx context.Context, dyn dynamic.Interface, typed kubernete
 	// The declaration FIRST: a rebuild that lands while the facts below are read then shows
 	// as a different declaration under the lease, rather than as this one over new facts.
 	declared, declErr := readInstanceCR(ctx, dyn, instance)
-	plan := readArchiveFacts(ctx, dyn, typed, instance, keep)
+	var seen declarationSeen
 	if declErr == nil {
-		plan.declaration = seenDeclaration(declared)
+		seen = seenDeclaration(declared)
 	}
+	plan := readArchiveFacts(ctx, dyn, typed, instance, keep, seen)
+	plan.declaration = seen
 	return plan
 }
 
@@ -371,8 +384,9 @@ func (p archivePlan) sameDeclaration(instance string, found *dcv1beta1.Instance)
 		errDestroyPlanStale, instance, p.declaration, now)
 }
 
-func readArchiveFacts(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, instance string, keep bool) archivePlan {
-	f := archiveFacts{Keep: keep}
+func readArchiveFacts(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, instance string, keep bool,
+	declared declarationSeen) archivePlan {
+	f := archiveFacts{Keep: keep, Declaration: declared}
 	f.ClusterUID, f.RecordErr = ClusterUID(ctx, typed)
 	if f.RecordErr == nil {
 		f.Record, f.RecordErr = readInstallRecord(ctx, typed, f.ClusterUID)
@@ -447,6 +461,9 @@ type recordedArchive struct {
 	Bucket   string `json:"bucket"`
 	Prefix   string `json:"prefix"`
 	Endpoint string `json:"endpoint"`
+	// Declaration is the UID of the declaration the recording run confirmed against, "" when
+	// there was none (or the record predates the field).
+	Declaration string `json:"declaration,omitempty"`
 }
 
 func recordArchivePlan(instance string, p archivePlan) error {
@@ -458,7 +475,7 @@ func recordArchivePlan(instance string, p archivePlan) error {
 		return err
 	}
 	body, err := json.MarshalIndent(recordedArchive{Instance: instance, Bucket: p.Bucket, Prefix: p.Prefix,
-		Endpoint: p.Endpoint}, "", "  ")
+		Endpoint: p.Endpoint, Declaration: string(p.declaration.uid)}, "", "  ")
 	if err != nil {
 		return err
 	}
