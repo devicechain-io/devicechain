@@ -32,6 +32,9 @@ type memoryDelivery struct {
 	d        delivery
 	events   []opjournal.Change
 	saveErr  error
+	// deletingAtReserve is the instance's flag as the reservation sees it under the
+	// instance lock, which can differ from target (the unlocked eligibility read).
+	deletingAtReserve bool
 }
 
 func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operation, commitpoint.Dispatch, delivery, error) {
@@ -63,6 +66,16 @@ func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *deli
 	d.Revision++
 	m.d = *d
 	return nil
+}
+
+func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
+	m.mu.Lock()
+	deleting := m.deletingAtReserve
+	m.mu.Unlock()
+	if deleting {
+		return ErrStaleBinding
+	}
+	return m.save(ctx, op, d, nil)
 }
 
 var operations = schema.GroupResource{Group: "core.devicechain.io", Resource: "instanceoperations"}
@@ -478,4 +491,61 @@ func TestDeliveryNoBlindRetry(t *testing.T) {
 	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
 	require.Zero(t, f.kube.creates)
 	require.Equal(t, opjournal.StateDispatched, f.op.State)
+}
+
+// Settlement reads the existing operation before anything about the target. Once the
+// create is sent, the target may be deleted, disconnected, replaced or lose the
+// capability, and the executor may refuse BECAUSE of that: its verdict must still be
+// recorded, not stranded behind a submission check until the deadline quarantines it.
+func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*deliveryFixture)
+	}{
+		{"deleting", func(f *deliveryFixture) { f.target.Deleting = true }},
+		{"disconnected", func(f *deliveryFixture) { f.target.Connected = false }},
+		{"observe only", func(f *deliveryFixture) { f.target.Adopted = true }},
+		{"expired", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Minute) }},
+		{"capability", func(f *deliveryFixture) {
+			f.kube.enrollment.Status.Capability.ExecutableActions = nil
+		}},
+		{"instance gone", func(f *deliveryFixture) { f.kube.instance = nil }},
+		{"terminating", func(f *deliveryFixture) { f.kube.instance.DeletionTimestamp = &metav1.Time{} }},
+		{"replaced", func(f *deliveryFixture) { f.kube.instance.UID = "new" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newDelivery(t, "Upgrade")
+			require.NoError(t, f.reconcile(ctx))
+			require.Equal(t, 1, f.kube.creates)
+			require.True(t, f.d.Attempted)
+			f.kube.decide(nil) // refused: this build executes nothing
+			tc.edit(f)
+			require.NoError(t, f.reconcile(ctx))
+			require.Equal(t, opjournal.StateFailed, f.op.State)
+			require.Len(t, f.events, 1)
+			require.Equal(t, "NotExecutableInThisBuild", f.events[0].Reason)
+			require.Equal(t, 1, f.kube.creates, "settlement never submits")
+		})
+	}
+	// Settlement still holds the live object to what was submitted.
+	f := newDelivery(t, "Upgrade")
+	require.NoError(t, f.reconcile(t.Context()))
+	f.kube.decide(nil)
+	f.kube.object.Spec.Release = "v9.9.9"
+	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+	require.Empty(t, f.events)
+}
+
+// The eligibility read is unlocked. A deletion the inventory commits after it must stop
+// the reservation, which rechecks the flag under the instance lock: no create is sent.
+func TestDeliveryReservationRechecksDeletion(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.deletingAtReserve = true
+	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
+	require.Zero(t, f.kube.creates)
+	require.False(t, f.d.Attempted)
+	f.deletingAtReserve = false
+	require.NoError(t, f.reconcile(t.Context()), "counterweight: a live instance is reserved and created")
+	require.Equal(t, 1, f.kube.creates)
 }

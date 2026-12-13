@@ -107,34 +107,51 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	if d.RetryAt != nil && now.Before(*d.RetryAt) {
 		return nil
 	}
-	target, err := r.store.Get(ctx, project, op.Instance)
-	if err != nil {
-		return err
-	}
-	if target.Adopted || target.Deleting || !target.Connected || !target.EnrollmentVerified ||
-		!target.belongsTo(project) || target.Binding.ClusterID != r.cluster ||
-		(!target.PendingLaunch && !target.current(now, r.maxAge)) {
-		return ErrStaleBinding
-	}
 	readCtx, cancelReads := context.WithTimeout(ctx, deadline.Sub(r.now()))
 	defer cancelReads()
-	spec, err := r.liveSpec(readCtx, op, target, d.Attempted)
-	if err != nil {
-		if errors.Is(err, errInvalidRequest) || errors.Is(err, ErrStaleBinding) {
+	var spec api.InstanceOperationSpec
+	lookup := d.Attempted
+	if lookup {
+		// Settlement. The create was sent or is in doubt, so what remains is to read the
+		// operation and record its verdict. Eligibility is a SUBMISSION rule: the executor
+		// may have refused precisely because the target was deleted, disconnected or
+		// replaced, and checking eligibility first would leave that recorded refusal
+		// unread until the deadline quarantined it. The spec comes from the journal
+		// entry alone, so the live object is still held to exactly what was submitted.
+		requested, err := requestedOperation(op)
+		if err != nil {
 			return err
 		}
-		return r.retry(ctx, op, &d, deadline, err)
+		spec = requested.spec
+	} else {
+		target, err := r.store.Get(ctx, project, op.Instance)
+		if err != nil {
+			return err
+		}
+		if target.Adopted || target.Deleting || !target.Connected || !target.EnrollmentVerified ||
+			!target.belongsTo(project) || target.Binding.ClusterID != r.cluster ||
+			(!target.PendingLaunch && !target.current(now, r.maxAge)) {
+			return ErrStaleBinding
+		}
+		spec, err = r.liveSpec(readCtx, op, target)
+		if err != nil {
+			if errors.Is(err, errInvalidRequest) || errors.Is(err, ErrStaleBinding) {
+				return err
+			}
+			return r.retry(ctx, op, &d, deadline, err)
+		}
 	}
 
 	name := "dcop-" + op.ID
 	var live api.InstanceOperation
-	lookup := d.Attempted
 	if !lookup {
 		// Reserve the only create before sending it. If this process dies, the
-		// next one can only GET until the outcome is known.
+		// next one can only GET until the outcome is known. The reservation
+		// rechecks deletion under the instance lock: the inventory may have
+		// marked the instance deleting since the read above.
 		until := r.now().Add(createTimeout)
 		d.Attempted, d.RetryAt = true, &until
-		if err := r.store.save(ctx, op, &d, nil); err != nil {
+		if err := r.store.reserve(ctx, op, &d); err != nil {
 			return err
 		}
 		remaining := min(until.Sub(r.now()), deadline.Sub(r.now()))
@@ -203,9 +220,10 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 }
 
 // Bracket the target GET, including a confirmed absence, with the same
-// enrollment resource version. Only a new submission requires an absent
-// Bootstrap target or a ready Upgrade target. Execution can change both.
-func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target InventoryRecord, attempted bool) (api.InstanceOperationSpec, error) {
+// enrollment resource version. Submission only: a new submission requires an
+// absent Bootstrap target or a ready Upgrade target, and execution can change
+// both, so settlement never calls this.
+func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target InventoryRecord) (api.InstanceOperationSpec, error) {
 	var empty api.InstanceOperationSpec
 	key := client.ObjectKey{Name: "cluster"}
 	for range readAttempts {
@@ -229,11 +247,6 @@ func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target 
 		if instance != nil && (instance.DeletionTimestamp != nil || instance.Name != target.Binding.InstanceName || instance.UID == "") {
 			return empty, ErrStaleBinding
 		}
-		if attempted && target.PendingLaunch {
-			// Reconstruct the approved pre-create spec even after Bootstrap
-			// has brought the Instance into existence.
-			instance = nil
-		}
 		built, err := buildRequesterSpec(op, target, &after, instance)
 		if err != nil {
 			return empty, err
@@ -241,7 +254,7 @@ func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target 
 		if !slices.Contains(after.Status.Capability.ExecutableActions, built.Spec.Action) {
 			return empty, ErrStaleBinding
 		}
-		if !attempted && instance != nil {
+		if instance != nil {
 			status := dcv1.InstanceStatus{ObservedGeneration: instance.Status.ObservedGeneration, Conditions: instance.Status.Conditions}
 			if instance.Generation != target.Generation || currentReady(status, instance.Generation) != metav1.ConditionTrue {
 				return empty, ErrStaleBinding

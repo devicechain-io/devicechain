@@ -33,6 +33,18 @@ func (requesterStanding) SessionStanding(_ context.Context, sessions []commitpoi
 	return out, nil
 }
 
+// racingInventory commits a change right after the eligibility read returns.
+type racingInventory struct {
+	deliveryStore
+	afterGet func()
+}
+
+func (s racingInventory) Get(ctx context.Context, project, instance string) (InventoryRecord, error) {
+	record, err := s.deliveryStore.Get(ctx, project, instance)
+	s.afterGet()
+	return record, err
+}
+
 func TestFleetPGRequesterDelivery(t *testing.T) {
 	ctx := t.Context()
 	db := pgtest.OpenArea(t, "fleet").Gorm
@@ -76,6 +88,20 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, r.Reconcile(ctx, "project-b", op.ID), opjournal.ErrNotFound)
 	require.Zero(t, f.kube.creates)
+
+	// The inventory marks the instance deleting just after the requester's unlocked
+	// eligibility read. The reservation rereads the flag under the instance lock and
+	// refuses: no delivery row, no create.
+	r.store = racingInventory{deliveryStore: store, afterGet: func() {
+		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = true WHERE id = 'instance-1'`).Error)
+	}}
+	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
+	require.Zero(t, f.kube.creates)
+	var reservations int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operation_deliveries WHERE operation_id = ?`, op.ID).Scan(&reservations).Error)
+	require.Zero(t, reservations)
+	require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false WHERE id = 'instance-1'`).Error)
+	r.store = store
 
 	for range 2 {
 		results := make(chan error, 2)
