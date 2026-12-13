@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -171,9 +172,19 @@ func (m *Manager) Observe(ctx context.Context, runUID, jobNamespace, jobUID, pod
 	return nil
 }
 
+// Only an advancing, successful apply with an empty inventory can become
+// EXITED_OK for DESTROY. A failed attempt remains releasable without changing
+// lifecycle, but can never be finalized as a deletion.
+func checkDestroyExit(spec ExitSpec, before *StateHead) error {
+	if !spec.Applied || !spec.EmptyState || before == nil || spec.Head.Lineage != before.Lineage || spec.Head.Serial <= before.Serial {
+		return transitionRefused("DESTROY needs an applied, empty state at an advanced head")
+	}
+	return nil
+}
+
 // Exit is T3: every container of the recorded pod UID is reported terminated. Pod absence, pod
 // phase and disruption conditions are not representable in the evidence. The slot stays HELD (or
-// RECOVERING); only Release or FinishRecovery frees it. The state head the run wrote is recorded,
+// RECOVERING); release needs a separate transition. The state head the run wrote is recorded,
 // and a head with a different lineage or a lower serial than the one on record quarantines.
 func (m *Manager) Exit(ctx context.Context, runUID string, spec ExitSpec) error {
 	var quarantined bool
@@ -196,6 +207,11 @@ func (m *Manager) Exit(ctx context.Context, runUID string, spec ExitSpec) error 
 			quarantined = true
 			return m.quarantineTx(tx, slot, &runUID, QuarantineStateHeadMismatch, Actor{ID: m.holderID, Issuer: reservedSystemIssuer},
 				map[string]any{"recorded_lineage": head.Lineage, "recorded_serial": head.Serial, "observed_lineage": spec.Head.Lineage, "observed_serial": spec.Head.Serial})
+		}
+		if run.Kind == KindDestroy && spec.Succeeded {
+			if err := checkDestroyExit(spec, head); err != nil {
+				return err
+			}
 		}
 		if err := tx.Exec(`INSERT INTO state_heads (cluster_uid, lineage, serial, recorded_run_uid, recorded_at)
 			VALUES (?, ?, ?, ?, clock_timestamp())
@@ -287,6 +303,30 @@ func stateRoleGone(tx *gorm.DB, run *runRow) error {
 
 func exited(run *runRow) bool { return in(run.Phase, PhaseExitedOK, PhaseExitedFailed) }
 
+// destroyEvidence joins the last listing to the run and head under the slot
+// lock. The listing must postdate exit, even when a pre-apply listing is fresh.
+type destroyEvidence struct {
+	Complete, HasError bool
+	Status             string
+	Listed, Ended, Now time.Time
+	RecordedRun        string
+}
+
+func (e destroyEvidence) verify(run *runRow, id *identityRow, head *StateHead, applied StateHead, freshness time.Duration) error {
+	if run.Kind != KindDestroy || run.Phase != PhaseExitedOK || id.Lifecycle != LifecycleTearingDown ||
+		id.ManagementMode != Managed || id.TombstonedAt != nil {
+		return transitionRefused("a successful DESTROY of a managed cluster in TEARING_DOWN is required")
+	}
+	if head == nil || *head != applied || e.RecordedRun != run.RunUID {
+		return transitionRefused("the recorded state head is not the destroy's applied head")
+	}
+	if !e.Complete || e.HasError || e.Status != "ABSENT" || e.Ended.IsZero() || !e.Listed.After(e.Ended) ||
+		e.Listed.After(e.Now) || !e.Listed.After(e.Now.Add(-freshness)) {
+		return transitionRefused("DESTROY needs a fresh, complete observation of absence after exit")
+	}
+	return nil
+}
+
 // Release is T4: the run exited, every cloud operation is settled and the per-run state role is
 // dropped, so the slot goes FREE. The slot stays HELD until this point even after the exit.
 func (m *Manager) Release(ctx context.Context, runUID string) error {
@@ -295,6 +335,9 @@ func (m *Manager) Release(ctx context.Context, runUID string) error {
 		slot, run, err := heldBy(tx, runUID, StateHeld)
 		if err != nil {
 			return err
+		}
+		if run.Kind == KindDestroy && run.Phase == PhaseExitedOK {
+			return transitionRefused("a successful DESTROY needs verified absence before release")
 		}
 		if run.Kind == KindRecover {
 			return transitionRefused("a RECOVER run is released by FinishRecovery")

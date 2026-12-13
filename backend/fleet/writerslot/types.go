@@ -225,9 +225,11 @@ type StateHead struct {
 
 // ExitSpec is the evidence for the exit of a run.
 type ExitSpec struct {
-	Pod       PodObservation
-	Succeeded bool
-	Head      StateHead
+	Pod        PodObservation
+	Succeeded  bool
+	Head       StateHead
+	Applied    bool // required for a successful DESTROY
+	EmptyState bool // verified at Head
 }
 
 // CloudCut is cut 1.
