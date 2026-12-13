@@ -179,6 +179,9 @@ func (api *Api) DrainOwnershipFacts(ctx context.Context, pageSize int) (Ownershi
 	if pageSize < 1 || pageSize > OwnershipDrainPageSize {
 		return res, fmt.Errorf("ownership drain page size must be between 1 and %d, got %d", OwnershipDrainPageSize, pageSize)
 	}
+	if core.IsSystemContext(ctx) {
+		return res, errors.New("ownership drain must not inherit system authority")
+	}
 	tenants := make([]string, 0)
 	// Cross-tenant by necessity: which tenants have queued facts. No row is read here.
 	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingOwnershipFact{}).

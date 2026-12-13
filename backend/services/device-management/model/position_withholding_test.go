@@ -20,7 +20,7 @@ import (
 // registered, as buildApis registers it in the service, and the disposition table added.
 func newWithholdingTestApi(t *testing.T) *Api {
 	t.Helper()
-	api, _ := newContributorTestApi(t)
+	api, _ := newContributorTestApiForTenant(t, "t1")
 	if err := api.RDB.Database.AutoMigrate(&AlarmDisposition{}); err != nil {
 		t.Fatalf("migrate dispositions: %v", err)
 	}
