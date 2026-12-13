@@ -662,13 +662,14 @@ namespace DeviceChain.Sitepulse.Tests
         static Shot[] Loop => Load("sitepulse-website-loop.json").Shots.ToArray();
 
         [Test]
-        public void TheLoopIsAboutHalfAMinuteOfSixteenByNineWithNoDialogJustFourChips()
+        public void TheLoopIsAboutHalfAMinuteOfSixteenByNineWithNoDialogJustFiveShortCaptions()
         {
             var shots = Loop;
             Assert.AreEqual(26.2, shots.Sum(s => s.Duration), 1e-9);
             Assert.IsTrue(shots.All(s => s.Width == 1920 && s.Height == 1080));
             var chips = shots.SelectMany(s => s.Chips).Select(c => c.Text).ToArray();
-            CollectionAssert.AreEqual(new[] { "Telemetry over MQTT", "Rule fires: low fuel", "Command sent", "Command SUCCESSFUL" }, chips);
+            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "Refuelling complete", "Back to work" }, chips);
+            Assert.IsTrue(chips.All(c => c.Split(' ').Length <= 6), "a caption is read once: six words at most");
         }
 
         [Test]
@@ -740,11 +741,13 @@ namespace DeviceChain.Sitepulse.Tests
             var story = new List<(string chip, double runSeconds)>();
             foreach (var p in plan)
                 foreach (var c in p.Chips) story.Add((c.Text, p.Start + c.From));
-            CollectionAssert.AreEqual(new[] { "Telemetry over MQTT", "Rule fires: low fuel", "Command sent", "Command SUCCESSFUL" }, story.Select(x => x.chip).ToArray());
+            CollectionAssert.AreEqual(new[] { "Truck 6 is running low", "Fuel below 15%", "Sent to refuel", "Refuelling complete", "Back to work" }, story.Select(x => x.chip).ToArray());
             for (var i = 1; i < story.Count; i++) Assert.Greater(story[i].runSeconds, story[i - 1].runSeconds, story[i].chip + " comes after " + story[i - 1].chip);
-            Assert.AreEqual(205.0, story.Single(x => x.chip == "Rule fires: low fuel").runSeconds, 1e-6, "the alarm line the platform sent");
-            Assert.AreEqual(207.25, story.Single(x => x.chip == "Command sent").runSeconds, 1e-6, "just after the command's SENT (206.5)");
-            Assert.AreEqual(291.0, story.Single(x => x.chip == "Command SUCCESSFUL").runSeconds, 1e-6, "the platform's SUCCESSFUL");
+            Assert.Less(story.Single(x => x.chip == "Truck 6 is running low").runSeconds, 205.0, "the opening says the tank is low, before any alarm claims it");
+            Assert.AreEqual(205.0, story.Single(x => x.chip == "Fuel below 15%").runSeconds, 1e-6, "the alarm line the platform sent");
+            Assert.AreEqual(207.25, story.Single(x => x.chip == "Sent to refuel").runSeconds, 1e-6, "just after the command's SENT (206.5)");
+            Assert.AreEqual(291.0, story.Single(x => x.chip == "Refuelling complete").runSeconds, 1e-6, "the platform's SUCCESSFUL, after the truck's own service finished (290)");
+            Assert.AreEqual(330.0, story.Single(x => x.chip == "Back to work").runSeconds, 1e-6, "the truck's own row: back on its track");
             // the cuts run forward in time: the loop never plays the cycle backwards
             for (var i = 1; i < plan.Count; i++) Assert.GreaterOrEqual(plan[i].Start, plan[i - 1].Start + plan[i - 1].Shot.Duration - 1e-6, plan[i].Shot.Name);
             Assert.IsTrue(plan.All(p => !p.Shot.Camera.Machines().Except(new[] { "SP-HL-0006" }).Any()));

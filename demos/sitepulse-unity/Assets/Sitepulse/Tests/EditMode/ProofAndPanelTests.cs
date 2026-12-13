@@ -319,7 +319,8 @@ namespace DeviceChain.Sitepulse.Tests
                 "the machine's own business (queue arrivals, the drive back, being back on its track) is not part of the chain");
             Assert.AreEqual(ProofSource.Presenter, rows.Single(r => r.Text.StartsWith("presenter", StringComparison.Ordinal)).Source);
             Assert.AreEqual("presenter", rows.Single(r => r.Source == ProofSource.Presenter).SourceLabel);
-            Assert.IsTrue(rows.Where(r => r.Source == ProofSource.Device).All(r => r.SourceLabel == "device"));
+            Assert.IsTrue(rows.Where(r => r.Source == ProofSource.Device).All(r => r.SourceLabel == "machine"));
+            Assert.IsTrue(rows.Where(r => r.Source == ProofSource.Platform).All(r => r.SourceLabel == "DeviceChain"));
         }
 
         [Test]
@@ -539,7 +540,7 @@ namespace DeviceChain.Sitepulse.Tests
             {
                 var rows = new List<ProofRow>();
                 log.Rows(SyntheticRun.Truck, rows, 12);
-                return string.Join("|", rows.Select(r => PanelModel.Clock(r.At) + " " + r.SourceLabel + " " + r.Text));
+                return string.Join("|", rows.Select(r => PanelModel.Clock(r.At) + " " + r.SourceLabel + " " + r.Text + " / " + r.Display));
             }
 
             session.Seek(12.0);
@@ -594,12 +595,12 @@ namespace DeviceChain.Sitepulse.Tests
             r.Set(MeasurementKeys.EngineTempC, 91.2, Provenance.Observed, Seen(2));
             r.Set(MeasurementKeys.EngineHours, 4321.6, Provenance.Observed, Seen(0.5));
             var v = PanelModel.Build(r, "Dozer", KeysOf(Simulation.EquipmentKind.Dozer), Now, true);
-            Assert.AreEqual("47 %", v.Rows[0].Value);
+            Assert.AreEqual("47.4 %", v.Rows[0].Value);
             Assert.AreEqual("91 °C", v.Rows[1].Value);
             Assert.AreEqual("4322 h", v.Rows[2].Value);
             Assert.AreEqual("14:29:59", v.Rows[0].ObservedAt);
             Assert.AreEqual("14:29:58", v.Rows[1].ObservedAt);
-            Assert.AreEqual("last observed 14:29:59 UTC", v.Footer, "the newest of the rows' times: 0.5 s ago rounds to the second it happened in");
+            Assert.AreEqual("latest reading 14:29:59 UTC", v.Footer, "the newest of the rows' times: 0.5 s ago rounds to the second it happened in");
             Assert.IsTrue(v.Rows.All(x => x.Tone == RowTone.Ink), "fresh values are inked fresh");
         }
 
@@ -615,7 +616,7 @@ namespace DeviceChain.Sitepulse.Tests
             Assert.AreEqual(RowTone.Grey, v.Rows[1].Tone, "old: greyed");
             Assert.AreEqual(CardPresenter.NoValue, v.Rows[2].Value);
             Assert.AreEqual("", v.Rows[2].ObservedAt, "and no time is claimed for a value that is not shown");
-            Assert.AreEqual("last observed 14:29:52 UTC", v.Footer);
+            Assert.AreEqual("latest reading 14:29:52 UTC", v.Footer);
         }
 
         [Test]
@@ -623,7 +624,7 @@ namespace DeviceChain.Sitepulse.Tests
         {
             var v = PanelModel.Build(Reading(DeviceReading.Profile.Equipment), "Dozer", KeysOf(Simulation.EquipmentKind.Dozer), Now, true);
             Assert.IsTrue(v.Rows.All(x => x.Value == CardPresenter.NoValue && x.ObservedAt == ""));
-            Assert.AreEqual("nothing observed yet", v.Footer);
+            Assert.AreEqual("waiting for readings", v.Footer);
         }
 
         [Test]
@@ -632,9 +633,9 @@ namespace DeviceChain.Sitepulse.Tests
             var r = Reading(DeviceReading.Profile.Equipment, p: Provenance.Illustrative);
             r.Set(MeasurementKeys.FuelPct, 47, Provenance.Illustrative);
             var v = PanelModel.Build(r, "Dozer", KeysOf(Simulation.EquipmentKind.Dozer), Now, true);
-            Assert.AreEqual("47 %", v.Rows[0].Value);
+            Assert.AreEqual("47.0 %", v.Rows[0].Value);
             Assert.AreEqual("", v.Rows[0].ObservedAt);
-            Assert.AreEqual("illustrative values (no platform time)", v.Footer);
+            Assert.AreEqual("preview readings, not from DeviceChain", v.Footer);
         }
 
         [Test]
@@ -657,6 +658,99 @@ namespace DeviceChain.Sitepulse.Tests
             var v = PanelModel.Build(r, "Primary crusher", KeysOf(Simulation.EquipmentKind.Plant), Now, true);
             Assert.AreEqual("720 t/h", v.Rows[0].Value);
             Assert.AreEqual("Yes", v.Rows[1].Value);
+        }
+
+        [Test]
+        public void ThePanelNamesTheMachineAsAViewerFollowsItAndKeepsItsIdBesideTheKind()
+        {
+            var v = PanelModel.Build(Reading(DeviceReading.Profile.Equipment, "SP-HL-0006"), "Haul truck", KeysOf(Simulation.EquipmentKind.Hauler), Now, true);
+            Assert.AreEqual("Truck 6", v.Title);
+            Assert.AreEqual("Haul truck · SP-HL-0006", v.Kind);
+        }
+    }
+
+    /// <summary>The drawer's rows in a viewer's words: each says what its evidence says, and no more.</summary>
+    public sealed class ProofWordsTests
+    {
+        static readonly DateTimeOffset T0 = new DateTimeOffset(2026, 10, 6, 14, 0, 0, TimeSpan.Zero);
+        const string Truck = "SP-HL-0006";
+
+        static string[] Shown(ProofLog log)
+        {
+            var rows = new List<ProofRow>();
+            log.Rows(Truck, rows, 20);
+            return rows.Select(r => r.Display).ToArray();
+        }
+
+        [Test]
+        public void TheLowFuelChainReadsInPlainWordsInTheSameOrderAsTheEvidence()
+        {
+            var log = new ProofLog();
+            log.DeviceRow(Truck, T0, "presenter", "prepare low-fuel cycle: fuel 18.0% -> 15.5%, crosses 15% in about 60 s");
+            log.SampleObserved(Truck, "fuel_pct", 14.97, T0.AddSeconds(40), false);
+            log.AlarmObserved(Truck, "al-1", "low-fuel", "ACTIVE", "MAJOR", T0.AddSeconds(41));
+            log.CommandObserved(Truck, "c-1-abcdefghij", "goto-refuel", "QUEUED", T0.AddSeconds(41.5), T0.AddSeconds(42));
+            log.CommandObserved(Truck, "c-1-abcdefghij", "goto-refuel", "SENT", T0.AddSeconds(41.5), T0.AddSeconds(43));
+            log.DeviceRow(Truck, T0.AddSeconds(43.2), "received", "goto-refuel (…abcdefghij)");
+            log.DeviceRow(Truck, T0.AddSeconds(43.3), "accepted", "refuel bay: route 212 m, ETA 48 s");
+            log.DeviceRow(Truck, T0.AddSeconds(100), "refuelling", "service started at 14.6% fuel");
+            log.AlarmObserved(Truck, "al-1", "low-fuel", "CLEARED", "MAJOR", T0.AddSeconds(102));
+            log.DeviceRow(Truck, T0.AddSeconds(140), "refuelling", "service finished: 14.6% -> 95.0%");
+            log.DeviceRow(Truck, T0.AddSeconds(140), "outcome", "SUCCESS: refuelled 14.6% to 95.0%");
+            log.CommandObserved(Truck, "c-1-abcdefghij", "goto-refuel", "SUCCESSFUL", T0.AddSeconds(41.5), T0.AddSeconds(141));
+            CollectionAssert.AreEqual(new[]
+            {
+                "Demo: fuel set from 18.0% to 15.5%",
+                "Fuel 14.9 %, below 15 %",
+                "Low fuel alarm raised · Major",
+                "Refuel requested",
+                "Refuel request sent",
+                "Refuel request received",
+                "Heading to the fuel bay, 212 m, about 48 s",
+                "Refuelling started at 14.6%",
+                "Low fuel alarm cleared · Major",
+                "Refuelling finished, 14.6% to 95.0%",
+                "Done: refuelled from 14.6% to 95.0%",
+                "Refuel complete",
+            }, Shown(log));
+        }
+
+        [Test]
+        public void EachRowIsSaidByItsOwnSourceAndNoRowClaimsMoreThanItsEvidence()
+        {
+            var log = new ProofLog();
+            log.CommandObserved(Truck, "c-1", "goto-refuel", "SENT", T0, T0.AddSeconds(1));
+            log.DeviceRow(Truck, T0.AddSeconds(30), "outcome", "SUCCESS: refuelled 14.6% to 95.0%");
+            var rows = new List<ProofRow>();
+            log.Rows(Truck, rows, 20);
+            Assert.IsFalse(rows.Any(r => r.Source == ProofSource.Platform && r.Display.Contains("complete")), "the machine's success is not the platform's");
+            Assert.AreEqual("machine", rows.Single(r => r.Display.StartsWith("Done")).SourceLabel);
+            Assert.AreEqual("DeviceChain", rows.First().SourceLabel);
+            Assert.IsTrue(rows.Single(r => r.Display == "Refuel request sent").Seen, "a sent row still says it was only seen");
+        }
+
+        [Test]
+        public void EveryPlatformStateHasItsOwnWordsAndAnUnknownOneIsKept()
+        {
+            var said = new HashSet<string>();
+            foreach (var s in new[] { "QUEUED", "HELD", "SENT", "PARKED", "SUCCESSFUL", "FAILED", "TIMEOUT", "EXPIRED", "CANCELLED" })
+                Assert.IsTrue(said.Add(ProofWords.Command("goto-area", s)), s);
+            Assert.AreEqual("Move timed out", ProofWords.Command("goto-area", "TIMEOUT"));
+            Assert.AreEqual("self-destruct REWOUND", ProofWords.Command("self-destruct", "REWOUND"));
+            Assert.AreEqual("Low tyre pressure alarm raised · Major", ProofWords.Alarm("tyre-pressure-low", "ACTIVE", "MAJOR"));
+            Assert.AreEqual("mystery alarm acknowledged", ProofWords.Alarm("mystery", "ACKNOWLEDGED", null));
+        }
+
+        [Test]
+        public void TheMachinesOwnWordsAreTranslatedOnlyWhenRecognisedAndOtherwiseShownAsItSaidThem()
+        {
+            Assert.AreEqual("Request received: go to the equipment yard", ProofWords.Device("received", "goto-area sp-zone-yard (…abcdef1234)"));
+            Assert.AreEqual("Heading to the equipment yard, 140 m, about 30 s", ProofWords.Device("accepted", "sp-zone-yard: route 140 m, ETA 30 s"));
+            Assert.AreEqual("Done", ProofWords.Device("outcome", "SUCCESS"));
+            Assert.AreEqual("Could not finish: refuel bay wait exceeded 300 s", ProofWords.Device("outcome", "FAILED: refuel bay wait exceeded 300 s"));
+            Assert.AreEqual("Out of fuel, stopped", ProofWords.Device("stalled", "out of fuel: stopped where it stood"));
+            Assert.AreEqual("Demo: slow tyre leak, 690.0 to 605.0 kPa", ProofWords.Device("presenter", "puncture (a slow tyre leak): tyre pressure 690.0 -> 605.0 kPa, falls through 600 kPa in about 60 s"));
+            Assert.AreEqual("refuelling · something new", ProofWords.Device("refuelling", "something new"), "an unrecognised row is shown as the machine wrote it");
         }
     }
 }

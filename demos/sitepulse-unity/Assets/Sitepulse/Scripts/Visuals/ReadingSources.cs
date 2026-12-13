@@ -96,12 +96,14 @@ namespace DeviceChain.Sitepulse.Visuals
             int h = Hash(rig.name);
             bool loaded = rig.Kind == MachineKind.Loader ? rig.boom < -10f : rig.loaded && rig.dump < 2f;
             float payload = rig.Kind == MachineKind.Loader ? LoaderBucket : 86 + h % 9;
-            r.Set(MeasurementKeys.PayloadT, loaded ? payload : 0f, P);
+            // a dozer's profile reports fuel, engine temperature and hours only: a tracked machine carries no payload and has no tyres
+            bool dozer = rig.Kind == MachineKind.Dozer;
+            if (!dozer) r.Set(MeasurementKeys.PayloadT, loaded ? payload : 0f, P);
             r.Set(MeasurementKeys.FuelPct, 38 + h % 50, P);
             r.Set(MeasurementKeys.EngineTempC, 86 + h % 5 + (loaded ? 5 : 0), P);
             r.Set(MeasurementKeys.EngineHours, 4200 + h % 3800, P);
             bool alarm = rig.name == alarmMachine;
-            r.Set(MeasurementKeys.TyrePressureKpa, alarm && alarmKey == AlarmKeys.TyrePressureLow ? 540 : 690 + h % 25, P);
+            if (!dozer) r.Set(MeasurementKeys.TyrePressureKpa, alarm && alarmKey == AlarmKeys.TyrePressureLow ? 540 : 690 + h % 25, P);
             r.ClearCommand();
             if (alarm && alarmKey == AlarmKeys.LowFuel)
             {

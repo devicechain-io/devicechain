@@ -160,8 +160,8 @@ namespace DeviceChain.Sitepulse.Visuals
 
         void Fill(string device)
         {
-            title.text = "PROOF · " + device;
-            sub.text = "what happened to this machine, and who says so · times UTC";
+            title.text = MachineNames.Of(device) + " · activity";
+            sub.text = device + " · times UTC";
             for (var i = 0; i < MaxRows; i++)
             {
                 var on = i < rows.Count;
@@ -169,7 +169,8 @@ namespace DeviceChain.Sitepulse.Visuals
                 if (!on) continue;
                 var r = rows[i];
                 lines[i].time.text = (r.Seen ? "seen " : "") + PanelModel.Clock(r.At);
-                var text = r.Text.Length > MaxChars ? r.Text.Substring(0, MaxChars - 1) + "…" : r.Text;
+                var words = r.Display;
+                var text = words.Length > MaxChars ? words.Substring(0, MaxChars - 1) + "…" : words;
                 lines[i].text.text = text;
                 lines[i].source.text = r.SourceLabel;
                 lines[i].source.color = OverlayStyle.Of(r.Source);
@@ -177,7 +178,7 @@ namespace DeviceChain.Sitepulse.Visuals
                 if (!born.ContainsKey(key)) born[key] = clock;
             }
 
-            empty.text = "nothing has happened to this machine yet";
+            empty.text = "no activity recorded yet";
         }
 
         void Layout(int n, float h, bool snap)
@@ -293,7 +294,7 @@ namespace DeviceChain.Sitepulse.Visuals
                 lines[i].label.text = r.Label;
                 lines[i].value.text = r.Value;
                 lines[i].value.color = OverlayStyle.Of(r.Tone);
-                lines[i].time.text = r.ObservedAt.Length > 0 ? "observed " + r.ObservedAt : "";
+                lines[i].time.text = r.ObservedAt.Length > 0 ? "reading at " + r.ObservedAt : "";
                 lines[i].label.rectTransform.anchoredPosition = new Vector2(Pad + 4f, y + 14f);
                 lines[i].value.rectTransform.anchoredPosition = new Vector2(Pad + 150f, y + 12f);
                 lines[i].time.rectTransform.anchoredPosition = new Vector2(Pad + 4f, y - 4f);
