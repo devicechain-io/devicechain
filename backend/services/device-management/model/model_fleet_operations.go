@@ -59,6 +59,7 @@ type FleetOperation struct {
 	PlanningCursor sql.NullInt32
 	PlanningCopied sql.NullInt32
 	PlanningDigest sql.NullString `gorm:"size:71"`
+	PlanningSpec   sql.NullString `gorm:"type:text"` // Canonical restart input, absent on legacy plans.
 
 	MaxPostsPerSecond     int32 `gorm:"not null"`
 	EffPostsPerSecond     int32 `gorm:"not null"`
@@ -108,6 +109,11 @@ type FleetOperationRuntime struct {
 	HoldSeenAt         sql.NullTime
 	LastErrorCode      string `gorm:"not null;size:64;default:''"`
 	LastErrorAt        sql.NullTime
+
+	// Verification advances independently of the header's copy checkpoint.
+	VerifiedCursor sql.NullInt32
+	VerifiedDigest sql.NullString `gorm:"type:text"`
+	CleanupPending bool           `gorm:"not null;default:false"`
 }
 
 func (FleetOperationRuntime) TableName() string { return "fleet_operation_runtime" }
