@@ -46,6 +46,9 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 	require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
 	t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
 	const source = "BEGIN RETURN NEW; END;"
+	const stamps = "prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL"
+	const positive = "CONSTRAINT control_prepared_stamp CHECK (prepared_epoch > 0 AND prepared_revision > 0)"
+	const stage = "CREATE TABLE control_activation_stages (tenant_id varchar(128) PRIMARY KEY, " + stamps + ", " + positive + ")"
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
 		require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
 		defer func() { require.NoError(t, conn.Exec("RESET search_path").Error) }()
@@ -53,7 +56,7 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		for _, ddl := range []string{
 			"ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint",
 			"ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL)",
-			"CREATE TABLE control_activation_stages (tenant_id varchar(128) PRIMARY KEY, prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL)",
+			stage,
 			"CREATE TABLE guarded_effect (tenant_id varchar(128) NOT NULL)",
 			"CREATE FUNCTION require_guard() RETURNS trigger LANGUAGE plpgsql AS $$" + source + "$$",
 			"CREATE TRIGGER guard_effect BEFORE UPDATE ON guarded_effect FOR EACH ROW EXECUTE FUNCTION require_guard()",
@@ -83,20 +86,28 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 			require.NoError(t, err)
 			return evidence.Guard
 		}
-		for _, tc := range []struct{ name, want, ddl string }{
-			{"no stage table", GuardMissing, ""},
-			{"missing revision", GuardMissing, "prepared_epoch bigint NOT NULL"},
-			{"integer epoch", GuardIncorrect, "prepared_epoch integer NOT NULL, prepared_revision bigint NOT NULL"},
-			{"nullable revision", GuardIncorrect, "prepared_epoch bigint NOT NULL, prepared_revision bigint"},
-			{"defaulted epoch", GuardIncorrect, "prepared_epoch bigint NOT NULL DEFAULT 1, prepared_revision bigint NOT NULL"},
-			{"owning shape", GuardDormant, "prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL"},
+		for _, tc := range []struct{ name, want, alter string }{
+			{"missing revision", GuardMissing, "DROP COLUMN prepared_revision"},
+			{"integer epoch", GuardIncorrect, "ALTER COLUMN prepared_epoch TYPE integer"},
+			{"nullable revision", GuardIncorrect, "ALTER COLUMN prepared_revision DROP NOT NULL"},
+			{"defaulted epoch", GuardIncorrect, "ALTER COLUMN prepared_epoch SET DEFAULT 1"},
+			{"missing tenant", GuardIncorrect, "DROP COLUMN tenant_id"},
+			{"wrong tenant type", GuardIncorrect, "ALTER COLUMN tenant_id TYPE text"},
+			{"short tenant", GuardIncorrect, "ALTER COLUMN tenant_id TYPE varchar(64)"},
+			{"missing key", GuardIncorrect, "DROP CONSTRAINT control_activation_stages_pkey"},
+			{"composite key", GuardIncorrect, "DROP CONSTRAINT control_activation_stages_pkey, ADD PRIMARY KEY (tenant_id, prepared_epoch)"},
+			{"missing check", GuardIncorrect, "DROP CONSTRAINT control_prepared_stamp"},
+			{"weak check", GuardIncorrect, "DROP CONSTRAINT control_prepared_stamp, ADD CONSTRAINT control_prepared_stamp CHECK (prepared_epoch > 0)"},
+			{"unvalidated check", GuardIncorrect, "DROP CONSTRAINT control_prepared_stamp, ADD " + positive + " NOT VALID"},
 		} {
-			require.NoError(t, conn.Exec("DROP TABLE IF EXISTS "+controlActivationStages).Error)
-			if tc.ddl != "" {
-				require.NoError(t, conn.Exec("CREATE TABLE "+controlActivationStages+" (tenant_id varchar(128) PRIMARY KEY, "+tc.ddl+")").Error)
-			}
+			require.NoError(t, conn.Exec("ALTER TABLE "+controlActivationStages+" "+tc.alter).Error)
 			require.Equal(t, tc.want, guardOf(), tc.name)
+			require.NoError(t, conn.Exec("DROP TABLE "+controlActivationStages).Error)
+			require.NoError(t, conn.Exec(stage).Error)
 		}
+		require.Equal(t, GuardDormant, guardOf())
+		require.NoError(t, conn.Exec("DROP TABLE "+controlActivationStages).Error)
+		require.Equal(t, GuardMissing, guardOf())
 		return nil
 	}))
 }

@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
@@ -93,26 +96,69 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "fixture"}
 	_, err = s.advanceActivation(ctx, req)
 	require.NoError(t, err, "counterweight: the retry is accepted before the default moves")
+	checkActivationWaitsForInstanceWriter(t, s, req)
+}
+
+func TestFinalAckWaitsForInstanceWriterOnPostgres(t *testing.T) {
+	s := newPlacementPostgres(t)
+	ctx := t.Context()
+	tier := seedTier(t, s, "it-tier")
+	tenant := Tenant{Token: "acme", Enabled: true, TierID: tier.ID}
+	require.NoError(t, s.CreateTenant(ctx, &tenant))
+	_, err := s.SetControlAdmissionPolicy(ctx, tenant.Token, control.ModeShadow, 0, "operator", "fixture")
+	require.NoError(t, err)
+	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: tenant.Token, Revision: 1},
+		Incarnation: tenant.ID, Actor: "operator", Reason: "fixture", WritersIdle: true, GrantsClear: true}
+	for _, step := range []string{prepareActivation, quiesceActivation, commitActivation, controljournal.DeviceManagement} {
+		req.Step = step
+		p, err := s.advanceActivation(ctx, req)
+		require.NoError(t, err)
+		require.True(t, p.fenced())
+		req.Epoch = p.Epoch
+	}
+	req.Step = controljournal.CommandDelivery
+	checkActivationWaitsForInstanceWriter(t, s, req)
+	var receipts int64
+	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).
+		Where("tenant_id = ? AND step = ?", req.Tenant, req.Step).Count(&receipts).Error)
+	require.Zero(t, receipts, "the superseded final receipt must not be durable")
+}
+
+func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req activationRequest) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := s.sys(ctx)
 	writer := db.Begin()
 	require.NoError(t, writer.Error)
 	defer writer.Rollback()
 	require.NoError(t, writer.Create(&ControlAdmissionPolicyRevision{TenantId: "", Revision: 1,
 		Requested: control.ModeShadow, Actor: "operator", Reason: "first default"}).Error)
-	prepared := make(chan error, 1)
-	go func() {
-		_, err := s.advanceActivation(ctx, req)
-		prepared <- err
-	}()
-	select {
-	case err := <-prepared:
-		t.Fatalf("the prepare did not wait for the instance default writer: %v", err)
-	case <-time.After(500 * time.Millisecond):
-	}
-	require.NoError(t, writer.Commit().Error)
-	select {
-	case err := <-prepared:
-		require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the prepare never resumed after the instance default committed")
-	}
+
+	// Pin both the session default and the backend whose lock request we observe.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec("SET default_transaction_isolation = 'repeatable read'").Error)
+		defer func() { require.NoError(t, conn.Exec("RESET default_transaction_isolation").Error) }()
+		var pid int
+		require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		reader := NewStore(&rdb.RdbManager{Database: conn})
+		var progress activationProgress
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			progress, err = reader.advanceActivation(ctx, req)
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			return writer.Raw(`SELECT EXISTS (SELECT FROM pg_locks
+WHERE pid = ? AND relation = 'iam_control_admission_policy_revisions'::regclass
+  AND mode = 'ShareLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`, pid).
+				Scan(&blocked).Error == nil && blocked
+		}, 10*time.Second, 10*time.Millisecond, "coordinator must block behind the instance insert")
+		require.NoError(t, writer.Commit().Error)
+		require.ErrorIs(t, <-done, ErrControlAdmissionPolicyRevision)
+		require.True(t, progress.fenced())
+		return nil
+	}))
 }

@@ -207,7 +207,7 @@ func TestReadinessEvidencePreservesScopedRefusal(t *testing.T) {
 func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
 	good := guardCatalog{TriggerPresent: true, TriggerCorrect: true, ConstraintPresent: true,
 		ConstraintCorrect: true, EpochPresent: true, EpochCorrect: true, PreparedPresent: true,
-		PreparedCorrect: true, StampsPresent: true, StampsCorrect: true}
+		PreparedCorrect: true, PreparedKeyCorrect: true, PreparedCheckCorrect: true, StampsPresent: true, StampsCorrect: true}
 	require.Equal(t, GuardDormant, good.status(true))
 	for _, tc := range []struct {
 		name, want string
@@ -221,6 +221,8 @@ func TestReadinessGuardRequiresDormantCatalogContract(t *testing.T) {
 		{"wrong activation epoch", GuardIncorrect, func(g *guardCatalog) { g.EpochCorrect = false }},
 		{"missing prepared stamp", GuardMissing, func(g *guardCatalog) { g.PreparedPresent = false }},
 		{"wrong prepared stamp", GuardIncorrect, func(g *guardCatalog) { g.PreparedCorrect = false }},
+		{"wrong stage tenant key", GuardIncorrect, func(g *guardCatalog) { g.PreparedKeyCorrect = false }},
+		{"wrong stage positivity check", GuardIncorrect, func(g *guardCatalog) { g.PreparedCheckCorrect = false }},
 		{"missing dispatch stamps", GuardMissing, func(g *guardCatalog) { g.StampsPresent = false }},
 		{"wrong dispatch stamps", GuardIncorrect, func(g *guardCatalog) { g.StampsCorrect = false }},
 	} {

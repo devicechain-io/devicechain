@@ -51,5 +51,5 @@ VALUES ('acme', 'INHERIT', 'SHADOW', 7, now())`).Error)
 	policy, err = read()
 	require.NoError(t, err, "the old pod's prepared policy read survives the migration")
 	require.EqualValues(t, 7, policy.Revision)
-	require.NoError(t, NewControlActivationSchema().Migrate(db), "the migration replays")
+	checkControlActivationReplay(t, db)
 }

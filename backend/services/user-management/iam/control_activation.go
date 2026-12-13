@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"strings"
@@ -72,7 +73,18 @@ func (s *Store) advanceActivation(ctx context.Context, req activationRequest) (a
 	if req.Tenant == "" || req.Incarnation == 0 || req.Revision <= 0 || strings.TrimSpace(req.Actor) == "" {
 		return progress, errActivationFenced
 	}
-	err = s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+	if InSnapshot(ctx) {
+		return progress, ErrOutsideSnapshot
+	}
+	db := s.sys(ctx)
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		// Keep the tenant-first lock order of policy writers. At REPEATABLE READ
+		// the tenant lookup would freeze the snapshot before the SHARE lock
+		// waits for an old pod's instance insert to commit.
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
 		id, err := lockControlTenant(tx, req.Tenant)
 		if err != nil {
 			return err
@@ -171,7 +183,7 @@ func (s *Store) advanceActivation(ctx context.Context, req activationRequest) (a
 			return errActivationFenced
 		}
 		return progress.append(tx, req, reason)
-	})
+	}, opts)
 	if err != nil {
 		return activationProgress{}, err
 	}
