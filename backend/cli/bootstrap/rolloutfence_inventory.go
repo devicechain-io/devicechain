@@ -44,6 +44,10 @@ type fenceInventory struct {
 const (
 	fenceInventoryTimeout  = 30 * time.Second
 	fenceLeaseCheckTimeout = 10 * time.Second
+	// fenceWriteWindow bounds one fence write after its lease check: the ledger's bounded
+	// retry of a busy prepare, commit or abort (three attempts inside three seconds), with
+	// room to spare. A check before a write must leave at least this much of the lease.
+	fenceWriteWindow = 15 * time.Second
 )
 
 func (i *fenceInventory) observe(ctx context.Context, instance string, areas []string, recorded []rolloutfence.Evidence) ([]rolloutfence.Process, error) {

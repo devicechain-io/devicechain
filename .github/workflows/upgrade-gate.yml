@@ -126,6 +126,20 @@ on:
         type: string
         required: false
         default: ''
+      candidate:
+        description: Require the verified v1.18 and v2.0.0 RC archives
+        type: boolean
+        default: false
+      cli_pair_id:
+        type: string
+      bridge:
+        type: string
+      bridge_commit:
+        type: string
+      bridge_sha:
+        type: string
+      candidate_sha:
+        type: string
 
 # Read-only: this bootstraps a throwaway kind cluster on the runner and either
 # builds images locally or pulls PUBLIC ghcr images. It never pushes an image or
@@ -325,6 +339,61 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Image source: $images${VERSION_IN:+ (tag $VERSION_IN)}"
 
+      # A missing ID must never turn download-artifact into a wildcard.
+      - name: Require the candidate handoff on the release RC path
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          PAIR_ID: ${{ inputs.cli_pair_id }}
+          BASELINE_IN: ${{ inputs.baseline }}
+        run: |
+          if [[ "$CANDIDATE" == true ]]; then
+            [[ "$PAIR_ID" =~ ^[1-9][0-9]*$ && -z "$BASELINE_IN" && "$DC_UPGRADE_IMAGES" == pull &&
+               "$DC_UPGRADE_TAG" == "$GITHUB_REF_NAME" ]] || exit 1
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Missing verified CLI handoff for $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.candidate
+        with:
+          artifact-ids: ${{ inputs.cli_pair_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pair
+
+      - name: Recheck both archives and select the verified CLIs for every phase
+        if: inputs.candidate
+        env:
+          PAIR_ID: ${{ inputs.cli_pair_id }}
+          BRIDGE: ${{ inputs.bridge }}
+          BRIDGE_COMMIT: ${{ inputs.bridge_commit }}
+          BRIDGE_SHA: ${{ inputs.bridge_sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: bash hack/release-cli-candidate.sh handoff
+
+      # The operator's pushed index digest, from the record its push job uploaded in this
+      # run. The operator check holds the upgraded operator to it: the right tag over a
+      # stale digest runs the previous release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.candidate
+        with:
+          name: ref-operator
+          path: ${{ runner.temp }}/operator-ref
+
+      - name: The operator digest the candidate must run
+        if: inputs.candidate
+        env:
+          REGISTRY: ghcr.io/devicechain-io
+        run: |
+          set -euo pipefail
+          ref="$(head -n1 "$RUNNER_TEMP/operator-ref/ref.txt")"
+          digest="${ref#*@}"
+          if [[ "${ref%@*}" != "$REGISTRY/operator" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid pushed operator record '$ref'"
+            exit 1
+          fi
+          echo "DC_UPGRADE_OPERATOR_DIGEST=$digest" >> "$GITHUB_ENV"
+
       # Only the build path shells out to ko. Gated on the RESOLVED mode rather
       # than on `inputs.build`: those are two encodings of one rule, and the run
       # that drifts them apart is the one where `inputs` is absent — ko then goes
@@ -361,6 +430,11 @@ jobs:
           BASELINE_IN: ${{ inputs.baseline }}
         run: |
           set -euo pipefail
+          if [[ "${DC_UPGRADE_CANDIDATE:-}" == 1 ]]; then
+            # A supported bridge must never receive the manual skipped-minor override.
+            echo "baseline=${DC_BASELINE_TAG:?}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -n "$BASELINE_IN" ]; then
             baseline="$BASELINE_IN"
             git rev-parse --verify "${baseline}^{commit}" >/dev/null 2>&1 || {
@@ -454,6 +528,10 @@ jobs:
         run: |
           set -euo pipefail
           mode="$(hack/upgrade-rig.sh mode)"
+          if [[ "${DC_UPGRADE_CANDIDATE:-}" == 1 && "$mode" != data ]]; then
+            echo "::error::The verified bridge requires the data drill"
+            exit 1
+          fi
           case "$mode" in
             data|recreate) ;;
             *)

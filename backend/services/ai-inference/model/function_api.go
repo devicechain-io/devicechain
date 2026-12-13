@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -97,7 +98,23 @@ func (api *Api) ResolveModelForFunction(ctx context.Context, tierToken, function
 		return nil, fmt.Errorf("a tenant's model cannot be resolved in the system context: it would read across tenants")
 	}
 
-	menu, err := api.MenuForTenant(ctx, tierToken)
+	// A grant may be revoked before an off-menu assignment is written. At
+	// READ COMMITTED the two reads could then authorize a choice that never
+	// existed on the menu. Keep all reads on one snapshot, including fallback.
+	var provider *AIProvider
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		provider, err = resolveModel(tx, tierToken, function)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return provider, nil
+}
+
+func resolveModel(tx *gorm.DB, tierToken, function string) (*AIProvider, error) {
+	menu, err := menuForTenant(tx, tierToken)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +133,7 @@ func (api *Api) ResolveModelForFunction(ctx context.Context, tierToken, function
 	// hand-written `WHERE tenant_id = ?` — the platform's un-skippable path rather than a
 	// second, forgettable copy of an isolation rule.
 	var assignment AIFunctionAssignment
-	err = api.RDB.DB(ctx).Where("function = ?", function).First(&assignment).Error
+	err = tx.Where("function = ?", function).First(&assignment).Error
 	switch {
 	case err == nil:
 		// The tenant chose. Honour it iff it is still entitled, and otherwise answer NONE
@@ -131,7 +148,7 @@ func (api *Api) ResolveModelForFunction(ctx context.Context, tierToken, function
 
 	// Nobody chose, so the tier's default answers — if its operator marked one at all, and
 	// still only through the same membership test as any other candidate.
-	tierDefault, err := api.TierDefault(ctx, tierToken)
+	tierDefault, err := readTierDefault(tx, tierToken)
 	if err != nil {
 		return nil, err
 	}

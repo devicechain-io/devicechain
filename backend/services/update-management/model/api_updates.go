@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -648,7 +649,11 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	}
 	if err := tx.Create(&asg).Error; err != nil {
 		// The partial unique index admits one current row per device and component, so a
-		// concurrent assign that got in first surfaces here as a constraint error.
+		// concurrent assign that got in first surfaces here as a unique-constraint error.
+		// Any other failure is not a race, whatever row is readable, and is returned as is.
+		if !conflict.Is(err) {
+			return nil, err
+		}
 		var again []UpdateAssignment
 		if q := tx.Where("device_token = ? AND component = ? AND superseded_at IS NULL", deviceToken, artifact.Component).
 			Limit(1).Find(&again); q.Error == nil && len(again) == 1 {

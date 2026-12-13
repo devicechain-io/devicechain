@@ -500,7 +500,18 @@ func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string, 
 	if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
 		return nil, nil, err
 	}
-	return readTenantMember(ctx, tx, tenant, canonical)
+	locked, mem, err := readTenantMember(ctx, tx, tenant, canonical)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The address must still name the identity that was locked. Deleted and re-added between
+	// the two reads, the lock held no row and the address now resolves to a replacement that
+	// nothing has locked; deciding on it would be deciding on an unlocked read. Answered as if
+	// the member were gone, which the one that was named is.
+	if locked.ID != id.ID {
+		return nil, nil, ErrMemberNotFound
+	}
+	return locked, mem, nil
 }
 
 // readTenantMember reads an identity by canonical email and its membership in a tenant,
