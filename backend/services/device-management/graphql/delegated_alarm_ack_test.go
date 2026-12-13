@@ -207,6 +207,15 @@ func TestDelegatedAlarmAckTransfer(t *testing.T) {
 	receipt := ackResult(t, proposer, ackSubmit, vars, "submitDelegatedAlarmAck")
 	require.Equal(t, true, receipt["targetsWithheld"])
 	require.Equal(t, preview["targets"].([]any)[1:], receipt["targets"])
+	// A lost response must be recoverable after the transfer, with the same redactions.
+	require.Equal(t, receipt, ackResult(t, proposer, ackSubmit, vars, "submitDelegatedAlarmAck"))
+	for _, changed := range []string{
+		strings.Replace(ackSubmit, "check acme-pump", "different rationale", 1),
+		strings.Replace(ackSubmit, `"low"`, `"other"`, 1),
+		strings.Replace(ackSubmit, `"low","hot","hot"`, `"low"`, 1),
+	} {
+		require.NotEmpty(t, serve(t, proposer, changed, vars).errs, "the original digest cannot stand in for the original input")
+	}
 	for _, key := range []string{"digest", "requestId", "rationale"} {
 		require.Contains(t, receipt, key)
 		require.Nil(t, receipt[key])

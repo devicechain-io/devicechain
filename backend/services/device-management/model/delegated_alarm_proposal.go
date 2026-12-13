@@ -72,14 +72,28 @@ func delegatedAlarmReceipt(query *gorm.DB) (*DelegatedAlarmProposal, error) {
 	return &row, nil
 }
 
-// SubmitDelegatedAlarmACK checks live authority and recomputes the reviewed
-// terms before consulting the ledger. Identical retries return the first receipt.
+// SubmitDelegatedAlarmACK checks live authority on every call. Only new submissions
+// depend on the current alarm cycle and ownership.
 func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmACKRequest, requestID, digest string) (*DelegatedAlarmProposal, error) {
 	if len(requestID) == 0 || len(requestID) > MaxProposalRequestId || !printable(requestID) {
 		return nil, fmt.Errorf("request ID must be 1 to %d printable characters", MaxProposalRequestId)
 	}
 	caller, err := api.authorizeDelegatedAlarm(ctx, req.Customer, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := req.normalize(); err != nil {
+		return nil, err
+	}
+	ledger := api.delegatedAlarmLedger(ctx, caller)
+	lookup := func(db *gorm.DB) (*DelegatedAlarmProposal, error) {
+		return delegatedAlarmReceipt(caller.filterLedger(db).Where("request_id = ?", requestID))
+	}
+	prior, err := lookup(ledger)
+	if err == nil {
+		return caller.submittedReceipt(prior, req, digest)
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 	// A cheap refusal before any lock. It is repeated once the counters are locked, because
@@ -93,9 +107,18 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 	}
 
 	var receipt *DelegatedAlarmProposal
-	err = api.delegatedAlarmLedger(ctx, caller).Transaction(func(tx *gorm.DB) error {
+	err = ledger.Transaction(func(tx *gorm.DB) error {
 		membership := caller.grant.Membership
 		if err := actiongate.LockCounters(tx, "delegated-alarm-ack-v1", caller.tenant, membership, caller.principal); err != nil {
+			return err
+		}
+		// Another submission may have committed while we waited for the lock.
+		prior, err := lookup(tx)
+		if err == nil {
+			receipt = prior
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		// The terms recorded are the terms as they stand under the lock, never as they stood
@@ -106,23 +129,6 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 		}
 		if !actiongate.DigestEqual(digest, locked.Digest) {
 			return errDelegatedAlarmDigest
-		}
-		lookup := func() (*DelegatedAlarmProposal, error) {
-			return delegatedAlarmReceipt(caller.filterLedger(tx).Where("request_id = ?", requestID))
-		}
-		match := func(prior *DelegatedAlarmProposal) error {
-			if !actiongate.DigestEqual(prior.Digest, digest) {
-				return errDelegatedAlarmRequestUsed
-			}
-			receipt = prior
-			return nil
-		}
-		prior, err := lookup()
-		if err == nil {
-			return match(prior)
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
 		}
 		// The request ID is unique per membership across customers. A prior row under
 		// another customer is that conflict, and must not be reported as a spent budget.
@@ -176,32 +182,40 @@ func (api *Api) SubmitDelegatedAlarmACK(ctx context.Context, req DelegatedAlarmA
 			receipt = row
 			return nil
 		}
-		prior, err = lookup()
+		receipt, err = lookup(tx)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errDelegatedAlarmRequestUsed
 		}
-		if err != nil {
-			return err
-		}
-		return match(prior)
+		return err
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
-	return withoutProposerProof(receipt)
+	return caller.submittedReceipt(receipt, req, digest)
 }
 
-// withoutProposerProof is the receipt as its caller may see it: the stored terms without the
-// proposer proof, which is kept for user-management's review and never handed back. It serves
-// both a fresh insert and an identical retry, and a row an older release wrote without a proof.
-func withoutProposerProof(row *DelegatedAlarmProposal) (*DelegatedAlarmProposal, error) {
+// Match the supplied input against the original terms. The digest alone cannot
+// establish that the caller sent the same request.
+func (caller delegatedAlarmCaller) submittedReceipt(row *DelegatedAlarmProposal, req DelegatedAlarmACKRequest, digest string) (*DelegatedAlarmProposal, error) {
 	var terms delegatedAlarmTerms
-	if err := json.Unmarshal(row.Terms, &terms); err != nil {
-		return nil, fmt.Errorf("delegated ACK receipt %s: stored terms are unreadable", row.Token)
+	if json.Unmarshal(row.Terms, &terms) != nil || terms.Protocol != delegatedAlarmAckV1 ||
+		terms.Tenant != caller.tenant || terms.Customer != caller.customer || terms.Membership != caller.grant.Membership ||
+		terms.Principal != caller.principal || terms.Session != caller.session ||
+		terms.Rationale != req.Rationale || len(terms.Targets) != len(req.AlarmTokens) || !actiongate.DigestEqual(row.Digest, digest) {
+		return nil, errDelegatedAlarmRequestUsed
 	}
+	for i, token := range req.AlarmTokens {
+		if terms.Targets[i].AlarmToken != token {
+			return nil, errDelegatedAlarmRequestUsed
+		}
+	}
+	// Canonicalize only the reviewed terms, stripping the private proposer proof.
 	encoded, err := actiongate.Canonical(terms)
 	if err != nil {
 		return nil, err
+	}
+	if !actiongate.DigestEqual(actiongate.Digest(delegatedAlarmAckV1, encoded, nil), digest) {
+		return nil, errDelegatedAlarmRequestUsed
 	}
 	out := *row
 	out.Terms = datatypes.JSON(encoded)
