@@ -216,6 +216,7 @@ func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, pe
 		return err
 	}
 	if err := tx.Model(&DelegatedAlarmProposal{}).Where("membership = ? AND expires_at > ?", membership, now).
+		Where("NOT EXISTS (SELECT 1 " + delegatedAlarmDecisionForProposal + ")").
 		Count(&counts.ClientOpen).Error; err != nil {
 		return err
 	}
@@ -237,6 +238,7 @@ func checkDelegatedAlarmBudget(tx *gorm.DB, membership string, now time.Time, pe
 type DelegatedAlarmReceipt struct {
 	ID              uint
 	Token           string
+	Status          string
 	RequestId       string // empty when any target is withheld
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
@@ -249,7 +251,7 @@ type DelegatedAlarmReceipt struct {
 // receipts before anything leaves the model. Receipts are the caller's own submissions in
 // their current membership, so a receipt itself stays listed and counted; what it may
 // still say about each target is decided now, not at submit.
-func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delegatedAlarmCaller, rows []DelegatedAlarmProposal, within *gorm.DB) ([]DelegatedAlarmReceipt, error) {
+func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delegatedAlarmCaller, rows []delegatedAlarmReceiptRow, within *gorm.DB) ([]DelegatedAlarmReceipt, error) {
 	stored := make([]delegatedAlarmTerms, len(rows))
 	var tokens []string
 	for i, row := range rows {
@@ -274,7 +276,12 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 		return nil, err
 	}
 	out := make([]DelegatedAlarmReceipt, len(rows))
+	now := time.Now()
 	for i, row := range rows {
+		status, err := row.status(now)
+		if err != nil {
+			return nil, err
+		}
 		terms := stored[i]
 		kept := make([]delegatedAlarmTarget, 0, len(terms.Targets))
 		for _, target := range terms.Targets {
@@ -288,7 +295,7 @@ func (api *Api) delegatedAlarmVisibleReceipts(ctx context.Context, caller delega
 		terms.Targets = kept
 		out[i] = DelegatedAlarmReceipt{
 			ID: row.ID, Token: row.Token, CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt,
-			Terms: terms, TargetsWithheld: withheld,
+			Terms: terms, TargetsWithheld: withheld, Status: status,
 		}
 		if withheld {
 			out[i].Terms.Rationale = ""
@@ -306,11 +313,12 @@ func (api *Api) DelegatedAlarmProposalByToken(ctx context.Context, customer, tok
 	if err != nil {
 		return nil, err
 	}
-	row, err := delegatedAlarmReceipt(caller.filterLedger(api.delegatedAlarmLedger(ctx, caller)).Where("token = ?", token))
-	if err != nil {
+	query := caller.filterLedger(api.delegatedAlarmLedger(ctx, caller)).Model(&DelegatedAlarmProposal{})
+	var row delegatedAlarmReceiptRow
+	if err := withDelegatedAlarmDecision(query).Where("token = ?", token).Take(&row).Error; err != nil {
 		return nil, err
 	}
-	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, []DelegatedAlarmProposal{*row}, nil)
+	out, err := api.delegatedAlarmVisibleReceipts(ctx, caller, []delegatedAlarmReceiptRow{row}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -329,8 +337,8 @@ func (api *Api) ListDelegatedAlarmProposals(ctx context.Context, customer string
 	var pagination rdb.SearchResultsPagination
 	err = delegatedAlarmSnapshot(api.delegatedAlarmLedger(ctx, caller), func(tx *gorm.DB) error {
 		db, stats := api.RDB.ListOfDB(tx, &DelegatedAlarmProposal{}, caller.filterLedger, page)
-		var rows []DelegatedAlarmProposal
-		if err := db.Find(&rows).Error; err != nil {
+		var rows []delegatedAlarmReceiptRow
+		if err := withDelegatedAlarmDecision(db).Find(&rows).Error; err != nil {
 			return err
 		}
 		pagination = stats

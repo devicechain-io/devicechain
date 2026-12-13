@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/httptransport"
 )
 
@@ -37,6 +38,14 @@ const delegatedAlarmAuthorityQuery = `query DelegatedAlarmAckProposalAuthority($
     review { required authorities stepUpMaxAgeSeconds selfRule policySource policyVersion }
   }
 }`
+
+const delegatedAlarmReviewQuery = `query DelegatedAlarmAckReviewAuthority($input: DelegatedAlarmAckReviewInput!) {
+  delegatedAlarmAckReviewAuthority(input: $input)
+}`
+
+type DelegatedAlarmReviewAuthority interface {
+	AuthorizeDelegatedAlarmReview(ctx context.Context, row *DelegatedAlarmProposal) error
+}
 
 // CallerDelegatedAlarmAuthority asks user-management under the original access token
 // on every invocation so the rollout switch and live standing are always consulted.
@@ -74,35 +83,46 @@ type delegatedAlarmAuthorityResponse struct {
 	} `json:"review"`
 }
 
-func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Context, customer string) (DelegatedAlarmGrant, error) {
-	claims, hasClaims := auth.ClaimsFromContext(ctx)
+func (c *CallerDelegatedAlarmAuthority) query(ctx context.Context, query string, variables, envelope any) error {
 	bearer, hasBearer := auth.BearerFromContext(ctx)
-	if !hasClaims || !hasBearer {
-		return DelegatedAlarmGrant{}, auth.ErrForbidden
+	if !hasBearer || strings.TrimSpace(bearer) == "" {
+		return auth.ErrForbidden
 	}
 	body, err := json.Marshal(map[string]any{
-		"query": delegatedAlarmAuthorityQuery, "variables": map[string]string{"customer": customer},
+		"query": query, "variables": variables,
 	})
 	if err != nil {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+		return actiongate.ErrPolicyUnavailable
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+		return actiongate.ErrPolicyUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+		return actiongate.ErrPolicyUnavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+		return actiongate.ErrPolicyUnavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDelegatedAlarmAuthorityResponse+1))
 	if err != nil || len(raw) > maxDelegatedAlarmAuthorityResponse {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+		return actiongate.ErrPolicyUnavailable
+	}
+	// Refuse ambiguous answers before encoding/json can discard a repeated member.
+	if rejectDuplicateMembers(raw) != nil || json.Unmarshal(raw, envelope) != nil {
+		return actiongate.ErrPolicyUnavailable
+	}
+	return nil
+}
+
+func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Context, customer string) (DelegatedAlarmGrant, error) {
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok {
+		return DelegatedAlarmGrant{}, auth.ErrForbidden
 	}
 	var envelope struct {
 		Data struct {
@@ -110,13 +130,8 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 		} `json:"data"`
 		Errors []json.RawMessage `json:"errors"`
 	}
-	// A repeated member is ambiguous: encoding/json keeps the last, and a check of the decoded
-	// value would then pass an answer that also named someone else. It is refused, not resolved.
-	if rejectDuplicateMembers(raw) != nil {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
+	if err := c.query(ctx, delegatedAlarmAuthorityQuery, map[string]string{"customer": customer}, &envelope); err != nil {
+		return DelegatedAlarmGrant{}, err
 	}
 	if len(envelope.Errors) != 0 {
 		return DelegatedAlarmGrant{}, actiongate.ErrPolicyUnavailable
@@ -146,6 +161,52 @@ func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarm(ctx context.Cont
 			Policy: approval.Policy{Source: review.PolicySource, Version: review.PolicyVersion},
 		},
 	}, nil
+}
+
+// AuthorizeDelegatedAlarmReview uses the original stored binding, never a new
+// proposer grant. A legacy receipt can still be read but cannot be reviewed.
+func (c *CallerDelegatedAlarmAuthority) AuthorizeDelegatedAlarmReview(ctx context.Context, row *DelegatedAlarmProposal) error {
+	claims, ok := auth.ClaimsFromContext(ctx)
+	tenant, scoped := core.TenantFromContext(ctx)
+	if !ok || !scoped || core.IsSystemContext(ctx) || claims.Tenant != tenant || row == nil || row.TenantId != tenant {
+		return auth.ErrForbidden
+	}
+	var terms delegatedAlarmStoredTerms
+	if rejectDuplicateMembers(row.Terms) != nil || json.Unmarshal(row.Terms, &terms) != nil ||
+		terms.Protocol != delegatedAlarmAckV1 || terms.Tenant != tenant ||
+		terms.Customer == "" || terms.Customer != row.Customer || terms.Principal == "" || terms.Principal != row.Principal ||
+		terms.Session == "" || terms.Session != row.SessionId || terms.Membership == "" || terms.Membership != row.Membership ||
+		terms.Review.Policy.Version == "" {
+		return actiongate.ErrPolicyUnavailable
+	}
+	if expiry, valid := proposerProofExpiry(terms.ProposerProof); !valid || !expiry.After(time.Now()) {
+		return auth.ErrForbidden
+	}
+	variables := map[string]any{"input": map[string]string{
+		"customer": terms.Customer, "principal": terms.Principal, "session": terms.Session,
+		"membership": terms.Membership, "policyVersion": terms.Review.Policy.Version, "proposerProof": terms.ProposerProof,
+	}}
+	// Match field names exactly. Even partial data accompanied by GraphQL errors
+	// is unavailable, and only an explicit null denotes a live refusal.
+	var envelope map[string]json.RawMessage
+	if err := c.query(ctx, delegatedAlarmReviewQuery, variables, &envelope); err != nil {
+		return err
+	}
+	var data map[string]*string
+	if len(envelope) != 1 || json.Unmarshal(envelope["data"], &data) != nil || len(data) != 1 {
+		return actiongate.ErrPolicyUnavailable
+	}
+	answer, ok := data["delegatedAlarmAckReviewAuthority"]
+	if !ok {
+		return actiongate.ErrPolicyUnavailable
+	}
+	if answer == nil {
+		return auth.ErrForbidden
+	}
+	if *answer != delegatedAlarmAckAuthorityProtocol {
+		return actiongate.ErrPolicyUnavailable
+	}
+	return nil
 }
 
 // proposerProofExpiry checks the proof's SHAPE only: a compact JWS whose header names RS256

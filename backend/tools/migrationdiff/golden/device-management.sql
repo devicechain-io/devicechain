@@ -157,6 +157,8 @@ ALTER TABLE ONLY "device-management".customers
 ALTER TABLE ONLY "device-management".customers
  ADD CONSTRAINT customers_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customers ALTER COLUMN id SET DEFAULT nextval('"device-management".customers_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".delegated_alarm_decisions
+ ADD CONSTRAINT delegated_alarm_decisions_pkey PRIMARY KEY (tenant_id, proposal_token);
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals
  ADD CONSTRAINT delegated_alarm_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".delegated_alarm_proposals_id_seq'::regclass);
@@ -1947,6 +1949,15 @@ CREATE TABLE "device-management".customers (
  description character varying(1024),
  metadata jsonb,
  customer_type_id bigint
+);
+CREATE TABLE "device-management".delegated_alarm_decisions (
+ tenant_id character varying(128) NOT NULL,
+ proposal_token character varying(64) NOT NULL,
+ decision character varying(16) NOT NULL,
+ actor character varying(320) NOT NULL,
+ digest character varying(80) NOT NULL,
+ decided_at timestamp with time zone NOT NULL,
+ effect_ref character varying(128) NOT NULL
 );
 CREATE TABLE "device-management".delegated_alarm_proposals (
  id bigint NOT NULL,

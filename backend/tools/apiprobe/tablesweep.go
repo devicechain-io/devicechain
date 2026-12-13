@@ -190,6 +190,9 @@ var tableSweepExemptions = map[string]string{
 		"SubmitDelegatedAlarmACK, which no served operation calls yet; and every submit first needs the staged " +
 		"alarm:propose-delegated-ack grant, which no role, service token or mint can carry in this build, so the " +
 		"ledger is never touched. The table's tenant column is proved by the purge coverage gate.",
+	"device-management.delegated_alarm_decisions": "the terminal decisions for delegated alarm ACK receipts. " +
+		"No served operation records a decision and the reviewer grant is staged. The purge coverage gate " +
+		"proves the table's tenant column.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// These hold what DEVICES produce, not what a tenant creates. The load-test harness

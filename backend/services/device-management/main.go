@@ -569,7 +569,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		endpoint := um.Endpoint().GraphQLURL()
 		api.AgentDecider = actiongate.NewCallerDecider(endpoint)
 		// User-management alone gates delegated ACK authority. Ask it on every request.
-		api.DelegatedAlarmAuthority = model.NewCallerDelegatedAlarmAuthority(endpoint)
+		delegated := model.NewCallerDelegatedAlarmAuthority(endpoint)
+		api.DelegatedAlarmAuthority = delegated
+		api.DelegatedAlarmReviewAuthority = delegated
 	}
 	cached := model.NewCachedApi(api, caches)
 	// The write paths evict the hot-path caches through this seam (ADR-044 F2). The GraphQL
