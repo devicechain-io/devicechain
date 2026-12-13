@@ -174,6 +174,8 @@ func TestAdvisoryWaitsForTheNextPull(t *testing.T) {
 	require.Equal(t, streams.RaiseAlarm, d.Suffix)
 	require.Equal(t, StreamName("test", streams.RaiseAlarm), d.Stream)
 	require.Equal(t, DurableName("test", nmgr.Microservice.FunctionalArea, streams.RaiseAlarm), d.Consumer)
+	require.Equal(t, AdvisorySubject(d.Stream, d.Consumer), d.Advisory.Subject)
+	require.Equal(t, 1, d.Advisory.NumDelivered)
 	require.Equal(t, seq, d.StreamSeq)
 	require.EqualValues(t, MaxDeliver, d.Deliveries)
 	require.NotNil(t, d.Original, "the original was still on its stream")
