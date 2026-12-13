@@ -355,7 +355,7 @@ func (f *fakeApi) MarkSent(_ context.Context, id uint) (string, bool, error) {
 	return fmt.Sprintf("nonce-%d-%d", id, len(f.markedSent)), true, nil
 }
 
-func (f *fakeApi) ReleaseClaim(_ context.Context, id uint) (model.CommandStatus, bool, error) {
+func (f *fakeApi) ReleaseClaim(_ context.Context, id uint, _ string) (model.CommandStatus, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.released = append(f.released, id)

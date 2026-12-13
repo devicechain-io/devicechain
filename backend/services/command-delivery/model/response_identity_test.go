@@ -297,7 +297,7 @@ func TestMarkResponseRefusesARowReclaimedUnderTheReRead(t *testing.T) {
 	if err != nil || !claimed {
 		t.Fatalf("staging the first dispatch: claimed=%v err=%v", claimed, err)
 	}
-	if landed, moved, err := api.ReleaseClaim(ctx, id); err != nil || !moved || landed != CommandQueued {
+	if landed, moved, err := api.ReleaseClaim(ctx, id, released); err != nil || !moved || landed != CommandQueued {
 		t.Fatalf("releasing the first dispatch: landed=%v moved=%v err=%v", landed, moved, err)
 	}
 
