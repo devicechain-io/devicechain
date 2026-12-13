@@ -86,6 +86,47 @@ func TestFailedEventsAreTenantScoped(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestFailedEventDeviceAggregatesAreTenantScoped(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	acme := core.WithTenant(context.Background(), "acme")
+	other := core.WithTenant(context.Background(), "other")
+	seed := func(ctx context.Context, seq int64, device string, suppressed int64) {
+		t.Helper()
+		fe(ctx, api, seq, t0, 3, device)
+		require.NoError(t, api.BumpFailedEventSuppressed(ctx, FailedEventRef{RecordSeq: seq, OccurredTime: t0}, suppressed))
+	}
+	seed(acme, 1, "shared", 2)
+	seed(other, 2, "shared", 6)
+	seed(other, 3, "other-only", 40)
+
+	// The ranking runs separately from the reason totals. An unscoped ranking
+	// would put other-only first for acme and combine both tenants' shared rows.
+	for _, tc := range []struct {
+		ctx    context.Context
+		want   FailedEventReasonCount
+		shared int64
+	}{
+		{acme, FailedEventReasonCount{Reason: 3, Records: 3, Suppressed: 2, Devices: []FailedEventDeviceCount{
+			{DeviceToken: "shared", Records: 3},
+		}}, 3},
+		{other, FailedEventReasonCount{Reason: 3, Records: 48, Suppressed: 46, Devices: []FailedEventDeviceCount{
+			{DeviceToken: "other-only", Records: 41}, {DeviceToken: "shared", Records: 7},
+		}}, 7},
+	} {
+		sum, err := api.FailedEventSummary(tc.ctx, t0)
+		require.NoError(t, err)
+		assert.Equal(t, []FailedEventReasonCount{tc.want}, sum)
+		n, err := api.DeviceFailedEventCount(tc.ctx, "shared", t0)
+		require.NoError(t, err)
+		assert.Equal(t, tc.shared, n)
+	}
+
+	_, err := api.FailedEventSummary(context.Background(), t0)
+	assert.ErrorIs(t, err, core.ErrNoTenant)
+	_, err = api.DeviceFailedEventCount(context.Background(), "shared", t0)
+	assert.ErrorIs(t, err, core.ErrNoTenant)
+}
+
 // A deleted tenant's rows are refused by the fence at insert, so a late record cannot put one
 // back after the purge erased them.
 func TestAFencedTenantCannotBeIndexed(t *testing.T) {
