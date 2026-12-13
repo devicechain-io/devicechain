@@ -105,3 +105,18 @@ func TestEventSkewUnsetDefaultsAndPositiveIsKept(t *testing.T) {
 	assert.Equal(t, 30, explicit.MaxEventFutureSkewSeconds)
 	assert.NoError(t, explicit.Validate())
 }
+
+func TestFleetMembershipPreviewOptIn(t *testing.T) {
+	for _, value := range []string{"", "false", "true", "TRUE", "1", " true "} {
+		enabled, err := FleetMembershipPreviewEnabled(func(key string) string {
+			if key != "DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED" {
+				t.Fatalf("unexpected switch %q", key)
+			}
+			return value
+		})
+		valid := value == "" || value == "false" || value == "true"
+		if (err == nil) != valid || enabled != (value == "true") {
+			t.Fatalf("switch %q: enabled=%v err=%v", value, enabled, err)
+		}
+	}
+}

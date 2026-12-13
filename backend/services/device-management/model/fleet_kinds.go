@@ -49,8 +49,7 @@ func init() {
 	}
 }
 
-// registerFleetMembershipPreview is startup-only. Leave it unwired until every
-// group deleter takes the membership fence and the served input is available.
+// Keep admission, readiness and SQL worker selection on the same startup switch.
 func registerFleetMembershipPreview() {
 	if err := ledger.Register(fleetKind(FleetKindGroupsMembership)); err != nil {
 		panic(err)

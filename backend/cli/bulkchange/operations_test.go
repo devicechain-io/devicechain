@@ -75,9 +75,9 @@ func testAPI(t *testing.T, schema string, handle func(string, map[string]any) an
 
 func data(key string, value any) any { return map[string]any{"data": map[string]any{key: value}} }
 
-func TestFacetStatusReportsProgressAcrossPodVersions(t *testing.T) {
+func TestStatusReportsProgressAcrossPodVersions(t *testing.T) {
 	newSchema := bulkChangeTestSDL(t)
-	oldSchema := strings.Replace(newSchema, `"""Preview. Lines whose facet or device enabled-state change the server committed."""`, "", 1)
+	oldSchema := strings.Replace(newSchema, `"""Preview. Lines whose facet, device enabled-state or static group membership change the server committed."""`, "", 1)
 	oldSchema = strings.Replace(oldSchema, "serverApplied: Int!", "", 1)
 	for _, tc := range []struct {
 		name, schema, kind string
@@ -87,6 +87,9 @@ func TestFacetStatusReportsProgressAcrossPodVersions(t *testing.T) {
 		{"new pod", newSchema, "facets.set", false, 1},
 		{"old discovery and responder", oldSchema, "facets.set", true, 1},
 		{"new discovery and old responder", newSchema, "facets.set", true, 2},
+		{"membership on new pod", newSchema, "groups.membership", false, 1},
+		{"membership on old pod", oldSchema, "groups.membership", true, 1},
+		{"membership with mixed pods", newSchema, "groups.membership", true, 2},
 		{"config status on old pod", oldSchema, "config.set", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +124,10 @@ func TestFacetStatusReportsProgressAcrossPodVersions(t *testing.T) {
 				if got.Progress["serverApplied"] != 100 || !hasAwaiting || awaiting != 0 || got.ProgressNote != "" {
 					t.Fatalf("status lost the upgraded counters: %s", out.String())
 				}
-			case tc.kind == "facets.set":
+			case tc.kind == "facets.set", tc.kind == "groups.membership":
+				if tc.kind == "groups.membership" && !strings.Contains(got.ProgressNote, "membership") {
+					t.Fatalf("missing membership warning: %s", out.String())
+				}
 				if _, hasServerApplied := got.Progress["serverApplied"]; hasServerApplied || hasAwaiting || !strings.Contains(got.ProgressNote, "upgraded endpoint") {
 					t.Fatalf("status reported unreliable evidence: %s", out.String())
 				}

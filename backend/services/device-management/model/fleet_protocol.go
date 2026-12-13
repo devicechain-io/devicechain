@@ -4,9 +4,24 @@
 package model
 
 import (
+	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 )
+
+// ConfigureFleetMembershipPreview runs once before serving or starting workers.
+// Enable only after every group deleter takes the membership lock. The attribute
+// writer guard cannot establish that all old deleters have drained.
+func ConfigureFleetMembershipPreview(getenv func(string) string) error {
+	enabled, err := config.FleetMembershipPreviewEnabled(getenv)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		registerFleetMembershipPreview()
+	}
+	return nil
+}
 
 // A protocol ceiling on its own does not make a kind or target executable.
 // Keep the SQL and Go predicates in step. Report settlement uses only the config arm.

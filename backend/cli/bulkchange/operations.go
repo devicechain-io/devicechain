@@ -247,11 +247,15 @@ func (a API) change(ctx context.Context, document string, vars map[string]any) (
 	if out.Change == nil {
 		return nil, errors.New("bulk change token not found")
 	}
-	if document == statusQuery && out.Change.Kind == "facets.set" {
-		if _, known := out.Change.Progress["serverApplied"]; !known {
+	if _, known := out.Change.Progress["serverApplied"]; document == statusQuery && !known {
+		switch out.Change.Kind {
+		case "facets.set", "groups.membership":
 			// Older pods put SERVER_APPLIED in awaitingEvidence.
 			delete(out.Change.Progress, "awaitingEvidence")
 			out.Change.ProgressNote = "Facet evidence counts unavailable. Retry against an upgraded endpoint."
+			if out.Change.Kind == "groups.membership" {
+				out.Change.ProgressNote = "Group membership evidence counts unavailable. Retry against an upgraded endpoint."
+			}
 		}
 	}
 	return out.Change, nil
