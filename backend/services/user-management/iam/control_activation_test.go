@@ -4,6 +4,9 @@
 package iam
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"math"
 	"testing"
 
@@ -11,7 +14,52 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+type activationPostgres struct{ gorm.Dialector }
+
+func (activationPostgres) Name() string { return "postgres" }
+
+type activationPool struct {
+	*sql.DB
+	isolation sql.IsolationLevel
+}
+
+func (p *activationPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	if opts != nil {
+		p.isolation = opts.Isolation
+	}
+	return p.DB.BeginTx(ctx, nil)
+}
+
+// Exercise the PostgreSQL transaction boundary over SQLite. Losing the table
+// lock must abort the step even when the requested revision still matches.
+func TestActivationRequiresFreshSnapshotAndInstanceLock(t *testing.T) {
+	s, req := activationFixture(t)
+	require.NoError(t, s.ReadSnapshot(t.Context(), func(ctx context.Context) error {
+		p, err := s.advanceActivation(ctx, req)
+		require.ErrorIs(t, err, ErrOutsideSnapshot)
+		require.True(t, p.fenced())
+		return nil
+	}))
+	db := s.db.Database
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	pool := &activationPool{DB: sqlDB}
+	db.Dialector = activationPostgres{db.Dialector}
+	db.ConnPool, db.Statement.ConnPool = pool, pool
+	lockFailed := errors.New("instance writer holds the policy table")
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:instance_lock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "LOCK TABLE iam_control_admission_policy_revisions IN SHARE MODE" {
+			tx.AddError(lockFailed)
+		}
+	}))
+	p, err := s.advanceActivation(t.Context(), req)
+	require.ErrorIs(t, err, lockFailed)
+	require.True(t, p.fenced())
+	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
+}
 
 func activationFixture(t *testing.T) (*Store, activationRequest) {
 	t.Helper()
