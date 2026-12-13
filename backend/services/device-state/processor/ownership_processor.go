@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	dmproto "github.com/devicechain-io/dc-device-management/proto"
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -123,7 +125,7 @@ func (op *OwnershipProcessor) ExecuteTerminate(context.Context) error { return n
 // handle applies one fact and settles its message. A fact no redelivery can fix — no tenant
 // in its subject, a payload that will not decode — is acked and dropped, loudly. A write that
 // failed takes the platform's disposition: settled for an erased tenant, left unacked for
-// redelivery (AckWait paces it) until the last delivery, then dropped -- except that a write
+// redelivery (AckWait paces it) and then for advisory recovery. A write
 // the DATABASE refused is held (Hold), not counted against that budget, because dropping a
 // fact does not repair itself: the device's next event restamps it, but a sold device that
 // reports nothing keeps showing in its old owner's view until then.
@@ -137,6 +139,14 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 	fact, err := dmproto.UnmarshalDeviceOwnershipChangedEvent(msg.Value)
 	if err != nil {
 		log.Error().Err(err).Str("subject", msg.Subject).Msg("Dropping unparseable device ownership-changed fact")
+		_ = msg.Ack()
+		return
+	}
+	if !applicableFact(fact) {
+		// The projection refuses this on every delivery; held for recovery it would
+		// pin its advisory on the queue forever.
+		log.Error().Str("subject", msg.Subject).Uint64("incarnation", fact.DeviceIncarnation).
+			Msg("Dropping a device ownership-changed fact whose incarnation exceeds bigint")
 		_ = msg.Ack()
 		return
 	}
@@ -159,8 +169,7 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 			_ = msg.Ack()
 		case messaging.Exhausted:
 			log.Error().Err(err).Str("tenant", tenant).Str("device", fact.DeviceToken).Int("delivered", msg.NumDelivered).
-				Msg("Giving up on a device ownership-changed fact; the device's next event restamps its live view")
-			_ = msg.Ack()
+				Msg("Leaving an exhausted device ownership-changed fact unacked for advisory recovery")
 		default:
 			// Left UNACKED, not nak'd: AckWait paces the redelivery, where an immediate nak
 			// would burn the delivery ceiling in milliseconds inside an outage.
@@ -175,13 +184,14 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 }
 
 // RecoverDeliveries retries an abandoned ownership fact under its original
-// tenant. Only a recorded fact passed the recorder's subject and deletion
-// checks. The normal incarnation and change-time guards make replay safe
+// tenant. Both lettered and lost passed the recorder's subject and deletion
+// checks before the letter write. Incarnation and change-time guards make replay safe
 // even if the original write committed and only its ack was lost.
 func (op *OwnershipProcessor) RecoverDeliveries(record messaging.MaxDeliveryFunc) messaging.MaxDeliveryFunc {
 	return func(ctx context.Context, d messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
 		outcome, err := record(ctx, d)
-		if err != nil || outcome != messaging.MaxDeliveryLettered || d.Suffix != streams.DeviceOwnership || d.Original == nil {
+		if err != nil || d.Suffix != streams.DeviceOwnership || d.Original == nil ||
+			(outcome != messaging.MaxDeliveryLettered && outcome != messaging.MaxDeliveryLost) {
 			return outcome, err
 		}
 		tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, d.Original.Subject)
@@ -189,24 +199,30 @@ func (op *OwnershipProcessor) RecoverDeliveries(record messaging.MaxDeliveryFunc
 			return outcome, nil
 		}
 		fact, err := dmproto.UnmarshalDeviceOwnershipChangedEvent(d.Original.Data)
-		if err != nil {
+		if err != nil || !applicableFact(fact) {
 			return outcome, nil
 		}
-		_, err = op.Api.ApplyDeviceOwnership(tctx, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
+		// The recorder outlives the ownership reader. Hold its advisory under
+		// its own context and retry only the idempotent projection write.
+		err = op.Hold.RunCtx(ctx, tctx, []messaging.Message{d.Advisory}, func(c context.Context) error {
+			_, err := op.Api.ApplyDeviceOwnership(c, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
+			return err
+		})
 		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
-			// Leave the advisory pending on transient failures. The recorder
-			// deduplicates its letter by the original stream sequence.
-			if !d.Final {
-				return "", err
-			}
-			log.Error().Err(err).Str("tenant", tenant).Str("device", fact.DeviceToken).
-				Msg("Unable to recover an exhausted ownership fact")
+			// Even on the final delivery, keep the advisory visible on the queue.
+			return "", err
 		}
 		return outcome, nil
 	}
 }
 
 var _ OwnershipApplier = (*model.Api)(nil)
+
+// applicableFact rejects the one content error the projection refuses deterministically:
+// an incarnation above bigint. Like an unparseable payload, no redelivery can fix it.
+func applicableFact(fact *dmcontract.DeviceOwnershipChangedEvent) bool {
+	return fact.DeviceIncarnation <= math.MaxInt64
+}
 
 func deferAffinityFact(msg messaging.Message) {
 	if err := msg.NakWithDelay(500 * time.Millisecond); err != nil {

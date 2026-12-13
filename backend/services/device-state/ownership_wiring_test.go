@@ -205,13 +205,35 @@ func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
 	require.NoError(t, old.Stop(ctx))
 	require.NoError(t, first.Stop(ctx))
 
-	store.Down.Store(false)
-	_, replacement := pod()
+	// The replacement must hold the advisory while the outage continues.
+	// Keep a second recorder pulling so a missed heartbeat costs a delivery.
+	probes := store.Probes.Load()
+	next, replacement := pod()
 	require.NoError(t, replacement.Start(ctx))
+	require.Eventually(t, func() bool { return store.Probes.Load() > probes }, 5*time.Second, 10*time.Millisecond,
+		"the replacement never held the advisory")
+	js, err := next.Conn().JetStream()
+	require.NoError(t, err)
+	letter, err := js.GetMsg(messaging.StreamName("ownership", streams.DeadLetters), 1)
+	require.NoError(t, err, "recovery must preserve the platform dead letter")
+	require.Equal(t, messaging.ScopedSubject("ownership", "acme", streams.DeadLetters), letter.Subject)
+	pod()
+	time.Sleep(1500 * time.Millisecond) // Three ack windows with another puller.
+	capture := messaging.StreamName("ownership", streams.MaxDeliveries)
+	info, err := js.ConsumerInfo(capture, messaging.DurableName("ownership", "device-state", streams.MaxDeliveries))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.Delivered.Consumer, "the hold spent another advisory delivery")
+	require.Equal(t, 1, info.NumAckPending)
+
+	store.Down.Store(false)
 	require.Eventually(t, func() bool {
 		var row model.DeviceState
 		return store.api.RDB.DB(tenant).Where("device_token = ?", "pump").First(&row).Error == nil &&
 			len(row.ScopeAnchors) == 1 && row.ScopeAnchors[0] == "customer:new" && row.Incarnation.Int64 == 23
 	}, 8*time.Second, 25*time.Millisecond, "the quiet device stayed visible to its old owner")
+	require.Eventually(t, func() bool {
+		info, err := js.StreamInfo(capture)
+		return err == nil && info.State.Msgs == 0
+	}, 3*time.Second, 25*time.Millisecond, "the recovered advisory was not acknowledged")
 	require.Equal(t, int32(1), store.calls.Load())
 }

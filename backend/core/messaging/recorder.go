@@ -80,8 +80,11 @@ type MaxDelivery struct {
 	// Original is the message as its stream holds it, or nil when the stream no longer
 	// does (it aged out, was evicted, or was purged with its tenant).
 	Original *nats.RawStreamMsg
-	// Final is true on the capture durable's own LAST delivery of this advisory: an error
-	// returned now is not retried, so the func must record a loss rather than return one.
+	// Advisory is the capture delivery to keep InProgress during a store hold.
+	// Only the handler may acknowledge it, after the record function succeeds.
+	Advisory Message
+	// Final is true on the capture durable's own LAST delivery. An error now
+	// leaves the advisory on the work queue without automatic redelivery.
 	Final bool
 }
 
@@ -370,11 +373,15 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 	outcome, err := h.record(ctx, MaxDelivery{
 		Suffix: suffix, Stream: stream, Consumer: consumer,
 		StreamSeq: adv.StreamSeq, Deliveries: adv.Deliveries,
-		At: at, Original: orig, Final: final,
+		At: at, Original: orig, Advisory: msg, Final: final,
 	})
 	if err != nil {
-		log.Warn().Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).
-			Msg("Could not record a message whose deliveries ran out; its advisory will be redelivered")
+		ev := log.Warn()
+		if final {
+			ev = log.Error()
+		}
+		ev.Err(err).Str("stream", stream).Uint64("seq", adv.StreamSeq).Bool("final", final).
+			Msg("Could not record a message whose deliveries ran out; its advisory is left unacked")
 		return
 	}
 	// On a work-queue stream an unacked message is not aged out by anything but MaxAge, and
