@@ -22,6 +22,18 @@ type guardCatalog struct {
 // projection rather than in it, so the previous release's whole-row policy read keeps its shape.
 const controlActivationStages = "control_activation_stages"
 
+// ActivationStage is a tenant's prepared activation stamp in an owning store: a row exists only
+// while an epoch is prepared. It is tenant-scoped like the policy projection beside it, so the
+// tenant-scope callback and the raw-SQL guards treat the table as tenant data.
+type ActivationStage struct {
+	TenantId         string `gorm:"primaryKey;size:128"`
+	PreparedEpoch    int64  `gorm:"not null"`
+	PreparedRevision int64  `gorm:"not null"`
+}
+
+func (ActivationStage) TableName() string { return "control_activation_stages" }
+func (ActivationStage) AuditExempt() bool { return true }
+
 func readGuard(tx *gorm.DB, guard GuardContract) (string, error) {
 	var row guardCatalog
 	err := tx.Raw(`

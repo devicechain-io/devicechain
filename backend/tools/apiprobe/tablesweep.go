@@ -407,6 +407,13 @@ var tableSweepExemptions = map[string]string{
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
 
+	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
+		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
+		"coordinator: no served policy change can prepare an epoch.",
+	"device-management.control_activation_stages": "a tenant's prepared activation stamp in device-management. " +
+		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
+		"coordinator: no served policy change can prepare an epoch.",
+
 	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
 		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
 
