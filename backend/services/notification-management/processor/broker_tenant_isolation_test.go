@@ -182,6 +182,8 @@ func TestBrokerDispatchIsolatesIdenticalTokensAcrossTenants(t *testing.T) {
 	}
 	// The adapter records a call before the worker that made it has queued its ledger row or
 	// written its state: drain the workers first, so both are settled before they are judged.
+	// Waiting on the ledger while a worker can still record is also a data race on its
+	// WaitGroup (Add concurrent with Wait), which -race reports.
 	require.NoError(t, np.Stop(context.Background()))
 	n.Ledger.Wait(context.Background())
 
