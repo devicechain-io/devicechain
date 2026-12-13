@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,14 +348,7 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 	// hundred lines, sometimes none) and pays ten tenants' fixed per-pass cost, so on a
 	// contended runner a handful of slow round trips decided the verdict (351/s once, with
 	// the reconciler keeping up throughout). The idle waits between ticks are not its work.
-	var decided atomic.Int64
-	var busy atomic.Int64 // nanoseconds spent inside ReconcileFleetLines
-	reconcile := func(ctx context.Context) (int64, error) {
-		began := time.Now()
-		n, err := api.ReconcileFleetLines(ctx, true)
-		busy.Add(int64(time.Since(began)))
-		return n, err
-	}
+	rate := newSettlementRate(t, api, base)
 	stop, done := make(chan struct{}), make(chan error, 1)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -371,12 +363,10 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 				return
 			case <-ticker.C:
 				for _, ctx := range contexts {
-					n, err := reconcile(ctx)
-					if err != nil {
+					if err := rate.reconcile(ctx); err != nil {
 						done <- err
 						return
 					}
-					decided.Add(n)
 				}
 			}
 		}
@@ -397,15 +387,13 @@ func TestSettlementSustainsFiveHundredPerSecondOnPostgres(t *testing.T) {
 	require.LessOrEqual(t, time.Since(start), 21*time.Second, "ingestion must sustain 50 reports/s for each of 10 tenants")
 	close(stop)
 	require.NoError(t, <-done)
-	var tail int64
+	// The ticker has stopped. Only the drain writes the counters from here.
+	beforeDrain := rate.decided
 	for _, ctx := range contexts {
-		n, err := reconcile(ctx)
-		require.NoError(t, err)
-		tail += n
+		require.NoError(t, rate.reconcile(ctx))
 	}
-	require.EqualValues(t, 10000, decided.Load()+tail)
-	worked := time.Duration(busy.Load())
-	t.Logf("reconciler decided 10000 lines in %v of passes (%d in the final drain)", worked, tail)
-	require.GreaterOrEqual(t, 10000/worked.Seconds(), 500.0, "reconciler must sustain the instance post ceiling")
+	require.EqualValues(t, 10000, rate.decided)
+	t.Logf("reconciler decided 10000 lines in %v of passes (%d in the final drain)", rate.busy, rate.decided-beforeDrain)
+	require.GreaterOrEqual(t, rate.perSecond(), settlementRateFloor, "reconciler must sustain the instance post ceiling")
 	assertReconcilerLagBound(t, api)
 }
