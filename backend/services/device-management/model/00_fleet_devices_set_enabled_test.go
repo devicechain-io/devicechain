@@ -209,3 +209,26 @@ func TestEnabledFleetRejectsCorruptIntentAndForeignTarget(t *testing.T) {
 	require.NoError(t, db.First(&local, e.dev.ID).Error)
 	require.False(t, local.IsDisabled())
 }
+
+// A devices.setEnabled line is settled by the server when it posts, so its plans add no open
+// evidence: a tenant at its evidence budget can still start one.
+func TestEnabledBulkStartAddsNoEvidenceExposure(t *testing.T) {
+	restoreAdmissionBudgets(t)
+	base := postFixture(t, "config", false)
+	fleetAdmissionBudgets.tenantEvidenceOpen = 0
+	fleetAdmissionBudgets.instanceEvidenceOpen = 0
+	e := startFacetFleet(t, base, enabledFleetRequest("off", false, base.dev.Token))
+	require.Equal(t, FleetDispatchRunning, e.op.Dispatch)
+	open, err := fleetEvidenceOpenCount(e.api.RDB.DB(e.ctx), e.op)
+	require.NoError(t, err)
+	require.Zero(t, open)
+}
+
+// Retention reaches the kind only while it stays in the drivable predicate.
+func TestEnabledFleetIsInRetentionScope(t *testing.T) {
+	base := postFixture(t, "config", false)
+	e := startFacetFleet(t, base, enabledFleetRequest("off", false, base.dev.Token))
+	var ids []uint
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{}).Scopes(fleetRetentionProtocol).Pluck("id", &ids).Error)
+	require.Contains(t, ids, e.op.ID)
+}

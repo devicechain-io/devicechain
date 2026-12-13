@@ -5,9 +5,11 @@ package graphql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -259,6 +261,11 @@ func TestEnabledBulkRequiresExplicitBooleanAndReportsServerEvidence(t *testing.T
 	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
 	require.Len(t, errs, 1)
 	require.Contains(t, errs[0], model.FleetCodeConflict)
+	// Complete report history for the target: without the kind's exemption the capability would read true.
+	var dev model.Device
+	require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "d1").First(&dev).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceConfigurationState{DeviceId: dev.ID,
+		CaptureCompleteSince: sql.NullTime{Time: time.Now().Add(-time.Hour), Valid: true}}).Error)
 	data, errs := execFleet(t, ctx, `{ bulkChange(token:"disable") { evidenceCapability { reportLog note } } }`, nil)
 	require.Empty(t, errs)
 	require.JSONEq(t, `{"bulkChange":{"evidenceCapability":{"reportLog":false,
