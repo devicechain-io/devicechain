@@ -111,6 +111,9 @@ func Lookup(ctx context.Context, c Client, adminURL, token, epoch string) (*Dele
 				return nil, fmt.Errorf("%w: tenant %q is %q", ErrNotDeleting, token, t.PurgeState)
 			}
 			epoch = *t.PurgeEpoch
+			if epoch == "" {
+				return nil, fmt.Errorf("purging tenant %q has an empty purge epoch", token)
+			}
 		}
 	}
 	if epoch == "" {
