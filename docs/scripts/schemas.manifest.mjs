@@ -116,6 +116,7 @@ export const SCHEMAS = [
       + 'reference page yet.',
   },
   { source: 'backend/services/notification-management/graphql/schema.graphql', area: 'notification-management' },
+  { source: 'backend/services/outbound-connectors/graphql/admin_schema.graphql', area: 'outbound-connectors' },
   { source: 'backend/services/outbound-connectors/graphql/schema.graphql', area: 'outbound-connectors' },
   {
     source: 'backend/services/update-management/graphql/schema.graphql',

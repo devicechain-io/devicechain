@@ -1,0 +1,47 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# ---------------------------------------------------------------------------
+# DeviceChain GraphQL schema: outbound-connectors — identity plane.
+#
+#   Endpoint   https://<your-host>/api/outbound-connectors/admin/graphql
+#   Authorize  identity token
+#   All areas  https://docs.devicechain.io/schema/index.json
+#
+# Generated from backend/services/outbound-connectors/graphql/admin_schema.graphql.
+# Introspection is disabled by default on a DeviceChain instance, so this file
+# is how to read the API without deploying one.
+# ---------------------------------------------------------------------------
+
+schema {
+    query: Query
+}
+
+"""One tenant's recorded attempted connector dispatches for a UTC day."""
+type TenantConnectorUsageDay {
+    """Tenant token."""
+    tenant: String!
+    """UTC day of the first receipt write, as YYYY-MM-DD."""
+    day: String!
+    """Number of attempted connector dispatches recorded that day, as a whole number."""
+    count: Float!
+    """Always LOWER_BOUND. Receipts can be delayed or lost, even when the count is zero."""
+    quality: String!
+}
+
+type Query {
+    """
+    Preview. Returns daily attempted connector dispatches for one tenant, oldest first.
+    Includes both dates and zeroes for days without receipts, up to 366 days.
+    A retried dispatch counts once, on its first recorded day. Local refusals are excluded.
+    Requires usage:read.
+    """
+    tenantConnectorUsage(
+        """Tenant token."""
+        tenant: String!
+        """First UTC day, as YYYY-MM-DD."""
+        from: String!
+        """Last UTC day, as YYYY-MM-DD."""
+        to: String!
+    ): [TenantConnectorUsageDay!]!
+}

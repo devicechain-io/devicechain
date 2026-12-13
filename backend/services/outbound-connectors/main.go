@@ -430,6 +430,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
+	graphql.RegisterAdminHandler(Microservice.Mux(), Api, Microservice.Readiness)
 	return nil
 }
 
