@@ -122,12 +122,22 @@ checkpoint written by dcctl install already provides that proof.`,
 		chinese: "以 CSV 或 JSON 格式导出租户的每日事件用量",
 	},
 	{
+		english: "add ai, connectors, or both (Preview, comma-separated or repeated)",
+		spanish: "añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)",
+		chinese: "添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）",
+	},
+	{
 		english: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
 range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
 tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
 when the roster is read. A row with complete=true has all 24 hourly rollups finalized. An
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
 that every stored event is included.
+
+Use --include-admissions ai,connectors (Preview) to add daily counts and quality for both services.
+Select ai for admitted inference calls or connectors for attempted connector dispatches.
+Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
+are complete. Each selected service must support usage:read and return every requested day.
 
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
@@ -140,6 +150,7 @@ the registry.`,
 			"Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. " +
 			"Una fila con `complete=true` tiene los 24 agregados horarios cerrados. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. " +
 			"Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.\n\n" +
+			"Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.\n\n" +
 			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
 			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
 			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
@@ -148,6 +159,7 @@ the registry.`,
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
 			"一行标记为 `complete=true`，表示 24 个小时汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
 			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
 			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
 			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
 			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +

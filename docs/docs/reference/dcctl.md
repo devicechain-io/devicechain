@@ -5347,6 +5347,11 @@ when the roster is read. A row with complete=true has all 24 hourly rollups fina
 event stored after its hour was finalized is not counted, so complete=true is not a guarantee
 that every stored event is included.
 
+Use --include-admissions ai,connectors (Preview) to add daily counts and quality for both services.
+Select ai for admitted inference calls or connectors for attempted connector dispatches.
+Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
+are complete. Each selected service must support usage:read and return every requested day.
+
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
 If purge has started for any selected tenant before or during collection, the export fails.
@@ -5368,12 +5373,13 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string   output format (csv or json) (default "csv")
-      --from string     first day, YYYY-MM-DD UTC (required)
-  -h, --help            help for export
-  -o, --output string   output file path, or - for stdout (default "-")
-      --tenant string   exact tenant token (omit to export all tenants)
-      --to string       last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   add ai, connectors, or both (Preview, comma-separated or repeated)
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands
