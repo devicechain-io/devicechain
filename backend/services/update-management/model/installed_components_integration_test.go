@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-update-management/schema"
@@ -89,4 +90,19 @@ func TestInstalledVersionUpsertOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, fmt.Sprintf("v%02d", n-1), rows[0].Version, "the newest observation won, however they interleaved")
+
+	// The guard an inventory's attempt write carries must find its own observation on a server that
+	// stores microseconds, from a broker time that carries nanoseconds, and nothing once overtaken.
+	stillCurrent := func(c context.Context, v string, at time.Time) int64 {
+		var n int64
+		require.NoError(t, api.inventoryStillCurrent(c, "dev-5", 1, "firmware", ota.Running{Version: v, Digest: "sha256:aa"}, at).Count(&n).Error)
+		return n
+	}
+	broker := t0.Add(3*time.Minute + 123456789*time.Nanosecond)
+	require.NoError(t, api.recordInstalled(acme, "dev-5", 1, "firmware", "3.0.0", "sha256:aa", broker, InstalledSourceInventory))
+	require.EqualValues(t, 1, stillCurrent(acme, "3.0.0", broker), "the stored observation is still current")
+	require.Zero(t, stillCurrent(globex, "3.0.0", broker), "another tenant's device never matches")
+	require.Zero(t, stillCurrent(acme, "3.0.0", broker.Add(-time.Second)), "an older observation of the same version is not current")
+	require.NoError(t, api.recordInstalled(acme, "dev-5", 1, "firmware", "2.0.0", "sha256:aa", broker.Add(time.Second), InstalledSourceInventory))
+	require.Zero(t, stillCurrent(acme, "3.0.0", broker), "an overtaken observation is not current")
 }
