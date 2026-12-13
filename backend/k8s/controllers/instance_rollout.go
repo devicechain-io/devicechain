@@ -111,7 +111,8 @@ func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaS
 		}
 		w := owners[owner.UID]
 		if w.area != "" && w.container != "" {
-			if tag, running := runningContainers(pod, platformOf(pod.Spec.NodeName))[w.container]; running {
+			if evidence, running := runningEvidence(pod)[w.container]; running {
+				tag := evidence.runningTag(pod.Spec.NodeName, platformOf)
 				versions[w.area] = append(versions[w.area], tag)
 			}
 		}
@@ -130,17 +131,27 @@ func appsController(obj metav1.Object, kind string) *metav1.OwnerReference {
 // imageIndexAnnotation carries the image index dcctl pinned, base64-encoded.
 const imageIndexAnnotation = "devicechain.io/image-index"
 
-func runningContainers(pod *corev1.Pod, platform string) map[string]string {
-	var versions map[string]string
+// The watch can compare legacy tags directly. For an indexed image it must
+// compare all three inputs to the verdict, even when only the pin changes.
+type containerEvidence struct {
+	legacyTag string
+	declared  string
+	imageID   string
+	index     string
+}
+
+func runningEvidence(pod *corev1.Pod) map[string]containerEvidence {
+	var evidence map[string]containerEvidence
 	if pod.Status.Phase != corev1.PodRunning {
 		return nil
 	}
+	index := pod.Annotations[imageIndexAnnotation]
 	for _, c := range pod.Status.ContainerStatuses {
 		if c.State.Running == nil {
 			continue
 		}
-		if versions == nil {
-			versions = make(map[string]string)
+		if evidence == nil {
+			evidence = make(map[string]containerEvidence)
 		}
 		var declared string
 		for _, spec := range pod.Spec.Containers {
@@ -149,9 +160,13 @@ func runningContainers(pod *corev1.Pod, platform string) map[string]string {
 				break
 			}
 		}
-		versions[c.Name] = runningTag(declared, c.Image, c.ImageID, pod.Annotations[imageIndexAnnotation], platform)
+		if index != "" && strings.Contains(declared, "@") {
+			evidence[c.Name] = containerEvidence{declared: declared, imageID: c.ImageID, index: index}
+		} else {
+			evidence[c.Name] = containerEvidence{legacyTag: legacyRunningTag(declared, c.Image, c.ImageID)}
+		}
 	}
-	return versions
+	return evidence
 }
 
 // runningTag names the release a container runs. A Pod that carries the image index
@@ -160,11 +175,11 @@ func runningContainers(pod *corev1.Pod, platform string) map[string]string {
 // own os/arch. Without an ImageID there is no runtime evidence, so nothing is claimed.
 // Every other Pod -- tag-only, or pinned by a renderer that records no index -- is
 // judged exactly as before the annotation existed.
-func runningTag(declared, image, imageID, index, platform string) string {
-	if index == "" || !strings.Contains(declared, "@") {
-		return legacyRunningTag(declared, image, imageID)
+func (e containerEvidence) runningTag(node string, platformOf func(string) string) string {
+	if e.index == "" {
+		return e.legacyTag
 	}
-	declared = validValue(declared, imageReferencePattern)
+	declared := validValue(e.declared, imageReferencePattern)
 	tag := imageTag(declared)
 	if tag == "" {
 		return ""
@@ -172,10 +187,10 @@ func runningTag(declared, image, imageID, index, platform string) string {
 	wantRepo, wantDigest := imageIdentity(declared)
 
 	// Image only echoes what was requested, so it is never evidence here.
-	if imageID == "" {
+	if e.imageID == "" {
 		return ""
 	}
-	repo, digest := imageIdentity(strings.TrimPrefix(imageID, "containerd://"))
+	repo, digest := imageIdentity(strings.TrimPrefix(e.imageID, "containerd://"))
 	if digest == "" || (repo != "" && repo != wantRepo) {
 		return ""
 	}
@@ -184,10 +199,7 @@ func runningTag(declared, image, imageID, index, platform string) string {
 	}
 	// Each Pod carries its own revision's index. Never trust a child list
 	// without hashing the original bytes against this Pod's immutable pin.
-	if platform == "" {
-		return ""
-	}
-	raw, err := base64.StdEncoding.DecodeString(index)
+	raw, err := base64.StdEncoding.DecodeString(e.index)
 	if err != nil {
 		return ""
 	}
@@ -195,8 +207,9 @@ func runningTag(declared, image, imageID, index, platform string) string {
 	if err != nil {
 		return ""
 	}
+	// Only a verified child needs a Node read and a retry if that read fails.
 	for _, child := range children {
-		if child.Digest == digest && osArch(child.Platform) == platform {
+		if child.Digest == digest && osArch(child.Platform) == platformOf(node) {
 			return tag
 		}
 	}
@@ -269,9 +282,6 @@ func imageIdentity(ref string) (repo, digest string) {
 }
 
 func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool {
-	// No node read in a watch predicate, so a pinned Pod's platform child and a foreign
-	// digest both read as no version here. Comparing versions alone would drop a change
-	// between them; the raw evidence is compared instead, and the reconcile reads the node.
 	old, current := runningEvidence(before), runningEvidence(after)
 	if maps.Equal(old, current) {
 		return true
@@ -280,28 +290,9 @@ func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool
 	if name == "" {
 		return false // Queue the change when the cached owner chain is incomplete.
 	}
-	beforeTag, beforeRunning := old[name]
-	afterTag, afterRunning := current[name]
-	return beforeTag == afterTag && beforeRunning == afterRunning
-}
-
-// runningEvidence is what the watch predicate compares for each running container:
-// the version it reads without a node platform and, for a Pod judged against a pinned
-// image index, the ImageID and the index record that verdict turns on. A change of
-// running image between a valid platform child and a foreign digest therefore still
-// queues a reconcile, even though neither reads as a version without the node.
-func runningEvidence(pod *corev1.Pod) map[string]string {
-	versions := runningContainers(pod, "")
-	index := pod.Annotations[imageIndexAnnotation]
-	if index == "" {
-		return versions
-	}
-	for _, c := range pod.Status.ContainerStatuses {
-		if v, ok := versions[c.Name]; ok {
-			versions[c.Name] = v + "\x00" + c.ImageID + "\x00" + index
-		}
-	}
-	return versions
+	beforeEvidence, beforeRunning := old[name]
+	afterEvidence, afterRunning := current[name]
+	return beforeEvidence == afterEvidence && beforeRunning == afterRunning
 }
 
 // podMainContainer follows the watch cache's owner chain. A missing or replaced
