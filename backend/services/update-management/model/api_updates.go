@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -545,6 +544,11 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		return err
 	})
 	if err != nil {
+		// PostgreSQL aborts the transaction on a unique violation. Only the
+		// tenant/device/component index proves another assignment won.
+		if currentAssignmentConflict(err) {
+			return nil, refuse(CodeUpdateInProgress, "device %q was assigned an update at the same moment", deviceToken)
+		}
 		return nil, err
 	}
 	api.publishCurrentAssignment(ctx, view)
@@ -648,17 +652,6 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 		asg.SignatureId = sql.NullInt64{Int64: int64(pin.Signature.ID), Valid: true}
 	}
 	if err := tx.Create(&asg).Error; err != nil {
-		// The partial unique index admits one current row per device and component, so a
-		// concurrent assign that got in first surfaces here as a unique-constraint error.
-		// Any other failure is not a race, whatever row is readable, and is returned as is.
-		if !conflict.Is(err) {
-			return nil, err
-		}
-		var again []UpdateAssignment
-		if q := tx.Where("device_token = ? AND component = ? AND superseded_at IS NULL", deviceToken, artifact.Component).
-			Limit(1).Find(&again); q.Error == nil && len(again) == 1 {
-			return nil, refuse(CodeUpdateInProgress, "device %q was assigned an update at the same moment", deviceToken)
-		}
 		return nil, err
 	}
 	att := UpdateAttempt{

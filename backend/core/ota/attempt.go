@@ -114,7 +114,7 @@ type Verdict string
 
 const (
 	VerdictApplied        Verdict = "APPLIED"
-	VerdictDuplicate      Verdict = "DUPLICATE"       // same seq as LastSeq: idempotent no-op
+	VerdictDuplicate      Verdict = "DUPLICATE"       // same seq and evidence: idempotent no-op
 	VerdictStaleAttempt   Verdict = "STALE_ATTEMPT"   // attemptId/assignmentId is not this attempt
 	VerdictDigestMismatch Verdict = "DIGEST_MISMATCH" // artifactDigest differs from the target
 	VerdictWrongComponent Verdict = "WRONG_COMPONENT"
@@ -175,7 +175,14 @@ func (a Attempt) sameReport(r Report) bool {
 	if a.LastStage != r.Stage || a.LastBootID != r.BootID {
 		return false
 	}
-	if r.Stage == StageDownloading {
+	switch r.Stage {
+	case StageFailed:
+		return a.Failure != nil && r.Result != nil &&
+			a.Failure.Code == r.Result.Code && a.Failure.Detail == r.Result.Detail
+	case StageRunning:
+		// An applied RUNNING proved the target. The running digest is optional.
+		return runsTarget(a.Target, r.Running)
+	case StageDownloading:
 		switch {
 		case a.Progress == nil || r.Progress == nil:
 			return a.Progress == r.Progress

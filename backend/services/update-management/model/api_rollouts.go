@@ -1180,9 +1180,7 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 	if !currentAssignmentConflict(err) {
 		return nil, "", "", err
 	}
-	// On PostgreSQL a unique-index loss to a concurrent assign of the same device and component
-	// is a raw error inside the savepoint (the assignment plane's own re-read cannot run in an
-	// aborted statement block). The savepoint is rolled back, so it can be asked here.
+	// The savepoint has rolled back, so we can now read the concurrent winner.
 	var current []UpdateAssignment
 	if q := tx.Where("device_token = ? AND component = ? AND superseded_at IS NULL", c.target.DeviceToken, artifact.Component).
 		Limit(1).Find(&current); q.Error == nil && len(current) == 1 {

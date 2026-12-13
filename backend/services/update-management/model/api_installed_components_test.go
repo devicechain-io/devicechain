@@ -206,6 +206,11 @@ func TestARetriedUpdatedReportRestoresAnInstalledVersionThatFailedToWrite(t *tes
 	// The write of the installed version is what failed after the attempt committed.
 	require.NoError(t, e.api.RDB.DB(tenantCtx("acme")).Where("device_token = ?", "dev-1").Delete(&DeviceInstalledComponent{}).Error)
 	require.Empty(t, installed(t, e, "acme", "dev-1"))
+	// A conflicting report at the same sequence cannot trigger duplicate repair.
+	conflicting := running(v, 2, "b2")
+	conflicting.Running.Version = "1.0.0"
+	e.mustApply(t, "acme", "dev-1", conflicting, ota.VerdictConflict)
+	require.Empty(t, installed(t, e, "acme", "dev-1"))
 	// The same message is redelivered later with its original broker time, and still repairs the
 	// observation using the persisted time the attempt reached UPDATED.
 	e.advance(time.Hour)
