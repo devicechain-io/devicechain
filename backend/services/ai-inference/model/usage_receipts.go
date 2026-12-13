@@ -28,6 +28,11 @@ func (InferenceUsageReceipt) TableName() string { return "tenant_usage_ai_receip
 // AuditExempt keeps the receipt as the only per-call record.
 func (InferenceUsageReceipt) AuditExempt() bool { return true }
 
+// TenantInferenceUsage counts persisted inference receipts by UTC write day.
+func (a *Api) TenantInferenceUsage(ctx context.Context, tenant string, from, to time.Time) ([]usagereceipt.UsageDay, error) {
+	return usagereceipt.ReadDaily(ctx, a.RDB, &InferenceUsageReceipt{}, tenant, from, to)
+}
+
 // InferenceReceipts writes inference usage receipts through the receipt pools
 // (usagereceipt.Pools), never the live pool inference resolves providers on. It is the Store
 // behind the service's usagereceipt.Batcher.

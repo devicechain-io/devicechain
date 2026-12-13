@@ -28,6 +28,11 @@ func (ConnectorUsageReceipt) TableName() string { return "tenant_usage_connector
 // AuditExempt keeps the receipt as the only per-dispatch record.
 func (ConnectorUsageReceipt) AuditExempt() bool { return true }
 
+// TenantConnectorUsage counts each dispatch on the UTC day of its first receipt.
+func (a *Api) TenantConnectorUsage(ctx context.Context, tenant string, from, to time.Time) ([]usagereceipt.UsageDay, error) {
+	return usagereceipt.ReadDaily(ctx, a.RDB, &ConnectorUsageReceipt{}, tenant, from, to)
+}
+
 // DispatchReceipts writes connector usage receipts through the receipt pools
 // (usagereceipt.Pools), never the live pool the dispatch path resolves connectors on. It is the
 // Store behind the service's usagereceipt.Batcher.
