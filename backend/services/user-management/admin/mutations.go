@@ -291,6 +291,9 @@ func (s *Service) SetMembershipRoles(ctx context.Context, email, tenant string, 
 		if err != nil {
 			return err
 		}
+		if err := recheckAdminMembership(ctx, tx, email, tenant, mem, roles); err != nil {
+			return err
+		}
 		return tx.ReplaceMembershipRoles(ctx, mem, roles)
 	})
 }
@@ -331,7 +334,8 @@ func (s *Service) RemoveMembership(ctx context.Context, email, tenant string) (*
 }
 
 // changeMembership runs fn on an identity's membership in a tenant, read under the identity's
-// membership lock (FOR NO KEY UPDATE) in fn's transaction. A tenant-plane change takes the
+// membership lock (FOR NO KEY UPDATE) in fn's transaction, after judging a served caller's
+// authority over that membership as read there. A tenant-plane change takes the
 // same lock before it reads the membership it decides on, so the two serialize: without it an
 // operator's narrowing could commit between a tenant administrator's read and write, and the
 // write, judged against the scope it read, would put the wider scope back without the checks
@@ -350,6 +354,12 @@ func (s *Service) changeMembership(ctx context.Context, email, tenant string, fn
 			return ErrMembershipNotFound
 		}
 		if err != nil {
+			return err
+		}
+		// The operator's authority over this membership is judged again on the row read
+		// under the lock (recheckAdminMembership); SetMembershipRoles judges the roles it
+		// grants there too.
+		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, mem, nil); err != nil {
 			return err
 		}
 		return fn(tx, mem)
