@@ -68,8 +68,8 @@ func TestEnforcedCannotBeToggled(t *testing.T) {
 			ast.Inspect(fn, func(n ast.Node) bool {
 				if id, ok := n.(*ast.Ident); ok && id.Name == "Enforced" {
 					uses++
-					if fn.Name.Name != "ResolveAction" || fn.Recv != nil {
-						t.Error("only ResolveAction may read Enforced")
+					if fn.Name.Name != "ResolveActionAt" || fn.Recv != nil {
+						t.Error("only ResolveActionAt may read Enforced")
 					}
 				}
 				return true

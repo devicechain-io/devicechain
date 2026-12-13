@@ -4,6 +4,8 @@
 package controljournal
 
 import (
+	"time"
+
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
@@ -104,6 +106,10 @@ func (m *metrics) action(stage Stage, action control.Action) {
 	}
 }
 
+// resolveActionAt is the build gate the boundary consults. Only a test replaces it, to see the
+// effect instant the boundary forwards while the real gate stays closed.
+var resolveActionAt = control.ResolveActionAt
+
 // Boundary handles writers without a decision-time policy observation.
 func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
 	row := Row{Stage: stage, Decision: decision}
@@ -116,7 +122,12 @@ func (j *Journal) BoundaryFor(row *Row, active control.Activation, evidence cont
 	if evidence.Tenant != row.TenantId {
 		evidence = control.PolicyStamp{}
 	}
-	resolved := control.ResolveAction(active, evidence, row.Decision)
+	// The effect instant is the capture's; a row not yet stamped is being decided now.
+	at := row.CapturedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	resolved := resolveActionAt(active, evidence, row.Decision, at)
 	row.Mode, row.Action = resolved.Mode, resolved.Action
 	row.capturePolicy(active)
 	j.RecordBoundaryAction(row.Stage, row.Action)
