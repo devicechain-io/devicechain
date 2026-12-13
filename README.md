@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://devicechain.io/#see-it-run"><img src="branding/media/towerpulse-loop.webp" width="480" alt="A simulated facility-services campus, a five-floor tower and a two-floor lab annex: a hot meeting room raises an alarm and a boost-cooling command is sent, then an annex chiller stops reporting, a critical alarm is raised and a restart command brings it back."></a>
   <br>
-  <sub>Towerpulse, a second simulated site: 31 devices on a real DeviceChain instance. A hot meeting room triggers a rule that raises an alarm and sends a boost-cooling command, and an annex chiller that stops reporting is restarted by command. Rendered from a recorded run, with time jumps labelled.</sub>
+  <sub>Towerpulse, a second simulated site with 31 devices. When a meeting room runs hot, DeviceChain raises an alarm and sends a boost-cooling command, and when an annex chiller stops reporting, a restart command brings it back. A replay of a simulated run recorded on DeviceChain, with time jumps labelled.</sub>
 </p>
 
 ## Watch

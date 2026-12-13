@@ -1,6 +1,6 @@
 {
-  "replayBadge": "Replay of a recorded run",
-  "replayLabel": "Replay of a recorded run · {{date}} · {{runId}}",
+  "replayBadge": "Replay of a simulated run recorded on DeviceChain",
+  "replayLabel": "Replay of a simulated run recorded on DeviceChain · {{date}} · {{runId}}",
   "loading": "Loading the recording…",
   "errorTitle": "This recording cannot be shown",
   "errorMissingUrl": "No recording address was given.",
@@ -24,8 +24,8 @@
   "speedOption": "{{rate}}×",
   "playbackRate": "Playback {{rate}}×",
   "recordedTime": "Recorded time {{time}} UTC",
-  "simulationScale": "Accelerated simulation clock ×{{scale}}",
-  "simulationScaleSlow": "Slowed simulation clock ×{{scale}}",
+  "simulationScale": "Simulated time sped up ×{{scale}}",
+  "simulationScaleSlow": "Simulated time slowed ×{{scale}}",
   "chapters": "Chapters",
   "chapterNote": "{{name}}: {{note}}",
   "provenanceShow": "About this recording",
@@ -41,9 +41,9 @@
   "provenanceConverter": "Converter format",
   "provenanceExcerpt": "Excerpt window",
   "provenanceSources": "Source files (SHA-256)",
-  "provenanceMachines_one": "{{count}} simulated machine, its own DeviceChain device.",
-  "provenanceMachines_other": "{{count}} simulated machines, each its own DeviceChain device.",
-  "provenanceRecordedAgainst": "Recorded against a running DeviceChain instance.",
-  "provenanceValues": "Values are what the platform reported, as observed by the recording, never interpolated.",
+  "provenanceMachines_one": "{{count}} simulated machine, reporting as its own device.",
+  "provenanceMachines_other": "{{count}} simulated machines, each reporting as its own device.",
+  "provenanceRecordedAgainst": "Recorded on a running DeviceChain instance.",
+  "provenanceValues": "Every value is a reading DeviceChain received. Nothing is filled in between readings.",
   "widgetsEnglish": "Widget text and board titles are shown in English."
 }
