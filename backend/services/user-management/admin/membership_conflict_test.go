@@ -6,8 +6,10 @@ package admin
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -125,4 +127,51 @@ func TestTenantMembershipChangeLocksNoIdentityOutsideTheTenant(t *testing.T) {
 	_, err := e.s.SetMemberScope(boss(), outsider, customers("c1"))
 	require.ErrorIs(t, err, ErrMemberNotFound)
 	require.Zero(t, locks, "an identity outside the tenant was locked")
+}
+
+// The tenant plane reads the member, locks that identity, and reads again. If the identity is
+// deleted and its address re-added between the first read and the lock, the lock holds no row
+// and the second read resolves the REPLACEMENT, unlocked. The change must not land on it: the
+// identity read under the lock must be the one that was locked.
+func TestTenantMembershipChangeRefusesAnIdentityReplacedBeforeTheLock(t *testing.T) {
+	e := newPlaneEnv(t)
+	e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})
+	const target = "worker@acme.example"
+	e.member(t, target, "acme", nil)
+	original, err := e.s.iam.IdentityByEmail(t.Context(), target)
+	require.NoError(t, err)
+
+	var replacement iam.Identity
+	swapped := false
+	require.NoError(t, e.db.Callback().Query().Before("gorm:query").Register("test:replace_before_lock", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); !ok || swapped ||
+			tx.Statement.Table != (iam.Identity{}).TableName() {
+			return
+		}
+		swapped = true
+		// Another writer, committed before the lock: the identity is deleted and its address
+		// re-added, a member of the same tenant.
+		w := tx.Session(&gorm.Session{NewDB: true, Context: core.WithSystemContext(context.Background())}).Unscoped()
+		require.NoError(t, w.Exec("DELETE FROM iam_memberships WHERE identity_id = ?", original.ID).Error)
+		require.NoError(t, w.Exec("DELETE FROM iam_identities WHERE id = ?", original.ID).Error)
+		replacement = iam.Identity{Email: target, Enabled: true, SessionEpoch: iam.NewSessionEpoch()}
+		require.NoError(t, w.Create(&replacement).Error)
+		require.NoError(t, w.Exec("INSERT INTO iam_memberships (created_at, updated_at, identity_id, tenant_id, enabled) VALUES (?, ?, ?, 'acme', true)",
+			time.Now(), time.Now(), replacement.ID).Error)
+	}))
+
+	// The swap rides the operation's own transaction (SQLite has one writer), so a refusal rolls
+	// it back with everything else: what is judged is whether a membership write was attempted.
+	writes := 0
+	require.NoError(t, e.db.Callback().Update().Before("gorm:update").Register("test:replaced_write", func(tx *gorm.DB) {
+		if tx.Statement.Table == (iam.Membership{}).TableName() {
+			writes++
+		}
+	}))
+
+	_, err = e.s.SetMemberScope(boss(), target, customers("c1"))
+	require.True(t, swapped, "the lock was never requested")
+	require.NotEqual(t, original.ID, replacement.ID)
+	require.ErrorIs(t, err, ErrMemberNotFound, "the change went ahead on an identity that was not locked")
+	require.Zero(t, writes, "the replacement's membership was written")
 }

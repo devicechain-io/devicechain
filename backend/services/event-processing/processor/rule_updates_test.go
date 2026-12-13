@@ -46,7 +46,7 @@ func newTestRuleStore(t *testing.T) *model.DetectRuleStore {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.DetectRule{}); err != nil {
+	if err := db.AutoMigrate(&model.DetectRule{}, &rdb.PurgedTenant{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return model.NewDetectRuleStore(&rdb.RdbManager{Database: db})

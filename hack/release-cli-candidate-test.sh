@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Disposable GoReleaser output and two tiny archives. No network or tokens.
+set -euo pipefail
+helper="$(cd "$(dirname "$0")" && pwd)/release-cli-candidate.sh"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+export RUNNER_TEMP="$tmp" GITHUB_ENV="$tmp/env" GITHUB_OUTPUT="$tmp/out"
+export GITHUB_REPOSITORY=fixture/repo GITHUB_REF_NAME=v2.0.0-rc.3
+export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export BRIDGE=v1.18.10 BRIDGE_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+export APPROVED_BRIDGE="$BRIDGE:YWJj" DC_APPROVED_BRIDGE_RELEASE="$BRIDGE:YWJj"
+export DC_RELEASE_MANIFEST_DIGEST
+DC_RELEASE_MANIFEST_DIGEST="sha256:$(printf manifest | sha256sum | cut -d' ' -f1)"
+export DC_BROKER_IMAGE_DIGEST="$DC_RELEASE_MANIFEST_DIGEST" DC_AUTOMATION_IMAGE_DIGEST="$DC_RELEASE_MANIFEST_DIGEST"
+export PACKAGE_ID=17 BUNDLE_ID=18 PAIR_ID=19
+# The check step holds a token for the release and attestation lookups; neither CLI may see it.
+export GH_TOKEN=fixture-token
+export base=dcctl_1.18.10_linux_amd64.tar.gz target=dcctl_2.0.0-rc.3_linux_amd64.tar.gz
+dist=backend/cli/dist
+mkdir -p "$dist" backend/core/config bundle published
+echo schema > backend/core/config/instance-config.schema.json
+echo header > release-header.md
+printf 'header\n\nchanges\n' > "$dist/CHANGELOG.md"
+echo provenance > bundle/provenance
+for os in linux darwin windows; do
+  ext=tar.gz
+  if [[ "$os" == windows ]]; then ext=zip; fi
+  for arch in amd64 arm64; do
+    echo "$os $arch" > "$dist/dcctl_2.0.0-rc.3_${os}_$arch.$ext"
+  done
+done
+cat > dcctl <<'EOF'
+#!/usr/bin/env bash
+set -eu
+echo "${0##*/} $*" >> "$RUNNER_TEMP/executed"
+[[ -z "${GH_TOKEN:-}" ]] || exit 1
+if [[ "$*" == 'instances rewrite-storage --help' ]]; then
+  [[ ${DEFECT:-} != command ]] || exit 1
+  echo 'dcctl instances rewrite-storage'
+elif [[ "$0" == */bridge ]]; then
+  echo 'dcctl 1.18.10'
+  echo 'images: v1.18.10'
+  echo 'commit: bbbbbbbbbbbb'
+  echo "manifest: sha256:$(printf abc | sha256sum | cut -d' ' -f1)"
+else
+  echo 'dcctl 2.0.0-rc.3'
+  echo 'images: v2.0.0-rc.3'
+  echo 'commit: aaaaaaaaaaaa'
+  if [[ ${DEFECT:-} != stamp ]]; then echo "manifest: $DC_RELEASE_MANIFEST_DIGEST"; fi
+fi
+EOF
+tar czf "published/$base" dcctl
+echo '# candidate' >> dcctl
+tar czf "$dist/$target" dcctl
+(cd published && sha256sum dcctl_* > checksums.txt)
+(cd "$dist" && sha256sum dcctl_* > checksums.txt)
+
+# Only the expected release lookups and exact verification arguments are valid.
+git() {
+  case "$*" in
+    "rev-parse --verify refs/tags/$BRIDGE^{commit}") echo "$BRIDGE_COMMIT" ;;
+    "rev-parse --verify refs/tags/$GITHUB_REF_NAME^{commit}") echo "$GITHUB_SHA" ;;
+    *) return 1 ;;
+  esac
+}
+gh() {
+  case "$1 $2" in
+    'api --paginate')
+      [[ "$*" == *'.draft == false and .prerelease == false and .published_at != null'* ]] || return 1
+      printf '%s\n' v1.18.9 v1.18.10 v1.18.11-rc.1 v1.19.0 v1.18.2
+      # A stable patch published after the approval was staged.
+      if [[ ${DEFECT:-} == newer ]]; then echo v1.18.11; fi
+      ;;
+    'release download')
+      [[ "$3" == v1.18.10 ]] || return 1
+      cp published/* pair/
+      ;;
+    'attestation verify')
+      local ref=$BRIDGE commit=$BRIDGE_COMMIT suffix='' signer=fixture/repo/.github/workflows/release.yml
+      if [[ "$3" == */"$target" ]]; then
+        ref=$GITHUB_REF_NAME commit=$GITHUB_SHA suffix=" --bundle $RUNNER_TEMP/bundle/provenance"
+      elif [[ "$3" != */"$base" ]]; then return 1; fi
+      case "${DEFECT:-}" in
+        signer) signer=another ;;
+        ref) ref=v2.0.0 ;;
+        commit) if [[ "$ref" == "$BRIDGE" ]]; then commit=wrong; fi ;;
+      esac
+      [[ "$*" == "attestation verify $3 --repo fixture/repo --signer-workflow $signer --source-ref refs/tags/$ref --source-digest $commit$suffix" ]] || return 1
+      echo "$ref" >> attestations
+      ;;
+    'release create')
+      echo invoked >> publisher
+      [[ "$*" == "release create $GITHUB_REF_NAME --repo fixture/repo --verify-tag --prerelease --title $GITHUB_REF_NAME --notes-file $RUNNER_TEMP/candidate/meta/CHANGELOG.md "* && $# == 19 ]] || return 1
+      cmp "$dist/CHANGELOG.md" "${11}" || return 1
+      shift 11
+      for f in "$@"; do
+        case "$f" in
+          */instance-config.schema.json) cmp "$f" backend/core/config/instance-config.schema.json || return 1 ;;
+          *) cmp "$f" "$dist/${f##*/}" || return 1 ;;
+        esac
+      done
+      ;;
+    *) return 1 ;;
+  esac
+}
+export -f git gh
+export dist
+candidate() { bash "$helper" "$@"; }
+reject() {
+  if candidate "$@" > failure 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi
+  [[ ! -f publisher ]] || exit 1
+}
+candidate stage
+candidate record
+INVENTORY="$(sed -n 's/^inventory=//p' out)"
+export INVENTORY
+candidate inventory
+PACKAGE_ID=99 reject publish
+assets=candidate/assets
+echo extra > "$assets/dcctl_extra.zip"
+reject publish
+rm "$assets/dcctl_extra.zip"
+cp "$assets/checksums.txt" sums
+cat sums >> "$assets/checksums.txt"
+reject record
+tail -n +2 sums > "$assets/checksums.txt"
+reject record
+cp sums "$assets/checksums.txt"
+echo modified >> "$assets/$target"
+reject check
+reject publish
+cp "$dist/$target" "$assets/"
+echo modified >> candidate/meta/CHANGELOG.md
+reject publish
+cp "$dist/CHANGELOG.md" candidate/meta/
+# An approval that changed after staging is refused by the consistency check...
+APPROVED_BRIDGE=v1.18.9:YWJj reject check
+grep -q 'approval changed' failure
+# ...and a consistent approval of a bridge that is no longer the latest published v1.18
+# patch is refused by the latest-bridge comparison, which this case alone reaches.
+DEFECT=newer reject check
+grep -q 'latest published bridge v1.18.11 is not approved' failure
+cp published/checksums.txt saved
+cat saved >> published/checksums.txt
+reject check
+cp saved published/checksums.txt
+for bad in signer ref commit command stamp; do
+  rm -rf pair verified
+  if [[ "$bad" == command ]]; then [[ ! -f executed ]] || exit 1; fi
+  DEFECT="$bad" reject check
+done
+rm -rf pair verified executed attestations
+candidate check
+[[ "$(< attestations)" == "$GITHUB_REF_NAME"$'\n'"$BRIDGE" ]]
+[[ "$(< executed)" == $'bridge version\nbridge instances rewrite-storage --help\ncandidate version' ]]
+BRIDGE_SHA="$(sed -n 's/^bridge_sha=//p' out)"
+CANDIDATE_SHA="$(sed -n 's/^candidate_sha=//p' out)"
+export BRIDGE_SHA CANDIDATE_SHA
+mv verified checked
+BRIDGE_SHA='' reject handoff
+CANDIDATE_SHA="$BRIDGE_SHA" reject handoff
+candidate handoff
+cmp verified/bridge checked/bridge
+cmp verified/candidate checked/candidate
+candidate publish
+[[ "$(< publisher)" == invoked ]]
+echo "candidate packaging, provenance, handoff and exact-byte publication passed (offline)"

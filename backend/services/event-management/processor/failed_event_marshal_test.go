@@ -41,9 +41,16 @@ import (
 // an assertion that only counts calls.
 type recordingWriter struct {
 	messages []messaging.Message
+	// tenants is the tenant each message was published under (its context's), so a test can
+	// see WHERE a report went as well as what it carried.
+	tenants []string
 }
 
-func (w *recordingWriter) WriteMessages(_ context.Context, msgs ...messaging.Message) error {
+func (w *recordingWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	for range msgs {
+		w.tenants = append(w.tenants, tenant)
+	}
 	w.messages = append(w.messages, msgs...)
 	return nil
 }

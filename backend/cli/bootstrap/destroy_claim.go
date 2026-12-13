@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/fatih/color"
@@ -19,8 +20,23 @@ var destroyClaimClients = ClaimClients
 
 // Record local intent even if the cluster is unreachable. A marker is
 // useful for recovery, but it never authorizes a deletion.
-func beginDestroy(ctx context.Context, kubeContext, instance string) (*Claim, error) {
+//
+// The second return takes back a marker THIS run wrote, for a destroy refused before its
+// first change: bootstrap and upgrade refuse while the marker stands, and a destroy that
+// only met another operator's lock (or a plan gone stale under it) removed nothing that a
+// re-run would need to resume. A marker an earlier, unfinished destroy left is never
+// taken back here: that teardown did start.
+func beginDestroy(ctx context.Context, kubeContext, instance string) (*Claim, func(), error) {
+	retract := func() {}
+	if existed, err := DestroyInProgress(instance); err == nil && !existed {
+		retract = func() {
+			if path, err := destroyMarkerPath(instance); err == nil {
+				_ = os.Remove(path)
+			}
+		}
+	}
 	if err := writeDestroyMarker(instance); err != nil {
+		retract = func() {}
 		fmt.Println(color.YellowString(
 			"warning: could not record on this machine that instance %q is being destroyed (%v);\n"+
 				"  continuing — but if this run dies part-way, nothing local will say a teardown started",
@@ -28,10 +44,19 @@ func beginDestroy(ctx context.Context, kubeContext, instance string) (*Claim, er
 	}
 	ns, typed, err := destroyClaimClients(kubeContext)
 	if err != nil {
-		return nil, fmt.Errorf("could not reach the cluster to take the lock before destroying: %w", err)
+		return nil, retract, fmt.Errorf("could not reach the cluster to take the lock before destroying: %w", err)
 	}
-	return AcquireClaim(ctx, typed, ns, instance, kubeContext)
+	claim, err := AcquireClaim(ctx, typed, ns, instance, kubeContext)
+	var held *ClaimHeldError
+	if errors.As(err, &held) {
+		retract()
+	}
+	return claim, retract, err
 }
+
+// errDestroyPlanStale marks a destroy refused under the lease, before its first change,
+// because what it confirmed no longer describes the instance there (sameDeclaration).
+var errDestroyPlanStale = errors.New("the destroy plan is stale")
 
 func (c *Claim) confirmDestroy(ctx context.Context) error {
 	if c == nil {
@@ -99,6 +124,9 @@ func endDestroy(ctx context.Context, claim *Claim, target destroyTarget, instanc
 	// would also fail; the second would report a destroy that did not finish, when it
 	// finished. Saying nothing is the only true answer.
 	case failed != nil && errors.Is(*failed, errInstanceNotInCluster):
+	// Refused under the lease before the first change: nothing was started, so there is no
+	// unfinished destroy to report, and the declaration is the one a re-run confirms against.
+	case failed != nil && errors.Is(*failed, errDestroyPlanStale):
 	case clusterSurvives && failed != nil && *failed == nil:
 		if err := target.release(ctx, claim); err != nil {
 			*failed = fmt.Errorf("finishing destroy: %w", err)

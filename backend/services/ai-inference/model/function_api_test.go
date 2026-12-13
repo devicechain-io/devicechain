@@ -4,13 +4,73 @@
 package model
 
 import (
+	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// SQLite WAL gives readers a snapshot even at default isolation. Record the
+// requested isolation too, since Postgres defaults to a snapshot per statement.
+type resolutionPool struct {
+	*sql.DB
+	isolation sql.IsolationLevel
+}
+
+func (p *resolutionPool) GetDBConn() (*sql.DB, error) { return p.DB, nil }
+
+func (p *resolutionPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	if opts != nil {
+		p.isolation = opts.Isolation
+	}
+	return p.DB.BeginTx(ctx, nil)
+}
+
+func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignment(t *testing.T) {
+	db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "resolve.db")+"?_pragma=journal_mode(WAL)", nil)
+	api := newTestApiOn(t, db)
+	raw, err := db.DB()
+	require.NoError(t, err)
+	pool := &resolutionPool{DB: raw}
+	db.ConnPool, db.Statement.ConnPool = pool, pool
+	checkResolutionSnapshot(t, api)
+	require.Equal(t, sql.LevelRepeatableRead, pool.isolation)
+}
+
+func checkResolutionSnapshot(t *testing.T, api *Api) {
+	t.Helper()
+	mustProvider(t, api, "sonnet")
+	require.NoError(t, api.GrantProviderToTier(adminCtx(), "gold", "sonnet"))
+
+	// Reserve a separate connection for the writer. The query callback runs
+	// synchronously after the last menu read and before the assignment read.
+	require.NoError(t, api.sys(adminCtx()).Connection(func(conn *gorm.DB) error {
+		writer := NewApi(&rdb.RdbManager{Database: conn}, api.Secrets)
+		fired := false
+		require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:revoke_then_assign", func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != "ai_providers" {
+				return
+			}
+			fired = true
+			removed, err := writer.RevokeProviderFromTier(adminCtx(), "gold", "sonnet")
+			require.NoError(t, err)
+			require.True(t, removed)
+			require.NoError(t, writer.SetFunctionModel(adminCtx(), "acme", FunctionRuleDrafting, "sonnet"))
+		}))
+		chosen := resolveFor(t, api, "acme", "gold")
+		require.True(t, fired)
+		assert.Nil(t, chosen, "the provider was never both assigned and granted")
+		require.Nil(t, resolveFor(t, api, "acme", "gold"))
+		return nil
+	}))
+}
 
 // resolveFor is the production question, asked the way production asks it: as the tenant
 // in context, for a declared function.
