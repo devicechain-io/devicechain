@@ -172,6 +172,14 @@ func TestTheDeletionDrainPublishesEachTenantUnderItsOwnTenantInOrder(t *testing.
 			expected[tenant] = append(expected[tenant], d.ID)
 		}
 	}
+	// WithTenant alone cannot narrow a caller's system authority.
+	sys := core.WithSystemContext(context.Background())
+	before := deletionRows(t, api, sys)
+	_, err := api.DrainEntityDeletions(sys, EntityDeletionDrainPageSize)
+	require.Error(t, err)
+	require.Zero(t, pub.calls)
+	require.Equal(t, before, deletionRows(t, api, sys))
+
 	res := drainDeletions(t, api, context.Background())
 	require.Equal(t, 2, res.Tenants)
 	require.Equal(t, 4, res.Published)

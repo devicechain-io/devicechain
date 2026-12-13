@@ -135,6 +135,9 @@ func (api *Api) DrainEntityDeletions(ctx context.Context, pageSize int) (EntityD
 	if pageSize < 1 || pageSize > EntityDeletionDrainPageSize {
 		return res, fmt.Errorf("entity deletion drain page size must be between 1 and %d, got %d", EntityDeletionDrainPageSize, pageSize)
 	}
+	if core.IsSystemContext(ctx) {
+		return res, errors.New("entity deletion drain must not inherit system authority")
+	}
 	tenants := make([]string, 0)
 	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingEntityDeletion{}).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return res, fmt.Errorf("listing tenants with queued deletions: %w", err)
