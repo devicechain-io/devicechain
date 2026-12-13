@@ -29,7 +29,7 @@ variable "gen" {
   default = "1"
 }
 
-# Changing this replaces the cluster: a plan the gate must refuse in every kind but destroy.
+# Changing this replaces the cluster: a replacement is forbidden even for destroy.
 variable "rev" {
   type    = string
   default = "1"
@@ -55,7 +55,14 @@ resource "terraform_data" "cluster" {
   provisioner "local-exec" {
     when        = destroy
     interpreter = ["sh", "-c"]
-    command     = "test \"$FLEET_FAKE_CLOUD_TOKEN\" = destroy-token"
+    command     = <<-EOT
+      test "$FLEET_FAKE_CLOUD_TOKEN" = destroy-token || exit 1
+      # Interrupt this provisioner after authorization but before completion.
+      if [ "$FLEET_FAKE_INTERRUPT" = yes ]; then
+        kill -INT "$$"
+        exit 130
+      fi
+    EOT
   }
 }
 

@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	dc "github.com/devicechain-io/dc-k8s/api/v1"
@@ -67,12 +68,77 @@ func TestPinnedChildForeignTransitionsQueueReconcile(t *testing.T) {
 	if !p.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: toIndexless}) {
 		t.Error("a changed index record was dropped")
 	}
+	// The kubelet may still report the same child after only the declared pin changes.
+	repinned := pod.DeepCopy()
+	repinned.Spec.Containers[0].Image = reviewRepo + newTag + "@" + foreign
+	if !p.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: repinned}) {
+		t.Error("a pin that no longer authenticates the running child's index was dropped")
+	}
+	if !p.Update(event.UpdateEvent{ObjectOld: repinned, ObjectNew: pod}) {
+		t.Error("restoring the pin for the running child was dropped")
+	}
 
 	// The counterweight: evidence that did not move still filters.
 	ready := pod.DeepCopy()
 	ready.Status.ContainerStatuses[0].Ready = true
 	if p.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: ready}) {
 		t.Errorf("an unrelated status update on a pinned Pod running %s passed", child)
+	}
+}
+
+func TestRolloutWithoutPlatformSkipsNode(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{"tag only", newTag},
+		{"index digest", newTag},
+		{"foreign digest", ""},
+		{"mismatched pin", ""},
+		{"pinned sidecar", newTag},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, foreign, objects := pinnedFixture(t)
+			pod := objects[3].(*corev1.Pod)
+			status := &pod.Status.ContainerStatuses[0]
+			switch tc.name {
+			case "tag only":
+				pod.Annotations = nil
+				pod.Spec.Containers[0].Image = reviewRepo + newTag
+				status.Image = reviewRepo + newTag
+			case "index digest":
+				status.ImageID = status.Image
+			case "foreign digest":
+				status.ImageID = "containerd://" + foreign
+			case "mismatched pin":
+				pod.Spec.Containers[0].Image = reviewRepo + newTag + "@" + foreign
+			case "pinned sidecar":
+				sidecar := *status
+				sidecar.Name = "sidecar"
+				status.ImageID = status.Image
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: sidecar.Name, Image: sidecar.Image})
+				pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, sidecar)
+			}
+			c := statusClient(t, objects...).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Node); ok {
+						t.Errorf("unexpected Node read for %q", key.Name)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			r := &InstanceReconciler{Client: c}
+			req := ctrl.Request{NamespacedName: client.ObjectKey{Name: "x"}}
+			res, err := r.Reconcile(context.Background(), req)
+			reviewOp(t, err)
+			if res.RequeueAfter == nodeRecheck {
+				t.Errorf("unexpected node recheck after %s", res.RequeueAfter)
+			}
+			var instance dc.Instance
+			reviewOp(t, c.Get(context.Background(), req.NamespacedName, &instance))
+			if got := instance.Status.Version.Running; got != tc.want {
+				t.Errorf("running = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

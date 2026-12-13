@@ -34,6 +34,8 @@ ALTER TABLE ONLY "ai-inference".purged_tenants
 ALTER TABLE ONLY "ai-inference".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "ai-inference".secrets ALTER COLUMN id SET DEFAULT nextval('"ai-inference".secrets_id_seq'::regclass);
+ALTER TABLE ONLY "ai-inference".tenant_usage_ai_receipts
+ ADD CONSTRAINT tenant_usage_ai_receipts_pkey PRIMARY KEY (tenant_id, receipt_id);
 CREATE INDEX "idx_ai-inference_secrets_deleted_at" ON "ai-inference".secrets USING btree (deleted_at);
 CREATE INDEX "idx_ai-inference_secrets_name" ON "ai-inference".secrets USING btree (name);
 CREATE INDEX "idx_ai-inference_secrets_scope" ON "ai-inference".secrets USING btree (scope);
@@ -164,6 +166,11 @@ CREATE TABLE "ai-inference".secrets (
  wrapped_dek bytea NOT NULL,
  kek_version bigint NOT NULL,
  alg character varying(32) NOT NULL
+);
+CREATE TABLE "ai-inference".tenant_usage_ai_receipts (
+ tenant_id character varying(128) NOT NULL,
+ receipt_id character varying(128) NOT NULL,
+ admitted_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
 );
 CREATE UNIQUE INDEX uix_ai_function_assignment ON "ai-inference".ai_function_assignments USING btree (tenant_id, function);
 CREATE UNIQUE INDEX uix_ai_providers_token ON "ai-inference".ai_providers USING btree (token) WHERE (deleted_at IS NULL);

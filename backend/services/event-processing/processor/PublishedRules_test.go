@@ -153,7 +153,8 @@ func TestRuleRepairRetryDoesNotReinstallASupersededVersion(t *testing.T) {
 	rig := failedRuleReload(t)
 	ctx := dccore.WithTenant(context.Background(), "acme")
 	require.NoError(t, rig.db.WithContext(ctx).Model(&model.ProfileActive{}).
-		Where("profile_token = ?", "p").Update("active_version_token", "p@3").Error)
+		Where("profile_token = ?", "p").Updates(map[string]any{
+		"active_version_token": "p@3", "published_at": time.Now().Add(2 * time.Hour)}).Error)
 	require.True(t, rig.rp.reconcileFacts(context.Background()))
 	assert.Empty(t, rig.rp.factAbsent.ruleRetries)
 	assert.Len(t, rig.rp.ruleUpdates, 1, "only the ordinary active-version repair may signal, not the stale retry")

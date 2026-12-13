@@ -123,9 +123,8 @@ func (f *Fence) Started(ctx context.Context, run tofurun.RunInfo) error {
 	return f.mgr.Observe(ctx, run.RunUID, ns, job, pod, node)
 }
 
-// Complete records the exit (T3) and releases the slot (T4). A release the slot refuses (an
-// unsettled cloud operation, a state role that still exists, a quarantine) leaves the slot held and
-// is returned: the next transition is the manager's recovery, never a silent free.
+// Complete records the exit (T3). DESTROY and RECOVER need separate evidence
+// before release. A refused release leaves the slot held for recovery.
 func (f *Fence) Complete(ctx context.Context, run tofurun.RunInfo, out tofurun.Outcome) error {
 	// The pod is read by the slot's own record of it, so the evidence names the pod the slot knows.
 	_, _, pod, _, err := f.cfg.Pods.Running(ctx, run.RunUID)
@@ -136,13 +135,12 @@ func (f *Fence) Complete(ctx context.Context, run tofurun.RunInfo, out tofurun.O
 	if err != nil {
 		return fmt.Errorf("slotfence: observe the run's exit: %w", err)
 	}
-	if err := f.mgr.Exit(ctx, run.RunUID, writerslot.ExitSpec{
-		Pod: obs, Succeeded: out.Succeeded, Head: writerslot.StateHead{Lineage: out.Head.Lineage, Serial: out.Head.Serial},
-	}); err != nil {
+	spec, release := exitDecision(run.Kind, obs, out)
+	if err := f.mgr.Exit(ctx, run.RunUID, spec); err != nil {
 		return err
 	}
-	if run.Kind == tofurun.KindRecover {
-		return nil // a recovery run is released by the manager's FinishRecovery, with the lock's resolution
+	if !release {
+		return nil
 	}
 	if run.Backend == tofurun.BackendPG {
 		if err := f.mgr.DropStateRole(ctx, run.RunUID); err != nil {
@@ -150,6 +148,15 @@ func (f *Fence) Complete(ctx context.Context, run tofurun.RunInfo, out tofurun.O
 		}
 	}
 	return f.mgr.Release(ctx, run.RunUID)
+}
+
+// Closing the session supplies exit evidence only. Recovery needs a lock
+// resolution and destruction needs a separate observation of absence.
+func exitDecision(kind tofurun.Kind, pod writerslot.PodObservation, out tofurun.Outcome) (writerslot.ExitSpec, bool) {
+	return writerslot.ExitSpec{
+		Pod: pod, Succeeded: out.Succeeded, Applied: out.Applied, EmptyState: out.EmptyState,
+		Head: writerslot.StateHead{Lineage: out.Head.Lineage, Serial: out.Head.Serial},
+	}, kind != tofurun.KindRecover && kind != tofurun.KindDestroy
 }
 
 var _ tofurun.Fence = (*Fence)(nil)

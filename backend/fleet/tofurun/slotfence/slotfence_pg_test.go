@@ -74,6 +74,7 @@ type fx struct {
 	fence  *Fence
 	runner *tofurun.Runner
 	work   string
+	creds  creds
 }
 
 func newFx(t *testing.T) *fx {
@@ -111,15 +112,16 @@ func newFx(t *testing.T) *fx {
 	destroy, err := tofurun.NewCredentialAllowing(tofurun.ClassDestroy, "fleet-destroy@example", map[string]string{"FLEET_FAKE_CLOUD_TOKEN": "destroy-token"}, "FLEET_FAKE_")
 	require.NoError(t, err)
 
+	credentials := creds{tofurun.ClassApply: apply, tofurun.ClassDestroy: destroy}
 	work := t.TempDir()
 	bin := tofutest.Tofu(t)
 	runner, err := tofurun.New(ctx, tofurun.Config{
 		Binary: bin, ExpectedVersion: version(t, bin), WorkRoot: work, Fence: fence, Encryption: tofutest.Encryption,
 		Gate:        tofurun.Gate{AllowedTypes: map[string]bool{"terraform_data": true}},
-		Credentials: creds{tofurun.ClassApply: apply, tofurun.ClassDestroy: destroy},
+		Credentials: credentials,
 	})
 	require.NoError(t, err)
-	return &fx{t: t, env: env, mgr: mgr, fence: fence, runner: runner, work: work}
+	return &fx{t: t, env: env, mgr: mgr, fence: fence, runner: runner, work: work, creds: credentials}
 }
 
 type creds map[tofurun.IdentityClass]tofurun.Credential
@@ -138,8 +140,12 @@ func version(t *testing.T, bin string) string {
 }
 
 func (f *fx) open(n int, kind tofurun.Kind, vars map[string]string) (*tofurun.Session, error) {
+	return f.openRequest(n, kind, reqID, vars)
+}
+
+func (f *fx) openRequest(n int, kind tofurun.Kind, request string, vars map[string]string) (*tofurun.Session, error) {
 	return f.runner.Open(context.Background(), tofurun.OpenParams{
-		ClusterUID: clusterA, RunUID: runUID(n), RequestID: reqID, Kind: kind,
+		ClusterUID: clusterA, RunUID: runUID(n), RequestID: request, Kind: kind,
 		ModuleDir: tofutest.Root(f.t, "fakecloud"), Backend: roleBackend{t: f.t, mgr: f.mgr, env: f.env}, Vars: vars,
 	})
 }

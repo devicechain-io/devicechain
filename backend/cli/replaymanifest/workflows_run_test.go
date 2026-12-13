@@ -103,7 +103,10 @@ func runStep(t *testing.T, script, dir string, env map[string]string, api map[st
 // an `if: always()` on the step that signs or publishes would act on bytes the gate refused.
 func requireStepRuns(t *testing.T, j job, i int) {
 	t.Helper()
-	require.Empty(t, j.If, "a condition on the job can leave out its gate")
+	if j.If != "" {
+		require.Equal(t, everyNeedSucceeded(j), strings.Join(strings.Fields(j.If), " "),
+			"a condition on the job can leave out its gate")
+	}
 	for _, s := range j.Steps[:i+1] {
 		require.Empty(t, s.If, "a condition on step %q can leave out the gate", s.Name)
 		require.Nil(t, s.ContinueOnError, "step %q can fail and the job carry on", s.Name)
@@ -111,6 +114,31 @@ func requireStepRuns(t *testing.T, j job, i int) {
 	for _, s := range j.Steps[i+1:] {
 		require.False(t, runsAfterFailure(s.If), "step %q (if: %s) runs after the gate refused", s.Name, s.If)
 	}
+}
+
+// everyNeedSucceeded is the one job condition a gate may carry: run unless the run was
+// cancelled, and only when every direct need succeeded. It is the implied success() check
+// written out, which a job downstream of a job skipped by design needs, because GitHub skips a
+// job with the implied check whenever any job upstream of it was skipped.
+func everyNeedSucceeded(j job) string {
+	var needs []string
+	switch n := j.Needs.(type) {
+	case string:
+		needs = []string{n}
+	case []any:
+		for _, v := range n {
+			s, _ := v.(string)
+			needs = append(needs, s)
+		}
+	}
+	if len(needs) == 0 {
+		return "a job with no needs takes no condition"
+	}
+	cond := "!cancelled()"
+	for _, n := range needs {
+		cond += " && needs." + n + ".result == 'success'"
+	}
+	return cond
 }
 
 // runsAfterFailure reports whether a step condition may run the step after an earlier step

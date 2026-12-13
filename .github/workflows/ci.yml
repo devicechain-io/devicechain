@@ -4226,7 +4226,7 @@ jobs:
           DC_FLEET_TOFU="$(command -v tofu)"
           export DC_FLEET_TOFU
           go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 5
+          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
 
       # The image itself, built for real: the pinned tofu verified against its checksum, the roots
       # baked with their lock files and providers mirrored, the runner's own layout check run in

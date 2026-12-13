@@ -383,3 +383,57 @@ func nopDB() *gorm.DB {
 	}
 	return db
 }
+
+func TestDestroyExitNeedsAnAppliedEmptySuccessor(t *testing.T) {
+	before := &StateHead{Lineage: "fixture", Serial: 3}
+	ok := ExitSpec{Succeeded: true, Applied: true, EmptyState: true, Head: StateHead{Lineage: "fixture", Serial: 4}}
+	require.NoError(t, checkDestroyExit(ok, before))
+	require.ErrorIs(t, checkDestroyExit(ok, nil), ErrTransitionRefused)
+	for _, change := range []func(*ExitSpec){
+		func(s *ExitSpec) { s.Applied = false },
+		func(s *ExitSpec) { s.EmptyState = false },
+		func(s *ExitSpec) { s.Head.Serial = before.Serial },
+		func(s *ExitSpec) { s.Head.Lineage = "other" },
+	} {
+		bad := ok
+		change(&bad)
+		require.ErrorIs(t, checkDestroyExit(bad, before), ErrTransitionRefused)
+	}
+}
+
+func TestDestroyFinalizationNeedsFreshAbsenceAtTheAppliedHead(t *testing.T) {
+	now := time.Now()
+	r := runRow{RunUID: "run", Kind: KindDestroy, Phase: PhaseExitedOK}
+	id := identityRow{Lifecycle: LifecycleTearingDown, ManagementMode: Managed}
+	head := StateHead{Lineage: "fixture", Serial: 4}
+	e := destroyEvidence{RecordedRun: r.RunUID, Complete: true, Status: "ABSENT",
+		Ended: now.Add(-time.Hour), Listed: now.Add(-time.Second), Now: now}
+	verify := func(v destroyEvidence, run runRow, cluster identityRow, h *StateHead) error {
+		return v.verify(&run, &cluster, h, head, time.Minute)
+	}
+	require.NoError(t, verify(e, r, id, &head))
+	for name, change := range map[string]func(*destroyEvidence){
+		"prior run":   func(v *destroyEvidence) { v.RecordedRun = "other" },
+		"partial":     func(v *destroyEvidence) { v.Complete = false },
+		"error":       func(v *destroyEvidence) { v.HasError = true },
+		"present":     func(v *destroyEvidence) { v.Status = "RUNNING" },
+		"unknown":     func(v *destroyEvidence) { v.Status = "" },
+		"before exit": func(v *destroyEvidence) { v.Ended = now },
+		"expired":     func(v *destroyEvidence) { v.Listed = now.Add(-time.Minute) },
+		"future":      func(v *destroyEvidence) { v.Listed = now.Add(time.Minute) },
+	} {
+		bad := e
+		change(&bad)
+		require.ErrorIs(t, verify(bad, r, id, &head), ErrTransitionRefused, name)
+	}
+	require.ErrorIs(t, verify(e, r, id, nil), ErrTransitionRefused)
+	require.ErrorIs(t, verify(e, r, id, &StateHead{Lineage: head.Lineage, Serial: 3}), ErrTransitionRefused)
+	badRun := r
+	badRun.Phase = PhaseExitedFailed
+	require.ErrorIs(t, verify(e, badRun, id, &head), ErrTransitionRefused)
+	badRun = r
+	badRun.Kind = KindRecover
+	require.ErrorIs(t, verify(e, badRun, id, &head), ErrTransitionRefused)
+	id.Lifecycle = LifecycleActive
+	require.ErrorIs(t, verify(e, r, id, &head), ErrTransitionRefused)
+}
