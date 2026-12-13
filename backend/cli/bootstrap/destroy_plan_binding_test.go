@@ -95,6 +95,22 @@ func TestADestroyRefusesADeclarationReplacedAfterItsPlan(t *testing.T) {
 	}
 }
 
+func TestStaleDestroyPreservesAnEarlierMarker(t *testing.T) {
+	r := archiveRig(t, testArchivePath)
+	replaceDeclarationOnLock(t, r, "replacement")
+	path := markerPath(t, r.home, "acme")
+	const earlier = "unfinished teardown"
+	if err := os.WriteFile(path, []byte(earlier), stateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.destroy(t, false); !errors.Is(err, errDestroyPlanStale) {
+		t.Fatalf("want stale plan refusal, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != earlier {
+		t.Fatalf("stale destroy changed the earlier marker: got %q, err %v", got, err)
+	}
+}
+
 // A destroy that only met another operator's lock removed nothing, so it leaves no marker
 // for bootstrap and upgrade to refuse over. A marker an earlier, unfinished destroy left stays.
 func TestAContendedDestroyLeavesNoNewMarker(t *testing.T) {
@@ -119,6 +135,53 @@ func TestAContendedDestroyLeavesNoNewMarker(t *testing.T) {
 		if got := markerExists(t, r.home, "acme"); got != earlier {
 			t.Errorf("earlier=%v: marker present = %v after a contended destroy", earlier, got)
 		}
+	}
+}
+
+// Pause one run immediately before its marker write (both used to see absence)
+// or its lock attempt (the first writer could lose the lease). Let the other
+// run start synchronously and keep the winner's lease until we check the file.
+func TestConcurrentDestroyPreservesTheLockHoldersMarker(t *testing.T) {
+	for _, pause := range []string{"before write", "before lock"} {
+		t.Run(pause, func(t *testing.T) {
+			r := newTeardownRig(t, nil, nil)
+			var winners, refusals int
+			start := func() {
+				claim, _, err := beginDestroy(t.Context(), testKubeContext, "acme")
+				var held *ClaimHeldError
+				switch {
+				case err == nil && claim != nil:
+					winners++
+					t.Cleanup(func() { claim.Release(context.Background()) })
+				case errors.As(err, &held):
+					refusals++
+				default:
+					t.Fatalf("unexpected destroy result: claim %v, err %v", claim, err)
+				}
+			}
+			if pause == "before write" {
+				write := writeDestroyMarker
+				writeDestroyMarker = func(instance string) error {
+					writeDestroyMarker = write
+					start()
+					return write(instance)
+				}
+			} else {
+				clients := destroyClaimClients
+				destroyClaimClients = func(kubeContext string) (string, kubernetes.Interface, error) {
+					destroyClaimClients = clients
+					start()
+					return clients(kubeContext)
+				}
+			}
+			start()
+			if winners != 1 || refusals != 1 {
+				t.Fatalf("got %d winners and %d contention refusals, want one each", winners, refusals)
+			}
+			if !markerExists(t, r.home, "acme") {
+				t.Fatal("the contended destroy erased the lock holder's marker")
+			}
+		})
 	}
 }
 
