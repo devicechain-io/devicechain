@@ -87,3 +87,50 @@ func TestResolveRejectsBadRef(t *testing.T) {
 		t.Fatalf("a malformed ref must not reach the store, got %d calls", store.resolveCalls())
 	}
 }
+
+// tenantSecretStore keys values by the whole reference, so a resolve that reaches the store with
+// the wrong scope or tenant finds nothing (or another tenant's value) instead of a shared name.
+type tenantSecretStore struct {
+	*fakeSecretStore
+	byRef map[secrets.SecretRef][]byte
+	seen  []secrets.SecretRef
+}
+
+func (s *tenantSecretStore) Resolve(_ context.Context, ref secrets.SecretRef) ([]byte, error) {
+	s.seen = append(s.seen, ref)
+	if v, ok := s.byRef[ref]; ok {
+		return v, nil
+	}
+	return nil, secrets.ErrSecretNotFound
+}
+
+// TestResolveReachesOnlyTheSubjectTenantsCredential gives two tenants the same handle with
+// different values: each resolve returns its own tenant's value, every store read is tenant-scoped
+// to the caller, interleaving through the shared cache changes nothing, and a third tenant with no
+// credential under that handle gets none of theirs.
+func TestResolveReachesOnlyTheSubjectTenantsCredential(t *testing.T) {
+	ref := func(tenant string) secrets.SecretRef {
+		return secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: tenant, Name: "webhook/auth"}
+	}
+	store := &tenantSecretStore{fakeSecretStore: &fakeSecretStore{}, byRef: map[secrets.SecretRef][]byte{
+		ref("acme"): []byte("acme-token"), ref("globex"): []byte("globex-token")}}
+	r := NewSecretResolver(store)
+	for _, tenant := range []string{"acme", "globex", "acme", "globex"} {
+		v, err := r.Resolve(context.Background(), tenant, "webhook/auth")
+		if err != nil || v != tenant+"-token" {
+			t.Fatalf("%s resolved (%q, %v), want its own credential", tenant, v, err)
+		}
+	}
+	if _, err := r.Resolve(context.Background(), "initech", "webhook/auth"); !errors.Is(err, secrets.ErrSecretNotFound) {
+		t.Fatalf("a tenant with no credential must get none, got %v", err)
+	}
+	want := []secrets.SecretRef{ref("acme"), ref("globex"), ref("initech")}
+	if len(store.seen) != len(want) {
+		t.Fatalf("store reads = %v, want %v", store.seen, want)
+	}
+	for i := range want {
+		if store.seen[i] != want[i] {
+			t.Fatalf("store read %d = %+v, want %+v", i, store.seen[i], want[i])
+		}
+	}
+}
