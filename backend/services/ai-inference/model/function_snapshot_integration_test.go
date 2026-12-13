@@ -17,9 +17,18 @@ import (
 )
 
 func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignmentPG(t *testing.T) {
+	checkResolutionSnapshot(t, newPostgresTestApi(t))
+}
+
+func TestConcurrentGrantAndRevokeAreIdempotentPG(t *testing.T) {
+	checkConcurrentGrantAndRevoke(t, newPostgresTestApi)
+}
+
+func newPostgresTestApi(t *testing.T) *Api {
+	t.Helper()
 	host := os.Getenv("DC_IT_PGHOST")
 	if host == "" {
-		host = "localhost"
+		host = "127.0.0.1"
 	}
 	env := func(key, fallback string) string {
 		if value := os.Getenv(key); value != "" {
@@ -41,5 +50,5 @@ func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignmentPG(t *testing.T
 	schema := fmt.Sprintf("ai_resolution_%d", time.Now().UnixNano())
 	require.NoError(t, admin.Exec("CREATE SCHEMA "+schema).Error)
 	t.Cleanup(func() { require.NoError(t, admin.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
-	checkResolutionSnapshot(t, newTestApiOn(t, open(dsn+" search_path="+schema)))
+	return newTestApiOn(t, open(dsn+" search_path="+schema))
 }
