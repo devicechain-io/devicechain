@@ -43,6 +43,7 @@ export const AREAS = [
   'notification-management',
   'update-management',
   'ai-inference/admin',
+  'outbound-connectors/admin',
 ] as const;
 
 export type Area = (typeof AREAS)[number];
