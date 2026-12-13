@@ -252,7 +252,12 @@ func runFenceSession(ctx context.Context, s fenceSession, instance string, write
 				err = errors.Join(err, &LeaseNotReturnedError{Err: rerr})
 			}
 		}()
-		inventory.checkHeld = claim.CheckHeld
+		// 🔴 STRICT, NOT THE STEP FENCE. Claim.CheckHeld falls back to the renewal loop's cached
+		// answer when the Lease GET fails, which suits a pipeline step boundary. A fence session's
+		// checks guard ledger WRITES (a raise's prepare and commit, an abort), and a reclaimed run
+		// that carried on past a failed GET would commit or abort an epoch its successor owns. So
+		// a check must be answered, and the lease must outlast the write that follows it.
+		inventory.checkHeld = func(ctx context.Context) error { return claim.ConfirmHeldFor(ctx, fenceWriteWindow) }
 		inventory.confirmHeld = claim.ConfirmHeld
 		held = claim
 	}
