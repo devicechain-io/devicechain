@@ -43,6 +43,24 @@ func isInvalidInvitation(err error) bool {
 	return errors.As(err, &r) && r.Code() == admin.CodeInvalidInvitation
 }
 
+func TestDelegatedAlarmAckInvitationRequiresEnabledWriter(t *testing.T) {
+	e, boss := inviteEnv(t)
+	e.admin.SetDelegatedAlarmAck(true)
+	role, err := e.admin.CreateTenantRole(boss, admin.TenantRoleInput{
+		Token: "review", Authorities: []string{string(auth.AlarmDelegatedAckReview)},
+	})
+	require.NoError(t, err)
+	_, code, err := e.admin.InviteMember(boss, admin.InviteInput{
+		Email: "reviewer@example.com", RoleTokens: []string{role.Token},
+	})
+	require.NoError(t, err)
+	_, err = e.m.AcceptInvitation(t.Context(), code, ptr("new-pw"), nil)
+	require.True(t, isInvalidInvitation(err))
+	e.m.SetDelegatedAlarmAck(true)
+	_, err = e.m.AcceptInvitation(t.Context(), code, ptr("new-pw"), nil)
+	require.NoError(t, err, "the disabled writer must leave the invitation intact")
+}
+
 func TestANewPersonAcceptsWithAPasswordAndCanSignIn(t *testing.T) {
 	e, boss := inviteEnv(t)
 	_, code, err := e.admin.InviteMember(boss, admin.InviteInput{Email: "new@example.com"})

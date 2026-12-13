@@ -8,36 +8,113 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 )
 
-// The delegated ACK grants are not grantable yet: no served path may define a role carrying
-// them, for any caller, on either plane, while an older pod could still assign or re-validate
-// such a role.
-func TestDelegatedAlarmAckGrantsAreNotDefinable(t *testing.T) {
-	e := newPlaneEnv(t)
-	const tenant, boss = "acme", "boss@acme.example"
-	e.member(t, boss, tenant, []string{iam.TenantAdminRoleToken})
+func TestDelegatedAlarmAckRollout(t *testing.T) {
+	const tenant, target = "acme", "worker@acme.example"
 	for _, grant := range []auth.Authority{auth.AlarmDelegatedAckPropose, auth.AlarmDelegatedAckReview} {
 		t.Run(string(grant), func(t *testing.T) {
+			e, _ := saEnv(t)
+			e.member(t, target, tenant, nil, "customer-a")
+			ctx := t.Context()
 			input := TenantRoleInput{Token: "ack-role", Authorities: []string{string(grant)}}
-			_, err := e.s.CreateTenantRole(as(boss, tenant, "*"), input)
+			update := &RoleUpdateRequest{Authorities: dcgraphql.OptionalStringListOf(input.Authorities)}
+			_, err := e.s.CreateTenantRole(boss(), input)
 			cls, ok := integrity.Refused(err)
 			require.True(t, ok && cls == integrity.ClassInvalid, "an undefinable authority: %v", err)
-			_, err = e.s.CreateRole(context.Background(), RoleInput{Scope: string(iam.ScopeTenant), Token: "ack-role", Authorities: input.Authorities})
+			_, err = e.s.CreateTenantRole(boss(), TenantRoleInput{Token: "empty"})
+			require.NoError(t, err)
+			_, err = e.s.UpdateTenantRole(boss(), "empty", update)
 			require.Error(t, err)
-			_, err = e.s.CreateRole(context.Background(), RoleInput{Scope: string(iam.ScopeSystem), Token: "ack-role", Authorities: input.Authorities})
-			require.Error(t, err)
+
+			e.s.SetDelegatedAlarmAck(true)
+			for _, scope := range []iam.RoleScope{iam.ScopeTenant, iam.ScopeSystem} {
+				_, err = e.s.CreateRole(ctx, RoleInput{Scope: string(scope), Token: "catalogue", Authorities: input.Authorities})
+				require.Error(t, err)
+				_, err = e.s.CreateRole(ctx, RoleInput{Scope: string(scope), Token: "catalogue"})
+				require.NoError(t, err)
+				_, err = e.s.UpdateRole(ctx, string(scope), "catalogue", update, nil)
+				require.Error(t, err)
+			}
+			// A tenant administrator can issue the first explicit grant. Their
+			// wildcard alone never authorizes a proposal or a review.
+			role, err := e.s.CreateTenantRole(boss(), input)
+			require.NoError(t, err)
+			require.Equal(t, tenant, *role.TenantID)
+			require.Equal(t, input.Authorities, role.Authorities)
+			_, err = e.s.UpdateTenantRole(boss(), "empty", update)
+			require.NoError(t, err)
+			tokens := []string{role.Token}
+			_, err = e.s.SetMemberRoles(boss(), target, tokens)
+			require.NoError(t, err)
+			_, code, err := e.s.InviteMember(boss(), InviteInput{Email: "invited@example.com", RoleTokens: tokens})
+			require.NoError(t, err)
+			require.NotEmpty(t, code)
+
+			// A disabled writer sharing the same store must refuse existing
+			// grants too, even with a fully privileged caller.
+			off := NewService(e.s.iam, 0, 0, nil)
+			_, err = off.SetMemberScope(boss(), target, customers("customer-b"))
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMembershipScope(ctx, target, tenant, nil)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, _, err = off.ReissueInvitation(boss(), "invited@example.com")
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMemberEnabled(boss(), target, false)
+			require.NoError(t, err)
+			_, err = off.SetMemberEnabled(boss(), target, true)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMembershipEnabled(ctx, target, tenant, true)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMemberRoles(boss(), target, nil)
+			require.NoError(t, err)
+			_, err = off.SetMemberRoles(boss(), target, tokens)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMemberAccess(boss(), target, tokens, customers("customer-b"))
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMembershipRoles(ctx, target, tenant, tokens)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.AddMembership(ctx, "boss@globex.example", tenant, tokens)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, _, err = off.InviteMember(boss(), InviteInput{Email: "another@example.com", RoleTokens: tokens})
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			unchanged, err := off.Member(boss(), target)
+			require.NoError(t, err)
+			require.False(t, unchanged.Membership.Enabled)
+			require.Empty(t, unchanged.Membership.TenantRoles)
+			require.Equal(t, []string{"customer:customer-a"}, unchanged.Membership.Scope)
 		})
 	}
 }
 
-// The assignment ceiling is in place before the grants become definable: a role carrying one,
-// however it came to exist, is assigned only by a caller holding alarm:write and role:write.
+func TestDelegatedAlarmAckRejectsCatalogueAndMachineAssignments(t *testing.T) {
+	e, _ := saEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
+	grant := []string{string(auth.AlarmDelegatedAckReview)}
+	require.NoError(t, e.s.iam.CreateRole(t.Context(), &iam.Role{Scope: iam.ScopeTenant, Token: "planted", Authorities: grant}))
+	_, _, err := e.s.InviteMember(boss(), InviteInput{Email: "new@example.com", RoleTokens: []string{"planted"}})
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	_, err = e.s.CreateTenantRole(boss(), TenantRoleInput{Token: "review", Authorities: grant})
+	require.NoError(t, err)
+	_, _, err = e.s.CreateServiceAccount(boss(), ServiceAccountInput{Token: "bot", RoleTokens: []string{"review"}})
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	_, err = e.s.CreateTenantRole(boss(), TenantRoleInput{Token: "machine"})
+	require.NoError(t, err)
+	_, _, err = e.s.CreateServiceAccount(boss(), ServiceAccountInput{Token: "bot", RoleTokens: []string{"machine"}})
+	require.NoError(t, err)
+	_, err = e.s.SetServiceAccountAccess(boss(), "bot", []string{"review"}, nil)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	_, err = e.s.UpdateTenantRole(boss(), "machine", &RoleUpdateRequest{Authorities: dcgraphql.OptionalStringListOf(grant)})
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
 func TestDelegatedAlarmAckRoleCeiling(t *testing.T) {
 	e := newPlaneEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
 	ctx := context.Background()
 	const tenant, boss, target = "acme", "boss@acme.example", "worker@acme.example"
 	e.member(t, boss, tenant, []string{iam.TenantAdminRoleToken})
@@ -49,7 +126,9 @@ func TestDelegatedAlarmAckRoleCeiling(t *testing.T) {
 				Authorities: []string{string(grant)}}
 			require.NoError(t, e.s.iam.CreateRole(ctx, role))
 			withoutWrite := as(boss, tenant, string(grant), string(auth.RoleWrite), string(auth.MemberWrite))
-			_, err := e.s.SetMemberRoles(withoutWrite, target, []string{role.Token})
+			_, err := e.s.CreateTenantRole(withoutWrite, TenantRoleInput{Token: "too-much", Authorities: role.Authorities})
+			require.Equal(t, CodeEscalation, refusalCode(err))
+			_, err = e.s.SetMemberRoles(withoutWrite, target, []string{role.Token})
 			require.Equal(t, CodeEscalation, refusalCode(err))
 			withoutRole := as(boss, tenant, string(grant), string(auth.AlarmWrite), string(auth.MemberWrite))
 			_, err = e.s.SetMemberRoles(withoutRole, target, []string{role.Token})
@@ -67,11 +146,13 @@ func TestDelegatedAlarmAckRoleCeiling(t *testing.T) {
 
 func TestCombinedMemberAccessMatchesScopeReductionAndRetry(t *testing.T) {
 	e := newPlaneEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
 	const tenant, admin = "acme", "boss@acme.example"
 	const target, scopeOnly = "worker@acme.example", "scope-only@acme.example"
 	e.member(t, admin, tenant, []string{iam.TenantAdminRoleToken})
 	grant := string(auth.AlarmDelegatedAckReview)
-	role := &iam.Role{Scope: iam.ScopeTenant, Token: "staged-ack-review", Authorities: []string{grant}}
+	owner := tenant
+	role := &iam.Role{Scope: iam.ScopeTenant, TenantID: &owner, Token: "ack-review", Authorities: []string{grant}}
 	require.NoError(t, e.s.iam.CreateRole(t.Context(), role))
 	e.member(t, target, tenant, []string{role.Token, iam.ViewerRoleToken}, "customer-a", "customer-b")
 	e.member(t, scopeOnly, tenant, []string{role.Token, iam.ViewerRoleToken}, "customer-a", "customer-b")
@@ -116,11 +197,13 @@ func TestCombinedMemberAccessMatchesScopeReductionAndRetry(t *testing.T) {
 
 func TestDelegatedAlarmAckMembershipCeiling(t *testing.T) {
 	e := newPlaneEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
 	const tenant, boss, target = "acme", "boss@acme.example", "worker@acme.example"
 	const invitee = "invitee@acme.example"
 	e.member(t, boss, tenant, []string{iam.TenantAdminRoleToken})
 	grant := string(auth.AlarmDelegatedAckReview)
-	role := &iam.Role{Scope: iam.ScopeTenant, Token: "staged-ack-review", Authorities: []string{grant}}
+	owner := tenant
+	role := &iam.Role{Scope: iam.ScopeTenant, TenantID: &owner, Token: "ack-review", Authorities: []string{grant}}
 	require.NoError(t, e.s.iam.CreateRole(context.Background(), role))
 	e.member(t, target, tenant, []string{role.Token}, "customer-a")
 	full := as(boss, tenant, grant, string(auth.MemberWrite), string(auth.AlarmWrite), string(auth.RoleWrite))
@@ -168,10 +251,12 @@ func TestDelegatedAlarmAckMembershipCeiling(t *testing.T) {
 // so a caller who may otherwise change the member needs neither alarm:write nor role:write.
 func TestDelegatedAlarmAckCeilingSparesReductionsAndRetries(t *testing.T) {
 	e := newPlaneEnv(t)
+	e.s.SetDelegatedAlarmAck(true)
 	const tenant, boss, target = "acme", "boss@acme.example", "worker@acme.example"
 	e.member(t, boss, tenant, []string{iam.TenantAdminRoleToken})
 	grant := string(auth.AlarmDelegatedAckReview)
-	role := &iam.Role{Scope: iam.ScopeTenant, Token: "staged-ack-review", Authorities: []string{grant}}
+	owner := tenant
+	role := &iam.Role{Scope: iam.ScopeTenant, TenantID: &owner, Token: "ack-review", Authorities: []string{grant}}
 	require.NoError(t, e.s.iam.CreateRole(context.Background(), role))
 	e.member(t, target, tenant, []string{role.Token}, "customer-a", "customer-b")
 	customer := func(tokens ...string) []ScopeAnchorInput {
@@ -182,6 +267,7 @@ func TestDelegatedAlarmAckCeilingSparesReductionsAndRetries(t *testing.T) {
 		return out
 	}
 	caller := as(boss, tenant, grant, string(auth.MemberWrite))
+	e.s.SetDelegatedAlarmAck(false)
 
 	_, err := e.s.SetMemberEnabled(caller, target, true) // already enabled: a retry
 	require.NoError(t, err)

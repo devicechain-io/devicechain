@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,17 @@ type RoleUpdateRequest struct {
 	// Contrast an OAuth client's scopes and redirect URIs, which the create path
 	// REQUIRES and which UpdateOAuthClient therefore refuses to empty.
 	Authorities dcgraphql.OptionalStringList
+}
+
+// TenantRoleAuthorities is the tenant-owned role checklist. The operator's
+// catalogue continues to use the ordinary vocabulary at both scopes.
+func (s *Service) TenantRoleAuthorities() []string {
+	out := auth.AuthoritiesForScope(auth.TierTenant)
+	if s.delegatedAlarmAck {
+		out = append(out, string(auth.AlarmDelegatedAckPropose), string(auth.AlarmDelegatedAckReview))
+		slices.Sort(out)
+	}
+	return out
 }
 
 // ListRoles returns the role catalog, optionally filtered to a scope.

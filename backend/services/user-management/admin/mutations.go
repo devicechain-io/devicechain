@@ -263,6 +263,9 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, nil, granted); err != nil {
 			return err
 		}
+		if err := CheckDelegatedAlarmRoles(tenant, granted, s.delegatedAlarmAck); err != nil {
+			return err
+		}
 		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, granted, scope, true)
 		return err
 	})
@@ -289,6 +292,11 @@ func (s *Service) SetMembershipScope(ctx context.Context, email, tenant string, 
 		return nil, err
 	}
 	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
+		if !scopeWithin(scope, mem.Scope) {
+			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
+		}
 		return tx.SetMembershipScope(ctx, mem, scope)
 	})
 }
@@ -306,6 +314,11 @@ func (s *Service) SetMembershipRoles(ctx context.Context, email, tenant string, 
 		}
 		if err := recheckAdminMembership(ctx, tx, email, tenant, mem, roles); err != nil {
 			return err
+		}
+		if !sameRoleSet(mem.TenantRoles, roles) {
+			if err := CheckDelegatedAlarmRoles(tenant, roles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
 		}
 		return tx.ReplaceMembershipRoles(ctx, mem, roles)
 	})
@@ -329,6 +342,11 @@ func (s *Service) SetMembershipEnabled(ctx context.Context, email, tenant string
 		// provider's grant into a permanent manual one. Disabling it stays open.
 		if enabled && mem.ManagedBy != nil {
 			return ErrMembershipOrphaned
+		}
+		if enabled && !mem.Enabled {
+			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+				return err
+			}
 		}
 		return tx.SetMembershipEnabled(ctx, mem, enabled)
 	})
