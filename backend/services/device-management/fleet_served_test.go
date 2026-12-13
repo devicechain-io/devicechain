@@ -16,6 +16,7 @@ import (
 // reconciler lag measurement and the maintenance pass, and this area registers the implemented kinds.
 func TestBulkChangeTasksAreRegisteredWhenServed(t *testing.T) {
 	require.True(t, ledger.Served)
+	require.False(t, ledger.Executable("groups.membership"), "the membership preview requires a lock-compatible rollout")
 	require.Equal(t, []string{"config.set", "devices.setEnabled", "facets.set"}, ledger.ExecutableKinds())
 
 	prevMs, prevDriver, prevSettle, prevDeadline, prevMaint, prevLag := Microservice, FleetDriver, FleetSettlement, FleetSettlementDeadline, FleetMaintenance, FleetReconcilerLag

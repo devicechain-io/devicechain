@@ -12,11 +12,11 @@ import (
 // Keep the SQL and Go predicates in step. Report settlement uses only the config arm.
 // In joins these columns belong to the operation header.
 const fleetConfigSettlementSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
-const fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+
+var fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
-	return db.Where("((kind = ? AND driver_protocol = ? AND target_kind = ?) OR (kind IN ? AND driver_protocol = ? AND target_kind = ?))",
-		FleetKindConfigSet, 1, fleetTargetKindDeviceList, []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled}, 2, fleetTargetKindDeviceList)
+	return db.Where("(" + fleetDrivableSQL + ")")
 }
 
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
@@ -33,7 +33,8 @@ func fleetCanDrive(kind string, protocol ledger.DriverProtocol, target string) b
 }
 
 func fleetServerAppliedKind(kind string) bool {
-	return kind == FleetKindFacetsSet || kind == FleetKindDevicesSetEnabled
+	return kind == FleetKindFacetsSet || kind == FleetKindDevicesSetEnabled ||
+		(kind == FleetKindGroupsMembership && ledger.Executable(kind))
 }
 
 func fleetUsesDeviceReports(op *FleetOperation) bool {

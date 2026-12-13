@@ -185,13 +185,6 @@ func TestFleetNewKindsAreStampedAtCreation(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2},
 		{FleetKindGroupsMembership, 2},
 	} {
-		// Enter at the header insert to cover even unsupported kinds.
-		if tc.kind == FleetKindGroupsMembership {
-			dormant := setReq(tc.kind, "d1")
-			dormant.Kind = tc.kind
-			_, err := api.PlanFleetOperation(ctx, dormant)
-			requireFleetCode(t, err, FleetCodeKindNotExecutable)
-		}
 		n.kind, req.Token = tc.kind, tc.kind
 		op, err := api.fleetCreateStepOne(ctx, "acme", req, n, plan, "creator")
 		require.NoError(t, err)
@@ -223,7 +216,9 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		{FleetKindFacetsSet, 2, fleetTargetKindSnapshot},
 		{FleetKindDevicesSetEnabled, 2, fleetTargetKindSnapshot},
 		{FleetKindDevicesSetEnabled, 1, fleetTargetKindDeviceList},
-		{FleetKindGroupsMembership, 2, fleetTargetKindDeviceList},
+		{FleetKindGroupsMembership, 1, fleetTargetKindDeviceList},
+		{FleetKindGroupsMembership, 3, fleetTargetKindDeviceList},
+		{FleetKindGroupsMembership, 2, fleetTargetKindSnapshot},
 		// Also cover each field independently from the other two.
 		{"config.set", 2, fleetTargetKindDeviceList},
 		{FleetKindFacetsSet, 1, fleetTargetKindDeviceList},
@@ -294,6 +289,8 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 	db := api.RDB.DB(ctx)
 	legacy := settlementRawOp(t, api, ctx, 900001, FleetDispatchDispatched, settlementGoodValue)
 	badKind := settlementRawOp(t, api, ctx, 900002, FleetDispatchDispatched, settlementGoodValue)
+	membership := settlementRawOp(t, api, ctx, 900004, FleetDispatchDispatched, settlementGoodValue)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", membership.OperationId).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 2}).Error)
 	badTarget := settlementRawOp(t, api, ctx, 900003, FleetDispatchDispatched, settlementGoodValue)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badKind.OperationId).Updates(map[string]any{"kind": FleetKindFacetsSet, "driver_protocol": 2}).Error)
 	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", badTarget.OperationId).Update("target_kind", fleetTargetKindSnapshot).Error)
@@ -307,7 +304,7 @@ func TestFleetSettlementRequiresImplementedCombination(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.First(legacy, legacy.ID).Error)
 	require.Equal(t, "CONFIRMED", legacy.Settlement.String)
-	for _, line := range []*FleetOperationLine{badKind, badTarget} {
+	for _, line := range []*FleetOperationLine{badKind, membership, badTarget} {
 		// Recheck at the write even if the candidate was selected earlier.
 		verdict := ledger.Verdict{Decided: true, Settlement: ledger.SettlementConfirmed, Revision: 5, Basis: "REPORT_LOG"}
 		n, err := applyFleetSettlement(db, &fleetSettlementRow{FleetOperationLine: *line}, verdict, false)
@@ -367,8 +364,12 @@ func TestFleetCanDriveMatchesKindToProtocol(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2, true},
 		{FleetKindDevicesSetEnabled, 1, false},
 		{FleetKindDevicesSetEnabled, 3, false},
+		{FleetKindGroupsMembership, 2, true},
+		{FleetKindGroupsMembership, 1, false},
+		{FleetKindGroupsMembership, 3, false},
 	} {
 		require.Equal(t, tc.want, fleetCanDrive(tc.kind, tc.protocol, fleetTargetKindDeviceList), "%s at protocol %d", tc.kind, tc.protocol)
 	}
 	require.False(t, fleetCanDrive(FleetKindFacetsSet, 2, fleetTargetKindSnapshot))
+	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 2, fleetTargetKindSnapshot))
 }
