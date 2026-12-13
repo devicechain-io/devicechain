@@ -89,7 +89,11 @@ func TestFleetTierCeilings(t *testing.T) {
 		"fleetRetainedLines": 500000, "fleetAttemptsPerSecond": 400,
 	} {
 		t.Run(key, func(t *testing.T) {
-			for _, tier := range []*TenantTier{nil, {}, {Config: map[string]any{"shedPriority": 25}}} {
+			v, src, err := (&Tenant{}).EffectiveFleetCeiling(key)
+			require.Error(t, err)
+			require.Nil(t, v)
+			require.Empty(t, src)
+			for _, tier := range []*TenantTier{{}, {Config: map[string]any{"shedPriority": 25}}} {
 				v, src, err := (&Tenant{Tier: tier}).EffectiveFleetCeiling(key)
 				require.NoError(t, err)
 				require.Nil(t, v)

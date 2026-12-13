@@ -143,7 +143,7 @@ func (s *Store) ListIdentities(ctx context.Context) ([]Identity, error) {
 // read without it is incomplete by construction.
 func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	var tenants []Tenant
-	err := s.sys(ctx).Preload("Tier").Order("token").Find(&tenants).Error
+	err := s.sys(ctx).Joins("Tier").Order("iam_tenants.token").Find(&tenants).Error
 	return tenants, err
 }
 
@@ -377,11 +377,11 @@ func (s *Store) IdentityByID(ctx context.Context, id uint) (*Identity, error) {
 	return &out, nil
 }
 
-// TenantByToken resolves a control-plane tenant by its token (with its ADR-065
-// tier preloaded), or returns gorm.ErrRecordNotFound.
+// TenantByToken reads the tenant and its tier in one statement. A separate
+// preload can see the old tier edited or deleted after a reassignment.
 func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error) {
 	var t Tenant
-	if err := s.sys(ctx).Preload("Tier").Where("token = ?", token).First(&t).Error; err != nil {
+	if err := s.sys(ctx).Joins("Tier").Where("iam_tenants.token = ?", token).First(&t).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -732,11 +732,16 @@ func (s *Store) CreateTenantTier(ctx context.Context, t *TenantTier) error {
 	return s.sys(ctx).Create(t).Error
 }
 
-// UpdateTenantTier persists the mutable fields of an already-loaded tier (name,
-// description, config) by primary key. Save writes every column, so the caller
-// loads-then-mutates to avoid clobbering the token.
-func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier) error {
-	return s.sys(ctx).Save(t).Error
+// UpdateTenantTier persists only the supplied fields, including explicit clears.
+func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier, columns []string) error {
+	if len(columns) == 0 {
+		return nil
+	}
+	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // DeleteTenantTier hard-deletes a tier row. The caller must first establish that no

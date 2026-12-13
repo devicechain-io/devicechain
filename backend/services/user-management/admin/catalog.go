@@ -920,11 +920,25 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 		}
 	}
 
-	t.Name = request.Name.ApplyToNullString(t.Name)
-	t.Description = request.Description.ApplyToNullString(t.Description)
-	t.Color = color
-	t.Config = config
-	if err := s.iam.UpdateTenantTier(ctx, t); err != nil {
+	// Omitted fields may have changed since loadTier. Never write them back.
+	var columns []string
+	if request.Name.Set {
+		t.Name = request.Name.ApplyToNullString(t.Name)
+		columns = append(columns, "name")
+	}
+	if request.Description.Set {
+		t.Description = request.Description.ApplyToNullString(t.Description)
+		columns = append(columns, "description")
+	}
+	if request.Color.Set {
+		t.Color = color
+		columns = append(columns, "color")
+	}
+	if request.Config.Set {
+		t.Config = config
+		columns = append(columns, "config")
+	}
+	if err := s.iam.UpdateTenantTier(ctx, t, columns); err != nil {
 		return nil, err
 	}
 	return s.iam.TenantTierByToken(ctx, token)

@@ -58,7 +58,7 @@ func NewFleetCeilingResolver(client *svcclient.Client, url string) *FleetCeiling
 	return &FleetCeilingResolver{client: client, url: url}
 }
 
-// Resolve inherits each absent or null field independently. A failed query
+// Resolve inherits only explicit nulls. A failed or incomplete query
 // (including an older schema rejecting the selection) grants nothing.
 func (r *FleetCeilingResolver) Resolve(ctx context.Context, tenant string) (FleetCeilings, error) {
 	if tenant == "" || strings.TrimSpace(tenant) != tenant {
@@ -81,7 +81,11 @@ func (r *FleetCeilingResolver) Resolve(ctx context.Context, tenant string) (Flee
 		return FleetCeilings{}, errors.New("governance: missing fleet governance response")
 	}
 	for key, max := range FleetCeilingMaxima() {
-		if v := fields[key]; v != nil && (*v <= 0 || *v > max) {
+		v, ok := fields[key]
+		if !ok {
+			return FleetCeilings{}, fmt.Errorf("governance: missing %s ceiling", key)
+		}
+		if v != nil && (*v <= 0 || *v > max) {
 			return FleetCeilings{}, fmt.Errorf("governance: invalid %s ceiling %d", key, *v)
 		}
 	}

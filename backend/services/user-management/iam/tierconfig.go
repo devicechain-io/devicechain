@@ -597,7 +597,7 @@ func (t *TenantTier) FleetCeiling(key string) (*int, error) {
 		return nil, fmt.Errorf("unknown fleet ceiling %q", key)
 	}
 	if t == nil {
-		return nil, nil
+		return nil, fmt.Errorf("missing tier for fleet ceiling %q", key)
 	}
 	v, ok := t.Config[key]
 	if !ok {
