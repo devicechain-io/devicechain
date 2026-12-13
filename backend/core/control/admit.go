@@ -74,9 +74,10 @@ type Verdict struct {
 	Claim   Claim
 }
 
-// Effective is the sole enforcement boundary. Raw arbitration remains observable.
+// Effective projects a verdict without a tenant activation. Callers with
+// verified policy evidence use ResolveAction directly.
 func (v Verdict) Effective() Outcome {
-	if !Enforced {
+	if ResolveAction(Activation{}, PolicyStamp{}, DecisionFromVerdict(v)).Action == ActionContinue {
 		return OutcomeAdmitted
 	}
 	return v.Outcome

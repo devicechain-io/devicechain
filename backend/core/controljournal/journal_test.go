@@ -107,6 +107,79 @@ func TestJournalKeepsTimeoutAndBaselineOutcome(t *testing.T) {
 	require.Equal(t, control.UnknownDecision(control.ReasonClaimStoreUnavailable), ClaimReadFailure(errors.New("offline")))
 }
 
+func TestJournalKeepsDecisionPolicyAcrossFlush(t *testing.T) {
+	db := journalDB(t)
+	j := &Journal{db: db, queue: make(chan Row, 3)}
+	raw := control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold, ClaimToken: "hold"}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: 7}, Mode: control.ModeShadow, Verified: true}
+	row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "captured", Decision: raw}
+	require.Equal(t, control.ActionContinue, j.BoundaryFor(&row, active, active.PolicyStamp))
+	require.True(t, j.Try(row))
+	row.EffectID = "inherited"
+	active.Revision = 0
+	j.BoundaryFor(&row, active, active.PolicyStamp)
+	require.True(t, j.Try(row))
+	require.True(t, j.Try(Row{TenantId: "a", Stage: row.Stage, EffectID: "legacy", Decision: raw}))
+
+	// The projection advances while these receipts wait in the same batch.
+	require.NoError(t, db.Database.Create(&Policy{TenantId: "a", Revision: 9,
+		Requested: control.ModeInherit, Effective: control.ModeShadow}).Error)
+	j.persist(t.Context(), "a", []Row{<-j.queue, <-j.queue, <-j.queue})
+	for _, tc := range []struct {
+		id       string
+		revision int64
+		source   string
+	}{{"captured", 7, "DECISION"}, {"inherited", 0, "DECISION"}, {"legacy", 9, "FLUSH"}} {
+		var got Row
+		require.NoError(t, db.Database.Where("effect_id = ?", tc.id).Take(&got).Error)
+		require.Equal(t, tc.revision, got.PolicyRevision, tc.id)
+		require.Equal(t, tc.source, got.PolicyRevisionSource, tc.id)
+		require.Equal(t, raw, got.Decision)
+		require.Equal(t, control.ActionContinue, got.Action)
+		require.Equal(t, control.ModeShadow, got.Mode)
+	}
+}
+
+func TestFlushKeepsTheResolvedModeAndAction(t *testing.T) {
+	db := journalDB(t)
+	j := &Journal{db: db, queue: make(chan Row, 1)}
+	require.NoError(t, db.Database.Create(&Policy{TenantId: "a", Revision: 9,
+		Requested: control.ModeInherit, Effective: control.ModeShadow}).Error)
+	j.persist(t.Context(), "a", []Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "deferred",
+		Mode: control.ModeEnforce, Action: control.ActionDefer, Decision: control.UnknownDecision(control.ReasonTimeout)}})
+	var got Row
+	require.NoError(t, db.Database.Where("effect_id = ?", "deferred").Take(&got).Error)
+	require.Equal(t, control.ModeEnforce, got.Mode)
+	require.Equal(t, control.ActionDefer, got.Action)
+	require.EqualValues(t, 9, got.PolicyRevision)
+	require.Equal(t, "FLUSH", got.PolicyRevisionSource)
+}
+
+func TestBoundaryOnlyAttributesVerifiedTenantPolicy(t *testing.T) {
+	var j *Journal
+	row := Row{TenantId: "a", Decision: control.UnknownDecision(control.ReasonTimeout)}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 2, Revision: 7},
+		Mode: control.ModeEnforce, Verified: true}
+	for _, stage := range []Stage{StageCommandEnqueue, StageCommandDispatch, StageCampaignFiring, StageAttributeObservation} {
+		row.Stage = stage
+		require.Equal(t, control.ActionContinue, j.Boundary(stage, row.Decision))
+		require.Equal(t, control.ActionContinue, j.BoundaryFor(&row, active, active.PolicyStamp))
+		require.Equal(t, control.ModeShadow, row.Mode)
+		require.Equal(t, "DECISION", row.PolicyRevisionSource)
+		require.Equal(t, active.Revision, row.PolicyRevision)
+	}
+	for _, invalid := range []control.Activation{
+		{PolicyStamp: active.PolicyStamp, Mode: control.ModeEnforce},
+		{PolicyStamp: control.PolicyStamp{Tenant: "b", Revision: 9}, Mode: control.ModeShadow, Verified: true},
+		{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: -1}, Mode: control.ModeShadow, Verified: true},
+		{PolicyStamp: control.PolicyStamp{Tenant: "a", Revision: 9}, Mode: control.ModeEnforce, Verified: true},
+	} {
+		j.BoundaryFor(&row, invalid, invalid.PolicyStamp)
+		require.Empty(t, row.PolicyRevisionSource)
+		require.Zero(t, row.PolicyRevision)
+	}
+}
+
 func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
 	db := journalDB(t)
 	for _, p := range []Policy{

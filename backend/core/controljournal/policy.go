@@ -18,6 +18,33 @@ import (
 
 const policyRefreshInterval = 30 * time.Second
 
+const (
+	revisionDecision = "DECISION"
+	revisionFlush    = "FLUSH"
+)
+
+// capturePolicy records the revision consulted at the boundary, including
+// revision zero for verified inheritance. A later projection is observational.
+func (row *Row) capturePolicy(active control.Activation) {
+	row.PolicyRevision, row.PolicyRevisionSource = 0, ""
+	if !active.Verified || active.Tenant == "" || active.Tenant != row.TenantId {
+		return
+	}
+	switch active.Mode {
+	case control.ModeShadow:
+		if active.Revision < 0 || active.Epoch != 0 {
+			return
+		}
+	case control.ModeEnforce:
+		if active.Revision <= 0 || active.Epoch <= 0 {
+			return
+		}
+	default:
+		return
+	}
+	row.PolicyRevision, row.PolicyRevisionSource = active.Revision, revisionDecision
+}
+
 type PolicySource func(context.Context, string) (Policy, error)
 
 type policyCapture struct {
