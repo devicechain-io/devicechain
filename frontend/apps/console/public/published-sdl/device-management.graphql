@@ -2236,6 +2236,72 @@ type GeoFenceGeometry {
     geometry: String!
 }
 
+"""(Preview: may change in a minor release.) An acknowledgement proposed under one customer membership."""
+input DelegatedAlarmAckInput {
+    """Token of the customer selected from the caller's scope."""
+    customer: String!
+    """One to 100 alarm tokens to acknowledge together. Duplicates count once."""
+    alarmTokens: [String!]!
+    """Optional explanation for the reviewer."""
+    rationale: String
+}
+
+"""(Preview: may change in a minor release.) One visible alarm cycle at preview time."""
+type DelegatedAlarmAckTarget {
+    """Token of the alarm."""
+    alarmToken: String!
+    """Token of the device that raised the alarm."""
+    deviceToken: String!
+    """When the alarm was raised, as an RFC 3339 timestamp."""
+    raisedAt: String!
+}
+
+"""(Preview: may change in a minor release.) The proposed acknowledgement before submission."""
+type DelegatedAlarmAckPreview {
+    """The selected customer token."""
+    customer: String!
+    """Distinct targets ordered by alarm token."""
+    targets: [DelegatedAlarmAckTarget!]!
+    """The explanation the reviewer will see, empty if omitted."""
+    rationale: String!
+    """Opaque digest binding the caller, targets, rationale and review policy. Pass it unchanged to submit."""
+    digest: String!
+}
+
+"""(Preview: may change in a minor release.) A submitted acknowledgement as the caller may see it now."""
+type DelegatedAlarmAckReceipt {
+    """Server-generated proposal token used for lookup and review."""
+    token: String!
+    """PENDING, EXPIRED, APPROVED or REJECTED."""
+    status: String!
+    """The selected customer token."""
+    customer: String!
+    """The person who submitted the proposal."""
+    proposer: String!
+    """Submission time as an RFC 3339 timestamp."""
+    createdAt: String!
+    """Deadline for a decision as an RFC 3339 timestamp."""
+    expiresAt: String!
+    """Only the submitted targets still visible to the caller."""
+    targets: [DelegatedAlarmAckTarget!]!
+    """True if any submitted target has been omitted."""
+    targetsWithheld: Boolean!
+    """The caller's idempotency key, null when any target is withheld."""
+    requestId: String
+    """The submitted explanation, null when any target is withheld."""
+    rationale: String
+    """Digest to confirm when deciding, null when any target is withheld."""
+    digest: String
+}
+
+"""(Preview: may change in a minor release.) One page of the caller's submissions."""
+type DelegatedAlarmAckReceiptPage {
+    """Receipts on this page, including those with withheld targets."""
+    results: [DelegatedAlarmAckReceipt!]!
+    """Page information for the caller's receipts."""
+    pagination: SearchResultsPagination!
+}
+
 """One alarm a bulk acknowledge did not act on, and why."""
 type AlarmAckRefusal {
     """The alarm this refusal is about, exactly as the caller spelled it."""
@@ -7268,6 +7334,38 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """
+    (Preview: may change in a minor release.) Check the complete target set without submitting or
+    acknowledging anything. Requires alarm:read and the staged alarm:propose-delegated-ack grant.
+    """
+    previewDelegatedAlarmAck(
+        """Customer, alarms and explanation for review."""
+        input: DelegatedAlarmAckInput!
+    ): DelegatedAlarmAckPreview!
+    """(Preview: may change in a minor release.) Read your own receipt with alarm:propose-delegated-ack."""
+    delegatedAlarmAckReceipt(
+        """Selected customer token."""
+        customer: String!
+        """Proposal token returned by submission."""
+        token: String!
+    ): DelegatedAlarmAckReceipt!
+    """(Preview: may change in a minor release.) List your own receipts with alarm:propose-delegated-ack."""
+    delegatedAlarmAckReceipts(
+        """Selected customer token."""
+        customer: String!
+        """Page and number of receipts to return."""
+        pagination: PaginationInput!
+    ): DelegatedAlarmAckReceiptPage!
+    """
+    (Preview: may change in a minor release.) Review another person's proposal. Requires the staged
+    alarm:review-delegated-ack grant, fresh second-factor verification and alarm:read on every target.
+    """
+    delegatedAlarmAckForReview(
+        """Selected customer token."""
+        customer: String!
+        """Proposal token to review."""
+        token: String!
+    ): DelegatedAlarmAckReceipt!
     """Read claims readiness evidence on behalf of user-management's service identity."""
     controlAdmissionReadinessEvidence(
         """Check this writer's evidence protocol without reading its store."""
@@ -8867,6 +8965,42 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
+    alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
+    """
+    submitDelegatedAlarmAck(
+        """The same input used for the preview."""
+        input: DelegatedAlarmAckInput!
+        """A unique request ID within this membership. Reuse only for an identical retry."""
+        requestId: String!
+        """Digest returned by previewDelegatedAlarmAck."""
+        digest: String!
+    ): DelegatedAlarmAckReceipt!
+    """
+    (Preview: may change in a minor release.) Approve and acknowledge all targets together.
+    Requires the same live reviewer checks as delegatedAlarmAckForReview.
+    """
+    approveDelegatedAlarmAck(
+        """Selected customer token."""
+        customer: String!
+        """Proposal token to approve."""
+        token: String!
+        """Digest of the reviewed receipt."""
+        digest: String!
+    ): DelegatedAlarmAckReceipt!
+    """
+    (Preview: may change in a minor release.) Reject without changing alarms.
+    Requires the same live reviewer checks as delegatedAlarmAckForReview.
+    """
+    rejectDelegatedAlarmAck(
+        """Selected customer token."""
+        customer: String!
+        """Proposal token to reject."""
+        token: String!
+        """Digest of the reviewed receipt."""
+        digest: String!
+    ): DelegatedAlarmAckReceipt!
     """
     Preview. Replace a profile's draft capability roles using its current revision.
     Pass an empty list to clear them. Requires unscoped device:write and enabled authoring.
