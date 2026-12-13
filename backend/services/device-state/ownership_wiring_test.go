@@ -6,18 +6,22 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	dmproto "github.com/devicechain-io/dc-device-management/proto"
 	"github.com/devicechain-io/dc-device-state/model"
+	"github.com/devicechain-io/dc-device-state/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/service"
+	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -112,4 +116,102 @@ func TestAnOwnershipFactOnTheBrokerRestampsTheLiveView(t *testing.T) {
 		}
 		return len(row.ScopeAnchors) == 1 && row.ScopeAnchors[0] == "customer:globex"
 	}, 15*time.Second, 50*time.Millisecond, "the fact never restamped the device's live view")
+}
+
+type ownershipStore struct {
+	holdtest.Store
+	api   *model.Api
+	calls atomic.Int32
+}
+
+func (s *ownershipStore) ApplyDeviceOwnership(ctx context.Context, token string, anchors []string, at time.Time, id uint64) (bool, error) {
+	if s.Down.Load() {
+		return false, holdtest.DiskFull
+	}
+	s.calls.Add(1)
+	return s.api.ApplyDeviceOwnership(ctx, token, anchors, at, id)
+}
+
+func TestHeldFinalOwnershipDeliverySurvivesPodReplacement(t *testing.T) {
+	host, port := startEmbeddedNats(t)
+	savedMs, savedCfg, savedOwners := Microservice, Configuration, OwnershipProcessor
+	t.Cleanup(func() { Microservice, Configuration, OwnershipProcessor = savedMs, savedCfg, savedOwners })
+	ctx := context.Background()
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}))
+	store := &ownershipStore{api: model.NewApi(&rdb.RdbManager{Database: db})}
+	tenant := core.WithTenant(ctx, "acme")
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	_, err := store.api.MergeDeviceState(tenant, "pump", at, nil, model.DeviceIdentity{
+		Incarnation: 23, Owners: model.Owners{Anchors: []string{"customer:old"}, At: at},
+	})
+	require.NoError(t, err)
+
+	// Keep the service's recorder and the production durable. Each pod has its
+	// own connection and processor, and only the ownership reader is needed.
+	pod := func() (*messaging.NatsManager, *processor.OwnershipProcessor) {
+		ms := &core.Microservice{InstanceId: "ownership", FunctionalArea: "device-state", Readiness: core.NewReadinessGate()}
+		ms.UseMetricsRegistry(prometheus.NewRegistry())
+		ms.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: host, Port: port}
+		ms.MicroserviceConfigurationRaw = []byte(`{}`)
+		Microservice = ms
+		require.NoError(t, parseConfiguration())
+		spec := serviceSpec(func(n *messaging.NatsManager) error {
+			reader, err := n.NewReader(streams.DeviceOwnership)
+			if err != nil {
+				return err
+			}
+			OwnershipProcessor = processor.NewOwnershipProcessor(ms, reader, store, core.NewNoOpLifecycleCallbacks())
+			OwnershipProcessor.Hold = &storehold.Holder{Probe: store.Probe, Tune: holdtest.FastTuning()}
+			return OwnershipProcessor.Initialize(ctx)
+		})
+		spec.Rdb, spec.AfterRdb, spec.GraphQL = nil, nil, nil
+		svc := service.New(ms, spec)
+		require.NoError(t, svc.Initialize(ctx))
+		svc.Nats.SetAckWaitForTesting(t, 500*time.Millisecond)
+		require.NoError(t, svc.Nats.Start(ctx))
+		ms.Readiness.MarkReadyWithoutAuthSurface()
+		op := OwnershipProcessor
+		t.Cleanup(func() {
+			_ = op.Stop(ctx)
+			_ = svc.Nats.Stop(ctx)
+			_ = svc.Nats.Terminate(ctx)
+		})
+		return svc.Nats, op
+	}
+
+	first, old := pod()
+	writer, err := first.NewWriter(streams.DeviceOwnership)
+	require.NoError(t, err)
+	body, err := dmproto.MarshalDeviceOwnershipChangedEvent(&dmcontract.DeviceOwnershipChangedEvent{
+		DeviceToken: "pump", DeviceIncarnation: 23, Anchors: []string{"customer:new"}, ChangedTime: at.Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteMessages(tenant, messaging.Message{Key: []byte("pump"), Value: body}))
+	// Spend the first four deliveries on the broker, then let the real
+	// processor enter a store hold on the last one.
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for i := 1; i < messaging.MaxDeliver; i++ {
+		msg, err := old.Reader.ReadMessage(readCtx)
+		require.NoError(t, err)
+		require.Equal(t, i, msg.NumDelivered)
+		require.NoError(t, msg.NakWithDelay(10*time.Millisecond))
+	}
+	store.Down.Store(true)
+	require.NoError(t, old.Start(ctx))
+	require.Eventually(t, func() bool { return store.Probes.Load() > 0 }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, old.Stop(ctx))
+	require.NoError(t, first.Stop(ctx))
+
+	store.Down.Store(false)
+	_, replacement := pod()
+	require.NoError(t, replacement.Start(ctx))
+	require.Eventually(t, func() bool {
+		var row model.DeviceState
+		return store.api.RDB.DB(tenant).Where("device_token = ?", "pump").First(&row).Error == nil &&
+			len(row.ScopeAnchors) == 1 && row.ScopeAnchors[0] == "customer:new" && row.Incarnation.Int64 == 23
+	}, 8*time.Second, 25*time.Millisecond, "the quiet device stayed visible to its old owner")
+	require.Equal(t, int32(1), store.calls.Load())
 }

@@ -216,6 +216,9 @@ func storedTransition(pt *PresenceTransition) *PresenceTransition {
 // (unchanged); for an ASSERTED device it advances activity but NEVER flips Active — a stray
 // data event can't resurrect a device the platform knows is dead.
 func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurredAt time.Time, pt *PresenceTransition, id DeviceIdentity) (*DeviceState, error) {
+	if err := ValidateProjectionIncarnation(id.Incarnation); err != nil {
+		return nil, err
+	}
 	occurredAt, pt = storedTime(occurredAt), storedTransition(pt)
 	// The projection writers can process two events for the same device
 	// concurrently. Read-modify-write the row inside a transaction that takes a

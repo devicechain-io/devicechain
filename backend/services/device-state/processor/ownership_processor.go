@@ -14,7 +14,9 @@ import (
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/rs/zerolog/log"
 )
 
@@ -170,6 +172,38 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 	log.Debug().Str("tenant", tenant).Str("device", fact.DeviceToken).Strs("anchors", fact.Anchors).
 		Bool("applied", applied).Msg("Device ownership-changed fact handled")
 	_ = msg.Ack()
+}
+
+// RecoverDeliveries retries an abandoned ownership fact under its original
+// tenant. Only a recorded fact passed the recorder's subject and deletion
+// checks. The normal incarnation and change-time guards make replay safe
+// even if the original write committed and only its ack was lost.
+func (op *OwnershipProcessor) RecoverDeliveries(record messaging.MaxDeliveryFunc) messaging.MaxDeliveryFunc {
+	return func(ctx context.Context, d messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
+		outcome, err := record(ctx, d)
+		if err != nil || outcome != messaging.MaxDeliveryLettered || d.Suffix != streams.DeviceOwnership || d.Original == nil {
+			return outcome, err
+		}
+		tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, d.Original.Subject)
+		if !ok || d.Original.Subject != messaging.ScopedSubject(op.Microservice.InstanceId, tenant, streams.DeviceOwnership) {
+			return outcome, nil
+		}
+		fact, err := dmproto.UnmarshalDeviceOwnershipChangedEvent(d.Original.Data)
+		if err != nil {
+			return outcome, nil
+		}
+		_, err = op.Api.ApplyDeviceOwnership(tctx, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
+		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
+			// Leave the advisory pending on transient failures. The recorder
+			// deduplicates its letter by the original stream sequence.
+			if !d.Final {
+				return "", err
+			}
+			log.Error().Err(err).Str("tenant", tenant).Str("device", fact.DeviceToken).
+				Msg("Unable to recover an exhausted ownership fact")
+		}
+		return outcome, nil
+	}
 }
 
 var _ OwnershipApplier = (*model.Api)(nil)

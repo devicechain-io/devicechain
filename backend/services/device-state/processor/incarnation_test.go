@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -14,6 +15,30 @@ import (
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAdmissionRejectsIncarnationAboveBigint(t *testing.T) {
+	msg := threeMetrics(t, "d", time.Now().UTC())
+	event, err := resolvedevent.UnmarshalResolvedEvent(msg.Value)
+	require.NoError(t, err)
+	for _, id := range []uint64{math.MaxInt64, 1 << 63, math.MaxUint64} {
+		event.DeviceIncarnation = id
+		value, err := resolvedevent.MarshalResolvedEvent(event)
+		require.NoError(t, err)
+		ack := &factAck{}
+		m := messaging.NewConsumedMessage(msg.Subject, value, 1, nil, ack)
+		var result string
+		p, admitted := (&StateProcessor{}).admitStarted(t.Context(), m, func(r string) { result = r })
+		if id == math.MaxInt64 {
+			require.True(t, admitted)
+			require.Equal(t, id, p.update.Incarnation)
+			require.Zero(t, ack.acked)
+			continue
+		}
+		require.False(t, admitted, "incarnation %d", id)
+		require.Equal(t, core.ResultInvalid, result)
+		require.Equal(t, 1, ack.acked)
+	}
+}
 
 func TestSingleMessageIncarnationAndChildrenMergeAtomically(t *testing.T) {
 	sp, db, _ := newFencedStateProcessor(t)

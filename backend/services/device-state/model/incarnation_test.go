@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -103,6 +104,45 @@ func TestOrphanReconcileDeletesARowTheAuthorityNamesASmallerIdFor(t *testing.T) 
 	require.True(t, deleted)
 	require.False(t, stamped)
 	requireLiveCounts(t, api, "a", "d", 0)
+}
+
+func TestProjectionRejectsIncarnationAboveBigint(t *testing.T) {
+	for _, path := range []string{"heartbeat", "locked", "per-event"} {
+		for _, id := range []uint64{1 << 63, math.MaxUint64} {
+			t.Run(fmt.Sprintf("%s/%d", path, id), func(t *testing.T) {
+				api := newSQLiteProjectionApi(t, "incarnation-overflow")
+				ctx := core.WithTenant(t.Context(), "a")
+				at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+				seed := withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)
+				require.NoError(t, api.MergeProjectionEvent(ctx, seed))
+				before := stateOf(t, api, ctx, "d")
+				merge := func(incarnation uint64) error {
+					u := ProjectionUpdate{Tenant: "a", DeviceToken: "d", Incarnation: incarnation, OccurredAt: at.Add(time.Minute)}
+					switch path {
+					case "per-event":
+						_, err := api.MergeDeviceState(ctx, "d", u.OccurredAt, nil, DeviceIdentity{Incarnation: incarnation})
+						return err
+					case "locked":
+						u.Presence = &PresenceTransition{Claim: presence.ClaimConnected, SessionId: 1, OccurredAt: u.OccurredAt}
+					}
+					return api.MergeProjectionBatch(t.Context(), []ProjectionUpdate{u})
+				}
+
+				err := merge(id)
+				after := stateOf(t, api, ctx, "d")
+				require.Equal(t, before.Incarnation, after.Incarnation)
+				require.Error(t, err)
+				require.Equal(t, before, after)
+				requireLiveCounts(t, api, "a", "d", 1)
+				requireLongTextKept(t, api, "a", "d")
+
+				require.NoError(t, merge(23))
+				require.Equal(t, at.Add(time.Minute), stateOf(t, api, ctx, "d").LastActivityTime.Time)
+				require.NoError(t, merge(math.MaxInt64))
+				require.Equal(t, eventIncarnation(math.MaxInt64), stateOf(t, api, ctx, "d").Incarnation)
+			})
+		}
+	}
 }
 
 func TestProjectionIncarnationRules(t *testing.T) {
