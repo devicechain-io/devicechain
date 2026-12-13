@@ -369,7 +369,7 @@ func (api *Api) completeConfigurationCounts(ctx context.Context, lease *configur
 		}
 		fields["snapshot"] = string(encoded)
 	}
-	return api.tickTx(ctx, row.TenantId, CompleteIdleTimeout, func(tx *gorm.DB, now time.Time) error {
+	return api.tickTx(ctx, row.TenantId, CompleteIdleTimeout, func(tx *gorm.DB, _ time.Time) error {
 		if err := rdb.ReadFenceIfEnforced(ctx, tx, row.TenantId); err != nil {
 			return err
 		}
@@ -385,6 +385,19 @@ func (api *Api) completeConfigurationCounts(ctx context.Context, lease *configur
 		}
 		if ctx.Err() != nil || !active(ctx, row.TenantId) {
 			return ctx.Err()
+		}
+		// Either row lock can outlast the lease. Lock in claim order, then check
+		// expiry against the database clock instead of the start of tickTx.
+		var locked configurationCountRow
+		res = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("lease_generation").
+			Where("tenant_id = ? AND intent_id = ? AND lease_generation = ?", row.TenantId, row.IntentId, row.LeaseGeneration).
+			Limit(1).Find(&locked)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		now, err := api.dbNow(tx)
+		if err != nil {
+			return err
 		}
 		return tx.Model(&configurationCountRow{}).
 			Where("tenant_id = ? AND intent_id = ? AND lease_generation = ? AND lease_until > ?", row.TenantId, row.IntentId, row.LeaseGeneration, now).

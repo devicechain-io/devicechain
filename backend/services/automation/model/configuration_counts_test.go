@@ -178,6 +178,31 @@ func TestConfigurationCountRefreshMakesProgressPastBlockedTenants(t *testing.T) 
 	}
 }
 
+func TestConfigurationCountCompletionChecksExpiryAtWrite(t *testing.T) {
+	st := configurationCountStorage(t)
+	api := st.api(newStoreSeam())
+	now := time.Now().UTC()
+	api.Now = func() time.Time { return now }
+	ctx := tenantCtx(tenantA)
+	in := mustPublish(t, api, tenantA, create(t, api, tenantA, "counts", spec{}))
+	_, err := api.ReadConfigurationCounts(ctx, in.Token, nil)
+	require.NoError(t, err)
+	key := configurationCountRow{TenantId: tenantA, IntentId: int64(in.ID)}
+	lease, err := api.claimConfigurationCounts(ctx, key)
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	observation := &ConfigurationCountObservation{ObservedAt: now, Profiles: map[string]ConfigurationCohort{}}
+	// Reach the exact expiry boundary after the transaction's initial clock read.
+	err = api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool {
+		now = now.Add(countLeaseDuration)
+		return true
+	})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Take(&key).Error)
+	require.False(t, key.Snapshot.Valid, "expired worker published a snapshot")
+	require.True(t, key.LeaseUntil.Valid, "expired worker consumed the lease")
+}
+
 func TestConfigurationCountCompletionFencesLifecycleLeaseAndPurge(t *testing.T) {
 	for _, change := range []string{"lease", "version", "generation", "suspend", "tenant lifecycle", "purge"} {
 		t.Run(change, func(t *testing.T) {
