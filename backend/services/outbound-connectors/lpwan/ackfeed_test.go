@@ -98,7 +98,7 @@ func (m *memPending) MarkTransmitted(_ context.Context, _ string, id uint, at ti
 	return nil
 }
 
-func (m *memPending) Claim(_ context.Context, _ string, id uint, now time.Time, lease time.Duration) (time.Time, bool, error) {
+func (m *memPending) Claim(_ context.Context, p *Pending, now time.Time, lease time.Duration, ack *int64) (time.Time, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.claimErr != nil {
@@ -107,9 +107,16 @@ func (m *memPending) Claim(_ context.Context, _ string, id uint, now time.Time, 
 	if m.onClaim != nil {
 		m.onClaim()
 	}
-	if _, ok := m.rows[id]; !ok || m.lease[id].After(now) {
+	id := p.ID
+	row, ok := m.rows[id]
+	if !ok || row.Tenant != p.Tenant || m.lease[id].After(now) {
 		return time.Time{}, false, nil
 	}
+	if ack != nil && row.AckFrameCounter == nil {
+		row.AckFrameCounter = ack
+		m.rows[id] = row
+	}
+	p.AckFrameCounter = row.AckFrameCounter
 	m.lease[id] = now.Add(lease)
 	return m.lease[id], true, nil
 }
@@ -146,7 +153,7 @@ func (m *memPending) Expired(_ context.Context, now time.Time, limit int) ([]Pen
 	}
 	var out []Pending
 	for _, r := range m.rows {
-		if !r.DeadlineAt.After(now) && !m.lease[r.ID].After(now) && len(out) < limit {
+		if (r.AckFrameCounter != nil || !r.DeadlineAt.After(now)) && !m.lease[r.ID].After(now) && len(out) < limit {
 			out = append(out, r)
 		}
 	}
@@ -482,6 +489,29 @@ func TestAnAnswerThatCannotBePublishedLeavesTheReportAndTheRecord(t *testing.T) 
 	a = r.deliver(t, report("ack", true), 2)
 	require.True(t, a.acked)
 	require.Len(t, r.resp.envs, 1)
+	require.Zero(t, r.pend.size())
+}
+
+func TestAcknowledgedDownlinkSurvivesPublishFailureAndInterveningSweep(t *testing.T) {
+	r := newAckRig(t)
+	p := r.seed(t, func(p *Pending) { p.DeadlineAt = r.now.Add(10 * time.Second) })
+	rep := report("ack", true)
+	r.resp.fail = errors.New("broker down")
+	require.False(t, r.deliver(t, rep, 1).acked)
+	require.Equal(t, 1, r.m.get(AckResponseFail))
+
+	r.resp.fail = nil
+	r.now = r.now.Add(46 * time.Second)
+	r.f.Sweep(context.Background())
+	r.now = r.now.Add(14 * time.Second)
+	require.True(t, r.deliver(t, rep, 2).acked)
+	require.Len(t, r.resp.envs, 1)
+	got := r.resp.envs[0]
+	require.True(t, got.Success, "sweep replaced the device acknowledgement with %q", got.Reach)
+	require.Empty(t, got.Reach)
+	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
+	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":7}`, *got.Payload)
+	require.Zero(t, r.m.get(AckDeadline))
 	require.Zero(t, r.pend.size())
 }
 

@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
@@ -40,34 +43,28 @@ type fakeStore struct {
 	listErr    error
 }
 
-func (s *fakeStore) Connectors(ctx context.Context, c model.ConnectorSearchCriteria) (*model.ConnectorSearchResults, error) {
+func (s *fakeStore) ConnectorIDsAfter(ctx context.Context, after uint) ([]uint, error) {
 	s.listCalls++
 	s.tenantSeen, _ = core.TenantFromContext(ctx)
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
-	out := &model.ConnectorSearchResults{}
-	if c.Pagination.PageNumber > 1 {
-		return out, nil
-	}
+	var ids []uint
 	for _, r := range s.rows {
-		dt := r.typ
-		if r.draftTyp != "" {
-			dt = r.draftTyp
+		if r.id > after {
+			ids = append(ids, r.id)
 		}
-		if c.Type != nil && dt != *c.Type {
-			continue
+		if len(ids) == rdb.MaxPageSize {
+			break
 		}
-		var c model.Connector
-		c.Token = r.token
-		out.Results = append(out.Results, c)
 	}
-	return out, nil
+	return ids, nil
 }
 
-func (s *fakeStore) LatestPublishedConnector(_ context.Context, token string) (*model.ConnectorVersion, error) {
-	for _, r := range s.rows {
-		if r.token != token {
+func (s *fakeStore) LatestPublishedConnectorByID(_ context.Context, id uint) (*model.ConnectorVersion, error) {
+	for i := range s.rows {
+		r := &s.rows[i]
+		if r.id != id {
 			continue
 		}
 		if r.readErr != nil {
@@ -125,6 +122,81 @@ func cfg(integration string) string {
 }
 
 const lw = "lorawan_downlink"
+
+// Exercise the real ID scan and both published versions without making a
+// database round trip for every unpublished draft in the middle.
+type pagedLinks struct {
+	*model.Api
+	first, last uint
+}
+
+func (s pagedLinks) LatestPublishedConnectorByID(ctx context.Context, id uint) (*model.ConnectorVersion, error) {
+	if id != s.first && id != s.last {
+		return nil, model.ErrNotPublished
+	}
+	return s.Api.LatestPublishedConnectorByID(ctx, id)
+}
+
+func TestStoreLinksRefusesAmbiguityAcrossChangingPages(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.Connector{}, &model.ConnectorVersion{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db}, nil)
+	ctx := core.WithTenant(context.Background(), "acme")
+	rows := make([]model.Connector, rdb.MaxPageSize+1)
+	now := time.Now()
+	for i := range rows {
+		rows[i].CreatedAt = now
+		rows[i].Token = fmt.Sprintf("link-%05d", i)
+		rows[i].Type = lw
+		rows[i].Config = datatypes.JSON(cfg("cs1"))
+	}
+	require.NoError(t, api.RDB.DB(ctx).CreateInBatches(&rows, 50).Error)
+	for _, c := range []model.Connector{rows[0], rows[rdb.MaxPageSize]} {
+		_, err := api.PublishConnector(ctx, c.Token, nil, nil, "author", nil)
+		require.NoError(t, err)
+	}
+	check := func() {
+		t.Helper()
+		sec := &fakeSecrets{byHandle: map[string]string{model.ConnectorSecretName(rows[0].ID): "key"}}
+		links := NewStoreLinks(pagedLinks{api, rows[0].ID, rows[rdb.MaxPageSize].ID}, sec)
+		for range 2 {
+			target, err := links.Resolve(ctx, "acme", "cs1")
+			require.ErrorIs(t, err, ErrAmbiguous)
+			require.Empty(t, target)
+		}
+		require.Zero(t, sec.calls)
+	}
+	check() // Stable two-page control.
+	removed := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:shrink", func(tx *gorm.DB) {
+		if !removed && tx.Statement.Table == "connector_versions" {
+			// Page one is loaded. Removing an unrelated draft moves the
+			// second match behind the old offset for page two.
+			removed = true
+			res := api.RDB.DB(ctx).Unscoped().Delete(&rows[1])
+			require.NoError(t, res.Error)
+			require.EqualValues(t, 1, res.RowsAffected)
+		}
+	}))
+	check()
+	require.True(t, removed)
+}
+
+func TestStoreLinksRefusesTenFullPages(t *testing.T) {
+	st := &fakeStore{rows: make([]connRow, maxLinkPages*rdb.MaxPageSize)}
+	for i := range st.rows {
+		st.rows[i].id = uint(i + 1)
+	}
+	st.rows[0] = connRow{id: 1, typ: lw, cfg: cfg("cs1"), published: true}
+	sec := &fakeSecrets{byHandle: map[string]string{model.ConnectorSecretName(1): "key"}}
+	target, err := NewStoreLinks(st, sec).Resolve(context.Background(), "acme", "cs1")
+	require.ErrorIs(t, err, ErrBadLink)
+	require.Empty(t, target)
+	require.Equal(t, maxLinkPages, st.listCalls)
+	require.Zero(t, sec.calls)
+}
 
 func TestStoreLinksResolvesThePublishedLinkForTheIntegration(t *testing.T) {
 	st := &fakeStore{rows: []connRow{

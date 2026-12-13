@@ -21,8 +21,8 @@ import (
 
 // ConnectorStore is the slice of the connector API the link lookup reads.
 type ConnectorStore interface {
-	Connectors(ctx context.Context, criteria model.ConnectorSearchCriteria) (*model.ConnectorSearchResults, error)
-	LatestPublishedConnector(ctx context.Context, token string) (*model.ConnectorVersion, error)
+	ConnectorIDsAfter(ctx context.Context, after uint) ([]uint, error)
+	LatestPublishedConnectorByID(ctx context.Context, id uint) (*model.ConnectorVersion, error)
 }
 
 // SecretSource resolves a credential bound to the selected version's destination.
@@ -98,24 +98,23 @@ func (l *StoreLinks) resolve(ctx context.Context, tenant, integration string) (c
 	tctx := core.WithTenant(ctx, tenant)
 	typ := string(model.ConnectorTypeLoRaWANDownlink)
 	var matches []candidate
+	var after uint
 	for page := int32(1); ; page++ {
 		// 🔴 NO TYPE FILTER HERE. The list's type is the mutable DRAFT's; the link is the PUBLISHED
 		// snapshot's. Filtering on the draft would let an unpublished edit to another type hide a
 		// live link (and hide one of two links, bypassing the ambiguity refusal). The published
 		// type is checked below, on the snapshot dispatch actually uses.
-		res, err := l.store.Connectors(tctx, model.ConnectorSearchCriteria{
-			Pagination: rdb.Pagination{PageNumber: page, PageSize: rdb.MaxPageSize},
-		})
+		ids, err := l.store.ConnectorIDsAfter(tctx, after)
 		if err != nil {
 			return connectorspec.LoRaWANDownlinkTarget{}, fmt.Errorf("list network-server links: %w", err)
 		}
-		for _, c := range res.Results {
-			v, err := l.store.LatestPublishedConnector(tctx, c.Token)
+		for _, id := range ids {
+			v, err := l.store.LatestPublishedConnectorByID(tctx, id)
 			if errors.Is(err, model.ErrNotPublished) || isNotFound(err) {
 				continue // a draft, or deleted since the list: not a link
 			}
 			if err != nil {
-				return connectorspec.LoRaWANDownlinkTarget{}, fmt.Errorf("read network-server link %q: %w", c.Token, err)
+				return connectorspec.LoRaWANDownlinkTarget{}, fmt.Errorf("read network-server link %d: %w", id, err)
 			}
 			if v.Type != typ {
 				continue
@@ -130,9 +129,10 @@ func (l *StoreLinks) resolve(ctx context.Context, tenant, integration string) (c
 				matches = append(matches, candidate{version: v})
 			}
 		}
-		if int32(len(res.Results)) < rdb.MaxPageSize {
+		if len(ids) < rdb.MaxPageSize {
 			break
 		}
+		after = ids[len(ids)-1]
 		if page >= maxLinkPages {
 			return connectorspec.LoRaWANDownlinkTarget{}, fmt.Errorf("%w: more network-server links than can be searched", ErrBadLink)
 		}

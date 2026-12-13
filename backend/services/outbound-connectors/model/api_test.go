@@ -123,6 +123,70 @@ func TestConnectorCrud(t *testing.T) {
 	assert.Len(t, found, 0)
 }
 
+func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func(secret string) *ConnectorVersion {
+		t.Helper()
+		_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: "shared", Type: string(ConnectorTypeMQTT), Config: mqttConfig, Secret: &secret,
+		})
+		require.NoError(t, err)
+		v, err := api.PublishConnector(ctx, "shared", nil, nil, "author", nil)
+		require.NoError(t, err)
+		return v
+	}
+	a := create("first")
+	var b *ConnectorVersion
+	// Commit both changes after delete has read A, before its first write.
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "connectors" {
+			return
+		}
+		fired = true
+		_, err := api.RenameConnector(ctx, "shared", "renamed")
+		require.NoError(t, err)
+		b = create("second")
+	}))
+
+	deleted, err := api.DeleteConnector(ctx, "shared")
+	require.NotNil(t, b)
+	assert.False(t, deleted)
+	assert.ErrorIs(t, err, ErrConflict)
+	for token, want := range map[string]*ConnectorVersion{"renamed": a, "shared": b} {
+		got, err := api.LatestPublishedConnector(ctx, token)
+		if assert.NoError(t, err, token) {
+			assert.Equal(t, want.ID, got.ID)
+			assert.Equal(t, want.ConnectorID, got.ConnectorID)
+		}
+	}
+	assert.Equal(t, "first", secretValue(t, api, ctx, "renamed"))
+	assert.Equal(t, "second", secretValue(t, api, ctx, "shared"))
+}
+
+func TestDeleteConnectorRemovesVersionPublishedJustBeforeParentDelete(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	c, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "c", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+	// Model the snapshot that becomes visible when a publisher releases the
+	// parent lock. Use the transaction's connection to avoid SQLite writer contention.
+	v := &ConnectorVersion{ConnectorID: c.ID, Version: 1, Type: c.Type, Config: c.Config}
+	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:publish", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connectors" {
+			require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Create(v).Error)
+		}
+	}))
+	deleted, err := api.DeleteConnector(ctx, c.Token)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.NotZero(t, v.ID)
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&ConnectorVersion{}).Where("connector_id = ?", c.ID).Count(&count).Error)
+	require.Zero(t, count, "a publish that won the parent lock must not leave an orphan")
+}
+
 // TestCreateConnectorRejectsUnknownType fails closed on a type outside the vocabulary.
 func TestCreateConnectorRejectsUnknownType(t *testing.T) {
 	api := newTestApi(t)

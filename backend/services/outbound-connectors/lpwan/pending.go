@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -41,12 +42,15 @@ type Pending struct {
 	DispatchNonce string
 	// QueueItemID is the network server's id for the queued downlink.
 	QueueItemID string
-	// DeadlineAt is when the downlink stops waiting for its acknowledgement and the command is
-	// answered as unanswered.
+	// DeadlineAt bounds the wait for an acknowledgement. Once confirmed, the
+	// downlink no longer expires and is retried until its answer is published.
 	DeadlineAt time.Time
 	// TransmittedAt is when a gateway accepted the frame for transmission (a txack), if one was
 	// reported.
 	TransmittedAt *time.Time
+	// AckFrameCounter is set only by a verified positive device acknowledgement.
+	// It survives lease expiry so another replica can repeat the same answer.
+	AckFrameCounter *int64
 }
 
 // SettleLease is how long a settler (a report or the deadline sweep) holds a record while it
@@ -67,8 +71,9 @@ type PendingStore interface {
 	// Exactly one of a report and the deadline sweep settles a record, so the command is never
 	// answered both SUCCESSFUL and TIMEOUT: whoever claims first publishes its outcome, and the
 	// other leaves the record alone.
-	// It returns the lease's token, which Delete must present.
-	Claim(ctx context.Context, tenant string, id uint, now time.Time, lease time.Duration) (token time.Time, won bool, err error)
+	// On success, atomically record the first positive ack (if supplied) and
+	// refresh p.AckFrameCounter. Delete must present the returned lease token.
+	Claim(ctx context.Context, p *Pending, now time.Time, lease time.Duration, ack *int64) (token time.Time, won bool, err error)
 	// Delete removes a settled record, but only while the caller still holds the lease it took
 	// (token): a settler overtaken after its lease expired deletes nothing. Deleting one already gone
 	// is not an error.
@@ -77,8 +82,8 @@ type PendingStore interface {
 	// to answer, so there is nothing for a lease to protect, and taking one first only fails while
 	// the tenant's purge is fencing its writes. Deleting one already gone is not an error.
 	DeleteGone(ctx context.Context, tenant string, id uint) error
-	// Expired returns up to limit records whose deadline is at or before now and that no settler
-	// holds, across tenants.
+	// Expired returns up to limit unleased records across tenants, either
+	// overdue or carrying an acknowledgement that still needs publishing.
 	Expired(ctx context.Context, now time.Time, limit int) ([]Pending, error)
 }
 
@@ -101,6 +106,8 @@ type LpwanPendingAck struct {
 	TransmittedAt *time.Time
 	SettlingUntil *time.Time
 	DeviceRef     *string `gorm:"size:256"`
+
+	AckFrameCounter *int64
 }
 
 // DBPending is the relational PendingStore.
@@ -116,7 +123,7 @@ func (s *DBPending) db(ctx context.Context, tenant string) *gorm.DB {
 func fromRow(r LpwanPendingAck) Pending {
 	return Pending{ID: r.ID, Tenant: r.TenantId, Integration: r.Integration, DeviceToken: r.DeviceToken,
 		DevEUI: r.DevEUI, DeviceRef: deref(r.DeviceRef), CommandToken: r.CommandToken, DispatchNonce: r.DispatchNonce,
-		QueueItemID: r.QueueItemID, DeadlineAt: r.DeadlineAt, TransmittedAt: r.TransmittedAt}
+		QueueItemID: r.QueueItemID, DeadlineAt: r.DeadlineAt, TransmittedAt: r.TransmittedAt, AckFrameCounter: r.AckFrameCounter}
 }
 
 func deref(s *string) string {
@@ -160,12 +167,27 @@ func (s *DBPending) MarkTransmitted(ctx context.Context, tenant string, id uint,
 }
 
 // Claim implements PendingStore. The conditional update is the atomic step.
-func (s *DBPending) Claim(ctx context.Context, tenant string, id uint, now time.Time, lease time.Duration) (time.Time, bool, error) {
+func (s *DBPending) Claim(ctx context.Context, p *Pending, now time.Time, lease time.Duration, ack *int64) (time.Time, bool, error) {
 	// Microsecond precision, the database's own, so the token compares equal when it is read back.
 	token := now.Add(lease).UTC().Truncate(time.Microsecond)
-	res := s.db(ctx, tenant).Model(&LpwanPendingAck{ID: id}).
-		Where("id = ? AND (settling_until IS NULL OR settling_until <= ?)", id, now.UTC()).
-		Update("settling_until", token)
+	updates := map[string]any{"settling_until": token}
+	if ack != nil {
+		updates["ack_frame_counter"] = gorm.Expr("COALESCE(ack_frame_counter, ?)", *ack)
+		// An acknowledged frame can no longer time out. Keep it off old
+		// pods' deadline lists during rollout. New sweepers also select
+		// recorded acknowledgements as soon as their lease expires.
+		updates["deadline_at"] = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	}
+	// An Expired snapshot can predate a different settler's entire lease.
+	// Read back the evidence in the same statement that wins the next one.
+	row := LpwanPendingAck{ID: p.ID}
+	res := s.db(ctx, p.Tenant).Model(&row).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "ack_frame_counter"}}}).
+		Where("id = ? AND (settling_until IS NULL OR settling_until <= ?)", p.ID, now.UTC()).
+		Updates(updates)
+	if res.Error == nil && res.RowsAffected == 1 {
+		p.AckFrameCounter = row.AckFrameCounter
+	}
 	return token, res.RowsAffected == 1, res.Error
 }
 
@@ -191,7 +213,8 @@ func (s *DBPending) DeleteGone(ctx context.Context, tenant string, id uint) erro
 func (s *DBPending) Expired(ctx context.Context, now time.Time, limit int) ([]Pending, error) {
 	var rows []LpwanPendingAck
 	err := s.rdb.DB(core.WithSystemContext(ctx)).
-		Where("deadline_at <= ? AND (settling_until IS NULL OR settling_until <= ?)", now.UTC(), now.UTC()).Order("deadline_at ASC").Limit(limit).Find(&rows).Error
+		Where("(deadline_at <= ? OR ack_frame_counter IS NOT NULL) AND (settling_until IS NULL OR settling_until <= ?)", now.UTC(), now.UTC()).
+		Order("deadline_at ASC").Limit(limit).Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
