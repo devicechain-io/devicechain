@@ -157,9 +157,17 @@ func buildMetrics() {
 // processor, which nothing else exercises.
 func newEventPersistenceProcessor(reader messaging.MessageReader, writer messaging.MessageWriter,
 	opts ...processor.ProcessorOption) *processor.EventPersistenceProcessor {
-	options := append([]processor.ProcessorOption{processor.WithPersistence(Configuration.Persistence)}, opts...)
+	options := append([]processor.ProcessorOption{processor.WithPersistence(Configuration.Persistence),
+		processor.WithInvalidEventFence(invalidEventFence)}, opts...)
 	return processor.NewEventPersistenceProcessor(Microservice, reader, writer,
 		core.NewNoOpLifecycleCallbacks(), Api, PersistMetrics, options...)
+}
+
+// invalidEventFence reads the erasure fence for an unreadable message's tenant, on the
+// tenant's own database (the context carries the tenant, so a sharded instance reads the
+// group that holds it).
+func invalidEventFence(ctx context.Context, tenant string) error {
+	return rdb.CheckTenantFence(ctx, RdbManager.DB(ctx), tenant)
 }
 
 // newFailedEventsIndexer assembles the failed-events index consumer from this service's

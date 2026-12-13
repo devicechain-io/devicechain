@@ -73,7 +73,10 @@ func newFailedEventProcessor(t *testing.T) (*EventPersistenceProcessor, *recordi
 		failed,
 		core.NewNoOpLifecycleCallbacks(),
 		new(emtest.MockApi),
-		NewPersistMetrics(emtest.EventManagementMicroservice))
+		NewPersistMetrics(emtest.EventManagementMicroservice),
+		// No tenant here is erased: the fence reads clear. The fence's own cases are in
+		// TestAnErasedTenantsUnreadableEventIsNotArchived.
+		WithInvalidEventFence(func(context.Context, string) error { return nil }))
 	require.NoError(t, eproc.Initialize(context.Background()))
 	// Initialize starts the writers; stop them so none outlives the test (see the suite's
 	// TearDownTest). Refused, harmlessly, if the test already stopped the processor.
