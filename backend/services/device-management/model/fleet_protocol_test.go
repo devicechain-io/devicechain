@@ -186,7 +186,7 @@ func TestFleetNewKindsAreStampedAtCreation(t *testing.T) {
 		{FleetKindGroupsMembership, 2},
 	} {
 		// Enter at the header insert to cover even unsupported kinds.
-		if tc.kind != FleetKindConfigSet && tc.kind != FleetKindFacetsSet {
+		if tc.kind == FleetKindGroupsMembership {
 			dormant := setReq(tc.kind, "d1")
 			dormant.Kind = tc.kind
 			_, err := api.PlanFleetOperation(ctx, dormant)
@@ -221,7 +221,8 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		target   string
 	}{
 		{FleetKindFacetsSet, 2, fleetTargetKindSnapshot},
-		{FleetKindDevicesSetEnabled, 2, fleetTargetKindDeviceList},
+		{FleetKindDevicesSetEnabled, 2, fleetTargetKindSnapshot},
+		{FleetKindDevicesSetEnabled, 1, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 2, fleetTargetKindDeviceList},
 		// Also cover each field independently from the other two.
 		{"config.set", 2, fleetTargetKindDeviceList},
@@ -363,6 +364,9 @@ func TestFleetCanDriveMatchesKindToProtocol(t *testing.T) {
 		{FleetKindFacetsSet, 1, false},
 		{FleetKindFacetsSet, 0, false},
 		{FleetKindFacetsSet, 3, false},
+		{FleetKindDevicesSetEnabled, 2, true},
+		{FleetKindDevicesSetEnabled, 1, false},
+		{FleetKindDevicesSetEnabled, 3, false},
 	} {
 		require.Equal(t, tc.want, fleetCanDrive(tc.kind, tc.protocol, fleetTargetKindDeviceList), "%s at protocol %d", tc.kind, tc.protocol)
 	}

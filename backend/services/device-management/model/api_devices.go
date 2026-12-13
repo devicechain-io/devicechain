@@ -1124,13 +1124,8 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 			return err
 		}
 		storedDisabled = len(stored) == 1 && stored[0].Valid
-		if storedDisabled {
-			if err := api.queueSessionKicksOnTx(tx, updated.TenantId, kickOriginDeviceDisabled, []string{updated.Token}); err != nil {
-				return err
-			}
-		} else if request.Enabled.Set {
-			if err := tx.Where("tenant_id = ? AND device_token = ? AND origin = ?",
-				updated.TenantId, updated.Token, kickOriginDeviceDisabled).Delete(&PendingSessionKick{}).Error; err != nil {
+		if storedDisabled || request.Enabled.Set {
+			if err := api.syncDeviceKickOnTx(tx, updated, storedDisabled); err != nil {
 				return err
 			}
 		}
@@ -1141,24 +1136,8 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	}); err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
-	// A credentialed event takes its device from the credential cache, which holds the
-	// device as it was read: drop it so the next event sees the new type, external id and
-	// the rest.
-	api.evictDeviceCredentials(ctx, updated.TenantId, updated.ID)
-	// And the device-by-token entry, which holds the same row for an event that resolves on
-	// its token (auth disabled or optional, or a transport-authenticated event). A re-type
-	// is what makes it wrong: the event would resolve to the old type's profile.
-	api.evictDeviceByToken(ctx, updated.Token)
-	// A device that is DISABLED (quarantined) has its open sessions ended, on every update that
-	// leaves it disabled. A kick that is not confirmed stays queued (recorded above, with the
-	// disable) for the background drain, and repeating the call asks again. Enabling it, or
-	// editing an enabled device, ends nothing.
-	if storedDisabled {
-		if kerr := api.drainSessionKicks(ctx, updated.TenantId, 0, func(db *gorm.DB) *gorm.DB {
-			return db.Where("origin = ? AND device_token = ?", kickOriginDeviceDisabled, updated.Token)
-		}); kerr != nil {
-			return updated, kerr
-		}
+	if err := api.evictAndDrainDevice(ctx, updated, storedDisabled); err != nil {
+		return updated, err
 	}
 	// Re-roster POST-COMMIT only when the device was re-typed (ADR-051 slice 4c-2): a
 	// re-type may change the adopted profile, so the roster's device→profile binding must
@@ -1201,6 +1180,37 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		return nil, gorm.ErrRecordNotFound
 	}
 	return matches[0], nil
+}
+
+// syncDeviceKickOnTx records the kick with the disable and withdraws it on enable,
+// even when this replica has no kicker. The caller holds the device row lock.
+func (api *Api) syncDeviceKickOnTx(tx *gorm.DB, device *Device, disabled bool) error {
+	if disabled {
+		return api.queueSessionKicksOnTx(tx, device.TenantId, kickOriginDeviceDisabled, []string{device.Token})
+	}
+	return tx.Where("tenant_id = ? AND device_token = ? AND origin = ?",
+		device.TenantId, device.Token, kickOriginDeviceDisabled).Delete(&PendingSessionKick{}).Error
+}
+
+func (api *Api) evictAndDrainDevice(ctx context.Context, updated *Device, storedDisabled bool) error {
+	// A credentialed event takes its device from the credential cache, which holds the
+	// device as it was read: drop it so the next event sees the new type, external id and
+	// the rest.
+	api.evictDeviceCredentials(ctx, updated.TenantId, updated.ID)
+	// And the device-by-token entry, which holds the same row for an event that resolves on
+	// its token (auth disabled or optional, or a transport-authenticated event). A re-type
+	// is what makes it wrong: the event would resolve to the old type's profile.
+	api.evictDeviceByToken(ctx, updated.Token)
+	// A device that is DISABLED (quarantined) has its open sessions ended, on every update that
+	// leaves it disabled. A kick that is not confirmed stays queued (recorded above, with the
+	// disable) for the background drain, and repeating the call asks again. Enabling it, or
+	// editing an enabled device, ends nothing.
+	if !storedDisabled {
+		return nil
+	}
+	return api.drainSessionKicks(ctx, updated.TenantId, 0, func(db *gorm.DB) *gorm.DB {
+		return db.Where("origin = ? AND device_token = ?", kickOriginDeviceDisabled, updated.Token)
+	})
 }
 
 // nextMembershipInstant is the expected_since a re-type or an enable/disable stores: now, at

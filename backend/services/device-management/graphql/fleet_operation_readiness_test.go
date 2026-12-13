@@ -92,7 +92,7 @@ func TestFleetOperationReadinessCountsOrphansOnce(t *testing.T) {
 // executableKinds answers what the caller can run now: the build's kinds only while the guard is
 // ENFORCED and the tenant's orphan count reads zero.
 func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
-	kinds := []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}
+	kinds := []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}
 	for _, tc := range []struct {
 		name        string
 		enforcement string
@@ -141,13 +141,13 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 	r := &FleetOperationReadinessResolver{
 		protocolVersion: 42,
 		enforcement:     "ENFORCED",
-		executableKinds: []string{model.FleetKindConfigSet, model.FleetKindFacetsSet},
+		executableKinds: []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet},
 		orphans:         func() (int64, error) { return 0, nil },
 	}
 	require.EqualValues(t, 42, r.ProtocolVersion())
 	require.EqualValues(t, 2, r.DriverProtocol())
-	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, r.ExecutableKinds())
+	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}, r.ExecutableKinds())
 	for _, kind := range r.KindAvailability() {
-		require.Equal(t, kind.Kind() == model.FleetKindConfigSet || kind.Kind() == model.FleetKindFacetsSet, kind.Available(), kind.Kind())
+		require.Equal(t, kind.Kind() == model.FleetKindConfigSet || kind.Kind() == model.FleetKindDevicesSetEnabled || kind.Kind() == model.FleetKindFacetsSet, kind.Available(), kind.Kind())
 	}
 }

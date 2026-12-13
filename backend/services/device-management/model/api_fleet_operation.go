@@ -117,7 +117,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		if err := n.validateNewIntent(req); err != nil {
 			return nil, err
 		}
-		if n.kind == FleetKindFacetsSet {
+		if fleetServerAppliedKind(n.kind) {
 			if err := api.fleetCheckOrphans(ctx); err != nil {
 				return nil, err
 			}
@@ -195,7 +195,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		if err := api.fleetAdmit(ctx, tx, len(plan.Lines)); err != nil {
 			return err
 		}
-		if n.kind == FleetKindFacetsSet {
+		if fleetServerAppliedKind(n.kind) {
 			if err := fleetActivationCheck(tx); err != nil {
 				if errors.Is(err, ErrFleetOperationNotActivated) {
 					return fleetErr(FleetCodeNotActivated, "%s", err.Error())

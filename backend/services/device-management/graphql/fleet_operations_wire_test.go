@@ -5,9 +5,11 @@ package graphql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -146,7 +148,7 @@ func TestBulkChangesAreServed(t *testing.T) {
 	} {
 		require.True(t, got[name], "%s is not served", name)
 	}
-	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindFacetsSet}, ledger.ExecutableKinds())
+	require.Equal(t, []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}, ledger.ExecutableKinds())
 }
 
 func TestPlanAndCreateOverTheWire(t *testing.T) {
@@ -233,6 +235,41 @@ func TestPlanAndCreateOverTheWire(t *testing.T) {
 	require.Nil(t, reads.Lines.Results[1].TargetToken, "a refused input has no token to show")
 	require.Equal(t, "TARGET_NOT_FOUND", *reads.Lines.Results[1].Code)
 	require.Nil(t, reads.Missing)
+}
+
+func TestEnabledBulkRequiresExplicitBooleanAndReportsServerEvidence(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	t.Cleanup(model.OpenFleetActivationForTest(func(*gorm.DB) error { return nil }))
+	vars := fleetWireRequest("disable", "d1")
+	req := vars["request"].(map[string]any)
+	req["kind"] = "devices.setEnabled"
+	delete(req, "configSet")
+	for _, input := range []any{nil, map[string]any{}, map[string]any{"enabled": nil}, map[string]any{"enabled": "false"}} {
+		req["devicesSetEnabled"] = input
+		_, errs := execFleet(t, ctx, fleetWireCreate, vars)
+		require.NotEmpty(t, errs, "%v", input)
+	}
+	req["devicesSetEnabled"] = map[string]any{"enabled": false}
+	_, errs := execFleet(t, ctx, fleetWirePlan, vars)
+	require.Empty(t, errs)
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Empty(t, errs)
+	op, err := api.FleetOperationByToken(ctx, "disable")
+	require.NoError(t, err)
+	require.Equal(t, `{"enabled":false}`, op.Intent)
+	req["devicesSetEnabled"] = map[string]any{"enabled": true}
+	_, errs = execFleet(t, ctx, fleetWireCreate, vars)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], model.FleetCodeConflict)
+	// Complete report history for the target: without the kind's exemption the capability would read true.
+	var dev model.Device
+	require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "d1").First(&dev).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceConfigurationState{DeviceId: dev.ID,
+		CaptureCompleteSince: sql.NullTime{Time: time.Now().Add(-time.Hour), Valid: true}}).Error)
+	data, errs := execFleet(t, ctx, `{ bulkChange(token:"disable") { evidenceCapability { reportLog note } } }`, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChange":{"evidenceCapability":{"reportLog":false,
+		"note":"The platform records the committed device enabled-state change as SERVER_APPLIED. This verdict requires no device report."}}}`, string(data))
 }
 
 func TestFacetBulkAcceptsItsOwnArmAndServesTerminalVerdict(t *testing.T) {
@@ -538,7 +575,7 @@ func TestStoppingNeedsOnlyDeviceWriteButStartingAndResumingNeedFleetOperate(t *t
 
 func TestUnsupportedBulkChangeKindsAreDormantOnServedPaths(t *testing.T) {
 	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate))
-	for _, kind := range []string{"devices.setEnabled", "groups.membership"} {
+	for _, kind := range []string{"groups.membership", "unknown.kind"} {
 		vars := fleetWireRequest(kind, "d1")
 		vars["request"].(map[string]any)["kind"] = kind
 		for _, query := range []string{fleetWirePlan, fleetWireCreate} {
