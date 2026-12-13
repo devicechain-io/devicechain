@@ -142,7 +142,7 @@ func (m *Manager) AcceptInvitation(ctx context.Context, code string, password, i
 		if err != nil {
 			return err
 		}
-		if mem.IdentityID != owner.IdentityID {
+		if mem.IdentityID != owner.IdentityID || admin.CheckDelegatedAlarmRoles(inv.TenantId, mem.TenantRoles, m.delegatedAlarmAck) != nil {
 			return admin.ErrInvalidInvitation
 		}
 		tenant, err := tx.TenantByToken(ctx, inv.TenantId)

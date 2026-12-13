@@ -341,7 +341,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
-	IdentityManager.SetDelegatedAlarmAck(os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true")
+	delegatedAlarmAck := os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true"
+	IdentityManager.SetDelegatedAlarmAck(delegatedAlarmAck)
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
 		return explainSeedRefusal(err)
 	}
@@ -399,6 +400,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	AdminService = newAdminService(newIAMStore(), Configuration.TenantPurgeSettle(),
 		Configuration.TenantPurgeTokenHold(), DeadLetterStore, serviceAccountKey, secretStore, IdentityManager)
 	AdminService.SetAgentActuation(Configuration.AgentActuation.Enabled)
+	AdminService.SetDelegatedAlarmAck(delegatedAlarmAck)
 
 	// Map of providers injected into the graphql http context.
 	providers := dataPlaneProviders(AdminService, IdentityManager, SettingsService, BlobStore)

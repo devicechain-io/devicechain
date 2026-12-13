@@ -340,8 +340,26 @@ func (s *Service) requireAbove(a actor, target *iam.Membership) error {
 	return nil
 }
 
+// SetDelegatedAlarmAck is wired at startup from the same switch as live review.
+func (s *Service) SetDelegatedAlarmAck(enabled bool) { s.delegatedAlarmAck = enabled }
+
+// CheckDelegatedAlarmRoles checks the stored roles whenever a membership gains
+// reach, including redemption of an invitation issued before a switch-off.
+func CheckDelegatedAlarmRoles(tenant string, roles []iam.Role, enabled bool) error {
+	for _, r := range roles {
+		if slices.ContainsFunc(r.Authorities, auth.IsDelegatedAlarmAckAuthority) &&
+			(!enabled || r.Scope != iam.ScopeTenant || r.TenantID == nil || *r.TenantID != tenant) {
+			return refuse(CodeEscalation, "role %q cannot grant delegated alarm acknowledgement here", r.Token)
+		}
+	}
+	return nil
+}
+
 // requireAssignable refuses assigning a role carrying an authority the caller does not hold.
-func requireAssignable(a actor, roles []iam.Role) error {
+func requireAssignable(a actor, roles []iam.Role, tenant string, delegatedAlarmAck bool) error {
+	if err := CheckDelegatedAlarmRoles(tenant, roles, delegatedAlarmAck); err != nil {
+		return err
+	}
 	for _, r := range roles {
 		if missing := a.held.missingFrom(r.Authorities); missing != "" {
 			return refuse(CodeEscalation, "you cannot assign role %q: it grants %q, which you do not hold", r.Token, missing)
@@ -615,7 +633,7 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 			return err
 		}
 		if requireGrantCeiling != nil && requireGrantCeiling(mem) {
-			if err := requireDelegatedAlarmGrantCeiling(a, roleAuthorities(mem.TenantRoles)); err != nil {
+			if err := requireAssignable(a, mem.TenantRoles, mem.TenantId, s.delegatedAlarmAck); err != nil {
 				return err
 			}
 		}
@@ -662,14 +680,14 @@ func sameRoleSet(current, next []iam.Role) bool {
 
 // replaceMemberRoles applies the assignment checks when the role set changes. With
 // the same roles, only widening the scope calls for the delegated ACK ceiling.
-func replaceMemberRoles(ctx context.Context, tx *iam.Store, a actor, mem *iam.Membership, roles []iam.Role, scope []string) error {
+func (s *Service) replaceMemberRoles(ctx context.Context, tx *iam.Store, a actor, mem *iam.Membership, roles []iam.Role, scope []string) error {
 	if sameRoleSet(mem.TenantRoles, roles) {
 		if !scopeWithin(scope, mem.Scope) {
-			return requireDelegatedAlarmGrantCeiling(a, roleAuthorities(roles))
+			return requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck)
 		}
 		return nil
 	}
-	if err := requireAssignable(a, roles); err != nil {
+	if err := requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck); err != nil {
 		return err
 	}
 	return tx.ReplaceMembershipRoles(ctx, mem, roles)
@@ -701,7 +719,7 @@ func (s *Service) SetMemberRoles(ctx context.Context, email string, roleTokens [
 		if err != nil {
 			return nil, err
 		}
-		if err := replaceMemberRoles(ctx, tx, a, mem, roles, mem.Scope); err != nil {
+		if err := s.replaceMemberRoles(ctx, tx, a, mem, roles, mem.Scope); err != nil {
 			return nil, err
 		}
 		next := *mem
@@ -761,7 +779,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens 
 		if err != nil {
 			return nil, err
 		}
-		if err := replaceMemberRoles(ctx, tx, a, mem, roles, scope); err != nil {
+		if err := s.replaceMemberRoles(ctx, tx, a, mem, roles, scope); err != nil {
 			return nil, err
 		}
 		if err := tx.SetMembershipScope(ctx, mem, scope); err != nil {
@@ -894,7 +912,7 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 		if err != nil {
 			return err
 		}
-		if err := requireAssignable(a, roles); err != nil {
+		if err := requireAssignable(a, roles, caller.Tenant, s.delegatedAlarmAck); err != nil {
 			return err
 		}
 		id, err := tx.IdentityByEmail(ctx, email)
@@ -1037,9 +1055,9 @@ type TenantRoleInput struct {
 // requireDefinable refuses a role authority set the caller may not define: an unknown
 // authority (INVALID_VALUE), a system-tier one, or one the caller does not hold
 // (ESCALATION).
-func requireDefinable(a actor, authorities []string) error {
+func (s *Service) requireDefinable(a actor, authorities []string) error {
 	for _, x := range authorities {
-		if !auth.ValidAuthority(x) {
+		if !auth.ValidAuthority(x) && !(s.delegatedAlarmAck && auth.IsDelegatedAlarmAckAuthority(x)) {
 			return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf("unknown authority %q", x))
 		}
 		if auth.Authority(x) == auth.AuthorityAll {
@@ -1083,7 +1101,7 @@ func (s *Service) CreateTenantRole(ctx context.Context, in TenantRoleInput) (*ia
 		if err != nil {
 			return err
 		}
-		if err := requireDefinable(a, in.Authorities); err != nil {
+		if err := s.requireDefinable(a, in.Authorities); err != nil {
 			return err
 		}
 		taken, err := tx.CatalogueRoleTokenTaken(ctx, in.Token)
@@ -1154,8 +1172,17 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 			return refuse(CodeEscalation, "you cannot change a role granting %q, which you do not hold", missing)
 		}
 		authorities := request.Authorities.ApplyTo(r.Authorities)
-		if err := requireDefinable(a, authorities); err != nil {
+		if err := s.requireDefinable(a, authorities); err != nil {
 			return err
+		}
+		if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) {
+			accounts, err := tx.ServiceAccountsHoldingRole(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if accounts > 0 {
+				return refuse(CodeEscalation, "a role assigned to service accounts cannot grant delegated alarm acknowledgement")
+			}
 		}
 		// A change to the authorities changes what every holder's membership grants, so the
 		// holders' identities are locked first (FOR NO KEY UPDATE, in id order), as every

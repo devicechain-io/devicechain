@@ -235,7 +235,7 @@ func (s *Service) CreateServiceAccount(ctx context.Context, in ServiceAccountInp
 		if err != nil {
 			return err
 		}
-		if err := requireAssignable(a, roles); err != nil {
+		if err := requireAssignable(a, roles, caller.Tenant, false); err != nil {
 			return err
 		}
 		if err := requireAgentFlag(ctx, tx, caller.Tenant, in.Agent, roles); err != nil {
@@ -282,7 +282,7 @@ func (s *Service) SetServiceAccountAccess(ctx context.Context, token string, rol
 		if err != nil {
 			return err
 		}
-		if err := requireAssignable(a, roles); err != nil {
+		if err := requireAssignable(a, roles, acct.TenantId, false); err != nil {
 			return err
 		}
 		if err := requireAgentFlag(ctx, tx, acct.TenantId, acct.Agent, roles); err != nil {

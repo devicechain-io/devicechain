@@ -13,7 +13,10 @@ import (
 func TestDelegatedAlarmAckGrantsRequireExplicitConsoleAuthority(t *testing.T) {
 	for _, grant := range []Authority{AlarmDelegatedAckPropose, AlarmDelegatedAckReview} {
 		t.Run(string(grant), func(t *testing.T) {
-			// Not grantable yet: no role carrying it can be defined while older pods run.
+			tiers, known := TiersOf(grant)
+			require.True(t, known)
+			require.Equal(t, Tiers{TierTenant}, tiers)
+			// The catalogue, including its tenant-scope roles, stays unchanged.
 			require.False(t, ValidAuthority(string(grant)))
 			require.Contains(t, StagedAuthorities(), string(grant))
 			require.NotContains(t, Authorities(), string(grant))

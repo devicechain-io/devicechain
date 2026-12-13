@@ -26,8 +26,8 @@ const (
 	delegatedAckMFA           = 15 * time.Minute
 )
 
-// DelegatedAlarmAckEnableEnv is a user-management process setting. Role creation
-// still refuses the staged grants during the rollout.
+// DelegatedAlarmAckEnableEnv gates both role writes and live decisions. Keep it
+// off until every user-management and device-management replica has upgraded.
 const DelegatedAlarmAckEnableEnv = "DC_DELEGATED_ALARM_ACK_ENABLED"
 
 // SetDelegatedAlarmAck is called at startup, before serving requests.
@@ -215,7 +215,7 @@ func (m *Manager) delegatedAckMember(ctx context.Context, session *sessionRecord
 		return nil, nil, nil
 	}
 	if !slices.ContainsFunc(mem.TenantRoles, func(role iam.Role) bool {
-		return role.TenantID != nil && *role.TenantID == tenant && slices.Contains(role.Authorities, string(grant))
+		return role.Scope == iam.ScopeTenant && role.TenantID != nil && *role.TenantID == tenant && slices.Contains(role.Authorities, string(grant))
 	}) {
 		return nil, nil, nil
 	}
