@@ -52,6 +52,7 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		require.NoError(t, conn.AutoMigrate(&Policy{}))
 		for _, ddl := range []string{
 			"ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint",
+			"ALTER TABLE control_admission_policies ADD COLUMN prepared_epoch bigint, ADD COLUMN prepared_revision bigint",
 			"ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL)",
 			"CREATE TABLE guarded_effect (tenant_id varchar(128) NOT NULL)",
 			"CREATE FUNCTION require_guard() RETURNS trigger LANGUAGE plpgsql AS $$" + source + "$$",

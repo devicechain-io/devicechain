@@ -447,10 +447,13 @@ CREATE TABLE "command-delivery".control_admission_policies (
  revision bigint NOT NULL,
  synced_at timestamp with time zone,
  activation_epoch bigint,
+ prepared_epoch bigint,
+ prepared_revision bigint,
  CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
  CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
- CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
+ CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL)),
+ CONSTRAINT control_prepared_stamp CHECK ((((prepared_epoch IS NULL) AND (prepared_revision IS NULL)) OR ((prepared_epoch IS NOT NULL) AND (prepared_revision IS NOT NULL) AND (prepared_epoch > 0) AND (prepared_revision > 0))))
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,

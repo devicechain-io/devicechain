@@ -48,6 +48,28 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	require.Equal(t, 1, writes)
 	_, err := s.SetControlAdmissionPolicy(ctx, "b", control.ModeShadow, 0, "operator", "other tenant")
 	require.NoError(t, err)
+	// Concurrent retries must agree on one epoch even on the first prepare.
+	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
+	results = make(chan error, 2)
+	for _, token := range []string{"a", "b"} {
+		tenant, err := s.TenantByToken(ctx, token)
+		require.NoError(t, err)
+		req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: token, Revision: 1},
+			Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "fixture"}
+		for range 2 {
+			wg.Go(func() {
+				_, err := s.advanceActivation(ctx, req)
+				results <- err
+			})
+		}
+		wg.Wait()
+		require.NoError(t, <-results)
+		require.NoError(t, <-results)
+	}
+	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
+	var count int64
+	require.NoError(t, db.Model(&activationEvent{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(ctx, db, plan, "a", time.Now().UTC(), nil)
@@ -56,4 +78,9 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, db.Find(&remaining).Error)
 	require.Len(t, remaining, 1)
 	require.Equal(t, "b", remaining[0].TenantId)
+	var events []activationEvent
+	require.NoError(t, db.Find(&events).Error)
+	require.Len(t, events, 1)
+	require.Equal(t, "b", events[0].TenantId)
+	require.EqualValues(t, 1, events[0].Epoch)
 }
