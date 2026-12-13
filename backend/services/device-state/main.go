@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-device-state/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -308,8 +309,9 @@ func serviceSpec(onCreate projectionFactory) service.Spec {
 	return service.Spec{
 		Rdb: rdbSpec,
 		// Runs once the rdb manager is initialized and before the other two are built.
-		AfterRdb: afterRdb,
-		Nats:     &service.NatsSpec{OnCreate: onCreate},
+		AfterRdb:  afterRdb,
+		Nats:      &service.NatsSpec{OnCreate: onCreate},
+		AfterNats: recoverOwnershipDeliveries,
 		GraphQL: &service.GraphQLSpec{
 			Schema:   graphql.SchemaContent,
 			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
@@ -321,6 +323,25 @@ func serviceSpec(onCreate projectionFactory) service.Spec {
 			},
 		},
 	}
+}
+
+// A shutdown during a store hold can spend the last delivery. Preserve the
+// platform recorder and use the original it fetches to repair the projection,
+// without changing the durable shared with older pods.
+func recoverOwnershipDeliveries(_ context.Context, m *service.Managers) error {
+	if AffinityGate != nil {
+		return nil
+	}
+	build := deadletter.MaxDeliveryRecorder(m.DeadLetters)
+	m.Nats.RecordMaxDeliveries(func(n *messaging.NatsManager) (messaging.MaxDeliveryFunc, error) {
+		record, err := build(n)
+		if err != nil {
+			return nil, err
+		}
+		// OnCreate has built this connection's ownership processor by now.
+		return OwnershipProcessor.RecoverDeliveries(record), nil
+	})
+	return nil
 }
 
 // afterRdb runs once the rdb manager is initialized and before the other two are built. The Api
