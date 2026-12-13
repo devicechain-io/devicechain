@@ -145,6 +145,17 @@ type Config struct {
 	ObservationFreshness time.Duration
 	// ClockSkewMargin is added to a run's token lifetimes to make the EXPIRY residual.
 	ClockSkewMargin time.Duration
+
+	// Only the fleetpg harness can supply a destroy authorization.
+	destroy *fakeDestroy
+}
+
+type fakeDestroy struct {
+	clusterUID, requestID   string
+	moduleDigest, principal string
+	observed                ObservedCluster
+	operator                Actor
+	expiresAt               time.Time
 }
 
 // RunSpec is what acquiring the slot records about the run before any Job exists.
@@ -155,7 +166,7 @@ type RunSpec struct {
 	RequestID         string
 	Actor             Actor
 	CredentialMode    string
-	CloudIdentityRole string // "apply" or "destroy"
+	CloudIdentityRole string // "destroy" for DESTROY, "apply" for every other kind
 	CloudPrincipal    string
 	KsaTokenTTL       time.Duration
 	StsTokenTTL       time.Duration

@@ -301,6 +301,125 @@ func TestFleetPGLeaseIsReadForShare(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func destroyFixture(t *testing.T, expires time.Time) (*fx, RunSpec) {
+	t.Helper()
+	operator := Actor{ID: "operator", Issuer: "test"}
+	observed := ObservedCluster{Project: "example-project", Location: "us-central1-a", Name: "dcf-a",
+		NonceLabel: nonceA, CreateTime: time.Now(), ResourceID: "fixture-1"}
+	cfg := Config{}.WithFakeDestroy(clusterA, reqID, observed, operator, expires)
+	f := newFx(t, BackendPG, cfg)
+	f.exec(`UPDATE cloud_identities SET lifecycle = 'TEARING_DOWN', first_submit_at = ?,
+		cloud_resource_id = ?, recovered_via = 'apply', recovered_at = now()`, observed.CreateTime, observed.ResourceID)
+	s := f.spec(run1, KindDestroy)
+	s.CloudIdentityRole, s.CloudPrincipal = "destroy", "fleet-destroy@example"
+	s.Actor, s.ModuleDigest = operator, cfg.destroy.moduleDigest
+	return f, s
+}
+
+func TestFleetPGDestroyRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fx, *RunSpec)
+	}{
+		{"principal", func(_ *fx, s *RunSpec) { s.CloudPrincipal = "fleet-apply@example" }},
+		{"role", func(_ *fx, s *RunSpec) { s.CloudIdentityRole = "apply" }},
+		{"module", func(_ *fx, s *RunSpec) { s.ModuleDigest = "other" }},
+		{"operator", func(_ *fx, s *RunSpec) { s.Actor = Actor{} }},
+		{"state role", func(_ *fx, s *RunSpec) { s.StateRoleName, _ = StateRoleName(run2) }},
+		{"identity", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET cloud_name = 'other'`) }},
+		{"active", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET lifecycle = 'ACTIVE'`) }},
+		{"tombstone", func(f *fx, _ *RunSpec) { f.exec(`UPDATE cloud_identities SET tombstoned_at = now()`) }},
+		{"expired", func(*fx, *RunSpec) {}},
+		{"partial", func(f *fx, _ *RunSpec) { f.observe(clusterA, false) }},
+		{"stale", func(f *fx, _ *RunSpec) {
+			f.exec(`UPDATE cluster_observations SET observer_listed_at = now() - interval '1 hour'`)
+		}},
+		{"unresolved", func(f *fx, _ *RunSpec) {
+			require.NoError(f.t, f.mgr.RecordOperation(f.ctx, clusterA, CloudOperation{
+				Name: "op", Status: OpDone, ErrorCode: "failed", Source: SourceObserverList,
+			}))
+		}},
+		{"lost lease", func(f *fx, _ *RunSpec) { f.exec(`UPDATE manager_lease SET lease_epoch = lease_epoch + 1`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expires := time.Now().Add(time.Hour)
+			if tc.name == "expired" {
+				expires = time.Now().Add(-time.Hour)
+			}
+			f, s := destroyFixture(t, expires)
+			tc.change(f, &s)
+			r, err := f.mgr.Acquire(f.ctx, s)
+			require.Nil(t, r)
+			if tc.name == "lost lease" {
+				refused(t, err, ErrLeaseLost)
+			} else {
+				refused(t, err, ErrNotAdmitted)
+			}
+			require.Zero(t, f.transitions(clusterA))
+			var n int
+			require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs`).Scan(&n).Error)
+			require.Zero(t, n)
+			role, err := StateRoleName(run1)
+			require.NoError(t, err)
+			require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_roles WHERE rolname = ?`, role).Scan(&n).Error)
+			require.Zero(t, n)
+		})
+	}
+}
+
+func TestFleetPGDestroyRequestAdmittedOnce(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	// Both contenders must serialize on the existing slot, not on inserting it.
+	f.exec(`INSERT INTO writer_slots (cluster_uid, epoch, state, updated_at) VALUES (?, 0, 'FREE', now())`, clusterA)
+	other := s
+	other.RunUID = run2
+	other.StateRoleName, _ = StateRoleName(run2)
+	type result struct {
+		run *Run
+		err error
+	}
+	results := make(chan result, 2)
+	for _, spec := range []RunSpec{s, other} {
+		go func() {
+			r, err := f.mgr.Acquire(f.ctx, spec)
+			results <- result{r, err}
+		}()
+	}
+	winner, retry := <-results, <-results
+	if winner.err != nil {
+		winner, retry = retry, winner
+	}
+	require.NoError(t, winner.err)
+	require.Equal(t, int64(1), winner.run.Epoch)
+	require.Nil(t, retry.run)
+	var prior *ExistingDestroy
+	require.ErrorAs(t, retry.err, &prior)
+	uid := winner.run.RunUID
+	require.Equal(t, ExistingDestroy{RunUID: uid, Epoch: 1, Phase: PhaseIntent}, *prior)
+	require.Equal(t, StateHeld, f.state())
+	require.Equal(t, 1, f.transitions(clusterA))
+	var n int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs r JOIN writer_slot_transitions t USING (run_uid, cluster_uid, epoch, request_id, actor_id, actor_issuer)
+		WHERE r.run_uid = ? AND r.kind = 'DESTROY' AND r.cloud_identity_role = 'destroy' AND r.module_digest = ?
+		AND r.cloud_principal = ? AND r.actor_id = ? AND r.actor_issuer = ?`, uid, s.ModuleDigest, s.CloudPrincipal, s.Actor.ID, s.Actor.Issuer).Scan(&n).Error)
+	require.Equal(t, 1, n)
+
+	// A released failed attempt is still the disposition of this request.
+	f.running(uid, podA)
+	require.NoError(t, f.mgr.Exit(f.ctx, uid, ExitSpec{Pod: terminated(podA), Head: StateHead{Lineage: "fixture", Serial: 1}}))
+	require.NoError(t, f.mgr.Release(f.ctx, uid))
+	s.RunUID = run3
+	s.StateRoleName, _ = StateRoleName(run3)
+	r, err := f.mgr.Acquire(f.ctx, s)
+	require.Nil(t, r)
+	require.ErrorAs(t, err, &prior)
+	require.Equal(t, ExistingDestroy{RunUID: uid, Epoch: 1, Phase: PhaseReconciled}, *prior)
+	require.Equal(t, StateFree, f.state())
+	require.Equal(t, int64(1), f.slot(clusterA).Epoch)
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs`).Scan(&n).Error)
+	require.Equal(t, 1, n)
+}
+
 func TestFleetPGAcquireRefusals(t *testing.T) {
 	t.Run("every non-FREE state refuses, including one the code does not know", func(t *testing.T) {
 		for _, state := range []string{StateHeld, StateUncertain, StateExcluded, StateRecovering, StateQuarantined} {
@@ -321,7 +440,7 @@ func TestFleetPGAcquireRefusals(t *testing.T) {
 		refused(t, err, ErrUnknownValue)
 	})
 
-	t.Run("DESTROY is refused always, in every state", func(t *testing.T) {
+	t.Run("default manager refuses DESTROY in every state", func(t *testing.T) {
 		f := newFx(t, BackendGCS, Config{})
 		_, err := f.mgr.Acquire(f.ctx, f.spec(run1, KindDestroy))
 		refused(t, err, ErrDestroyNotImplemented)

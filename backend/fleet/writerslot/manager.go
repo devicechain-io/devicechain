@@ -314,6 +314,32 @@ func lockHead(tx *gorm.DB, clusterUID string) (*StateHead, error) {
 	return &StateHead{Lineage: head.Lineage, Serial: head.Serial}, nil
 }
 
+// checkDestroyAttempt runs under the cluster slot lock, which serializes
+// acquisitions and phase changes. Runs outlive the holder, including after release.
+func checkDestroyAttempt(tx *gorm.DB, spec RunSpec) error {
+	var attempts []ExistingDestroy
+	if err := tx.Raw(`SELECT run_uid, epoch, phase FROM runs
+		WHERE cluster_uid = ? AND request_id = ? AND kind = 'DESTROY' LIMIT 2`,
+		spec.ClusterUID, spec.RequestID).Scan(&attempts).Error; err != nil {
+		return fmt.Errorf("writerslot: read prior destroy attempt: %w", err)
+	}
+	return destroyDisposition(attempts)
+}
+
+func destroyDisposition(attempts []ExistingDestroy) error {
+	switch len(attempts) {
+	case 0:
+		return nil
+	case 1:
+		if !in(attempts[0].Phase, allPhases...) {
+			return unknown("runs.phase", attempts[0].Phase)
+		}
+		return &attempts[0]
+	default:
+		return admitRefused("multiple attempts for one DESTROY request")
+	}
+}
+
 // loadRun is step 6: the run row, locked FOR UPDATE.
 func loadRun(tx *gorm.DB, runUID string) (*runRow, error) {
 	var r runRow

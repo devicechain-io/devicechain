@@ -9,9 +9,8 @@ import (
 )
 
 var (
-	// ErrDestroyNotImplemented is what acquiring a slot for a DESTROY run returns, in every build of
-	// this slice. The kind is in the vocabulary so that the admission table is complete; executing
-	// it is a typed refusal, never a plausible success. No unattended destroy can come out of here.
+	// ErrDestroyNotImplemented is the default refusal, including in the integration
+	// harness unless a fake destroy was explicitly authorized.
 	ErrDestroyNotImplemented = errors.New("writerslot: DESTROY is not implemented: no destroy executes in this build")
 
 	// ErrImportNotImplemented is what executing a recovery import returns until the runner exists.
@@ -44,6 +43,20 @@ var (
 	// waiver: leaving UNCERTAIN or QUARANTINED goes through proof checks, and only those.
 	ErrProofRefused = errors.New("writerslot: exclusion proof refused")
 )
+
+// ExistingDestroy reports the durable disposition of a duplicate request.
+// It is a refusal: the caller has no permission to launch another writer.
+type ExistingDestroy struct {
+	RunUID string
+	Epoch  int64
+	Phase  string
+}
+
+func (e *ExistingDestroy) Error() string {
+	return fmt.Sprintf("%v: DESTROY run %s at epoch %d is %s", ErrNotAdmitted, e.RunUID, e.Epoch, e.Phase)
+}
+
+func (e *ExistingDestroy) Unwrap() error { return ErrNotAdmitted }
 
 // Refusal is an admission or transition refusal with a stable reason.
 type Refusal struct {
