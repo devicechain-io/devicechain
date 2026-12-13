@@ -34,6 +34,30 @@ ALTER TABLE ONLY "notification-management".purged_tenants
 ALTER TABLE ONLY "notification-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "notification-management".secrets ALTER COLUMN id SET DEFAULT nextval('"notification-management".secrets_id_seq'::regclass);
+CREATE FUNCTION "notification-management".sync_policy_device_type_token() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+ IF NEW.device_type_token IS NULL THEN
+ NEW.device_type_token := NEW.device_type_token_v2;
+ ELSIF NEW.device_type_token_v2 IS NULL THEN
+ NEW.device_type_token_v2 := NEW.device_type_token;
+ ELSIF NEW.device_type_token IS DISTINCT FROM NEW.device_type_token_v2 THEN
+ RAISE EXCEPTION 'conflicting device_type_token columns';
+ END IF;
+ ELSIF NEW.device_type_token IS DISTINCT FROM OLD.device_type_token THEN
+ IF NEW.device_type_token_v2 IS DISTINCT FROM OLD.device_type_token_v2
+ AND NEW.device_type_token_v2 IS DISTINCT FROM NEW.device_type_token THEN
+ RAISE EXCEPTION 'conflicting device_type_token columns';
+ END IF;
+ NEW.device_type_token_v2 := NEW.device_type_token;
+ ELSIF NEW.device_type_token_v2 IS DISTINCT FROM OLD.device_type_token_v2 THEN
+ NEW.device_type_token := NEW.device_type_token_v2;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE INDEX "idx_notification-management_notification_channels_channel_type" ON "notification-management".notification_channels USING btree (channel_type);
 CREATE INDEX "idx_notification-management_notification_channels_deleted_at" ON "notification-management".notification_channels USING btree (deleted_at);
 CREATE INDEX "idx_notification-management_notification_channels_tenant_id" ON "notification-management".notification_channels USING btree (tenant_id);
@@ -61,6 +85,7 @@ CREATE INDEX idx_audit_tenant_time ON "notification-management".audit_events USI
 CREATE INDEX ix_notification_attempts_tenant_alarm ON "notification-management".notification_attempts USING btree (tenant_id, alarm_token, created_at DESC, id DESC);
 CREATE INDEX ix_notification_attempts_tenant_channel ON "notification-management".notification_attempts USING btree (tenant_id, channel_token, status, created_at DESC, id DESC);
 CREATE INDEX ix_notification_attempts_tenant_time ON "notification-management".notification_attempts USING btree (tenant_id, created_at DESC, id DESC);
+CREATE INDEX ix_notification_policies_device_type_token_v2 ON "notification-management".notification_policies USING btree (device_type_token_v2) WHERE (device_type_token_v2 IS NOT NULL);
 CREATE SCHEMA "notification-management";
 CREATE SEQUENCE "notification-management".audit_events_id_seq
  START WITH 1
@@ -259,6 +284,7 @@ CREATE TABLE "notification-management".secrets (
  kek_version bigint NOT NULL,
  alg character varying(32) NOT NULL
 );
+CREATE TRIGGER sync_policy_device_type_token BEFORE INSERT OR UPDATE OF device_type_token, device_type_token_v2 ON "notification-management".notification_policies FOR EACH ROW EXECUTE FUNCTION "notification-management".sync_policy_device_type_token();
 CREATE UNIQUE INDEX uix_notification_channels_tenant_token ON "notification-management".notification_channels USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_notification_deferrals_tenant_alarm_policy ON "notification-management".notification_deferrals USING btree (tenant_id, alarm_token, policy_id);
 CREATE UNIQUE INDEX uix_notification_policies_tenant_token ON "notification-management".notification_policies USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
