@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-notification-management/model"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 // funcAdapter delivers by calling fn, so a test can act in the middle of a send.
@@ -98,6 +99,41 @@ func TestAReleaseInFlightIsNotSentByAnotherReplica(t *testing.T) {
 	}
 	if first.calls != 1 || other.calls != 0 {
 		t.Fatalf("pages: replica 1 = %d, replica 2 = %d; want 1 and 0", first.calls, other.calls)
+	}
+}
+
+func TestPolicyEditDoesNotBreakInFlightReleaseLease(t *testing.T) {
+	for _, edit := range []string{"remove quiet hours", "enabled true"} {
+		t.Run(edit, func(t *testing.T) {
+			clock := insideQuiet
+			n, api, other, ctx := quietFixture(t, "Europe/Berlin", quietSlots, "", &clock)
+			holdOne(t, n, api, ctx, clock)
+			// Policy edits use wall time. Run both passes after it, outside quiet hours.
+			clock = time.Now().UTC().Add(24 * time.Hour).Truncate(24 * time.Hour).Add(12 * time.Hour)
+			if clock.Before(quietEnds) {
+				clock = quietEnds
+			}
+			replica := testNotifier(map[string]ChannelAdapter{model.ChannelTypeSMTP: other})
+			replica.api, replica.store, replica.now = api, n.store, n.now
+			first := &funcAdapter{fn: func(int) error {
+				req := &model.NotificationPolicyUpdateRequest{}
+				if edit == "remove quiet hours" {
+					req.QuietHoursTimezone.Set, req.QuietHoursSlots.Set = true, true
+				} else {
+					on := true
+					req.Enabled.Set, req.Enabled.Value = true, &on
+				}
+				_, err := api.UpdateNotificationPolicy(ctx, "p1", req, nil)
+				require.NoError(t, err)
+				require.NoError(t, replica.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), clock.Add(time.Second)))
+				return nil
+			}}
+			n.adapters[model.ChannelTypeSMTP] = first
+			require.NoError(t, n.ReleaseHeld(ctx, enabledPolicies(t, api, ctx), clock))
+			require.Equal(t, 1, first.calls)
+			require.Zero(t, other.calls, "another replica sent the leased notification")
+			require.Empty(t, heldRows(t, api, ctx))
+		})
 	}
 }
 

@@ -9,7 +9,35 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+// Emulate the page's first SELECT seeing no row just before a competing clear commits.
+// The INSERT and subsequent locked read both see the real, committed tombstone.
+func TestRecordPagedFromMergesAfterFirstInsertConflict(t *testing.T) {
+	api := newTestApi(t)
+	ctx := tenantCtx("A")
+	db := api.RDB.Database
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX uix_notification_states_tenant_alarm_token
+		ON notification_states (tenant_id, alarm_token) WHERE deleted_at IS NULL`).Error)
+	clearAt := testCycle.Add(time.Minute)
+	require.NoError(t, api.MarkCleared(ctx, "alarm", "k", "MAJOR", testCycle, clearAt))
+	missed := false
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:absent", func(tx *gorm.DB) {
+		if !missed && tx.Statement.Table == "notification_states" {
+			missed = true
+			_ = tx.AddError(gorm.ErrRecordNotFound)
+		}
+	}))
+	target := PagedTarget{ChannelID: 3, Channel: "ops"}
+	got, err := api.RecordPaged(ctx, "alarm", "k", "MAJOR", testCycle, testCycle, []PagedTarget{target})
+	require.True(t, missed)
+	require.NoError(t, err)
+	require.True(t, got.ClearedAt.Valid && got.ClearedAt.Time.Equal(clearAt))
+	require.Equal(t, map[string]bool{target.Key(): true}, got.PagedTargetSet())
+	require.Equal(t, 1, got.NotifyCount)
+}
 
 // RecordNotification creates a state row on first sight of an alarm and advances the
 // notified stamps + count on subsequent notifications.

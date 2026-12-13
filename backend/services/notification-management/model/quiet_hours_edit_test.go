@@ -7,8 +7,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
+
+// Old schedulers only check release_at. Old policy editors only rewrite release_at.
+// Keep a new sender's lease effective across either operation during a rollout.
+func TestDeferralLeaseSurvivesPolicyEditsDuringRollout(t *testing.T) {
+	api := newTestApi(t)
+	ctx := tenantCtx("acme")
+	p, err := api.CreateNotificationPolicy(ctx, &NotificationPolicyCreateRequest{Token: "p", Enabled: true})
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	until := now.Add(time.Hour)
+	require.NoError(t, api.DeferNotifications(ctx, []*NotificationDeferral{{
+		AlarmToken: "a1", PolicyId: p.ID, AlarmKey: "k", OccurredTime: now, ReleaseAt: now, Event: datatypes.JSON(`{}`),
+	}}))
+	row := mustOneDeferral(t, api)
+	won, err := api.LeaseNotificationDeferral(ctx, row, until)
+	require.NoError(t, err)
+	require.True(t, won)
+	req := &NotificationPolicyUpdateRequest{}
+	on := true
+	req.Enabled.Set, req.Enabled.Value = true, &on
+	_, err = api.UpdateNotificationPolicy(ctx, "p", req, nil)
+	require.NoError(t, err)
+	require.True(t, mustOneDeferral(t, api).ReleaseAt.Equal(until), "legacy scheduler could send early")
+
+	require.NoError(t, api.RDB.DB(ctx).Model(&NotificationDeferral{}).Where("policy_id = ?", p.ID).
+		Update("release_at", now).Error)
+	due, err := api.DueNotificationDeferrals(ctx, now, 1)
+	require.NoError(t, err)
+	require.Empty(t, due, "legacy edit broke the lease")
+	due, err = api.DueNotificationDeferrals(ctx, until, 1)
+	require.NoError(t, err)
+	require.Len(t, due, 1, "a crashed sender's lease must expire")
+
+	// The sender can return the lease early after an unsuccessful send.
+	retry := now.Add(time.Minute)
+	require.NoError(t, api.RetryNotificationDeferral(ctx, row, retry))
+	due, err = api.DueNotificationDeferrals(ctx, retry, 1)
+	require.NoError(t, err)
+	require.Len(t, due, 1, "the retry should not wait for the old lease")
+}
 
 // A policy whose STORED quiet hours no longer validate can still be edited — above all,
 // disabled — without the request having to rewrite its quiet hours first. The dispatcher
@@ -96,6 +137,9 @@ func TestDeferralLeaseFinishRetryAndResolve(t *testing.T) {
 	if got.Severity != "MAJOR" || got.Attempts != 0 {
 		t.Fatalf("finishing/retrying the replaced copy touched the newer event: %+v", got)
 	}
+	due, err := api.DueNotificationDeferrals(ctx, release, 1)
+	require.NoError(t, err)
+	require.Len(t, due, 1, "a newer event must not inherit its predecessor's lease")
 
 	// A resolution before the held event leaves it; one at or after it drops it.
 	if n, err := api.ResolveNotificationDeferrals(ctx, "a1", t0); err != nil || n != 0 {

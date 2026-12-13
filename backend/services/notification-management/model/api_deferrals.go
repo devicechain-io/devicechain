@@ -29,9 +29,12 @@ func (api *Api) DeferNotifications(ctx context.Context, deferrals []*Notificatio
 			// The audit follows the held event: a newer event replaces it (with NULL when the
 			// newer event was held by quiet hours alone), an older redelivery leaves it alone.
 			"held_by_window": newerOf("held_by_window"),
-			"release_at":     clause.Column{Table: "excluded", Name: "release_at"},
-			"updated_at":     clause.Column{Table: "excluded", Name: "updated_at"},
-			"attempts":       clause.Column{Table: "excluded", Name: "attempts"},
+			// A lease belongs to one event. Only a later event replaces it.
+			"lease_until": clause.Expr{SQL: "CASE WHEN excluded.occurred_time > notification_deferrals.occurred_time " +
+				"THEN NULL ELSE notification_deferrals.lease_until END"},
+			"release_at": clause.Column{Table: "excluded", Name: "release_at"},
+			"updated_at": clause.Column{Table: "excluded", Name: "updated_at"},
+			"attempts":   clause.Column{Table: "excluded", Name: "attempts"},
 			// The event columns move together, and only forward in event time.
 			"alarm_key":     newerOf("alarm_key"),
 			"severity":      newerOf("severity"),
@@ -52,7 +55,8 @@ func newerOf(column string) clause.Expr {
 // ended at `now`, earliest first, at most limit of them. The scheduler releases them.
 func (api *Api) DueNotificationDeferrals(ctx context.Context, now time.Time, limit int) ([]*NotificationDeferral, error) {
 	found := make([]*NotificationDeferral, 0)
-	err := api.RDB.DB(ctx).Where("release_at <= ?", now).
+	// An older policy editor can bring release_at forward during a send.
+	err := api.RDB.DB(ctx).Where("release_at <= ? AND (lease_until IS NULL OR lease_until <= ?)", now, now).
 		Order("release_at ASC, id ASC").Limit(limit).Find(&found).Error
 	return found, err
 }
@@ -96,7 +100,7 @@ func (api *Api) LeaseNotificationDeferral(ctx context.Context, d *NotificationDe
 	// store's clock is too coarse for updated_at to have moved (SQLite keeps milliseconds).
 	result := api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
 		Where("updated_at = ? AND release_at = ?", d.UpdatedAt, d.ReleaseAt).
-		Update("release_at", until)
+		Updates(map[string]any{"release_at": until, "lease_until": until})
 	return result.RowsAffected == 1, result.Error
 }
 
@@ -116,7 +120,7 @@ func (api *Api) FinishNotificationDeferral(ctx context.Context, d *NotificationD
 func (api *Api) RetryNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time) error {
 	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
 		Where("occurred_time = ?", d.OccurredTime).
-		Updates(map[string]any{"release_at": at, "attempts": d.Attempts + 1}).Error
+		Updates(map[string]any{"release_at": at, "lease_until": nil, "attempts": d.Attempts + 1}).Error
 }
 
 // ResolveNotificationDeferrals deletes what is held for an alarm that was acknowledged or
