@@ -140,6 +140,7 @@ func (r *AdminTenantResolver) EffectiveSettings() []*AdminTenantSettingResolver 
 // the same provenance shape as the burst: winner and source, with the tier's value and the
 // tenant's override beside it.
 type AdminTenantScalarSettingResolver struct {
+	err      error
 	key      string
 	label    string
 	source   iam.SettingSource
@@ -155,9 +156,15 @@ func (r *AdminTenantScalarSettingResolver) Source() string { return string(r.sou
 // Value, Tier and Override adapt each level's optional int to the GraphQL Int exactly as the
 // burst does (nil stays nil; a value the Int cannot hold is refused, never wrapped).
 func (r *AdminTenantScalarSettingResolver) Value() (*int32, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
 	return util.IntPtrInt32("value", r.value)
 }
 func (r *AdminTenantScalarSettingResolver) Tier() (*int32, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
 	return util.IntPtrInt32("tier", r.tier)
 }
 func (r *AdminTenantScalarSettingResolver) Override() (*int32, error) {
@@ -180,6 +187,10 @@ func (r *AdminTenantResolver) EffectiveScalarSettings() []*AdminTenantScalarSett
 		v, src := eff()
 		return &AdminTenantScalarSettingResolver{key: key, label: label, source: src, value: v, tier: tier, override: override}
 	}
+	fleet := func(key, label string) *AdminTenantScalarSettingResolver {
+		v, src, err := m.EffectiveFleetCeiling(key)
+		return &AdminTenantScalarSettingResolver{key: key, label: label, source: src, value: v, tier: v, err: err}
+	}
 	return []*AdminTenantScalarSettingResolver{
 		row(iam.HeldCommandCeilingConfigKey, "Held command ceiling", m.EffectiveHeldCommandCeiling,
 			m.Tier.HeldCommandCeiling(), m.OverrideHeldCommandCeiling()),
@@ -200,5 +211,10 @@ func (r *AdminTenantResolver) EffectiveScalarSettings() []*AdminTenantScalarSett
 			m.EffectiveIntegrationsPerTenant, m.Tier.IntegrationsPerTenant(), nil),
 		row(governance.SubscriptionsPerTenantField, "GraphQL subscriptions per tenant",
 			m.EffectiveSubscriptionsPerTenant, m.Tier.SubscriptionsPerTenant(), nil),
+		fleet(governance.FleetTargetsPerOperationField, "Preview fleet targets per snapshot operation"),
+		fleet(governance.FleetUnpostedLinesField, "Preview fleet unposted lines"),
+		fleet(governance.FleetEvidenceOpenLinesField, "Preview fleet lines awaiting evidence"),
+		fleet(governance.FleetRetainedLinesField, "Preview fleet retained lines"),
+		fleet(governance.FleetAttemptsPerSecondField, "Preview fleet posting attempts per second"),
 	}
 }

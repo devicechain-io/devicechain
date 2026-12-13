@@ -335,6 +335,9 @@ type Api struct {
 	// unbounded: with nothing wired a tenant is still held to the default.
 	IntegrationsCeiling IntegrationsCeilingResolver
 
+	// FleetCeiling is reserved for snapshot admission. A nil resolver denies scale.
+	FleetCeiling *governance.FleetCeilingResolver
+
 	// RulesCeiling supplies the tier limit on active rules; nil uses the platform default.
 	RulesCeiling RulesCeilingResolver
 

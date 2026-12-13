@@ -169,6 +169,11 @@ func buildTierConfigKeys() map[string]tierConfigKey {
 	keys[IntegrationsPerTenantConfigKey] = tierConfigKey{validate: validateIntegrationsPerTenant}
 	keys[RulesPerTenantConfigKey] = tierConfigKey{validate: validateRulesPerTenant}
 	keys[governance.SubscriptionsPerTenantField] = tierConfigKey{validate: validatePositiveBurst}
+	for key, max := range governance.FleetCeilingMaxima() {
+		keys[key] = tierConfigKey{validate: func(v any) error {
+			return validateBoundedCount(v, max, key, "snapshot operations share instance capacity")
+		}}
+	}
 	keys[MfaRequiredConfigKey] = tierConfigKey{validate: validateMfaRequired}
 	return keys
 }
@@ -583,6 +588,27 @@ func validateRulesPerTenant(v any) error {
 }
 func (t *TenantTier) RulesPerTenant() *int {
 	return t.positiveInt(RulesPerTenantConfigKey, validateRulesPerTenant)
+}
+
+// FleetCeiling distinguishes inheritance from a corrupt stored grant. Treating
+// the latter as absent could raise a lower tier limit to the legacy default.
+func (t *TenantTier) FleetCeiling(key string) (*int, error) {
+	if _, ok := governance.FleetCeilingMaxima()[key]; !ok {
+		return nil, fmt.Errorf("unknown fleet ceiling %q", key)
+	}
+	if t == nil {
+		return nil, nil
+	}
+	v, ok := t.Config[key]
+	if !ok {
+		return nil, nil
+	}
+	if err := tierConfigKeys[key].validate(v); err != nil {
+		return nil, fmt.Errorf("tier setting %q: %w", key, err)
+	}
+	f, _ := toFloat(v)
+	n := int(f)
+	return &n, nil
 }
 
 // SubscriptionsPerTenant is the tier's concurrent GraphQL subscription allowance.

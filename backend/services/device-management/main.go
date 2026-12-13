@@ -1288,6 +1288,16 @@ func wireIntegrationsCeilingResolver(peers *svcclient.Peers) {
 	Api.IntegrationsCeiling = governance.NewIntegrationsCeilingResolver(seam.Client, seam.URL)
 }
 
+// Wiring alone never reads a tier or enables snapshot execution. An unavailable
+// peer leaves a nil resolver whose Resolve method refuses the lookup.
+func fleetCeilingResolver(peers *svcclient.Peers) *governance.FleetCeilingResolver {
+	seam, err := peers.UserManagement(auth.TenantRead)
+	if err != nil {
+		return nil
+	}
+	return governance.NewFleetCeilingResolver(seam.Client, seam.URL)
+}
+
 func wireRulesCeilingResolver(peers *svcclient.Peers) {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	if err != nil {
@@ -1452,6 +1462,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			wireGeoFenceCapsResolver(servicePeers)
 			wireCalculatedMetricsCeilingResolver(servicePeers)
 			wireIntegrationsCeilingResolver(servicePeers)
+			Api.FleetCeiling = fleetCeilingResolver(servicePeers)
 			wireRulesCeilingResolver(servicePeers)
 			if err = wireProvisioningEndpoint(); err != nil {
 				return err
