@@ -503,12 +503,14 @@ func terminalStampIsNull(s *NotificationState, column string) bool {
 }
 
 // TouchSeverity records an alarm's new severity on its state row after a
-// de-escalation (which does not itself notify). Update-if-exists: a no-op when the
-// alarm was never notified.
-func (api *Api) TouchSeverity(ctx context.Context, alarmToken, severity string) error {
-	return api.RDB.DB(ctx).Model(&NotificationState{}).
-		Where("alarm_token = ?", alarmToken).
-		Update("severity", severity).Error
+// de-escalation. Match SameCycleAs in the UPDATE itself so a concurrent re-raise
+// cannot inherit an earlier cycle's severity. A missing row stays missing.
+func (api *Api) TouchSeverity(ctx context.Context, alarmToken, severity string, raisedTime time.Time) error {
+	q := api.RDB.DB(ctx).Model(&NotificationState{}).Where("alarm_token = ?", alarmToken)
+	if raised := cycleKey(raisedTime); raised.Valid {
+		q = q.Where("(cycle_raised_at IS NULL OR cycle_raised_at = ?)", raised.Time)
+	}
+	return q.Update("severity", severity).Error
 }
 
 // OpenNotificationStates loads the caller tenant's escalation candidates: rows for

@@ -331,7 +331,7 @@ func (n *PolicyNotifier) Notify(ctx context.Context, event *dmcontract.AlarmStat
 		return n.announceClear(ctx, event, false, false)
 	case dmcontract.AlarmEventDeescalated:
 		return n.applyLifecycle(ctx, event.AlarmToken, "de-escalation", func(c context.Context) error {
-			return n.api.TouchSeverity(c, event.AlarmToken, event.Severity)
+			return n.api.TouchSeverity(c, event.AlarmToken, event.Severity, event.RaisedTime)
 		})
 	case dmcontract.AlarmEventRaised, dmcontract.AlarmEventEscalated:
 		return n.dispatch(ctx, event)
@@ -1075,31 +1075,18 @@ const (
 // left for redelivery — a redelivery would resend the whole event and double-send the
 // channels that already succeeded.
 func (n *PolicyNotifier) deliverWithRetry(ctx context.Context, d delivery, rendered *RenderedNotification) deliveryResult {
-	// ADR-077, and this one is the GUARANTEE rather than the disposition.
-	//
-	// dispatch and Escalate both refuse a deleted tenant above, and today they are the
-	// only two callers — so on every path that exists this check is unreachable. It is
-	// here anyway because this is the single function through which every notification
-	// this service has ever sent passes, and an email or a webhook POST cannot be
-	// un-sent. A third caller added later inherits the refusal instead of having to
-	// remember it, which is the only property worth buying with a redundant check.
-	//
-	// Its own test therefore drives it directly rather than through a caller: a
-	// backstop reached only via paths that already refuse cannot be observed failing.
-	if n.tenantDeleted(ctx) {
-		log.Warn().Str("channel", d.channel.Token).
-			Msg("Refusing to deliver a notification for a deleted tenant; this should have been refused upstream.")
-		// Refused, not failed: a deleted tenant does not come back, so redelivering this
-		// would churn the budget to reach the same answer.
-		return deliveryRefused
-	}
-
 	adapter := n.adapters[d.channel.ChannelType]
 	tenant, _ := core.TenantFromContext(ctx)
 	// One webhook-id for the whole delivery: a retry of this message re-sends it under the same id
 	// (with a fresh timestamp), so a receiver that deduplicates on webhook-id sees one message.
 	ctx = withMessageID(ctx, newMessageID())
 	for attempt := 1; attempt <= n.attempts; attempt++ {
+		// Deletion can become visible during a previous attempt or its backoff.
+		if n.tenantDeleted(ctx) {
+			log.Warn().Str("tenant", tenant).Str("channel", d.channel.Token).
+				Msg("Refusing to deliver a notification for a deleted tenant.")
+			return deliveryRefused
+		}
 		dctx, cancel := context.WithTimeout(ctx, n.timeout)
 		// Wall time, not n.clock(): that is the quiet-hours clock a test can pin, and a
 		// ledger row's time and latency are measurements of this attempt.
