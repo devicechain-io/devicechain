@@ -39,3 +39,25 @@ func TestNewRequiresItsParts(t *testing.T) {
 	_, err := New(nil, Config{Pods: nil})
 	require.Error(t, err)
 }
+
+func TestDestroyCloseOnlyReportsEvidence(t *testing.T) {
+	pod := writerslot.PodObservation{PodUID: "pod"}
+	head := tofurun.StateHead{Lineage: "fixture", Serial: 2}
+	for _, out := range []tofurun.Outcome{
+		{Succeeded: true, Head: head},
+		{Applied: true, Head: head},
+		{Applied: true, Succeeded: true, Head: head},
+		{Applied: true, Succeeded: true, EmptyState: true, Head: head},
+	} {
+		exit, release := exitDecision(tofurun.KindDestroy, pod, out)
+		require.False(t, release)
+		require.Equal(t, writerslot.ExitSpec{
+			Pod: pod, Succeeded: out.Succeeded, Applied: out.Applied, EmptyState: out.EmptyState,
+			Head: writerslot.StateHead{Lineage: "fixture", Serial: 2},
+		}, exit)
+	}
+	_, release := exitDecision(tofurun.KindRecover, pod, tofurun.Outcome{})
+	require.False(t, release)
+	_, release = exitDecision(tofurun.KindCreate, pod, tofurun.Outcome{})
+	require.True(t, release)
+}

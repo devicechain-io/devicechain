@@ -358,23 +358,35 @@ func (s *Session) checkBackend(want BackendKind) error {
 	return nil
 }
 
-// Head reads the state's lineage and serial (and nothing else of it; the rest is dropped as parsed).
+// Head reads the state's lineage and serial.
 func (s *Session) Head(ctx context.Context) (StateHead, error) {
+	head, _, err := s.pull(ctx)
+	return head, err
+}
+
+func (s *Session) pull(ctx context.Context) (StateHead, bool, error) {
 	out, _, err := s.exec(ctx, "state", []string{"pull"}, true)
 	if err != nil {
-		return StateHead{}, err
+		return StateHead{}, false, err
 	}
+	return stateSummary(out)
+}
+
+// Only an explicit empty resource array proves emptiness. A missing state,
+// unknown shape or null list cannot attest to deletion.
+func stateSummary(out []byte) (StateHead, bool, error) {
 	if len(strings.TrimSpace(string(out))) == 0 {
-		return StateHead{}, nil // no state yet
+		return StateHead{}, false, nil // no state yet
 	}
 	var st struct {
-		Lineage string `json:"lineage"`
-		Serial  int64  `json:"serial"`
+		Lineage   string     `json:"lineage"`
+		Serial    int64      `json:"serial"`
+		Resources []struct{} `json:"resources"`
 	}
 	if err := json.Unmarshal(out, &st); err != nil {
-		return StateHead{}, errors.New("tofurun: the state could not be read for its head")
+		return StateHead{}, false, errors.New("tofurun: the state could not be read for its head")
 	}
-	return StateHead{Lineage: st.Lineage, Serial: st.Serial}, nil
+	return StateHead{Lineage: st.Lineage, Serial: st.Serial}, st.Resources != nil && len(st.Resources) == 0, nil
 }
 
 func (s *Session) lockArg() string {
@@ -567,6 +579,7 @@ func (s *Session) Apply(ctx context.Context, ap Approval) (*ApplyResult, error) 
 	if err != nil {
 		return nil, s.fail(err)
 	}
+	s.lastHead = head
 	return &ApplyResult{Head: head}, nil
 }
 
@@ -583,12 +596,13 @@ func (s *Session) Close(ctx context.Context) error {
 	out := Outcome{Succeeded: !s.failed, Applied: s.applied}
 	if s.dir != "" && s.env != nil {
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
-		head, err := s.Head(hctx)
+		head, empty, err := s.pull(hctx)
 		cancel()
 		if err != nil {
 			out.Succeeded = false
 		}
 		out.Head = head
+		out.EmptyState = s.kind == KindDestroy && empty && head.Lineage != "" && head == s.lastHead
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
 	if err := s.r.cfg.Fence.Complete(cctx, s.info, out); err != nil {

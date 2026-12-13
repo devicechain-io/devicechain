@@ -141,12 +141,16 @@ func (m *Manager) DropStateRole(ctx context.Context, runUID string) error {
 		if err != nil {
 			return err
 		}
-		if !in(run.Phase, PhaseExitedOK, PhaseExitedFailed, PhaseExcluded, PhaseReconciled) {
-			return transitionRefused("run is %s: its state role is still the writer's credential", run.Phase)
-		}
-		if run.StateRoleName == nil || *run.StateRoleName != role {
-			return transitionRefused("the run did not record %s as its state role", role)
-		}
-		return tx.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, role)).Error
+		return dropStateRole(tx, run, role)
 	})
+}
+
+func dropStateRole(tx *gorm.DB, run *runRow, role string) error {
+	if !in(run.Phase, PhaseExitedOK, PhaseExitedFailed, PhaseExcluded, PhaseReconciled) {
+		return transitionRefused("run is %s: its state role is still the writer's credential", run.Phase)
+	}
+	if run.StateRoleName == nil || *run.StateRoleName != role {
+		return transitionRefused("the run did not record %s as its state role", role)
+	}
+	return tx.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS "%s"`, role)).Error
 }

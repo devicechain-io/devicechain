@@ -1576,3 +1576,56 @@ func TestFleetPGStateRoleFunctionsAreFencedAndPhased(t *testing.T) {
 	refused(t, f.mgr.DropStateRole(f.ctx, run1), ErrTransitionRefused)                   // live
 	refused(t, f.mgr.CreateStateRole(f.ctx, run2, "postgres", pw), ErrTransitionRefused) // not the holder
 }
+
+func TestFleetPGDestroyExpiryRequiresBothCuts(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	f.mgr.cfg.Premises = premiseSet{ModeKindJWKS: true}
+	_, err := f.mgr.Acquire(f.ctx, s)
+	require.NoError(t, err)
+	f.exec(`CREATE ROLE fleet_provider NOLOGIN`)
+	require.NoError(t, f.mgr.CreateStateRole(f.ctx, run1, "fleet_provider", "test-password-123456"))
+	f.running(run1, podA)
+	require.NoError(t, f.mgr.Doubt(f.ctx, run1, "pod disappeared during apply"))
+	require.NoError(t, f.mgr.RecordRefreshCut(f.ctx, run1))
+	p := Proof{Cloud: CloudCut{Proof: ProofExpiry}, State: StateCut{Method: CutPGRoleRevoked}}
+	refused(t, f.mgr.Prove(f.ctx, run1, p), ErrProofRefused)
+	f.exec(`UPDATE writer_slots SET refresh_cut_at = now() - interval '4 hours'`)
+	refused(t, f.mgr.Prove(f.ctx, run1, p), ErrProofRefused)
+	require.NoError(t, f.mgr.RevokeStateRole(f.ctx, run1))
+	require.NoError(t, f.mgr.Prove(f.ctx, run1, p))
+	require.Equal(t, StateExcluded, f.state())
+	require.NoError(t, f.mgr.DropStateRole(f.ctx, run1))
+
+	f.acquire(run2, KindRecover)
+	refused(t, f.mgr.Observe(f.ctx, run2, "fleet", "job", podB, "node"), ErrTransitionRefused)
+	head := StateHead{Lineage: "fixture", Serial: 2}
+	require.NoError(t, f.mgr.VerifyRecoveryStart(f.ctx, run2, head))
+	f.running(run2, podB)
+	require.NoError(t, f.mgr.Exit(f.ctx, run2, ExitSpec{Succeeded: true, Head: head, Pod: terminated(podB)}))
+	require.NoError(t, f.mgr.FinishRecovery(f.ctx, run2, LockAbsent))
+	require.Equal(t, StateFree, f.state())
+	var lifecycle string
+	require.NoError(t, f.db.Raw(`SELECT lifecycle FROM cloud_identities`).Scan(&lifecycle).Error)
+	require.Equal(t, LifecycleTearingDown, lifecycle)
+}
+
+func TestFleetPGDestroyFinalizationRejectsStaleEvidence(t *testing.T) {
+	f, s := destroyFixture(t, time.Now().Add(time.Hour))
+	before := StateHead{Lineage: "fixture", Serial: 1}
+	_, err := f.mgr.Acquire(f.ctx, s)
+	require.NoError(t, err)
+	require.NoError(t, f.mgr.ReconcileStateHead(f.ctx, clusterA, before, s.Actor, "fixture baseline"))
+	f.running(run1, podA)
+	absent := Observation{Complete: true, ClusterStatus: "ABSENT"}
+	require.NoError(t, f.mgr.RecordObservation(f.ctx, clusterA, absent))
+	head := StateHead{Lineage: before.Lineage, Serial: 2}
+	exit := ExitSpec{Pod: terminated(podA), Succeeded: true, Head: head, Applied: true, EmptyState: true}
+	require.NoError(t, f.mgr.Exit(f.ctx, run1, exit))
+	finish := func() error { return f.mgr.FinishFakeDestroy(f.ctx, run1, head) }
+	refused(t, finish(), ErrTransitionRefused) // even a recent listing predating exit is insufficient
+	refused(t, f.mgr.Release(f.ctx, run1), ErrTransitionRefused)
+	require.NoError(t, f.mgr.RecordObservation(f.ctx, clusterA, absent))
+	require.NoError(t, f.mgr.ReconcileStateHead(f.ctx, clusterA, head, s.Actor, "same numbers, different provenance"))
+	refused(t, finish(), ErrTransitionRefused)
+	require.Equal(t, StateHeld, f.state())
+}
