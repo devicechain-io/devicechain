@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -104,6 +105,27 @@ func exerciseDispatchDatabaseFailure(t *testing.T, api *Api, ctx context.Context
 	require.Zero(t, res.Skipped)
 	require.Len(t, desired.sent, 1)
 	require.Equal(t, "dev-3", desired.sent[0].device)
+}
+
+func TestDirectAssignmentClassifiesOnlyCurrentIndexConflict(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.availableArtifact(t, "acme", "fw-1", "1.0.0", []byte("firmware"))
+	// Deliver the named conflict at INSERT, with no winner readable in the failed
+	// transaction. PostgreSQL exercises the actual lock wait in the integration test.
+	collision := &conflict.Error{Constraint: "uix_update_assignments_current"}
+	require.NoError(t, e.api.RDB.DB(ctx).Callback().Create().Before("gorm:create").Register("test:assignment_collision", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*UpdateAssignment); ok {
+			_ = tx.AddError(collision)
+		}
+	}))
+	_, err := e.api.AssignArtifact(ctx, "dev-1", "fw-1")
+	requireRefusal(t, err, CodeUpdateInProgress)
+
+	collision = &conflict.Error{Constraint: "uix_update_assignments_tenant_token"}
+	_, err = e.api.AssignArtifact(ctx, "dev-1", "fw-1")
+	require.ErrorIs(t, err, collision)
+	require.Empty(t, e.desired.sent)
 }
 
 // A failed assignment insert is a race only when it is a unique-constraint conflict. Any

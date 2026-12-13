@@ -123,6 +123,29 @@ func TestDuplicateReportIsIdempotent(t *testing.T) {
 	mustApply(t, once, r3, VerdictConflict)
 }
 
+func TestTerminalSameSequenceDifferentEvidenceIsConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		report Report
+		change func(Report)
+	}{
+		{"failure code", failedReport(6), func(r Report) { r.Result.Code = "VERIFY_ERROR" }},
+		{"failure detail", failedReport(6), func(r Report) { r.Result.Detail = "another block" }},
+		{"running version", runningReport(6, "boot-b"), func(r Report) { r.Running.Version = "1.9.9" }},
+		{"running digest", runningReport(6, "boot-b"), func(r Report) { r.Running.Digest = digestB }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, tc.report.Validate())
+			a := mustApply(t, attemptIn(StateUpdating, 5), tc.report, VerdictApplied)
+			mustApply(t, a, tc.report.cloneForTest(), VerdictDuplicate)
+			changed := tc.report.cloneForTest()
+			tc.change(changed)
+			require.NoError(t, changed.Validate())
+			mustApply(t, a, changed, VerdictConflict)
+		})
+	}
+}
+
 func TestRegressionIsRejected(t *testing.T) {
 	a := attemptIn(StateVerified, 4)
 	mustApply(t, a, progressReport(StageDownloading, 5), VerdictRegression)
@@ -373,6 +396,9 @@ func TestTerminalIsTerminal(t *testing.T) {
 			same := a
 			same.LastStage = st
 			same.LastBootID = r.BootID
+			if st == StageFailed {
+				same.Failure = &Failure{Code: r.Result.Code, Detail: r.Result.Detail}
+			}
 			mustApply(t, same, r, VerdictDuplicate)
 			diff := a
 			diff.LastStage = StageReceived

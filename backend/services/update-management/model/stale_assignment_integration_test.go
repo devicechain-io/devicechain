@@ -55,6 +55,55 @@ func TestStaleWriterCannotSupersedeReplacementBetweenHistoryAndCurrentReadOnPost
 	requireRefusal(t, err, CodeDeviceReplaced)
 }
 
+func TestConcurrentDirectAssignmentsReturnTypedConflictOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	e.availableArtifact(t, "fw-1", "0.9.0", []byte("firmware one"))
+	api := e.replica()
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	artifact, err := api.ArtifactByToken(ctx, "fw-1")
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	held := db.Begin()
+	require.NoError(t, held.Error)
+	defer held.Rollback()
+	var pid int
+	require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	winner, err := api.assignInTx(ctx, held, "dev-0", artifact, DeviceFacts{Incarnation: 1})
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
+		done <- err
+	}()
+	// Only commit once the second writer has passed the current-row read and
+	// reached the unique index. Query server lock metadata, not tenant rows.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE ? = ANY(pg_blocking_pids(pid)) AND query ILIKE 'INSERT INTO %update_assignments%')`, pid).
+			Scan(&waiting).Error == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, held.Commit().Error)
+	select {
+	case err := <-done:
+		requireRefusal(t, err, CodeUpdateInProgress)
+	case <-ctx.Done():
+		t.Fatal("second assignment did not finish after the winner committed")
+	}
+	require.Empty(t, e.desired.sent)
+	var assignments []UpdateAssignment
+	require.NoError(t, db.Find(&assignments).Error)
+	require.Len(t, assignments, 1)
+	require.Equal(t, winner.Assignment.ID, assignments[0].ID)
+	require.False(t, assignments[0].SupersededAt.Valid)
+	var attempts []UpdateAttempt
+	require.NoError(t, db.Find(&attempts).Error)
+	require.Len(t, attempts, 1)
+	require.Equal(t, winner.Assignment.ID, attempts[0].AssignmentId)
+}
+
 func TestRolloutAdoptionWaitsForConcurrentSupersedeOnPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
 	a := e.replica()
