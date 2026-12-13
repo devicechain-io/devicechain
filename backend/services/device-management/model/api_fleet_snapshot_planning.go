@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -70,7 +71,13 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 		snapshotID == 0 || req.Token == "" || len(req.Token) > 128 || req.Name == "" || len(req.Name) > 128 || actor == "" || len(actor) > 320 {
 		return nil, fleetErr(FleetCodeInvalidRequest, "a request token, name, initiator, one snapshot and config.set are required")
 	}
-	safety, err := normalizeFleetSafety(req.Safety)
+	// Resolve once, before opening the reservation transaction. Never wait for
+	// user-management while holding either admission lock.
+	limits, err := api.FleetCeiling.Resolve(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	safety, err := normalizeFleetSafetyWithLimit(req.Safety, limits.AttemptsPerSecond)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +93,7 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 	if err != nil {
 		return nil, err
 	}
-	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest)
+	op, err := api.reserveFleetSnapshotPlan(ctx, req.Token, input, intentJSON, digest, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +133,7 @@ func fleetSnapshotPlanTenant(ctx context.Context) (string, error) {
 	return tenant, nil
 }
 
-func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, input fleetSnapshotPlanRequest, intent, digest string) (*FleetOperation, error) {
+func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, input fleetSnapshotPlanRequest, intent, digest string, limits governance.FleetCeilings) (*FleetOperation, error) {
 	var op FleetOperation
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
@@ -161,8 +168,8 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		if !snap.Complete() {
 			return fleetErr(FleetCodeSnapshotIncomplete, "the snapshot walk has not completed")
 		}
-		if snap.DeviceCount > fleetSnapshotPlanCap {
-			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", fleetSnapshotPlanCap)
+		if cap := min(fleetSnapshotPlanCap, limits.TargetsPerOperation); int(snap.DeviceCount) > cap {
+			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", cap)
 		}
 		if snap.DeviceCount <= 0 {
 			return fleetErr(FleetCodeInvalidRequest, "the snapshot must contain at least one member")
@@ -170,7 +177,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		if _, err := fleetSnapshotPlanMembers(tx, snap.ID, 0, snap.DeviceCount, fleetSnapshotPlanCap+1); err != nil {
 			return err
 		}
-		if err := api.fleetAdmit(ctx, tx, int(snap.DeviceCount)); err != nil {
+		if err := api.fleetAdmit(ctx, tx, int(snap.DeviceCount), &limits); err != nil {
 			return err
 		}
 		s := input.Safety

@@ -136,6 +136,14 @@ func TestFleetPGSnapshotPlanExpiryRace(t *testing.T) {
 	snapshotPlannerCheckExpiry(f, f6sResult, <-resume, baseline)
 }
 
+func TestFleetPGSnapshotAdmissionLastSlot(t *testing.T) {
+	checkSnapshotLastSlot(t, newSnapshotPlannerPG(t, 2, true))
+}
+
+func TestFleetPGSnapshotAdmissionAcrossSeal(t *testing.T) {
+	checkSnapshotAdmissionAcrossSeal(t, newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+1, true))
+}
+
 func TestFleetPGSnapshotPlanConcurrentReservation(t *testing.T) {
 	f := newSnapshotPlannerPG(t, fleetSnapshotPlanChunk+3, true)
 	n := f.snap.DeviceCount

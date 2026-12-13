@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -192,7 +193,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if err := api.fleetAdmit(ctx, tx, len(plan.Lines)); err != nil {
+		if err := api.fleetAdmit(ctx, tx, len(plan.Lines), nil); err != nil {
 			return err
 		}
 		if fleetServerAppliedKind(n.kind) {
@@ -254,28 +255,26 @@ func nullInt32(v *int64) sql.NullInt32 {
 // fleetAdmit counts the admission budgets inside step 1, under the tenant and instance locks.
 // A PLANNING header already counts its lines (its target count), so a created-then-abandoned
 // operation cannot be used to run past the retained-lines budget.
-func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
-	exceeded := func(quota string, format string, args ...any) error {
-		e := fleetErr(FleetCodeQuotaExceeded, format, args...)
-		if strings.HasPrefix(quota, "instance.") {
-			// What the instance as a whole holds is other tenants' business: say which limit, not how full.
-			e.Message = "the instance-wide limit " + strings.TrimPrefix(quota, "instance.") + " is reached; retry later"
-		}
-		e.Quota = quota
-		return e
-	}
+func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot *governance.FleetCeilings) error {
 	type scope struct {
-		name                                     string
-		db                                       *gorm.DB
-		unstarted, unposted, retained, hour, day int
+		name                 string
+		db                   *gorm.DB
+		unstarted, hour, day int
+		unposted, retained   int
+		evidence             int64
 	}
 	sysCtx := core.WithSystemContext(ctx)
 	scopes := []scope{
-		{"tenant", tx, ledger.TenantUnstartedOperations, ledger.TenantUnpostedLines, ledger.TenantRetainedLines, ledger.TenantCreatesPerHour, ledger.TenantCreatesPerDay},
+		{"tenant", tx, ledger.TenantUnstartedOperations, ledger.TenantCreatesPerHour, ledger.TenantCreatesPerDay, ledger.TenantUnpostedLines, ledger.TenantRetainedLines, 0},
 		// Instance counts select counts only, under a system context: no row of any tenant is read. They run
 		// on the SAME transaction as the tenant counts, so the connection that holds the admission locks
 		// never waits for a second one from the pool.
-		{"instance", tx.WithContext(sysCtx), ledger.InstanceUnstartedOperations, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, 0, 0},
+		{"instance", tx.WithContext(sysCtx), ledger.InstanceUnstartedOperations, 0, 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, fleetAdmissionBudgets.instanceEvidenceOpen},
+	}
+	if snapshot != nil {
+		scopes[0].unposted = snapshot.UnpostedLines
+		scopes[0].retained = snapshot.RetainedLines
+		scopes[0].evidence = int64(snapshot.EvidenceOpenLines)
 	}
 	for _, s := range scopes {
 		db := s.db
@@ -284,24 +283,19 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 			return err
 		}
 		if int(unstarted)+1 > s.unstarted {
-			return exceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
+			return fleetQuotaExceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
-		var usage struct{ Reserved, Unposted int64 }
-		reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
-		// One MVCC snapshot sees either the full reservation or the sealed lines,
-		// even when another transaction seals between admission's other queries.
-		if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
+		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained); err != nil {
 			return err
 		}
-		if held := int(usage.Unposted + usage.Reserved); held+lines > s.unposted {
-			return exceeded(s.name+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", s.name, held, s.unposted)
-		}
-		retained, err := fleetRetainedLines(db)
-		if err != nil {
-			return err
-		}
-		if int(retained)+lines > s.retained {
-			return exceeded(s.name+".retainedLines", "the %s already retains %d operation lines (limit %d)", s.name, retained, s.retained)
+		if snapshot != nil {
+			open, err := fleetSnapshotExposure(db, 0)
+			if err != nil {
+				return err
+			}
+			if open+int64(lines) > s.evidence {
+				return fleetQuotaExceeded(s.name+".evidenceOpenLines", "the tenant evidence-open line limit is reached; retry after evidence settles")
+			}
 		}
 		if s.hour > 0 {
 			now := time.Now()
@@ -315,10 +309,43 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 					return err
 				}
 				if int(created) >= w.limit {
-					return exceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
+					return fleetQuotaExceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func fleetQuotaExceeded(quota string, format string, args ...any) error {
+	e := fleetErr(FleetCodeQuotaExceeded, format, args...)
+	if strings.HasPrefix(quota, "instance.") {
+		// Instance usage belongs to other tenants. Reveal only the limit.
+		e.Message = "the instance-wide limit " + strings.TrimPrefix(quota, "instance.") + " is reached; retry later"
+	}
+	e.Quota = quota
+	return e
+}
+
+// A new reservation adds its entire target count. Start and resume add zero:
+// the sealed candidate is already in both counts.
+func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int) error {
+	var usage struct{ Reserved, Unposted int64 }
+	reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
+	// One MVCC snapshot sees either the full reservation or the sealed lines,
+	// even when another transaction seals between admission's other queries.
+	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
+		return err
+	}
+	if held := usage.Unposted + usage.Reserved; held+int64(added) > int64(unposted) {
+		return fleetQuotaExceeded(scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
+	}
+	held, err := fleetRetainedLines(db)
+	if err != nil {
+		return err
+	}
+	if held+int64(added) > int64(retained) {
+		return fleetQuotaExceeded(scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
 	}
 	return nil
 }
@@ -328,17 +355,12 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 //
 // 🔴 NOT A COUNT OF THE LINES TABLE. That count ran under the admission locks (the instance one
 // included) and read every retained line, up to the instance's whole budget, on every create. The
-// headers give the same number exactly. Create step two writes an operation's target_count lines in
-// the transaction that sets its plan digest and moves it out of PLANNING, and nothing else inserts
-// a line; retention deletes them, adding what it deleted to purged_line_count in the same
-// transaction, and stamps lines_purged_at once none is left. So a header with no lines_purged_at
-// holds target_count - purged_line_count lines when its plan digest is set, and has reserved
-// target_count while it is PLANNING. A PLANNING header abandoned and aborted never had its plan
-// digest set and holds nothing. A previous-release pod's purge does not add to purged_line_count,
-// which only overstates what is retained until that operation's purge completes.
+// headers give the same number. A staged prefix, even during abandoned-plan cleanup, is covered
+// by the full reservation until the header leaves PLANNING. Only sealed operations deduct
+// retention's committed purges. An older writer that omits the deduction can only overstate usage.
 func fleetRetainedLines(db *gorm.DB) (int64, error) {
 	var held struct{ N sql.NullInt64 }
-	err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count - purged_line_count), 0) AS n").
+	err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(CASE WHEN dispatch = 'PLANNING' THEN target_count ELSE target_count - purged_line_count END), 0) AS n").
 		Where("lines_purged_at IS NULL AND (dispatch = ? OR plan_digest <> '')", FleetDispatchPlanning).Scan(&held).Error
 	return held.N.Int64, err
 }
