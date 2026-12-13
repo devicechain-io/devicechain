@@ -250,7 +250,11 @@ func startCluster(tb testing.TB, size int, h clusterHooks, within time.Duration)
 			Port:       -1,
 			ServerName: fmt.Sprintf("n%d", i+1),
 			JetStream:  true,
-			StoreDir:   JetStreamStoreDir(tb),
+			// In memory where the machine allows: see JetStreamMemoryStoreDir for why a
+			// cluster's store must not wait on the disk, and JetStreamMaxStore for why its
+			// ceiling is a constant rather than 75% of whatever is free under it.
+			StoreDir:          JetStreamMemoryStoreDir(tb),
+			JetStreamMaxStore: JetStreamMaxStore,
 			Cluster: natsserver.ClusterOpts{
 				Name:      name,
 				Host:      "127.0.0.1",
