@@ -441,6 +441,11 @@ func CanonicalRequest(raw json.RawMessage) (json.RawMessage, string, error) {
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return nil, "", fmt.Errorf("%w: the request must be a JSON object", ErrInvalid)
 	}
+	// Canonical form collapses a repeated key to its last value, so a request approved from
+	// the stored bytes would differ from the one a reader of the submitted bytes saw.
+	if err := rejectDuplicateKeys(raw); err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	canonical, err := ledger.Canonical(json.RawMessage(raw))
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -507,4 +512,46 @@ func utc(t *time.Time) *time.Time {
 func isUniqueViolation(err error, constraint string) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == constraint
+}
+
+// rejectDuplicateKeys fails when any JSON object in raw repeats a key.
+func rejectDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				if seen[key] {
+					return fmt.Errorf("the request repeats the key %q", key)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return walk()
 }

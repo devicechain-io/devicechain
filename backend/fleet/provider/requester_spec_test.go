@@ -252,3 +252,21 @@ func TestRequesterRejectsUnverifiedInputs(t *testing.T) {
 		})
 	}
 }
+
+// The journal stores canonical bytes, which collapse a repeated key, so a repeat must be refused
+// before canonicalizing: approval would otherwise show a request the sender did not write.
+func TestRequesterRepeatedKeyIsRefusedByTheJournal(t *testing.T) {
+	f := newRequestFixture(t, "Upgrade")
+	raw := json.RawMessage(strings.Replace(string(f.op.Request), `"version"`, `"version":1,"version"`, 1))
+	_, _, err := opjournal.CanonicalRequest(raw)
+	require.ErrorIs(t, err, opjournal.ErrInvalid)
+}
+
+func TestRequestFieldsRejectsTrailingData(t *testing.T) {
+	var v int
+	require.NoError(t, requestFields(json.RawMessage(`{"a":1}`), map[string]any{"a": &v}))
+	for _, raw := range []string{`{"a":1}{}`, `{"a":1} 2`, `{"a":1}x`} {
+		err := requestFields(json.RawMessage(raw), map[string]any{"a": new(int)})
+		require.Error(t, err, raw)
+	}
+}
