@@ -226,8 +226,9 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	roles, err := s.iam.AssignableRolesByTokens(ctx, tenant, roleTokens)
-	if err != nil {
+	// Resolved here for its errors (an unknown role is refused before anything is locked);
+	// the insert uses the roles as read again under the lock.
+	if _, err := s.iam.AssignableRolesByTokens(ctx, tenant, roleTokens); err != nil {
 		return nil, err
 	}
 	// The invitation-password refusal is decided again, and the membership written, under the
@@ -250,7 +251,19 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 		if locked.PasswordFromInvitation {
 			return ErrInvitationPassword
 		}
-		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, roles, scope, true)
+		// The served caller's ceiling is judged here, on the roles as read in this transaction,
+		// whatever the resolver decided earlier: it skips the role check when it sees the
+		// membership already exists (the write's duplicate error answers that), and the
+		// membership can be removed before this insert, which would then grant roles nobody
+		// checked. See recheckAdminMembership.
+		granted, err := tx.AssignableRolesByTokens(ctx, tenant, roleTokens)
+		if err != nil {
+			return err
+		}
+		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, nil, granted); err != nil {
+			return err
+		}
+		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, granted, scope, true)
 		return err
 	})
 	if err != nil {
