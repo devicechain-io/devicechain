@@ -84,9 +84,19 @@ func relayBroker(t *testing.T, topology RelayTopology) nats.JetStreamContext {
 
 func relayBrokerWithConn(t *testing.T, topology RelayTopology) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
+	nc := relayBrokerConn(t)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	provisionRelayTestFeeds(t, js, topology, 1)
+	return nc, js
+}
+
+func relayBrokerConn(t *testing.T) *nats.Conn {
+	t.Helper()
 	s, err := server.NewServer(&server.Options{
-		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(),
-		MaxPayload: config.DefaultStreamMaxMsgSize + messaging.ProjectionHeaderRoom,
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: relayStoreDir(t),
+		JetStreamMaxStore: dctest.JetStreamMaxStore,
+		MaxPayload:        config.DefaultStreamMaxMsgSize + messaging.ProjectionHeaderRoom,
 	})
 	require.NoError(t, err)
 	go s.Start()
@@ -95,31 +105,79 @@ func relayBrokerWithConn(t *testing.T, topology RelayTopology) (*nats.Conn, nats
 	nc, err := nats.Connect(s.ClientURL())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	require.NoError(t, err)
-	provisionRelayTestFeeds(t, js, topology, 1)
-	return nc, js
+	return nc
+}
+
+// Apply the replay windows at creation. Updating live streams and consumers
+// would require extra file-store writes and, on R3, metadata proposals.
+type relayFeedSetup struct {
+	nats.JetStreamContext
+	topology RelayTopology
+}
+
+func (js relayFeedSetup) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	for _, bucket := range js.topology.Buckets {
+		if cfg.Name == bucket.Stream {
+			cfg.Duplicates = 100 * time.Millisecond
+			break
+		}
+	}
+	return js.JetStreamContext.AddStream(cfg, opts...)
+}
+
+func (js relayFeedSetup) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	for _, source := range js.topology.Sources {
+		if stream == source.Stream {
+			cfg.AckWait = 100 * time.Millisecond
+			break
+		}
+	}
+	return js.JetStreamContext.AddConsumer(stream, cfg, opts...)
 }
 
 func provisionRelayTestFeeds(t *testing.T, js nats.JetStreamContext, topology RelayTopology, replicas int) {
 	t.Helper()
+	// Without a deadline nats.go gives each admin request its own short
+	// timeout. Share one budget across the entire topology, including R3.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	for _, source := range topology.Sources {
-		_, err := js.AddStream(&nats.StreamConfig{Name: source.Stream, Subjects: []string{source.Filter}, Replicas: replicas, MaxAge: time.Hour})
+		_, err := js.AddStream(&nats.StreamConfig{
+			Name: source.Stream, Subjects: []string{source.Filter}, Replicas: replicas, MaxAge: time.Hour,
+		}, nats.Context(ctx))
 		require.NoError(t, err)
 	}
-	require.NoError(t, messaging.ProvisionProjectionFeeds(t.Context(), js, topology.Sources, topology.Buckets, 2<<20, replicas))
-	for _, source := range topology.Sources {
-		info, err := js.ConsumerInfo(source.Stream, source.Durable)
+	require.NoError(t, messaging.ProvisionProjectionFeeds(ctx, relayFeedSetup{js, topology}, topology.Sources, topology.Buckets, 2<<20, replicas))
+}
+
+func TestRelayFeedSetupUsesOneDeadline(t *testing.T) {
+	nc := relayBrokerConn(t)
+	// Any admin request without an explicit deadline inherits this unusable
+	// default. Exercise creation, not just verification of existing feeds.
+	js, err := nc.JetStream(nats.MaxWait(time.Nanosecond))
+	require.NoError(t, err)
+	topology := NewRelayTopology("fresh", nil)
+	provisionRelayTestFeeds(t, js, topology, 1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	source := topology.Sources[0]
+	consumer, err := js.ConsumerInfo(source.Stream, source.Durable, nats.Context(ctx))
+	require.NoError(t, err)
+	require.Equal(t, 100*time.Millisecond, consumer.Config.AckWait)
+	for _, bucket := range topology.Buckets {
+		info, err := js.StreamInfo(bucket.Stream, nats.Context(ctx))
 		require.NoError(t, err)
-		info.Config.AckWait = 100 * time.Millisecond
-		_, err = js.UpdateConsumer(source.Stream, &info.Config)
-		require.NoError(t, err)
+		require.Equal(t, 100*time.Millisecond, info.Config.Duplicates)
 	}
 }
 
 func relayClusterBroker(t *testing.T, topology RelayTopology) (nats.JetStreamContext, func(string)) {
 	t.Helper()
-	servers := dctest.StartJetStreamCluster(t, 3)
+	servers, _ := dctest.StartJetStreamClusterConfigured(t, 3, func(_ int, opts *server.Options) {
+		opts.StoreDir = relayStoreDir(t)
+		opts.JetStreamMaxStore = dctest.JetStreamMaxStore
+	})
 	var urls []string
 	for _, s := range servers {
 		urls = append(urls, s.ClientURL())
@@ -232,11 +290,6 @@ func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
 			}
 			require.NotEqual(t, hotBucket, coldBucket)
 			hotFeed, coldFeed := topology.Buckets[hotBucket], topology.Buckets[coldBucket]
-			info, err := js.StreamInfo(hotFeed.Stream)
-			require.NoError(t, err)
-			info.Config.Duplicates = 100 * time.Millisecond
-			_, err = js.UpdateStream(&info.Config)
-			require.NoError(t, err)
 			envelope, err := eventenvelope.Encode(eventenvelope.Header{Tenant: tenant, Kind: eventenvelope.KindResolved}, []eventenvelope.Event{
 				{Index: 0, Bytes: relayTestEvent(t, hot)},
 				{Index: 3, Bytes: relayTestEvent(t, "invalid.token")},
@@ -527,11 +580,6 @@ func TestRelayDoesNotReappendAfterBucketAckAndLostCheckpoint(t *testing.T) {
 	bucket, err := Bucket(tenant, device)
 	require.NoError(t, err)
 	feed := topology.Buckets[bucket]
-	info, err := js.StreamInfo(feed.Stream)
-	require.NoError(t, err)
-	info.Config.Duplicates = 100 * time.Millisecond
-	_, err = js.UpdateStream(&info.Config)
-	require.NoError(t, err)
 	_, err = js.Publish(relaySubject(source, tenant), relayTestEvent(t, device))
 	require.NoError(t, err)
 	journal := relayTestJournal{}
@@ -557,7 +605,7 @@ func TestRelayDoesNotReappendAfterBucketAckAndLostCheckpoint(t *testing.T) {
 	t.Cleanup(successor.Close)
 	require.NoError(t, successor.Step(t.Context(), 0))
 	require.EqualValues(t, 1, journal[source.Stream].window.Committed)
-	info, err = js.StreamInfo(feed.Stream)
+	info, err := js.StreamInfo(feed.Stream)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.State.LastSeq)
 }
