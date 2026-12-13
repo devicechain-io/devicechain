@@ -149,6 +149,8 @@ type Api struct {
 	// DelegatedAlarmAuthority supplies live membership and customer review terms from
 	// user-management under the caller's own token. A missing authority refuses proposals.
 	DelegatedAlarmAuthority DelegatedAlarmAuthority
+	// DelegatedAlarmReviewAuthority checks stored proposer evidence under the reviewer's bearer.
+	DelegatedAlarmReviewAuthority DelegatedAlarmReviewAuthority
 	// KillFeed is the liveness of the kill-event consumer that feeds the local actuation fence.
 	// Nil refuses every agent execution (fail closed).
 	KillFeed *KillFeed

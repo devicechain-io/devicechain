@@ -131,6 +131,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	               (created_at, expires_at, tenant_id, token, membership, customer, request_id, principal, session_id, digest, terms)
 	             VALUES (now(), now() + interval '15 minutes', ?, 'shared-proposal', 'shared-member',
 	                     'shared-customer', 'shared-request', ?, 'session', 'digest', '{}')`, tenant, tenant+"-proposer")
+	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_decisions
+	               (tenant_id, proposal_token, decision, actor, digest, decided_at, effect_ref)
+	             VALUES (?, 'shared-proposal', 'REJECTED', ?, 'digest', now(), '')`, tenant, tenant+"-reviewer")
 	mustExec(t, db, `INSERT INTO "device-management".effect_permits
 	               (tenant_id, tenant_epoch, effect_id, device_id, device_token, device_generation, request_hash,
 	                writer, point, state, owner, generation, evidence_kind, evidence_ref, created_at)
@@ -393,6 +396,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	// The v1.12 classifier also recognizes a character tenant_id on a new table.
 	// Keep counts directly sweepable while old user-management pods still serve purges.
 	var countTenantColumn, evidenceTenantColumn, delegatedTenantColumn string
+	var decisionTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
@@ -404,6 +408,9 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		if entry.Table.String() == "device-management.delegated_alarm_proposals" && entry.Class == tenantpurge.ClassDirect {
 			delegatedTenantColumn = entry.Column
 		}
+		if entry.Table.String() == "device-management.delegated_alarm_decisions" && entry.Class == tenantpurge.ClassDirect {
+			decisionTenantColumn = entry.Column
+		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
@@ -411,6 +418,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	require.Equal(t, "tenant_id", countTenantColumn)
 	require.Equal(t, "tenant_id", evidenceTenantColumn)
 	require.Equal(t, "tenant_id", delegatedTenantColumn)
+	require.Equal(t, "tenant_id", decisionTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would

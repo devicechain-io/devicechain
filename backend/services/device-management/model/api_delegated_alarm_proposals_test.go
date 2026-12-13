@@ -62,6 +62,7 @@ func newDelegatedAlarmRigOn(t *testing.T, db *gorm.DB) delegatedAlarmRig {
 	t.Helper()
 	require.NoError(t, db.AutoMigrate(&Alarm{}, &Device{}, &EntityRelationship{}, &EntityRelationshipType{}, &PendingAlarmEvent{}))
 	require.NoError(t, schema.NewDelegatedAlarmProposalsSchema().Migrate(db))
+	require.NoError(t, schema.NewDelegatedAlarmDecisionsSchema().Migrate(db))
 	require.NoError(t, schema.NewAgentProposalsSchema().Migrate(db))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, RegisterPositionWithholding(db))
