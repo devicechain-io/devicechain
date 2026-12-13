@@ -40,7 +40,11 @@ const (
 // EnsureMembershipType returns the reserved membership type (Tracked=false) for
 // the caller's tenant, creating it on first use.
 func (api *Api) EnsureMembershipType(ctx context.Context) (*EntityRelationshipType, error) {
-	return api.ensureReservedType(ctx, MembershipRelationshipType, "Member",
+	return ensureMembershipTypeOnDB(api.RDB.DB(ctx))
+}
+
+func ensureMembershipTypeOnDB(db *gorm.DB) (*EntityRelationshipType, error) {
+	return ensureReservedTypeOnDB(db, MembershipRelationshipType, "Member",
 		"Built-in group-membership relationship.", false)
 }
 
@@ -72,7 +76,12 @@ func (api *Api) ensureReservedTypeByToken(ctx context.Context, token string) (*E
 // safe under concurrent callers via an ON CONFLICT DO NOTHING insert + read-back.
 func (api *Api) ensureReservedType(ctx context.Context, token, name, description string,
 	tracked bool) (*EntityRelationshipType, error) {
-	if matches, err := api.EntityRelationshipTypesByToken(ctx, []string{token}); err != nil {
+	return ensureReservedTypeOnDB(api.RDB.DB(ctx), token, name, description, tracked)
+}
+
+func ensureReservedTypeOnDB(db *gorm.DB, token, name, description string, tracked bool) (*EntityRelationshipType, error) {
+	var matches []*EntityRelationshipType
+	if err := rdb.FindByKeys(db, &matches, "token", []string{token}); err != nil {
 		return nil, err
 	} else if len(matches) > 0 {
 		return matches[0], nil
@@ -86,15 +95,14 @@ func (api *Api) ensureReservedType(ctx context.Context, token, name, description
 		},
 		Tracked: tracked,
 	}
-	if err := api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(created).Error; err != nil {
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(created).Error; err != nil {
 		return nil, err
 	}
 	if created.ID != 0 {
 		return created, nil
 	}
 	// Lost the create race (token already existed) — read back the winner.
-	matches, err := api.EntityRelationshipTypesByToken(ctx, []string{token})
-	if err != nil {
+	if err := rdb.FindByKeys(db, &matches, "token", []string{token}); err != nil {
 		return nil, err
 	}
 	if len(matches) == 0 {
@@ -179,6 +187,9 @@ func (api *Api) CreateEntityRelationships(ctx context.Context,
 			resolved[i] = EntityRelationship{SourceType: request.SourceType, SourceId: sourceId,
 				TargetType: request.TargetType, TargetId: targetId, RelationshipTypeId: rt.ID}
 		}
+		if err := lockRelationshipGroupsForCreate(tx, resolved); err != nil {
+			return err
+		}
 		// Advance every head before any edge write, so missing heads also acquire their
 		// unique-index locks in key order. A later refusal rolls these advances back.
 		generations, err := advanceStaticMembershipHeadsTx(tx, newStaticMembershipClassifier(tx), resolved)
@@ -260,11 +271,26 @@ func (api *Api) RemoveEntityRelationships(ctx context.Context, tokens []string) 
 	var queued ownershipQueued
 	removed := false
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		sources, err := sourceDevicesOnTx(tx, "token in ?", tokens)
+		// Discover immutable endpoints without taking row locks. Pin the
+		// subsequent reads to those IDs so a reused token cannot switch
+		// groups under us while we wait.
+		var edges []EntityRelationship
+		if err := tx.Unscoped().Select("id", "source_type", "source_id", "target_type", "target_id").
+			Where("token IN ?", tokens).Find(&edges).Error; err != nil || len(edges) == 0 {
+			return err
+		}
+		if _, err := lockRelationshipGroups(tx, edges); err != nil {
+			return err
+		}
+		ids := make([]uint, len(edges))
+		for i := range edges {
+			ids[i] = edges[i].ID
+		}
+		sources, err := sourceDevicesOnTx(tx, "id IN ?", ids)
 		if err != nil {
 			return err
 		}
-		count, err := removeRelationshipsWithGenerationTx(tx, "token in ?", tokens)
+		count, err := removeRelationshipsWithGenerationTx(tx, "id IN ?", ids)
 		if err != nil || count == 0 {
 			return err
 		}

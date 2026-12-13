@@ -168,6 +168,13 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 				return err
 			}
 		}
+		// Fence even an empty group before the first edge scan. The tenant read
+		// below rechecks existence without moving the family or row lock up.
+		if etype == entity.TypeGroup {
+			if err := lockRelationshipGroup(tx, id); err != nil {
+				return err
+			}
+		}
 		// The deletion fact names the entity's own tenant (entityTenantOnTx), read before the
 		// row is gone.
 		tenant, err := entityTenantOnTx(tx, model, id)
@@ -838,29 +845,7 @@ func (api *Api) DeleteEntityRelationshipType(ctx context.Context, token string) 
 // the explicit "unassign" operation — an assignment is a relationship edge
 // (ADR-013), so removing the edge unassigns the source from the target.
 func (api *Api) RemoveEntityRelationship(ctx context.Context, token string) (bool, error) {
-	// Capture the source device before the edge is gone so its cached tracked set can
-	// be evicted (ADR-044 F2). Unlike a delete, the target entity survives here, so
-	// the reconciliation sweep will not repair a stale set — eviction is the only fix.
-	var queued ownershipQueued
-	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		sources, err := sourceDevicesOnTx(tx, "token = ?", token)
-		if err != nil {
-			return err
-		}
-		count, err := removeRelationshipsWithGenerationTx(tx, "token = ?", token)
-		if err != nil || count == 0 {
-			return err
-		}
-		deleted = true
-		queued, err = queueOwnershipOnTx(tx, sources)
-		return err
-	})
-	if err != nil || !deleted {
-		return false, err
-	}
-	api.evictRelationshipSources(ctx, queued)
-	return deleted, nil
+	return api.RemoveEntityRelationships(ctx, []string{token})
 }
 
 // --- Metrics & provisioning ----------------------------------------------------

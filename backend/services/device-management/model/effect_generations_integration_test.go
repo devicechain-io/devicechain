@@ -95,9 +95,8 @@ type membershipBatchLockRole struct{}
 
 // Both retained heads and missing heads contend when two callers add the same members.
 // Park the first batch after its first edge, then observe the second waiting in
-// PostgreSQL before releasing it. With request-order upserts (even with a SELECT
-// pre-lock of existing heads), the missing-head case owns the opposite head at
-// this point, so resuming the first creates a 40P01 cycle.
+// PostgreSQL before releasing it. The group fence now precedes even the first
+// head upsert, including when neither head exists.
 func TestIntegrationStaticMembershipOppositeBatchOrder(t *testing.T) {
 	t.Run("existing-heads", func(t *testing.T) {
 		testStaticMembershipOppositeBatchOrder(t, 7)
@@ -139,9 +138,9 @@ func testStaticMembershipOppositeBatchOrder(t *testing.T, initialGeneration int6
 	var workers sync.WaitGroup
 	resume := func() { releaseOnce.Do(func() { close(release) }) }
 	name := "test:membership-batch-order"
-	// Capture the second transaction's PID before its first head upsert.
-	beforeHead := func(tx *gorm.DB) {
-		if tx.Statement.Table != "static_membership_generations" ||
+	// Capture the second transaction's PID before it waits on the group.
+	beforeGroup := func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() != "SELECT pg_advisory_xact_lock($1)" ||
 			tx.Statement.Context.Value(membershipBatchLockRole{}) != "second" {
 			return
 		}
@@ -155,7 +154,7 @@ func testStaticMembershipOppositeBatchOrder(t *testing.T, initialGeneration int6
 			secondPID <- pid
 		})
 	}
-	require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register(name+"-pid", beforeHead))
+	require.NoError(t, api.RDB.Database.Callback().Raw().Before("gorm:raw").Register(name+"-pid", beforeGroup))
 	require.NoError(t, api.RDB.Database.Callback().Create().After("gorm:create").Register(name, func(tx *gorm.DB) {
 		if tx.Error != nil || tx.Statement.Table != "entity_relationships" ||
 			tx.Statement.Context.Value(membershipBatchLockRole{}) != "first" {
@@ -175,7 +174,7 @@ func testStaticMembershipOppositeBatchOrder(t *testing.T, initialGeneration int6
 		resume()
 		cancel()
 		workers.Wait()
-		_ = api.RDB.Database.Callback().Create().Remove(name + "-pid")
+		_ = api.RDB.Database.Callback().Raw().Remove(name + "-pid")
 		_ = api.RDB.Database.Callback().Create().Remove(name)
 	})
 	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
@@ -194,7 +193,7 @@ func testStaticMembershipOppositeBatchOrder(t *testing.T, initialGeneration int6
 			[]*EntityRelationshipCreateRequest{member("second-b", other.Token), member("second-a", first.Token)})
 		secondDone <- err
 	}()
-	attributeWaitPID(t, db, attributeAwait(t, secondPID), "transactionid")
+	attributeWaitPID(t, db, attributeAwait(t, secondPID), "advisory")
 	resume()
 	firstErr, secondErr := attributeAwait(t, firstDone), attributeAwait(t, secondDone)
 	require.NoError(t, firstErr, "first batch must succeed without 40P01")

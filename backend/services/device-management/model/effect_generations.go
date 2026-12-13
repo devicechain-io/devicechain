@@ -39,6 +39,15 @@ type StaticMembershipGeneration struct {
 	Generation int64  `gorm:"not null"`
 }
 
+// Read the retained head, including after the last physical edge is gone.
+// Find leaves a missing head at generation zero (pre-generation writers).
+func staticDeviceMembershipGeneration(tx *gorm.DB, groupID, deviceID uint) (int64, error) {
+	var head StaticMembershipGeneration
+	err := tx.Select("generation").Where("group_id = ? AND member_type = ? AND member_id = ?",
+		groupID, string(entity.TypeDevice), deviceID).Limit(1).Find(&head).Error
+	return head.Generation, err
+}
+
 // staticMembershipKey is the logical edge a head is kept for.
 type staticMembershipKey struct {
 	groupId    uint
