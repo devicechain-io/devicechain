@@ -50,7 +50,7 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 
 func (f snapshotPlannerFixture) plan(hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
 	// Each call is a fresh API instance with the same durable store.
-	return NewApi(f.api.RDB).planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", hooks)
+	return NewApi(f.api.RDB).planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", nil, hooks)
 }
 
 func (f snapshotPlannerFixture) op() *FleetOperation {
@@ -230,9 +230,9 @@ func snapshotPlannerVerification(f snapshotPlannerFixture, judge snapshotPlanner
 func snapshotPlannerRefusals(f snapshotPlannerFixture, judge snapshotPlannerJudge) {
 	oversized, err := f.plan(fleetSnapshotPlanHooks{})
 	foreign := core.WithTenant(f.ctx, "foreign")
-	_, foreignErr := f.api.planFleetSnapshot(foreign, f.snap.ID, f.req, "creator", fleetSnapshotPlanHooks{})
+	_, foreignErr := f.api.planFleetSnapshot(foreign, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
 	scoped := auth.WithClaims(f.ctx, &auth.Claims{ScopeAnchors: []string{"group:group"}})
-	_, scopedErr := f.api.planFleetSnapshot(scoped, f.snap.ID, f.req, "creator", fleetSnapshotPlanHooks{})
+	_, scopedErr := f.api.planFleetSnapshot(scoped, f.snap.ID, f.req, "creator", nil, fleetSnapshotPlanHooks{})
 	require.NoError(f.t, f.api.expireFleetTargetSnapshot(f.ctx, f.snap.ID))
 	_, expiredErr := f.plan(fleetSnapshotPlanHooks{})
 	foreignOp, errScope := f.api.fleetOperationByToken(foreign, f.req.Token)

@@ -17,7 +17,7 @@ POST_FENCE = """		if !fleetOperationDrivable(&op) || op.Dispatch != FleetDispatc
 			return abandon(FleetPostFenceRefused)
 		}"""
 PLANTS = {
-    "replay": ("Replay", PLANNER, "if op.RequestDigest != digest {", 'if op.RequestDigest == "" {'),
+    "replay": ("Replay", PLANNER, "if op.RequestDigest != digest || op.ContractVersion != input.contractVersion() {", 'if op.RequestDigest == "" {'),
     "checkpoint": ("AfterCommit", PLANNER, '"planning_cursor": after + count', '"planning_cursor": after'),
     "double-charge": ("AfterCommit", OPERATION, 'Where("operation_id NOT IN (?)", staged)',
                       'Where("operation_id NOT IN (?) OR true", staged)'),

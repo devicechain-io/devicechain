@@ -43,10 +43,15 @@ func fleetIsSnapshotPlan(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.TargetKind == fleetTargetKindSnapshot && op.SnapshotId.Valid
 }
 
-// Only the original kind can share protocol 1 with its config-only workers.
+// Snapshot discovery requires the complete feature set even for a one-key
+// patch without explicit waves. This does not grant permission to drive it.
 func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
+	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
 		KindDispatch: kind != FleetKindConfigSet,
-		Snapshot:     target == fleetTargetKindSnapshot,
+		Snapshot:     snapshot,
+		Counters:     snapshot,
+		Waves:        snapshot,
+		MultiKey:     snapshot,
 	})
 }

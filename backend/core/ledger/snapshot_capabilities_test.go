@@ -7,8 +7,8 @@ import "testing"
 
 func TestSnapshotPlanCapabilityFailsClosed(t *testing.T) {
 	known := SnapshotPlanCapabilities{
-		ContractVersion: 1, DriverProtocol: 2, SupportedKinds: []string{"config.set"},
-		MaxTargets: 256, MaxKeys: 1, MaxIntentBytes: 16384, StartActivated: true,
+		ContractVersion: 2, DriverProtocol: 2, SupportedKinds: []string{"config.set"},
+		MaxTargets: 256, MaxKeys: 16, MaxIntentBytes: 16384, StartActivated: true,
 	}
 	if !known.CanStart("config.set") {
 		t.Fatal("known response with explicit activation should be available")
@@ -21,14 +21,19 @@ func TestSnapshotPlanCapabilityFailsClosed(t *testing.T) {
 		change func(*SnapshotPlanCapabilities)
 	}{
 		{"absent fields", func(c *SnapshotPlanCapabilities) { *c = SnapshotPlanCapabilities{} }},
+		{"legacy review only", func(c *SnapshotPlanCapabilities) { c.ContractVersion, c.MaxKeys = 1, 1 }},
+		{"old contract", func(c *SnapshotPlanCapabilities) { c.ContractVersion = 1 }},
 		{"unknown contract", func(c *SnapshotPlanCapabilities) { c.ContractVersion++ }},
 		{"unknown protocol", func(c *SnapshotPlanCapabilities) { c.DriverProtocol++ }},
 		{"old protocol", func(c *SnapshotPlanCapabilities) { c.DriverProtocol = 1 }},
 		{"absent kind", func(c *SnapshotPlanCapabilities) { c.SupportedKinds = nil }},
 		{"dormant", func(c *SnapshotPlanCapabilities) { c.StartActivated = false }},
 		{"absent target ceiling", func(c *SnapshotPlanCapabilities) { c.MaxTargets = 0 }},
-		{"unknown key ceiling", func(c *SnapshotPlanCapabilities) { c.MaxKeys = 2 }},
+		{"absent key ceiling", func(c *SnapshotPlanCapabilities) { c.MaxKeys = 0 }},
+		{"legacy key ceiling", func(c *SnapshotPlanCapabilities) { c.MaxKeys = 1 }},
+		{"unknown key ceiling", func(c *SnapshotPlanCapabilities) { c.MaxKeys = 17 }},
 		{"absent byte ceiling", func(c *SnapshotPlanCapabilities) { c.MaxIntentBytes = 0 }},
+		{"excessive byte ceiling", func(c *SnapshotPlanCapabilities) { c.MaxIntentBytes++ }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := known

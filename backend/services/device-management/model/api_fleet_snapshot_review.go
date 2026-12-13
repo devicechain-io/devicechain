@@ -56,7 +56,7 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 			return err
 		}
 		if op.Dispatch != FleetDispatchReady || !fleetIsSnapshotPlan(&op) ||
-			op.ContractVersion != ledger.SnapshotPlanContractVersion || op.ContractDigest != expectedDigest ||
+			op.ContractDigest != expectedDigest ||
 			op.TargetCount <= 0 || op.TargetCount > fleetSnapshotPlanCap {
 			return errFleetSnapshotReviewChanged
 		}
@@ -72,6 +72,10 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 		}
 		if contract.Digest != expectedDigest || contract.ApprovedAt.Valid || contract.ActivatedAt.Valid ||
 			json.Unmarshal([]byte(contract.Body), &body) != nil {
+			return errFleetSnapshotReviewChanged
+		}
+		intent, err := body.normalizeIntent()
+		if err != nil || body.contractVersion() != op.ContractVersion || intent != op.Intent {
 			return errFleetSnapshotReviewChanged
 		}
 		canonical, err := ledger.Canonical(body)
@@ -98,8 +102,8 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 }
 
 func (b *fleetSnapshotReview) matchesOperation(op *FleetOperation, contract *FleetOperationContract, tenant string) bool {
-	intent, err := ledger.Canonical(b.Intent)
-	return err == nil && string(intent) == op.Intent && b.V == 2 && b.Tenant == tenant &&
+	requestDigest, err := ledger.Digest(b.fleetSnapshotPlanRequest)
+	return err == nil && requestDigest == op.RequestDigest && b.Tenant == tenant &&
 		b.OperationID == op.ID && b.Token == op.Token && b.SnapshotID == uint(op.SnapshotId.Int64) &&
 		b.Kind == FleetKindConfigSet && b.Kind == op.Kind && b.Name == op.Name && b.Actor == op.Initiator &&
 		b.PlanDigest == op.PlanDigest && b.Count == op.TargetCount && b.Refused == 0 &&
