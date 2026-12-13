@@ -92,10 +92,10 @@ type delegatedAlarmCaller struct {
 	claims                               *auth.Claims
 }
 
-// forTargets is set by preview and submit, which need every target visible: a caller without
+// forTargets is set by preview, submit and review, which need every target visible: a caller without
 // alarm:read is refused there before user-management is asked. Receipt reads leave it unset,
 // since a receipt stays listed with its targets withheld.
-func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, forTargets bool) (delegatedAlarmCaller, error) {
+func delegatedAlarmSession(ctx context.Context, customer string, grant auth.Authority, forTargets bool) (delegatedAlarmCaller, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	tenant, hasTenant := core.TenantFromContext(ctx)
 	scope, scoped := auth.ScopeFromContext(ctx)
@@ -111,7 +111,7 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, fo
 	}
 	// The explicit console grant comes first, before any remote lookup or ledger read.
 	// HasAuthority restricts it to the person's own session and does not honor "*".
-	if !claims.HasAuthority(auth.AlarmDelegatedAckPropose) {
+	if !claims.HasAuthority(grant) {
 		return delegatedAlarmCaller{}, auth.ErrForbidden
 	}
 	if forTargets {
@@ -121,6 +121,16 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, fo
 			}
 			return delegatedAlarmCaller{}, err
 		}
+	}
+	return delegatedAlarmCaller{
+		tenant: tenant, customer: customer, principal: claims.Username, session: string(claims.SessionID), claims: claims,
+	}, nil
+}
+
+func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, forTargets bool) (delegatedAlarmCaller, error) {
+	caller, err := delegatedAlarmSession(ctx, customer, auth.AlarmDelegatedAckPropose, forTargets)
+	if err != nil {
+		return delegatedAlarmCaller{}, err
 	}
 	if api.DelegatedAlarmAuthority == nil {
 		return delegatedAlarmCaller{}, actiongate.ErrPolicyUnavailable
@@ -140,10 +150,8 @@ func (api *Api) authorizeDelegatedAlarm(ctx context.Context, customer string, fo
 	review.Authorities = slices.Clone(review.Authorities)
 	slices.Sort(review.Authorities)
 	review.Authorities = slices.Compact(review.Authorities)
-	return delegatedAlarmCaller{
-		tenant: tenant, customer: customer, principal: claims.Username, session: string(claims.SessionID),
-		grant: grant, claims: claims,
-	}, nil
+	caller.grant = grant
+	return caller, nil
 }
 
 // PreviewDelegatedAlarmACK resolves every explicit target and computes the terms
@@ -182,11 +190,19 @@ func (api *Api) buildDelegatedAlarmPreview(ctx context.Context, caller delegated
 		Rationale: req.Rationale, Review: caller.grant.Review, TTLSeconds: caller.grant.TTLSeconds,
 		ProposalsPerHour: actiongate.LimitsFor(caller.grant.ProposalsPerHour).ActionsPerHour,
 	}
-	encoded, err := actiongate.Canonical(terms)
+	digest, err := terms.digest()
 	if err != nil {
 		return nil, err
 	}
-	return &DelegatedAlarmPreview{Terms: terms, Digest: actiongate.Digest(delegatedAlarmAckV1, encoded, nil)}, nil
+	return &DelegatedAlarmPreview{Terms: terms, Digest: digest}, nil
+}
+
+func (terms delegatedAlarmTerms) digest() (string, error) {
+	encoded, err := actiongate.Canonical(terms)
+	if err != nil {
+		return "", err
+	}
+	return actiongate.Digest(delegatedAlarmAckV1, encoded, nil), nil
 }
 
 func (api *Api) delegatedAlarmTargets(ctx context.Context, caller delegatedAlarmCaller, tokens []string, within *gorm.DB) ([]delegatedAlarmTarget, error) {
@@ -218,7 +234,7 @@ var delegatedAlarmVisibilityHook func()
 // still are.
 func (api *Api) visibleDelegatedAlarmTargets(ctx context.Context, caller delegatedAlarmCaller, tokens []string, within *gorm.DB) (map[string]delegatedAlarmTarget, error) {
 	visible := make(map[string]delegatedAlarmTarget, len(tokens))
-	// The propose grant and the customer anchor are not a licence to read alarms: a member
+	// The delegated grant and the customer anchor are not a licence to read alarms: a member
 	// who has lost alarm:read sees no target, here or through the ordinary alarm readers.
 	if _, err := auth.AuthorizeScoped(auth.WithClaims(ctx, caller.claims), auth.AlarmRead); err != nil {
 		if errors.Is(err, auth.ErrForbidden) {
