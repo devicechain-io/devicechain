@@ -18,38 +18,37 @@ import (
 
 var destroyClaimClients = ClaimClients
 
-// Record local intent even if the cluster is unreachable. A marker is
-// useful for recovery, but it never authorizes a deletion.
+// Try the lease before creating the marker. Even with exclusive creation, the
+// first writer could lose the lease and retract the winner's only safeguard.
+// Only definite contention skips the marker. An unreachable cluster still
+// leaves local intent and stops the destroy before any deletion.
 //
-// The second return takes back a marker THIS run wrote, for a destroy refused before its
-// first change: bootstrap and upgrade refuse while the marker stands, and a destroy that
-// only met another operator's lock (or a plan gone stale under it) removed nothing that a
-// re-run would need to resume. A marker an earlier, unfinished destroy left is never
-// taken back here: that teardown did start.
+// The second return lets a stale plan retract only a marker this run created.
 func beginDestroy(ctx context.Context, kubeContext, instance string) (*Claim, func(), error) {
 	retract := func() {}
-	if existed, err := DestroyInProgress(instance); err == nil && !existed {
+	var claim *Claim
+	ns, typed, err := destroyClaimClients(kubeContext)
+	if err != nil {
+		err = fmt.Errorf("could not reach the cluster to take the lock before destroying: %w", err)
+	} else {
+		claim, err = AcquireClaim(ctx, typed, ns, instance, kubeContext)
+		var held *ClaimHeldError
+		if errors.As(err, &held) {
+			return nil, retract, err
+		}
+	}
+
+	if err := writeDestroyMarker(instance); err == nil {
 		retract = func() {
 			if path, err := destroyMarkerPath(instance); err == nil {
 				_ = os.Remove(path)
 			}
 		}
-	}
-	if err := writeDestroyMarker(instance); err != nil {
-		retract = func() {}
+	} else if !errors.Is(err, os.ErrExist) {
 		fmt.Println(color.YellowString(
 			"warning: could not record on this machine that instance %q is being destroyed (%v);\n"+
 				"  continuing — but if this run dies part-way, nothing local will say a teardown started",
 			instance, err))
-	}
-	ns, typed, err := destroyClaimClients(kubeContext)
-	if err != nil {
-		return nil, retract, fmt.Errorf("could not reach the cluster to take the lock before destroying: %w", err)
-	}
-	claim, err := AcquireClaim(ctx, typed, ns, instance, kubeContext)
-	var held *ClaimHeldError
-	if errors.As(err, &held) {
-		retract()
 	}
 	return claim, retract, err
 }
