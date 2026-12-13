@@ -873,3 +873,32 @@ func TestBoundaryCountsEnforcementWithNoAuditStore(t *testing.T) {
 	j.RecordBoundaryAction(StageCommandDispatch, control.ActionContinue)
 	require.Equal(t, float64(1), testutil.ToFloat64(vec.WithLabelValues(string(StageCommandDispatch))))
 }
+
+// Evidence is judged against the row it would decide. The activation passed beside it can be
+// for another tenant and still be verified, so the gate must never see that tenant's stamp for
+// this tenant's row: a gate that opened would let one tenant's enforcement decide another's.
+func TestBoundaryDiscardsEvidenceFromAnotherTenant(t *testing.T) {
+	var seen []control.PolicyStamp
+	resolveActionAt = func(active control.Activation, evidence control.PolicyStamp, raw control.Decision,
+		at time.Time) control.Resolution {
+		seen = append(seen, evidence)
+		return control.ResolveActionAt(active, evidence, raw, at)
+	}
+	t.Cleanup(func() { resolveActionAt = control.ResolveActionAt })
+	var j *Journal
+	stamp := func(tenant string) control.PolicyStamp {
+		return control.PolicyStamp{Tenant: tenant, Epoch: 2, Revision: 7}
+	}
+	activeFor := func(tenant string) control.Activation {
+		return control.Activation{PolicyStamp: stamp(tenant), Mode: control.ModeEnforce, Verified: true}
+	}
+	row := Row{TenantId: "a", Stage: StageCommandEnqueue, Decision: control.UnknownDecision(control.ReasonTimeout)}
+
+	j.BoundaryFor(&row, activeFor("b"), stamp("b"))
+	require.Equal(t, []control.PolicyStamp{{}}, seen, "another tenant's evidence must reach the gate empty")
+	require.Empty(t, row.PolicyRevisionSource, "and must not be attributed to this row")
+
+	// Counterweight: the guard drops only a mismatch.
+	j.BoundaryFor(&row, activeFor("a"), stamp("a"))
+	require.Equal(t, stamp("a"), seen[1])
+}
