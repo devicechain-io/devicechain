@@ -5,6 +5,7 @@ package lpwan
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -28,7 +29,38 @@ func newDBPending(t *testing.T) *DBPending {
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
 	// Re-runnable: replaying the appended migration is a no-op.
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
 	return NewDBPending(&rdb.RdbManager{Database: db})
+}
+
+func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
+	r := newAckRig(t)
+	ctx := context.Background()
+	store := newDBPending(t)
+	r.f.pending = store
+	p := r.seed(t, func(p *Pending) { p.DeadlineAt = r.now.Add(time.Second) })
+	require.NoError(t, store.Add(ctx, p))
+	r.resp.fail = errors.New("broker down")
+	rep := report("ack", true)
+	rep.FCntDown = 0 // zero is also a valid frame counter
+	require.False(t, r.deliver(t, rep, 1).acked)
+	held, err := store.Lookup(ctx, p.Tenant, p.QueueItemID)
+	require.NoError(t, err)
+	require.True(t, held.DeadlineAt.After(r.now.Add(time.Hour)), "an old pod must not time out this row")
+
+	// A different replica sweeps after even the last expected redelivery.
+	other := newAckRig(t)
+	other.f.pending = store
+	other.now = r.now.Add(time.Hour)
+	other.f.Sweep(ctx)
+	require.Len(t, other.resp.envs, 1)
+	got := other.resp.envs[0]
+	require.True(t, got.Success)
+	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
+	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":0}`, *got.Payload)
+	_, err = store.Lookup(ctx, p.Tenant, p.QueueItemID)
+	require.ErrorIs(t, err, ErrNoPending)
 }
 
 func TestTheStoreRoundTripsAndIsolatesTenants(t *testing.T) {
@@ -66,7 +98,7 @@ func TestTheStoreRoundTripsAndIsolatesTenants(t *testing.T) {
 	require.True(t, got.TransmittedAt.Equal(first), "the first transmission report wins")
 
 	// A delete needs the lease: without it, or in the wrong tenant, nothing is removed.
-	tok, won, err := s.Claim(ctx, "acme", got.ID, now, time.Minute)
+	tok, won, err := s.Claim(ctx, got, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NoError(t, s.Delete(ctx, "other", got.ID, tok))
@@ -114,20 +146,20 @@ func TestClaimIsAtomicAndExpiresAndHidesTheRecordFromTheSweep(t *testing.T) {
 	p, err := s.Lookup(ctx, "acme", itemID)
 	require.NoError(t, err)
 
-	tok1, won, err := s.Claim(ctx, "acme", p.ID, now, time.Minute)
+	tok1, won, err := s.Claim(ctx, p, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
-	_, won, err = s.Claim(ctx, "acme", p.ID, now.Add(30*time.Second), time.Minute)
+	_, won, err = s.Claim(ctx, p, now.Add(30*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	require.False(t, won, "a second settler cannot take a held record")
 	due, err := s.Expired(ctx, now.Add(30*time.Second), 10)
 	require.NoError(t, err)
 	require.Empty(t, due, "a held record is not offered to the sweep")
 
-	_, won, err = s.Claim(ctx, "other", p.ID, now.Add(2*time.Minute), time.Minute)
+	_, won, err = s.Claim(ctx, &Pending{Tenant: "other", ID: p.ID}, now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	require.False(t, won, "another tenant cannot claim it")
-	tok2, won, err := s.Claim(ctx, "acme", p.ID, now.Add(2*time.Minute), time.Minute)
+	tok2, won, err := s.Claim(ctx, p, now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won, "an expired lease can be taken again")
 
@@ -150,7 +182,7 @@ func TestDeleteGoneRemovesALeasedRowOfThatTenantOnly(t *testing.T) {
 	}
 	got, err := s.Lookup(ctx, "acme", itemID)
 	require.NoError(t, err)
-	_, won, err := s.Claim(ctx, "acme", got.ID, now, time.Minute)
+	_, won, err := s.Claim(ctx, got, now, time.Minute, nil)
 	require.NoError(t, err)
 	require.True(t, won)
 

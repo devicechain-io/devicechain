@@ -282,12 +282,17 @@ func (s *roundTripPending) MarkTransmitted(_ context.Context, tenant string, id 
 	}
 	return nil
 }
-func (s *roundTripPending) Claim(_ context.Context, tenant string, id uint, now time.Time, lease time.Duration) (time.Time, bool, error) {
+func (s *roundTripPending) Claim(_ context.Context, p *lpwan.Pending, now time.Time, lease time.Duration, ack *int64) (time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.row == nil || s.row.Tenant != tenant || s.row.ID != id || s.lease.After(now) {
+	if s.row == nil || s.row.Tenant != p.Tenant || s.row.ID != p.ID || s.lease.After(now) {
 		return time.Time{}, false, nil
 	}
+	if ack != nil && s.row.AckFrameCounter == nil {
+		counter := *ack
+		s.row.AckFrameCounter = &counter
+	}
+	p.AckFrameCounter = s.row.AckFrameCounter
 	s.lease = now.Add(lease)
 	return s.lease, true, nil
 }
@@ -310,7 +315,7 @@ func (s *roundTripPending) DeleteGone(_ context.Context, tenant string, id uint)
 func (s *roundTripPending) Expired(_ context.Context, now time.Time, limit int) ([]lpwan.Pending, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.row != nil && limit > 0 && !s.row.DeadlineAt.After(now) && !s.lease.After(now) {
+	if s.row != nil && limit > 0 && (s.row.AckFrameCounter != nil || !s.row.DeadlineAt.After(now)) && !s.lease.After(now) {
 		return []lpwan.Pending{*s.row}, nil
 	}
 	return nil, nil

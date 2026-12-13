@@ -280,8 +280,18 @@ func (f *AckFeed) handle(ctx context.Context, msg messaging.Message) {
 	// Exactly one settler answers the command: a report and the deadline sweep both claim the
 	// record's lease first, so a late acknowledgement cannot be answered beside a timeout. A report
 	// that loses is left to redeliver; by then the record is gone and it is dropped as unmatched.
-	token, ok := f.claim(ctx, p)
+	var counter *int64
+	if rep.Kind == cmddownlink.DownlinkReportAck && rep.Acknowledged {
+		counter = &rep.FCntDown
+	}
+	token, ok := f.claim(ctx, p, counter)
 	if !ok {
+		return
+	}
+	if p.AckFrameCounter != nil {
+		if f.respondAcknowledged(ctx, p, token) {
+			ack(msg)
+		}
 		return
 	}
 	if rep.Kind == cmddownlink.DownlinkReportFailed {
@@ -298,7 +308,7 @@ func (f *AckFeed) handle(ctx context.Context, msg messaging.Message) {
 		}
 	}
 	env := cmddownlink.ResponseEnvelope{CommandToken: p.CommandToken, DispatchNonce: p.DispatchNonce}
-	result := AckAcknowledged
+	var result string
 	switch {
 	case rep.Kind == cmddownlink.DownlinkReportFailed && neverTransmitted(p, rep):
 		// A network server drop of a downlink it had not transmitted, named by the server itself and
@@ -318,10 +328,6 @@ func (f *AckFeed) handle(ctx context.Context, msg messaging.Message) {
 		env.Reach = cmddownlink.ReachUnanswered
 		env.Error = strPtr("the network server reported the downlink failed, and it cannot be shown that it was never transmitted; the device may have received it")
 		env.Payload = reasonPayload(ReasonFailedMaybeSent)
-	case rep.Acknowledged:
-		env.Success = true
-		body, _ := json.Marshal(map[string]any{"stage": "acknowledged", "queueItemId": p.QueueItemID, "fCntDown": rep.FCntDown})
-		env.Payload = strPtr(string(body))
 	default:
 		result = AckTimedOut
 		env.Reach = cmddownlink.ReachUnanswered
@@ -374,8 +380,8 @@ func neverTransmitted(p *Pending, rep cmddownlink.DownlinkReport) bool {
 }
 
 // claim takes the record's settle lease, counting why when it cannot.
-func (f *AckFeed) claim(ctx context.Context, p *Pending) (time.Time, bool) {
-	token, won, err := f.pending.Claim(ctx, p.Tenant, p.ID, f.opts.Now(), SettleLease)
+func (f *AckFeed) claim(ctx context.Context, p *Pending, counter *int64) (time.Time, bool) {
+	token, won, err := f.pending.Claim(ctx, p, f.opts.Now(), SettleLease, counter)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -416,6 +422,17 @@ func (f *AckFeed) recentlySettled(tenant, key string) bool {
 	defer f.settledMu.Unlock()
 	at, ok := f.settled[settledKey(tenant, key)]
 	return ok && f.opts.Now().Sub(at) <= recentSettledTTL
+}
+
+func (f *AckFeed) respondAcknowledged(ctx context.Context, p *Pending, token time.Time) bool {
+	body, _ := json.Marshal(map[string]any{"stage": "acknowledged", "queueItemId": p.QueueItemID, "fCntDown": *p.AckFrameCounter})
+	env := cmddownlink.ResponseEnvelope{CommandToken: p.CommandToken, DispatchNonce: p.DispatchNonce,
+		Success: true, Payload: strPtr(string(body))}
+	if !f.respond(ctx, p, env, token) {
+		return false
+	}
+	f.count(AckAcknowledged)
+	return true
 }
 
 // respond publishes the answer and removes the record, reporting whether the report is settled.
@@ -482,8 +499,8 @@ func (f *AckFeed) unmatched(msg messaging.Message, tenant string, rep cmddownlin
 	ack(msg)
 }
 
-// Sweep answers every pending downlink whose wait has run out as unanswered (TIMEOUT / UNKNOWN):
-// the network server never reported an outcome, so the platform cannot say the device did not act.
+// Sweep retries a recorded device acknowledgement. Only a downlink without
+// that evidence can expire as unanswered (TIMEOUT / UNKNOWN).
 // It is also what closes a command whose report was lost or whose record outlived a missed
 // deletion. Replicas may sweep together; the repeated answer is ignored by command-delivery.
 func (f *AckFeed) Sweep(ctx context.Context) {
@@ -513,8 +530,14 @@ func (f *AckFeed) Sweep(ctx context.Context) {
 			f.count(AckTenantGone)
 			continue
 		}
-		token, ok := f.claim(ctx, &p)
+		token, ok := f.claim(ctx, &p, nil)
 		if !ok {
+			continue
+		}
+		if p.AckFrameCounter != nil {
+			if !f.respondAcknowledged(ctx, &p, token) {
+				f.count(AckDeadlineFault)
+			}
 			continue
 		}
 		text := "the network server reported no outcome for the confirmed downlink in time; it may still be queued or may have been delivered"

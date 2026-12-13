@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-outbound-connectors/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Uses the migration-backed PostgreSQL harness (DC_IT_PGHOST / DC_IT_PGPORT).
@@ -145,4 +146,34 @@ func TestPublishFreezesTheDraftItCheckedOnPostgres(t *testing.T) {
 	var versions int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&ConnectorVersion{}).Count(&versions).Error)
 	require.Zero(t, versions, "a stale config must not be frozen into a version")
+}
+
+// A delete waits for a publisher holding the connector's row, then removes the version that
+// publisher committed: the parent goes first, so no snapshot outlives its connector.
+func TestDeleteWaitsForAPublisherAndLeavesNoOrphanOnPostgres(t *testing.T) {
+	api, ctx := pgConnectorApi(t)
+	c, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "c", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+
+	tx := api.RDB.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	var locked Connector
+	require.NoError(t, tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", c.ID).First(&locked).Error)
+	require.NoError(t, tx.Create(&ConnectorVersion{ConnectorID: c.ID, Version: 1, Type: c.Type, Config: c.Config}).Error)
+
+	type result struct {
+		deleted bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() { d, err := api.DeleteConnector(ctx, "c"); done <- result{d, err} }()
+	require.True(t, blocked(done), "the delete went ahead while a publisher held the connector")
+	require.NoError(t, tx.Commit().Error)
+	got := <-done
+	require.NoError(t, got.err)
+	require.True(t, got.deleted)
+
+	var versions int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&ConnectorVersion{}).Where("connector_id = ?", c.ID).Count(&versions).Error)
+	require.Zero(t, versions, "the version published while the delete waited must not be orphaned")
 }

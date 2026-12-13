@@ -37,7 +37,8 @@ var ErrInvalidConfig = errors.New("connector config must be a JSON object")
 // ErrConfigTooLarge is returned when a Config exceeds maxConfigBytes.
 var ErrConfigTooLarge = errors.New("connector config exceeds the maximum size")
 
-// ErrConflict is returned by UpdateConnector/PublishConnector when the caller passes
+// ErrConflict is returned by DeleteConnector if the token changed hands, and
+// by UpdateConnector/PublishConnector when the caller passes
 // the version it edited (expectedUpdatedAt) and the row has moved on since — a
 // concurrent edit (a second tab / another writer). The caller should reload and retry.
 //
@@ -520,11 +521,24 @@ func (api *Api) LatestPublishedConnector(ctx context.Context, token string) (*Co
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	conn := matches[0]
+	return api.LatestPublishedConnectorByID(ctx, matches[0].ID)
+}
 
+// ConnectorIDsAfter pages through immutable IDs for link discovery. A deletion
+// or rename on an earlier page cannot shift a later ID behind this cursor.
+func (api *Api) ConnectorIDsAfter(ctx context.Context, after uint) ([]uint, error) {
+	var ids []uint
+	err := api.RDB.DB(ctx).Model(&Connector{}).Where("id > ?", after).
+		Order("id ASC").Limit(rdb.MaxPageSize).Pluck("id", &ids).Error
+	return ids, err
+}
+
+// LatestPublishedConnectorByID keeps the snapshot lookup bound to the listed
+// connector even if its token has since changed hands.
+func (api *Api) LatestPublishedConnectorByID(ctx context.Context, id uint) (*ConnectorVersion, error) {
 	var version ConnectorVersion
-	err = api.RDB.DB(ctx).
-		Where("connector_id = ?", conn.ID).
+	err := api.RDB.DB(ctx).
+		Where("connector_id = ?", id).
 		Order("version DESC").First(&version).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotPublished
@@ -664,14 +678,18 @@ func (api *Api) DeleteConnector(ctx context.Context, token string) (bool, error)
 	}
 	connectorID := matches[0].ID
 
-	// Delete the versions and the connector atomically so a delete can't half-succeed
-	// and orphan rows. Hard deletes (Unscoped); the tenant-scope callback still confines
-	// both statements to the caller's tenant.
+	// Match both identity and token: a rename may have freed the token for reuse.
+	// Delete the parent first so we wait for any publisher holding its row lock
+	// before removing snapshots, including the one that publisher just committed.
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Unscoped().Where("connector_id = ?", connectorID).Delete(&ConnectorVersion{}).Error; err != nil {
-			return err
+		res := tx.Unscoped().Where("id = ? AND token = ?", connectorID, token).Delete(&Connector{})
+		if res.Error != nil {
+			return res.Error
 		}
-		return tx.Unscoped().Where("token = ?", token).Delete(&Connector{}).Error
+		if res.RowsAffected != 1 {
+			return ErrConflict
+		}
+		return tx.Unscoped().Where("connector_id = ?", connectorID).Delete(&ConnectorVersion{}).Error
 	})
 	if err != nil {
 		return false, err
