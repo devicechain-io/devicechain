@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-event-sources/processor"
 	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 )
 
 const documentResponse = `{"pullCommands":[],"acknowledgeCommandDelivery":"ACCEPTED","respondToPulledCommand":"ACCEPTED"}`
@@ -21,12 +23,16 @@ const documentResponse = `{"pullCommands":[],"acknowledgeCommandDelivery":"ACCEP
 // Run these contract tests with -count=1.
 type documentCall struct {
 	target string
+	tenant string
 	query  string
 	vars   map[string]any
 }
-type documentRecorder struct{ calls []documentCall }
+type documentRecorder struct {
+	calls     []documentCall
+	responses map[string]string
+}
 
-func (r *documentRecorder) Query(_ context.Context, target, _ string, query string, vars map[string]any, out any) error {
+func (r *documentRecorder) Query(_ context.Context, target, tenant, query string, vars map[string]any, out any) error {
 	// Serialize just as svcclient does: pointers and input objects become wire values.
 	body, err := json.Marshal(vars)
 	if err != nil {
@@ -36,9 +42,42 @@ func (r *documentRecorder) Query(_ context.Context, target, _ string, query stri
 	if err = json.Unmarshal(body, &wire); err != nil {
 		return err
 	}
-	r.calls = append(r.calls, documentCall{target, query, wire})
+	r.calls = append(r.calls, documentCall{target, tenant, query, wire})
+	if r.responses != nil {
+		return json.Unmarshal([]byte(r.responses[tenant]), out)
+	}
 	return json.Unmarshal([]byte(documentResponse), out)
 }
+
+func TestCommandSettlementPreservesTenantAndDevice(t *testing.T) {
+	r := &documentRecorder{responses: map[string]string{
+		"acme":   `{"acknowledgeCommandDelivery":"RECORDED","respondToPulledCommand":"NOT_ANSWERABLE"}`,
+		"globex": `{"acknowledgeCommandDelivery":"NOT_FOUND","respondToPulledCommand":"RECORDED"}`,
+	}}
+	b := New(r, "device-management", "command-delivery")
+	for _, tc := range []struct {
+		tenant        string
+		ack, response processor.PullAnswer
+	}{
+		{"acme", processor.AnswerRecorded, processor.AnswerNotAnswered},
+		{"globex", processor.AnswerNotFound, processor.AnswerRecorded},
+	} {
+		r.calls = nil
+		ack, err := b.Ack(t.Context(), tc.tenant, "d1", "c1")
+		require.NoError(t, err)
+		require.Equal(t, tc.ack, ack)
+		response, err := b.Respond(t.Context(), tc.tenant, "d1", "c1", true, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, tc.response, response)
+		require.Equal(t, []documentCall{
+			{"command-delivery", tc.tenant, ackMutation, map[string]any{"deviceToken": "d1", "token": "c1"}},
+			{"command-delivery", tc.tenant, respondMutation, map[string]any{
+				"deviceToken": "d1", "token": "c1", "success": true, "payload": nil, "error": nil,
+			}},
+		}, r.calls)
+	}
+}
+
 func validateDocuments(t *testing.T, calls []documentCall, floors map[string]int) {
 	t.Helper()
 	for target, floor := range floors {
