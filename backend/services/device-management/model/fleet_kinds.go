@@ -48,3 +48,12 @@ func init() {
 		}
 	}
 }
+
+// registerFleetMembershipPreview is startup-only. Leave it unwired until every
+// group deleter takes the membership fence and the served input is available.
+func registerFleetMembershipPreview() {
+	if err := ledger.Register(fleetKind(FleetKindGroupsMembership)); err != nil {
+		panic(err)
+	}
+	fleetDrivableSQL += " OR (kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+}

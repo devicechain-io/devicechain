@@ -95,6 +95,7 @@ type FleetOperationCreateRequest struct {
 	ConfigSet         *FleetConfigSetIntent
 	FacetsSet         *FleetFacetsSetIntent
 	DevicesSetEnabled *FleetDevicesSetEnabledIntent
+	GroupsMembership  *FleetGroupsMembershipIntent
 	DeviceTokens      []string
 	Safety            FleetSafetyRequest
 }
@@ -194,20 +195,28 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 	switch req.Kind {
 	case FleetKindConfigSet:
-		if req.ConfigSet == nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil {
+		if req.ConfigSet == nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "configSet is the only intent accepted for kind %s", req.Kind)
 		}
 		return normalizeConfigSet(req.ConfigSet)
 	case FleetKindFacetsSet:
-		if req.FacetsSet == nil || req.ConfigSet != nil || req.DevicesSetEnabled != nil {
+		if req.FacetsSet == nil || req.ConfigSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
 		}
 		return canonicalFleetFacetsSet(*req.FacetsSet)
 	case FleetKindDevicesSetEnabled:
-		if req.DevicesSetEnabled == nil || req.ConfigSet != nil || req.FacetsSet != nil {
+		if req.DevicesSetEnabled == nil || req.ConfigSet != nil || req.FacetsSet != nil || req.GroupsMembership != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "devicesSetEnabled is the only intent accepted for kind %s", req.Kind)
 		}
 		return *req.DevicesSetEnabled, nil
+	case FleetKindGroupsMembership:
+		if !ledger.Executable(req.Kind) {
+			return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
+		}
+		if req.GroupsMembership == nil || req.ConfigSet != nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "groupsMembership is the only intent accepted for kind %s", req.Kind)
+		}
+		return normalizeFleetGroupsMembership(*req.GroupsMembership)
 	default:
 		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
 	}
@@ -316,6 +325,12 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 }
 
 func (api *Api) planFleetAdmission(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
+	// A replay finishing PLANNING must not depend on the group still existing.
+	if intent, ok := n.intent.(FleetGroupsMembershipIntent); ok {
+		if err := validateFleetMembershipGroup(api.RDB.DB(ctx), intent.GroupToken); err != nil {
+			return nil, err
+		}
+	}
 	plan, err := api.planNormalized(ctx, n)
 	if err != nil {
 		return nil, err

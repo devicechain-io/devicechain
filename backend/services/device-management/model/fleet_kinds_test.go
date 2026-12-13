@@ -10,6 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Exercise the preview in the model test binary only. The service and GraphQL
+// tests pin the default build's registry independently.
+func init() {
+	registerFleetMembershipPreview()
+}
+
 // The registry, not a test override, makes config.set executable: create accepts it on a served build.
 func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 	require.True(t, ledger.Served)
@@ -20,7 +26,8 @@ func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 }
 
 func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
+	require.True(t, ledger.Executable(FleetKindGroupsMembership))
 	for _, kind := range FleetOperationKindAvailability([]string{FleetKindConfigSet, FleetKindFacetsSet, FleetKindGroupsMembership}) {
-		require.Equal(t, kind.Kind == FleetKindConfigSet || kind.Kind == FleetKindFacetsSet, kind.Available, kind.Kind)
+		require.Equal(t, kind.Kind != FleetKindDevicesSetEnabled, kind.Available, kind.Kind)
 	}
 }

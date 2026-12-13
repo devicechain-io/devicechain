@@ -30,7 +30,7 @@ import (
 //	 3  the tenant erasure fence and the activation check of the database guard
 //	 4  for facets, the declaration lock, then the device's attribute lock by TRY
 //	 5  re-read the line under the device lock: not PLANNED any more means another poster won
-//	 6  the target must still exist and the key must still be declared for this kind
+//	 6  revalidate the device and the kind's destination (under the group lock for membership)
 //	 7  the before-image, the write, the membership and configuration recompute (the primitive's own path)
 //	 8  the line is claimed LAST, by a conditional UPDATE; zero rows rolls the whole effect back
 //	 9  the lease must still be valid at commit
@@ -140,16 +140,17 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	defer cancel()
 
 	var (
-		result        FleetPostResult
-		decided       *fleetDecision
-		minted        *DeviceConfigurationRevision
-		change        membershipChange
-		devID         uint
-		factRequest   *EntityAttributeSetRequest
-		factRemoved   bool
-		factAt        time.Time
-		serverApplied bool
-		toggled       *Device
+		result         FleetPostResult
+		decided        *fleetDecision
+		minted         *DeviceConfigurationRevision
+		change         membershipChange
+		devID          uint
+		factRequest    *EntityAttributeSetRequest
+		factRemoved    bool
+		factAt         time.Time
+		serverApplied  bool
+		membershipPost bool
+		toggled        *Device
 		// effectStamp and effectKey are the origin and key of the attempt's effect, for the
 		// observation made once the line has committed.
 		effectStamp control.Stamp
@@ -184,6 +185,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		facetPost := op.Kind == FleetKindFacetsSet
 		enablePost := op.Kind == FleetKindDevicesSetEnabled
+		membershipPost = op.Kind == FleetKindGroupsMembership
 		// 3. The erasure fence, then the guard.
 		if api.ControlJournal != nil {
 			// Capture on the read that populates the transaction's fence memo.
@@ -232,7 +234,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		devID = uint(line.TargetId.Int64)
 		var read *attributeControlRead
-		if !enablePost {
+		if !enablePost && !membershipPost {
 			read = api.prefetchAttributeControl(postCtx, "device", string(AttributeScopeShared), devID)
 		}
 		got, err := fleetTryDeviceLock(postCtx, tx, devID)
@@ -264,6 +266,16 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
 				return errPostDecided
 			}
+			return err
+		}
+		if membershipPost {
+			result, err = postFleetMembershipOnTx(tx, &op, &line, devID, lease)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				// K_dev protects the device we just read. The group disappeared or became ineligible.
+				decided = &fleetDecision{FleetPostingRefused, FleetLineGroupUnavailable, fleetGroupUnavailableDetail}
+				return errPostDecided
+			}
+			serverApplied = err == nil && result.Outcome == FleetPosted
 			return err
 		}
 		if enablePost {
@@ -440,6 +452,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if serverApplied {
 			// The kind's terminal verdict committed with the effect and its line claim.
 			bulkMetrics.settle(string(ledger.SettlementServerApplied), "", 1)
+		}
+		if membershipPost {
+			return result, nil
 		}
 		if toggled != nil {
 			if err := api.evictAndDrainDevice(ctx, toggled, toggled.IsDisabled()); err != nil {
