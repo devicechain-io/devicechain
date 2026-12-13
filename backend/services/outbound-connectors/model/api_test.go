@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -121,6 +122,76 @@ func TestConnectorCrud(t *testing.T) {
 	found, err = api.ConnectorsByToken(ctx, []string{"pager"})
 	require.NoError(t, err)
 	assert.Len(t, found, 0)
+}
+
+func TestDeleteConnectorAfterConcurrentChange(t *testing.T) {
+	for _, change := range []string{"delete", "rename", "delete and reuse"} {
+		t.Run(change, func(t *testing.T) {
+			api := newTestApi(t)
+			ctx := core.WithTenant(context.Background(), "acme")
+			req := &ConnectorCreateRequest{Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig}
+			_, err := api.CreateConnector(ctx, req)
+			require.NoError(t, err)
+			_, err = api.CreateConnector(core.WithTenant(ctx, "other"), req)
+			require.NoError(t, err)
+
+			// Let a second writer commit after the first resolved the token.
+			fired := false
+			require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:change", func(tx *gorm.DB) {
+				if fired || tx.Statement.Table != "connectors" {
+					return
+				}
+				fired = true
+				if change == "rename" {
+					_, err := api.RenameConnector(ctx, "pager", "renamed")
+					require.NoError(t, err)
+					return
+				}
+				deleted, err := api.DeleteConnector(ctx, "pager")
+				require.NoError(t, err)
+				require.True(t, deleted)
+				if change == "delete and reuse" {
+					_, err := api.CreateConnector(ctx, req)
+					require.NoError(t, err)
+				}
+			}))
+			deleted, err := api.DeleteConnector(ctx, "pager")
+			require.True(t, fired)
+			require.False(t, deleted)
+			if change == "delete" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrConflict)
+			}
+		})
+	}
+}
+
+func TestDeleteConnectorRetriesRolledBackDeadlock(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+	_, err = api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+	require.NoError(t, err)
+	// A v1.16 delete can hold the versions while waiting for our parent.
+	// Abort after the parent DELETE so retrying only the failed statement cannot work.
+	attempts := 0
+	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:deadlock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connector_versions" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(&pgconn.PgError{Code: "40P01"})
+			}
+		}
+	}))
+	deleted, err := api.DeleteConnector(ctx, "pager")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.Equal(t, 2, attempts)
+	found, err := api.ConnectorsByToken(ctx, []string{"pager"})
+	require.NoError(t, err)
+	require.Empty(t, found)
 }
 
 func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {

@@ -93,6 +93,13 @@ func TestClaimRecordsTheFirstAcknowledgementOnPostgres(t *testing.T) {
 	require.True(t, won)
 	require.NotNil(t, again.AckFrameCounter)
 	require.EqualValues(t, 0, *again.AckFrameCounter, "the first recorded acknowledgement is kept")
+
+	swept := &Pending{Tenant: tenant, ID: p.ID}
+	token, won, err := s.Claim(ctx, swept, later.Add(time.Minute), time.Minute, nil)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.Equal(t, &first, swept.AckFrameCounter, "a sweep without its own counter reads the stored acknowledgement")
+	require.NoError(t, s.Delete(ctx, tenant, p.ID, token))
 }
 
 func ptr64(v int64) *int64 { return &v }

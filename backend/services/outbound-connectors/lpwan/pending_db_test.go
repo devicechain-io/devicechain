@@ -6,6 +6,7 @@ package lpwan
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,29 @@ func newDBPending(t *testing.T) *DBPending {
 	require.NoError(t, schema.NewLpwanPendingAcksDeviceRefSchema().Migrate(db))
 	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
 	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
+	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
 	return NewDBPending(&rdb.RdbManager{Database: db})
+}
+
+func TestSweepUsesIndexedRanges(t *testing.T) {
+	s := newDBPending(t)
+	db := s.rdb.Database
+	// Explain the statements actually executed by Expired. An ordered scan of
+	// the whole deadline index still visits every future row on a quiet sweep.
+	var plans []string
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:explain", func(tx *gorm.DB) {
+		var steps []struct{ Detail string }
+		require.NoError(t, db.Raw("EXPLAIN QUERY PLAN "+tx.Statement.SQL.String(), tx.Statement.Vars...).Scan(&steps).Error)
+		for _, step := range steps {
+			plans = append(plans, step.Detail)
+		}
+	}))
+	_, err := s.Expired(context.Background(), time.Now(), 100)
+	require.NoError(t, err)
+	plan := strings.Join(plans, "\n")
+	require.Contains(t, plan, "SEARCH lpwan_pending_acks USING INDEX idx_lpwan_pending_acks_deadline_at (deadline_at<?)")
+	require.Contains(t, plan, "USING INDEX idx_lpwan_pending_acks_retry")
 }
 
 func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
@@ -53,10 +76,18 @@ func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
 	other := newAckRig(t)
 	other.f.pending = store
 	other.now = r.now.Add(time.Hour)
+	// More timeouts than one batch, even in another tenant, must not
+	// displace a device's answer. Fill only the spare slot, oldest first.
+	other.f.opts.SweepBatch = 2
+	for i, item := range []string{"oldest", "middle", "newest"} {
+		require.NoError(t, store.Add(ctx, Pending{Tenant: "other", QueueItemID: item, CommandToken: item,
+			DeadlineAt: r.now.Add(time.Duration(i) * time.Minute)}))
+	}
 	other.f.Sweep(ctx)
-	require.Len(t, other.resp.envs, 1)
+	require.Len(t, other.resp.envs, 2)
 	got := other.resp.envs[0]
 	require.True(t, got.Success)
+	require.Equal(t, "oldest", other.resp.envs[1].CommandToken)
 	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
 	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":0}`, *got.Payload)
 	_, err = store.Lookup(ctx, p.Tenant, p.QueueItemID)

@@ -202,7 +202,7 @@ func (s *DBPending) DeleteGone(ctx context.Context, tenant string, id uint) erro
 	return s.db(ctx, tenant).Where("id = ?", id).Delete(&LpwanPendingAck{}).Error
 }
 
-// Expired implements PendingStore. It is the one cross-tenant read: the sweep answers every
+// Expired implements PendingStore. It is the one cross-tenant operation: the sweep answers every
 // tenant's overdue downlinks, so it runs under the system context and answers each in its own.
 //
 // 🔴 THE SYSTEM CONTEXT IS THE ONE BYPASS OF TENANT ISOLATION IN THIS STORE, and it covers exactly this
@@ -211,12 +211,22 @@ func (s *DBPending) DeleteGone(ctx context.Context, tenant string, id uint) erro
 // through a context built with core.WithTenant from that row's own tenant, so the predicate and the
 // fail-closed check apply to each of those statements. It is declared in the isolation guard.
 func (s *DBPending) Expired(ctx context.Context, now time.Time, limit int) ([]Pending, error) {
+	// Keep the two index ranges separate. Acknowledgements have a far-future
+	// deadline for old pods, but must not queue behind overdue timeouts.
+	available := s.rdb.DB(core.WithSystemContext(ctx)).
+		Where("settling_until IS NULL OR settling_until <= ?", now.UTC()).Session(&gorm.Session{})
 	var rows []LpwanPendingAck
-	err := s.rdb.DB(core.WithSystemContext(ctx)).
-		Where("(deadline_at <= ? OR ack_frame_counter IS NOT NULL) AND (settling_until IS NULL OR settling_until <= ?)", now.UTC(), now.UTC()).
-		Order("deadline_at ASC").Limit(limit).Find(&rows).Error
-	if err != nil {
+	if err := available.Where("ack_frame_counter IS NOT NULL").
+		Order("settling_until ASC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
+	}
+	if remaining := limit - len(rows); remaining > 0 {
+		var overdue []LpwanPendingAck
+		if err := available.Where("deadline_at <= ? AND ack_frame_counter IS NULL", now.UTC()).
+			Order("deadline_at ASC").Limit(remaining).Find(&overdue).Error; err != nil {
+			return nil, err
+		}
+		rows = append(rows, overdue...)
 	}
 	out := make([]Pending, len(rows))
 	for i, r := range rows {
