@@ -12,6 +12,19 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// FleetMembershipPreviewEnabled is a process opt-in, outside the shared
+// configuration document so older pods can still parse it during rollout.
+func FleetMembershipPreviewEnabled(getenv func(string) string) (bool, error) {
+	switch getenv("DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED") {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED must be true or false")
+	}
+}
+
 // Device authentication policy applied to inbound events (transport security,
 // ADR-014).
 const (

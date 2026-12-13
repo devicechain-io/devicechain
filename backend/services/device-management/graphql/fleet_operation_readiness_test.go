@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 )
@@ -92,7 +93,11 @@ func TestFleetOperationReadinessCountsOrphansOnce(t *testing.T) {
 // executableKinds answers what the caller can run now: the build's kinds only while the guard is
 // ENFORCED and the tenant's orphan count reads zero.
 func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
+	preview := membershipPreviewProcess(t)
 	kinds := []string{model.FleetKindConfigSet, model.FleetKindDevicesSetEnabled, model.FleetKindFacetsSet}
+	if preview {
+		kinds = append(kinds, model.FleetKindGroupsMembership)
+	}
 	for _, tc := range []struct {
 		name        string
 		enforcement string
@@ -109,13 +114,19 @@ func TestReadinessExecutableKindsFollowActivation(t *testing.T) {
 		{"unreadable", "UNREADABLE", 0, nil, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			registered := kinds
+			registered := ledger.ExecutableKinds()
 			if tc.name == "membership missing" {
 				registered = []string{model.FleetKindConfigSet}
 			}
 			r := &FleetOperationReadinessResolver{enforcement: tc.enforcement, executableKinds: registered,
 				orphans: func() (int64, error) { return tc.orphans, tc.err }}
 			require.Equal(t, tc.want, r.ExecutableKinds())
+			for _, kind := range r.KindAvailability() {
+				if kind.Kind() == model.FleetKindGroupsMembership {
+					require.EqualValues(t, 2, kind.RequiredDriverProtocol())
+					require.Equal(t, preview && tc.name == "activated", kind.Available())
+				}
+			}
 		})
 	}
 }

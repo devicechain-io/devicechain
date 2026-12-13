@@ -447,7 +447,8 @@ func (api *Api) FleetReportCaptureComplete(ctx context.Context, op *FleetOperati
 	if op.TenantId != tenant {
 		return false, gorm.ErrRecordNotFound
 	}
-	if fleetServerAppliedKind(op.Kind) {
+	// A Preview-off replica can still read a membership change posted by a peer.
+	if op.Kind == FleetKindGroupsMembership || fleetServerAppliedKind(op.Kind) {
 		return false, nil
 	}
 	db := api.RDB.DB(ctx)

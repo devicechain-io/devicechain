@@ -68,6 +68,11 @@ type FleetDevicesSetEnabledInput struct {
 	Enabled bool
 }
 
+type FleetGroupsMembershipInput struct {
+	GroupToken string
+	Action     string
+}
+
 type FleetOperationCreateSafetyInput struct {
 	MaxPostsPerSecond     *int32
 	FailureThreshold      *int32
@@ -82,6 +87,7 @@ type FleetOperationCreateRequestInput struct {
 	ConfigSet         *FleetConfigSetInput
 	FacetsSet         *FleetFacetsSetInput
 	DevicesSetEnabled *FleetDevicesSetEnabledInput
+	GroupsMembership  *FleetGroupsMembershipInput
 	DeviceTokens      []string
 	Safety            *FleetOperationCreateSafetyInput
 }
@@ -103,6 +109,9 @@ func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreate
 	}
 	if in.DevicesSetEnabled != nil {
 		req.DevicesSetEnabled = &model.FleetDevicesSetEnabledIntent{Enabled: in.DevicesSetEnabled.Enabled}
+	}
+	if in.GroupsMembership != nil {
+		req.GroupsMembership = &model.FleetGroupsMembershipIntent{GroupToken: in.GroupsMembership.GroupToken, Action: in.GroupsMembership.Action}
 	}
 	if in.Safety != nil {
 		req.Safety = model.FleetSafetyRequest{MaxPostsPerSecond: in.Safety.MaxPostsPerSecond, FailureThreshold: in.Safety.FailureThreshold,
@@ -581,6 +590,8 @@ func (r *FleetEvidenceCapabilityResolver) BrokerFailClosed() bool { return r.bro
 func (r *FleetEvidenceCapabilityResolver) ReportLog() bool        { return r.reportLog }
 func (r *FleetEvidenceCapabilityResolver) Note() string {
 	switch r.kind {
+	case model.FleetKindGroupsMembership:
+		return "The platform records the committed static group membership change as SERVER_APPLIED. This verdict requires no device report."
 	case model.FleetKindDevicesSetEnabled:
 		return "The platform records the committed device enabled-state change as SERVER_APPLIED. This verdict requires no device report."
 	case model.FleetKindFacetsSet:

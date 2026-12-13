@@ -1314,6 +1314,9 @@ func wireRulesCeilingResolver(peers *svcclient.Peers) {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	if err := model.ConfigureFleetMembershipPreview(os.Getenv); err != nil {
+		return err
+	}
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	// Parse configuration.
 	err := parseConfiguration()
