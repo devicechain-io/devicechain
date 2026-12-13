@@ -1,9 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package stepapproval is the approval rule for one provider-console executor step: the request to
-// run one InstanceOperation action against one instance. It builds the step's approval terms on
-// core/approval and evaluates them with the fleet manager's effective settings.
+// Package stepapproval is the approval rule for one provider-console step against one instance.
+// It builds the step's terms on core/approval and evaluates them with the fleet manager's
+// effective settings.
 //
 // The rule, in the terms core/approval enforces:
 //
@@ -34,7 +34,7 @@ import (
 // Area is the area that owns executor-step approvals.
 const Area = "fleet-manager"
 
-// Action is the InstanceOperation action a step runs.
+// Action names a journal step. Having an approval rule does not imply executor support.
 type Action string
 
 const (
@@ -84,7 +84,7 @@ func (a Action) RequiredAuthority() (string, bool) {
 	return authority, true
 }
 
-// effectKind is the approved effect kind for the action, for example "instance.upgrade".
+// effectKind is the approved effect kind for the action, for example "instance.Upgrade".
 func (a Action) effectKind() string { return "instance." + string(a) }
 
 // Step is one executor step awaiting approval.
@@ -100,8 +100,7 @@ type Step struct {
 	Action    Action
 	// Instance names the target instance, by its UID-bearing reference.
 	Instance string
-	// PlanDigest is the digest of the reviewed plan the step executes; ShownDigest is the digest of
-	// what approvers were shown.
+	// PlanDigest is the journal's canonical request digest. ShownDigest covers what approvers saw.
 	PlanDigest  string
 	ShownDigest string
 	// Requester is the sign-in name of the person who requested the step.
