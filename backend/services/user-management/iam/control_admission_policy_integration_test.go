@@ -83,4 +83,36 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Equal(t, "b", events[0].TenantId)
 	require.EqualValues(t, 1, events[0].Epoch)
+
+	// An instance default is appended without locking any tenant row. A prepare that overlaps an
+	// uncommitted first default must wait for it and then see the effective revision it moved,
+	// not prepare the revision that default is about to supersede.
+	tenant, err := s.TenantByToken(ctx, "b")
+	require.NoError(t, err)
+	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: "b", Revision: 1},
+		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "fixture"}
+	_, err = s.advanceActivation(ctx, req)
+	require.NoError(t, err, "counterweight: the retry is accepted before the default moves")
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Create(&ControlAdmissionPolicyRevision{TenantId: "", Revision: 1,
+		Requested: control.ModeShadow, Actor: "operator", Reason: "first default"}).Error)
+	prepared := make(chan error, 1)
+	go func() {
+		_, err := s.advanceActivation(ctx, req)
+		prepared <- err
+	}()
+	select {
+	case err := <-prepared:
+		t.Fatalf("the prepare did not wait for the instance default writer: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	require.NoError(t, writer.Commit().Error)
+	select {
+	case err := <-prepared:
+		require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prepare never resumed after the instance default committed")
+	}
 }

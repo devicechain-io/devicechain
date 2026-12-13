@@ -18,6 +18,10 @@ type guardCatalog struct {
 	PreparedPresent, PreparedCorrect                                     bool
 }
 
+// controlActivationStages is the owning store's prepared-stamp table. It sits beside the policy
+// projection rather than in it, so the previous release's whole-row policy read keeps its shape.
+const controlActivationStages = "control_activation_stages"
+
 func readGuard(tx *gorm.DB, guard GuardContract) (string, error) {
 	var row guardCatalog
 	err := tx.Raw(`
@@ -40,9 +44,9 @@ WITH scope AS (
   SELECT * FROM pg_catalog.pg_attribute
   WHERE attrelid = (SELECT oid FROM policy_table) AND attname = 'activation_epoch' AND NOT attisdropped
 ), prepared AS (
-  SELECT * FROM pg_catalog.pg_attribute
-  WHERE attrelid = (SELECT oid FROM policy_table) AND attname IN ('prepared_epoch', 'prepared_revision')
-    AND NOT attisdropped
+  SELECT a.* FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+  WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ?
+    AND a.attname IN ('prepared_epoch', 'prepared_revision') AND NOT a.attisdropped
 ), stamps AS (
   SELECT a.* FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
   WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ?
@@ -60,11 +64,12 @@ SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
   EXISTS (SELECT 1 FROM epoch) AS epoch_present,
   EXISTS (SELECT 1 FROM epoch WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) AS epoch_correct,
   (SELECT count(*) FROM prepared) = 2 AS prepared_present,
-  (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) = 2
+  (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND attnotnull AND NOT atthasdef) = 2
     AS prepared_correct,
   (SELECT count(*) FROM stamps) = 2 AS stamps_present,
   (SELECT count(*) FROM stamps WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) = 2 AS stamps_correct
-`, guard.Schema, guard.Table, guard.Trigger, "control_admission_policies", "command_control_verdicts",
+`, guard.Schema, guard.Table, guard.Trigger, "control_admission_policies", controlActivationStages,
+		"command_control_verdicts",
 		guard.TriggerType, guard.Function, guard.Source).Scan(&row).Error
 	if err != nil {
 		return "", err

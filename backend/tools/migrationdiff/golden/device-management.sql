@@ -137,6 +137,8 @@ ALTER TABLE ONLY "device-management".automation_reviews ALTER COLUMN id SET DEFA
 ALTER TABLE ONLY "device-management".command_definitions
  ADD CONSTRAINT command_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".command_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".command_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_activation_stages
+ ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "device-management".control_admission_policies
@@ -1837,6 +1839,12 @@ CREATE TABLE "device-management".command_definitions (
  impact character varying(16),
  encoder jsonb
 );
+CREATE TABLE "device-management".control_activation_stages (
+ tenant_id character varying(128) NOT NULL,
+ prepared_epoch bigint NOT NULL,
+ prepared_revision bigint NOT NULL,
+ CONSTRAINT control_prepared_stamp CHECK (((prepared_epoch > 0) AND (prepared_revision > 0)))
+);
 CREATE TABLE "device-management".control_admission_journal (
  tenant_id character varying(128) NOT NULL,
  stage character varying(32) NOT NULL,
@@ -1873,13 +1881,10 @@ CREATE TABLE "device-management".control_admission_policies (
  revision bigint NOT NULL,
  synced_at timestamp with time zone,
  activation_epoch bigint,
- prepared_epoch bigint,
- prepared_revision bigint,
  CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
  CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
- CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL)),
- CONSTRAINT control_prepared_stamp CHECK ((((prepared_epoch IS NULL) AND (prepared_revision IS NULL)) OR ((prepared_epoch IS NOT NULL) AND (prepared_revision IS NOT NULL) AND (prepared_epoch > 0) AND (prepared_revision > 0))))
+ CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
 );
 CREATE TABLE "device-management".control_claim_events (
  id bigint NOT NULL,

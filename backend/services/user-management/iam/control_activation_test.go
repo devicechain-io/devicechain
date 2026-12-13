@@ -204,3 +204,36 @@ BEGIN SELECT RAISE(ABORT, 'injected failure'); END`).Error)
 	require.True(t, p.DeviceAck)
 	require.False(t, p.CommandAck)
 }
+
+// A tenant that never wrote an override inherits the instance default at its implicit tenant
+// revision zero. The effective revision the admin plane publishes for it is the instance's, and
+// the coordinator prepares exactly that one; an effective revision of zero names no written
+// policy at all and stays refused.
+func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	db := s.sys(ctx)
+	require.NoError(t, db.AutoMigrate(&ControlAdmissionPolicyRevision{}))
+	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
+	tenant := Tenant{Token: "acme", Enabled: true}
+	require.NoError(t, db.Create(&tenant).Error)
+	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: tenant.Token},
+		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "inherit"}
+	_, err := s.advanceActivation(ctx, req)
+	require.ErrorIs(t, err, errActivationFenced, "no policy has been written yet")
+	_, err = s.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "default")
+	require.NoError(t, err)
+	policy, err := s.ControlAdmissionPolicy(ctx, tenant.Token)
+	require.NoError(t, err)
+	require.Zero(t, policy.Revision, "the tenant inherits")
+	req.Revision = policy.Revision + policy.InstanceRevision
+	require.EqualValues(t, 1, req.Revision)
+	p, err := s.advanceActivation(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, control.PolicyStamp{Tenant: tenant.Token, Epoch: 1, Revision: 1}, p.PolicyStamp)
+	require.True(t, p.fenced())
+	bad := req
+	bad.Revision++
+	_, err = s.advanceActivation(ctx, bad)
+	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+}

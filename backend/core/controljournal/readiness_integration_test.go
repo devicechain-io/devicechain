@@ -52,8 +52,8 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		require.NoError(t, conn.AutoMigrate(&Policy{}))
 		for _, ddl := range []string{
 			"ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint",
-			"ALTER TABLE control_admission_policies ADD COLUMN prepared_epoch bigint, ADD COLUMN prepared_revision bigint",
 			"ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL)",
+			"CREATE TABLE control_activation_stages (tenant_id varchar(128) PRIMARY KEY, prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL)",
 			"CREATE TABLE guarded_effect (tenant_id varchar(128) NOT NULL)",
 			"CREATE FUNCTION require_guard() RETURNS trigger LANGUAGE plpgsql AS $$" + source + "$$",
 			"CREATE TRIGGER guard_effect BEFORE UPDATE ON guarded_effect FOR EACH ROW EXECUTE FUNCTION require_guard()",
@@ -72,6 +72,31 @@ func TestReadReadinessUsesReadOnlyTransaction(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, GuardDormant, evidence.Guard)
 		require.Equal(t, "on", readOnly)
+
+		// The prepared-stamp verdict comes from the real catalog: each departure from the
+		// owning migration's table is named, and the correct table reads dormant again. Each
+		// read uses a fresh journal, since one journal spaces its evidence reads apart.
+		guardOf := func() string {
+			t.Helper()
+			fresh := &Journal{db: &rdb.RdbManager{Database: conn}}
+			evidence, err := fresh.ReadReadiness(ctx, "acme", guard, func(*gorm.DB, time.Time, *ReadinessEvidence) error { return nil })
+			require.NoError(t, err)
+			return evidence.Guard
+		}
+		for _, tc := range []struct{ name, want, ddl string }{
+			{"no stage table", GuardMissing, ""},
+			{"missing revision", GuardMissing, "prepared_epoch bigint NOT NULL"},
+			{"integer epoch", GuardIncorrect, "prepared_epoch integer NOT NULL, prepared_revision bigint NOT NULL"},
+			{"nullable revision", GuardIncorrect, "prepared_epoch bigint NOT NULL, prepared_revision bigint"},
+			{"defaulted epoch", GuardIncorrect, "prepared_epoch bigint NOT NULL DEFAULT 1, prepared_revision bigint NOT NULL"},
+			{"owning shape", GuardDormant, "prepared_epoch bigint NOT NULL, prepared_revision bigint NOT NULL"},
+		} {
+			require.NoError(t, conn.Exec("DROP TABLE IF EXISTS "+controlActivationStages).Error)
+			if tc.ddl != "" {
+				require.NoError(t, conn.Exec("CREATE TABLE "+controlActivationStages+" (tenant_id varchar(128) PRIMARY KEY, "+tc.ddl+")").Error)
+			}
+			require.Equal(t, tc.want, guardOf(), tc.name)
+		}
 		return nil
 	}))
 }

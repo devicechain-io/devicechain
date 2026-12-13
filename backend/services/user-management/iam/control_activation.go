@@ -98,7 +98,9 @@ func (s *Store) advanceActivation(ctx context.Context, req activationRequest) (a
 		if _, err := control.ResolveV112Mode(policy.Requested, instance.Requested); err != nil {
 			return err
 		}
-		if policy.Revision <= 0 || instance.Revision < 0 || policy.Revision > math.MaxInt64-instance.Revision ||
+		// A tenant that never wrote an override inherits at its implicit revision zero; only
+		// the combined effective revision, checked positive above, must name a written policy.
+		if policy.Revision < 0 || instance.Revision < 0 || policy.Revision > math.MaxInt64-instance.Revision ||
 			policy.Revision+instance.Revision != req.Revision {
 			return ErrControlAdmissionPolicyRevision
 		}
