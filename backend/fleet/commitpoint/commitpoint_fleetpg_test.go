@@ -859,7 +859,7 @@ func TestFleetPGCommitDatabaseGuards(t *testing.T) {
 	expectDecision(t, g.commit(t), approval.Admit, "")
 	refusedSQL(t, g.db, "not permitted", `UPDATE provider_instance_operation_dispatches SET record = '{}'`)
 	refusedSQL(t, g.db, "not permitted", `DELETE FROM provider_instance_operation_dispatches`)
-	refusedSQL(t, g.db, "not permitted", `TRUNCATE provider_instance_operation_dispatches`)
+	refusedSQL(t, g.db, "not permitted", `TRUNCATE provider_instance_operation_dispatches CASCADE`)
 	refusedSQL(t, g.db, "not REQUESTED", `INSERT INTO provider_instance_operation_approvals (operation_id, terms_digest,
 		approver_issuer, approver_subject, approver_incarnation, approver_sid, at) VALUES (?, ?, 'i', 's', 'n', 'd', now())`,
 		g.op.ID, g.digest)

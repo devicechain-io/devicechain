@@ -1,0 +1,551 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/executor"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/devicechain-io/dc-fleet/commitpoint"
+	"github.com/devicechain-io/dc-fleet/opjournal"
+)
+
+type memoryDelivery struct {
+	mu       sync.Mutex
+	op       opjournal.Operation
+	dispatch commitpoint.Dispatch
+	target   InventoryRecord
+	d        delivery
+	events   []opjournal.Change
+	saveErr  error
+	// deletingAtReserve is the instance's flag as the reservation sees it under the
+	// instance lock, which can differ from target (the unlocked eligibility read).
+	deletingAtReserve bool
+}
+
+func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operation, commitpoint.Dispatch, delivery, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.op, m.dispatch, m.d, nil
+}
+
+func (m *memoryDelivery) Get(context.Context, string, string) (InventoryRecord, error) {
+	return m.target, nil
+}
+
+func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *delivery, change *opjournal.Change) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	if m.op.State != opjournal.StateDispatched || m.d.Revision != d.Revision {
+		return opjournal.ErrStale
+	}
+	if change != nil {
+		if change.From != m.op.State || change.Operation != op.ID || change.Project != op.Project {
+			return errors.New("bad transition")
+		}
+		m.events = append(m.events, *change)
+		m.op.State = change.To
+	}
+	d.Revision++
+	m.d = *d
+	return nil
+}
+
+func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
+	m.mu.Lock()
+	deleting := m.deletingAtReserve
+	m.mu.Unlock()
+	if deleting {
+		return ErrStaleBinding
+	}
+	return m.save(ctx, op, d, nil)
+}
+
+var operations = schema.GroupResource{Group: "core.devicechain.io", Resource: "instanceoperations"}
+
+// The API stores a private copy. Only the fake executor advances status.
+type scriptedAPI struct {
+	mu             sync.Mutex
+	enrollment     *api.ExecutorEnrollment
+	instance       *api.Instance
+	object         *api.InstanceOperation
+	creates, reads int
+	moving         bool
+	readErr        error
+	createErr      error
+	loseResponse   bool
+	getErr         error
+}
+
+func (s *scriptedAPI) Get(_ context.Context, key client.ObjectKey, dst client.Object, _ ...client.GetOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads++
+	if s.readErr != nil {
+		return s.readErr
+	}
+	if key.Namespace != "" {
+		return errors.New("namespaced read")
+	}
+	switch out := dst.(type) {
+	case *api.ExecutorEnrollment:
+		if key.Name != "cluster" {
+			return errors.New("wrong enrollment")
+		}
+		s.enrollment.DeepCopyInto(out)
+		if s.moving {
+			s.enrollment.ResourceVersion += "1"
+		}
+	case *api.Instance:
+		if s.instance == nil || key.Name != s.instance.Name {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "instances"}, key.Name)
+		}
+		s.instance.DeepCopyInto(out)
+	case *api.InstanceOperation:
+		if s.getErr != nil {
+			return s.getErr
+		}
+		if s.object == nil || key.Name != s.object.Name {
+			return apierrors.NewNotFound(operations, key.Name)
+		}
+		s.object.DeepCopyInto(out)
+	default:
+		return errors.New("unexpected resource")
+	}
+	return nil
+}
+
+func (s *scriptedAPI) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.creates++
+	in := obj.(*api.InstanceOperation)
+	if s.createErr != nil {
+		return s.createErr
+	}
+	if s.object != nil {
+		return apierrors.NewAlreadyExists(operations, in.Name)
+	}
+	s.object = in.DeepCopy()
+	s.object.UID, s.object.Generation = "operation-uid", 1
+	if s.loseResponse {
+		return apierrors.NewTimeoutError("lost response", 1)
+	}
+	s.object.DeepCopyInto(in)
+	return nil
+}
+
+func (s *scriptedAPI) decide(registry executor.Registry) {
+	v := executor.Decide(executor.DecideInput{
+		Enrollment: s.enrollment, Verification: executor.Verification{Ready: true},
+		Instance: s.instance, Operation: s.object.DeepCopy(), Registry: registry,
+	})
+	if v.Write {
+		s.object.Status = api.InstanceOperationStatus{
+			Phase: v.Phase, Reason: v.Reason, InputDigest: v.InputDigest,
+			ObservedGeneration: s.object.Generation, ExecutorProtocolVersion: executor.CompiledProtocolVersion,
+		}
+	}
+}
+
+type deliveryFixture struct {
+	*memoryDelivery
+	kube *scriptedAPI
+	now  time.Time
+}
+
+func newDelivery(t *testing.T, action string) *deliveryFixture {
+	t.Helper()
+	f := newRequestFixture(t, action)
+	f.op.State = opjournal.StateDispatched
+	f.enrollment.ResourceVersion = "11"
+	f.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.OperationAction(action)}
+	if f.instance != nil {
+		f.instance.Generation = f.target.Generation
+		f.instance.Status.ObservedGeneration = f.target.Generation
+		f.instance.Status.Conditions = f.target.Status.Conditions
+	}
+	at := f.op.CreatedAt
+	record, err := json.Marshal(map[string]any{
+		"operation":     f.op.ID,
+		"project":       f.op.Project,
+		"cluster":       f.op.Cluster,
+		"instance":      f.op.Instance,
+		"action":        action,
+		"requestDigest": f.op.RequestDigest,
+		"dispatchedAt":  at,
+		"approvers":     []any{map[string]string{"subject": "bob"}},
+		"termsDigest":   "sha256:" + strings.Repeat("1", 64),
+	})
+	require.NoError(t, err)
+	dispatch := commitpoint.Dispatch{Operation: f.op.ID, DispatchedAt: at}
+	dispatch.Record, dispatch.RecordDigest, err = opjournal.CanonicalRequest(record)
+	require.NoError(t, err)
+	return &deliveryFixture{
+		memoryDelivery: &memoryDelivery{op: f.op, target: f.target, dispatch: dispatch},
+		kube:           &scriptedAPI{enrollment: f.enrollment, instance: f.instance},
+		now:            at,
+	}
+}
+
+func (f *deliveryFixture) reconcile(ctx context.Context) error {
+	// A fresh requester on every call, sharing only durable and cluster state.
+	r := requester{store: f.memoryDelivery, api: f.kube, cluster: "cluster-1", maxAge: time.Minute, now: func() time.Time { return f.now }}
+	return r.Reconcile(ctx, "project-a", "op-1")
+}
+
+func TestDeliveryRequiresCommittedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*deliveryFixture)
+	}{
+		{"requested", func(f *deliveryFixture) { f.op.State = opjournal.StateRequested }},
+		{"approved", func(f *deliveryFixture) { f.op.State = opjournal.StateApproved }},
+		{"wrong project", func(f *deliveryFixture) { f.op.Project = "other" }},
+		{"wrong cluster", func(f *deliveryFixture) { f.op.Cluster = "other" }},
+		{"wrong dispatch", func(f *deliveryFixture) { f.dispatch.Operation = "other" }},
+		{"request digest", func(f *deliveryFixture) { f.op.Request = json.RawMessage(bootstrapRequest) }},
+		{"record digest", func(f *deliveryFixture) { f.dispatch.RecordDigest = "wrong" }},
+		{"checkpoint", func(f *deliveryFixture) { f.d = delivery{Revision: 1, DispatchDigest: "wrong"} }},
+		{"clock", func(f *deliveryFixture) { f.now = f.now.Add(-time.Second) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDelivery(t, "Upgrade")
+			tc.edit(f)
+			require.Error(t, f.reconcile(t.Context()))
+			require.Zero(t, f.kube.reads)
+			require.Zero(t, f.kube.creates)
+		})
+	}
+	for _, field := range []string{"operation", "project", "cluster", "instance", "action", "requestDigest", "dispatchedAt"} {
+		t.Run(field, func(t *testing.T) {
+			f := newDelivery(t, "Upgrade")
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(f.dispatch.Record, &record))
+			record[field] = "other"
+			raw, err := json.Marshal(record)
+			require.NoError(t, err)
+			f.dispatch.Record, f.dispatch.RecordDigest, err = opjournal.CanonicalRequest(raw)
+			require.NoError(t, err)
+			require.Error(t, f.reconcile(t.Context()))
+			require.Zero(t, f.kube.reads)
+			require.Zero(t, f.kube.creates)
+		})
+	}
+}
+
+func TestDeliveryPreflight(t *testing.T) {
+	require.Empty(t, executor.ExecutableActions())
+	for _, tc := range []struct {
+		name string
+		edit func(*deliveryFixture)
+	}{
+		{"disconnected", func(f *deliveryFixture) { f.target.Connected = false }},
+		{"unregistered", func(f *deliveryFixture) { f.target.EnrollmentVerified = false }},
+		{"observe only", func(f *deliveryFixture) { f.target.Adopted = true }},
+		{"deleting", func(f *deliveryFixture) { f.target.Deleting = true }},
+		{"expired", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Minute) }},
+		{"moving", func(f *deliveryFixture) { f.kube.moving = true }},
+		{"replaced", func(f *deliveryFixture) { f.kube.enrollment.UID = "other" }},
+		{"not enrolled", func(f *deliveryFixture) { f.kube.enrollment.Generation++ }},
+		{"incarnation", func(f *deliveryFixture) { f.kube.instance.UID = "new" }},
+		{"terminating", func(f *deliveryFixture) { f.kube.instance.DeletionTimestamp = &metav1.Time{} }},
+		{"generation", func(f *deliveryFixture) { f.target.Generation++ }},
+		{"not ready", func(f *deliveryFixture) { f.kube.instance.Status.ObservedGeneration-- }},
+		{"wrong action", func(f *deliveryFixture) {
+			f.kube.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionBootstrap}
+		}},
+		{"empty registry", func(f *deliveryFixture) {
+			f.kube.enrollment.Status.Capability.ExecutableActions = executor.ExecutableActions()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDelivery(t, "Upgrade")
+			tc.edit(f)
+			require.Error(t, f.reconcile(t.Context()))
+			require.Zero(t, f.kube.creates)
+			require.False(t, f.d.Attempted)
+			require.Empty(t, f.events)
+		})
+	}
+	f := newDelivery(t, "Bootstrap")
+	f.kube.instance = newRequestFixture(t, "Upgrade").instance
+	require.Error(t, f.reconcile(t.Context()))
+	require.Zero(t, f.kube.creates)
+}
+
+func TestDeliveryLostResponseAndVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		phase  api.OperationPhase
+		want   opjournal.State
+		reason string
+	}{
+		{"Bootstrap", api.OperationSucceeded, opjournal.StateSucceeded, "Ready"},
+		{"Upgrade", api.OperationFailed, opjournal.StateFailed, "RolloutFailed"},
+		{"Upgrade", api.OperationRefused, opjournal.StateFailed, "NotExecutableInThisBuild"},
+	} {
+		t.Run(string(tc.phase), func(t *testing.T) {
+			ctx := t.Context()
+			f := newDelivery(t, tc.action)
+			f.kube.loseResponse = true
+			require.NoError(t, f.reconcile(ctx))
+			require.Equal(t, "operation-uid", f.d.ObservedUID)
+			require.Equal(t, f.dispatch.RecordDigest, f.d.DispatchDigest)
+			obj := f.kube.object
+			require.Equal(t, "dcop-op-1", obj.Name)
+			require.Empty(t, obj.Namespace)
+			require.Empty(t, obj.Status)
+			obj.Status.Phase = api.OperationPending
+			require.NoError(t, f.reconcile(ctx))
+			if tc.phase == api.OperationRefused {
+				f.kube.decide(nil)
+			} else {
+				f.kube.decide(executor.Registry{obj.Spec.Action: nil})
+				require.Equal(t, api.OperationRunning, obj.Status.Phase)
+				require.NoError(t, f.reconcile(ctx))
+				obj.Status.Phase, obj.Status.Reason = tc.phase, tc.reason
+				if tc.action == "Bootstrap" {
+					f.kube.instance = newRequestFixture(t, "Upgrade").instance
+				}
+			}
+			require.Empty(t, f.events)
+			require.NoError(t, f.reconcile(ctx))
+			require.ErrorIs(t, f.reconcile(ctx), opjournal.ErrStale)
+			require.Len(t, f.events, 1)
+			require.Equal(t, tc.want, f.op.State)
+			require.Equal(t, tc.reason, f.events[0].Reason)
+			require.Contains(t, string(f.events[0].Detail), string(tc.phase))
+			require.Equal(t, 1, f.kube.creates)
+		})
+	}
+}
+
+func TestDeliveryReplicas(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	for range 2 {
+		results := make(chan error, 8)
+		for range cap(results) {
+			go func() { results <- f.reconcile(t.Context()) }()
+		}
+		for range cap(results) {
+			if err := <-results; err != nil {
+				require.ErrorIs(t, err, opjournal.ErrStale)
+			}
+		}
+		require.Equal(t, 1, f.kube.creates)
+		f.kube.decide(nil)
+	}
+	require.Len(t, f.events, 1)
+	require.Equal(t, opjournal.StateFailed, f.op.State)
+}
+
+func TestDeliveryAdoptsOnlyExactOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*api.InstanceOperation)
+	}{
+		{"already exists", nil},
+		{"conflict", nil},
+		{"dispatch", func(obj *api.InstanceOperation) { delete(obj.Annotations, dispatchAnnotation) }},
+		{"binding", func(obj *api.InstanceOperation) { obj.Spec.EnrollmentUID = "other" }},
+		{"nested spec", func(obj *api.InstanceOperation) { obj.Spec.Bootstrap.Size = "compact" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDelivery(t, "Bootstrap")
+			require.NoError(t, f.reconcile(t.Context()))
+			other := f.kube.object.DeepCopy()
+			f.d = delivery{}
+			if tc.name == "conflict" {
+				f.kube.createErr = apierrors.NewConflict(operations, other.Name, errors.New("conflict"))
+			}
+			if tc.edit != nil {
+				tc.edit(other)
+			}
+			f.kube.object = other
+			err := f.reconcile(t.Context())
+			if tc.edit == nil {
+				require.NoError(t, err)
+				require.Equal(t, "operation-uid", f.d.ObservedUID)
+			} else {
+				require.ErrorIs(t, err, errQuarantined)
+				require.Empty(t, f.d.ObservedUID)
+			}
+			require.Empty(t, f.events)
+		})
+	}
+}
+
+func TestDeliveryQuarantine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*deliveryFixture)
+	}{
+		{"gone", func(f *deliveryFixture) { f.kube.object = nil }},
+		{"deleting", func(f *deliveryFixture) { f.kube.object.DeletionTimestamp = &metav1.Time{} }},
+		{"uid", func(f *deliveryFixture) { f.kube.object.UID = "substitute" }},
+		{"generation", func(f *deliveryFixture) { f.kube.object.Generation++ }},
+		{"stale", func(f *deliveryFixture) { f.kube.object.Status.ObservedGeneration-- }},
+		{"protocol", func(f *deliveryFixture) { f.kube.object.Status.ExecutorProtocolVersion++ }},
+		{"digest", func(f *deliveryFixture) { f.kube.object.Status.InputDigest = "wrong" }},
+		{"unknown", func(f *deliveryFixture) { f.kube.object.Status.Phase = "Maybe" }},
+		{"deadline", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Hour) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDelivery(t, "Bootstrap")
+			ctx := t.Context()
+			require.NoError(t, f.reconcile(ctx))
+			f.kube.decide(executor.Registry{api.ActionBootstrap: nil})
+			f.kube.object.Status.Phase = api.OperationSucceeded
+			tc.edit(f)
+			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
+			require.NotEmpty(t, f.d.Quarantine)
+			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
+			require.Equal(t, "operation-uid", f.d.ObservedUID)
+			require.Equal(t, opjournal.StateDispatched, f.op.State)
+			require.Empty(t, f.events)
+			require.Equal(t, 1, f.kube.creates)
+		})
+	}
+}
+
+func TestDeliveryRetryAndRestart(t *testing.T) {
+	ctx := t.Context()
+	f := newDelivery(t, "Upgrade")
+	f.kube.loseResponse = true
+	f.kube.getErr = apierrors.NewServiceUnavailable("temporarily unavailable")
+	require.ErrorIs(t, f.reconcile(ctx), f.kube.getErr)
+	require.True(t, f.d.Attempted)
+	require.Empty(t, f.d.ObservedUID)
+	reads := f.kube.reads
+	require.NoError(t, f.reconcile(ctx))
+	require.Equal(t, reads, f.kube.reads)
+	require.WithinRange(t, *f.d.RetryAt, f.now.Add(time.Second/2), f.now.Add(time.Second))
+	f.now = *f.d.RetryAt
+	f.kube.getErr = nil
+	require.NoError(t, f.reconcile(ctx))
+	require.Equal(t, "operation-uid", f.d.ObservedUID)
+	require.Equal(t, 1, f.kube.creates)
+	require.Zero(t, f.d.Failures)
+	require.Nil(t, f.d.RetryAt)
+
+	f = newDelivery(t, "Bootstrap")
+	f.kube.readErr = apierrors.NewTimeoutError("read failed", 0)
+	for i := range 10 {
+		require.ErrorIs(t, f.reconcile(ctx), f.kube.readErr)
+		upper := time.Second << min(i, 6)
+		require.WithinRange(t, *f.d.RetryAt, f.now.Add(upper/2), f.now.Add(upper))
+		f.now = *f.d.RetryAt
+	}
+	require.Zero(t, f.kube.creates)
+	f.kube.readErr = nil
+	f.kube.createErr = apierrors.NewTooManyRequests("busy", 0)
+	require.ErrorIs(t, f.reconcile(ctx), f.kube.createErr)
+	f.now = *f.d.RetryAt
+	f.kube.createErr = nil
+	require.NoError(t, f.reconcile(ctx))
+	require.Equal(t, "operation-uid", f.d.ObservedUID)
+}
+
+func TestDeliveryNoBlindRetry(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.saveErr = errors.New("intent not durable")
+	require.ErrorIs(t, f.reconcile(t.Context()), f.saveErr)
+	require.Zero(t, f.kube.creates)
+	f.saveErr = nil
+	f.kube.readErr = apierrors.NewForbidden(operations, "dcop-op-1", errors.New("denied"))
+	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+	require.Zero(t, f.kube.creates)
+
+	for _, err := range []error{
+		apierrors.NewForbidden(operations, "dcop-op-1", errors.New("denied")),
+		apierrors.NewTimeoutError("unknown outcome", 0),
+	} {
+		f := newDelivery(t, "Upgrade")
+		f.kube.createErr = err
+		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+		f.kube.createErr = nil
+		require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+		require.Equal(t, 1, f.kube.creates)
+		require.Empty(t, f.events)
+	}
+	f = newDelivery(t, "Bootstrap")
+	f.now = f.now.Add(2 * time.Hour)
+	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+	require.Zero(t, f.kube.creates)
+	require.Equal(t, opjournal.StateDispatched, f.op.State)
+}
+
+// Settlement reads the existing operation before anything about the target. Once the
+// create is sent, the target may be deleted, disconnected, replaced or lose the
+// capability, and the executor may refuse BECAUSE of that: its verdict must still be
+// recorded, not stranded behind a submission check until the deadline quarantines it.
+func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*deliveryFixture)
+	}{
+		{"deleting", func(f *deliveryFixture) { f.target.Deleting = true }},
+		{"disconnected", func(f *deliveryFixture) { f.target.Connected = false }},
+		{"observe only", func(f *deliveryFixture) { f.target.Adopted = true }},
+		{"expired", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Minute) }},
+		{"capability", func(f *deliveryFixture) {
+			f.kube.enrollment.Status.Capability.ExecutableActions = nil
+		}},
+		{"instance gone", func(f *deliveryFixture) { f.kube.instance = nil }},
+		{"terminating", func(f *deliveryFixture) { f.kube.instance.DeletionTimestamp = &metav1.Time{} }},
+		{"replaced", func(f *deliveryFixture) { f.kube.instance.UID = "new" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newDelivery(t, "Upgrade")
+			require.NoError(t, f.reconcile(ctx))
+			require.Equal(t, 1, f.kube.creates)
+			require.True(t, f.d.Attempted)
+			f.kube.decide(nil) // refused: this build executes nothing
+			tc.edit(f)
+			require.NoError(t, f.reconcile(ctx))
+			require.Equal(t, opjournal.StateFailed, f.op.State)
+			require.Len(t, f.events, 1)
+			require.Equal(t, "NotExecutableInThisBuild", f.events[0].Reason)
+			require.Equal(t, 1, f.kube.creates, "settlement never submits")
+		})
+	}
+	// Settlement still holds the live object to what was submitted.
+	f := newDelivery(t, "Upgrade")
+	require.NoError(t, f.reconcile(t.Context()))
+	f.kube.decide(nil)
+	f.kube.object.Spec.Release = "v9.9.9"
+	require.ErrorIs(t, f.reconcile(t.Context()), errQuarantined)
+	require.Empty(t, f.events)
+}
+
+// The eligibility read is unlocked. A deletion the inventory commits after it must stop
+// the reservation, which rechecks the flag under the instance lock: no create is sent.
+func TestDeliveryReservationRechecksDeletion(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.deletingAtReserve = true
+	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
+	require.Zero(t, f.kube.creates)
+	require.False(t, f.d.Attempted)
+	f.deletingAtReserve = false
+	require.NoError(t, f.reconcile(t.Context()), "counterweight: a live instance is reserved and created")
+	require.Equal(t, 1, f.kube.creates)
+}

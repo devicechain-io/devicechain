@@ -56,25 +56,11 @@ type requesterSpec struct {
 // translation. The caller supplies the registered inventory and snapshots from that cluster.
 // A nil Instance means confirmed absence. This function has no client or execution authority.
 func buildRequesterSpec(op opjournal.Operation, target InventoryRecord, enrollment *api.ExecutorEnrollment, instance *api.Instance) (requesterSpec, error) {
-	action, err := requesterAction(stepapproval.Action(op.Action))
+	requested, err := requestedOperation(op)
 	if err != nil {
 		return requesterSpec{}, err
 	}
-	body, err := decodeRequesterBody(op.Request)
-	if err != nil {
-		return requesterSpec{}, fmt.Errorf("%w: %v", errInvalidRequest, err)
-	}
-	canonical, digest, err := opjournal.CanonicalRequest(op.Request)
-	if err != nil || digest != op.RequestDigest {
-		return requesterSpec{}, fmt.Errorf("%w: request digest mismatch", errInvalidRequest)
-	}
-	if op.ID == "" || op.Requester.Subject == "" || op.CreatedAt.IsZero() {
-		return requesterSpec{}, fmt.Errorf("%w: incomplete journal identity", errInvalidRequest)
-	}
-	if body.Version != 1 || body.ProtocolVersion != 2 || body.Action != op.Action ||
-		len(body.Release) > 64 || !requestRelease.MatchString(body.Release) {
-		return requesterSpec{}, fmt.Errorf("%w: version, action or release", errInvalidRequest)
-	}
+	action, body, canonical, digest := requested.spec.Action, requested.body, requested.canonical, requested.digest
 	b := body.Binding
 	uid, verified := enrollmentIdentity(enrollment)
 	if !target.belongsTo(op.Project) || op.Instance == "" || target.ID != op.Instance ||
@@ -93,23 +79,25 @@ func buildRequesterSpec(op opjournal.Operation, target InventoryRecord, enrollme
 		return requesterSpec{}, ErrStaleBinding
 	}
 
-	spec := api.InstanceOperationSpec{
-		Action: action, ProtocolVersion: body.ProtocolVersion, Release: body.Release, ImageVersion: body.ImageVersion,
-		EnrollmentUID: b.EnrollmentUID, Instance: b.InstanceName, InstanceUID: b.InstanceUID,
-		Bootstrap: body.Bootstrap, BootstrapDigest: body.BootstrapDigest,
-	}
+	// Decide sees the body's own (optional) digest assertion, exactly as submitted.
+	asserted := requested.spec
+	asserted.BootstrapDigest = body.BootstrapDigest
 	// Decide is pure. A local membership marker lets us reuse the executor's release,
 	// incarnation and Bootstrap checks without installing a runner in either process.
 	verdict := executor.Decide(executor.DecideInput{
 		Enrollment: enrollment, Verification: executor.Verification{Ready: verified},
-		Instance: instance, Operation: &api.InstanceOperation{Spec: spec},
+		Instance: instance, Operation: &api.InstanceOperation{Spec: asserted},
 		Registry: executor.Registry{action: nil},
 	})
 	if verdict.Phase != api.OperationRunning {
 		return requesterSpec{}, fmt.Errorf("%w: %s", errInvalidRequest, verdict.Reason)
 	}
 	// Decide computes BootstrapInput.Digest() even when the body omitted its optional assertion.
-	spec.BootstrapDigest = verdict.InputDigest
+	// Settlement rebuilds the spec without Decide, so the two must agree.
+	spec := requested.spec
+	if verdict.InputDigest != spec.BootstrapDigest {
+		return requesterSpec{}, fmt.Errorf("%w: bootstrap digest", errInvalidRequest)
+	}
 	return requesterSpec{
 		Request: canonical, Spec: spec,
 		Step: stepapproval.Step{
@@ -119,6 +107,51 @@ func buildRequesterSpec(op opjournal.Operation, target InventoryRecord, enrollme
 			Requester: op.Requester.Subject, RequestedAt: op.CreatedAt,
 		},
 	}, nil
+}
+
+// requestTranslation is a journal entry's request and the protocol-2 spec it translates to.
+type requestTranslation struct {
+	body      requesterBody
+	canonical json.RawMessage
+	digest    string
+	spec      api.InstanceOperationSpec
+}
+
+// requestedOperation translates the journal entry alone: nothing here reads the target, its
+// enrollment or its Instance. Submission adds those eligibility checks (buildRequesterSpec);
+// settlement must not, because the executor may have refused precisely because the target
+// changed, and that recorded verdict has to stay readable.
+func requestedOperation(op opjournal.Operation) (requestTranslation, error) {
+	action, err := requesterAction(stepapproval.Action(op.Action))
+	if err != nil {
+		return requestTranslation{}, err
+	}
+	body, err := decodeRequesterBody(op.Request)
+	if err != nil {
+		return requestTranslation{}, fmt.Errorf("%w: %v", errInvalidRequest, err)
+	}
+	canonical, digest, err := opjournal.CanonicalRequest(op.Request)
+	if err != nil || digest != op.RequestDigest {
+		return requestTranslation{}, fmt.Errorf("%w: request digest mismatch", errInvalidRequest)
+	}
+	if op.ID == "" || op.Requester.Subject == "" || op.CreatedAt.IsZero() {
+		return requestTranslation{}, fmt.Errorf("%w: incomplete journal identity", errInvalidRequest)
+	}
+	if body.Version != 1 || body.ProtocolVersion != 2 || body.Action != op.Action ||
+		len(body.Release) > 64 || !requestRelease.MatchString(body.Release) {
+		return requestTranslation{}, fmt.Errorf("%w: version, action or release", errInvalidRequest)
+	}
+	b := body.Binding
+	spec := api.InstanceOperationSpec{
+		Action: action, ProtocolVersion: body.ProtocolVersion, Release: body.Release, ImageVersion: body.ImageVersion,
+		EnrollmentUID: b.EnrollmentUID, Instance: b.InstanceName, InstanceUID: b.InstanceUID,
+		Bootstrap: body.Bootstrap,
+	}
+	if action == api.ActionBootstrap && body.Bootstrap != nil {
+		// What the executor's Decide records whether or not the body asserted it.
+		spec.BootstrapDigest = body.Bootstrap.Digest()
+	}
+	return requestTranslation{body: body, canonical: canonical, digest: digest, spec: spec}, nil
 }
 
 // requesterBody is the versioned journal input. Its version is independent of the

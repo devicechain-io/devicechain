@@ -69,7 +69,9 @@ func TestFleetPGInstanceDispatchReplaysAfterPartialFailure(t *testing.T) {
 	// The restored guards guard: a statement trigger refuses even when no row is touched, and an
 	// operation entering DISPATCHED without its record does not commit.
 	refuse(t, db, "not permitted", `TRUNCATE provider_instance_operation_approvals`)
-	refuse(t, db, "not permitted", `TRUNCATE provider_instance_operation_dispatches`)
+	// CASCADE: the delivery table now references the dispatches, and PG refuses a plain TRUNCATE of a
+	// referenced table before the statement trigger runs.
+	refuse(t, db, "not permitted", `TRUNCATE provider_instance_operation_dispatches CASCADE`)
 	mustExec(t, db, `INSERT INTO provider_projects (id) VALUES ('project-a')`)
 	mustExec(t, db, `INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid) VALUES ('c1', 'project-a', 'e1')`)
 	mustExec(t, db, `INSERT INTO provider_instances (id, project_id, cluster_id, enrollment_uid, instance_name)
