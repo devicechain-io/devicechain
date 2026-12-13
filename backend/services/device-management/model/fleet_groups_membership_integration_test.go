@@ -13,6 +13,9 @@ import (
 )
 
 func TestFleetPostgresConcurrentMembershipPosters(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	p := newPostPG(t, "legacy")
 	group, err := p.api.CreateEntityGroup(p.ctx, &EntityGroupCreateRequest{Token: "north", MemberType: "device"})
 	require.NoError(t, err)

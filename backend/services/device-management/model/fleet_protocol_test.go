@@ -192,6 +192,10 @@ func TestFleetNewKindsAreStampedAtCreation(t *testing.T) {
 		require.NoError(t, api.RDB.DB(ctx).First(&stored, op.ID).Error)
 		require.Equal(t, tc.protocol, stored.DriverProtocol, tc.kind)
 		require.Equal(t, tc.kind, stored.Kind)
+		if tc.kind == FleetKindGroupsMembership {
+			_, err := api.fleetCreateStepTwo(ctx, "acme", op, plan, "creator")
+			requireFleetCode(t, err, FleetCodeNewerThanServer)
+		}
 		db := api.RDB.DB(ctx)
 		require.NoError(t, db.Model(&stored).Update("dispatch", FleetDispatchRunning).Error)
 		_, _, oldSelection, err := prevReleaseFleetSelections(db, stored.Token, time.Now())
@@ -217,6 +221,7 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2, fleetTargetKindSnapshot},
 		{FleetKindDevicesSetEnabled, 1, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 1, fleetTargetKindDeviceList},
+		{FleetKindGroupsMembership, 2, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 3, fleetTargetKindDeviceList},
 		{FleetKindGroupsMembership, 2, fleetTargetKindSnapshot},
 		// Also cover each field independently from the other two.
@@ -240,6 +245,36 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 	require.Equal(t, []fleetDriverCandidate{{TenantID: e.op.TenantId, Token: e.op.Token}}, candidates)
 	require.Zero(t, e.standing.asked)
 	require.Equal(t, 1, e.drive(t).Posted)
+}
+
+func TestFleetDormantMembershipControlsAndPosting(t *testing.T) {
+	e := postFixture(t, "v1", false)
+	db := e.api.RDB.DB(e.ctx)
+	// Simulate a newer pod's READY and RUNNING operations with a valid lease.
+	ready := readyOp(t, e.api, e.ctx, "ready", FleetSafetyRequest{}, e.dev.Token)
+	for _, op := range []*FleetOperation{ready, e.op} {
+		require.NoError(t, db.Model(op).Updates(map[string]any{
+			"kind": FleetKindGroupsMembership, "driver_protocol": 2, "intent": `{"action":"ADD","groupToken":"north"}`,
+		}).Error)
+	}
+	_, err := e.api.StartFleetOperation(e.ctx, ready.Token, ready.ContractDigest, alice)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	before := protocolLinesForTest(t, db, e.op)
+	require.Equal(t, FleetPostFenceRefused, e.post(t).Outcome)
+	_, err = e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	paused, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchPaused, paused.Dispatch)
+	require.Equal(t, e.op.ExecutionEpoch+1, paused.ExecutionEpoch)
+	_, err = e.api.PreviewFleetOperationResume(e.ctx, e.op.Token, nil)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	_, err = e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, nil, alice)
+	requireFleetCode(t, err, FleetCodeNewerThanServer)
+	require.Equal(t, before, protocolLinesForTest(t, db, e.op))
+	_, err = e.api.DeleteDevice(e.ctx, e.dev.Token)
+	require.NoError(t, err)
+	require.True(t, e.reload(t).RedactedAt.Valid)
 }
 
 func TestFleetUnsupportedKindCannotPostOrControlButCanPauseAndErase(t *testing.T) {
@@ -322,6 +357,8 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	now := time.Now()
 	legacy := seedExpiryOperation(t, api, ctx, "legacy", FleetDispatchReady, now)
 	newKind := seedExpiryOperation(t, api, ctx, "new-kind", FleetDispatchReady, now)
+	dormant := seedExpiryOperation(t, api, ctx, "dormant", FleetDispatchReady, now)
+	require.NoError(t, db.Model(dormant).Updates(map[string]any{"kind": FleetKindGroupsMembership, "driver_protocol": 2}).Error)
 	foreignPlan := seedExpiryOperation(t, api, ctx, "foreign-snapshot", FleetDispatchReady, now)
 	require.NoError(t, db.Model(newKind).Update("kind", FleetKindGroupsMembership).Error)
 	require.NoError(t, db.Model(foreignPlan).Updates(map[string]any{
@@ -334,12 +371,15 @@ func TestFleetMaintenanceOnlyTouchesImplementedPlanShapes(t *testing.T) {
 	require.Equal(t, 1, count)
 	require.NoError(t, db.First(legacy, legacy.ID).Error)
 	require.Equal(t, FleetDispatchAborted, legacy.Dispatch)
+	require.NoError(t, db.First(dormant, dormant.ID).Error)
+	require.Equal(t, FleetDispatchReady, dormant.Dispatch)
+	require.NoError(t, db.Model(dormant).Update("dispatch", FleetDispatchAborted).Error)
 	require.NoError(t, db.Model(newKind).Update("dispatch", FleetDispatchAborted).Error)
 	require.NoError(t, db.Model(foreignPlan).Updates(map[string]any{
 		"dispatch": FleetDispatchAborted, "lines_purged_at": now.Add(-2 * fleetTombstoneRetention),
 	}).Error)
 	require.NoError(t, api.RetainFleetOperations(ctx, now))
-	for _, op := range []*FleetOperation{newKind, foreignPlan} {
+	for _, op := range []*FleetOperation{newKind, dormant, foreignPlan} {
 		require.NoError(t, db.First(op, op.ID).Error)
 		var line FleetOperationLine
 		require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
@@ -364,7 +404,7 @@ func TestFleetCanDriveMatchesKindToProtocol(t *testing.T) {
 		{FleetKindDevicesSetEnabled, 2, true},
 		{FleetKindDevicesSetEnabled, 1, false},
 		{FleetKindDevicesSetEnabled, 3, false},
-		{FleetKindGroupsMembership, 2, true},
+		{FleetKindGroupsMembership, 2, false},
 		{FleetKindGroupsMembership, 1, false},
 		{FleetKindGroupsMembership, 3, false},
 	} {
