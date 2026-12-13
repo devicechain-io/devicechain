@@ -93,6 +93,20 @@ func (s *Store) LockIdentityForMembership(ctx context.Context, identityID uint) 
 	return lockIdentityForMembership(s.sys(ctx), identityID)
 }
 
+// LockIdentitiesForMembership takes several identities' rows FOR NO KEY UPDATE, as
+// LockIdentityForMembership does one, in ascending id order. Every other writer takes one
+// identity at a time, so a set taken in a fixed order cannot wait in a cycle with them, nor
+// with another set taken the same way. Ids that name no identity are skipped.
+func (s *Store) LockIdentitiesForMembership(ctx context.Context, identityIDs []uint) error {
+	if len(identityIDs) == 0 {
+		return nil
+	}
+	// One statement: its rows are locked as the sort returns them, so in id order.
+	var held []Identity
+	return s.sys(ctx).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").
+		Where("id IN ?", identityIDs).Order("id").Find(&held).Error
+}
+
 // ResetMfa is the operator's removal of an identity's second factor, in ONE transaction: the
 // factors, recovery codes and sealed seeds go, the session epoch rotates (which kills every
 // outstanding sign-in challenge and session), and, when newPasswordHash is not empty, the

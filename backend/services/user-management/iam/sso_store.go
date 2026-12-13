@@ -733,17 +733,18 @@ func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connec
 			Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
 		return mem, err
 	}
-	mem, err := find()
-	if errors.Is(err, gorm.ErrRecordNotFound) && len(roles) > 0 {
-		// A membership is about to be created: lock the identity first, as every membership
-		// creator does, and look again. Without the lock this insert's unique entry and an
-		// operator's addition holding the identity lock could each wait on the other. FOR NO
-		// KEY UPDATE, as every membership writer takes it (lockIdentityForMembership).
-		if err := lockIdentityForMembership(tx, identityID); err != nil {
-			return err
-		}
-		mem, err = find()
+	// The identity is locked before its membership is read, whether this creates the
+	// membership or changes the roles or enabled state of one it already manages: FOR NO KEY
+	// UPDATE, as every membership writer takes it (lockIdentityForMembership). A creation
+	// without it could deadlock its unique entry against an operator's addition holding the
+	// lock. A promotion without it could commit while an operator holds the lock, after the
+	// operator judged its authority over the membership's roles and before its write, so the
+	// operator's change would land on a membership it never judged. The connection is held
+	// first (SyncManagedMembership); nothing takes an identity and then a connection.
+	if err := lockIdentityForMembership(tx, identityID); err != nil {
+		return err
 	}
+	mem, err := find()
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		if len(roles) == 0 {

@@ -1157,7 +1157,21 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		if err := requireDefinable(a, authorities); err != nil {
 			return err
 		}
-		if narrows(newAuthSet(r.Authorities), newAuthSet(authorities)) {
+		// A change to the authorities changes what every holder's membership grants, so the
+		// holders' identities are locked first (FOR NO KEY UPDATE, in id order), as every
+		// writer of what a membership grants takes its identity. An operator judging its
+		// authority over a holder's membership holds that lock until it writes; without it
+		// this edit could commit in between, and the operator's change would land on a
+		// membership granting what it never judged. Taken after the tenant lock, the order
+		// every tenant-plane writer uses; nothing takes an identity and then a tenant. The
+		// holders are read again under the locks, for the narrowing checks below.
+		narrowing := narrows(newAuthSet(r.Authorities), newAuthSet(authorities))
+		if narrowing || narrows(newAuthSet(authorities), newAuthSet(r.Authorities)) {
+			if err := lockRoleHolders(ctx, tx, r.ID); err != nil {
+				return err
+			}
+		}
+		if narrowing {
 			holders, err := tx.MembershipsHoldingRole(ctx, r.ID)
 			if err != nil {
 				return err
@@ -1195,6 +1209,20 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		return nil, err
 	}
 	return updated, nil
+}
+
+// lockRoleHolders locks the identities of every membership holding role roleID, in id order
+// (iam.Store.LockIdentitiesForMembership).
+func lockRoleHolders(ctx context.Context, tx *iam.Store, roleID uint) error {
+	holders, err := tx.MembershipsHoldingRole(ctx, roleID)
+	if err != nil {
+		return err
+	}
+	ids := make([]uint, 0, len(holders))
+	for i := range holders {
+		ids = append(ids, holders[i].IdentityID)
+	}
+	return tx.LockIdentitiesForMembership(ctx, ids)
 }
 
 // withRole returns roles with the role id's authorities replaced.

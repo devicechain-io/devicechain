@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
@@ -355,4 +356,151 @@ func TestPostgresOperatorAuthorityIsJudgedOnTheMembershipItChanges(t *testing.T)
 	require.NoError(t, err, "the promoted membership was removed")
 	require.Len(t, mem.TenantRoles, 1)
 	require.Equal(t, iam.TenantAdminRoleToken, mem.TenantRoles[0].Token)
+}
+
+// operatorOverWorker sets up a limited operator (the desk) and a worker whose acme
+// membership the desk may change as it stands: deskAuthorities covers role "crew".
+func operatorOverWorker(ctx context.Context, t *testing.T, e *mfaPgEnv, s *admin.Service) (operator context.Context, worker string) {
+	t.Helper()
+	const desk = "desk@example.com"
+	worker = "worker@example.com"
+	deskAuthorities := []string{"user:read", "user:write", string(auth.DeviceRead)}
+	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeSystem, Token: "member-desk", Authorities: deskAuthorities}))
+	_, err := s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: desk, Password: "pw", Enabled: true, SystemRoles: []string{"member-desk"}})
+	require.NoError(t, err)
+	_, err = s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: worker, Password: "pw", Enabled: true})
+	require.NoError(t, err)
+	operator = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: desk, Authorities: deskAuthorities})
+	return operator, worker
+}
+
+// An identity provider's sign-in promotes a membership its connection manages. It is a writer
+// of what that membership grants, so it takes the identity's membership lock before it reads
+// the membership, as an operator's change does: the promotion parks before it writes, holding
+// the lock, and an operator's scope change waits for it and then judges the promoted
+// membership, which it has no authority over. Without the lock the operator's change commits
+// beside the promotion, judged on the membership as it was.
+func TestPostgresOperatorAuthorityRacingAnSsoPromotion(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	operator, worker := operatorOverWorker(ctx, t, e, s)
+	crew := &iam.Role{Scope: iam.ScopeTenant, Token: "crew", Authorities: []string{string(auth.DeviceRead)}}
+	require.NoError(t, e.store.CreateRole(ctx, crew))
+	tenantAdmin, err := e.store.AssignableRolesByTokens(ctx, "acme", []string{iam.TenantAdminRoleToken})
+	require.NoError(t, err)
+
+	now := time.Now()
+	conn := &iam.IdpConnection{
+		Token: "acme-idp", Name: "acme", Kind: iam.IdpKindTenant, Enabled: true,
+		Issuer: "https://idp.example.com", ClientID: "c", ClientSecretRef: "r", EmailClaim: "email",
+		GroupsClaim: "groups", SessionMaxAgeSeconds: iam.DefaultSessionMaxAgeSeconds, DiscoveryApprovedAt: &now,
+	}
+	db := e.db.WithContext(core.WithSystemContext(ctx))
+	require.NoError(t, db.Create(conn).Error)
+	require.NoError(t, db.Create(&iam.IdpConnectionTenant{ConnectionID: conn.ID, TenantId: "acme"}).Error)
+	id, err := e.store.IdentityByEmail(ctx, worker)
+	require.NoError(t, err)
+	link := &iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "sub-worker", CreatedBy: "test"}
+	require.NoError(t, db.Create(link).Error)
+	links := []iam.IdentityLink{*link}
+	changed, err := e.store.SyncManagedMembership(ctx, id.ID, "acme", conn.ID, links[0].ID, []iam.Role{*crew})
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	// What the resolver does first: a crew member is within the desk's authority.
+	require.NoError(t, s.CheckAdminMembership(operator, worker, "acme"))
+	promote := func() error {
+		_, err := e.store.SyncManagedMembership(ctx, id.ID, "acme", conn.ID, links[0].ID, append([]iam.Role{*crew}, tenantAdmin...))
+		return err
+	}
+	scope := func() error {
+		_, err := s.SetMembershipScope(operator, worker, "acme", []admin.ScopeAnchorInput{{Kind: auth.AnchorKindCustomer, Token: "c1"}})
+		return err
+	}
+	err = raceAtWrite(t, e.db, "iam_membership_tenant_roles:create", true, promote, scope)
+	require.ErrorContains(t, err, "which you do not hold", "the operator changed a membership it has no authority over")
+
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+	require.Empty(t, mem.Scope, "the operator's scope change landed on the promoted membership")
+	require.Len(t, mem.TenantRoles, 2)
+}
+
+// A tenant administrator widening a role the tenant owns changes what every holder's
+// membership grants, so it locks the holders' identities before it writes. An operator whose
+// authority covered the role as it was waits for the widening and then judges the widened
+// role, which it does not cover. Without the holders' locks the operator's change commits
+// beside the widening, judged on the role as it was.
+func TestPostgresOperatorAuthorityRacingATenantRoleWidening(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	operator, worker := operatorOverWorker(ctx, t, e, s)
+	boss := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme",
+		Username: "boss-acme@example.com", Authorities: []string{"*"}})
+	_, err := s.CreateTenantRole(boss, admin.TenantRoleInput{Token: "crew", Authorities: []string{string(auth.DeviceRead)}})
+	require.NoError(t, err)
+	_, err = s.AddScopedMembership(ctx, worker, "acme", []string{"crew"}, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, s.CheckAdminMembership(operator, worker, "acme"))
+	widen := func() error {
+		_, err := s.UpdateTenantRole(boss, "crew", &admin.RoleUpdateRequest{Authorities: dcgraphql.OptionalStringList{
+			Set: true, Value: []string{string(auth.DeviceRead), string(auth.MemberWrite)},
+		}})
+		return err
+	}
+	scope := func() error {
+		_, err := s.SetMembershipScope(operator, worker, "acme", []admin.ScopeAnchorInput{{Kind: auth.AnchorKindCustomer, Token: "c1"}})
+		return err
+	}
+	err = raceAtWrite(t, e.db, "iam_roles:update", true, widen, scope)
+	require.ErrorContains(t, err, "which you do not hold", "the operator changed a membership whose role it does not cover")
+
+	id, err := e.store.IdentityByEmail(ctx, worker)
+	require.NoError(t, err)
+	mem, err := e.store.MembershipByIdentityTenant(ctx, id.ID, "acme")
+	require.NoError(t, err)
+	require.Empty(t, mem.Scope, "the operator's scope change landed on a membership granting what it never judged")
+	require.Len(t, mem.TenantRoles, 1)
+	require.ElementsMatch(t, []string{string(auth.DeviceRead), string(auth.MemberWrite)}, mem.TenantRoles[0].Authorities)
+}
+
+// Two tenants' administrators widen their own roles, each held by the same two people, at
+// once. Each locks the holders' identities in id order, so neither waits on the other in a
+// cycle: both widenings land.
+func TestPostgresTenantRoleWideningsShareHolders(t *testing.T) {
+	e := newMfaPgEnv(t)
+	s, _, _ := inviteTwoTenants(t, e, "new@example.com")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	bosses := map[string]context.Context{}
+	for _, tenant := range []string{"acme", "globex"} {
+		bosses[tenant] = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant,
+			Username: "boss-" + tenant + "@example.com", Authorities: []string{"*"}})
+		_, err := s.CreateTenantRole(bosses[tenant], admin.TenantRoleInput{Token: "crew-" + tenant, Authorities: []string{string(auth.DeviceRead)}})
+		require.NoError(t, err)
+	}
+	for _, who := range []string{"a@example.com", "b@example.com"} {
+		_, err := s.CreateIdentity(ctx, admin.CreateIdentityInput{Email: who, Password: "pw", Enabled: true})
+		require.NoError(t, err)
+		for _, tenant := range []string{"acme", "globex"} {
+			_, err = s.AddScopedMembership(ctx, who, tenant, []string{"crew-" + tenant}, nil)
+			require.NoError(t, err)
+		}
+	}
+	widen := func(tenant string) func() error {
+		return func() error {
+			_, err := s.UpdateTenantRole(bosses[tenant], "crew-"+tenant, &admin.RoleUpdateRequest{Authorities: dcgraphql.OptionalStringList{
+				Set: true, Value: []string{string(auth.DeviceRead), string(auth.AlarmRead)},
+			}})
+			return err
+		}
+	}
+	// The first parks before its role write, holding both holders. The second waits for it,
+	// and lands once it commits.
+	require.NoError(t, raceAtWrite(t, e.db, "iam_roles:update", true, widen("acme"), widen("globex")))
 }
