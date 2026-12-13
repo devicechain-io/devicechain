@@ -276,12 +276,16 @@ func normalizeFleetTokens(in []string) []string {
 }
 
 func normalizeFleetSafety(in FleetSafetyRequest) (ledger.Safety, error) {
-	rate := int64(ledger.DefaultMaxPostsPerSecond)
+	return normalizeFleetSafetyWithLimit(in, ledger.TenantPostsPerSecond)
+}
+
+func normalizeFleetSafetyWithLimit(in FleetSafetyRequest, ceiling int) (ledger.Safety, error) {
+	rate := int64(min(ledger.DefaultMaxPostsPerSecond, ceiling))
 	if in.MaxPostsPerSecond != nil {
 		rate = int64(*in.MaxPostsPerSecond)
 	}
-	if rate < 1 || rate > ledger.TenantPostsPerSecond {
-		return ledger.Safety{}, fleetErr(FleetCodeInvalidRequest, "maxPostsPerSecond must be 1-%d", ledger.TenantPostsPerSecond)
+	if rate < 1 || rate > int64(ceiling) {
+		return ledger.Safety{}, fleetErr(FleetCodeInvalidRequest, "maxPostsPerSecond must be 1-%d", ceiling)
 	}
 	deadline := int64(ledger.DefaultSettleDeadlineSeconds)
 	if in.SettleDeadlineSeconds != nil {

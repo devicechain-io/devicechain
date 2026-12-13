@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -308,7 +309,7 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 			}
 			return nil, nil, err
 		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op); err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, op.EffPostsPerSecond); err != nil {
 			return nil, nil, err
 		}
 		if err := api.fleetApproveContract(tx, op, by, now); err != nil {
@@ -345,7 +346,25 @@ func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetAp
 // then K_adm(instance), on the transaction holding both locks until the transition commits.
 // Excluding the candidate before adding one makes start and resume share the same rule,
 // including when a later release lowers a budget below the already-admitted population.
-func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant string, op *FleetOperation) error {
+func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant string, op *FleetOperation, rate int32) error {
+	// The operation is fenced. Refresh the tier on each transition before
+	// taking either admission lock. A resume may propose a lower rate.
+	var limits governance.FleetCeilings
+	tenantEvidence := fleetAdmissionBudgets.tenantEvidenceOpen
+	if op.TargetKind == fleetTargetKindSnapshot {
+		var err error
+		limits, err = api.FleetCeiling.Resolve(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		if op.TargetCount <= 0 || int(op.TargetCount) > limits.TargetsPerOperation {
+			return fleetErr(FleetCodeOperationTooLarge, "snapshot planning is limited to %d members", limits.TargetsPerOperation)
+		}
+		if rate < 1 || int(rate) > limits.AttemptsPerSecond {
+			return fleetQuotaExceeded("tenant.attemptsPerSecond", "the effective rate exceeds the current tenant limit of %d", limits.AttemptsPerSecond)
+		}
+		tenantEvidence = int64(limits.EvidenceOpenLines)
+	}
 	if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 		return err
 	}
@@ -382,11 +401,19 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		e.Quota = "instance.dispatchingOperations"
 		return e
 	}
+	if op.TargetKind == fleetTargetKindSnapshot {
+		if err := fleetCheckLineBudgets(tx, "tenant", 0, limits.UnpostedLines, limits.RetainedLines); err != nil {
+			return err
+		}
+		if err := fleetCheckLineBudgets(systemTx, "instance", 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines); err != nil {
+			return err
+		}
+	}
 	tenantOpen, err := fleetEvidenceOpenCount(tx, op)
 	if err != nil {
 		return err
 	}
-	if tenantOpen > fleetAdmissionBudgets.tenantEvidenceOpen {
+	if tenantOpen > tenantEvidence {
 		e := fleetErr(FleetCodeQuotaExceeded, "the tenant evidence-open line limit is reached; retry after evidence settles")
 		e.Quota = "tenant.evidenceOpenLines"
 		return e
@@ -403,8 +430,29 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 	return nil
 }
 
+// A snapshot must fit alongside all in-flight report-producing operations.
+// Count the candidate (zero for a new reservation) and RUNNING/PAUSED headers
+// as a set, so a resume includes itself once. A concurrent post can move a
+// line between the two counts, so they must share one statement snapshot.
+func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
+	active := tx.Model(&FleetOperation{}).Select("id").
+		Where("(id = ? OR dispatch IN ?)", candidate, []string{FleetDispatchRunning, FleetDispatchPaused}).
+		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled})
+	pending := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
+		Where("operation_id IN (?) AND posting IN ?", active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
+	open := fleetOpenEvidenceLines(tx).Select("COUNT(*)")
+	var n int64
+	err := tx.Raw("SELECT (?) + (?)", open, pending).Scan(&n).Error
+	return n, err
+}
+
+func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&FleetOperationLine{}).
+		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'")
+}
+
 // Count line state, irrespective of the header's dispatch/evidence: aborted operations
-// can still be awaiting evidence. Only the candidate's remaining plans add new exposure, and
+// can still be awaiting evidence. For explicit lists only the candidate's remaining plans add new exposure, and
 // only for a kind that waits for a device's report: a facets.set or devices.setEnabled line is settled by the server
 // in the same write that posts it (SERVER_APPLIED), so it never holds evidence open.
 //
@@ -415,10 +463,11 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 // every retained line under the admission locks. The literals are the index's predicate, spelled
 // as it is, so the planner can prove the index applies.
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
+	if op.TargetKind == fleetTargetKindSnapshot {
+		return fleetSnapshotExposure(tx, op.ID)
+	}
 	var open, planned int64
-	if err := tx.Model(&FleetOperationLine{}).
-		Where("posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') AND code <> 'TARGET_ERASED'").
-		Count(&open).Error; err != nil {
+	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
 		return 0, err
 	}
 	if fleetServerAppliedKind(op.Kind) {
@@ -660,7 +709,7 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if (failure.Valid && failures >= int64(failure.Int32)) || (ambiguity.Valid && ambiguities >= int64(ambiguity.Int32)) {
 			return nil, nil, fleetErr(FleetCodeThresholdStillExceeded, "the failure or ambiguity limit is still reached; raise it within the contract or abort")
 		}
-		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op); err != nil {
+		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, rate); err != nil {
 			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchRunning, "pause_reason": "", "eff_posts_per_second": rate,

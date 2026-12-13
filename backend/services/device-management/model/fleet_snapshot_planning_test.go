@@ -29,6 +29,7 @@ type snapshotPlannerFixture struct {
 
 func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, complete bool) snapshotPlannerFixture {
 	t.Helper()
+	api.FleetCeiling = snapshotTier(t, "{}")
 	db := api.RDB.DB(ctx)
 	now, err := fleetDBNow(db)
 	require.NoError(t, err)
@@ -50,7 +51,9 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 
 func (f snapshotPlannerFixture) plan(hooks fleetSnapshotPlanHooks) (*FleetOperation, error) {
 	// Each call is a fresh API instance with the same durable store.
-	return NewApi(f.api.RDB).planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", nil, hooks)
+	api := NewApi(f.api.RDB)
+	api.FleetCeiling = f.api.FleetCeiling
+	return api.planFleetSnapshot(f.ctx, f.snap.ID, f.req, "creator", nil, hooks)
 }
 
 func (f snapshotPlannerFixture) op() *FleetOperation {
