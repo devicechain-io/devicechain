@@ -140,6 +140,21 @@ func TestJournalKeepsDecisionPolicyAcrossFlush(t *testing.T) {
 	}
 }
 
+func TestFlushKeepsTheResolvedModeAndAction(t *testing.T) {
+	db := journalDB(t)
+	j := &Journal{db: db, queue: make(chan Row, 1)}
+	require.NoError(t, db.Database.Create(&Policy{TenantId: "a", Revision: 9,
+		Requested: control.ModeInherit, Effective: control.ModeShadow}).Error)
+	j.persist(t.Context(), "a", []Row{{TenantId: "a", Stage: StageCommandDispatch, EffectID: "deferred",
+		Mode: control.ModeEnforce, Action: control.ActionDefer, Decision: control.UnknownDecision(control.ReasonTimeout)}})
+	var got Row
+	require.NoError(t, db.Database.Where("effect_id = ?", "deferred").Take(&got).Error)
+	require.Equal(t, control.ModeEnforce, got.Mode)
+	require.Equal(t, control.ActionDefer, got.Action)
+	require.EqualValues(t, 9, got.PolicyRevision)
+	require.Equal(t, "FLUSH", got.PolicyRevisionSource)
+}
+
 func TestBoundaryOnlyAttributesVerifiedTenantPolicy(t *testing.T) {
 	var j *Journal
 	row := Row{TenantId: "a", Decision: control.UnknownDecision(control.ReasonTimeout)}

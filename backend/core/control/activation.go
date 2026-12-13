@@ -27,7 +27,13 @@ type Resolution struct {
 // ResolveAction is the only build gate for control admission. Evidence must
 // belong to the current tenant, activation epoch and policy revision.
 func ResolveAction(active Activation, evidence PolicyStamp, raw Decision) Resolution {
-	if !Enforced {
+	return resolveGate(Enforced, active, evidence, raw)
+}
+
+// resolveGate takes the build gate as a value so a test can hold it open; ResolveAction is
+// the only reader of the constant.
+func resolveGate(open bool, active Activation, evidence PolicyStamp, raw Decision) Resolution {
+	if !open {
 		return Resolution{ModeShadow, ActionContinue}
 	}
 	return resolveEnabled(active, evidence, raw)

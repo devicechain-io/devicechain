@@ -677,8 +677,11 @@ func (j *Journal) persist(ctx context.Context, tenant string, rows []Row) (conte
 	}
 	for i := range rows {
 		row := &rows[i]
+		if row.Mode == "" {
+			row.Mode = mode
+		}
 		if row.PolicyRevisionSource != revisionDecision {
-			row.Mode, row.PolicyRevision = mode, revision
+			row.PolicyRevision = revision
 			row.PolicyRevisionSource = revisionFlush
 		}
 		if row.Action == "" {

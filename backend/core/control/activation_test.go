@@ -3,7 +3,11 @@
 
 package control
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func enforcingFixture() Activation {
 	return Activation{PolicyStamp: PolicyStamp{Tenant: "a", Epoch: 2, Revision: 7}, Mode: ModeEnforce, Verified: true}
@@ -91,4 +95,16 @@ func TestEnforcementPreservesVerifiedOriginAndHoldArbitration(t *testing.T) {
 			t.Errorf("%+v: raw %+v resolved to %+v", tc, raw, got)
 		}
 	}
+}
+
+// With the gate held open the boundary must reach the enabled evaluation, and with it closed
+// the same inputs must never produce a refusal or a deferral.
+func TestGateDelegatesToTheEnabledEvaluation(t *testing.T) {
+	now, effect, claim := admissionFixture()
+	active := enforcingFixture()
+	raw := DecisionFromVerdict(Admit(effect, []Claim{claim}, now))
+	require.Equal(t, OutcomeWouldRefuse, raw.Result)
+	require.Equal(t, Resolution{ModeEnforce, ActionRefuse}, resolveGate(true, active, active.PolicyStamp, raw))
+	require.Equal(t, Resolution{ModeEnforce, ActionDefer}, resolveGate(true, active, PolicyStamp{}, raw))
+	require.Equal(t, Resolution{ModeShadow, ActionContinue}, resolveGate(false, active, active.PolicyStamp, raw))
 }
