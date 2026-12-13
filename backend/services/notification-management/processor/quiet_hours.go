@@ -189,6 +189,7 @@ func (n *PolicyNotifier) ReleaseHeld(ctx context.Context, policies []*model.Noti
 		groups[d.AlarmToken] = append(groups[d.AlarmToken], d)
 	}
 	suppressions := n.lookupSuppressionStatuses(ctx, order, 2*time.Second)
+	owners := n.releaseOwners(ctx, order)
 	var lastErr error
 	for _, alarm := range order {
 		if err := ctx.Err(); err != nil {
@@ -200,7 +201,7 @@ func (n *PolicyNotifier) ReleaseHeld(ctx context.Context, policies []*model.Noti
 			}
 			return core.ErrPassPartial
 		}
-		if err := n.releaseAlarm(ctx, alarm, groups[alarm], byID, now, suppressions); err != nil {
+		if err := n.releaseAlarm(ctx, alarm, groups[alarm], byID, now, suppressions, owners); err != nil {
 			if errors.Is(err, rdb.ErrTenantPurged) {
 				return nil
 			}
@@ -212,9 +213,37 @@ func (n *PolicyNotifier) ReleaseHeld(ctx context.Context, policies []*model.Noti
 	return lastErr
 }
 
+// releaseOwners asks the alarms' owner which of them are still open, for the release pass.
+//
+// The notification state is what normally says a held alarm was resolved (resolvedSince), but
+// it is not always there to ask. A CLEARED processed before its RAISED (the dispatch pool is
+// unordered) leaves the RAISED to be held after the clear, and the cleared state is pruned once
+// it passes its retention window; a backlog of held pages, from a scheduler that did not run for
+// a while, can then meet no state at all and page about an alarm that is long over. The owner
+// answers for those. Nil means no answer (no lookup configured, or it failed): release then
+// pages, as the escalation backstop does, because an unavailable owner must not silence an
+// alarm.
+func (n *PolicyNotifier) releaseOwners(ctx context.Context, alarms []string) map[string]string {
+	if n.AlarmLookup == nil || len(alarms) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(alarms))
+	for start := 0; start < len(alarms); start += suppressionBatch {
+		found, err := n.lookupAlarms(ctx, alarms[start:min(start+suppressionBatch, len(alarms))])
+		if err != nil {
+			return nil // a partial answer must never drop a page
+		}
+		for token, state := range found {
+			out[token] = state
+		}
+	}
+	return out
+}
+
 // releaseAlarm releases one alarm's due deferrals. See ReleaseHeld.
 func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*model.NotificationDeferral,
-	byID map[uint]*model.NotificationPolicy, now time.Time, suppressions map[string]SuppressionStatus) error {
+	byID map[uint]*model.NotificationPolicy, now time.Time, suppressions map[string]SuppressionStatus,
+	owners map[string]string) error {
 	states, err := n.api.NotificationStatesByAlarmToken(ctx, []string{alarm})
 	if err != nil {
 		return fmt.Errorf("loading notification state: %w", err)
@@ -236,7 +265,10 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			}
 			continue
 		}
-		if resolvedSince(state, d.OccurredTime) || heldForEarlierCycle(state, d) {
+		// An alarm its owner reports cleared or no longer has is resolved, whatever the state
+		// (possibly pruned) says; see releaseOwners.
+		if resolvedSince(state, d.OccurredTime) || heldForEarlierCycle(state, d) ||
+			owners != nil && (owners[alarm] == "" || owners[alarm] == "CLEARED") {
 			if err := n.drop(ctx, d, quietDroppedResolved); err != nil {
 				return err
 			}
