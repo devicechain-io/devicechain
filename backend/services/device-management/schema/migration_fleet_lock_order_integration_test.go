@@ -34,6 +34,9 @@ func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 		hold       func(tx *gorm.DB) error // the statements before the migration starts
 		finish     func(tx *gorm.DB) error // the statement that takes the second table
 		replayOnly bool
+		// The migration must complete while the writer still holds its first lock: a migration
+		// that merely waits there would close the cycle once the writer takes the second table.
+		finishesFirst bool
 	}
 	writers := map[string]writer{
 		"create": {
@@ -71,7 +74,11 @@ func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 		},
 		"purge-counters-first": {
 			hold: func(tx *gorm.DB) error {
-				return tx.Exec(`DELETE FROM fleet_operation_counters WHERE tenant_id = 'acme'`).Error
+				res := tx.Exec(`DELETE FROM fleet_operation_counters WHERE tenant_id = 'acme'`)
+				if res.Error == nil && res.RowsAffected != 1 {
+					return fmt.Errorf("the purge deleted %d counter rows, want the 1 the first run wrote", res.RowsAffected)
+				}
+				return res.Error
 			},
 			finish: func(tx *gorm.DB) error {
 				if err := tx.Exec(`DELETE FROM fleet_operation_lines WHERE tenant_id = 'acme'`).Error; err != nil {
@@ -79,7 +86,8 @@ func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 				}
 				return tx.Exec(`DELETE FROM fleet_operations WHERE tenant_id = 'acme'`).Error
 			},
-			replayOnly: true,
+			replayOnly:    true,
+			finishesFirst: true,
 		},
 	}
 	for name, w := range writers {
@@ -99,13 +107,13 @@ func TestFleetExecutionV2PostgresLockOrder(t *testing.T) {
 				if replay {
 					require.NoError(t, run())
 				}
-				requireMigrationOutlivesWriter(t, db, w.hold, w.finish, run)
+				requireMigrationOutlivesWriter(t, db, w.hold, w.finish, run, w.finishesFirst)
 			})
 		}
 	}
 }
 
-func requireMigrationOutlivesWriter(t *testing.T, db *gorm.DB, hold, finish func(*gorm.DB) error, migrate func() error) {
+func requireMigrationOutlivesWriter(t *testing.T, db *gorm.DB, hold, finish func(*gorm.DB) error, migrate func() error, finishesFirst bool) {
 	t.Helper()
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
@@ -127,6 +135,10 @@ func requireMigrationOutlivesWriter(t *testing.T, db *gorm.DB, hold, finish func
 		err := db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, pid).Scan(&blocked).Error
 		return finished.Load() || (err == nil && blocked > 0)
 	}, 10*time.Second, 10*time.Millisecond, "the migration neither waited for the writer nor finished")
+	if finishesFirst {
+		require.Eventually(t, finished.Load, 10*time.Second, 10*time.Millisecond,
+			"the migration must finish while the writer still holds its first lock")
+	}
 
 	writeErr := finish(tx)
 	if writeErr == nil {

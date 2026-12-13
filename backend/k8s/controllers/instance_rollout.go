@@ -127,6 +127,9 @@ func appsController(obj metav1.Object, kind string) *metav1.OwnerReference {
 	return nil
 }
 
+// imageIndexAnnotation carries the image index dcctl pinned, base64-encoded.
+const imageIndexAnnotation = "devicechain.io/image-index"
+
 func runningContainers(pod *corev1.Pod, platform string) map[string]string {
 	var versions map[string]string
 	if pod.Status.Phase != corev1.PodRunning {
@@ -146,7 +149,7 @@ func runningContainers(pod *corev1.Pod, platform string) map[string]string {
 				break
 			}
 		}
-		versions[c.Name] = runningTag(declared, c.Image, c.ImageID, pod.Annotations["devicechain.io/image-index"], platform)
+		versions[c.Name] = runningTag(declared, c.Image, c.ImageID, pod.Annotations[imageIndexAnnotation], platform)
 	}
 	return versions
 }
@@ -266,9 +269,10 @@ func imageIdentity(ref string) (repo, digest string) {
 }
 
 func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool {
-	// No node read in a watch predicate: a platform child reads as no version here, and
-	// the change still queues a reconcile, which reads the node.
-	old, current := runningContainers(before, ""), runningContainers(after, "")
+	// No node read in a watch predicate, so a pinned Pod's platform child and a foreign
+	// digest both read as no version here. Comparing versions alone would drop a change
+	// between them; the raw evidence is compared instead, and the reconcile reads the node.
+	old, current := runningEvidence(before), runningEvidence(after)
 	if maps.Equal(old, current) {
 		return true
 	}
@@ -279,6 +283,25 @@ func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool
 	beforeTag, beforeRunning := old[name]
 	afterTag, afterRunning := current[name]
 	return beforeTag == afterTag && beforeRunning == afterRunning
+}
+
+// runningEvidence is what the watch predicate compares for each running container:
+// the version it reads without a node platform and, for a Pod judged against a pinned
+// image index, the ImageID and the index record that verdict turns on. A change of
+// running image between a valid platform child and a foreign digest therefore still
+// queues a reconcile, even though neither reads as a version without the node.
+func runningEvidence(pod *corev1.Pod) map[string]string {
+	versions := runningContainers(pod, "")
+	index := pod.Annotations[imageIndexAnnotation]
+	if index == "" {
+		return versions
+	}
+	for _, c := range pod.Status.ContainerStatuses {
+		if v, ok := versions[c.Name]; ok {
+			versions[c.Name] = v + "\x00" + c.ImageID + "\x00" + index
+		}
+	}
+	return versions
 }
 
 // podMainContainer follows the watch cache's owner chain. A missing or replaced
@@ -559,24 +582,37 @@ func degradedVerdict(available, rollout, cert verdict, missing []string) verdict
 
 // nodePlatforms reads each node's os/arch once per pass. A node that cannot be read
 // answers "", which counts no platform child on it: the rollout waits, it does not pass.
-func nodePlatforms(ctx context.Context, reader client.Reader) func(string) string {
-	seen := map[string]string{}
-	return func(name string) string {
-		if name == "" {
-			return ""
-		}
-		if platform, ok := seen[name]; ok {
-			return platform
-		}
-		var node corev1.Node
-		platform := ""
-		if err := reader.Get(ctx, client.ObjectKey{Name: name}, &node); err == nil {
-			info := node.Status.NodeInfo
-			if info.OperatingSystem != "" && info.Architecture != "" {
-				platform = info.OperatingSystem + "/" + info.Architecture
-			}
-		}
-		seen[name] = platform
+// Nodes are not watched, so a node's recovery sends no event: unread records that a
+// scheduled node could not be read this pass, and the caller schedules its own next look.
+type nodePlatforms struct {
+	ctx    context.Context
+	reader client.Reader
+	seen   map[string]string
+	unread bool
+}
+
+func newNodePlatforms(ctx context.Context, reader client.Reader) *nodePlatforms {
+	return &nodePlatforms{ctx: ctx, reader: reader, seen: map[string]string{}}
+}
+
+func (n *nodePlatforms) of(name string) string {
+	if name == "" {
+		return ""
+	}
+	if platform, ok := n.seen[name]; ok {
 		return platform
 	}
+	var node corev1.Node
+	platform := ""
+	if err := n.reader.Get(n.ctx, client.ObjectKey{Name: name}, &node); err == nil {
+		info := node.Status.NodeInfo
+		if info.OperatingSystem != "" && info.Architecture != "" {
+			platform = info.OperatingSystem + "/" + info.Architecture
+		}
+	}
+	if platform == "" {
+		n.unread = true
+	}
+	n.seen[name] = platform
+	return platform
 }
