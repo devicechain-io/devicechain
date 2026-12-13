@@ -90,8 +90,9 @@ func slotKind(k tofurun.Kind) (string, error) {
 }
 
 // Acquire admits the run: the slot's T1. Whatever the slot refuses (a held slot, a stale or
-// missing listing, an unsettled cloud operation, DESTROY in a build that cannot execute one) is
-// returned as is, so errors.Is(err, writerslot.ErrNotAdmitted) and the like keep working.
+// missing listing, an unsettled cloud operation, or a duplicate destroy) is returned as is.
+// In particular, *writerslot.ExistingDestroy must reach Open as an error so the retry
+// cannot provision another state role or work directory.
 func (f *Fence) Acquire(ctx context.Context, run tofurun.RunInfo) error {
 	kind, err := slotKind(run.Kind)
 	if err != nil {
