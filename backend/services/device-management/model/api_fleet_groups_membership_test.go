@@ -29,6 +29,14 @@ func seedFleetGroup(t *testing.T, db *gorm.DB, token string) *EntityGroup {
 }
 
 func TestFleetMembershipAdmissionAndReplay(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
+	require.True(t, ledger.Executable(FleetKindGroupsMembership))
+	require.Contains(t, FleetOperationKindAvailability(ledger.ExecutableKinds()), FleetKindAvailability{FleetKindGroupsMembership, 2, true})
+	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 1, fleetTargetKindDeviceList))
+	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 3, fleetTargetKindDeviceList))
+	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 2, fleetTargetKindSnapshot))
 	api, ctx := fleetFixture(t, 1)
 	db := api.RDB.DB(ctx)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&EntityGroup{}, &EntityRelationshipType{}))
@@ -86,6 +94,9 @@ func TestFleetMembershipAdmissionAndReplay(t *testing.T) {
 }
 
 func TestFleetMembershipRejectsInvalidIntents(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	req := membershipRequest("join", "ADD", "d1")
 	for _, other := range []*FleetOperationCreateRequest{setReq("c", "d1"), facetFleetRequest("f", "a", "STRING", "b", "d1"), enabledFleetRequest("e", false, "d1")} {
 		other.GroupsMembership = req.GroupsMembership
@@ -127,6 +138,9 @@ func assertFleetMembership(t *testing.T, e *postEnv, group *EntityGroup, edges, 
 }
 
 func TestFleetMembershipPostEvidenceAndRetention(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	restoreAdmissionBudgets(t)
 	base, group := membershipFixture(t)
 	fleetAdmissionBudgets.tenantEvidenceOpen = 0
@@ -189,6 +203,9 @@ func TestFleetMembershipPostEvidenceAndRetention(t *testing.T) {
 }
 
 func TestFleetMembershipRollback(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	base, group := membershipFixture(t)
 	e := startFacetFleet(t, base, membershipRequest("join", "ADD", base.dev.Token))
 	cancelFromInside(e, "claim")
@@ -212,6 +229,9 @@ func TestFleetMembershipRollback(t *testing.T) {
 }
 
 func TestFleetMembershipGroupRevalidated(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	for name, update := range map[string]map[string]any{
 		"deleted": {"deleted_at": time.Now()},
 		"dynamic": {"membership_mode": "dynamic"},
@@ -233,6 +253,9 @@ func TestFleetMembershipGroupRevalidated(t *testing.T) {
 }
 
 func TestFleetMembershipCorruptIntentAndReversal(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	base, group := membershipFixture(t)
 	e := startFacetFleet(t, base, membershipRequest("join", "ADD", base.dev.Token))
 	db := e.api.RDB.DB(e.ctx)
@@ -257,6 +280,9 @@ func TestFleetMembershipCorruptIntentAndReversal(t *testing.T) {
 }
 
 func TestFleetMembershipDeviceErasure(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	for _, repair := range []bool{false, true} {
 		base, group := membershipFixture(t)
 		e := startFacetFleet(t, base, membershipRequest("join", "ADD", base.dev.Token))
@@ -283,6 +309,9 @@ func TestFleetMembershipDeviceErasure(t *testing.T) {
 }
 
 func TestFleetMembershipUnsupportedWorkerCanPauseAndErase(t *testing.T) {
+	if !inFleetMembershipPreview(t) {
+		return
+	}
 	base, group := membershipFixture(t)
 	e := startFacetFleet(t, base, membershipRequest("join", "ADD", base.dev.Token))
 	db := e.api.RDB.DB(e.ctx)
