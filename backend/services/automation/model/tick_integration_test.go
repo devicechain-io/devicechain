@@ -10,6 +10,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,67 @@ func countAs(t *testing.T, p pgTick, q string, args ...any) int64 {
 	var n int64
 	require.NoError(t, p.f.asOwner().Raw(q, args...).Scan(&n).Error)
 	return n
+}
+
+func TestConfigurationCountCompletionRejectsLeaseExpiredDuringLockWait(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		expire bool
+	}{{"expired", true}, {"live", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPGTick(t)
+			ctx := tenantCtx(tenantA)
+			in := mustPublish(t, p.api, tenantA, create(t, p.api, tenantA, "counts", spec{}))
+			_, err := p.api.ReadConfigurationCounts(ctx, in.Token, nil)
+			require.NoError(t, err)
+			key := configurationCountRow{TenantId: tenantA, IntentId: int64(in.ID)}
+			lease, err := p.api.claimConfigurationCounts(ctx, key)
+			require.NoError(t, err)
+			require.NotNil(t, lease)
+
+			blocker := p.f.asOwner().Begin()
+			require.NoError(t, blocker.Error)
+			defer blocker.Rollback()
+			require.NoError(t, blocker.Exec("SELECT id FROM intents WHERE tenant_id = ? AND id = ? FOR UPDATE", tenantA, in.ID).Error)
+			p.api.LockTimeout = 5 * time.Second
+			if tc.expire {
+				require.NoError(t, p.st.raw(`UPDATE intent_configuration_counts SET lease_until = clock_timestamp() + interval '1 second'
+					WHERE tenant_id = ? AND intent_id = ?`, tenantA, in.ID))
+			}
+			done := make(chan error, 1)
+			go func() {
+				observation := &ConfigurationCountObservation{ObservedAt: time.Now().UTC(), Profiles: map[string]ConfigurationCohort{}}
+				done <- p.api.completeConfigurationCounts(ctx, lease, observation, nil, func(context.Context, string) bool { return true })
+			}()
+			// Prove the worker is queued behind this transaction while its lease is still live.
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := blocker.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
+					WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting).Error
+				return err == nil && waiting
+			}, 2*time.Second, 10*time.Millisecond)
+			var before configurationCountRow
+			require.NoError(t, blocker.Where("tenant_id = ? AND intent_id = ?", tenantA, in.ID).Take(&before).Error)
+			now, err := p.api.dbNow(blocker)
+			require.NoError(t, err)
+			require.True(t, before.LeaseUntil.Time.After(now))
+			if tc.expire {
+				require.Eventually(t, func() bool {
+					now, err := p.api.dbNow(blocker)
+					return err == nil && !now.Before(before.LeaseUntil.Time)
+				}, 2*time.Second, 10*time.Millisecond)
+			}
+			require.NoError(t, blocker.Rollback().Error)
+			require.NoError(t, <-done)
+			require.NoError(t, p.api.RDB.DB(ctx).Take(&key).Error)
+			if tc.expire {
+				require.Equal(t, before, key, "expired completion must leave the entire row untouched")
+			} else {
+				require.True(t, key.Snapshot.Valid)
+				require.False(t, key.LeaseUntil.Valid)
+			}
+		})
+	}
 }
 
 func TestTickIndexedDiscoveryAndLegacyLifecycleWrite(t *testing.T) {
