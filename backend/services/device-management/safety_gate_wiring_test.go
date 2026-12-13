@@ -60,6 +60,19 @@ func fullInfra() mscfg.InfrastructureConfiguration {
 	return infra
 }
 
+func TestFleetCeilingWiring(t *testing.T) {
+	infra := fullInfra()
+	r := fleetCeilingResolver(svcclient.NewPeers(infra, "device-management"))
+	require.NotNil(t, r)
+	infra.ServiceAuth.Secret = ""
+	r = fleetCeilingResolver(svcclient.NewPeers(infra, "device-management"))
+	require.Nil(t, r)
+	limits, err := r.Resolve(t.Context(), "tenant")
+	require.Error(t, err)
+	require.Zero(t, limits)
+	require.False(t, model.FleetSnapshotCapabilities().StartActivated)
+}
+
 // The rule-validation gate is OFF (nil validator, gauge 0) when the secret or the event-processing
 // endpoint is absent and ON (validator, gauge 1) otherwise; the callout tenant gate records
 // tenant_lifecycle the same way. Each is recorded on its own gate and no other.

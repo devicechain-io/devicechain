@@ -225,6 +225,34 @@ func (r *TenantGovernanceResolver) IntegrationsPerTenant() (*int32, error) {
 	return util.IntPtrInt32("integrationsPerTenant", v)
 }
 
+func (r *TenantGovernanceResolver) fleetCeiling(key string) (*int32, error) {
+	v, _, err := r.t.EffectiveFleetCeiling(key)
+	if err != nil {
+		return nil, err
+	}
+	return util.IntPtrInt32(key, v)
+}
+
+func (r *TenantGovernanceResolver) FleetTargetsPerOperation() (*int32, error) {
+	return r.fleetCeiling(governance.FleetTargetsPerOperationField)
+}
+
+func (r *TenantGovernanceResolver) FleetUnpostedLines() (*int32, error) {
+	return r.fleetCeiling(governance.FleetUnpostedLinesField)
+}
+
+func (r *TenantGovernanceResolver) FleetEvidenceOpenLines() (*int32, error) {
+	return r.fleetCeiling(governance.FleetEvidenceOpenLinesField)
+}
+
+func (r *TenantGovernanceResolver) FleetRetainedLines() (*int32, error) {
+	return r.fleetCeiling(governance.FleetRetainedLinesField)
+}
+
+func (r *TenantGovernanceResolver) FleetAttemptsPerSecond() (*int32, error) {
+	return r.fleetCeiling(governance.FleetAttemptsPerSecondField)
+}
+
 // SubscriptionsPerTenant returns the tier's setting or null to inherit the instance allowance.
 func (r *TenantGovernanceResolver) SubscriptionsPerTenant() (*int32, error) {
 	v, _ := r.t.EffectiveSubscriptionsPerTenant()

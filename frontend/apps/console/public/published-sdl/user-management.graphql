@@ -537,6 +537,17 @@ type TenantGovernance {
     # Read by device-management when an integration is created.
     integrationsPerTenant: Int
 
+    "Preview target limit per snapshot operation. Null inherits 10,000. Snapshot execution remains disabled."
+    fleetTargetsPerOperation: Int
+    "Preview limit on unposted fleet lines per tenant. Null inherits 20,000."
+    fleetUnpostedLines: Int
+    "Preview limit on fleet lines awaiting evidence per tenant. Null inherits 100,000."
+    fleetEvidenceOpenLines: Int
+    "Preview limit on retained fleet lines per tenant. Null inherits 500,000."
+    fleetRetainedLines: Int
+    "Preview limit on fleet posting attempts per second per tenant. Null inherits 50."
+    fleetAttemptsPerSecond: Int
+
     """
     Maximum concurrent GraphQL subscriptions for this tenant across serving replicas,
     as set by its tier. Null means the instance subscription allowance applies.
