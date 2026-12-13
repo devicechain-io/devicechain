@@ -135,16 +135,22 @@ func (api *Api) MenuForTenant(ctx context.Context, tierToken string) (*Menu, err
 		return nil, fmt.Errorf("a tenant's menu cannot be resolved in the system context: it would read across tenants")
 	}
 
+	return menuForTenant(api.RDB.DB(ctx), tierToken)
+}
+
+// Keep the tenant context throughout. Tier grants and providers are global,
+// so the scoping callback only adds a predicate to the additive grants.
+func menuForTenant(db *gorm.DB, tierToken string) (*Menu, error) {
 	var tierGrants []AIProviderTierGrant
 	if strings.TrimSpace(tierToken) != "" {
-		if err := api.sys(ctx).Where("tier_token = ?", tierToken).Find(&tierGrants).Error; err != nil {
+		if err := db.Where("tier_token = ?", tierToken).Find(&tierGrants).Error; err != nil {
 			return nil, err
 		}
 	}
 
 	// Tenant-scoped: the callback adds the tenant predicate. See the note above.
 	var tenantGrants []AIProviderTenantGrant
-	if err := api.RDB.DB(ctx).Find(&tenantGrants).Error; err != nil {
+	if err := db.Find(&tenantGrants).Error; err != nil {
 		return nil, err
 	}
 
@@ -170,7 +176,7 @@ func (api *Api) MenuForTenant(ctx context.Context, tierToken string) (*Menu, err
 	// out of service without unpicking its packaging, so a disabled provider must not
 	// serve even where it is granted.
 	var providers []AIProvider
-	if err := api.sys(ctx).Where("id IN ? AND enabled = ?", ids, true).Find(&providers).Error; err != nil {
+	if err := db.Where("id IN ? AND enabled = ?", ids, true).Find(&providers).Error; err != nil {
 		return nil, err
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i].Token < providers[j].Token })
@@ -463,8 +469,12 @@ func (api *Api) ClearTierDefault(ctx context.Context, tierToken string) error {
 // non-monotonic rule this whole design exists to make unexpressible, and it would fit
 // here more naturally than anywhere else in the service. It does not belong here.
 func (api *Api) TierDefault(ctx context.Context, tierToken string) (*AIProvider, error) {
+	return readTierDefault(api.sys(ctx), tierToken)
+}
+
+func readTierDefault(db *gorm.DB, tierToken string) (*AIProvider, error) {
 	var grant AIProviderTierGrant
-	err := api.sys(ctx).Where("tier_token = ? AND is_default = ?", tierToken, true).
+	err := db.Where("tier_token = ? AND is_default = ?", tierToken, true).
 		First(&grant).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -474,7 +484,7 @@ func (api *Api) TierDefault(ctx context.Context, tierToken string) (*AIProvider,
 	}
 
 	var provider AIProvider
-	err = api.sys(ctx).Where("id = ?", grant.ProviderID).First(&provider).Error
+	err = db.Where("id = ?", grant.ProviderID).First(&provider).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		// The FK (ON DELETE RESTRICT) makes this unreachable; answer "no default" rather

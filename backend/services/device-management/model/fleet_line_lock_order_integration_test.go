@@ -322,6 +322,10 @@ func TestFleetErasureSharedNotesAcrossChunksOnPostgres(t *testing.T) {
 	previous := fleetErasureChunk
 	fleetErasureChunk = 2
 	defer func() { fleetErasureChunk = previous }()
+	// One note per statement: the batches must still lock in ascending event ID across the pass.
+	previousBatch := fleetErasureNoteBatch
+	fleetErasureNoteBatch = 1
+	defer func() { fleetErasureNoteBatch = previousBatch }()
 
 	held := db.Begin()
 	require.NoError(t, held.Error)
@@ -371,4 +375,43 @@ func TestFleetErasureSharedNotesAcrossChunksOnPostgres(t *testing.T) {
 	var cleared int64
 	require.NoError(t, db.Model(&FleetOperationEvent{}).Where("kind = 'RESOLUTION' AND note_redacted_at IS NOT NULL").Count(&cleared).Error)
 	require.EqualValues(t, 3, cleared)
+}
+
+// A device whose lines hold more distinct retained resolutions than one statement can bind
+// (65,535 parameters) is still erased: the notes are bound in sorted batches.
+func TestFleetErasureRedactsMoreNotesThanOneStatementBinds(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("manynotes%d", time.Now().UnixNano())), 5*time.Minute)
+	defer cancel()
+	db := mgr.DB(ctx)
+	const n = 65536
+	ops := make([]FleetOperation, n)
+	for i := range ops {
+		token := fmt.Sprintf("op%d", i)
+		ops[i] = FleetOperation{Token: token, Name: token, Kind: FleetKindConfigSet, DriverProtocol: 1,
+			Dispatch: "DISPATCHED", TargetKind: "DEVICE_LIST", TargetCount: 1, Intent: "{}", Initiator: "test"}
+	}
+	require.NoError(t, db.CreateInBatches(&ops, 1000).Error)
+	notes := make([]FleetOperationEvent, n)
+	for i := range notes {
+		notes[i] = FleetOperationEvent{OperationId: int64(ops[i].ID), Kind: "RESOLUTION", At: time.Now(),
+			Note: sql.NullString{String: "shared", Valid: true}}
+	}
+	require.NoError(t, db.CreateInBatches(&notes, 1000).Error)
+	lines := make([]FleetOperationLine, n)
+	for i := range lines {
+		lines[i] = FleetOperationLine{OperationId: int64(ops[i].ID), Ordinal: 1, Posting: "POSTED",
+			Settlement:   sql.NullString{String: "RESOLVED_CONFIRMED", Valid: true},
+			ResolutionId: sql.NullInt64{Int64: int64(notes[i].ID), Valid: true},
+			TargetId:     sql.NullInt64{Int64: 1, Valid: true}}
+	}
+	require.NoError(t, db.CreateInBatches(&lines, 1000).Error)
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return redactFleetDeviceOnTx(tx, 1) }))
+
+	var left int64
+	require.NoError(t, db.Model(&FleetOperationEvent{}).Where("kind = 'RESOLUTION' AND (note <> '' OR note_redacted_at IS NULL)").Count(&left).Error)
+	require.Zero(t, left, "every retained resolution note is redacted")
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("redacted_at IS NULL").Count(&left).Error)
+	require.Zero(t, left)
 }
