@@ -211,3 +211,32 @@ func TestSsoPgSyncWaitsForAnOperatorAdditionInsteadOfDeadlocking(t *testing.T) {
 	require.NoError(t, receive(t, done))
 	require.Zero(t, f.enabledManaged(t), "the sync took over a membership an operator added")
 }
+
+// An older pod's membership or grant insert takes no identity lock of its own; its foreign-key
+// check holds the identity FOR KEY SHARE until it commits. A sync creating a managed membership
+// locks the identity FOR NO KEY UPDATE, which that does not conflict with, so the sync goes
+// ahead while the old insert is in flight. FOR UPDATE would wait on it, and with the old insert
+// waiting in turn on what the sync goes on to write, the two could deadlock. This pins the
+// lock's strength: the operator-addition test above holds FOR UPDATE, which blocks either.
+func TestSsoPgSyncDoesNotWaitOnAnOlderPodsForeignKeyCheck(t *testing.T) {
+	f := newSsoPgFixture(t)
+	ctx := context.Background()
+	old := f.db.Begin()
+	require.NoError(t, old.Error)
+	defer old.Rollback()
+	var held []uint
+	require.NoError(t, old.Raw("SELECT id FROM iam_identities WHERE id = ? FOR KEY SHARE", f.id.ID).Scan(&held).Error)
+	require.Equal(t, []uint{f.id.ID}, held)
+
+	done := async(func() error {
+		_, err := f.s.SyncManagedMembership(ctx, f.id.ID, f.tenant, f.conn.ID, f.link.ID, []Role{f.role})
+		return err
+	})
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sync waited on an older pod's foreign-key check: its identity lock is stronger than FOR NO KEY UPDATE")
+	}
+	require.EqualValues(t, 1, f.enabledManaged(t))
+}

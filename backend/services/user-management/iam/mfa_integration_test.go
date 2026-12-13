@@ -164,8 +164,14 @@ func TestMfaTheChargeFirstLockEvaluatesExactlyTheThresholdUnderABurst(t *testing
 			}(src)
 		}
 	}
+	// The lock is stamped from the database's clock at whichever moment in the burst the
+	// twentieth failure commits, so it is judged against database timestamps taken just before
+	// the burst starts and just after it ends, not against now() read afterwards: a burst that
+	// takes seconds on a busy runner would otherwise eat into the lock it is measuring.
+	t0 := dbClock(t, s)
 	close(start)
 	wg.Wait()
+	burst := dbClock(t, s).Sub(t0)
 
 	require.Zero(t, other.Load(), "no attempt may error or succeed")
 	// The literals are the policy (20 failures identity-wide), written out on purpose: an
@@ -177,8 +183,31 @@ func TestMfaTheChargeFirstLockEvaluatesExactlyTheThresholdUnderABurst(t *testing
 	row := factorRow(t, s, f.ID)
 	require.Equal(t, 20, row.FailedCount, "refused attempts are not charged")
 	require.NotNil(t, row.LockedUntil)
-	secs := lockSeconds(t, s, "iam_mfa_factors", "id = ?", f.ID)
-	require.InDelta(t, MfaLockBase.Seconds(), secs, 5, "the first identity lock is the base duration")
+	// locked_until - t0 is the base plus however far into the burst the lock was taken, so it
+	// lies in [base, base + burst]. The window stays narrower than the base itself, so a doubled
+	// (second-tier) lock cannot fall inside it.
+	require.Less(t, burst, MfaLockBase-5*time.Second, "the burst ran too long to tell a base lock from a doubled one")
+	since := lockedSince(t, s, f.ID, t0)
+	require.GreaterOrEqual(t, since, MfaLockBase-time.Second, "the first identity lock is shorter than the base duration")
+	require.LessOrEqual(t, since, MfaLockBase+burst+2*time.Second, "the first identity lock is longer than the base duration")
+}
+
+// dbClock is the database's wall clock now (clock_timestamp, not the transaction-start now()).
+func dbClock(t *testing.T, s *Store) time.Time {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, s.sys(context.Background()).Raw("SELECT clock_timestamp()").Scan(&at).Error)
+	return at
+}
+
+// lockedSince is how far the factor's locked_until lies past t0, both read on the database clock.
+func lockedSince(t *testing.T, s *Store, id uint, t0 time.Time) time.Duration {
+	t.Helper()
+	var secs *float64
+	require.NoError(t, s.sys(context.Background()).Raw(
+		"SELECT EXTRACT(EPOCH FROM (locked_until - ?::timestamptz)) FROM iam_mfa_factors WHERE id = ?", t0, id).Scan(&secs).Error)
+	require.NotNil(t, secs, "no lock is set")
+	return time.Duration(*secs * float64(time.Second))
 }
 
 // The per-source half: 5 failures from source A lock A while B is still evaluated; and a source

@@ -380,17 +380,8 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 		fmt.Println(color.YellowString("Aborted."))
 		return "", "", errDestroyAborted
 	}
-	// What was settled is written down before the first change, so a destroy that dies
-	// after the event store is gone can still finish the job. See recordedArchiveFile.
-	if archive.Action == archiveRemove && !archive.FromRecorded {
-		if err := recordArchivePlan(opts.Instance, archive); err != nil {
-			fmt.Println(color.YellowString("  warning: could not record which archive this destroy removes (%v); "+
-				"if the destroy is interrupted, a re-run will not be able to remove it", err))
-		}
-	}
-
 	// Lock and intent BEFORE the first deletion. See beginDestroy.
-	claim, err := beginDestroy(ctx, kubeContext, opts.Instance)
+	claim, retractMarker, err := beginDestroy(ctx, kubeContext, opts.Instance)
 	if err != nil {
 		return "", "", err
 	}
@@ -404,6 +395,22 @@ func uninstallInstance(ctx context.Context, opts DestroyOptions, stateHasResourc
 	target.original, err = readInstanceCR(ctx, dyn, opts.Instance)
 	if err != nil {
 		return "", "", err
+	}
+	// What was confirmed is bound to the declaration found under the lease. See
+	// sameDeclaration. target.original stays nil on a refusal, so nothing is released.
+	if err := archive.sameDeclaration(opts.Instance, target.original); err != nil {
+		target.original = nil
+		retractMarker()
+		return "", "", err
+	}
+	// What was settled is written down before the first change, so a destroy that dies
+	// after the event store is gone can still finish the job. See recordedArchiveFile.
+	// Under the lease and after the check above, so a refused run records no plan.
+	if archive.Action == archiveRemove && !archive.FromRecorded {
+		if err := recordArchivePlan(opts.Instance, archive); err != nil {
+			fmt.Println(color.YellowString("  warning: could not record which archive this destroy removes (%v); "+
+				"if the destroy is interrupted, a re-run will not be able to remove it", err))
+		}
 	}
 	if target.original != nil {
 		if err := claim.confirmDestroy(ctx); err != nil {

@@ -69,35 +69,42 @@ func TestTheReleaseGuardEnforcesTheTagLength(t *testing.T) {
 }
 
 func TestFailedStampVerificationStopsDCCtlPublication(t *testing.T) {
-	job := loadReleaseWorkflow(t).Jobs["cli"]
-	verify, publish := -1, -1
-	for i, s := range job.Steps {
-		if s.Name == "Verify the released dcctl deploys a tag that exists" {
-			verify = i
+	jobs := loadReleaseWorkflow(t).Jobs
+	for _, path := range []struct{ job, condition, after string }{
+		{"cli-check", "", "upload"},
+		{"cli", "needs.guard.outputs.candidate == 'false'", "release "},
+	} {
+		job := jobs[path.job]
+		verified, handedOff := false, false
+		for _, step := range job.Steps {
+			if step.Name == "Verify the released dcctl deploys a tag that exists" {
+				if job.ContinueOnError != "" || step.ContinueOnError != "" || step.If != path.condition {
+					t.Fatalf("%s can skip or waive stamp verification", path.job)
+				}
+				verified = true
+			}
+			if step.ID == path.after || strings.HasPrefix(step.With["args"], path.after) {
+				if !verified || step.If != path.condition {
+					t.Fatalf("%s must verify stamps before handoff or publication", path.job)
+				}
+				handedOff = true
+			}
 		}
-		if strings.HasPrefix(s.With["args"], "release ") && strings.HasPrefix(s.Uses, "goreleaser/goreleaser-action@") {
-			publish = i
+		if !handedOff {
+			t.Errorf("%s has no verified handoff or publication", path.job)
 		}
 	}
-	if verify < 0 || publish <= verify {
-		t.Fatalf("expected stamp verification before GoReleaser publication, got steps %d and %d", verify, publish)
-	}
-	for _, override := range []string{job.ContinueOnError, job.Steps[verify].ContinueOnError} {
-		if override != "" && override != "false" {
-			t.Errorf("stamp verification failure can be ignored via continue-on-error: %q", override)
+	for _, name := range []string{"upgrade-gate", "cli"} {
+		if !strings.Contains(jobs[name].If, "needs.cli-check.result == 'success'") {
+			t.Errorf("%s does not require a successful candidate check", name)
 		}
-	}
-	if got := job.Steps[verify].If; got != "" {
-		t.Errorf("stamp verification must run on success by default, found if: %q", got)
-	}
-	if got := job.Steps[publish].If; got != "" {
-		t.Errorf("publication must use the default success condition, found if: %q", got)
 	}
 }
 
 type releaseWorkflow struct {
 	Jobs map[string]struct {
 		Needs           interface{}
+		If              string
 		ContinueOnError string `yaml:"continue-on-error"`
 		Steps           []struct {
 			ID              string

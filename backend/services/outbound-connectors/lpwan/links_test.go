@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/secrets"
 
+	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
 )
 
@@ -26,6 +27,7 @@ type connRow struct {
 	typ       string // the PUBLISHED type
 	draftTyp  string // the mutable draft's type, when it has been edited away from the published one
 	cfg       string
+	draftCfg  string // the draft's config when it differs from the published one
 	published bool
 	listErr   error
 	readErr   error
@@ -81,13 +83,34 @@ func (s *fakeStore) LatestPublishedConnector(_ context.Context, token string) (*
 
 type fakeSecrets struct {
 	byHandle map[string]string
-	err      error
-	calls    int
+	// store, when set, makes the fake behave like the real resolver: a credential is only
+	// handed out while the draft's credential destination still matches the published version.
+	store *fakeStore
+	err   error
+	calls int
 }
 
 func (f *fakeSecrets) ResolveConnectorSecret(_ context.Context, version *model.ConnectorVersion) (string, error) {
 	handle := model.ConnectorSecretName(version.ConnectorID)
 	f.calls++
+	if f.store != nil {
+		for _, r := range f.store.rows {
+			if r.id != version.ConnectorID {
+				continue
+			}
+			draftTyp, draftCfg := r.typ, r.cfg
+			if r.draftTyp != "" {
+				draftTyp = r.draftTyp
+			}
+			if r.draftCfg != "" {
+				draftCfg = r.draftCfg
+			}
+			published := connectorspec.Binding(version.Type, version.Config)
+			if len(published.Diff(connectorspec.Binding(draftTyp, datatypes.JSON(draftCfg)))) != 0 {
+				return "", errors.New("published connector and draft have different credential destinations")
+			}
+		}
+	}
 	if f.err != nil {
 		return "", f.err
 	}
@@ -224,4 +247,18 @@ func TestStoreLinksCachesDefiniteAnswersBrieflyPerTenantAndIntegration(t *testin
 	_, err = l.Resolve(context.Background(), "acme", "cs1")
 	require.NoError(t, err)
 	require.Equal(t, 3, st.listCalls, "expired")
+}
+
+func TestStoreLinksNeverUsesACredentialForAMovedDestination(t *testing.T) {
+	moved := `{"networkServer":"chirpstack_v4","baseUrl":"https://elsewhere.example.com/","integration":"cs1"}`
+	st := &fakeStore{rows: []connRow{{token: "a", id: 1, typ: lw, cfg: cfg("cs1"), draftCfg: moved, published: true}}}
+	sec := &fakeSecrets{store: st, byHandle: map[string]string{model.ConnectorSecretName(1): "KEY-1"}}
+	tg, err := NewStoreLinks(st, sec).Resolve(context.Background(), "acme", "cs1")
+	require.Error(t, err)
+	require.Empty(t, tg.APIKey, "the credential sealed for the old destination must not travel to the new one")
+
+	st.rows[0].draftCfg = ""
+	tg, err = NewStoreLinks(st, sec).Resolve(context.Background(), "acme", "cs1")
+	require.NoError(t, err)
+	require.Equal(t, "KEY-1", tg.APIKey)
 }

@@ -202,6 +202,11 @@ func TestTenantMismatchNeverArchivesForeignEnvelopeBytes(t *testing.T) {
 			require.Zero(t, tenantEvents(t, r.db, fenceCostTenant))
 			require.True(t, eproc.ProcessFailedEvent(context.Background()) == false)
 			require.Len(t, writer.messages, 1, "the refusal is still reported")
+			want := fenceCostTenant
+			if !tc.mismatch {
+				want = foreign
+			}
+			require.Equal(t, []string{want}, writer.tenants, "the report is published on the subject's tenant")
 			var pf resolvedevent.PFailedEvent
 			require.NoError(t, proto.Unmarshal(writer.messages[0].Value, &pf))
 			require.EqualValues(t, resolvedevent.FailureReason_Invalid, pf.Reason)
