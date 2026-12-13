@@ -81,9 +81,8 @@ func (api *Api) NotificationStates(ctx context.Context, criteria NotificationSta
 //
 // Concurrent dispatch workers can handle two transitions for one alarm at once, so
 // the read-modify-write runs under a row lock (SELECT … FOR UPDATE) — like the
-// device-state merge — so same-alarm updates serialize; a concurrent first insert
-// loses the (tenant_id, alarm_token) unique-index race and errors out (the caller
-// logs it: the delivery already happened, this row is best-effort bookkeeping).
+// device-state merge — so same-alarm updates serialize. If another writer creates
+// the row first, merge into that row without repeating the delivery.
 //
 // raisedTime names the alarm CYCLE the notification belongs to (the event's RaisedTime;
 // see NotificationState.CycleRaisedAt). A notification for a later cycle than the row's
@@ -144,10 +143,20 @@ func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, sever
 				if created.PagedTargets != nil {
 					created.PagedCycle = raised
 				}
-				out = created
-				return tx.Create(created).Error
+				// FOR UPDATE cannot lock an absent row. A clear can win this insert
+				// after the page has gone out. Avoid aborting the transaction and
+				// merge into the winner under the usual tenant and cycle guards.
+				insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(created)
+				if insert.Error != nil || insert.RowsAffected == 1 {
+					out = created
+					return insert.Error
+				}
+				result = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+					Where("alarm_token = ?", alarmToken).First(found)
 			}
-			return result.Error
+			if result.Error != nil {
+				return result.Error
+			}
 		}
 		out = found
 		positionChanged := false

@@ -196,7 +196,8 @@ CREATE TABLE "notification-management".notification_deferrals (
  release_at timestamp with time zone NOT NULL,
  attempts bigint DEFAULT 0 NOT NULL,
  event jsonb NOT NULL,
- held_by_window character varying(128)
+ held_by_window character varying(128),
+ lease_until timestamp with time zone
 );
 CREATE TABLE "notification-management".notification_management_migrations (
  id character varying(255) NOT NULL

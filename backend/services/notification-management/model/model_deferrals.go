@@ -43,8 +43,11 @@ type NotificationDeferral struct {
 	// OccurredTime is the held event's occurred time. An acknowledgement or clear stamped
 	// AFTER it means the alarm this deferral describes is no longer worth paging about.
 	OccurredTime time.Time
-	// ReleaseAt is when the quiet stretch that held the notification ends.
+	// ReleaseAt is the next scheduled check, including lease expiry for old schedulers.
 	ReleaseAt time.Time `gorm:"not null;index"`
+	// LeaseUntil distinguishes an active send from an editable hold. Older policy
+	// editors may move ReleaseAt while a send is in flight.
+	LeaseUntil sql.NullTime
 	// Attempts counts releases that reached no channel and were put back for another try.
 	Attempts int
 	Event    datatypes.JSON `gorm:"not null"`

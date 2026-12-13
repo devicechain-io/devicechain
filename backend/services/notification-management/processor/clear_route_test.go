@@ -5,12 +5,14 @@ package processor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-notification-management/model"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -172,6 +174,44 @@ func TestAClearThatOvertookItsPageIsStillAnnounced(t *testing.T) {
 	if clears != 1 || got[0] != "RAISED" {
 		t.Fatalf("channel heard %v, want the raise and exactly one clear after it", got)
 	}
+}
+
+// SQLite cannot run two concurrent writers. Insert the winning tombstone between the
+// page's absent read and its INSERT, using the same partial unique index as Postgres.
+func TestConcurrentFirstPageAndClearPreserveBothEffects(t *testing.T) {
+	n, recorder, ctx := clearHarness(t, true)
+	db := stateDB(n.api)
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX uix_notification_states_tenant_alarm_token
+		ON notification_states (tenant_id, alarm_token) WHERE deleted_at IS NULL`).Error)
+	raised := time.Now().UTC().Truncate(time.Microsecond)
+	cleared := raised.Add(time.Minute)
+	inserted := false
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:clear_first", func(tx *gorm.DB) {
+		if inserted || tx.Statement.Table != "notification_states" {
+			return
+		}
+		require.Equal(t, []string{"RAISED"}, recorder.types())
+		inserted = true
+		require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Create(&model.NotificationState{
+			AlarmToken: "a1", AlarmKey: "k", Severity: "CRITICAL",
+			CycleRaisedAt: sql.NullTime{Time: raised, Valid: true},
+			ClearedAt:     sql.NullTime{Time: cleared, Valid: true},
+		}).Error)
+	}))
+
+	require.NoError(t, n.Notify(ctx, cycleEvent(dmcontract.AlarmEventRaised, raised, raised)))
+	require.True(t, inserted)
+	require.Equal(t, []string{"RAISED", "CLEARED"}, recorder.types())
+	rows, err := n.api.NotificationStatesByAlarmToken(ctx, []string{"a1"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].ClearedAt.Valid && rows[0].ClearedAt.Time.Equal(cleared))
+	require.True(t, rows[0].ClearAnnounced())
+	require.Equal(t, 1, rows[0].NotifyCount)
+	require.Len(t, rows[0].PagedTargetSet(), 1)
+	open, err := n.api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Empty(t, open)
 }
 
 // An ESCALATED processed after the CLEARED pages no one, and the cleared alarm is no longer a
