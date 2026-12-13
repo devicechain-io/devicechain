@@ -37,6 +37,8 @@ ALTER TABLE ONLY "command-delivery".command_delivery_migrations
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".control_activation_stages
+ ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "command-delivery".control_admission_policies
@@ -410,6 +412,12 @@ CREATE TABLE "command-delivery".commands (
  control_generation bigint,
  control_writer text,
  control_kind text
+);
+CREATE TABLE "command-delivery".control_activation_stages (
+ tenant_id character varying(128) NOT NULL,
+ prepared_epoch bigint NOT NULL,
+ prepared_revision bigint NOT NULL,
+ CONSTRAINT control_prepared_stamp CHECK (((prepared_epoch > 0) AND (prepared_revision > 0)))
 );
 CREATE TABLE "command-delivery".control_admission_journal (
  tenant_id character varying(128) NOT NULL,

@@ -15,7 +15,24 @@ type GuardContract struct {
 type guardCatalog struct {
 	TriggerPresent, TriggerCorrect, ConstraintPresent, ConstraintCorrect bool
 	EpochPresent, EpochCorrect, StampsPresent, StampsCorrect             bool
+	PreparedPresent, PreparedCorrect                                     bool
 }
+
+// controlActivationStages is the owning store's prepared-stamp table. It sits beside the policy
+// projection rather than in it, so the previous release's whole-row policy read keeps its shape.
+const controlActivationStages = "control_activation_stages"
+
+// ActivationStage is a tenant's prepared activation stamp in an owning store: a row exists only
+// while an epoch is prepared. It is tenant-scoped like the policy projection beside it, so the
+// tenant-scope callback and the raw-SQL guards treat the table as tenant data.
+type ActivationStage struct {
+	TenantId         string `gorm:"primaryKey;size:128"`
+	PreparedEpoch    int64  `gorm:"not null"`
+	PreparedRevision int64  `gorm:"not null"`
+}
+
+func (ActivationStage) TableName() string { return "control_activation_stages" }
+func (ActivationStage) AuditExempt() bool { return true }
 
 func readGuard(tx *gorm.DB, guard GuardContract) (string, error) {
 	var row guardCatalog
@@ -38,6 +55,10 @@ WITH scope AS (
 ), epoch AS (
   SELECT * FROM pg_catalog.pg_attribute
   WHERE attrelid = (SELECT oid FROM policy_table) AND attname = 'activation_epoch' AND NOT attisdropped
+), prepared AS (
+  SELECT a.* FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+  WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ?
+    AND a.attname IN ('prepared_epoch', 'prepared_revision') AND NOT a.attisdropped
 ), stamps AS (
   SELECT a.* FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
   WHERE c.relnamespace = (SELECT oid FROM scope) AND c.relname = ?
@@ -54,9 +75,13 @@ SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
   ) AS constraint_correct,
   EXISTS (SELECT 1 FROM epoch) AS epoch_present,
   EXISTS (SELECT 1 FROM epoch WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) AS epoch_correct,
+  (SELECT count(*) FROM prepared) = 2 AS prepared_present,
+  (SELECT count(*) FROM prepared WHERE atttypid = 'bigint'::regtype AND attnotnull AND NOT atthasdef) = 2
+    AS prepared_correct,
   (SELECT count(*) FROM stamps) = 2 AS stamps_present,
   (SELECT count(*) FROM stamps WHERE atttypid = 'bigint'::regtype AND NOT attnotnull AND NOT atthasdef) = 2 AS stamps_correct
-`, guard.Schema, guard.Table, guard.Trigger, "control_admission_policies", "command_control_verdicts",
+`, guard.Schema, guard.Table, guard.Trigger, "control_admission_policies", controlActivationStages,
+		"command_control_verdicts",
 		guard.TriggerType, guard.Function, guard.Source).Scan(&row).Error
 	if err != nil {
 		return "", err
@@ -65,10 +90,10 @@ SELECT EXISTS (SELECT 1 FROM guard_trigger) AS trigger_present,
 }
 
 func (row guardCatalog) status(dispatchStamps bool) string {
-	if !row.TriggerPresent || !row.ConstraintPresent || !row.EpochPresent || (dispatchStamps && !row.StampsPresent) {
+	if !row.TriggerPresent || !row.ConstraintPresent || !row.EpochPresent || !row.PreparedPresent || (dispatchStamps && !row.StampsPresent) {
 		return GuardMissing
 	}
-	if !row.TriggerCorrect || !row.ConstraintCorrect || !row.EpochCorrect || (dispatchStamps && !row.StampsCorrect) {
+	if !row.TriggerCorrect || !row.ConstraintCorrect || !row.EpochCorrect || !row.PreparedCorrect || (dispatchStamps && !row.StampsCorrect) {
 		return GuardIncorrect
 	}
 	return GuardDormant

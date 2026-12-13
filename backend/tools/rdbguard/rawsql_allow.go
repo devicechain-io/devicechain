@@ -561,6 +561,11 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
+		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
+		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
+			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",
+	},
+	{
 		Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,
 		Why: "deletes the identity-, membership- and service-account-to-role join rows of the ONE role being deleted, by its " +
 			"primary key, under the system context; the caller has already resolved and authorised that role " +
