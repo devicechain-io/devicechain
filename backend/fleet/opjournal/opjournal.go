@@ -517,6 +517,7 @@ func isUniqueViolation(err error, constraint string) bool {
 // rejectDuplicateKeys fails when any JSON object in raw repeats a key.
 func rejectDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var walk func() error
 	walk = func() error {
 		tok, err := dec.Token()

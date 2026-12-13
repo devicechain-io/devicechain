@@ -25,4 +25,6 @@ func TestCanonicalRequestRejectsRepeatedKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, canonical, again)
 	require.Equal(t, digest, again2)
+	_, _, err = CanonicalRequest(json.RawMessage(`{"value":1e309,"big":123456789012345678901234567890}`))
+	require.NoError(t, err)
 }
