@@ -319,6 +319,7 @@ const sidebars: SidebarsConfig = {
             'deployment/edge-services',
             'deployment/device-certificates',
             'deployment/disaster-recovery',
+            'deployment/running-as-a-service',
             'deployment/tenant-deletion',
           ],
         },
