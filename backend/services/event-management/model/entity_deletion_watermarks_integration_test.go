@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,8 +63,8 @@ func TestIntegrationDeletionResweepWaitsForOlderTransaction(t *testing.T) {
 	assert.True(t, rearmed.ArmedAt.Equal(*w.ArmedAt), "a re-arm must not move the arm time")
 
 	require.NoError(t, tx.Commit())
-	// A transaction that started AFTER the arm cannot have missed the watermark: it must not
-	// hold the schedule open.
+	// A transaction that started after the first resweep saw the committed
+	// watermark must not hold the schedule open.
 	newer, err := conn.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer newer.Rollback()
@@ -74,4 +75,52 @@ func TestIntegrationDeletionResweepWaitsForOlderTransaction(t *testing.T) {
 	var cleared EntityDeletionWatermark
 	require.NoError(t, api.RDB.DB(ctx).Take(&cleared).Error)
 	assert.Nil(t, cleared.ResweepAfter, "the next pass can clear after the old transaction ends")
+}
+
+func TestIntegrationResweepWaitsForWriterStartedBeforeWatermarkCommit(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itwatermarkcommit"))
+	ctx := core.WithTenant(context.Background(), "acme")
+	cutoff := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Run the real arm inside an outer transaction so we control when it becomes visible.
+	deletion := api.RDB.DB(ctx).Begin()
+	require.NoError(t, deletion.Error)
+	defer deletion.Rollback()
+	deleting := NewApi(&rdb.RdbManager{Database: deletion})
+	_, err := deleting.recordEntityDeletion(ctx, "area", "floor", cutoff)
+	require.NoError(t, err)
+
+	writer := api.RDB.DB(ctx).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	var started time.Time
+	require.NoError(t, writer.Raw("SELECT transaction_timestamp()").Scan(&started).Error)
+	require.NoError(t, api.CreateEventAnchors(ctx, writer, []*EventAnchor{{
+		EventId: []byte("late"), DeviceToken: "pump", OccurredTime: cutoff.Add(-time.Hour),
+		AnchorType: "area", AnchorToken: "floor",
+	}}))
+	var count int64
+	require.NoError(t, writer.Model(&EventAnchor{}).Count(&count).Error)
+	require.EqualValues(t, 1, count, "the writer missed the uncommitted watermark")
+	require.NoError(t, deletion.Commit().Error)
+
+	read := func() EntityDeletionWatermark {
+		t.Helper()
+		var w EntityDeletionWatermark
+		require.NoError(t, api.RDB.DB(ctx).Take(&w).Error)
+		return w
+	}
+	w := read()
+	require.NotNil(t, w.ArmedAt)
+	require.True(t, started.After(*w.ArmedAt))
+	require.NoError(t, api.ResweepEntityDeletionWatermark(context.Background(), w))
+	retry := read()
+	require.NotNil(t, retry.ResweepAfter, "the writer can still commit its anchor")
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&EventAnchor{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, api.ResweepEntityDeletionWatermark(context.Background(), retry))
+	require.NoError(t, api.RDB.DB(ctx).Model(&EventAnchor{}).Count(&count).Error)
+	assert.Zero(t, count)
+	assert.Nil(t, read().ResweepAfter)
 }
