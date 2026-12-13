@@ -89,18 +89,19 @@ func TestFleetPGRequesterDelivery(t *testing.T) {
 	require.ErrorIs(t, r.Reconcile(ctx, "project-b", op.ID), opjournal.ErrNotFound)
 	require.Zero(t, f.kube.creates)
 
-	// The inventory marks the instance deleting just after the requester's unlocked
-	// eligibility read. The reservation rereads the flag under the instance lock and
-	// refuses: no delivery row, no create.
-	r.store = racingInventory{deliveryStore: store, afterGet: func() {
-		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = true WHERE id = 'instance-1'`).Error)
-	}}
-	require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
-	require.Zero(t, f.kube.creates)
-	var reservations int64
-	require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operation_deliveries WHERE operation_id = ?`, op.ID).Scan(&reservations).Error)
-	require.Zero(t, reservations)
-	require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false WHERE id = 'instance-1'`).Error)
+	// Change each flag after the unlocked read. Neither race may leave a reservation.
+	for _, flags := range []reservationFlags{{Deleting: true}, {Adopted: true}} {
+		r.store = racingInventory{deliveryStore: store, afterGet: func() {
+			require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = ?, adopted = ? WHERE id = 'instance-1'`,
+				flags.Deleting, flags.Adopted).Error)
+		}}
+		require.ErrorIs(t, r.Reconcile(ctx, op.Project, op.ID), ErrStaleBinding)
+		require.Zero(t, f.kube.creates)
+		var reservations int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM provider_instance_operation_deliveries WHERE operation_id = ?`, op.ID).Scan(&reservations).Error)
+		require.Zero(t, reservations)
+		require.NoError(t, db.Exec(`UPDATE provider_instances SET deleting = false, adopted = false WHERE id = 'instance-1'`).Error)
+	}
 	r.store = store
 
 	for range 2 {

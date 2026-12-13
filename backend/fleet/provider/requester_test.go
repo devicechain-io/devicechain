@@ -32,9 +32,8 @@ type memoryDelivery struct {
 	d        delivery
 	events   []opjournal.Change
 	saveErr  error
-	// deletingAtReserve is the instance's flag as the reservation sees it under the
-	// instance lock, which can differ from target (the unlocked eligibility read).
-	deletingAtReserve bool
+	// Locked flags can differ from target (the unlocked eligibility read).
+	atReserve reservationFlags
 }
 
 func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operation, commitpoint.Dispatch, delivery, error) {
@@ -70,9 +69,9 @@ func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *deli
 
 func (m *memoryDelivery) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
 	m.mu.Lock()
-	deleting := m.deletingAtReserve
+	blocked := m.atReserve.blocked()
 	m.mu.Unlock()
-	if deleting {
+	if blocked {
 		return ErrStaleBinding
 	}
 	return m.save(ctx, op, d, nil)
@@ -92,6 +91,7 @@ type scriptedAPI struct {
 	createErr      error
 	loseResponse   bool
 	getErr         error
+	beforeCreate   func(context.Context)
 }
 
 func (s *scriptedAPI) Get(_ context.Context, key client.ObjectKey, dst client.Object, _ ...client.GetOption) error {
@@ -132,7 +132,10 @@ func (s *scriptedAPI) Get(_ context.Context, key client.ObjectKey, dst client.Ob
 	return nil
 }
 
-func (s *scriptedAPI) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+func (s *scriptedAPI) Create(ctx context.Context, obj client.Object, _ ...client.CreateOption) error {
+	if s.beforeCreate != nil {
+		s.beforeCreate(ctx)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.creates++
@@ -249,6 +252,53 @@ func TestDeliveryRequiresCommittedIdentity(t *testing.T) {
 			require.Zero(t, f.kube.creates)
 		})
 	}
+}
+
+func TestDeliveryNotExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   error
+	}{
+		{"Teardown", errTeardownDisabled},
+		{"AreaChange", errUnsupportedAction},
+		{"Restore", errUnsupportedAction},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := newDelivery(t, tc.action)
+			require.ErrorIs(t, f.reconcile(t.Context()), tc.want)
+			require.Zero(t, f.kube.reads)
+			require.Zero(t, f.kube.creates)
+			require.False(t, f.d.Attempted)
+			require.Zero(t, f.d.Failures)
+			require.Nil(t, f.d.RetryAt)
+			require.Equal(t, opjournal.StateFailed, f.op.State)
+			require.Len(t, f.events, 1)
+			require.Equal(t, "NotExecutableInThisBuild", f.events[0].Reason)
+			require.ErrorIs(t, f.reconcile(t.Context()), opjournal.ErrStale)
+		})
+	}
+}
+
+func TestDeliveryNotExecutableAfterRestart(t *testing.T) {
+	f := newDelivery(t, "Restore")
+	next := f.now.Add(time.Minute)
+	f.d = delivery{Revision: 1, DispatchDigest: f.dispatch.RecordDigest, Failures: 1, RetryAt: &next}
+	// A retry scheduled by a prior build cannot hide a terminal result.
+	f.saveErr = errors.New("journal unavailable")
+	require.ErrorIs(t, f.reconcile(t.Context()), f.saveErr)
+	require.Empty(t, f.events)
+	f.saveErr = nil
+	require.ErrorIs(t, f.reconcile(t.Context()), errUnsupportedAction)
+	require.Nil(t, f.d.RetryAt)
+	require.Equal(t, opjournal.StateFailed, f.op.State)
+	require.Zero(t, f.kube.reads)
+
+	// A write already attempted by another build may still be running.
+	f = newDelivery(t, "Restore")
+	f.d = delivery{Revision: 1, DispatchDigest: f.dispatch.RecordDigest, Attempted: true}
+	require.ErrorIs(t, f.reconcile(t.Context()), errUnsupportedAction)
+	require.Empty(t, f.events)
+	require.Equal(t, opjournal.StateDispatched, f.op.State)
 }
 
 func TestDeliveryPreflight(t *testing.T) {
@@ -395,18 +445,21 @@ func TestDeliveryAdoptsOnlyExactOperation(t *testing.T) {
 
 func TestDeliveryQuarantine(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		edit func(*deliveryFixture)
+		name, reason string
+		edit         func(*deliveryFixture)
 	}{
-		{"gone", func(f *deliveryFixture) { f.kube.object = nil }},
-		{"deleting", func(f *deliveryFixture) { f.kube.object.DeletionTimestamp = &metav1.Time{} }},
-		{"uid", func(f *deliveryFixture) { f.kube.object.UID = "substitute" }},
-		{"generation", func(f *deliveryFixture) { f.kube.object.Generation++ }},
-		{"stale", func(f *deliveryFixture) { f.kube.object.Status.ObservedGeneration-- }},
-		{"protocol", func(f *deliveryFixture) { f.kube.object.Status.ExecutorProtocolVersion++ }},
-		{"digest", func(f *deliveryFixture) { f.kube.object.Status.InputDigest = "wrong" }},
-		{"unknown", func(f *deliveryFixture) { f.kube.object.Status.Phase = "Maybe" }},
-		{"deadline", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Hour) }},
+		{"gone", "OperationMissing", func(f *deliveryFixture) { f.kube.object = nil }},
+		{"deleting", "ConflictingOperation", func(f *deliveryFixture) { f.kube.object.DeletionTimestamp = &metav1.Time{} }},
+		{"uid", "ConflictingOperation", func(f *deliveryFixture) { f.kube.object.UID = "substitute" }},
+		{"generation", "ConflictingOperation", func(f *deliveryFixture) {
+			f.kube.object.Generation++
+			f.kube.object.Status.ObservedGeneration = f.kube.object.Generation
+		}},
+		{"stale", "StaleVerdict", func(f *deliveryFixture) { f.kube.object.Status.ObservedGeneration-- }},
+		{"protocol", "StaleVerdict", func(f *deliveryFixture) { f.kube.object.Status.ExecutorProtocolVersion++ }},
+		{"digest", "BootstrapDigestMismatch", func(f *deliveryFixture) { f.kube.object.Status.InputDigest = "wrong" }},
+		{"unknown", "UnknownVerdict", func(f *deliveryFixture) { f.kube.object.Status.Phase = "Maybe" }},
+		{"deadline", "SettlementDeadline", func(f *deliveryFixture) { f.now = f.now.Add(2 * time.Hour) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDelivery(t, "Bootstrap")
@@ -416,7 +469,7 @@ func TestDeliveryQuarantine(t *testing.T) {
 			f.kube.object.Status.Phase = api.OperationSucceeded
 			tc.edit(f)
 			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
-			require.NotEmpty(t, f.d.Quarantine)
+			require.Equal(t, tc.reason, f.d.Quarantine)
 			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
 			require.Equal(t, "operation-uid", f.d.ObservedUID)
 			require.Equal(t, opjournal.StateDispatched, f.op.State)
@@ -424,6 +477,40 @@ func TestDeliveryQuarantine(t *testing.T) {
 			require.Equal(t, 1, f.kube.creates)
 		})
 	}
+}
+
+func TestDeliveryReservationOutlastsCreate(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.kube.createErr = apierrors.NewTooManyRequests("busy", 0)
+	f.kube.beforeCreate = func(ctx context.Context) {
+		end, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(end), createTimeout)
+		// A peer at the write timeout must leave the reservation alone while
+		// the submitting replica records the throttle.
+		f.now = f.now.Add(createTimeout)
+		reads := f.kube.reads
+		require.NoError(t, f.reconcile(t.Context()))
+		require.Equal(t, reads, f.kube.reads)
+	}
+	require.ErrorIs(t, f.reconcile(t.Context()), f.kube.createErr)
+	require.False(t, f.d.Attempted)
+	require.Empty(t, f.d.Quarantine)
+	require.NotNil(t, f.d.RetryAt)
+}
+
+func TestDeliveryReservationCappedBySettlement(t *testing.T) {
+	f := newDelivery(t, "Bootstrap")
+	deadline := f.dispatch.DispatchedAt.Add(settleLimit)
+	f.now = deadline.Add(-10 * time.Second)
+	f.kube.beforeCreate = func(ctx context.Context) {
+		require.Equal(t, deadline, *f.d.RetryAt)
+		end, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(end), deadline.Sub(f.now)-reservationMargin)
+	}
+	require.NoError(t, f.reconcile(t.Context()))
+	require.Equal(t, 1, f.kube.creates)
 }
 
 func TestDeliveryRetryAndRestart(t *testing.T) {
@@ -537,15 +624,22 @@ func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
 	require.Empty(t, f.events)
 }
 
-// The eligibility read is unlocked. A deletion the inventory commits after it must stop
-// the reservation, which rechecks the flag under the instance lock: no create is sent.
+// Adoption or deletion after the unlocked eligibility read must stop the reservation.
+func TestDeliveryReservationRechecksAdoption(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.atReserve.Adopted = true
+	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
+	require.Zero(t, f.kube.creates)
+	require.Zero(t, f.d.Revision)
+}
+
 func TestDeliveryReservationRechecksDeletion(t *testing.T) {
 	f := newDelivery(t, "Upgrade")
-	f.deletingAtReserve = true
+	f.atReserve.Deleting = true
 	require.ErrorIs(t, f.reconcile(t.Context()), ErrStaleBinding)
 	require.Zero(t, f.kube.creates)
 	require.False(t, f.d.Attempted)
-	f.deletingAtReserve = false
+	f.atReserve.Deleting = false
 	require.NoError(t, f.reconcile(t.Context()), "counterweight: a live instance is reserved and created")
 	require.Equal(t, 1, f.kube.creates)
 }

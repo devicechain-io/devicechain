@@ -27,6 +27,7 @@ const (
 	dispatchAnnotation = "core.devicechain.io/dispatch-digest"
 	settleLimit        = 2 * time.Hour
 	createTimeout      = 30 * time.Second
+	reservationMargin  = 5 * time.Second
 )
 
 var errQuarantined = errors.New("requester: delivery requires reconciliation")
@@ -104,26 +105,30 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	if !now.Before(deadline) {
 		return r.quarantine(ctx, op, &d, "SettlementDeadline")
 	}
+	requested, err := requestedOperation(op)
+	if err != nil {
+		// A recognized action this build cannot submit is terminal. Never
+		// declare failure for a write another replica may already have sent.
+		if !d.Attempted && (errors.Is(err, errUnsupportedAction) || errors.Is(err, errTeardownDisabled)) {
+			d.RetryAt = nil
+			change := opjournal.Change{Project: project, Operation: op.ID, From: opjournal.StateDispatched,
+				To: opjournal.StateFailed, Reason: "NotExecutableInThisBuild"}
+			if saveErr := r.store.save(ctx, op, &d, &change); saveErr != nil {
+				return saveErr
+			}
+		}
+		return err
+	}
 	if d.RetryAt != nil && now.Before(*d.RetryAt) {
 		return nil
 	}
 	readCtx, cancelReads := context.WithTimeout(ctx, deadline.Sub(r.now()))
 	defer cancelReads()
-	var spec api.InstanceOperationSpec
+	spec := requested.spec
 	lookup := d.Attempted
-	if lookup {
-		// Settlement. The create was sent or is in doubt, so what remains is to read the
-		// operation and record its verdict. Eligibility is a SUBMISSION rule: the executor
-		// may have refused precisely because the target was deleted, disconnected or
-		// replaced, and checking eligibility first would leave that recorded refusal
-		// unread until the deadline quarantined it. The spec comes from the journal
-		// entry alone, so the live object is still held to exactly what was submitted.
-		requested, err := requestedOperation(op)
-		if err != nil {
-			return err
-		}
-		spec = requested.spec
-	} else {
+	// Eligibility applies only to submission. Settlement must still read a
+	// refusal caused by deletion, disconnection or replacement of the target.
+	if !lookup {
 		target, err := r.store.Get(ctx, project, op.Instance)
 		if err != nil {
 			return err
@@ -133,7 +138,7 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 			(!target.PendingLaunch && !target.current(now, r.maxAge)) {
 			return ErrStaleBinding
 		}
-		spec, err = r.liveSpec(readCtx, op, target)
+		spec, err = r.liveSpec(readCtx, op, requested, target)
 		if err != nil {
 			if errors.Is(err, errInvalidRequest) || errors.Is(err, ErrStaleBinding) {
 				return err
@@ -146,15 +151,18 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 	var live api.InstanceOperation
 	if !lookup {
 		// Reserve the only create before sending it. If this process dies, the
-		// next one can only GET until the outcome is known. The reservation
-		// rechecks deletion under the instance lock: the inventory may have
-		// marked the instance deleting since the read above.
-		until := r.now().Add(createTimeout)
+		// next one can only GET until the outcome is known. Recheck deletion
+		// and adoption under the instance lock. Leave time for clock skew and
+		// saving the result before a peer can probe for the operation.
+		until := r.now().Add(createTimeout + reservationMargin)
+		if until.After(deadline) {
+			until = deadline
+		}
 		d.Attempted, d.RetryAt = true, &until
 		if err := r.store.reserve(ctx, op, &d); err != nil {
 			return err
 		}
-		remaining := min(until.Sub(r.now()), deadline.Sub(r.now()))
+		remaining := until.Sub(r.now()) - reservationMargin
 		if remaining <= 0 {
 			return r.quarantine(ctx, op, &d, "CreateDeadline")
 		}
@@ -223,7 +231,7 @@ func (r requester) Reconcile(ctx context.Context, project, operationID string) e
 // enrollment resource version. Submission only: a new submission requires an
 // absent Bootstrap target or a ready Upgrade target, and execution can change
 // both, so settlement never calls this.
-func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target InventoryRecord) (api.InstanceOperationSpec, error) {
+func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, requested requestTranslation, target InventoryRecord) (api.InstanceOperationSpec, error) {
 	var empty api.InstanceOperationSpec
 	key := client.ObjectKey{Name: "cluster"}
 	for range readAttempts {
@@ -247,7 +255,7 @@ func (r requester) liveSpec(ctx context.Context, op opjournal.Operation, target 
 		if instance != nil && (instance.DeletionTimestamp != nil || instance.Name != target.Binding.InstanceName || instance.UID == "") {
 			return empty, ErrStaleBinding
 		}
-		built, err := buildRequesterSpec(op, target, &after, instance)
+		built, err := requested.build(op, target, &after, instance)
 		if err != nil {
 			return empty, err
 		}

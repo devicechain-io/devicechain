@@ -28,7 +28,7 @@ type requesterStore interface {
 	Get(context.Context, string, string) (InventoryRecord, error)
 	save(context.Context, opjournal.Operation, *delivery, *opjournal.Change) error
 	// reserve is save for the reservation before Create, refused with ErrStaleBinding
-	// when the instance is marked deleting under the instance lock.
+	// when the locked instance is deleting or observe-only.
 	reserve(context.Context, opjournal.Operation, *delivery) error
 }
 
@@ -60,10 +60,16 @@ func (s deliveryStore) save(ctx context.Context, op opjournal.Operation, d *deli
 	return s.write(ctx, op, d, terminal, false)
 }
 
-// reserve commits the reservation only while the instance is not being deleted. The
-// eligibility read before it is unlocked, and the inventory can mark the instance
-// deleting in between; LockIn holds the instance row FOR UPDATE, so the flag read here
-// is the one that stands until this reservation commits.
+type reservationFlags struct {
+	Deleting, Adopted bool
+}
+
+func (f reservationFlags) blocked() bool {
+	return f.Deleting || f.Adopted
+}
+
+// The eligibility read before reserve is unlocked. LockIn holds the instance
+// FOR UPDATE, so both flags stay fixed until this reservation commits.
 func (s deliveryStore) reserve(ctx context.Context, op opjournal.Operation, d *delivery) error {
 	return s.write(ctx, op, d, nil, true)
 }
@@ -79,15 +85,15 @@ func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *del
 			return opjournal.ErrStale
 		}
 		if reserving {
-			var deleting []bool
-			if err := tx.Raw(`SELECT deleting FROM provider_instances WHERE project_id = ? AND id = ?`,
-				current.Project, current.Instance).Scan(&deleting).Error; err != nil {
+			var flags []reservationFlags
+			if err := tx.Raw(`SELECT deleting, adopted FROM provider_instances WHERE project_id = ? AND id = ?`,
+				current.Project, current.Instance).Scan(&flags).Error; err != nil {
 				return err
 			}
-			if len(deleting) != 1 {
+			if len(flags) != 1 {
 				return opjournal.ErrNotFound
 			}
-			if deleting[0] {
+			if flags[0].blocked() {
 				return ErrStaleBinding
 			}
 		}

@@ -60,6 +60,10 @@ func buildRequesterSpec(op opjournal.Operation, target InventoryRecord, enrollme
 	if err != nil {
 		return requesterSpec{}, err
 	}
+	return requested.build(op, target, enrollment, instance)
+}
+
+func (requested requestTranslation) build(op opjournal.Operation, target InventoryRecord, enrollment *api.ExecutorEnrollment, instance *api.Instance) (requesterSpec, error) {
 	action, body, canonical, digest := requested.spec.Action, requested.body, requested.canonical, requested.digest
 	b := body.Binding
 	uid, verified := enrollmentIdentity(enrollment)
