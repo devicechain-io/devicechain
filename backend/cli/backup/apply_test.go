@@ -224,6 +224,32 @@ func TestApplyObjectsRefusesForeignInstance(t *testing.T) {
 	}
 }
 
+func TestApplyObjectsRefusesForeignTenantDespiteForceForeign(t *testing.T) {
+	dir := objectBackupSet(t) // All objects belong to acme.
+	editRestoreManifest(t, dir, func(m *Manifest) { m.Tenant = "alpha" })
+	plan := prepared(t, dir, "sample", true)
+	for _, overwrite := range []bool{false, true} {
+		root, target, current := filesystemTarget(t, nil)
+		sweep, write := target.sweep, target.write
+		var sweeps, writes int
+		target.sweep = func(instance string) (int, error) {
+			sweeps++
+			return sweep(instance)
+		}
+		target.write = func(ctx context.Context, key string, want objectRecord, src io.Reader, replace bool) error {
+			writes++
+			return write(ctx, key, want, src, replace)
+		}
+		res, err := plan.ApplyObjects(t.Context(), current, target, overwrite, nil)
+		if err == nil || !strings.Contains(err.Error(), "tenant") || res.Written != 0 || sweeps != 0 || writes != 0 {
+			t.Errorf("overwrite=%t: want tenant refusal before any sweep or write, got %+v, %d sweeps, %d writes, err=%v", overwrite, res, sweeps, writes, err)
+		}
+		if got := readTree(t, root); len(got) != 0 {
+			t.Errorf("overwrite=%t: foreign restore wrote %v", overwrite, got)
+		}
+	}
+}
+
 func TestApplyObjectsRefusesBackendMismatch(t *testing.T) {
 	dir := objectBackupSet(t)
 	_, _, current := filesystemTarget(t, nil)

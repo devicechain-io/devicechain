@@ -18,9 +18,11 @@ import (
 type routedClient struct {
 	tenants []tenantRow
 	records []Deletion
+	queries []string
 }
 
 func (r *routedClient) Query(_ context.Context, _ string, q string, vars map[string]any, out any) error {
+	r.queries = append(r.queries, q)
 	var resp map[string]any
 	switch {
 	case strings.Contains(q, "tenantDeletions("):
@@ -110,6 +112,28 @@ func TestAPurgingTenantIsBoundToItsOwnEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, Reached(d, TargetErased))
 	require.False(t, Reached(d, TargetComplete))
+}
+
+func TestLookupRejectsEmptyPurgeEpochWithoutUsingPredecessor(t *testing.T) {
+	c := &routedClient{
+		tenants: []tenantRow{{Token: "acme", PurgeState: "purging", PurgeEpoch: ptr("")}},
+		records: []Deletion{{Token: "acme", Epoch: e1, Erased: true, ErasedAt: ptr("x"), CompletedAt: ptr("y")}},
+	}
+	t.Run("lookup", func(t *testing.T) {
+		d, err := Lookup(t.Context(), c, "u", "acme", "")
+		require.Error(t, err)
+		require.Nil(t, d)
+		require.Equal(t, []string{tenantsQuery}, c.queries)
+	})
+	for _, target := range []Target{TargetErased, TargetComplete} {
+		t.Run(string(target), func(t *testing.T) {
+			c.queries = nil
+			d, err := Wait(t.Context(), c, "u", "acme", "", target, time.Millisecond, nil)
+			require.Error(t, err)
+			require.False(t, Reached(d, target))
+			require.Equal(t, []string{tenantsQuery}, c.queries)
+		})
+	}
 }
 
 func TestAnActiveTenantIsNotBeingDeletedWhateverItsPredecessorDid(t *testing.T) {
