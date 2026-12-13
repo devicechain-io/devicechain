@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,8 @@ type issueEvidenceToken func(tenant, area, writerUID string) (auth.IssuedToken, 
 
 const evidenceQuery = `query($probe: Boolean!) {
   controlAdmissionReadinessEvidence(probeOnly: $probe) {
-    tenant writerUID guard paths policyRevision floor floorCurrent verdictsCurrent
+    tenant writerUID writerProtocol canEnforce transports
+    guard paths policyRevision floor floorCurrent verdictsCurrent
   }
 }`
 
@@ -91,7 +93,7 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 	}
 	var evidence *controljournal.ReadinessEvidence
 	for _, writer := range writers {
-		if client == nil || issue == nil || writer.UID == "" || net.ParseIP(writer.IP) == nil || endpoint.Port == 0 {
+		if client == nil || issue == nil || writer.Name == "" || writer.UID == "" || net.ParseIP(writer.IP) == nil || endpoint.Port == 0 {
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
@@ -107,15 +109,22 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		switch {
 		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)
+			continue
 		case err != nil || probe.WriterUID != writer.UID:
 			add("WRITER_UNVERIFIED", writer.Name)
-		case evidence == nil:
+			continue
+		}
+		if code := probe.WriterBlocker(area); code != "" {
+			add(code, writer.Name)
+		}
+		if evidence == nil {
 			// A writer that fails the full read stays unverified even if another
 			// replica supplies the store evidence.
 			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()
-			if err != nil || full.WriterUID != writer.UID {
+			if err != nil || full.WriterUID != writer.UID || full.WriterProtocol != probe.WriterProtocol ||
+				full.CanEnforce != probe.CanEnforce || !slices.Equal(full.Transports, probe.Transports) {
 				add("WRITER_UNVERIFIED", writer.Name)
 				continue
 			}
@@ -145,7 +154,12 @@ func oldWriter(err error) bool {
 		return false
 	}
 	for _, message := range gql.Messages {
-		if strings.Contains(message, `Cannot query field "controlAdmissionReadinessEvidence"`) {
+		// v1.15 lacks the probe itself. v1.16 can identify a pod but
+		// cannot attest to its protocol or enforcement capabilities.
+		if strings.Contains(message, `Cannot query field "controlAdmissionReadinessEvidence"`) ||
+			strings.Contains(message, `Cannot query field "writerProtocol"`) ||
+			strings.Contains(message, `Cannot query field "canEnforce"`) ||
+			strings.Contains(message, `Cannot query field "transports"`) {
 			return true
 		}
 	}

@@ -68,7 +68,8 @@ func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
 	// they may sit up to ReadinessClockSkew ahead of this store's statement time.
 	ahead := now.Add(controljournal.ReadinessClockSkew)
 	return floor.SyncedAt != nil && !floor.SyncedAt.After(ahead) &&
-		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead)
+		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead) &&
+		now.Sub(floor.ObservedAt) < dispatchFloorFreshness
 }
 
 var errReadinessVerdict = errors.New("missing or stale command verdict")
@@ -106,8 +107,21 @@ func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandContro
 }
 
 func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor commandControlFloor, now time.Time) bool {
-	if floor.TenantId == "" || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
-		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.IsZero() || v.ReadAt.After(now.Add(controljournal.ReadinessClockSkew)) || !v.RefreshAfter.After(now) {
+	if floor.TenantId == "" || v.TenantId != floor.TenantId || v.PlacementEpoch != floor.PlacementEpoch ||
+		v.Incarnation != floor.Incarnation || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
+		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || !v.RefreshAfter.After(now) {
+		return false
+	}
+	// A refresh schedule cannot extend the decision's own lifetime or
+	// certify a payload copied from an earlier floor. PostgreSQL stores
+	// the read timestamp at microsecond precision.
+	d := v.Decision
+	if d.ObservedAt == nil || d.ObservedAt.UnixMicro() != v.ReadAt.UnixMicro() ||
+		d.ObservedAt.After(now.Add(controljournal.ReadinessClockSkew)) || now.Sub(*d.ObservedAt) >= dispatchVerdictFreshness ||
+		d.ValidUntil == nil || !d.ValidUntil.After(now) || !d.ValidUntil.After(*d.ObservedAt) ||
+		d.Generation == nil || *d.Generation != floor.Generation ||
+		d.FloorCoverageEpoch == nil || *d.FloorCoverageEpoch != floor.CoverageEpoch ||
+		d.DeviceCoverage == nil || d.DeviceCoverage.Device == 0 || d.DeviceCoverage.Generation < 0 || d.CoverageEpoch == "" {
 		return false
 	}
 	switch v.Decision.Result {

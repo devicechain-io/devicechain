@@ -16,7 +16,7 @@ import (
 func TestControlAdmissionReadinessProbeRequiresUserManagement(t *testing.T) {
 	t.Setenv("DC_POD_UID", "writer-pod")
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
-	const query = `{ controlAdmissionReadinessEvidence(probeOnly: true) { tenant writerUID } }`
+	const query = `{ controlAdmissionReadinessEvidence(probeOnly: true) { tenant writerUID writerProtocol canEnforce transports } }`
 	probe := func(binding *auth.ReadinessBinding) *gql.Response {
 		claims := &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeService, Readiness: binding}
 		claims.Subject = auth.ReadinessCaller
@@ -31,5 +31,6 @@ func TestControlAdmissionReadinessProbeRequiresUserManagement(t *testing.T) {
 
 	allowed := probe(&auth.ReadinessBinding{Tenant: "acme", Area: controljournal.DeviceManagement, WriterUID: "writer-pod"})
 	require.Empty(t, allowed.Errors)
-	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"writer-pod"}}`, string(allowed.Data))
+	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"writer-pod",
+		"writerProtocol":1,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
 }

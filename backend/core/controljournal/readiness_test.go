@@ -20,6 +20,39 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestWriterCapabilities(t *testing.T) {
+	t.Setenv("DC_POD_UID", "pod")
+	probe := ReadinessProbe("acme")
+	require.Equal(t, int32(1), probe.WriterProtocol)
+	require.False(t, probe.CanEnforce)
+	require.Empty(t, probe.Transports)
+	require.Equal(t, "WRITER_ENFORCEMENT_UNAVAILABLE", probe.WriterBlocker(DeviceManagement))
+	probe.CanEnforce = true
+	require.Empty(t, probe.WriterBlocker(DeviceManagement))
+	require.Equal(t, "WRITER_UNVERIFIED", probe.WriterBlocker("other"))
+	for _, protocol := range []int32{0, 2} {
+		probe.WriterProtocol = protocol
+		require.Equal(t, "WRITER_PROTOCOL_UNSUPPORTED", probe.WriterBlocker(DeviceManagement))
+	}
+	probe.WriterProtocol = WriterProtocol
+	all := []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}
+	for i, missing := range all {
+		probe.Transports = append([]string{"unknown"}, all[:i]...)
+		probe.Transports = append(probe.Transports, all[i+1:]...)
+		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), missing)
+	}
+	probe.Transports = all
+	require.Empty(t, probe.WriterBlocker(CommandDelivery))
+}
+
+func TestReadinessFloorBindsEverySourceVersion(t *testing.T) {
+	floor := control.ClaimFloor{Tenant: "acme", Presence: control.FloorPresent, Group: 1,
+		Placement: 2, Incarnation: 3, Generation: 4, CoverageEpoch: 5, ObservedAt: time.Now()}
+	require.Equal(t, "PRESENT/1/2/3/4/5", FloorVersion(floor))
+	floor.ObservedAt = time.Time{}
+	require.Empty(t, FloorVersion(floor))
+}
+
 func TestAssessReadiness(t *testing.T) {
 	ledger := ReadinessBlocker{Area: "core", Code: "LEDGER_CONTROL_CLAIMS_UNAVAILABLE"}
 	for _, tc := range []struct {

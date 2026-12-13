@@ -122,7 +122,7 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
 	ctx := context.WithValue(t.Context(), ContextAdminSsoKey, mgr)
 	query := `query($tenant: String!) {
-		tenantControlAdmissionReadiness(tenant: $tenant) { tenant effectiveMode ready blockers { area code subject } }
+		tenantControlAdmissionReadiness(tenant: $tenant) { tenant effectiveMode ready prepared active blockers { area code subject } }
 	}`
 	vars := map[string]any{"tenant": "acme"}
 	require.NotEmpty(t, schema.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity}), query, "", vars).Errors)
@@ -132,7 +132,7 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 	require.NoError(t, err)
 	result := schema.Exec(ctx, query, "", vars)
 	require.Empty(t, result.Errors)
-	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
 		"blockers":[{"area":"user-management","code":"READINESS_EVIDENCE_UNAVAILABLE","subject":""},
 		{"area":"core","code":"LEDGER_CONTROL_CLAIMS_UNAVAILABLE","subject":""},
 		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
@@ -150,11 +150,11 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 	require.False(t, called)
 	result = schema.Exec(withCheck, query, "", vars)
 	require.Empty(t, result.Errors)
-	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":true,"blockers":[]}}`, string(result.Data))
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":true,"prepared":true,"active":false,"blockers":[]}}`, string(result.Data))
 	observed = []controljournal.ReadinessBlocker{{Area: controljournal.CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: "command_dispatch"}}
 	result = schema.Exec(withCheck, query, "", vars)
 	require.Empty(t, result.Errors)
-	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
 		"blockers":[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"command_dispatch"}]}}`, string(result.Data))
 	observed = nil
 	result = schema.Exec(withCheck, query, "", vars)

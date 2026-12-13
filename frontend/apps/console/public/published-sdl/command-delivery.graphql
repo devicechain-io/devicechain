@@ -1367,6 +1367,12 @@ type ControlAdmissionReadinessEvidence {
     tenant: String!
     """Identity of the probed Kubernetes pod, when available."""
     writerUID: String!
+    """Version of the writer's control admission capability protocol."""
+    writerProtocol: Int!
+    """Whether this writer supports enforcement across its write paths."""
+    canEnforce: Boolean!
+    """Command transports covered by enforcement, including retries and final handoff."""
+    transports: [String!]!
     """Catalog status of this store's dormant claim guard."""
     guard: String!
     """Write paths with retained committed SHADOW observations."""

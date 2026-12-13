@@ -14,6 +14,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func stampReadinessDecision(v *commandControlVerdict) {
+	v.Decision.ObservedAt, v.Decision.ValidUntil = &v.ReadAt, &v.RefreshAfter
+	v.Decision.Generation, v.Decision.FloorCoverageEpoch = &v.Generation, &v.CoverageEpoch
+	v.Decision.DeviceCoverage = &control.DeviceCoverageVersion{Device: 1}
+	v.Decision.CoverageEpoch = "coverage"
+}
+
 func TestReadinessVerdictForHeldCommand(t *testing.T) {
 	now := time.Now().UTC()
 	cmd := Command{DeviceToken: "device", Name: "dim", Status: CommandHeld.String()}
@@ -27,19 +34,42 @@ func TestReadinessVerdictForHeldCommand(t *testing.T) {
 		Decision: control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold},
 	}
 	good.Class = dispatchControlEffect(cmd).Class
+	good.TenantId = floor.TenantId
+	stampReadinessDecision(&good)
 	require.True(t, currentReadinessVerdict(good, &cmd, floor, now))
 	// A read stamped by a pod clock slightly ahead of the store's is still current.
 	skewed := good
 	skewed.ReadAt = now.Add(controljournal.ReadinessClockSkew / 2)
+	stampReadinessDecision(&skewed)
 	require.True(t, currentReadinessVerdict(skewed, &cmd, floor, now))
 	for name, plant := range map[string]func(*commandControlVerdict){
-		"read in the future": func(v *commandControlVerdict) { v.ReadAt = now.Add(2 * controljournal.ReadinessClockSkew) },
-		"expired":            func(v *commandControlVerdict) { v.RefreshAfter = now },
-		"prior floor":        func(v *commandControlVerdict) { v.Generation-- },
-		"prior nonce":        func(v *commandControlVerdict) { v.DispatchNonce = sql.NullString{String: "prior", Valid: true} },
-		"prior status":       func(v *commandControlVerdict) { v.Status = CommandQueued.String() },
-		"different effect":   func(v *commandControlVerdict) { v.Point = "other" },
-		"unknown":            func(v *commandControlVerdict) { v.Decision.Result = control.OutcomeUnknown },
+		"read in the future": func(v *commandControlVerdict) {
+			v.ReadAt = now.Add(2 * controljournal.ReadinessClockSkew)
+			v.Decision.ObservedAt = &v.ReadAt
+		},
+		"old read": func(v *commandControlVerdict) {
+			v.ReadAt = now.Add(-dispatchVerdictFreshness)
+			v.Decision.ObservedAt = &v.ReadAt
+		},
+		"expired":             func(v *commandControlVerdict) { v.RefreshAfter = now },
+		"expired decision":    func(v *commandControlVerdict) { v.Decision.ValidUntil = &now },
+		"no deadline":         func(v *commandControlVerdict) { v.Decision.ValidUntil = nil },
+		"no observation":      func(v *commandControlVerdict) { v.Decision.ObservedAt = nil },
+		"wrong read":          func(v *commandControlVerdict) { v.ReadAt = now },
+		"wrong tenant":        func(v *commandControlVerdict) { v.TenantId = "other" },
+		"prior placement":     func(v *commandControlVerdict) { v.PlacementEpoch++ },
+		"prior incarnation":   func(v *commandControlVerdict) { v.Incarnation++ },
+		"prior source":        func(v *commandControlVerdict) { v.SourceEpoch-- },
+		"prior coverage":      func(v *commandControlVerdict) { v.CoverageEpoch-- },
+		"prior generation":    func(v *commandControlVerdict) { v.Generation-- },
+		"decision generation": func(v *commandControlVerdict) { v.Decision.Generation = &floor.SourceEpoch },
+		"decision coverage":   func(v *commandControlVerdict) { v.Decision.FloorCoverageEpoch = &floor.SourceEpoch },
+		"missing membership":  func(v *commandControlVerdict) { v.Decision.DeviceCoverage = nil },
+		"missing coverage":    func(v *commandControlVerdict) { v.Decision.CoverageEpoch = "" },
+		"prior nonce":         func(v *commandControlVerdict) { v.DispatchNonce = sql.NullString{String: "prior", Valid: true} },
+		"prior status":        func(v *commandControlVerdict) { v.Status = CommandQueued.String() },
+		"different effect":    func(v *commandControlVerdict) { v.Point = "other" },
+		"unknown":             func(v *commandControlVerdict) { v.Decision.Result = control.OutcomeUnknown },
 	} {
 		t.Run(name, func(t *testing.T) {
 			verdict := good
@@ -73,6 +103,7 @@ func TestReadinessScansHeldCommandsWithoutChangingThem(t *testing.T) {
 		require.Equal(t, want, current)
 	}
 	check(false)
+	stampReadinessDecision(&verdict)
 	require.NoError(t, db.Create(&verdict).Error)
 	check(true)
 	var stored Command
@@ -89,6 +120,9 @@ func TestReadinessDispatchFloorRequiresRecentCorrectiveRead(t *testing.T) {
 	require.False(t, readinessFloorCurrent(floor, now.Add(-time.Second)))
 	// Stamps from other clocks slightly ahead of the store's are still current.
 	require.True(t, readinessFloorCurrent(floor, now.Add(-controljournal.ReadinessClockSkew/2)))
+	floor.ObservedAt = now.Add(-dispatchFloorFreshness)
+	require.False(t, readinessFloorCurrent(floor, now))
+	floor.ObservedAt = now
 	floor.SyncedAt = nil
 	require.False(t, readinessFloorCurrent(floor, now))
 }
@@ -116,6 +150,7 @@ func TestReadinessRequiresCurrentVerdictForSentCommand(t *testing.T) {
 	current, err := readinessVerdicts(db, key, floor, *clock)
 	require.NoError(t, err)
 	require.False(t, current, "a sent command still needs a verdict")
+	stampReadinessDecision(&verdict)
 	require.NoError(t, db.Create(&verdict).Error)
 	current, err = readinessVerdicts(db, key, floor, *clock)
 	require.NoError(t, err)
