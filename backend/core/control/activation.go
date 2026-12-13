@@ -3,6 +3,8 @@
 
 package control
 
+import "time"
+
 // PolicyStamp identifies the tenant policy under which evidence was obtained.
 type PolicyStamp struct {
 	Tenant   string
@@ -24,27 +26,45 @@ type Resolution struct {
 	Action Action
 }
 
-// ResolveAction is the only build gate for control admission. Evidence must
-// belong to the current tenant, activation epoch and policy revision.
+// ResolveAction is ResolveActionAt with no effect instant: a decision that carries a
+// ValidUntil cannot be shown current, so under enforcement it defers.
 func ResolveAction(active Activation, evidence PolicyStamp, raw Decision) Resolution {
-	return resolveGate(Enforced, active, evidence, raw)
+	return ResolveActionAt(active, evidence, raw, time.Time{})
 }
 
-// resolveGate takes the build gate as a value so a test can hold it open; ResolveAction is
+// ResolveActionAt is the only build gate for control admission. Evidence must
+// belong to the current tenant, activation epoch and policy revision, and must
+// still be valid at the effect instant at, which the caller supplies.
+func ResolveActionAt(active Activation, evidence PolicyStamp, raw Decision, at time.Time) Resolution {
+	return resolveGate(Enforced, active, evidence, raw, at)
+}
+
+// resolveGate takes the build gate as a value so a test can hold it open; ResolveActionAt is
 // the only reader of the constant.
-func resolveGate(open bool, active Activation, evidence PolicyStamp, raw Decision) Resolution {
+func resolveGate(open bool, active Activation, evidence PolicyStamp, raw Decision, at time.Time) Resolution {
 	if !open {
 		return Resolution{ModeShadow, ActionContinue}
 	}
-	return resolveEnabled(active, evidence, raw)
+	return resolveEnabled(active, evidence, raw, at)
 }
 
 // resolveEnabled is exercised with isolated fixtures while the gate is closed.
-func resolveEnabled(active Activation, evidence PolicyStamp, raw Decision) Resolution {
-	if !active.Verified || active.Mode != ModeEnforce {
+func resolveEnabled(active Activation, evidence PolicyStamp, raw Decision, at time.Time) Resolution {
+	if active.Mode != ModeEnforce {
 		return Resolution{ModeShadow, ActionContinue}
 	}
+	// An ENFORCE whose activation is not (or is no longer) verified is not a shadow
+	// tenant: it is one whose enforcement cannot be shown, and that must not
+	// authorize the effect. A requested mode still cannot establish a refusal.
+	if !active.Verified {
+		return Resolution{ModeEnforce, ActionDefer}
+	}
 	if active.Tenant == "" || active.Epoch <= 0 || active.Revision <= 0 || active.PolicyStamp != evidence {
+		return Resolution{ModeEnforce, ActionDefer}
+	}
+	// Expired evidence neither authorizes nor refuses. Expiry is at ValidUntil itself,
+	// and an unknown instant cannot show it has not passed.
+	if raw.ValidUntil != nil && (at.IsZero() || !at.Before(*raw.ValidUntil)) {
 		return Resolution{ModeEnforce, ActionDefer}
 	}
 	switch raw.Result {
