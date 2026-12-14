@@ -96,7 +96,7 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	return key, floor, nil
 }
 
-func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string, devices []string) error {
+func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string, devices []string, partial *[]BatchDeviceRefusal) error {
 	active, err := api.commandActivation(tx)
 	if err != nil {
 		return err
@@ -125,7 +125,11 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 		switch row.Action {
 		case control.ActionContinue:
 		case control.ActionRefuse:
-			return rejected(RejectionCode(d.Reason), "a control claim covers this command")
+			const reason = "a control claim covers this command"
+			if partial == nil {
+				return rejected(RejectionCode(d.Reason), reason)
+			}
+			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: RejectionCode(d.Reason), Reason: reason})
 		default:
 			return errControlDeferred
 		}
@@ -148,6 +152,25 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Take(&stage).Error
 		if err != nil || stage.PreparedEpoch != stamp.Epoch || stage.PreparedRevision != stamp.Revision {
 			return errors.Join(errControlDeferred, err)
+		}
+		if tx.Dialector.Name() == "postgres" {
+			// Wait out claims that passed the trigger before prepare committed.
+			// Once drained, the stage keeps both old and new claimers fenced.
+			if err := tx.Exec(`LOCK TABLE "command-delivery".commands IN SHARE MODE`).Error; err != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+			var guards int
+			err := tx.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
+				JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+				WHERE (t.tgrelid, t.tgname) IN (
+					('"command-delivery".commands'::regclass, 'dc_enforce_dispatch_control'),
+					('"command-delivery".command_control_verdicts'::regclass, 'dc_lock_dispatch_coverage'))
+				AND t.tgenabled = 'A' AND t.tgtype = 23 AND t.tgqual IS NULL AND t.tgattr::text = ''
+				AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure
+				AND p.prosrc = ?`, dispatchCoverageSource).Scan(&guards).Error
+			if err != nil || guards != 2 {
+				return errors.Join(errControlDeferred, err)
+			}
 		}
 		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
 	})

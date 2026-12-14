@@ -101,6 +101,13 @@ func TestTransportHandoffIsRecheckedAfterClaim(t *testing.T) {
 			err = proc.deliverCommand(ctx, cmd, pathSweep, routingOf(true, source))
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.Zero(t, writer.count())
+			var stored model.Command
+			require.NoError(t, api.RDB.DB(ctx).First(&stored, cmd.ID).Error)
+			require.Equal(t, model.CommandQueued.String(), stored.Status)
+			require.False(t, stored.SentTime.Valid)
+			require.Zero(t, stored.DispatchFailures)
+			require.NoError(t, procWith(api, writer).deliverCommand(ctx, &stored, pathSweep, routingOf(true, source)))
+			require.Equal(t, 1, writer.count())
 		})
 	}
 }

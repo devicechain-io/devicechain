@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
@@ -73,6 +74,9 @@ func TestControlBeforeEnqueue(t *testing.T) {
 	_, err = api.CreateCommandBatch(ctx, batchRequest("bulk", []string{"free", "held"}))
 	require.ErrorAs(t, err, &refusal)
 
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&CommandBatch{}).Count(&count).Error)
+	require.Zero(t, count, "strict admission must roll back the batch")
 	api.ServiceWriter = "service:command-delivery"
 	api.GroupTargetResolver = &pagingResolver{members: []string{"held"}}
 	_, err = api.CreateCampaign(ctx, cronRequest("nightly", "0 20 * * *"))
@@ -80,11 +84,11 @@ func TestControlBeforeEnqueue(t *testing.T) {
 	tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
 	tick(t, api, at("2026-06-22T00:00:30Z"), "fire")
 	require.Equal(t, string(ElementRefused), elementOf(t, api, "nightly", "held").Status)
-	var count int64
-	for _, model := range []any{&Command{}, &CommandBatch{}} {
-		require.NoError(t, api.RDB.DB(ctx).Model(model).Count(&count).Error)
-		require.Zero(t, count)
-	}
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Count(&count).Error)
+	require.Zero(t, count)
+	var batch CommandBatch
+	require.NoError(t, api.RDB.DB(ctx).Take(&batch).Error)
+	require.Zero(t, batch.Accepted)
 	req.Cause, req.DeviceToken = nil, "free"
 	_, err = api.CreateCommand(ctx, req)
 	require.NoError(t, err)
@@ -92,6 +96,108 @@ func TestControlBeforeEnqueue(t *testing.T) {
 	req.Token = "missing"
 	_, err = api.CreateCommand(ctx, req)
 	require.ErrorIs(t, err, errControlDeferred)
+}
+
+func TestPartialControlAdmissionBeforeCeiling(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	api.DefaultHeldCommandCeiling = 1
+	ctx := machineryCtx(tenantCtx())
+	req := batchRequest("partial", []string{"held", "free", "overflow"})
+	req.AllowPartial = true
+	var acct batchAccounting
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, batch.Accepted)
+	require.Equal(t, 1, acct.accepted)
+	require.Equal(t, 2, acct.refusalTotal)
+	require.Equal(t, 1, acct.refusals[refusalRecord{control.CodeControlHold, boundNone}])
+	require.Len(t, decodeRefusalCounts(t, batch), 2)
+	written := commandsOf(t, api, ctx, batch.Token)
+	require.Len(t, written, 1)
+	require.Equal(t, "free", written[0].DeviceToken)
+}
+
+func TestCampaignRecoversEnforcedDecision(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	api.ServiceWriter = "service:original"
+	api.GroupTargetResolver = &pagingResolver{members: []string{"held", "free"}}
+	recoverer := &Api{RDB: api.RDB, ServiceWriter: "service:recoverer"}
+	recoverer.commandBoundary = func(row *controljournal.Row, active control.Activation, stamp control.PolicyStamp) control.Action {
+		if !active.Verified {
+			return control.ActionDefer
+		}
+		return api.commandBoundary(row, active, stamp)
+	}
+	recoverer.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = recoverer.ControlJournal.Close(context.Background()) })
+	_, err := api.CreateCampaign(ctx, cronRequest("nightly", "0 20 * * *"))
+	require.NoError(t, err)
+	tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
+	due := at("2026-06-22T00:00:30Z")
+	db := api.RDB.DB(ctx)
+	var token string
+	api.campaignBatchCommittedHook = func(batch *CommandBatch) {
+		member := elementOf(t, api, "nightly", "free")
+		require.Equal(t, string(ElementClaimed), member.Status)
+		commands := commandsOf(t, api, ctx, batch.Token)
+		require.Len(t, commands, 1)
+		require.Equal(t, "free", commands[0].DeviceToken)
+		token = commands[0].Token
+		require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("revision", 4).Error)
+		require.NoError(t, recoverer.settleTokenedClaims(ctx, member.CampaignId, batch.Token, SkipMissed, nil, due))
+	}
+	tick(t, api, due, "fire")
+	require.Equal(t, string(ElementDispatched), elementOf(t, api, "nightly", "free").Status)
+	held := elementOf(t, api, "nightly", "held")
+	require.Equal(t, string(ElementRefused), held.Status)
+	require.Equal(t, control.CodeControlHold, held.Reason.String)
+	require.NoError(t, recoverer.ControlJournal.Close(ctx))
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Order("device").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, control.ModeEnforce, row.Mode)
+		require.EqualValues(t, 3, row.PolicyRevision)
+		require.Equal(t, "DECISION", row.PolicyRevisionSource)
+		require.Equal(t, api.ServiceWriter, row.Writer)
+	}
+	require.NotEmpty(t, token)
+	require.Equal(t, token, rows[0].RelatedEffectID)
+	require.Equal(t, control.OutcomeAdmitted, rows[0].Decision.Result)
+	require.Equal(t, control.ActionContinue, rows[0].Action)
+	require.Empty(t, rows[1].RelatedEffectID)
+	require.Equal(t, control.ActionRefuse, rows[1].Action)
+	require.Equal(t, "hold", rows[1].Decision.ClaimToken)
+}
+
+// Intercept only the PostgreSQL lock. The transaction and evidence reads
+// still run on SQLite, so an unavailable lock must stop the actual claim.
+func TestCoverageLockPrecedesPeerRead(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	cmd := enqueueFor(t, api, ctx, "lock", "pump")
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	api.syncDispatchGroup(ctx, "acme", cmd.Name, dispatchControlEffect(*cmd), []Command{*cmd},
+		dispatchScanCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: rdb.TenantIncarnation{Known: true}, at: time.Now()})
+	db := api.RDB.Database
+	db.Dialector = admissionDialect{db.Dialector}
+	locked := false
+	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+		require.Equal(t, "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", tx.Statement.SQL.String())
+		require.Equal(t, []any{"acme", "pump"}, tx.Statement.Vars)
+		locked = true
+		tx.AddError(context.DeadlineExceeded)
+	}))
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:coverage", func(tx *gorm.DB) {
+		if _, peers := tx.Statement.Dest.(*[]commandControlVerdict); peers {
+			t.Error("read peers without acquiring the coverage lock")
+		}
+	}))
+	_, won, err := api.MarkSent(ctx, cmd.ID)
+	require.True(t, locked)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, won)
+	require.Equal(t, CommandQueued.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
 }
 
 func TestControlActivationRaceAndPrepare(t *testing.T) {
@@ -180,10 +286,18 @@ func TestStampedDispatchClaims(t *testing.T) {
 	require.ErrorIs(t, err, errControlDeferred, "a queued verdict cannot rotate a SENT nonce")
 	require.False(t, won)
 	refresh(18, 4)
+	require.NoError(t, api.CheckDispatchHandoff(ctx, cmd, nonce), "the worker refreshed the winning SENT nonce")
+	require.NoError(t, db.Where("command_id = ?", cmd.ID).Take(&held).Error)
+	held.Decision.Result, held.Decision.Reason, held.Decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "hold"
+	require.NoError(t, db.Model(&held).Where("command_id = ?", cmd.ID).Select("decision").Updates(&held).Error)
+	require.ErrorAs(t, api.CheckDispatchHandoff(ctx, cmd, nonce), &refused)
+	refresh(18, 4)
 	next, won, err := api.ConfirmDispatch(ctx, cmd.Token, nonce)
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NotEqual(t, nonce, next)
+	require.NoError(t, api.DeferClaim(ctx, cmd.ID, nonce))
+	require.Equal(t, CommandSent.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
 	_, won, err = api.ConfirmDispatch(ctx, cmd.Token, nonce)
 	require.NoError(t, err)
 	require.False(t, won)
@@ -204,6 +318,52 @@ func TestStampedDispatchClaims(t *testing.T) {
 	for _, row := range rows {
 		require.EqualValues(t, 4, row.PolicyRevision)
 		require.Equal(t, "DECISION", row.PolicyRevisionSource)
+	}
+}
+
+func TestPullKeepsAdmittedCommands(t *testing.T) {
+	for _, order := range [][]string{{"free", "missing"}, {"held", "free"}} {
+		t.Run(order[0], func(t *testing.T) {
+			api, ctx := commandActivationFixture(t)
+			api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
+			for _, token := range order {
+				enqueuePull(t, api, ctx, token, nil, ptr(int32(1)))
+			}
+			db := api.RDB.DB(ctx)
+			var commands []Command
+			require.NoError(t, db.Order("id").Find(&commands).Error)
+			require.Len(t, commands, 2)
+			api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			api.syncDispatchGroup(ctx, "acme", "reboot", dispatchControlEffect(commands[0]), commands,
+				dispatchScanCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: rdb.TenantIncarnation{Known: true}, at: time.Now()})
+			if order[0] == "held" {
+				var v commandControlVerdict
+				require.NoError(t, db.Where("token = ?", "held").Take(&v).Error)
+				v.Decision.Result, v.Decision.Reason, v.Decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "hold"
+				require.NoError(t, db.Model(&v).Where("token = ?", "held").Select("decision").Updates(&v).Error)
+			} else {
+				require.NoError(t, db.Where("token = ?", "missing").Delete(&commandControlVerdict{}).Error)
+			}
+			limit := 2
+			if order[0] == "held" {
+				limit = 1
+			}
+			got, err := api.PullCommands(ctx, "d", limit)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Equal(t, "free", got[0].Command.Token)
+			require.Equal(t, 1, got[0].Attempt)
+			var skipped Command
+			require.NoError(t, db.Where("token <> ?", "free").Take(&skipped).Error)
+			require.Equal(t, CommandQueued.String(), skipped.Status)
+			require.Zero(t, skipped.DeliveryAttempts.Int32)
+			require.NoError(t, api.ControlJournal.Close(ctx))
+			var rows []controljournal.Row
+			require.NoError(t, db.Where("stage = ?", controljournal.StageCommandDispatch).Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, "free/"+got[0].Command.DispatchNonce.String, rows[0].EffectID)
+		})
 	}
 }
 
