@@ -14,13 +14,15 @@ import (
 var decisionReasons = map[control.Outcome][]control.Reason{
 	control.OutcomeAdmitted:       {control.ReasonNone},
 	control.OutcomeManualOverHold: {control.ReasonNone},
-	control.OutcomeWouldRefuse:    {control.ReasonControlHold, control.ReasonControlClaim},
+	control.OutcomeWouldRefuse:    {control.ReasonControlHold, control.ReasonControlClaim, control.ReasonPreconditionFailed},
 	control.OutcomeUnknown: {
 		control.ReasonClaimStoreUnavailable, control.ReasonTimeout, control.ReasonUnresolvedScope,
 		control.ReasonUnsupportedProtocol, control.ReasonInvalidEvidence, control.ReasonGenerationRaced, control.ReasonBudgetExhausted,
 		control.ReasonVerdictExpired, control.ReasonWriteBoundaryUnverified, control.ReasonReaderPanic,
 	},
-	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized},
+	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized,
+		control.ReasonObservationMissing, control.ReasonObservationStale, control.ReasonEffectBudgetFull,
+		control.ReasonInterlockInvalid, control.ReasonBudgetUnavailable},
 	control.OutcomeNoEvidence: {control.ReasonNone},
 }
 

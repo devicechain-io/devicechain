@@ -124,6 +124,9 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
 		switch row.Action {
 		case control.ActionContinue:
+			if err := api.commandInterlock(tx, active, row, 0); err != nil {
+				return err
+			}
 		case control.ActionRefuse:
 			const reason = "a control claim covers this command"
 			if partial == nil {

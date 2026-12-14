@@ -407,6 +407,9 @@ func (api *Api) dispatchAdmission(tx *gorm.DB, cmd *Command, active control.Acti
 	api.controlBoundary(row, active, control.PolicyStamp{Tenant: v.TenantId, Epoch: *v.ActivationEpoch, Revision: *v.PolicyRevision})
 	switch row.Action {
 	case control.ActionContinue:
+		if err := api.commandInterlock(tx, active, *row, cmd.ID); err != nil {
+			return nil, err
+		}
 		return row, nil
 	case control.ActionRefuse:
 		return nil, rejected(RejectionCode(v.Decision.Reason), "a control claim covers this dispatch")

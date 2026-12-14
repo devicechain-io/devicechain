@@ -408,6 +408,9 @@ var tableSweepExemptions = map[string]string{
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
 
+	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
+	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
+
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
