@@ -17,11 +17,22 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	guard := controljournal.GuardContract{
 		Schema: controljournal.CommandDelivery, Table: "commands",
 		Trigger: "dc_enforce_dispatch_control", Function: "dc_require_dispatch_control",
-		Source: dispatchCoverageSource, TriggerType: 23, DispatchStamps: true,
+		Source: dispatchGuardFunctionSource, TriggerType: 23, DispatchStamps: true,
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			// Keep checking the disabled v1.16 guard during the roll, and
+			// require both new triggers to be installed and dormant too.
+			if out.Guard == controljournal.GuardDormant {
+				ok, err := dispatchGuardsMatch(tx, "D")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					out.Guard = controljournal.GuardIncorrect
+				}
+			}
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string

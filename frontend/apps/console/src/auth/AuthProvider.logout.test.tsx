@@ -6,12 +6,14 @@
 // leaves anyone who copied it able to keep minting access tokens. These drive the real
 // AuthProvider and press the real logout the menus call.
 
-import { resolveAuthToken } from '@devicechain/client';
-import { updateDetectionRule } from '@/lib/api/device-management';
+import { resolveAuthToken, setAuthTokenGetter } from '@devicechain/client';
+import { createDetectionRule, updateDetectionRule } from '@/lib/api/device-management';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  login: vi.fn(),
+  refresh: vi.fn(),
   selectTenant: vi.fn(),
   logoutCalls: [] as string[],
   logoutImpl: (async (_t: string) => null) as (t: string) => Promise<string | null>,
@@ -19,9 +21,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/api/user-management', () => ({
-  login: vi.fn(),
+  login: h.login,
   selectTenant: h.selectTenant,
-  refresh: vi.fn(),
+  refresh: h.refresh,
   getIdentityMemberships: vi.fn(),
   logout: (t: string) => {
     h.logoutCalls.push(t);
@@ -57,6 +59,8 @@ function mount() {
 }
 
 beforeEach(() => {
+  h.login.mockReset();
+  h.refresh.mockReset();
   h.selectTenant.mockReset();
   h.logoutCalls = [];
   h.toasts = [];
@@ -79,7 +83,133 @@ const otherPair = {
   refreshToken: jwt({ tenant: 'other', exp: future, jti: 'other-r' }),
 };
 
+function pendingSelection(tenant: string) {
+  let finish!: () => void;
+  const pair = {
+    accessToken: jwt({ tenant, exp: future }),
+    refreshToken: jwt({ tenant, exp: future, jti: 'r' }),
+  };
+  h.selectTenant.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve(pair);
+  }));
+  return { finish, result: auth.selectTenant(IDENTITY, tenant) };
+}
+
+describe('AuthProvider.selectTenant', () => {
+  it.each(['earlier', 'later'])('keeps the latest selection when the %s exchange finishes first', async (first) => {
+    mount();
+    const earlier = pendingSelection('b');
+    const later = pendingSelection('c');
+    const finishEarlier = () => act(async () => {
+      earlier.finish();
+      await expect(earlier.result).rejects.toThrow('session changed');
+    });
+    const finishLater = () => act(async () => {
+      later.finish();
+      await later.result;
+    });
+
+    if (first === 'earlier') {
+      await finishEarlier();
+      expect(await resolveAuthToken()).toBe(ACCESS);
+      await finishLater();
+    } else {
+      await finishLater();
+      await finishEarlier();
+    }
+    expect(auth.claims?.tenant).toBe('c');
+  });
+
+  it('rejects a replaced identity even when the tenant session is unchanged', async () => {
+    mount();
+    const pending = pendingSelection('b');
+    const identityToken = jwt({ exp: future, jti: 'replacement' });
+    h.login.mockResolvedValueOnce({ identityToken, superuser: false, memberships: [] });
+    await act(async () => { await auth.login('user@example.com', 'password'); });
+    expect(auth.identityToken).toBe(identityToken);
+    pending.finish();
+    await expect(pending.result).rejects.toThrow('session changed');
+    expect(await resolveAuthToken()).toBe(ACCESS);
+  });
+
+  it('rejects an exchange after provider cleanup with the same identity and no later selection', async () => {
+    mount();
+    const pending = pendingSelection('b');
+    cleanup();
+    pending.finish();
+    await expect(pending.result).rejects.toThrow('session changed');
+    expect(JSON.parse(window.localStorage.getItem('dc-auth')!).accessToken).toBe(ACCESS);
+  });
+});
+
 describe('a rule save refused by an older pod', () => {
+  const rule = {
+    deviceProfileToken: 'p', name: 'n', description: null, definition: '{}', enabled: true, authoredVia: 'FORM',
+  } as const;
+  const freshAccess = jwt({ tenant: 'acme', exp: future + 3600 });
+
+  function holdRefresh() {
+    let finish!: () => void;
+    h.refresh.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ accessToken: freshAccess, refreshToken: REFRESH });
+    }));
+    return finish;
+  }
+
+  function refuseFirstSave(operation: string) {
+    const type = operation === 'create' ? 'DetectionRuleCreateRequest' : 'DetectionRuleUpdateRequest';
+    const send = vi.fn().mockImplementationOnce(async () => {
+      // Only the fallback needs a refresh. Both original tokens are still valid.
+      vi.spyOn(Date, 'now').mockReturnValue((future - 10) * 1000);
+      return Response.json({
+        errors: [{ message: `Field "authoredVia" is not defined by type "${type}".` }],
+      });
+    }).mockResolvedValueOnce(Response.json({ data: {} }));
+    vi.stubGlobal('fetch', send);
+    return send;
+  }
+
+  it('also stops the initial save if logout wins while resolving its token', async () => {
+    mount();
+    const send = vi.fn();
+    vi.stubGlobal('fetch', send);
+    const save = updateDetectionRule('r', rule);
+    const stopped = expect(save).rejects.toThrow('session changed');
+    await act(() => auth.logout());
+    await stopped;
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['create', 'update'])('cancels the %s retry if the tenant changes during refresh', async (operation) => {
+    mount();
+    const refresh = holdRefresh();
+    const send = refuseFirstSave(operation);
+    const save = operation === 'create'
+      ? createDetectionRule({ token: 'r', ...rule })
+      : updateDetectionRule('r', rule);
+    await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledWith(REFRESH));
+    h.selectTenant.mockResolvedValueOnce(otherPair);
+    await act(() => auth.selectTenant(IDENTITY, 'other'));
+    refresh();
+    await expect.soft(save).rejects.toThrow('session changed');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(auth.claims?.tenant).toBe('other');
+  });
+
+  it('retries with the refreshed bearer when the same tenant session continues', async () => {
+    mount();
+    const refresh = holdRefresh();
+    const send = refuseFirstSave('update');
+    const save = updateDetectionRule('r', rule);
+    await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledWith(REFRESH));
+    await act(async () => {
+      refresh();
+      await save;
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1].headers.Authorization).toBe(`Bearer ${freshAccess}`);
+  });
+
   it.each(['tenant switch', 'logout', 'no change'])('checks the session before retrying (%s)', async (action) => {
     mount();
     let refuse!: () => void;
@@ -103,6 +233,8 @@ describe('a rule save refused by an older pod', () => {
     } else if (action === 'logout') {
       await act(() => auth.logout());
     }
+    const replacementGetter = vi.fn(async () => null);
+    if (action !== 'no change') setAuthTokenGetter(replacementGetter);
     refuse();
     if (action === 'no change') {
       await save;
@@ -112,6 +244,7 @@ describe('a rule save refused by an older pod', () => {
       expect(JSON.parse(retry.body).variables).toEqual({ token: 'r', request });
     } else {
       await expect.soft(save).rejects.toThrow('session changed');
+      expect(replacementGetter).not.toHaveBeenCalled();
       expect(send.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([`Bearer ${ACCESS}`]);
     }
   });

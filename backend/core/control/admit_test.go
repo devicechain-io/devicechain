@@ -374,3 +374,21 @@ func BenchmarkAdmit(b *testing.B) {
 		})
 	}
 }
+
+func TestAdmitUnknownKindCannotBypassOwnHumanHold(t *testing.T) {
+	for _, class := range []Class{ClassManual, ClassEmergency} {
+		now, effect, hold := admissionFixture()
+		effect.Stamp.Writer = hold.Holder
+		effect.Stamp.Class, hold.Class = class, class
+		for _, kind := range []Kind{"", "BULKK", "FUTURE", KindBulk, KindDirect} {
+			effect.Kind = kind
+			want := Verdict{Outcome: OutcomeWouldRefuse, Code: CodeControlHold, Claim: hold}
+			if kind == KindDirect {
+				want = Verdict{Outcome: OutcomeAdmitted}
+			}
+			if got := Admit(effect, []Claim{hold}, now); got != want {
+				t.Errorf("%s holder, kind %q: got %+v, want %+v", class, kind, got, want)
+			}
+		}
+	}
+}

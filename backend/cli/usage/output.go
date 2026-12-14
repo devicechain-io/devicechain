@@ -27,9 +27,20 @@ type row struct {
 	AIQuality           string `json:"aiQuality,omitempty"`
 	ConnectorAdmissions *int64 `json:"connectorAdmissions,omitempty"`
 	ConnectorQuality    string `json:"connectorQuality,omitempty"`
+
+	// Unexported so a row marshals without them; the JSON writer appends them
+	// after every other field, and only when they were requested.
+	dimensions dimensionValues
 }
 
-func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row) error) error) error {
+type dimensionValues struct {
+	RegisteredDevices *int64 `json:"registeredDevices"`
+	CommandsAccepted  *int64 `json:"commandsAccepted"`
+}
+
+// Columns and fields keep the order published before the dimensions existed:
+// the event figures, then the admissions, and the dimensions last.
+func writeRows(w io.Writer, format string, urls Endpoints, dimensions bool, collect func(func(row) error) error) error {
 	switch format {
 	case "csv":
 		cw := csv.NewWriter(w)
@@ -39,6 +50,9 @@ func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row
 		}
 		if urls.Connectors != "" {
 			header = append(header, "connectorAdmissions", "connectorQuality")
+		}
+		if dimensions {
+			header = append(header, "registeredDevices", "commandsAccepted")
 		}
 		if err := cw.Write(header); err != nil {
 			return err
@@ -55,6 +69,9 @@ func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row
 			if r.ConnectorAdmissions != nil {
 				fields = append(fields, strconv.FormatInt(*r.ConnectorAdmissions, 10), r.ConnectorQuality)
 			}
+			if dimensions {
+				fields = append(fields, formatCount(r.dimensions.RegisteredDevices), formatCount(r.dimensions.CommandsAccepted))
+			}
 			return cw.Write(fields)
 		}); err != nil {
 			return err
@@ -64,7 +81,14 @@ func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row
 	case "json":
 		separator := "["
 		if err := collect(func(r row) error {
-			data, err := json.Marshal(r)
+			var value any = r
+			if dimensions {
+				value = struct {
+					row
+					dimensionValues
+				}{r, r.dimensions}
+			}
+			data, err := json.Marshal(value)
 			if err != nil {
 				return err
 			}
@@ -85,6 +109,13 @@ func writeRows(w io.Writer, format string, urls Endpoints, collect func(func(row
 	default:
 		return fmt.Errorf("unsupported usage export format %q", format)
 	}
+}
+
+func formatCount(n *int64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func publish(output string, stdout io.Writer, stage func(io.Writer) error) error {

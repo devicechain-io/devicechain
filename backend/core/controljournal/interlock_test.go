@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -31,6 +33,12 @@ func budgetFixture(t *testing.T) (*gorm.DB, *gorm.DB, *time.Time) {
 	}
 	a, b := open(), open()
 	require.NoError(t, a.AutoMigrate(&BudgetScope{}))
+	enableBudgetEnforcement(t)
+	return a, b, &now
+}
+
+func enableBudgetEnforcement(t *testing.T) {
+	t.Helper()
 	original := resolveActionAt
 	t.Cleanup(func() { resolveActionAt = original })
 	resolveActionAt = func(active control.Activation, stamp control.PolicyStamp, d control.Decision, at time.Time) control.Resolution {
@@ -39,7 +47,6 @@ func budgetFixture(t *testing.T) (*gorm.DB, *gorm.DB, *time.Time) {
 		}
 		return original(active, stamp, d, at)
 	}
-	return a, b, &now
 }
 
 func checkSlot(db *gorm.DB, tenant, scope, id string, mode control.Mode) (Row, *Reservation, error) {
@@ -145,6 +152,64 @@ func TestReservationRollsBackWithEffect(t *testing.T) {
 	require.NotNil(t, slot)
 }
 
+func TestScopedInterlock(t *testing.T) {
+	db, _, now := budgetFixture(t)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	ctx := auth.WithClaims(core.WithTenant(t.Context(), "a"), &auth.Claims{
+		TokenType: auth.TokenTypeAccess, ScopeAnchors: []string{"customer:one"},
+	})
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+	source := func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error) {
+		_, scoped := auth.ScopeFromContext(tx.Statement.Context)
+		require.True(t, scoped, "the source still runs as the caller")
+		return control.Interlock{Version: 1, Policy: active.PolicyStamp,
+			Budget: &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}, nil, nil
+	}
+	t.Run("budget", func(t *testing.T) {
+		row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "one", Device: "pump"}
+		var slot *Reservation
+		require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			_, slot = EvaluateInterlock(tx, &row, active, source)
+			return nil
+		}))
+		require.Equal(t, control.OutcomeAdmitted, row.Decision.Result)
+		require.NotNil(t, slot)
+		require.ErrorIs(t, db.WithContext(core.WithTenant(ctx, "b")).Transaction(slot.Release), core.ErrNoTenant)
+		require.NoError(t, db.WithContext(ctx).Transaction(slot.Release))
+		var saved BudgetScope
+		require.NoError(t, db.WithContext(core.WithTenant(t.Context(), "a")).Take(&saved).Error)
+		require.JSONEq(t, "{}", saved.Leases)
+	})
+	t.Run("clock", func(t *testing.T) {
+		// Substitute only the PostgreSQL clock expression, keeping the raw row callbacks.
+		require.NoError(t, db.Exec("CREATE TABLE test_clock (at datetime)").Error)
+		require.NoError(t, db.Exec("INSERT INTO test_clock VALUES (?)", *now).Error)
+		db.Dialector = postgresLockFixture{db.Dialector}
+		require.NoError(t, db.Callback().Row().Before("dc:scope_row").Register("test:clock", func(tx *gorm.DB) {
+			if tx.Statement.SQL.String() == "SELECT clock_timestamp()" {
+				tx.Statement.SQL.Reset()
+				tx.Statement.SQL.WriteString("SELECT at FROM test_clock")
+			}
+		}))
+		at, err := interlockNow(db.WithContext(ctx))
+		require.NoError(t, err)
+		require.True(t, now.Equal(at))
+	})
+}
+
+func TestInterlockAttemptUsesCaptureTime(t *testing.T) {
+	j := &Journal{queue: make(chan Row, 1)}
+	for _, at := range []time.Time{{}, time.Now().Add(-time.Second)} {
+		j.ObserveInterlock(Row{EffectID: "fleet/1", CapturedAt: at})
+		row := <-j.queue
+		require.False(t, row.CapturedAt.IsZero())
+		require.Equal(t, row.CapturedAt.UnixNano(), row.Attempt)
+		if !at.IsZero() {
+			require.Equal(t, at, row.CapturedAt)
+		}
+	}
+}
+
 func TestInterlockReasonsCounted(t *testing.T) {
 	for reason, outcome := range map[control.Reason]control.Outcome{
 		control.ReasonPreconditionFailed: control.OutcomeWouldRefuse,
@@ -156,5 +221,99 @@ func TestInterlockReasonsCounted(t *testing.T) {
 	} {
 		require.Contains(t, decisionReasons[outcome], reason)
 		require.NotEqual(t, control.ReasonBudgetExhausted, reason)
+	}
+}
+
+func checkObservedBudget(tx *gorm.DB, observed time.Time, maxAge time.Duration) (Row, *Reservation) {
+	row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: "start", Device: "pump"}
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+	_, slot := EvaluateInterlock(tx, &row, active, func(*gorm.DB, string, string) (control.Interlock, *control.Observation, error) {
+		rule := control.Interlock{Version: control.InterlockV1, Policy: active.PolicyStamp,
+			Require: &control.Precondition{Fact: "ready", Want: true, MaxAge: maxAge},
+			Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+		return rule, &control.Observation{Policy: active.PolicyStamp, Device: "pump", Fact: "ready", Value: true, At: observed}, nil
+	})
+	return row, slot
+}
+
+func TestBudgetRechecksObservationAfterLock(t *testing.T) {
+	db, other, now := budgetFixture(t)
+	ctx := core.WithTenant(t.Context(), "a")
+	scope := BudgetScope{TenantId: "a", Scope: "site", Leases: "{}"}
+	require.NoError(t, db.WithContext(ctx).Create(&scope).Error)
+	// Simulate the wait at the row read so the first check always sees fresh evidence.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:budget_wait", func(tx *gorm.DB) {
+		if tx.Statement.Table == scope.TableName() {
+			*now = now.Add(time.Second)
+		}
+	}))
+	for _, age := range []time.Duration{time.Second, time.Minute} {
+		observed := *now
+		var row Row
+		var slot *Reservation
+		require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			row, slot = checkObservedBudget(tx, observed, age)
+			return nil
+		}))
+		require.Equal(t, observed.Add(time.Second), row.CapturedAt)
+		leases, err := loadBudget(other.WithContext(ctx), Reservation{tenant: "a", scope: "site"}, false)
+		require.NoError(t, err)
+		checkBudgetResult(t, age, row, slot, leases)
+	}
+}
+
+func checkBudgetResult(t *testing.T, age time.Duration, row Row, slot *Reservation, leases map[string]lease) {
+	t.Helper()
+	if age == time.Second {
+		require.Equal(t, control.InterlockDefer(control.ReasonObservationStale), row.Decision)
+		require.Nil(t, slot)
+		require.Empty(t, leases)
+	} else {
+		require.Equal(t, control.OutcomeAdmitted, row.Decision.Result)
+		require.NotNil(t, slot)
+		require.Equal(t, slot.token, leases["start"].Token)
+	}
+}
+
+func TestInterlockRereadsObservationAfterBudgetWait(t *testing.T) {
+	db, _, now := budgetFixture(t)
+	ctx := core.WithTenant(t.Context(), "a")
+	active := control.Activation{PolicyStamp: control.PolicyStamp{Tenant: "a", Epoch: 1, Revision: 2}, Mode: control.ModeEnforce, Verified: true}
+	rule := control.Interlock{Version: 1, Policy: active.PolicyStamp,
+		Require: &control.Precondition{Fact: "door_closed", Want: true, MaxAge: time.Minute},
+		Budget:  &control.EffectBudget{Scope: "site", Limit: 1, TTL: time.Minute}}
+	for name, second := range map[string]func(*control.Observation) control.Interlock{
+		// A contrary fact commits while the dispatch waits on the scope row.
+		"contrary": func(obs *control.Observation) control.Interlock { obs.Value = false; return rule },
+		// The rule itself changed during the wait.
+		"rule": func(*control.Observation) control.Interlock {
+			changed := rule
+			changed.Budget = &control.EffectBudget{Scope: "site", Limit: 2, TTL: time.Minute}
+			return changed
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			source := func(tx *gorm.DB, device, point string) (control.Interlock, *control.Observation, error) {
+				calls++
+				obs := &control.Observation{Policy: rule.Policy, Device: device, Fact: "door_closed", At: *now, Value: true}
+				if calls == 1 {
+					return rule, obs, nil
+				}
+				return second(obs), obs, nil
+			}
+			row := Row{TenantId: "a", Stage: StageCommandDispatch, EffectID: name, Device: "pump"}
+			var slot *Reservation
+			require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				_, slot = EvaluateInterlock(tx, &row, active, source)
+				return nil
+			}))
+			require.Equal(t, 2, calls, "the source is read again after the budget row")
+			require.NotEqual(t, control.OutcomeAdmitted, row.Decision.Result)
+			require.Nil(t, slot)
+			var saved BudgetScope
+			require.NoError(t, db.WithContext(ctx).Take(&saved).Error)
+			require.JSONEq(t, "{}", saved.Leases)
+		})
 	}
 }
