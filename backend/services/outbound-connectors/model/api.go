@@ -37,7 +37,7 @@ var ErrInvalidConfig = errors.New("connector config must be a JSON object")
 // ErrConfigTooLarge is returned when a Config exceeds maxConfigBytes.
 var ErrConfigTooLarge = errors.New("connector config exceeds the maximum size")
 
-// ErrConflict is returned by DeleteConnector if the token changed hands, and
+// ErrConflict is returned by RenameConnector or DeleteConnector if the token changed hands, and
 // by UpdateConnector/PublishConnector when the caller passes
 // the version it edited (expectedUpdatedAt) and the row has moved on since — a
 // concurrent edit (a second tab / another writer). The caller should reload and retry.
@@ -300,6 +300,7 @@ func (api *Api) RenameConnector(ctx context.Context, token string, newToken stri
 	// The tenant predicate on the Count is the scoping callback's, so it counts within
 	// the caller's tenant; the index carries the same predicate plus `deleted_at IS NULL`,
 	// which is exactly the set the lookup queries.
+	var renamed Connector
 	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var taken int64
 		if err := tx.Model(&Connector{}).Where("token = ?", newToken).Count(&taken).Error; err != nil {
@@ -315,7 +316,10 @@ func (api *Api) RenameConnector(ctx context.Context, token string, newToken stri
 		// narrow write is what bounds it. It still passes through the token-grammar
 		// callback (a map destination is checked the same way a struct is) and the
 		// tenant-scope callback.
-		if err := rdb.AdvancingFrom(tx, current.UpdatedAt).Model(current).Update("token", newToken).Error; err != nil {
+		// Match the original token as well as the model's ID.
+		res := rdb.AdvancingFrom(tx, current.UpdatedAt).Model(current).
+			Where("token = ?", token).Update("token", newToken)
+		if err := res.Error; err != nil {
 			// THE LOSING RACER ARRIVES HERE rather than through the Count above, and it
 			// must read exactly as the uncontended refusal does. Any uniqueness conflict
 			// on this write is the token's: it changes that one column and no other.
@@ -324,20 +328,16 @@ func (api *Api) RenameConnector(ctx context.Context, token string, newToken stri
 			}
 			return err
 		}
-		current.Token = newToken
-		return nil
+		if res.RowsAffected != 1 {
+			return ErrConflict
+		}
+		// Read the stored timestamp by ID while the update still holds the
+		// row lock. After commit the destination token could change hands.
+		return tx.First(&renamed, current.ID).Error
 	}); err != nil {
 		return nil, err
 	}
-	// Reload for the stored updated_at: the copy in memory carries digits the database drops.
-	reloaded, err := api.ConnectorsByToken(ctx, []string{newToken})
-	if err != nil {
-		return nil, err
-	}
-	if len(reloaded) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return reloaded[0], nil
+	return &renamed, nil
 }
 
 // ErrConnectorTokenTaken is the ONE sentence a caller gets when the token they asked for

@@ -34,6 +34,8 @@ func newDBPending(t *testing.T) *DBPending {
 	require.NoError(t, schema.NewLpwanAckFrameCounterSchema().Migrate(db))
 	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
 	require.NoError(t, schema.NewLpwanAckRetryIndex().Migrate(db))
+	require.NoError(t, schema.NewLpwanUnsentUntilSchema().Migrate(db))
+	require.NoError(t, schema.NewLpwanUnsentUntilSchema().Migrate(db))
 	return NewDBPending(&rdb.RdbManager{Database: db})
 }
 
@@ -91,6 +93,44 @@ func TestSweepRecoversAcknowledgementWithoutReportRedelivery(t *testing.T) {
 	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
 	require.JSONEq(t, `{"stage":"acknowledged","queueItemId":"`+itemID+`","fCntDown":0}`, *got.Payload)
 	_, err = store.Lookup(ctx, p.Tenant, p.QueueItemID)
+	require.ErrorIs(t, err, ErrNoPending)
+}
+
+func TestUnsentRetryFencesOldClaimsAndChecksTransmission(t *testing.T) {
+	ctx := context.Background()
+	s := newDBPending(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, s.Add(ctx, Pending{Tenant: "acme", QueueItemID: itemID, DeadlineAt: now}))
+	p, err := s.Lookup(ctx, "acme", itemID)
+	require.NoError(t, err)
+	first, won, err := s.Claim(ctx, p, now, SettleLease, nil)
+	require.NoError(t, err)
+	require.True(t, won)
+	saved, err := s.RecordUnsent(ctx, &Pending{ID: p.ID, Tenant: "other"}, first)
+	require.NoError(t, err)
+	require.False(t, saved)
+	saved, err = s.RecordUnsent(ctx, p, first)
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	// The old claim predicate must lose even with a pre-failure snapshot.
+	_, won, err = s.Claim(ctx, p, first, SettleLease, nil)
+	require.NoError(t, err)
+	require.False(t, won)
+	due, err := s.Expired(ctx, first, 1)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.True(t, due[0].Unsent)
+	require.NoError(t, s.MarkTransmitted(ctx, p.Tenant, p.ID, first))
+	second, won, err := s.Claim(ctx, &due[0], first, SettleLease, nil)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotNil(t, due[0].TransmittedAt, "a late transmission must veto a safe retry")
+	require.NoError(t, s.Delete(ctx, p.Tenant, p.ID, first))
+	_, err = s.Lookup(ctx, p.Tenant, itemID)
+	require.NoError(t, err)
+	require.NoError(t, s.Delete(ctx, p.Tenant, p.ID, second))
+	_, err = s.Lookup(ctx, p.Tenant, itemID)
 	require.ErrorIs(t, err, ErrNoPending)
 }
 

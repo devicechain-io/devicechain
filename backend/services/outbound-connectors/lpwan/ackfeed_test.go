@@ -117,8 +117,22 @@ func (m *memPending) Claim(_ context.Context, p *Pending, now time.Time, lease t
 		m.rows[id] = row
 	}
 	p.AckFrameCounter = row.AckFrameCounter
+	p.TransmittedAt = row.TransmittedAt
+	p.Unsent = row.Unsent
 	m.lease[id] = now.Add(lease)
 	return m.lease[id], true, nil
+}
+
+func (m *memPending) RecordUnsent(_ context.Context, p *Pending, token time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row, ok := m.rows[p.ID]
+	if !ok || row.Tenant != p.Tenant || !m.lease[p.ID].Equal(token) || row.TransmittedAt != nil || row.AckFrameCounter != nil {
+		return false, nil
+	}
+	row.Unsent = true
+	m.rows[p.ID] = row
+	return true, nil
 }
 
 func (m *memPending) Delete(_ context.Context, _ string, id uint, token time.Time) error {
@@ -153,7 +167,7 @@ func (m *memPending) Expired(_ context.Context, now time.Time, limit int) ([]Pen
 	}
 	var out []Pending
 	for _, r := range m.rows {
-		if (r.AckFrameCounter != nil || !r.DeadlineAt.After(now)) && !m.lease[r.ID].After(now) && len(out) < limit {
+		if (r.AckFrameCounter != nil || r.Unsent || !r.DeadlineAt.After(now)) && !m.lease[r.ID].After(now) && len(out) < limit {
 			out = append(out, r)
 		}
 	}
