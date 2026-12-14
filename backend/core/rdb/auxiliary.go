@@ -7,9 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -66,7 +69,10 @@ func OpenAuxiliaryPostgres(base *gorm.DB, connections int) (*gorm.DB, *sql.DB, e
 	if !ok || dialect.DSN == "" || connections < 1 {
 		return nil, nil, errors.New("auxiliary pool requires a PostgreSQL DSN and a positive connection limit")
 	}
-	aux, err := newPostgresDialector(postgres.Config{DSN: dialect.DSN})
+	aux, err := newPostgresDialector(postgres.Config{
+		DSN:          dialect.DSN,
+		OptionOpenDB: []stdlib.OptionOpenDB{stdlib.OptionBeforeConnect(evidenceSession)},
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,4 +90,13 @@ func OpenAuxiliaryPostgres(base *gorm.DB, connections int) (*gorm.DB, *sql.DB, e
 		return nil, nil, err
 	}
 	return db, pool, nil
+}
+
+// Each physical connection inherits its routed store's stamped DSN.
+func evidenceSession(_ context.Context, cfg *pgx.ConnConfig) error {
+	name := cfg.RuntimeParams["application_name"]
+	if strings.HasPrefix(name, "dc1/") {
+		cfg.RuntimeParams["application_name"] = name[:strings.LastIndexByte(name, '/')+1] + "evidence"
+	}
+	return nil
 }
