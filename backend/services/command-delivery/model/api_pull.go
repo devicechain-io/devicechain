@@ -280,24 +280,26 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		claim = claim.Where("status = ?", c.Status)
 	}
 	nonce := newDispatchNonce()
-	upd := claim.Updates(map[string]any{
+	won, err := api.applyDispatch(claim, map[string]any{
 		"status":            CommandSent.String(),
 		"sent_time":         sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
-	})
-	if upd.Error != nil {
-		return nil, upd.Error
-	}
-	if upd.RowsAffected == 0 {
-		return nil, nil
+	}, &capture)
+	if err != nil || !won {
+		return nil, err
 	}
 	route := "PULL_CLAIM"
 	if c.Status == CommandSent.String() {
 		route = "PULL_RECLAIM"
 	}
 	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
-	return api.loadCommand(ctx, c.ID)
+	claimed, err := api.loadCommand(ctx, c.ID)
+	if err == nil && capture.admission != nil && (claimed == nil || claimed.Status != CommandSent.String() ||
+		!claimed.DispatchNonce.Valid || claimed.DispatchNonce.String != nonce) {
+		return nil, errControlDeferred
+	}
+	return claimed, err
 }
 
 // AcknowledgeDelivery records the device's acknowledgement of a command a pull handed it. It

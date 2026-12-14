@@ -128,8 +128,11 @@ func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor comman
 	// A refresh schedule cannot extend the decision's own lifetime or
 	// certify a payload copied from an earlier floor. PostgreSQL stores
 	// the read timestamp at microsecond precision.
-	d := v.Decision
-	if d.ObservedAt == nil || d.ObservedAt.UnixMicro() != v.ReadAt.UnixMicro() ||
+	return currentControlDecision(v.Decision, v.ReadAt, floor, now)
+}
+
+func currentControlDecision(d control.Decision, readAt time.Time, floor commandControlFloor, now time.Time) bool {
+	if d.ObservedAt == nil || d.ObservedAt.UnixMicro() != readAt.UnixMicro() ||
 		d.ObservedAt.After(now.Add(controljournal.ReadinessClockSkew)) || now.Sub(*d.ObservedAt) >= dispatchVerdictFreshness ||
 		d.ValidUntil == nil || !d.ValidUntil.After(now) || !d.ValidUntil.After(*d.ObservedAt) ||
 		d.Generation == nil || *d.Generation != floor.Generation ||
@@ -137,7 +140,7 @@ func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor comman
 		d.DeviceCoverage == nil || d.DeviceCoverage.Device == 0 || d.DeviceCoverage.Generation < 0 || d.CoverageEpoch == "" {
 		return false
 	}
-	switch v.Decision.Result {
+	switch d.Result {
 	case control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse:
 		return true
 	default:

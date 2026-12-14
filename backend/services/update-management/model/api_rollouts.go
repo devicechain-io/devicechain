@@ -1131,6 +1131,10 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 	now := api.now()
 	var view *UpdateAssignmentView
 	body := func(sp *gorm.DB) error {
+		// Check before the target CAS, including adoption and savepoint retry.
+		if err := api.admitUpdate(ctx, c.target.DeviceToken, artifact.Token); err != nil {
+			return err
+		}
 		res := sp.Model(&UpdateRolloutTarget{ID: c.target.ID, DeviceToken: c.target.DeviceToken}).
 			Where("id = ? AND status = ?", c.target.ID, TargetPending).
 			Updates(map[string]any{"status": TargetDispatched, "dispatched_at": now, "updated_at": now})

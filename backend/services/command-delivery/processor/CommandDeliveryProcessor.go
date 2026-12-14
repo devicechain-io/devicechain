@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-command-delivery/presence"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -921,6 +922,17 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		Headers: cproc.dispatchHeaders(cmd, route),
 	}
 
+	// MQTT hands off here. The downlink adapters additionally confirm the
+	// envelope nonce immediately before sending to their transport.
+	if checker, ok := cproc.Api.(interface {
+		CheckDispatchHandoff(context.Context, *model.Command, string) error
+	}); ok {
+		if err := checker.CheckDispatchHandoff(tenantCtx, cmd, nonce); err != nil {
+			return err
+		}
+	} else if control.Enforced {
+		return errors.New("dispatch handoff cannot be verified")
+	}
 	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
 		cproc.DeviceCommandsWriter.HandleResponse(err)
 		// The transport may already have confirmed the publish despite a lost
