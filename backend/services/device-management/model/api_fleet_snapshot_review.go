@@ -27,6 +27,7 @@ type fleetSnapshotReview struct {
 	ReviewExpiresAt    time.Time       `json:"reviewExpiresAt"`
 	PlanDigest         string          `json:"planDigest"`
 	Count              int32           `json:"count"`
+	WaveSizes          []int32         `json:"waveSizes,omitempty"`
 	Refused            int32           `json:"refused"`
 	Approval           ledger.Approval `json:"approval"`
 }
@@ -43,8 +44,28 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 	if opID == 0 || expectedDigest == "" {
 		return nil, errFleetSnapshotReviewChanged
 	}
+	// Keep the cursor local to a review. Each page rechecks the selected
+	// seal under the fence, and no reviewer writes a shared checkpoint.
+	var copiedDigest string
+	for after := int32(0); ; after += fleetSnapshotPlanChunk {
+		body, digest, err := api.reviewFleetSnapshotPage(ctx, tenant, opID, expectedDigest, after, copiedDigest)
+		if err != nil {
+			return nil, err
+		}
+		if after+fleetSnapshotPlanChunk >= body.Count {
+			if digest != body.PlanDigest {
+				return nil, errFleetSnapshotReviewChanged
+			}
+			return body, nil
+		}
+		copiedDigest = digest
+	}
+}
+
+func (api *Api) reviewFleetSnapshotPage(ctx context.Context, tenant string, opID uint, expectedDigest string, after int32, seed string) (*fleetSnapshotReview, string, error) {
 	var body fleetSnapshotReview
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	var copiedDigest string
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -86,19 +107,26 @@ func (api *Api) reviewFleetSnapshotPlan(ctx context.Context, opID uint, expected
 		if err != nil || digest != expectedDigest {
 			return errFleetSnapshotReviewChanged
 		}
-		copiedDigest, err := fleetSnapshotPlanCopyDigest(tx, &op)
+		if after == 0 {
+			seed = op.RequestDigest
+		}
+		// Old seals have neither wave sizes nor an armed generation. Their
+		// small copies fit in a single page and retain the old hash framing.
+		if len(body.WaveSizes) != 0 {
+			if err := fleetSnapshotGeneration(tx, op.ID, false); err != nil {
+				return errFleetSnapshotReviewChanged
+			}
+		}
+		if err := fleetCheckSnapshotWaves(tx, &op, body.WaveSizes); err != nil {
+			return err
+		}
+		copiedDigest, err = fleetSnapshotPlanCopyDigest(tx, &op, after, seed)
 		if err != nil {
 			return err
 		}
-		if copiedDigest != body.PlanDigest {
-			return errFleetSnapshotReviewChanged
-		}
 		return fleetSnapshotPlanStillLive(tx, body.ReviewExpiresAt)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &body, nil
+	return &body, copiedDigest, err
 }
 
 func (b *fleetSnapshotReview) matchesOperation(op *FleetOperation, contract *FleetOperationContract, tenant string) bool {

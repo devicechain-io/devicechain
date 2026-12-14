@@ -668,6 +668,25 @@ CREATE FUNCTION "device-management".dc_entity_attr_try_lock(p_type text, p_id bi
  AS $$
  SELECT pg_try_advisory_xact_lock(hashtextextended('dc.attr|' || p_type || '|' || p_id::text, 0))
 $$;
+CREATE FUNCTION "device-management".dc_fleet_plan_generation() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ NEW.plan_generation := OLD.plan_generation + 1;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "device-management".dc_fleet_source_changed() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".fleet_operation_counters c SET plan_generation = c.plan_generation
+ FROM "device-management".fleet_operations o
+ WHERE o.id = c.operation_id AND o.tenant_id = c.tenant_id AND o.dispatch = 'PLANNING'
+ AND EXISTS (SELECT FROM old_members m WHERE m.tenant_id = o.tenant_id AND m.snapshot_id = o.snapshot_id);
+ RETURN NULL;
+END;
+$$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -2991,6 +3010,8 @@ CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations FOR EACH ROW WHEN ((old.driver_protocol = 2)) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
+CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
+CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);

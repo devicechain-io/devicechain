@@ -99,8 +99,14 @@ func (api *Api) planFleetSnapshot(ctx context.Context, snapshotID uint, req *Fle
 	if err != nil {
 		return nil, err
 	}
+	plan := fleetSnapshotCopy{fleetSnapshotPlanRequest: input}
+	if op.Dispatch == FleetDispatchPlanning && op.PlanningSpec.Valid && input.Patch != nil && len(input.Patch.Waves) != 0 {
+		if err := plan.assign(api.RDB.DB(ctx), op); err != nil {
+			return nil, err
+		}
+	}
 	for op.Dispatch == FleetDispatchPlanning {
-		next, copied, err := api.fleetSnapshotPlanStep(ctx, tenant, op.ID, &input, hooks.beforeCommit)
+		next, copied, err := api.fleetSnapshotPlanStep(ctx, tenant, op.ID, &plan, hooks.beforeCommit)
 		if errors.Is(err, errFleetSnapshotPlanExpired) {
 			// If the clock crossed expiry after writes, that transaction rolled
 			// back. Clear the previous committed prefix under a fresh fence.
@@ -245,6 +251,7 @@ type fleetSnapshotPlanMember struct {
 	DeviceID    int64  `json:"deviceId"`
 	Incarnation int64  `json:"incarnation"`
 	Token       string `json:"token"`
+	Wave        *int32 `json:"wave,omitempty"`
 }
 
 func fleetSnapshotPlanMembers(tx *gorm.DB, snapshotID uint, after, want int32, limit int) ([]fleetSnapshotPlanMember, error) {
@@ -303,9 +310,9 @@ func fleetSnapshotPlanStillLive(tx *gorm.DB, deadline time.Time) error {
 }
 
 // A nil input performs expiry only. Both paths re-read the DB clock and the
-// durable checkpoint after the fence. Each transaction can commit one range,
-// seal the whole copy, or delete the whole bounded prefix and release its charge.
-func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID uint, input *fleetSnapshotPlanRequest, beforeCommit func(*gorm.DB) error) (*FleetOperation, bool, error) {
+// durable checkpoint after the fence. Each transaction copies, verifies or
+// deletes at most one range. The final range commits its state transition too.
+func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID uint, input *fleetSnapshotCopy, beforeCommit func(*gorm.DB) error) (*FleetOperation, bool, error) {
 	var op FleetOperation
 	copied := false
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -328,9 +335,14 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		if err != nil {
 			return err
 		}
+		var runtime FleetOperationRuntime
+		if err := tx.Where("operation_id = ?", op.ID).First(&runtime).Error; err != nil {
+			return err
+		}
+		if runtime.CleanupPending {
+			return fleetDropSnapshotPlan(tx, &op, now, op.PauseReason)
+		}
 		if op.Dispatch == FleetDispatchReady {
-			// Snapshot execution is dormant, so a sealed plan only ever expires unstarted.
-			// Dropping it releases its sealed lines' charge in the same fenced transaction.
 			if input == nil && op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
 				return fleetDropSnapshotPlan(tx, &op, now, FleetAbortExpiredUnstarted)
 			}
@@ -353,7 +365,7 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 			return fleetErr(FleetCodeSnapshotIncomplete, "the snapshot plan checkpoint does not reconcile")
 		}
 		if op.PlanningSpec.Valid {
-			spec, err := ledger.Canonical(input)
+			spec, err := ledger.Canonical(input.fleetSnapshotPlanRequest)
 			if err != nil || string(spec) != op.PlanningSpec.String {
 				return fleetErr(FleetCodeConflict, "the snapshot planning input has changed")
 			}
@@ -363,11 +375,11 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 		}
 		deadline := minFleetPlanExpiry(op.ExpiresAt.Time, snap.ExpiresAt)
 		if op.PlanningCopied.Int32 == op.TargetCount {
-			if err := fleetSealSnapshotPlan(tx, &op, *input, snap, now); err != nil {
+			if err := fleetSealSnapshotPlan(tx, &op, input, snap, &runtime, now); err != nil {
 				return err
 			}
 		} else {
-			if err := fleetCopySnapshotPlanChunk(tx, &op); err != nil {
+			if err := fleetCopySnapshotPlanChunk(tx, &op, input); err != nil {
 				return err
 			}
 			copied = true
@@ -385,7 +397,7 @@ func (api *Api) fleetSnapshotPlanStep(ctx context.Context, tenant string, opID u
 	return &op, copied, err
 }
 
-func fleetCopySnapshotPlanChunk(tx *gorm.DB, op *FleetOperation) error {
+func fleetCopySnapshotPlanChunk(tx *gorm.DB, op *FleetOperation, input *fleetSnapshotCopy) error {
 	after := op.PlanningCursor.Int32
 	count := min(op.TargetCount-after, fleetSnapshotPlanChunk)
 	if !op.PlanningSpec.Valid {
@@ -395,12 +407,23 @@ func fleetCopySnapshotPlanChunk(tx *gorm.DB, op *FleetOperation) error {
 	if err != nil {
 		return err
 	}
+	if after == 0 && op.PlanningSpec.Valid {
+		if err := input.createWaves(tx, op); err != nil {
+			return err
+		}
+	}
+	if err := input.attribute(op, members); err != nil {
+		return err
+	}
 	lines := make([]FleetOperationLine, len(members))
 	for i, member := range members {
 		lines[i] = FleetOperationLine{
 			OperationId: int64(op.ID), Ordinal: member.Ordinal, Posting: FleetPostingPlanned,
 			TargetId: sql.NullInt64{Int64: member.DeviceID, Valid: true}, TargetKey: member.Token,
 			TargetIncarnation: sql.NullInt64{Int64: member.Incarnation, Valid: true},
+		}
+		if member.Wave != nil {
+			lines[i].WaveNo = sql.NullInt32{Int32: *member.Wave, Valid: true}
 		}
 	}
 	contribution, err := fleetSnapshotPlanContribution(op, op.PlanningDigest.String, members)
@@ -413,7 +436,7 @@ func fleetCopySnapshotPlanChunk(tx *gorm.DB, op *FleetOperation) error {
 		return err
 	}
 	// Keep the statement below the bind limit even as the line model grows.
-	tx = tx.Select("tenant_id", "operation_id", "ordinal", "posting", "target_id", "target_key", "target_incarnation")
+	tx = tx.Select("tenant_id", "operation_id", "ordinal", "posting", "target_id", "target_key", "target_incarnation", "wave_no")
 	return tx.Create(&lines).Error
 }
 
@@ -434,47 +457,110 @@ func fleetUpdateSnapshotPlanFrom(tx *gorm.DB, id uint, from string, values map[s
 	return nil
 }
 
-func fleetSnapshotPlanLines(tx *gorm.DB, id uint) ([]FleetOperationLine, error) {
+// The ordinal index supplies the next page. Include a sentinel on the last
+// page so extra rows cannot be hidden just beyond the declared count.
+func fleetSnapshotPlanCopyDigest(tx *gorm.DB, op *FleetOperation, after int32, seed string) (string, error) {
+	n := min(fleetSnapshotPlanChunk, op.TargetCount-after)
+	q := tx.Select("ordinal", "target_id", "target_incarnation", "target_key", "wave_no", "posting", "redacted_at", "refused_at_plan").
+		Where("operation_id = ?", op.ID)
+	if after > 0 {
+		q = q.Where("ordinal > ?", after)
+	}
 	var lines []FleetOperationLine
-	err := tx.Where("operation_id = ?", id).Scopes(fleetLineLockOrder).Limit(fleetSnapshotPlanCap + 1).Find(&lines).Error
-	return lines, err
-}
-
-func fleetSnapshotPlanCopyDigest(tx *gorm.DB, op *FleetOperation) (string, error) {
-	lines, err := fleetSnapshotPlanLines(tx, op.ID)
-	if err != nil {
+	if err := q.Order("ordinal").Limit(int(n) + 1).Find(&lines).Error; err != nil {
 		return "", err
 	}
-	if len(lines) != int(op.TargetCount) {
+	if len(lines) < int(n) || (after+n == op.TargetCount && len(lines) != int(n)) {
 		return "", fleetErr(FleetCodeSnapshotIncomplete, "the durable copy count does not match the snapshot")
 	}
-	slices.SortFunc(lines, func(a, b FleetOperationLine) int { return int(a.Ordinal) - int(b.Ordinal) })
-	durable := make([]fleetSnapshotPlanMember, len(lines))
-	for i, line := range lines {
-		if line.Ordinal != int32(i+1) || !line.TargetId.Valid || !line.TargetIncarnation.Valid ||
+	durable := make([]fleetSnapshotPlanMember, n)
+	for i, line := range lines[:n] {
+		if line.Ordinal != after+int32(i)+1 || !line.TargetId.Valid || !line.TargetIncarnation.Valid ||
 			line.Posting != FleetPostingPlanned || line.RedactedAt.Valid || line.RefusedAtPlan {
 			return "", fleetErr(FleetCodeSnapshotIncomplete, "the durable copy has a missing ordinal, identity, or ineligible line")
 		}
-		durable[i] = fleetSnapshotPlanMember{line.Ordinal, line.TargetId.Int64, line.TargetIncarnation.Int64, line.TargetKey}
+		durable[i] = fleetSnapshotPlanMember{Ordinal: line.Ordinal, DeviceID: line.TargetId.Int64,
+			Incarnation: line.TargetIncarnation.Int64, Token: line.TargetKey}
+		if line.WaveNo.Valid {
+			durable[i].Wave = &line.WaveNo.Int32
+		}
 	}
-	return fleetSnapshotPlanContribution(op, op.RequestDigest, durable)
+	return fleetSnapshotPlanContribution(op, seed, durable)
 }
 
-func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotPlanRequest, snap *FleetTargetSnapshot, now time.Time) error {
-	source, err := fleetSnapshotPlanMembers(tx, snap.ID, 0, op.TargetCount, fleetSnapshotPlanCap+1)
+// Zero is unarmed (including all old writers). The first verification page
+// arms generation one. Every subsequent line mutation advances it, even an
+// identity-only change or old-pod erasure. Hold the counter through commit
+// without taking any line locks: erasure locks lines before counters.
+func fleetSnapshotGeneration(tx *gorm.DB, id uint, arm bool) error {
+	if arm {
+		r := tx.Model(&FleetOperationCounter{}).Where("operation_id = ? AND plan_generation = 0", id).
+			Update("plan_generation", 1)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return fleetErr(FleetCodeSnapshotIncomplete, "invalid initial verification generation")
+		}
+	}
+	var counter FleetOperationCounter
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("operation_id = ?", id).First(&counter).Error; err != nil {
+		return err
+	}
+	if counter.PlanGeneration != 1 {
+		return fleetErr(FleetCodeSnapshotIncomplete, "snapshot changed during verification")
+	}
+	return nil
+}
+
+func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, plan *fleetSnapshotCopy, snap *FleetTargetSnapshot, runtime *FleetOperationRuntime, now time.Time) error {
+	input := plan.fleetSnapshotPlanRequest
+	after, seed := runtime.VerifiedCursor.Int32, runtime.VerifiedDigest.String
+	if !runtime.VerifiedCursor.Valid && !runtime.VerifiedDigest.Valid {
+		seed = op.RequestDigest
+	} else if !runtime.VerifiedCursor.Valid || !runtime.VerifiedDigest.Valid || seed == "" ||
+		after <= 0 || after >= op.TargetCount || after%fleetSnapshotPlanChunk != 0 {
+		return fleetErr(FleetCodeSnapshotIncomplete, "invalid verification checkpoint")
+	}
+	if err := fleetSnapshotGeneration(tx, op.ID, after == 0); err != nil {
+		return err
+	}
+	n := min(op.TargetCount-after, fleetSnapshotPlanChunk)
+	limit := int(n)
+	if after+n == op.TargetCount {
+		limit++
+	}
+	source, err := fleetSnapshotPlanMembers(tx, snap.ID, after, n, limit)
 	if err != nil {
 		return err
 	}
-	sourceDigest, err := fleetSnapshotPlanContribution(op, op.RequestDigest, source)
+	if err := plan.attribute(op, source); err != nil {
+		return err
+	}
+	sourceDigest, err := fleetSnapshotPlanContribution(op, seed, source)
 	if err != nil {
 		return err
 	}
-	durableDigest, err := fleetSnapshotPlanCopyDigest(tx, op)
+	durableDigest, err := fleetSnapshotPlanCopyDigest(tx, op, after, seed)
 	if err != nil {
 		return err
 	}
-	if sourceDigest != durableDigest || sourceDigest != op.PlanningDigest.String {
+	if sourceDigest != durableDigest || (after+n == op.TargetCount && sourceDigest != op.PlanningDigest.String) {
 		return fleetErr(FleetCodeSnapshotIncomplete, "the source, durable copy and checkpoint digests disagree")
+	}
+	if err := tx.Model(runtime).Updates(map[string]any{"verified_cursor": after + n, "verified_digest": sourceDigest}).Error; err != nil {
+		return err
+	}
+	if after+n < op.TargetCount {
+		return nil
+	}
+	intent, err := input.normalizeIntent()
+	if err != nil || intent != op.Intent {
+		return fleetErr(FleetCodeSnapshotIncomplete, "snapshot intent changed")
+	}
+	sizes := plan.sizes(op)
+	if err := fleetCheckSnapshotWaves(tx, op, sizes); err != nil {
+		return err
 	}
 	expiry := sql.NullTime{Time: now.Add(ledger.ReadyExpiry).UTC(), Valid: true}
 	body := fleetSnapshotReview{
@@ -489,6 +575,7 @@ func fleetSealSnapshotPlan(tx *gorm.DB, op *FleetOperation, input fleetSnapshotP
 		ReviewExpiresAt:          expiry.Time,
 		PlanDigest:               sourceDigest,
 		Count:                    op.TargetCount,
+		WaveSizes:                sizes,
 		Approval:                 ledger.Approval{Kind: FleetApprovalHumanDirect, PolicyVersion: 1},
 	}
 	if snap.GroupVersion.Valid {
@@ -569,28 +656,43 @@ func (api *Api) expireFleetSnapshotPlan(ctx context.Context, id uint) error {
 }
 
 func fleetDropSnapshotPlan(tx *gorm.DB, op *FleetOperation, now time.Time, reason string) error {
-	lines, err := fleetSnapshotPlanLines(tx, op.ID)
-	if err != nil {
+	// Keep line lock order consistent with foreground erasure. The extra ID
+	// distinguishes a full final page from a prefix without counting all rows.
+	var ids []uint
+	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).Scopes(fleetLineLockOrder).
+		Limit(fleetSnapshotPlanChunk+1).Pluck("id", &ids).Error; err != nil {
 		return err
 	}
-	if len(lines) > fleetSnapshotPlanCap {
-		return fleetErr(FleetCodeConflict, "the partial copy exceeds the snapshot planner's cleanup bound")
+	more := len(ids) > fleetSnapshotPlanChunk
+	if more {
+		ids = ids[:fleetSnapshotPlanChunk]
 	}
-	if len(lines) > 0 {
-		ids := make([]uint, len(lines))
-		for i, line := range lines {
-			ids[i] = line.ID
+	if len(ids) > 0 {
+		deleted := tx.Where("operation_id = ? AND id IN ?", op.ID, ids).Delete(&FleetOperationLine{})
+		if deleted.Error != nil {
+			return deleted.Error
 		}
-		// Keep the existing atomic drop, splitting only the SQL bind list.
-		for batch := range slices.Chunk(ids, fleetSnapshotPlanChunk) {
-			deleted := tx.Where("operation_id = ? AND id IN ?", op.ID, batch).Delete(&FleetOperationLine{})
-			if deleted.Error != nil {
-				return deleted.Error
-			}
-			if deleted.RowsAffected != int64(len(batch)) {
-				return fleetErr(FleetCodeConflict, "the snapshot planner could not remove its full partial copy")
-			}
+		if deleted.RowsAffected != int64(len(ids)) {
+			return fleetErr(FleetCodeConflict, "the snapshot planner could not remove its partial copy")
 		}
+	}
+	if err := tx.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Updates(map[string]any{
+		"cleanup_pending": more, "verified_cursor": nil, "verified_digest": nil,
+	}).Error; err != nil {
+		return err
+	}
+	if more {
+		// Swap READY's actual lines for a full PLANNING reservation in the
+		// first delete transaction. Old admission queries see the same charge.
+		if err := fleetUpdateSnapshotPlanFrom(tx, op.ID, op.Dispatch, map[string]any{
+			"dispatch": FleetDispatchPlanning, "pause_reason": reason, "expires_at": now,
+		}); err != nil {
+			return err
+		}
+		return tx.First(op, op.ID).Error
+	}
+	if err := tx.Where("operation_id = ?", op.ID).Delete(&FleetOperationWave{}).Error; err != nil {
+		return err
 	}
 	if err := tx.Create(&FleetOperationEvent{OperationId: int64(op.ID), At: now,
 		Kind: fleetEventExpire, Reason: reason}).Error; err != nil {
