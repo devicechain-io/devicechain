@@ -8,8 +8,10 @@ import {
   type Area, type TypedDocument,
 } from './transport';
 import { createSessionTokens, type TokenPair } from './session';
+import { disableSchemaNegotiation, enableSchemaNegotiation } from './skew';
 
 afterEach(() => {
+  disableSchemaNegotiation();
   setAuthTokenGetter(null);
   setIdentityTokenGetter(null);
   setUnauthorizedHandler(null);
@@ -44,6 +46,21 @@ describe('HTTP 401 recovery', () => {
     expect(calls[0][1].body).toBe(calls[1][1].body);
     expect(calls[0][1].headers).toMatchObject({ Authorization: 'Bearer old' });
     expect(calls[1][1].headers).toMatchObject({ Authorization: 'Bearer fresh' });
+  });
+
+  it.each(['POST', 'OPTIONS'])('checks ownership again before replaying %s after a 401', async (method) => {
+    if (method === 'OPTIONS') enableSchemaNegotiation();
+    const { fetcher, handler } = setup([401, 200]);
+    let current = true;
+    handler.refresh.mockImplementationOnce(async () => {
+      current = false;
+      return 'fresh';
+    });
+    await expect(gql('device-management', document, { id: 'one' }, {
+      ownsSession: () => current,
+    })).rejects.toThrow('session changed');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(handler.onEnd).not.toHaveBeenCalled();
   });
 
   it('ends after a second 401 without looping, preserving the final HTTP error', async () => {
