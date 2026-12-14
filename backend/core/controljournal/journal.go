@@ -95,6 +95,9 @@ func (j *Journal) ObserveInterlock(row Row) {
 		return
 	}
 	row.EffectID = "interlock/" + row.EffectID
+	if row.CapturedAt.IsZero() {
+		row.CapturedAt = time.Now()
+	}
 	row.Attempt = row.CapturedAt.UnixNano()
 	row.Baseline = "CHECKED"
 	j.Try(row)

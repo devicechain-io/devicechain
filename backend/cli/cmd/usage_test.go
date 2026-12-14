@@ -55,11 +55,12 @@ const usageRegistryData = `{"data":{"tenants":[
 ]}}`
 
 type usageHTTPFixture struct {
-	mu     sync.Mutex
-	calls  []string
-	refuse string
-	legacy string
-	wantTo string
+	mu         sync.Mutex
+	calls      []string
+	refuse     string
+	legacy     string
+	wantTo     string
+	dimensions bool
 }
 
 func (f *usageHTTPFixture) start(t *testing.T) string {
@@ -82,6 +83,9 @@ func (f *usageHTTPFixture) start(t *testing.T) string {
 				usageAIPath:         fmt.Sprintf(usageAdmissionSDL, "tenantInferenceUsage"),
 				usageConnectorsPath: fmt.Sprintf(usageAdmissionSDL, "tenantConnectorUsage"),
 			}[r.URL.Path]
+			if r.URL.Path == usageEventsPath && f.dimensions {
+				sdl = strings.Replace(sdl, "complete: Boolean!", "complete: Boolean!, registeredDevices: Float, commandsAccepted: Float", 1)
+			}
 			if f.legacy == r.URL.Path {
 				if r.URL.Path == usageConnectorsPath {
 					w.WriteHeader(http.StatusNotFound)
@@ -153,12 +157,19 @@ func (f *usageHTTPFixture) start(t *testing.T) string {
 				!strings.Contains(op.Query, "tenantEventUsage(tenant: $tenant, from: $from, to: $to)") {
 				t.Errorf("usage operation did not pass the requested dates and token as variables: %+v", op)
 			}
+			if selected := strings.Contains(op.Query, "registeredDevices commandsAccepted"); selected != f.dimensions {
+				t.Errorf("expected dimension selection %v, got %q", f.dimensions, op.Query)
+			}
 			days := make([]json.RawMessage, 0)
 			from, _ := time.Parse("2006-01-02", "2024-01-01")
 			to, _ := time.Parse("2006-01-02", f.wantTo)
 			for day := from; !day.After(to); day = day.AddDate(0, 0, 1) {
-				days = append(days, json.RawMessage(fmt.Sprintf(`{"tenant":%q,"day":%q,"eventsIngested":4294967297,"devicesActive":2,"devicesPeak":1,"devicesAvg":0.5,"complete":true}`,
-					tenant, day.Format("2006-01-02"))))
+				row := fmt.Sprintf(`{"tenant":%q,"day":%q,"eventsIngested":4294967297,"devicesActive":2,"devicesPeak":1,"devicesAvg":0.5,"complete":true`,
+					tenant, day.Format("2006-01-02"))
+				if f.dimensions {
+					row += `,"registeredDevices":5,"commandsAccepted":null`
+				}
+				days = append(days, json.RawMessage(row+"}"))
 			}
 			body := map[string]any{"data": map[string]any{"tenantEventUsage": days}}
 			if f.refuse == tenant {
@@ -211,6 +222,17 @@ func TestUsageExportUsesBothV114AdminPlanesWithOneMFASignIn(t *testing.T) {
 		t.Fatalf("unexpected CSV with %d lines", len(lines))
 	}
 	f.assertCalls(t, "login", "verify MFA", "OPTIONS "+usageRegistryPath, "registry", "OPTIONS "+usageEventsPath, "usage alpha", "registry")
+}
+
+func TestUsageExportFlagSelectsAndAppendsTheNewFields(t *testing.T) {
+	f := usageHTTPFixture{wantTo: "2024-01-01", dimensions: true}
+	out, stderr, status := executeUsage(t, f.start(t), "--tenant", "alpha", "--from", "2024-01-01", "--to", f.wantTo,
+		"--include-dimensions")
+	want := "tenant,tier,day,eventsIngested,devicesActive,devicesPeak,devicesAvg,complete,registeredDevices,commandsAccepted\n" +
+		"alpha,partner,2024-01-01,4294967297,2,1,0.5,true,5,\n"
+	if status != 0 || stderr != "" || out != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q", status, out, stderr)
+	}
 }
 
 func TestUsageExportValidatesBeforeSignIn(t *testing.T) {

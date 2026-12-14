@@ -133,3 +133,58 @@ func walkCommands(c *cobra.Command, fn func(*cobra.Command)) {
 		walkCommands(sub, fn)
 	}
 }
+
+// TestBooleanFlagParsing checks the syntax advertised in help against the
+// registered flags. A bare boolean must leave the next argument alone, and
+// explicit false must remain distinguishable from an omitted flag.
+func TestBooleanFlagParsing(t *testing.T) {
+	checked := 0
+	walkCommands(rootCmd, func(c *cobra.Command) {
+		flags := c.NonInheritedFlags()
+		help := flags.FlagUsages()
+		flags.VisitAll(func(f *pflag.Flag) {
+			if f.Value.Type() != "bool" {
+				return
+			}
+			checked++
+			// Copy the flag for Changed and restore the shared value after parsing.
+			before := f.Value.String()
+			defer func() {
+				if err := f.Value.Set(before); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			name := "--" + f.Name
+			if !f.Hidden && !strings.Contains(help, name+"[=true|false]") {
+				t.Errorf("%s help omits the boolean syntax for %s", c.CommandPath(), name)
+			}
+			check := func(arg, want string) {
+				flag := *f
+				flag.Changed = false
+				fs := pflag.NewFlagSet(c.CommandPath(), pflag.ContinueOnError)
+				fs.AddFlag(&flag)
+				err := fs.Parse([]string{arg, "target"})
+				if want == "" {
+					if err == nil || flag.Changed {
+						t.Errorf("%s accepted %s", c.CommandPath(), arg)
+					}
+					return
+				}
+				if err != nil || !flag.Changed || flag.Value.String() != want || fs.NArg() != 1 || fs.Arg(0) != "target" {
+					t.Errorf("%s %s target: value=%s changed=%t args=%q err=%v, want %s and [target]",
+						c.CommandPath(), arg, flag.Value, flag.Changed, fs.Args(), err, want)
+				}
+			}
+			check(name, "true")
+			check(name+"=false", "false")
+			check(name+"=true", "true")
+			check(name+"=invalid", "")
+			if f.Shorthand != "" {
+				check("-"+f.Shorthand, "true")
+			}
+		})
+	})
+	if checked == 0 {
+		t.Fatal("no boolean flags found")
+	}
+}

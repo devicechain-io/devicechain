@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/usagefeed"
 	"github.com/rs/zerolog/log"
 )
 
@@ -586,6 +587,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		// has to run.
 		AfterRdb: func(_ context.Context, m *service.Managers) error {
 			RdbManager = m.Rdb
+			Microservice.Mux().Handle(usagefeed.CommandsPath, usagefeed.Handler(Microservice.Readiness,
+				func(ctx context.Context, tenant string, from, to time.Time) (usagefeed.Report, error) {
+					return model.ReadUsageCommands(ctx, m.Rdb, tenant, from, to)
+				}))
 
 			// Create RDB caches.
 			model.InitializeCaches(RdbManager)

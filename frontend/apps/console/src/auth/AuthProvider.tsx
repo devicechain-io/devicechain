@@ -509,12 +509,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   // Step 2: exchange the identity token for a tenant-scoped session pair.
+  // The tenant picker can remount while a previous exchange is still in flight.
+  const selectionGeneration = useRef(0);
   const selectTenant = useCallback(
     async (identityToken: string, tenant: string) => {
+      const generation = ++selectionGeneration.current;
       const owner = tenantSession;
       const pair = await apiSelectTenant(identityToken, tenant);
-      // Logout or a replacement sign-in while the exchange was pending wins.
-      if (owner !== tenantSession || identityRef.current?.identityToken !== identityToken) {
+      if (
+        generation !== selectionGeneration.current ||
+        owner !== tenantSession ||
+        identityRef.current?.identityToken !== identityToken
+      ) {
         throw new Error('session changed');
       }
       invalidateTenantSession();
