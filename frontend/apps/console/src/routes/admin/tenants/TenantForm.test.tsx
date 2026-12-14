@@ -4,6 +4,7 @@
 // Exercise the real form and transport variables. Only changed keys belong in an
 // edit, while create still has to account for every governance field.
 import '@/i18n/config';
+import { GraphQLRequestError } from '@devicechain/client';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,6 +40,7 @@ const TIER = { token: 'gold', name: 'Gold', color: '#d4af37' };
 function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
   return {
     id: 't-1',
+    revision: 'r1',
     token: 'acme',
     name: 'Acme Corp',
     enabled: true,
@@ -73,7 +75,7 @@ function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
 
 // Only an explicit reassignment sends tierToken. Derive the remaining fields
 // from the schema so adding a governance override requires a new expectation.
-type UnchangedTierRequest = Record<Exclude<keyof AdminTenantUpdateRequest, 'tierToken'>, unknown>;
+type UnchangedTierRequest = Record<Exclude<keyof AdminTenantUpdateRequest, 'tierToken' | 'expectedRevision'>, unknown>;
 // Clearing a populated form should send every null and the explicit consent revoke.
 const CLEARED: UnchangedTierRequest = {
   name: null,
@@ -145,10 +147,44 @@ async function clickSave() {
  * `undefined` value, which is the shape a half-applied fix would take.
  */
 function expectRequest(request: Record<string, unknown>, want: Record<string, unknown>) {
-  expect(request).toStrictEqual(want);
+  expect(request).toStrictEqual('token' in want ? want : { expectedRevision: 'r1', ...want });
 }
 
 describe('editing a tenant', () => {
+  it('never promotes refreshed consent to a user edit while a rename is pending', async () => {
+    const view = renderEdit(tenant({ aiExternalEnabled: false }));
+    const name = await screen.findByLabelText('Name');
+    fireEvent.change(name, { target: { value: 'B' } });
+    let finish!: (result: { updateTenant: AdminTenant }) => void;
+    gqlMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await clickSave();
+    view.rerender(<TenantForm tenant={tenant({ aiExternalEnabled: true })} onDone={vi.fn()} effectiveSettingsPanel={<div />} />);
+    finish({ updateTenant: tenant({ name: 'B', aiExternalEnabled: false, revision: 'r3' }) });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(name, { target: { value: 'C' } });
+    expect(await clickSave()).toStrictEqual({ name: 'C', expectedRevision: 'r3' });
+  });
+
+  it('adopts a tightened ceiling after equivalent input and resets on token reuse', async () => {
+    const view = renderEdit(tenant());
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Settings' }));
+    fireEvent.change(await screen.findByLabelText('Held command ceiling'), { target: { value: '2500.0' } });
+    const refresh = (row: AdminTenant) => view.rerender(<TenantForm tenant={row} onDone={vi.fn()} effectiveSettingsPanel={<div />} />);
+    refresh(tenant({ heldCommandCeiling: 100 }));
+    fireEvent.change(await screen.findByDisplayValue('100'), { target: { value: '80' } });
+    refresh(tenant({ id: 'replacement', heldCommandCeiling: 50 }));
+    expect(screen.getByDisplayValue('50')).toBeDefined();
+  });
+
+  it('keeps the draft and reports a tenant conflict', async () => {
+    renderEdit(tenant());
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Draft' } });
+    gqlMock.mockRejectedValueOnce(new GraphQLRequestError('refused', 200, [{ message: 'changed', extensions: { code: 'CONFLICT' } }]));
+    await clickSave();
+    await screen.findByText('This tenant changed while you were editing. Review the latest settings and retry.');
+    expect(screen.getByDisplayValue('Draft')).toBeDefined();
+  });
+
   it('retries a failed reassignment and omits the saved assignment on a later rename', async () => {
     renderEdit(tenant());
     fireEvent.click(document.getElementById('t-tier')!);
@@ -320,6 +356,7 @@ describe('the query that feeds the form', () => {
     // named for the request field, and the one field whose read-back shape differs from
     // its write-back shape.
     expect(selected.has('tier')).toBe(true);
+    expect(selected.has('revision')).toBe(true);
     for (const field of Object.keys(CLEARED)) {
       expect({ field, selected: selected.has(field) }).toStrictEqual({ field, selected: true });
     }

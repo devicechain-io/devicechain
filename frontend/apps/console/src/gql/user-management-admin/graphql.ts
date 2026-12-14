@@ -200,6 +200,8 @@ export type AdminTenantTierUpdateRequest = {
   config?: string | null | undefined;
   /** New description, or null to clear it. */
   description?: string | null | undefined;
+  /** Revision read by the editor. A changed or replaced record fails with CONFLICT. Omit to update unconditionally. */
+  expectedRevision?: string | null | undefined;
   /** New name, or null to clear it. */
   name?: string | null | undefined;
 };
@@ -226,6 +228,8 @@ export type AdminTenantUpdateRequest = {
    * Null, an empty string or `{}` clears them.
    */
   config?: string | null | undefined;
+  /** Revision read by the editor. A changed or replaced record fails with CONFLICT. Omit to update unconditionally. */
+  expectedRevision?: string | null | undefined;
   /** Override of the most geofences the tenant may have. A positive whole number of at most 4000. */
   geoFenceCeiling?: number | null | undefined;
   /** Override of the most positions the tenant's geofences may have in total. A positive whole number of at most 128000. */
@@ -370,7 +374,7 @@ export type IdentitiesQuery = { identities: Array<{ id: string, email: string, f
 export type TenantsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type TenantsQuery = { tenants: Array<{ id: string, token: string, name: string | null, enabled: boolean, purgeState: string, purgeEpoch: string | null, ssoEnforced: boolean, mfaRequired: boolean, mfaRequiredByTier: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null }, effectiveSettings: Array<{ dimension: { name: string, label: string, rateUnit: string }, rate: { source: string, value: number | null, tier: number | null, override: number | null }, burst: { source: string, value: number | null, tier: number | null, override: number | null } }>, effectiveScalarSettings: Array<{ key: string, label: string, source: string, value: number | null, tier: number | null, override: number | null }> }> };
+export type TenantsQuery = { tenants: Array<{ id: string, revision: string, token: string, name: string | null, enabled: boolean, purgeState: string, purgeEpoch: string | null, ssoEnforced: boolean, mfaRequired: boolean, mfaRequiredByTier: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null }, effectiveSettings: Array<{ dimension: { name: string, label: string, rateUnit: string }, rate: { source: string, value: number | null, tier: number | null, override: number | null }, burst: { source: string, value: number | null, tier: number | null, override: number | null } }>, effectiveScalarSettings: Array<{ key: string, label: string, source: string, value: number | null, tier: number | null, override: number | null }> }> };
 
 export type GovernanceDimensionsQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -385,14 +389,14 @@ export type TenantTiersQuery = { tenantTiers: Array<{ id: string, token: string,
 export type TenantTierCatalogQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type TenantTierCatalogQuery = { tenantTiers: Array<{ id: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null }> };
+export type TenantTierCatalogQuery = { tenantTiers: Array<{ id: string, revision: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null }> };
 
 export type CreateTenantTierMutationVariables = Exact<{
   request: AdminTenantTierCreateRequest;
 }>;
 
 
-export type CreateTenantTierMutation = { createTenantTier: { id: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null } };
+export type CreateTenantTierMutation = { createTenantTier: { id: string, revision: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null } };
 
 export type UpdateTenantTierMutationVariables = Exact<{
   token: string;
@@ -400,7 +404,7 @@ export type UpdateTenantTierMutationVariables = Exact<{
 }>;
 
 
-export type UpdateTenantTierMutation = { updateTenantTier: { id: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null } };
+export type UpdateTenantTierMutation = { updateTenantTier: { id: string, revision: string, token: string, name: string | null, description: string | null, config: string | null, color: string | null, displayOrder: number, tenantCount: number, createdAt: string | null, updatedAt: string | null } };
 
 export type DeleteTenantTierMutationVariables = Exact<{
   token: string;
@@ -416,6 +420,7 @@ export type TierColorPaletteQuery = { tierColorPalette: { colors: Array<string> 
 
 export type ReorderTenantTiersMutationVariables = Exact<{
   orderedTokens: Array<string> | string;
+  expectedOrder: Array<string> | string;
 }>;
 
 
@@ -544,7 +549,7 @@ export type CreateTenantMutationVariables = Exact<{
 }>;
 
 
-export type CreateTenantMutation = { createTenant: { id: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
+export type CreateTenantMutation = { createTenant: { id: string, revision: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
 
 export type UpdateTenantMutationVariables = Exact<{
   token: string;
@@ -552,7 +557,7 @@ export type UpdateTenantMutationVariables = Exact<{
 }>;
 
 
-export type UpdateTenantMutation = { updateTenant: { id: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
+export type UpdateTenantMutation = { updateTenant: { id: string, revision: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
 
 export type SetTenantEnabledMutationVariables = Exact<{
   token: string;
@@ -560,7 +565,7 @@ export type SetTenantEnabledMutationVariables = Exact<{
 }>;
 
 
-export type SetTenantEnabledMutation = { setTenantEnabled: { id: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
+export type SetTenantEnabledMutation = { setTenantEnabled: { id: string, revision: string, token: string, name: string | null, enabled: boolean, config: string | null, ingestReadingsPerSecond: number | null, ingestBurst: number | null, outboundCallsPerSecond: number | null, outboundBurst: number | null, aiExternalEnabled: boolean | null, aiInferenceRequestsPerMinute: number | null, aiInferenceBurst: number | null, provisioningRegistrationsPerSecond: number | null, provisioningBurst: number | null, heldCommandCeiling: number | null, shedPriority: number | null, geoFencePositionCeiling: number | null, geoFenceCeiling: number | null, geoFencePositionBudget: number | null, createdAt: string | null, updatedAt: string | null, tier: { token: string, name: string | null, color: string | null } } };
 
 export type SetTenantSsoEnforcedMutationVariables = Exact<{
   tenant: string;
@@ -773,6 +778,7 @@ export const TenantsDocument = new TypedDocumentString(`
     query Tenants {
   tenants {
     id
+    revision
     token
     name
     enabled
@@ -860,6 +866,7 @@ export const TenantTierCatalogDocument = new TypedDocumentString(`
     query TenantTierCatalog {
   tenantTiers {
     id
+    revision
     token
     name
     description
@@ -876,6 +883,7 @@ export const CreateTenantTierDocument = new TypedDocumentString(`
     mutation CreateTenantTier($request: AdminTenantTierCreateRequest!) {
   createTenantTier(request: $request) {
     id
+    revision
     token
     name
     description
@@ -892,6 +900,7 @@ export const UpdateTenantTierDocument = new TypedDocumentString(`
     mutation UpdateTenantTier($token: String!, $request: AdminTenantTierUpdateRequest!) {
   updateTenantTier(token: $token, request: $request) {
     id
+    revision
     token
     name
     description
@@ -917,8 +926,8 @@ export const TierColorPaletteDocument = new TypedDocumentString(`
 }
     `) as unknown as TypedDocumentString<TierColorPaletteQuery, TierColorPaletteQueryVariables>;
 export const ReorderTenantTiersDocument = new TypedDocumentString(`
-    mutation ReorderTenantTiers($orderedTokens: [String!]!) {
-  reorderTenantTiers(orderedTokens: $orderedTokens) {
+    mutation ReorderTenantTiers($orderedTokens: [String!]!, $expectedOrder: [String!]!) {
+  reorderTenantTiers(orderedTokens: $orderedTokens, expectedOrder: $expectedOrder) {
     id
     token
     displayOrder
@@ -1130,6 +1139,7 @@ export const CreateTenantDocument = new TypedDocumentString(`
     mutation CreateTenant($request: AdminTenantCreateRequest!) {
   createTenant(request: $request) {
     id
+    revision
     token
     name
     enabled
@@ -1162,6 +1172,7 @@ export const UpdateTenantDocument = new TypedDocumentString(`
     mutation UpdateTenant($token: String!, $request: AdminTenantUpdateRequest!) {
   updateTenant(token: $token, request: $request) {
     id
+    revision
     token
     name
     enabled
@@ -1194,6 +1205,7 @@ export const SetTenantEnabledDocument = new TypedDocumentString(`
     mutation SetTenantEnabled($token: String!, $enabled: Boolean!) {
   setTenantEnabled(token: $token, enabled: $enabled) {
     id
+    revision
     token
     name
     enabled

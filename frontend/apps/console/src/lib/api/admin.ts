@@ -106,6 +106,7 @@ const TENANTS = graphql(`
   query Tenants {
     tenants {
       id
+      revision
       token
       name
       enabled
@@ -251,6 +252,7 @@ const TENANT_TIER_CATALOG = graphql(`
   query TenantTierCatalog {
     tenantTiers {
       id
+      revision
       token
       name
       description
@@ -282,6 +284,7 @@ const CREATE_TENANT_TIER = graphql(`
   mutation CreateTenantTier($request: AdminTenantTierCreateRequest!) {
     createTenantTier(request: $request) {
       id
+      revision
       token
       name
       description
@@ -304,6 +307,7 @@ const UPDATE_TENANT_TIER = graphql(`
   mutation UpdateTenantTier($token: String!, $request: AdminTenantTierUpdateRequest!) {
     updateTenantTier(token: $token, request: $request) {
       id
+      revision
       token
       name
       description
@@ -363,8 +367,8 @@ export async function listTierColorPalette(): Promise<string[]> {
 }
 
 const REORDER_TENANT_TIERS = graphql(`
-  mutation ReorderTenantTiers($orderedTokens: [String!]!) {
-    reorderTenantTiers(orderedTokens: $orderedTokens) {
+  mutation ReorderTenantTiers($orderedTokens: [String!]!, $expectedOrder: [String!]!) {
+    reorderTenantTiers(orderedTokens: $orderedTokens, expectedOrder: $expectedOrder) {
       id
       token
       displayOrder
@@ -378,11 +382,12 @@ const REORDER_TENANT_TIERS = graphql(`
 // optimistic-concurrency guard. Presentation only. Returns the tiers in the new order.
 export async function reorderTenantTiers(
   orderedTokens: string[],
+  expectedOrder: string[],
 ): Promise<{ token: string; displayOrder: number }[]> {
   const data = await gql(
     'user-management/admin',
     REORDER_TENANT_TIERS,
-    { orderedTokens },
+    { orderedTokens, expectedOrder },
     { identity: true },
   );
   return data.reorderTenantTiers;
@@ -713,6 +718,7 @@ const CREATE_TENANT = graphql(`
   mutation CreateTenant($request: AdminTenantCreateRequest!) {
     createTenant(request: $request) {
       id
+      revision
       token
       name
       enabled
@@ -777,6 +783,7 @@ const UPDATE_TENANT = graphql(`
   mutation UpdateTenant($token: String!, $request: AdminTenantUpdateRequest!) {
     updateTenant(token: $token, request: $request) {
       id
+      revision
       token
       name
       enabled
@@ -821,6 +828,7 @@ const SET_TENANT_ENABLED = graphql(`
   mutation SetTenantEnabled($token: String!, $enabled: Boolean!) {
     setTenantEnabled(token: $token, enabled: $enabled) {
       id
+      revision
       token
       name
       enabled
