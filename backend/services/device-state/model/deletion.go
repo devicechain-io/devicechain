@@ -27,7 +27,9 @@ func (api *Api) ApplyDeviceDeleted(ctx context.Context, deviceToken string, inca
 		parent := err == nil
 		if parent {
 			if row.Incarnation.Valid {
-				if incarnation == 0 || row.Incarnation.Int64 < 0 || uint64(row.Incarnation.Int64) > incarnation {
+				// Sequence allocation can precede another device's entire lifetime.
+				// Only an exact match identifies the deleted device.
+				if incarnation == 0 || row.Incarnation.Int64 < 0 || uint64(row.Incarnation.Int64) != incarnation {
 					return nil
 				}
 			} else if row.CreatedAt.After(deletedTime) {

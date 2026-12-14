@@ -125,11 +125,9 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	var bID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO orphan_sequence.devices
 		(tenant_id, token) VALUES ('a', 'd') RETURNING id`).Scan(&bID))
-	deleted, err := db.ExecContext(ctx, `UPDATE orphan_sequence.devices SET deleted_at = now() WHERE id = $1`, bID)
-	require.NoError(t, err)
-	n, err := deleted.RowsAffected()
-	require.NoError(t, err)
-	require.Equal(t, int64(1), n)
+	var deletedAt time.Time
+	require.NoError(t, db.QueryRowContext(ctx, `UPDATE orphan_sequence.devices
+		SET deleted_at = now() WHERE id = $1 RETURNING deleted_at`, bID).Scan(&deletedAt))
 	require.NoError(t, hold.Commit())
 	var a insertResult
 	select {
@@ -164,4 +162,15 @@ func TestOrphanSweepRepairsOutOfOrderSequenceCommitsOnPostgres(t *testing.T) {
 	var reading model.LatestMeasurement
 	require.NoError(t, api.RDB.DB(tenantCtx).First(&reading).Error)
 	require.Equal(t, float64(a.id), reading.Value.Float64)
+
+	// B's deletion arrives only after A's projection has been rebuilt.
+	applied, err := api.ApplyDeviceDeleted(tenantCtx, "d", uint64(bID), deletedAt)
+	require.NoError(t, err)
+	require.False(t, applied)
+	requireProjection(t, api, tenantCtx, "d", 1)
+
+	applied, err = api.ApplyDeviceDeleted(tenantCtx, "d", uint64(a.id), time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, applied)
+	requireProjection(t, api, tenantCtx, "d", 0)
 }
