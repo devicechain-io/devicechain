@@ -80,11 +80,15 @@ func staleStateRoles(tx *gorm.DB, clusterUID, exceptRunUID string) ([]string, er
 	return roles, nil
 }
 
+func knownQuarantineReason(reason string) bool {
+	return in(reason, QuarantineNoProof, QuarantineIdentityMismatch, QuarantineStateHeadMismatch, QuarantineForeignLockHolder,
+		QuarantineUnsettledOperation, QuarantineSecondPod, QuarantineCreateBeforeIntent)
+}
+
 // quarantineTx moves the slot to QUARANTINED inside an open transaction. It leaves the holder in
 // place: the recovery operator needs to know whose proof is missing.
 func (m *Manager) quarantineTx(tx *gorm.DB, slot *slotRow, runUID *string, reason string, actor Actor, evidence map[string]any) error {
-	if !in(reason, QuarantineNoProof, QuarantineIdentityMismatch, QuarantineStateHeadMismatch, QuarantineForeignLockHolder,
-		QuarantineUnsettledOperation, QuarantineSecondPod, QuarantineCreateBeforeIntent) {
+	if !knownQuarantineReason(reason) {
 		return unknown("quarantine_reason", reason)
 	}
 	if slot.State == StateQuarantined {

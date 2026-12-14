@@ -1337,6 +1337,42 @@ func TestFleetPGRecoveryStartVerifiesTheStateHead(t *testing.T) {
 	refused(t, f.mgr.VerifyRecoveryStart(f.ctx, run2, StateHead{Lineage: "l1", Serial: 7}), ErrTransitionRefused)
 }
 
+func TestFleetPGAcquireRechecksFreshnessAfterIdentityLock(t *testing.T) {
+	f := newFx(t, BackendGCS, Config{ObservationFreshness: time.Second})
+	f.exec(`INSERT INTO writer_slots (cluster_uid, epoch, state, updated_at) VALUES (?, 0, 'FREE', now())`, clusterA)
+	blocker := f.env.ConnectArea(t, "fleet").Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	f.observe(clusterA, true)
+	var pid int
+	require.NoError(t, blocker.Raw(`SELECT pg_backend_pid() FROM cloud_identities WHERE cluster_uid = ? FOR UPDATE`, clusterA).Scan(&pid).Error)
+
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.mgr.Acquire(ctx, f.spec(run1, KindChange))
+		done <- err
+	}()
+	// Wait for the actual step 4 lock wait, then let the complete listing expire.
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return f.db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE ? = ANY(pg_blocking_pids(pid)) AND query LIKE '%FROM cloud_identities%FOR SHARE%')`, pid).Scan(&blocked).Error == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(time.Second)
+	require.NoError(t, blocker.Rollback().Error)
+	refused(t, <-done, ErrNotAdmitted)
+	var runs int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM runs WHERE cluster_uid = ?`, clusterA).Scan(&runs).Error)
+	require.Zero(t, runs)
+	require.Zero(t, f.transitions(clusterA))
+	require.Equal(t, StateFree, f.state())
+
+	f.observe(clusterA, true)
+	f.acquire(run1, KindChange)
+}
+
 // A listing and the operations it found are published together, and admission waits for both: it
 // reads the observation row FOR SHARE, and a listing holds that row until it commits.
 func TestFleetPGAdmissionWaitsForAnInFlightListing(t *testing.T) {
@@ -1383,6 +1419,28 @@ func TestFleetPGAdmissionWaitsForAnInFlightListing(t *testing.T) {
 	var status *string
 	require.NoError(t, h.db.Raw(`SELECT cluster_status FROM cluster_observations`).Scan(&status).Error)
 	require.Equal(t, "RUNNING", *status, "a rejected listing must not have been published")
+}
+
+func TestFleetPGUnknownQuarantineMetadataRefusesProof(t *testing.T) {
+	for _, column := range []string{"quarantine_reason", "containment"} {
+		t.Run(column, func(t *testing.T) {
+			f := newFx(t, BackendGCS, Config{})
+			f.uncertainRun(run1, podA, nil)
+			require.NoError(t, f.mgr.Quarantine(f.ctx, clusterA, QuarantineNoProof, Actor{}))
+			require.NoError(t, f.mgr.RecordContainment(f.ctx, run1, Actor{}))
+			// Simulate a newer pod writing a value outside this build's vocabulary.
+			f.exec(`ALTER TABLE writer_slots DROP CONSTRAINT ck_writer_slots_` + column + `_v1`)
+			f.exec(`UPDATE writer_slots SET `+column+` = 'FUTURE' WHERE cluster_uid = ?`, clusterA)
+			before, transitions := f.slot(clusterA), f.transitions(clusterA)
+			proof := Proof{Cloud: CloudCut{Proof: ProofTermination, Pod: terminated(podA)}, State: StateCut{Method: CutProcessTerminated}}
+			refused(t, f.mgr.Prove(f.ctx, run1, proof), ErrUnknownValue)
+			require.Equal(t, before, f.slot(clusterA))
+			require.Equal(t, transitions, f.transitions(clusterA))
+			var phase string
+			require.NoError(t, f.db.Raw(`SELECT phase FROM runs WHERE run_uid = ?`, run1).Scan(&phase).Error)
+			require.Equal(t, PhaseUncertain, phase)
+		})
+	}
 }
 
 // recordingLogger records every statement gorm would have logged.
