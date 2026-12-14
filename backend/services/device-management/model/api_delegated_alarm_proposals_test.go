@@ -232,6 +232,40 @@ func TestDelegatedAlarmDigestBindsTheCycleAndTheSession(t *testing.T) {
 	require.Nil(t, row)
 }
 
+func TestDelegatedAlarmRetryAfterInitialReceiptMiss(t *testing.T) {
+	for _, change := range []string{"reactivation", "transfer"} {
+		t.Run(change, func(t *testing.T) {
+			r := newDelegatedAlarmRig(t)
+			digest := r.preview(t, r.req).Digest
+			var committed *DelegatedAlarmProposal
+			// Let the original submission commit and the target change after the
+			// retry's first lookup misses, before it can read the alarm.
+			missed := false
+			require.NoError(t, r.db.Callback().Query().After("gorm:query").Register("test:commit_after_miss", func(tx *gorm.DB) {
+				if missed || tx.Statement.Table != "delegated_alarm_proposals" || !errors.Is(tx.Error, gorm.ErrRecordNotFound) {
+					return
+				}
+				missed = true
+				committed = r.submit(t, r.req, "retry")
+				db := r.api.RDB.DB(r.operator)
+				if change == "reactivation" {
+					require.NoError(t, db.Model(&r.alarm).Update("contributor_version", r.alarm.ContributorVersion+1).Error)
+				} else {
+					require.NoError(t, db.Where("token = ?", "acme-edge").Delete(&EntityRelationship{}).Error)
+				}
+			}))
+
+			retry, err := r.api.SubmitDelegatedAlarmACK(r.ctx, r.req, "retry", digest)
+			require.NotNil(t, committed)
+			require.NoError(t, err)
+			require.Equal(t, committed, retry)
+			var total int64
+			require.NoError(t, r.api.RDB.DB(r.operator).Model(&DelegatedAlarmProposal{}).Count(&total).Error)
+			require.EqualValues(t, 1, total)
+		})
+	}
+}
+
 func TestDelegatedAlarmRequestIDConflictIsNotMaskedByTheBudget(t *testing.T) {
 	r := newDelegatedAlarmRig(t)
 	r.authority.grant.ProposalsPerHour = 1
