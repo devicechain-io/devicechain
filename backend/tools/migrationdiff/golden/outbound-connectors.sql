@@ -123,7 +123,8 @@ CREATE TABLE "outbound-connectors".lpwan_pending_acks (
  transmitted_at timestamp with time zone,
  settling_until timestamp with time zone,
  device_ref character varying(256),
- ack_frame_counter bigint
+ ack_frame_counter bigint,
+ unsent_until timestamp with time zone
 );
 CREATE TABLE "outbound-connectors".outbound_connectors_migrations (
  id character varying(255) NOT NULL

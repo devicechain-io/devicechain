@@ -194,6 +194,78 @@ func TestDeleteConnectorRetriesRolledBackDeadlock(t *testing.T) {
 	require.Empty(t, found)
 }
 
+func TestRenameConnectorRejectsSourceRenameAndReuse(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func() *ConnectorVersion {
+		t.Helper()
+		_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig,
+		})
+		require.NoError(t, err)
+		v, err := api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+		require.NoError(t, err)
+		return v
+	}
+	a := create()
+	var b *ConnectorVersion
+	// Commit the competing rename and reuse after the original lookup.
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse_source", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "connectors" {
+			return
+		}
+		fired = true
+		_, err := api.RenameConnector(ctx, "pager", "archived")
+		require.NoError(t, err)
+		b = create()
+	}))
+
+	got, err := api.RenameConnector(ctx, "pager", "alerts")
+	require.NotNil(t, b)
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Nil(t, got)
+	for token, want := range map[string]*ConnectorVersion{"archived": a, "pager": b} {
+		v, err := api.LatestPublishedConnector(ctx, token)
+		require.NoError(t, err, token)
+		assert.Equal(t, want.ConnectorID, v.ConnectorID)
+		assert.Equal(t, want.ID, v.ID)
+	}
+}
+
+func TestRenameConnectorReturnsTheRowItUpdated(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func(token string) *Connector {
+		t.Helper()
+		c, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: token, Type: string(ConnectorTypeMQTT), Config: mqttConfig,
+		})
+		require.NoError(t, err)
+		return c
+	}
+	a, b := create("pager"), create("other")
+	// A second writer can take the destination as soon as the rename
+	// commits. Interleave it before any subsequent nontransactional lookup.
+	lookups := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:reuse_destination", func(tx *gorm.DB) {
+		if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx || tx.Statement.Table != "connectors" {
+			return
+		}
+		lookups++
+		if lookups == 2 {
+			require.NoError(t, api.RDB.DB(ctx).Model(a).Update("token", "archived").Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(b).Update("token", "alerts").Error)
+		}
+	}))
+
+	got, err := api.RenameConnector(ctx, "pager", "alerts")
+	require.NoError(t, err)
+	require.Positive(t, lookups, "the hook must observe the initial lookup")
+	require.Equal(t, a.ID, got.ID)
+	require.Equal(t, "alerts", got.Token)
+}
+
 func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")
