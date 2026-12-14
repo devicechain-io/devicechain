@@ -736,6 +736,9 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 // Both the discovery and the re-judgment under the fence read the database's clock: the stamps
 // they compare with were written on it.
 func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
+	if core.IsSystemContext(ctx) {
+		return 0, errors.New("bulk-change expiry must not inherit system authority")
+	}
 	db := api.RDB.DB(ctx)
 	seen, err := fleetDBNow(db)
 	if err != nil {
