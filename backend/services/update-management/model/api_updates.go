@@ -539,6 +539,9 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 
 	var view *UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
+			return err
+		}
 		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts)
 		view = v
 		return err
@@ -882,6 +885,12 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return
 	}
+	// Shared by the post-commit path and every sync answer. Cancellation
+	// stays available while new effects and grants are fenced.
+	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
+		api.Undelivered.Add(1)
+		return
+	}
 	api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
 }
 
@@ -1186,6 +1195,9 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 	if ttl <= 0 || ttl > MaxCapabilityTTL {
 		ttl = MaxCapabilityTTL
 	}
+	if err := api.admitUpdate(ctx, deviceToken, assignmentToken); err != nil {
+		return nil, err
+	}
 	exp := api.now().Add(ttl).Truncate(time.Second)
 	capability, err := api.MintCapability(ctx, Capability{Tenant: tenant, DeviceToken: deviceToken,
 		AssignmentID: asg.Token, Digest: row.TargetDigest, ArtifactTok: artifact.Token, Expires: exp})
@@ -1207,6 +1219,9 @@ func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken s
 		// A grant that cannot be framed would be rejected by the device however often it is
 		// retried; the device asks again and gets the same refusal, which is counted.
 		return fmt.Errorf("framing a download grant: %w", err)
+	}
+	if err := api.admitUpdate(ctx, deviceToken, assignmentToken); err != nil {
+		return err
 	}
 	return api.Desired.PublishDesired(ctx, deviceToken, body)
 }
@@ -1271,6 +1286,9 @@ func (api *Api) ResolveDownload(ctx context.Context, c *Capability) (*DownloadTa
 	}
 	if artifact.State != StateAvailable || !artifact.BlobRef.Valid {
 		return nil, ErrDownloadGone
+	}
+	if err := api.admitUpdate(ctx, c.DeviceToken, c.AssignmentID); err != nil {
+		return nil, err
 	}
 	return &DownloadTarget{Artifact: *artifact, Ref: artifact.BlobRef.String}, nil
 }

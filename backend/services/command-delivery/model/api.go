@@ -314,6 +314,7 @@ type Api struct {
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
 	dispatchFloor          *dispatchFloor
+	commandBoundary        func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action
 	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
@@ -592,7 +593,10 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
 	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		return nil, err
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -655,6 +659,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		insert := tx
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
+		}
+		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}); err != nil {
+			return err
 		}
 		stampControlEvidence(created, evidence)
 		result := insert.Create(created)
@@ -1289,23 +1296,20 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	var cmd Command
 	cmd.ID = id
-	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Where(heldSQL, heldArgs...).
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"status":         CommandSent.String(),
-			"sent_time":      sql.NullTime{Time: now, Valid: true},
-			"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected != 1 {
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"status":         CommandSent.String(),
+		"sent_time":      sql.NullTime{Time: now, Valid: true},
+		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
+	}, &capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	route, _ := ctx.Value(dispatchRouteKey{}).(string)
 	if route == "" {
@@ -1963,25 +1967,20 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	var cmd Command
-	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Where(heldSQL, heldArgs...).
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"status":         CommandSent.String(),
-			"sent_time":      sql.NullTime{Time: now, Valid: true},
-			"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected == 0 {
-		// A lost claim dispatched nothing, so there is no dispatch to name. Handing back
-		// the minted nonce anyway would give the caller a name that matches no row.
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"status":         CommandSent.String(),
+		"sent_time":      sql.NullTime{Time: now, Valid: true},
+		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
+	}, &capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, "MARK_SENT_BY_TOKEN", capture)
 	return nonce, true, nil
@@ -2053,7 +2052,7 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	captured := time.Now()
 	ctx, capture := api.beginDispatchCapture(ctx, captured)
 	var cmd Command
-	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: capture, command: &cmd})
+	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: &capture, command: &cmd})
 	if won {
 		api.journalDispatch(ctx, &cmd, CommandSent.String(), sql.NullString{String: nonce, Valid: true}, next, "CONFIRM_DISPATCH", capture)
 	}
@@ -2098,7 +2097,7 @@ func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any)
 }
 
 type rotationReceipt struct {
-	capture dispatchCapture
+	capture *dispatchCapture
 	command *Command
 }
 
@@ -2108,11 +2107,13 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 	next := newDispatchNonce()
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
 	query := api.RDB.DB(ctx).Model(&Command{})
+	capture := &dispatchCapture{}
 	if len(receipts) != 0 {
 		receipt := receipts[0]
+		capture = receipt.capture
 		query = receipt.capture.returning(query.Model(receipt.command))
 	}
-	res := query.
+	claim := query.
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where(heldSQL, heldArgs...).
@@ -2122,16 +2123,13 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 		// acts, and a device re-created at the token must not receive it.
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		// A killed tenant's agent command must not be actuated even from an envelope already out.
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) }).
-		Updates(map[string]any{
-			"sent_time":      sql.NullTime{Time: time.Now(), Valid: true},
-			"dispatch_nonce": sql.NullString{String: next, Valid: true},
-		})
-	if res.Error != nil {
-		return "", false, res.Error
-	}
-	if res.RowsAffected != 1 {
-		return "", false, nil
+		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	won, err := api.applyDispatch(claim, map[string]any{
+		"sent_time":      sql.NullTime{Time: time.Now(), Valid: true},
+		"dispatch_nonce": sql.NullString{String: next, Valid: true},
+	}, capture)
+	if err != nil || !won {
+		return "", false, err
 	}
 	return next, true, nil
 }

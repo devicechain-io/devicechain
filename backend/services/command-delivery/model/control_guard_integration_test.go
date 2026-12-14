@@ -116,6 +116,7 @@ SELECT tenant_id, 1, 1, id, token, created_at, status, dispatch_nonce, device_to
 FROM "command-delivery".commands WHERE id = ?
 ON CONFLICT (tenant_id, placement_epoch, incarnation, command_id) DO UPDATE
 SET status = excluded.status, dispatch_nonce = excluded.dispatch_nonce, activation_epoch = excluded.activation_epoch,
+policy_revision = excluded.policy_revision,
 generation = excluded.generation, refresh_after = excluded.refresh_after`, generation, epoch, id).Error)
 	}
 	transition := func(nonce string, ids ...uint) int64 {
@@ -130,6 +131,10 @@ generation = excluded.generation, refresh_after = excluded.refresh_after`, gener
 	var status string
 	require.NoError(t, tx.Raw(`SELECT status FROM "command-delivery".commands WHERE id = ?`, stale.ID).Scan(&status).Error)
 	require.Equal(t, "QUEUED", status)
+	stamp(fresh.ID, 17, 2)
+	require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_verdicts SET policy_revision = 2
+WHERE tenant_id = 'active' AND command_id = ?`, fresh.ID).Error)
+	require.Zero(t, transition("prior-revision", fresh.ID))
 	stamp(fresh.ID, 17, 2)
 	require.EqualValues(t, 1, transition("transport", fresh.ID))
 	require.Zero(t, transition("replayed-authorization", fresh.ID), "the previous SENT nonce cannot authorize another rotation")

@@ -92,6 +92,8 @@ type Limits struct {
 
 // Api is the artifact catalogue's persistence and verification surface.
 type Api struct {
+	updateControl updateControlReader
+
 	// Undelivered counts assignments the platform declined to send because it could not stand
 	// behind their trust (a pin it cannot read, or an unsigned assignment while the instance
 	// refuses unverified artifacts). Each one is also logged.

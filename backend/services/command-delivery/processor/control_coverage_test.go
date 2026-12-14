@@ -81,3 +81,26 @@ func TestDispatchEntryPointCoverage(t *testing.T) {
 		})
 	}
 }
+
+type fencedHandoff struct{ *model.Api }
+
+func (f fencedHandoff) CheckDispatchHandoff(context.Context, *model.Command, string) error {
+	return context.DeadlineExceeded
+}
+
+func TestTransportHandoffIsRecheckedAfterClaim(t *testing.T) {
+	for _, source := range []string{"mqtt1", "lwm2m", "sparkplug:host", "integration:lpwan"} {
+		t.Run(source, func(t *testing.T) {
+			api := realApi(t)
+			ctx := core.WithTenant(context.Background(), "acme")
+			cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{Token: "grant", DeviceToken: "dev-one", Name: "reboot"})
+			require.NoError(t, err)
+			writer := &recordingWriter{}
+			proc := procWith(fencedHandoff{api}, writer)
+			proc.SparkplugCommands, proc.LpwanDownlink = true, true
+			err = proc.deliverCommand(ctx, cmd, pathSweep, routingOf(true, source))
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Zero(t, writer.count())
+		})
+	}
+}

@@ -297,7 +297,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
 	// With a validator wired, every admissible device is one it did not refuse: it exists.
 	creditReceiptSetup := creditCampaignEvidence(ctx)
-	receipt := api.controlEnqueueReceipt(ctx, effect)
+	receipt, err := api.beginEnqueue(ctx, effect)
+	if err != nil {
+		creditReceiptSetup()
+		return nil, err
+	}
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}
@@ -343,7 +347,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		RetryOf:        retryOfValue(retry),
 		OriginClass:    originClassOf(class),
 	}
-	if opts != nil && opts.campaign && receipt != nil {
+	if opts != nil && opts.campaign && receipt != nil && !receipt.activation.Verified {
 		credit := creditCampaignEvidence(ctx)
 		created.ControlFiringEvidence = receipt.campaignEvidence()
 		credit()
@@ -431,6 +435,12 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			admitted = admitted[:headroom.underLimit]
 		}
 
+		if err := api.admitEnqueue(tx, receipt, request.Name, admitted); err != nil {
+			return err
+		}
+		if opts != nil && opts.campaign && receipt != nil && receipt.activation.Verified {
+			created.ControlFiringEvidence = receipt.campaignEvidence()
+		}
 		created.Accepted = len(admitted)
 		acct.accepted = len(admitted)
 		// How many of the ADMITTED members wait is a fact about this moment, recorded on
