@@ -72,14 +72,14 @@ func TestUpdateTenantRoundTripsTier(t *testing.T) {
 	// silently no-op.
 	up := reload()
 	up.TierID = gold.ID
-	require.NoError(t, s.UpdateTenant(ctx, up, true))
+	require.NoError(t, s.UpdateTenant(ctx, up, []string{"TierID"}))
 	require.Equal(t, gold.ID, reload().TierID, "re-tiering must persist through UpdateTenant's Select allowlist")
 	require.Equal(t, TierGoldToken, reload().Tier.Token)
 
 	// And back down again: the change is not one-way.
 	down := reload()
 	down.TierID = bronze.ID
-	require.NoError(t, s.UpdateTenant(ctx, down, true))
+	require.NoError(t, s.UpdateTenant(ctx, down, []string{"TierID"}))
 	require.Equal(t, bronze.ID, reload().TierID)
 }
 
@@ -96,13 +96,36 @@ func TestUpdateTenantPreservesTierWhenOtherFieldsChange(t *testing.T) {
 	rate := 500.0
 	got, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
+	bronze := seedTier(t, s, TierBronzeToken)
+	current, err := s.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	current.TierID = bronze.ID
+	current.Name.String, current.Name.Valid = "Renamed", true
+	require.NoError(t, s.UpdateTenant(ctx, current, []string{"TierID", "Name"}))
 	got.IngestReadingsPerSecond = &rate
-	require.NoError(t, s.UpdateTenant(ctx, got, false))
+	require.NoError(t, s.UpdateTenant(ctx, got, []string{"IngestReadingsPerSecond"}))
 
 	after, err := s.TenantByToken(ctx, "acme")
 	require.NoError(t, err)
-	require.Equal(t, gold.ID, after.TierID)
+	require.Equal(t, bronze.ID, after.TierID)
+	require.Equal(t, "Renamed", after.Name.String)
 	require.NotNil(t, after.IngestReadingsPerSecond)
+}
+
+func TestUpdateTenantEmptyAndMissing(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	tier := seedTier(t, s, TierGoldToken)
+	row := &Tenant{Token: "acme", TierID: tier.ID}
+	require.NoError(t, s.CreateTenant(ctx, row))
+	row.Name.String, row.Name.Valid = "Unrequested", true
+	require.NoError(t, s.UpdateTenant(ctx, row, nil))
+	got, err := s.TenantByToken(ctx, row.Token)
+	require.NoError(t, err)
+	require.False(t, got.Name.Valid)
+
+	require.NoError(t, s.sys(ctx).Unscoped().Delete(row).Error)
+	require.ErrorIs(t, s.UpdateTenant(ctx, row, []string{"Name"}), gorm.ErrRecordNotFound)
 }
 
 // TestCountTenantsAtTier backs the deletion guard (ADR-065 decision 9): the count
@@ -220,7 +243,7 @@ func TestTenantFleetBudgetUsesOneSnapshot(t *testing.T) {
 						}
 						moved = true
 						tenant.TierID = b.ID
-						require.NoError(t, s.UpdateTenant(ctx, tenant, true))
+						require.NoError(t, s.UpdateTenant(ctx, tenant, []string{"TierID"}))
 						if action == "delete" {
 							require.NoError(t, s.DeleteTenantTier(ctx, a))
 						} else {

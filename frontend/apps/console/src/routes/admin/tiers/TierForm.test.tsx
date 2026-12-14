@@ -104,10 +104,55 @@ describe('TierForm scalar settings', () => {
     await waitFor(() => expect(updateRequest()).toEqual({ name: 'Gold Plus' }));
   });
 
+  it('omits equivalent numbers and trimmed text while saving a color change', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '2000.0' } });
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: ' Gold ' } });
+    fireEvent.change(screen.getByDisplayValue('The gold packaging'), { target: { value: 'The gold packaging ' } });
+    fireEvent.click(screen.getByRole('radio', { name: /no color/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()).toStrictEqual({ color: '' }));
+  });
+
+  it('distinguishes an explicit zero from an inherited limit', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    await screen.findByDisplayValue('2000');
+    fireEvent.change(document.getElementById('tier-integrationsPerTenant')!, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string).integrationsPerTenant).toBe(0);
+  });
+
+  it('merges returned and refreshed settings with a limit edited during the save', async () => {
+    const onDone = vi.fn();
+    const view = render(<TierForm tier={tier()} onDone={onDone} />);
+    await screen.findByDisplayValue('2000');
+    let finish!: (result: { updateTenantTier: AdminTenantTierDetail }) => void;
+    const pending = new Promise<{ updateTenantTier: AdminTenantTierDetail }>((resolve) => { finish = resolve; });
+    gqlMock.mockReturnValueOnce(pending);
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Plus' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    fireEvent.change(document.getElementById('tier-ingestBurst')!, { target: { value: '70' } });
+    finish({ updateTenantTier: tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":300}' }) });
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(screen.getByDisplayValue('300')).toBeDefined();
+    const refreshed = tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":400,"shedPriority":40}' });
+    view.rerender(<TierForm tier={refreshed} onDone={onDone} />);
+    await screen.findByDisplayValue('400');
+    gqlMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string)).toEqual({
+      ingestReadingsPerSecond: 400, ingestBurst: 70, shedPriority: 40,
+    });
+  });
+
   it('does not resend a saved limit on a later rename in the same form', async () => {
     const onDone = vi.fn();
     render(<TierForm tier={tier()} onDone={onDone} />);
-    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '100' } });
+    const rate = await screen.findByDisplayValue('2000');
+    gqlMock.mockResolvedValueOnce({ updateTenantTier: tier({ config: '{"ingestReadingsPerSecond":100}' }) });
+    fireEvent.change(rate, { target: { value: '100' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
     expect(JSON.parse(updateRequest()!.config as string)).toEqual({ ingestReadingsPerSecond: 100 });
