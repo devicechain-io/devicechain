@@ -54,11 +54,14 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
-		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 2,
-		Why: "the activation quiescence proof, PostgreSQL only: a LOCK TABLE on commands in SHARE mode that " +
-			"waits out in-flight claimers and reads no row, then a pg_catalog read that checks the two dispatch " +
-			"guard triggers are enabled and bound to the expected function body. Neither touches a tenant row; " +
-			"the tenant's own SENT count is then read through Model(&Command{}) with its predicate",
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "dispatchGuardsMatch", Count: 1,
+		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
+			"dispatch guards' mode and source. The command and verdict table names identify catalog entries",
+	},
+	{
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 1,
+		Why: "the PostgreSQL SHARE lock on commands waits out in-flight claimers and reads no rows. " +
+			"The subsequent SENT count uses Model(&Command{}) with the tenant predicate",
 	},
 	{
 		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,

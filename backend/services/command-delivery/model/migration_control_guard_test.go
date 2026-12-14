@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -66,4 +67,48 @@ func TestDispatchGuardMigrationIsDormant(t *testing.T) {
 	require.Contains(t, upgrade, `BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts`)
 	require.Contains(t, upgrade, "DISABLE TRIGGER dc_lock_dispatch_coverage")
 	require.NotContains(t, upgrade, "ENABLE TRIGGER")
+}
+
+// TestDispatchWriterGuardContract exercises the actual registered DDL even
+// on the default gate. The integration suite runs these paths on PostgreSQL.
+func TestDispatchWriterGuardContract(t *testing.T) {
+	log := &dispatchGuardDDLLog{Interface: logger.Discard}
+	db, err := gorm.Open(postgres.Open("host=localhost dbname=guard"), &gorm.Config{
+		DryRun: true, DisableAutomaticPing: true, Logger: log,
+	})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	for _, migration := range Migrations {
+		if migration.ID == "20270305000000" {
+			require.NoError(t, migration.Migrate(db))
+		}
+	}
+	ddl := strings.Join(log.statements, "\n")
+	t.Run("overlap", func(t *testing.T) {
+		require.Contains(t, ddl, `dc_require_dispatch_control() RETURNS trigger
+LANGUAGE plpgsql AS $control$`+dispatchGuardFunctionSource+`$control$`)
+		require.Contains(t, ddl, "DISABLE TRIGGER dc_enforce_dispatch_control_v2")
+		require.NotContains(t, ddl, "ENABLE TRIGGER")
+	})
+	t.Run("legacy claim", func(t *testing.T) {
+		require.Contains(t, ddl, "current_setting('dc.dispatch_nonce', true) IS DISTINCT FROM NEW.dispatch_nonce")
+	})
+	t.Run("retry confirmation", func(t *testing.T) {
+		require.Contains(t, ddl, "IF OLD.status = 'SENT' THEN\n      RAISE EXCEPTION 'dispatch confirmation requires admission'")
+	})
+	t.Run("evidence", func(t *testing.T) {
+		for _, check := range []string{
+			"f.synced_at <= checked_at + interval '250 milliseconds'",
+			"f.observed_at <= checked_at + interval '250 milliseconds'",
+			"v.read_at <= checked_at + interval '250 milliseconds'",
+			"v.read_at > checked_at - interval '2 seconds'",
+			"observed = v.read_at", "expires > checked_at", "expires > observed",
+			"decision::jsonb -> 'Generation' = to_jsonb(f.generation)",
+			"decision::jsonb -> 'FloorCoverageEpoch' = to_jsonb(f.coverage_epoch)",
+		} {
+			assert.Contains(t, ddl, check)
+		}
+	})
 }
