@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -33,8 +34,14 @@ func lwm2mLegacyPSKSecretName(instance string) string {
 	return fmt.Sprintf("dci-%s-lwm2m-psk", instance)
 }
 
-// lwm2mPSKEnv is the variable identity n's key reaches the pod in, and the key it has in the Secret.
-func lwm2mPSKEnv(n int) string { return fmt.Sprintf("DC_LWM2M_PSK_%d", n) }
+// A restarting pod resolves its old references against the merged Secret. Name
+// each slot by its binding so a reorder or reassignment cannot overwrite another
+// device's key. Hash only public fields, quoted separately, never the PSK.
+// The prefix keeps these slots separate from older numbered references.
+func lwm2mPSKEnv(id Lwm2mIdentity) string {
+	binding := fmt.Sprintf("%q/%q/%q", id.Tenant, id.Identity, id.ExternalID)
+	return fmt.Sprintf("DC_LWM2M_PSK_ID_%X", sha256.Sum256([]byte(binding)))
+}
 
 // Lwm2mIdentity is one provisioned DTLS-PSK credential and its tenancy binding, as
 // read from the --lwm2m-identities file. It maps onto the lwm2m-ingest config's
@@ -137,8 +144,8 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 // lwm2mSecretData is what dcctl writes into the identities Secret: one key per identity.
 func lwm2mSecretData(ids []Lwm2mIdentity) map[string]string {
 	data := make(map[string]string, len(ids))
-	for i, id := range ids {
-		data[lwm2mPSKEnv(i+1)] = id.PSK
+	for _, id := range ids {
+		data[lwm2mPSKEnv(id)] = id.PSK
 	}
 	return data
 }
@@ -146,15 +153,14 @@ func lwm2mSecretData(ids []Lwm2mIdentity) map[string]string {
 // lwm2mProvisioning turns the parsed identities into the one value fragment the chart consumes:
 // the lwm2m-ingest functional-area config (security.identities[]) and the extraEnv secretKeyRefs
 // that project each PSK, by Secret NAME, into the env var its identity names. It carries no key:
-// the Secret is written by syncLwm2mIdentitiesSecret, outside the release. Env vars are indexed
-// (DC_LWM2M_PSK_<n>) so they are collision-free regardless of identity contents.
+// the Secret is written by syncLwm2mIdentitiesSecret, outside the release.
 func lwm2mProvisioning(instance string, ids []Lwm2mIdentity) (areaConfig map[string]interface{}) {
 	secretName := lwm2mIdentitiesSecretName(instance)
 	identities := make([]interface{}, 0, len(ids))
 	extraEnv := make([]interface{}, 0, len(ids))
 
-	for i, id := range ids {
-		env := lwm2mPSKEnv(i + 1)
+	for _, id := range ids {
+		env := lwm2mPSKEnv(id)
 
 		ident := map[string]interface{}{
 			"identity":   id.Identity,

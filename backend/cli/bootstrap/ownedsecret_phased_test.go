@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,6 +36,9 @@ type phasedArea struct {
 }
 
 func phasedAreas() []phasedArea {
+	identity := func(n int) Lwm2mIdentity {
+		return Lwm2mIdentity{Identity: fmt.Sprintf("id-%d", n), Tenant: "acme", ExternalID: "e", DeviceTypeToken: "s"}
+	}
 	return []phasedArea{
 		{
 			name: "sparkplug",
@@ -60,7 +64,9 @@ func phasedAreas() []phasedArea {
 			state: func(n int, tag string) *State {
 				var ids []Lwm2mIdentity
 				for i := 0; i < n; i++ {
-					ids = append(ids, Lwm2mIdentity{Identity: "id", PSK: distinctPSK(tag), Tenant: "acme", ExternalID: "e", DeviceTypeToken: "s"})
+					id := identity(i + 1)
+					id.PSK = distinctPSK(tag)
+					ids = append(ids, id)
 				}
 				st := lwm2mState(ids)
 				st.Lwm2mIdentitiesGiven = true
@@ -71,7 +77,7 @@ func phasedAreas() []phasedArea {
 				return syncLwm2mIdentitiesSecret(context.Background(), typed, st, nil, true)
 			},
 			secret:      lwm2mSecret,
-			key:         lwm2mPSKEnv,
+			key:         func(n int) string { return lwm2mPSKEnv(identity(n)) },
 			foreignName: "dci-dctest-lwm2m-identities",
 		},
 	}

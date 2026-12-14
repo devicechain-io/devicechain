@@ -196,7 +196,7 @@ var reservedEnvFix = map[string]struct {
 	fix  string
 }{
 	"lwm2m-ingest": {[]string{"config", "security", "identities"},
-		"supply the identities again with 'dcctl upgrade --lwm2m-identities <file>' (dcctl names their keys DC_LWM2M_PSK_<n> and writes the area's extraEnv itself), or remove them with --withdraw-lwm2m-identities"},
+		"supply the identities again with 'dcctl upgrade --lwm2m-identities <file>' (dcctl writes the area's extraEnv itself), or remove them with --withdraw-lwm2m-identities"},
 	"sparkplug-ingest": {[]string{"config", "sources"},
 		"supply the sources again with 'dcctl upgrade --sparkplug-source <file>' (dcctl writes the area's extraEnv itself), or remove them with --withdraw-sparkplug-sources"},
 }
