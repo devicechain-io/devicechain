@@ -77,8 +77,7 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql"}},
 			}, nil
 		}, endpoint, endpoint)
-		core := controljournal.ReadinessBlocker{Area: "core", Code: "LEDGER_CONTROL_CLAIMS_UNAVAILABLE"}
-		want := []controljournal.ReadinessBlocker{core}
+		want := []controljournal.ReadinessBlocker{}
 		if plant == "old" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "LIVE_OLD_WRITER", Subject: "dm-old"}}, want...)
 		}
@@ -249,7 +248,6 @@ func TestReadinessRequiresInventoryBeforeReadingStoreEvidence(t *testing.T) {
 		require.Equal(t, []controljournal.ReadinessBlocker{
 			{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"},
 			{Area: controljournal.CommandDelivery, Code: "WRITER_INVENTORY_UNAVAILABLE"},
-			{Area: "core", Code: "LEDGER_CONTROL_CLAIMS_UNAVAILABLE"},
 			{Area: controljournal.DeviceManagement, Code: "STORE_EVIDENCE_UNAVAILABLE"},
 			{Area: controljournal.CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"},
 		}, check(t.Context(), "acme", "1"))

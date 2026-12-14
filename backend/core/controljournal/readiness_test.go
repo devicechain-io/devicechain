@@ -115,8 +115,8 @@ func TestAssessReadiness(t *testing.T) {
 			if tc.want.Code != "" {
 				want = append(want, tc.want)
 			}
-			require.Equal(t, want, assessReadiness("acme", "3", evidence, nil, true))
-			require.Equal(t, append([]ReadinessBlocker{ledger}, want...), AssessReadiness("acme", "3", evidence, nil))
+			require.Equal(t, want, AssessReadiness("acme", "3", evidence, nil))
+			require.Equal(t, append([]ReadinessBlocker{ledger}, want...), assessReadiness("acme", "3", evidence, nil, false))
 		})
 	}
 }

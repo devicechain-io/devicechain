@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/integrity"
@@ -204,11 +205,20 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 				return err
 			}
 		}
+		// Only new reservations acquire a protocol. Never restamp a replay.
+		var active control.Activation
+		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
+			var err error
+			active, err = attributeActivation(tx)
+			if err != nil {
+				return err
+			}
+		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: n.intentJSON, ContractVersion: 1,
-			DriverProtocol: int32(fleetRequiredProtocol(n.kind, fleetTargetKindDeviceList)),
+			DriverProtocol: int32(fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
 			MaxPostsPerSecond: int32(*n.safety.MaxPostsPerSecond), EffPostsPerSecond: int32(*n.safety.MaxPostsPerSecond),
 			FailureThreshold: nullInt32(n.safety.FailureThreshold), EffFailureThreshold: nullInt32(n.safety.FailureThreshold),

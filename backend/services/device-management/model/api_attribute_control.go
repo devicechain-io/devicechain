@@ -16,13 +16,124 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const attributeControlReadBudget = 100 * time.Millisecond
 
+// Tests exercise the enforcing writer in isolation. A dormant writer must
+// never wait on a policy read, even when the observation sink is unavailable.
+var (
+	attributeClaimsEnabled = control.Enforced
+	attributeBoundary      = (*controljournal.Journal).BoundaryFor
+	errControlDeferred     = errors.New("control admission could not be verified, retry the write")
+)
+
+// Read the owning store's committed projection under the same transaction as
+// the effect. A prepared transition fences writes, it never authorizes one.
+func attributeActivation(tx *gorm.DB) (control.Activation, error) {
+	var active control.Activation
+	if !attributeClaimsEnabled {
+		return active, nil
+	}
+	ctx := controlFactContext(tx.Statement.Context)
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return active, core.ErrNoTenant
+	}
+	db := tx.WithContext(ctx)
+	var policy struct {
+		TenantId        string
+		Effective       control.Mode
+		Revision        int64
+		ActivationEpoch *int64
+	}
+	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "effective", "revision", "activation_epoch").
+		Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ?", tenant).Limit(1).Find(&policy)
+	if result.Error != nil {
+		return active, fmt.Errorf("%w: %w", errControlDeferred, result.Error)
+	}
+	var pending int64
+	if err := db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&pending).Error; err != nil {
+		return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	if pending != 0 {
+		return active, errControlDeferred
+	}
+	if result.RowsAffected == 0 {
+		return active, nil // Inherits SHADOW.
+	}
+	if policy.TenantId != tenant || policy.Revision < 0 {
+		return active, errControlDeferred
+	}
+	if policy.Effective == control.ModeShadow && policy.ActivationEpoch == nil {
+		return active, nil
+	}
+	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
+		return active, errControlDeferred
+	}
+	return control.Activation{Mode: control.ModeEnforce, Verified: true,
+		PolicyStamp: control.PolicyStamp{Tenant: tenant, Epoch: *policy.ActivationEpoch, Revision: policy.Revision}}, nil
+}
+
+func controlWriteMarker(stamp control.PolicyStamp) string {
+	return fmt.Sprintf("%d:%d:%s", stamp.Epoch, stamp.Revision, stamp.Tenant)
+}
+
+// lockedAttributeControl runs after K_device. Shared family and claims locks
+// stabilize membership and the claim head until the write commits. Never use
+// the asynchronous SHADOW prefetch as authority for a write.
+func (api *Api) lockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
+	ctx := controlFactContext(tx.Statement.Context)
+	fact := tx.WithContext(ctx)
+	if err := api.lockMembershipWriterFamily(ctx, fact, "device", device); err != nil {
+		return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	if tx.Dialector.Name() == "postgres" {
+		if err := fact.Exec("SELECT pg_advisory_xact_lock_shared(?)", controlClaimsKey(active.Tenant)).Error; err != nil {
+			return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+	}
+	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}
+	if err := api.readAttributeControlSnapshot(fact, active.Tenant, device, &capture.snapshot); err != nil {
+		return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	if !capture.snapshot.version.incarnation.Known {
+		return attributeControlCapture{}, errControlDeferred
+	}
+	return capture, nil
+}
+
+func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]controljournal.Row, active control.Activation) error {
+	fact := tx.WithContext(controlFactContext(tx.Statement.Context))
+	now, err := controlClaimNow(fact)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	for _, key := range keys {
+		row := rows[key]
+		row.TenantId, row.CapturedAt = active.Tenant, now
+		switch attributeBoundary(api.ControlJournal, &row, active, active.PolicyStamp) {
+		case control.ActionContinue:
+			rows[key] = row
+		case control.ActionRefuse:
+			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: "a control claim covers this attribute"}
+		default:
+			return errControlDeferred
+		}
+	}
+	if tx.Dialector.Name() == "postgres" {
+		if err := fact.Exec("SELECT set_config('devicechain.control_write', ?, true)", controlWriteMarker(active.PolicyStamp)).Error; err != nil {
+			return fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+	}
+	return nil
+}
+
 type attributeControlAttempt struct {
-	kind control.Kind
-	read *attributeControlRead
+	kind          control.Kind
+	read          *attributeControlRead
+	requireClaims bool
 }
 
 type attributeControlRead struct {
@@ -237,7 +348,9 @@ func (api *Api) finalizeAttributeControl(ctx context.Context, e controlObservedE
 			}
 		}
 		row.TenantId = e.tenant
-		row.Action = api.ControlJournal.Boundary(row.Stage, row.Decision)
+		if row.Action == "" {
+			row.Action = api.ControlJournal.Boundary(row.Stage, row.Decision)
+		}
 		api.ControlJournal.Try(*row)
 	}
 }

@@ -26,16 +26,23 @@ func ConfigureFleetMembershipPreview(getenv func(string) string) error {
 // A protocol ceiling on its own does not make a kind or target executable.
 // Keep the SQL and Go predicates in step. Report settlement uses only the config arm.
 // In joins these columns belong to the operation header.
-const fleetConfigSettlementSQL = "kind = '" + FleetKindConfigSet + "' AND driver_protocol = 1 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+var fleetConfigSettlementSQL, fleetDrivableSQL = fleetProtocolSQL()
 
-var fleetDrivableSQL = "(" + fleetConfigSettlementSQL + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+func fleetProtocolSQL() (string, string) {
+	protocol := "driver_protocol = 1"
+	if attributeClaimsEnabled {
+		protocol = "driver_protocol IN (1, 2)"
+	}
+	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
+	return config, "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+}
 
 func fleetDrivableScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetDrivableSQL + ")")
 }
 
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
-	return db.Where("kind = ? AND driver_protocol = ? AND target_kind = ?", FleetKindConfigSet, 1, fleetTargetKindDeviceList)
+	return db.Where("(" + fleetConfigSettlementSQL + ")")
 }
 
 func fleetOperationDrivable(op *FleetOperation) bool {
@@ -43,7 +50,7 @@ func fleetOperationDrivable(op *FleetOperation) bool {
 }
 
 func fleetCanDrive(kind string, protocol ledger.DriverProtocol, target string) bool {
-	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && protocol == 1) ||
+	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2))
 }
 
@@ -66,12 +73,17 @@ func fleetIsSnapshotPlan(op *FleetOperation) bool {
 // Snapshot discovery requires the complete feature set even for a one-key
 // patch without explicit waves. This does not grant permission to drive it.
 func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
+	return fleetProtocolFor(kind, target, false)
+}
+
+func fleetProtocolFor(kind, target string, claims bool) ledger.DriverProtocol {
 	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
-		KindDispatch: kind != FleetKindConfigSet,
-		Snapshot:     snapshot,
-		Counters:     snapshot,
-		Waves:        snapshot,
-		MultiKey:     snapshot,
+		ControlClaims: claims,
+		KindDispatch:  kind != FleetKindConfigSet,
+		Snapshot:      snapshot,
+		Counters:      snapshot,
+		Waves:         snapshot,
+		MultiKey:      snapshot,
 	})
 }

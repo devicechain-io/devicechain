@@ -104,11 +104,14 @@ func LegalLineState(posting Posting, settlement *Settlement) bool {
 	if settlement == nil {
 		return legalLineStates[lineState{posting, ""}]
 	}
-	if !settlement.Valid() {
+	if !posting.CanSettle() || !settlement.Valid() {
 		return false
 	}
 	return legalLineStates[lineState{posting, *settlement}]
 }
+
+// CanSettle excludes terminal refusals even when device evidence arrives later.
+func (v Posting) CanSettle() bool { return v == PostingPosted }
 
 var postingTransitions = map[[2]Posting]bool{
 	{PostingPlanned, PostingPosted}:    true,

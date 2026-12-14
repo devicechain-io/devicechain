@@ -134,7 +134,6 @@ func TestControlAdmissionReadinessWire(t *testing.T) {
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
 		"blockers":[{"area":"user-management","code":"READINESS_EVIDENCE_UNAVAILABLE","subject":""},
-		{"area":"core","code":"LEDGER_CONTROL_CLAIMS_UNAVAILABLE","subject":""},
 		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
 		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}]}}`, string(result.Data))
 	called := false
