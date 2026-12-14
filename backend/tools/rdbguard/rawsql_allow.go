@@ -61,6 +61,12 @@ var rawSQLAllowList = []siteEntry{
 			"the tenant's own SENT count is then read through Model(&Command{}) with its predicate",
 	},
 	{
+		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,
+		Why: "a LOCK TABLE on control_activation_stages IN SHARE MODE NOWAIT, PostgreSQL only and only while " +
+			"attribute claims are enforced: it fences a concurrent prepare or commit before the stage and policy " +
+			"are read, and reads no row. Those reads go through gorm on the tenant's own context",
+	},
+	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
 		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
 			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +

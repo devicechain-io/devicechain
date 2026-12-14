@@ -599,6 +599,8 @@ func fleetCheckPostLease(lease FleetLease, tx *gorm.DB) error {
 	return nil
 }
 
+const fleetControlDeferred = "CONTROL_DEFERRED"
+
 // fleetRetryableCode names a failure that leaves a line PLANNED to try again: a deadlock, a
 // serialization failure, a lock or statement timeout, the transaction's own deadline, a busy row,
 // or a lost connection. After an uncertain commit, the next post re-reads the line's durable claim.
@@ -607,7 +609,7 @@ func fleetRetryableCode(err error) (string, bool) {
 	var busy *AttributeWriteBusyError
 	switch {
 	case errors.Is(err, errControlDeferred), attributeSQLState(err) == "DCC01":
-		return "CONTROL_DEFERRED", true
+		return fleetControlDeferred, true
 	case errors.As(err, &busy):
 		return "ATTRIBUTE_ROW_BUSY", true
 	case errors.Is(err, context.DeadlineExceeded):

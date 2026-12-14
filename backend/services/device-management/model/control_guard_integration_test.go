@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -84,15 +85,7 @@ func TestPostgresControlGuardEnforcingFixture(t *testing.T) {
 	api, ctx, tenant := controlPG(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	assertDeviceControlGuardCatalog(t, db)
-	tx := db.Begin()
-	require.NoError(t, tx.Error)
-	t.Cleanup(func() { _ = tx.Rollback().Error })
-	// Only this rolled-back fixture may remove the v1.13 constraints and arm a tenant.
-	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
-DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
-	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write`).Error)
-	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_admission_policies
-(tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'SHADOW', 'ENFORCE', 3, 17)`, tenant).Error)
+	tx := enforcingGuardTx(t, db, tenant)
 	const fixtureID = 322211100
 	insert := func(tx *gorm.DB, tenant string) error {
 		return tx.Exec(protocolInsert, tenant, "device", fixtureID, "SHARED", "fixture").Error
@@ -138,6 +131,81 @@ WHERE tenant_id = ? AND entity_id = ?`, tenant, fixtureID).Error
 	require.NoError(t, plan.BeforeDelete(tx, tenant))
 	require.NoError(t, deleteRow(tx), "purge must work while the activation record still exists")
 	require.Equal(t, "DCC01", attributeSQLState(marked("", insertActive)), "purge covers DELETE only")
+}
+
+func enforcingGuardTx(t *testing.T, db *gorm.DB, tenant string) *gorm.DB {
+	t.Helper()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { _ = tx.Rollback().Error })
+	// Only this rolled-back fixture may remove the v1.13 constraints and arm a tenant.
+	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
+DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
+	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write`).Error)
+	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_admission_policies
+(tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'SHADOW', 'ENFORCE', 3, 17)`, tenant).Error)
+	return tx
+}
+
+func TestClaimsFirstPrepareWaitsForWriterOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	forceClaimsWriter(t, tenant)
+	db := api.RDB.DB(ctx)
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	active, err := attributeActivation(writer)
+	require.NoError(t, err)
+	require.False(t, active.Verified)
+	prepare := db.Begin()
+	require.NoError(t, prepare.Error)
+	defer prepare.Rollback()
+	require.NoError(t, prepare.Exec("SET LOCAL lock_timeout = '250ms'").Error)
+	stage := &controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: 17, PreparedRevision: 3}
+	require.Equal(t, "55P03", attributeSQLState(prepare.Create(stage).Error))
+	require.NoError(t, writer.Rollback().Error)
+	retry := db.Begin()
+	require.NoError(t, retry.Error)
+	defer retry.Rollback()
+	require.NoError(t, retry.Create(stage).Error)
+}
+
+func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	id := controlDeviceID(t, api, ctx, "d-arid")
+	orphan := controlDeviceID(t, api, ctx, "d-humid")
+	_, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
+	require.NoError(t, err)
+	forceClaimsWriter(t, tenant)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	tx := asRunnerTx(enforcingGuardTx(t, db, tenant).WithContext(ctx))
+	write := func(kind control.Kind) error {
+		value := "changed"
+		_, err := api.applyAttributePatchTx(ctx, tx, "device", id, AttributePatch{
+			{Scope: "SHARED", Key: "climate", ValueType: "STRING", Value: &value, LastUpdated: time.Now()},
+		}, attributeStampFor(ctx), attributeControlAttempt{kind: kind})
+		return err
+	}
+	var refusal *ConfigurationRefusal
+	require.ErrorAs(t, write(control.KindBulk), &refusal)
+	require.Equal(t, control.CodeControlHold, refusal.Code)
+	require.NoError(t, write(control.KindDirect))
+	var acquired bool
+	require.NoError(t, db.Raw("SELECT pg_try_advisory_xact_lock(?)", controlClaimsKey(tenant)).Scan(&acquired).Error)
+	require.False(t, acquired, "an exclusive claim writer must wait for the effect transaction")
+
+	// The outer transaction keeps local settings. Clear the admitted write's
+	// marker before each cleanup so neither can borrow another writer's stamp.
+	const clearMarker = "SELECT set_config('devicechain.control_write', '', true)"
+	require.NoError(t, tx.Exec(clearMarker).Error)
+	require.NoError(t, tx.Exec("DELETE FROM devices WHERE id = ? AND tenant_id = ?", orphan, tenant).Error)
+	require.NoError(t, markAttributeOrphanSweep(tx))
+	n, err := deleteAttributeOrphanBatch(tx, "entity_attributes")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.NoError(t, tx.Exec(clearMarker).Error)
+	require.NoError(t, refuseDeleteOfGateway(tx, id))
+	require.NoError(t, deleteEntityAttributesOnTx(tx, entity.TypeDevice, id))
 }
 
 func assertDeviceControlGuardCatalog(t *testing.T, db *gorm.DB) {

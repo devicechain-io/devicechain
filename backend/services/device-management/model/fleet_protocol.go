@@ -34,7 +34,11 @@ func fleetProtocolSQL() (string, string) {
 		protocol = "driver_protocol IN (1, 2)"
 	}
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
-	return config, "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	if attributeClaimsEnabled {
+		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	}
+	return config, drive
 }
 
 const fleetMembershipSQL = "kind = '" + FleetKindGroupsMembership + "' AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "'"
@@ -67,7 +71,8 @@ func fleetOperationMaintainable(op *FleetOperation) bool {
 
 func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
 	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
-		(fleetServerAppliedKind(kind) && protocol == 2))
+		(fleetServerAppliedKind(kind) && protocol == 2) ||
+		(kind == FleetKindFacetsSet && attributeClaimsEnabled && protocol == 3))
 }
 
 func fleetServerAppliedKind(kind string) bool {
@@ -78,10 +83,10 @@ func fleetUsesDeviceReports(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && fleetOperationDrivable(op)
 }
 
-// Only explicit-device config.set acquires a higher protocol solely for
-// ControlClaims. Snapshots and other kinds already need it without claims.
+// Facets already use protocol 2 without claims. Only the claims-specific
+// reservation for each explicit-list kind must fail closed on a lost projection.
 func fleetRequiresControlClaims(op *FleetOperation) bool {
-	return op.Kind == FleetKindConfigSet && op.TargetKind == fleetTargetKindDeviceList &&
+	return (op.Kind == FleetKindConfigSet || op.Kind == FleetKindFacetsSet) && op.TargetKind == fleetTargetKindDeviceList &&
 		ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolFor(op.Kind, op.TargetKind, true)
 }
 
