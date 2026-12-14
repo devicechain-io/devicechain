@@ -6,10 +6,13 @@
 // leaves anyone who copied it able to keep minting access tokens. These drive the real
 // AuthProvider and press the real logout the menus call.
 
+import { resolveAuthToken } from '@devicechain/client';
+import { updateDetectionRule } from '@/lib/api/device-management';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  selectTenant: vi.fn(),
   logoutCalls: [] as string[],
   logoutImpl: (async (_t: string) => null) as (t: string) => Promise<string | null>,
   toasts: [] as Array<[string, string | undefined]>,
@@ -17,7 +20,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/api/user-management', () => ({
   login: vi.fn(),
-  selectTenant: vi.fn(),
+  selectTenant: h.selectTenant,
   refresh: vi.fn(),
   getIdentityMemberships: vi.fn(),
   logout: (t: string) => {
@@ -54,6 +57,7 @@ function mount() {
 }
 
 beforeEach(() => {
+  h.selectTenant.mockReset();
   h.logoutCalls = [];
   h.toasts = [];
   h.logoutImpl = async () => null;
@@ -66,10 +70,84 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
+const otherPair = {
+  accessToken: jwt({ tenant: 'other', exp: future }),
+  refreshToken: jwt({ tenant: 'other', exp: future, jti: 'other-r' }),
+};
+
+describe('a rule save refused by an older pod', () => {
+  it.each(['tenant switch', 'logout', 'no change'])('checks the session before retrying (%s)', async (action) => {
+    mount();
+    let refuse!: () => void;
+    const first = new Promise<Response>((resolve) => {
+      refuse = () => resolve(Response.json({
+        errors: [{ message: 'Field "authoredVia" is not defined by type "DetectionRuleUpdateRequest".' }],
+      }));
+    });
+    const send = vi.fn().mockReturnValueOnce(first)
+      .mockResolvedValueOnce(Response.json({ data: { updateDetectionRule: { id: '1', token: 'r' } } }));
+    vi.stubGlobal('fetch', send);
+    const request = { deviceProfileToken: 'p', name: 'n', description: null, definition: '{}', enabled: true };
+    const save = updateDetectionRule('r', { ...request, authoredVia: 'FORM' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${ACCESS}`);
+
+    if (action === 'tenant switch') {
+      h.selectTenant.mockResolvedValueOnce(otherPair);
+      await act(() => auth.selectTenant(IDENTITY, 'other'));
+      expect(await resolveAuthToken()).toBe(otherPair.accessToken);
+    } else if (action === 'logout') {
+      await act(() => auth.logout());
+    }
+    refuse();
+    if (action === 'no change') {
+      await save;
+      expect(send).toHaveBeenCalledTimes(2);
+      const retry = send.mock.calls[1][1];
+      expect(retry.headers.Authorization).toBe(`Bearer ${ACCESS}`);
+      expect(JSON.parse(retry.body).variables).toEqual({ token: 'r', request });
+    } else {
+      await expect.soft(save).rejects.toThrow('session changed');
+      expect(send.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([`Bearer ${ACCESS}`]);
+    }
+  });
+});
+
 describe('AuthProvider.logout', () => {
+  it.each(['selectTenant', 'adoptIdentity'])('stays signed out when a pending %s finishes', async (operation) => {
+    mount();
+    let finish!: () => void;
+    h.selectTenant.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve(operation === 'selectTenant' ? otherPair : { accessToken: ACCESS, refreshToken: REFRESH });
+    }));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = operation === 'selectTenant'
+        ? auth.selectTenant(IDENTITY, 'other')
+        : auth.adoptIdentity({
+            identityToken: jwt({ exp: future, jti: 'new' }), expiresAt: '', superuser: false, memberships: [],
+          });
+    });
+    expect(h.selectTenant).toHaveBeenCalledTimes(1);
+    await act(() => auth.logout());
+    await act(async () => {
+      finish();
+      // adoptIdentity treats a failed tenant renewal as best effort.
+      if (operation === 'selectTenant') await expect.soft(pending).rejects.toThrow('session changed');
+      else await pending;
+    });
+
+    expect(auth.isAuthenticated).toBe(false);
+    expect(auth.isIdentityAuthenticated).toBe(false);
+    expect(window.localStorage.getItem('dc-auth')).toBeNull();
+    expect(window.localStorage.getItem('dc-identity')).toBeNull();
+    expect(await resolveAuthToken()).toBeNull();
+  });
+
   it('calls the logout mutation with the refresh token and the identity token, then clears local state', async () => {
     mount();
     expect(auth.isAuthenticated).toBe(true);

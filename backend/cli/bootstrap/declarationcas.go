@@ -39,10 +39,16 @@ const maxDeclarationStatusRetries = 5
 // retries: an edit landing between two retries is still measured from where dcctl started.
 //
 // mutate reports whether it changed anything; false writes nothing.
+//
+// confirm is asked before every attempt, not once before the loop: a run that lost the
+// cluster lock between a conflict and its retry must not write the retry.
 func updateInstanceMetadata(ctx context.Context, dyn dynamic.Interface, instance, what string,
-	mutate func(*dcv1beta1.Instance) (bool, error)) error {
+	confirm func(context.Context) error, mutate func(*dcv1beta1.Instance) (bool, error)) error {
 	var first *dcv1beta1.Instance
 	for attempt := 0; ; attempt++ {
+		if err := confirm(ctx); err != nil {
+			return err
+		}
 		// Read for WRITE: the Update below sends the whole object back.
 		inst, err := readInstanceCRForWrite(ctx, dyn, instance)
 		if err != nil {

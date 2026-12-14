@@ -141,7 +141,7 @@ func deepCopy(t *testing.T, v map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-func TestTheCRDServesBothVersionsAndStoresV1beta1(t *testing.T) {
+func TestTheCRDServesBothVersionsAndStoresV1(t *testing.T) {
 	crd := loadCRD(t)
 	vs := versionsOf(t, crd)
 	if len(vs) != 2 || vs["v1"] == nil || vs["v1beta1"] == nil {
@@ -152,9 +152,9 @@ func TestTheCRDServesBothVersionsAndStoresV1beta1(t *testing.T) {
 			t.Errorf("%s is not served", name)
 		}
 	}
-	if vs["v1beta1"]["storage"] != true || vs["v1"]["storage"] == true {
-		t.Errorf("storage must stay v1beta1 until the storage flip (v1beta1=%v, v1=%v)",
-			vs["v1beta1"]["storage"], vs["v1"]["storage"])
+	if vs["v1"]["storage"] != true || vs["v1beta1"]["storage"] != false {
+		t.Errorf("v1 must be the sole storage version (v1=%v, v1beta1=%v)",
+			vs["v1"]["storage"], vs["v1beta1"]["storage"])
 	}
 	// No conversion webhook: with identical schemas None only relabels apiVersion,
 	// and a webhook would be an availability dependency for every read.
@@ -166,6 +166,25 @@ func TestTheCRDServesBothVersionsAndStoresV1beta1(t *testing.T) {
 	for name, v := range vs {
 		if v["deprecated"] == true {
 			t.Errorf("%s is marked deprecated before the v2.0 promotion", name)
+		}
+	}
+}
+
+func TestInstanceStorageMarkerMatchesGeneratedCRD(t *testing.T) {
+	for name, version := range versionsOf(t, loadCRD(t)) {
+		path := filepath.Join("..", name, "instance_types.go")
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markedForStorage := false
+		for _, line := range strings.Split(string(source), "\n") {
+			if strings.TrimSpace(line) == "//+kubebuilder:storageversion" {
+				markedForStorage = true
+			}
+		}
+		if markedForStorage != (version["storage"] == true) {
+			t.Errorf("%s: storage marker in source = %t, generated CRD storage = %v", name, markedForStorage, version["storage"])
 		}
 	}
 }

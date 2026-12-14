@@ -1267,6 +1267,10 @@ serviceAccount:
   name: ""
   automountToken: false
 
+# Optional namespace pod inventory for control-admission readiness.
+claimReadinessCensus:
+  enabled: false
+
 # NetworkPolicy for outbound-connectors: a SECOND, network-level layer over the tenant
 # egress boundary.
 #

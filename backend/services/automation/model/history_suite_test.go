@@ -111,6 +111,7 @@ func runHistorySuite(t *testing.T, open storageOpener) {
 	})
 	t.Run("history: plans are listed newest first, every epoch, codes and counts only", func(t *testing.T) { historyPlans(t, open(t)) })
 	t.Run("history: the shadow report reconciles with the plans and the journal (A, B, A)", func(t *testing.T) { historyReportGolden(t, open(t)) })
+	t.Run("history: shadow report scopes every evidence source", func(t *testing.T) { historyReportTenantScope(t, open(t)) })
 	t.Run("history: the report refuses a window it cannot answer in full", func(t *testing.T) { historyReportRefusals(t, open(t)) })
 }
 
@@ -326,6 +327,39 @@ func historyReportGolden(t *testing.T, st storage) {
 	_, err = r.api.Suspend(tenantCtx(tenantA), "golden", nil, person)
 	require.NoError(t, err)
 	require.Nil(t, report(t, r.api, minutes(0), minutes(10)).ShadowDwellSeconds)
+}
+
+func historyReportTenantScope(t *testing.T, st storage) {
+	r := historyScenario(t, st)
+	// Suspend after the window so the live dwell clock cannot change between reads.
+	_, err := r.api.Suspend(tenantCtx(tenantA), "golden", nil, person)
+	require.NoError(t, err)
+	read := func() *ShadowReport { return report(t, r.api, minutes(25), minutes(120)) }
+	want := read()
+	require.Equal(t, float64(35), times(want)["SATISFIED"])
+	require.Equal(t, []int64{3, 1, 2}, []int64{want.PlansRecorded, want.WouldBeBulkChanges, want.WouldBeLines})
+	require.NotEmpty(t, want.Refusals)
+	require.NotEmpty(t, want.OwnerStandingChanges)
+
+	// Both journal generations can supply the opening status and in-window changes.
+	for _, table := range []string{"intent_events", "intent_evaluation_events"} {
+		require.NoError(t, st.raw("INSERT INTO "+table+`
+			(tenant_id, intent_id, at, kind, code, epoch, claim_gen, version) VALUES
+			(?, ?, ?, 'STATUS', 'CONVERGING', 1, 101, 1),
+			(?, ?, ?, 'STATUS', 'BLOCKED:DEPENDENCY_UNAVAILABLE', 1, 102, 1),
+			(?, ?, ?, 'OWNER_STANDING', 'OWNER_QUALIFIES', 1, 102, 1)`,
+			tenantB, r.id, minutes(24), tenantB, r.id, minutes(31), tenantB, r.id, minutes(32)))
+	}
+	// A newer foreign lifecycle entry must not select the opening epoch.
+	require.NoError(t, st.raw(`INSERT INTO intent_events (tenant_id, intent_id, at, kind, epoch)
+		VALUES (?, ?, ?, 'SUSPENDED', 99)`, tenantB, r.id, minutes(24).Add(time.Second)))
+	plan := r.plans()[1]
+	plan.ID, plan.TenantId, plan.ClaimGen = 0, tenantB, 103
+	require.NoError(t, r.api.RDB.DB(tenantCtx(tenantB)).Create(&plan).Error)
+	// The queue has a single row per intent ID, so replace its empty watermark.
+	require.NoError(t, st.raw(`UPDATE intent_prune_queue SET tenant_id = ?, journal_from = ?
+		WHERE tenant_id = ? AND intent_id = ?`, tenantB, minutes(65), tenantA, r.id))
+	require.Equal(t, want, read())
 }
 
 func historyReportRefusals(t *testing.T, st storage) {

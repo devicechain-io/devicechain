@@ -130,10 +130,10 @@ func qualifyingReviewApprovers(r *AutomationReview, p ReviewPolicySettings) ([]r
 //     the email alone, so it outlives the approver signing out but not a delete and re-create of
 //     the email, a password or second-factor reset, a disable or a "sign out everywhere";
 //   - 🔴 an approval recorded WITHOUT one keeps the email-bound check it has always had. That is
-//     every approval made before approvals were bound, and one recorded during the rolling
-//     upgrade by an older device-management pod (which neither asks for nor keeps the field).
-//     It is the previous behaviour exactly, not a weaker one, and it ends as such reviews are
-//     consumed or expire.
+//     every approval made by v1.14 or carried forward from it. A pending review does not
+//     expire, and v1.15 can retain a v1.14 approval when an additional approval starts the
+//     review's expiry window. Retiring this check requires draining those pending reviews
+//     as well as any unexpired approved reviews that still depend on the old binding.
 func (api *Api) checkReviewStanding(ctx context.Context, approvers []reviewApprover) error {
 	if api.PrincipalStanding == nil {
 		return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")

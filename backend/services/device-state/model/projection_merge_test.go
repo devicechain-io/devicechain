@@ -71,8 +71,8 @@ func TestABatchWritesEveryExistingDeviceStateInOneStatement(t *testing.T) {
 	if err := countedApi(api, counter).MergeProjectionBatch(context.Background(), updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
-	if _, marked := counter.Counts(); marked != 6 {
-		t.Errorf("the batch sent %d statements on device_states; want 6 (2 lock reads, 2 inserts, 2 write-backs)", marked)
+	if all, marked := counter.Counts(); all != 6 || marked != 6 {
+		t.Errorf("the batch sent %d statements (%d on device_states); want 6 (2 lock reads, 2 inserts, 2 write-backs)", all, marked)
 	}
 	assertAllAt(t, api, updates, t1, 22)
 }
@@ -100,8 +100,8 @@ func TestADataOnlyBatchWritesEveryDeviceStateInOneStatementPerTenant(t *testing.
 	if err := countedApi(api, counter).MergeProjectionBatch(context.Background(), updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
-	if _, marked := counter.Counts(); marked != 2 {
-		t.Errorf("the batch sent %d statements on device_states; want 2 (one heartbeat upsert per tenant)", marked)
+	if all, marked := counter.Counts(); all != 2 || marked != 2 {
+		t.Errorf("the batch sent %d statements (%d on device_states); want 2 (one heartbeat upsert per tenant)", all, marked)
 	}
 	assertAllAt(t, api, updates, t1, 22)
 }

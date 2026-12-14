@@ -5,6 +5,7 @@ package processor
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/eventlimit"
@@ -30,17 +31,35 @@ const (
 func newTestGate() (RateGate, *int) {
 	shed := 0
 	limits := core.StaticCeiling(testCeiling, testBurst)
-	live := core.NewTenantRateLimiter(limits)
+	// A frozen clock: the buckets must not refill while a test's loop runs, or a stall under the
+	// race detector grants tokens the assertions count on being spent.
+	frozen := time.Now()
+	clock := core.WithClock(func() time.Time { return frozen })
+	live := core.NewTenantRateLimiter(limits, clock)
 	inner := NewRateGate(
 		live,
-		core.NewTenantRateLimiter(limits),
-		core.NewTenantRateLimiter(limits),
-		core.NewTenantRateLimiter(limits),
+		core.NewTenantRateLimiter(limits, clock),
+		core.NewTenantRateLimiter(limits, clock),
+		core.NewTenantRateLimiter(limits, clock),
 		func(string, string) { shed++ })
 	meter := NewMeterAt(live)
 	return func(source, tenant string, sentAt time.Time, redelivery bool, origin Origin) bool {
 		return inner(source, tenant, meter(tenant, sentAt), redelivery, origin)
 	}, &shed
+}
+
+func TestTestGateFreezesIntegrationAllowance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate, shed := newTestGate()
+		for range testBurst {
+			require.True(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration))
+		}
+		require.False(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration))
+		time.Sleep(time.Second)
+		require.False(t, gate("webhook", "acme", time.Time{}, false, OriginIntegration),
+			"virtual time must not refill the fixture's frozen integration bucket")
+		require.Equal(t, 2, *shed)
+	})
 }
 
 // harnessMeter is the routing decision the capture-source test harness is built with: the

@@ -60,6 +60,37 @@ func verifyOnlyManager(extra map[string]interface{}) *RdbManager {
 	}
 }
 
+func TestMigrationPoolMinimumBeforeConnecting(t *testing.T) {
+	// An invalid SSL mode marks the next startup step without needing a server.
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		open int
+	}{
+		{"owner with one connection", ModeOwner, 1},
+		{"owner at minimum", ModeOwner, 2},
+		{"owner with default", ModeOwner, 0},
+		{"verify only takes no migration lock", ModeVerifyOnly, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := verifyOnlyManager(map[string]interface{}{"sslMode": "invalid"})
+			mgr.Mode = tc.mode
+			mgr.MicroserviceConfig.MaxOpenConnections = tc.open
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := mgr.ExecuteInitialize(ctx)
+			require.Nil(t, mgr.Database)
+			if tc.mode == ModeOwner && tc.open == 1 {
+				require.ErrorContains(t, err, "maxOpenConnections")
+				require.ErrorContains(t, err, "at least 2")
+				require.ErrorContains(t, err, "migration")
+				return
+			}
+			require.ErrorContains(t, err, "invalid sslMode")
+		})
+	}
+}
+
 func TestVerifyOnlyRefusesShardsBeforeConnecting(t *testing.T) {
 	mgr := verifyOnlyManager(map[string]interface{}{"shards": []map[string]interface{}{{
 		"group": 1, "hostname": "127.0.0.2", "port": 1, "username": "u", "password": "p", "sslMode": "disable",

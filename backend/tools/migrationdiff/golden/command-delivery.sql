@@ -7,6 +7,7 @@ ALTER SEQUENCE "command-delivery".command_batches_id_seq OWNED BY "command-deliv
 ALTER SEQUENCE "command-delivery".commands_id_seq OWNED BY "command-delivery".commands.id;
 ALTER SEQUENCE "command-delivery".device_gate_syncs_id_seq OWNED BY "command-delivery".device_gate_syncs.id;
 ALTER SEQUENCE "command-delivery".device_gates_id_seq OWNED BY "command-delivery".device_gates.id;
+ALTER TABLE "command-delivery".command_control_verdicts DISABLE TRIGGER dc_lock_dispatch_coverage;
 ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control;
 ALTER TABLE ONLY "command-delivery".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
@@ -37,10 +38,14 @@ ALTER TABLE ONLY "command-delivery".command_delivery_migrations
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".control_activation_stages
+ ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "command-delivery".control_admission_policies
  ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "command-delivery".control_budget_scopes
+ ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
  ADD CONSTRAINT device_gate_syncs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gate_syncs_id_seq'::regclass);
@@ -74,6 +79,10 @@ DECLARE
  active_revision bigint;
  previous_tenant text;
 BEGIN
+ IF TG_TABLE_NAME = 'command_control_verdicts' THEN
+ PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(NEW.device));
+ RETURN NEW;
+ END IF;
  IF NEW.status IS DISTINCT FROM 'SENT' THEN
  RETURN NEW;
  END IF;
@@ -83,16 +92,29 @@ BEGIN
  END IF;
  previous_tenant := OLD.tenant_id;
  END IF;
+ IF EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages
+ WHERE tenant_id IN (previous_tenant, NEW.tenant_id)) THEN
+ RETURN NULL;
+ END IF;
  SELECT p.activation_epoch, p.revision INTO active_epoch, active_revision
  FROM "command-delivery".control_admission_policies p
- WHERE p.tenant_id IN (previous_tenant, NEW.tenant_id) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
- LIMIT 1;
+ WHERE p.tenant_id IN (previous_tenant, NEW.tenant_id) AND p.effective = 'ENFORCE'
+ LIMIT 1 FOR SHARE;
  IF NOT FOUND THEN
  RETURN NEW;
  END IF;
- IF TG_OP = 'INSERT' THEN
+ IF TG_OP = 'INSERT' OR active_epoch IS NULL OR active_epoch <= 0 OR active_revision <= 0 THEN
  RETURN NULL;
  END IF;
+ IF NOT EXISTS (
+ SELECT 1 FROM pg_catalog.pg_trigger
+ WHERE tgrelid = '"command-delivery".command_control_verdicts'::regclass
+ AND tgname = 'dc_lock_dispatch_coverage' AND tgenabled = 'A' AND tgtype = 23
+ AND tgfoid = '"command-delivery".dc_require_dispatch_control()'::regprocedure
+ ) THEN
+ RETURN NULL;
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtext(OLD.tenant_id), hashtext(OLD.device_token));
  IF NEW.dispatch_nonce IS NOT NULL AND NEW.dispatch_nonce <> ''
  AND NEW.dispatch_nonce IS DISTINCT FROM OLD.dispatch_nonce
  AND (NEW.tenant_id, NEW.id, NEW.token, NEW.created_at, NEW.device_token, NEW.name,
@@ -109,9 +131,22 @@ BEGIN
  AND v.device = OLD.device_token AND v.point = OLD.name
  AND v.status = OLD.status AND v.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce
  AND v.activation_epoch = active_epoch AND v.policy_revision = active_revision
- AND f.synced_at > statement_timestamp() - interval '2 seconds'
- AND v.refresh_after > statement_timestamp()
+ AND f.synced_at > clock_timestamp() - interval '2 seconds'
+ AND f.observed_at > clock_timestamp() - interval '2 seconds'
+ AND v.refresh_after > clock_timestamp()
  AND v.decision::jsonb ->> 'Result' IN ('ADMITTED', 'MANUAL_OVER_HOLD')
+ AND jsonb_typeof(v.decision::jsonb -> 'DeviceCoverage') = 'object'
+ AND v.decision::jsonb ->> 'CoverageEpoch' <> ''
+ AND NOT EXISTS (
+ SELECT 1 FROM "command-delivery".command_control_verdicts peer
+ WHERE peer.tenant_id = v.tenant_id AND peer.device = v.device AND peer.command_id <> v.command_id
+ AND peer.placement_epoch = v.placement_epoch AND peer.incarnation = v.incarnation
+ AND peer.generation = v.generation AND peer.coverage_epoch = v.coverage_epoch
+ AND peer.source_epoch = v.source_epoch AND peer.refresh_after > clock_timestamp()
+ AND (peer.decision::jsonb -> 'DeviceCoverage' IS DISTINCT FROM v.decision::jsonb -> 'DeviceCoverage'
+ OR peer.decision::jsonb ->> 'CoverageEpoch' IS DISTINCT FROM v.decision::jsonb ->> 'CoverageEpoch')
+ )
+ FOR SHARE OF f, v
  ) THEN
  RETURN NEW;
  END IF;
@@ -428,6 +463,12 @@ CREATE TABLE "command-delivery".commands (
  control_writer text,
  control_kind text
 );
+CREATE TABLE "command-delivery".control_activation_stages (
+ tenant_id character varying(128) NOT NULL,
+ prepared_epoch bigint NOT NULL,
+ prepared_revision bigint NOT NULL,
+ CONSTRAINT control_prepared_stamp CHECK (((prepared_epoch > 0) AND (prepared_revision > 0)))
+);
 CREATE TABLE "command-delivery".control_admission_journal (
  tenant_id character varying(128) NOT NULL,
  stage character varying(32) NOT NULL,
@@ -469,6 +510,11 @@ CREATE TABLE "command-delivery".control_admission_policies (
  CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
  CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
 );
+CREATE TABLE "command-delivery".control_budget_scopes (
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(128) NOT NULL,
+ leases text NOT NULL
+);
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -503,6 +549,7 @@ CREATE TABLE "command-delivery".usage_command_coverage (
 );
 CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".count_usage_commands();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
+CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON "command-delivery".agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_campaign_cycles_key ON "command-delivery".campaign_cycles USING btree (tenant_id, campaign_id, cycle_key);

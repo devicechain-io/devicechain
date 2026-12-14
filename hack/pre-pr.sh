@@ -32,9 +32,9 @@
 # with the reason on its own line and named again in the summary as NOT verified. A skip is
 # not a pass: CI will still run it. Pass --require-all to make a skip fail the run.
 #
-# Platform notes: every check here runs in Git Bash on Windows as well as on Linux, except
-# the bare-table and index-helper guards' --self-tests (run only when that guard or rdbguard
-# changes, or under --all), which cannot pass on Windows and are skipped there, loudly. Needs no network beyond what CI's own
+# Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table and
+# index-helper guards' --self-tests (run only when that guard or rdbguard changes, or under
+# --all) also skip on Windows. Needs no network beyond what CI's own
 # commands need (Go module downloads into your module cache, when it is cold).
 set -euo pipefail
 
@@ -116,6 +116,7 @@ deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|gra
 csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
 gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
+fleet-release-plans|opentofu: fleet prior-release no-op plans|linux tofu python3 go git|^deploy/(fleet/|opentofu/modules/gke-cluster/|internal/fleetrelease/)|^hack/(fixtures/fleet-release-state/|(check-fleet-release-plans|capture-fleet-release-state|api-baseline|changelog-base|tofu-roots)\.sh$)|^\.github/workflows/ci\.yml$
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
 actionlint|actions: actionlint (with shellcheck)|actionlint shellcheck|^\.github/workflows/
 EOF
@@ -215,6 +216,8 @@ unmet() { # <needs...>
         python3 -c 'import yaml' >/dev/null 2>&1 || { echo "python3 has no PyYAML (pip install pyyaml)"; return; } ;;
       git)
         git rev-parse --git-dir >/dev/null 2>&1 || { echo "no git metadata (the script enumerates tracked files)"; return; } ;;
+      linux)
+        [ "$(uname -s)" = Linux ] || { echo "needs a Linux network namespace"; return; } ;;
       git-history)
         if [ -n "${DC_BASELINE_TAG:-}" ]; then
           git rev-parse --verify --quiet "${DC_BASELINE_TAG}^{commit}" >/dev/null 2>&1 \
@@ -438,6 +441,9 @@ run_unity_shared_sources() {
 run_gke_extraction_plans() {
   selftest_if_changed '^hack/check-gke-extraction-plans\.sh$' hack/check-gke-extraction-plans.sh --self-test
   hack/check-gke-extraction-plans.sh deploy/gke/fixtures
+}
+run_fleet_release_plans() {
+  bash hack/check-fleet-release-plans.sh
 }
 run_docs_alert_coverage() {
   selftest_if_changed '^hack/check-docs-alert-coverage\.sh$' hack/check-docs-alert-coverage.sh --self-test

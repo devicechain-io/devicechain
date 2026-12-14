@@ -107,12 +107,13 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 		return err
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
-	return provisionLoginSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
-		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
+	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
+		return ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas,
+			lockFence(st, "creating the instance's database logins"))
 	})
 }
 
-// provisionLoginSession is withProvisionerSession for provisionInstanceDatabase. Indirected, as
+// provisionLoginSession opens bootstrap and destroy sessions. Indirected, as
 // upgradeLoginSession is, so the bootstrap's own wiring (the need sized, the area logins' Secrets
 // read, their passwords handed to the SQL) can be driven against a real PostgreSQL without a
 // cluster. Nothing outside a test assigns it.
@@ -120,9 +121,22 @@ var provisionLoginSession = withProvisionerSession
 
 // removeInstanceDatabase drops this instance's database and login, verifying they are
 // gone. Indirected for the same reason as provisionInstanceDatabase.
-var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance string, rdb ClusterRdb) error {
-	return withProvisionerSession(ctx, kubeContext, rdb, func(q instanceDBQuerier) error {
-		return dropInstanceDatabase(ctx, q, instance)
+//
+// 🔴 st CARRIES THE DESTROY'S CLAIM. The drop is retried while a session holds the database,
+// and every attempt asks the lock first (retryProvisionerSession); a State without the claim
+// would answer "held" to every one, and a destroy whose lock was taken during a wait would
+// still drop the database WITH (FORCE).
+var removeInstanceDatabase = func(ctx context.Context, st *State, instance string, rdb ClusterRdb) error {
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return err
+	}
+	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
+		unlock, err := lockLoginChanges(ctx, q, st.Claim.confirmDestroy)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return dropInstanceDatabase(ctx, fencedLoginSession{q, st.Claim.confirmDestroy}, instance)
 	})
 }
 
@@ -140,20 +154,19 @@ var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance str
 // drop. Nothing about the membership is declarable ahead of time — it names instances
 // that do not exist yet — so the role is created here instead, as the database
 // superuser over the primary's local socket, and the operator never hears of it.
-func withProvisionerSession(ctx context.Context, kubeContext string, rdb ClusterRdb, fn func(instanceDBQuerier) error) error {
-	return withProvisionerSessionOn(ctx, kubeContext, rdb, "postgres", fn)
+func withProvisionerSession(ctx context.Context, st *State, rdb ClusterRdb, fn func(instanceDBQuerier) error) error {
+	return withProvisionerSessionOn(ctx, st, rdb, "postgres", fn)
 }
 
 // withProvisionerSessionOn is withProvisionerSession on the named database.
 // Area login removal and fence provisioning temporarily grant CONNECT to run
 // their transactions in the instance database.
-func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
-	c := out(ctx)
-	restCfg, err := RestConfig(kubeContext)
+func withProvisionerSessionOn(ctx context.Context, st *State, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
+	restCfg, err := RestConfig(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube config to reach the relational store: %w", err)
 	}
-	dyn, _, typed, err := kubeClients(kubeContext)
+	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to reach the relational store: %w", err)
 	}
@@ -180,6 +193,9 @@ func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb Clust
 			return fmt.Errorf("Secret %s/%s does not carry the provisioner %q and a password",
 				rdb.Namespace, rdb.ProvisionerSecret, rdbProvisionerUsername)
 		}
+		if err := stillHoldsTheCluster(ctx, st, "converging the database provisioner role"); err != nil {
+			return err
+		}
 		if err := ensureProvisioner(ctx, restCfg, typed, rdb.Namespace, primary, pass); err != nil {
 			return err
 		}
@@ -196,24 +212,34 @@ func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb Clust
 			return notReady("connecting to the relational store as %q: %v", user, err)
 		}
 		defer conn.Close(context.Background())
+		if err := stillHoldsTheCluster(ctx, st, "using the database provisioner session"); err != nil {
+			return err
+		}
 		return fn(pgxSession{conn})
 	}
 
+	return retryProvisionerSession(ctx, st, 5*time.Second, attempt)
+}
+
+func retryProvisionerSession(ctx context.Context, st *State, retryInterval time.Duration, attempt func() error) error {
 	deadline := time.Now().Add(instanceDatabaseTimeout)
 	lastSaid := time.Now()
 	for {
+		if err := stillHoldsTheCluster(ctx, st, "opening a database provisioner session"); err != nil {
+			return err
+		}
 		err := attempt()
 		if err == nil || !errors.Is(err, errStoreNotReady) || time.Now().After(deadline) {
 			return err
 		}
 		if time.Since(lastSaid) > 30*time.Second {
-			c.printf("\n  still waiting for the relational store: %v", err)
+			out(ctx).printf("\n  still waiting for the relational store: %v", err)
 			lastSaid = time.Now()
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w (last attempt: %v)", ctx.Err(), err)
-		case <-time.After(5 * time.Second):
+		case <-time.After(retryInterval):
 		}
 	}
 }
@@ -264,8 +290,11 @@ $dcctl$;
 `, "'"+rdbProvisionerUsername+"'", role, attrs, role, attrs), nil
 }
 
-// provisionerConnectionLimit bounds the provisioner's sessions. dcctl holds one at a time;
-// the headroom is for two runs overlapping on one cluster.
+// provisionerConnectionLimit bounds the provisioner's sessions. dcctl holds one at a time,
+// except while it installs the rollout fence: that keeps its postgres session (and the
+// admission lock) open beside the instance-database session, so the temporary CONNECT it
+// granted is taken back before a successor can grant its own. A second run overlapping on
+// the cluster waits for the admission lock in one session, which is what the third is for.
 const provisionerConnectionLimit = 3
 
 // psqlVerdict keeps the ERROR/FATAL lines of psql's stderr and drops everything else.
@@ -364,7 +393,7 @@ func refuseAPreIsolationOwner(cl *unstructured.Unstructured) error {
 //
 // It returns why the database was left behind, or "" when it was dropped: a destroy that
 // skipped the drop must not close by saying the instance is gone.
-func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interface, kubeContext, instance string) (string, error) {
+func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interface, st *State, instance string) (string, error) {
 	clusterUID, err := ClusterUID(ctx, typed)
 	if err != nil {
 		return "", err
@@ -376,12 +405,28 @@ func removeInstanceRelationalLogin(ctx context.Context, typed kubernetes.Interfa
 	case err != nil:
 		return "", fmt.Errorf("finding the relational store through the install record: %w", err)
 	}
-	if err := removeInstanceDatabase(ctx, kubeContext, instance, rec.Outputs.Rdb); err != nil {
-		return "", err
-	}
 	name := instanceRdbSecretName(instance)
 	ns := InstanceNamespace(instance)
-	if err := typed.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil &&
+	secrets := typed.CoreV1().Secrets(ns)
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		secret = nil
+	} else if err != nil {
+		return "", fmt.Errorf("reading Secret %s/%s before dropping the login: %w", ns, name, err)
+	}
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return "", err
+	}
+	if err := removeInstanceDatabase(ctx, st, instance, rec.Outputs.Rdb); err != nil {
+		return "", err
+	}
+	if secret == nil {
+		return "", nil
+	}
+	if err := st.Claim.confirmDestroy(ctx); err != nil {
+		return "", err
+	}
+	if err := secrets.Delete(ctx, name, metav1.DeleteOptions{Preconditions: deletePreconditions(secret.ObjectMeta)}); err != nil &&
 		!apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("deleting Secret %s/%s after dropping the login it held: %w", ns, name, err)
 	}

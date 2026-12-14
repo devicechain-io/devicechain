@@ -90,19 +90,52 @@ namespace DeviceChain.Sitepulse.App
         }
     }
 
-    /// <summary>One thing the run did or waited for: when, and what happened.</summary>
+    /// <summary>
+    /// One thing the run did or waited for: when, and what happened. <see cref="Name"/> and <see cref="Note"/> are the take's own log, in the
+    /// platform's terms, which the tools match (the presenter's action text, the alarm a note claims, the operator's cue); <see cref="Chapter"/>
+    /// and <see cref="ChapterNote"/> are the same moment in a viewer's words, for the replay player's chapter list. A chapter claims nothing its
+    /// step does not: it is written when the step is, from the same evidence.
+    /// </summary>
     public readonly struct VideoStep
     {
-        public VideoStep(string name, double atSeconds, string note)
+        public VideoStep(string name, double atSeconds, string note, string chapter = null, string chapterNote = null)
         {
             Name = name;
             AtSeconds = atSeconds;
             Note = note;
+            Chapter = chapter;
+            ChapterNote = chapterNote;
         }
 
         public string Name { get; }
         public double AtSeconds { get; }
         public string Note { get; }
+        public string Chapter { get; }
+        public string ChapterNote { get; }
+    }
+
+    /// <summary>
+    /// The viewer's chapter for each step of the take, by step name. Chapter titles and notes fit the replay converter's chapter grammar
+    /// (letters, digits and plain punctuation). A step a viewer has no chapter for has none here, and its own name and note are used.
+    /// </summary>
+    public static class VideoChapters
+    {
+        public static (string title, string note)? For(string step, bool complete = true) => step switch
+        {
+            "fleet observed" => ("Quarry at work", "Trucks haul while the loaders and dozers work the site."),
+            "low fuel" => ("Truck 6 is running low", "For the demo, its tank is set just above 15%. Normal running takes it below."),
+            "refuel cycle complete" => ("Back at work", "DeviceChain sent Truck 6 to the fuel bay. It refuelled and is back on its haul route."),
+            "refuel cycle NOT seen" => ("Refuelling not recorded", "The recording does not show Truck 6 refuelling and getting back to work."),
+            "puncture" => ("A slow puncture", "For the demo, one of Truck 3's tyres starts to leak."),
+            "tyre alarm" => ("Low tyre pressure", "Truck 3 is below 600 kPa and still driving. Nothing is sent on its own: the operator decides."),
+            "tyre alarm NOT seen" => ("Tyre alarm not recorded", "The recording does not show the low tyre pressure alarm on Truck 3."),
+            "operator" => ("Over to the operator", "Truck 3 needs a decision. The operator can send it to the equipment yard from the console."),
+            "operator command complete" => ("Truck 3 in the yard", "Truck 3 has parked in the equipment yard, as the operator asked."),
+            "operator command NOT seen" => ("Yard trip not recorded", "The recording does not show Truck 3 reaching the yard."),
+            "done" => ("End of recording", complete ? "" : "Some moments above were not recorded."),
+            "fleet NOT observed" => ("Fleet not ready", "Not every machine was reporting, so the recording stopped."),
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -162,7 +195,8 @@ namespace DeviceChain.Sitepulse.App
 
         void Step(string name, DateTimeOffset now, string note)
         {
-            steps.Add(new VideoStep(name, Elapsed(now), note));
+            var chapter = VideoChapters.For(name, Complete);
+            steps.Add(new VideoStep(name, Elapsed(now), note, chapter?.title, chapter?.note));
             world.Log($"video-run: {Elapsed(now):0} s · {name}" + (string.IsNullOrEmpty(note) ? "" : " · " + note));
         }
 
@@ -271,7 +305,8 @@ namespace DeviceChain.Sitepulse.App
             if (waited >= FleetWaitSeconds)
             {
                 var note = $"not every device was observed within {FleetWaitSeconds:0} s: {why}";
-                steps.Add(new VideoStep("fleet NOT observed", waited, note));
+                var chapter = VideoChapters.For("fleet NOT observed");
+                steps.Add(new VideoStep("fleet NOT observed", waited, note, chapter?.title, chapter?.note));
                 world.Log("video-run: fleet NOT observed · " + note);
                 Complete = false;
                 Enter(Stage.Done, now);
@@ -293,7 +328,10 @@ namespace DeviceChain.Sitepulse.App
                 if (i > 0) sb.Append(',');
                 sb.Append("\n    { \"name\": ").Append(Quote(steps[i].Name))
                     .Append(", \"atSeconds\": ").Append(steps[i].AtSeconds.ToString("0.0", CultureInfo.InvariantCulture))
-                    .Append(", \"note\": ").Append(Quote(steps[i].Note ?? "")).Append(" }");
+                    .Append(", \"note\": ").Append(Quote(steps[i].Note ?? ""));
+                if (steps[i].Chapter != null)
+                    sb.Append(", \"chapter\": ").Append(Quote(steps[i].Chapter)).Append(", \"chapterNote\": ").Append(Quote(steps[i].ChapterNote ?? ""));
+                sb.Append(" }");
             }
 
             return sb.Append("\n  ]\n}\n").ToString();

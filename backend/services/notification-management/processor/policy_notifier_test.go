@@ -464,12 +464,7 @@ func TestEscalateForALiveTenantStillClaimsATier(t *testing.T) {
 	}
 }
 
-// TestDeliverWithRetryRefusesADeletedTenant drives the funnel DIRECTLY.
-//
-// It has to. dispatch and Escalate both refuse above it, so on every path that exists
-// today this check is unreachable — and a backstop reached only through callers that
-// already refuse cannot be observed failing. Driving it directly is the only way this
-// assertion measures the funnel rather than the callers.
+// Drive the first attempt directly to isolate its check from dispatch and Escalate.
 func TestDeliverWithRetryRefusesADeletedTenant(t *testing.T) {
 	fa := &fakeAdapter{}
 	n := gatedNotifier(map[string]ChannelAdapter{model.ChannelTypeSMTP: fa}, true)

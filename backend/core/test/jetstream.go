@@ -43,6 +43,50 @@ func JetStreamStoreDir(tb testing.TB) string {
 	return dir
 }
 
+// JetStreamMemoryStoreDir is JetStreamStoreDir on a memory-backed filesystem where the
+// machine has one (a tmpfs /dev/shm on Linux with memoryStoreMinFree free), and exactly
+// JetStreamStoreDir where it does not. Both cluster fixtures put every server's store here.
+//
+// 🔴 A CLUSTERED SERVER'S RAFT LAYER FSYNCS, AND ON A SLOW DISK THAT IS THE WHOLE TEST.
+// nats-server writes a raft group's term and vote, its peer state and every snapshot with
+// an fsync (writeFileWithSync in its raft.go), whatever the server's sync settings. Placing
+// one R3 stream creates three groups and fsyncs on every server; an election fsyncs too.
+// A CI runner's disk is shared and sometimes throttled: on one merge-group run the cache
+// restore that takes 8 s took 4 min, a 182-byte meta snapshot took 2 s to install, and for
+// several minutes clusters could not place a stream within the fixture's whole forming
+// budget, or started their services past their own deadlines. The tests assert placement,
+// leadership and delivery, never durability, so the store is kept off the disk. A tmpfs
+// fsync returns at once and nothing in the server's behaviour depends on it: a store
+// survives a server restart in-process exactly as it would on disk.
+//
+// A store here is reserved against the server's JetStreamMaxStore, which by default is 75%
+// of the free space under it, now a tmpfs: set JetStreamMaxStore as that constant's doc
+// says for any server that creates the platform's streams.
+func JetStreamMemoryStoreDir(tb testing.TB) string {
+	tb.Helper()
+	root := memoryStoreRoot()
+	if root == "" {
+		return JetStreamStoreDir(tb)
+	}
+	dir, err := os.MkdirTemp(root, "dctest-js-")
+	if err != nil {
+		tb.Fatalf("make a JetStream store under %s: %v", root, err)
+	}
+	// No TempDir sweep follows this one, so its Errorf is the only report of a store left
+	// behind in memory.
+	tb.Cleanup(func() {
+		if err := RemoveJetStreamStoreDir(dir); err != nil {
+			tb.Errorf("remove JetStream store dir %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
+// memoryStoreMinFree is the free space a memory-backed filesystem needs before a store is
+// put on it. A container's default /dev/shm (64 MiB) is below it, and is left alone: a
+// store that filled it would fail its writes, which the disk never does to these tests.
+const memoryStoreMinFree = 1 << 30
+
 // RemoveJetStreamStoreDir removes an embedded server's JetStream store directory,
 // retrying while the server's consumer flusher can still land a write in it (see
 // JetStreamStoreDir). It is the removal JetStreamStoreDir registers, for a store that

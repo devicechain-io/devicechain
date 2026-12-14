@@ -24,11 +24,18 @@ type ConfigSet struct {
 	Unset     bool    `json:"unset"`
 }
 
+type FacetsSet struct {
+	Key       string `json:"key"`
+	ValueType string `json:"valueType"`
+	Value     string `json:"value"`
+}
+
 type Request struct {
 	Token        string         `json:"token"`
 	Name         string         `json:"name"`
 	Kind         string         `json:"kind"`
-	ConfigSet    ConfigSet      `json:"configSet"`
+	ConfigSet    *ConfigSet     `json:"configSet,omitempty"`
+	FacetsSet    *FacetsSet     `json:"facetsSet,omitempty"`
 	DeviceTokens []string       `json:"deviceTokens"`
 	Safety       map[string]any `json:"safety,omitempty"`
 }
@@ -65,7 +72,7 @@ func ReadDevices(path string) ([]string, []byte, error) {
 
 // DefaultToken hashes tenant || exact target bytes || kind || canonical intent.
 // This is only the idempotency token. Contract digests always come from the server.
-func DefaultToken(tenant string, targetBytes []byte, kind string, intent ConfigSet) (string, error) {
+func DefaultToken(tenant string, targetBytes []byte, kind string, intent any) (string, error) {
 	raw, err := ledger.Canonical(intent)
 	if err != nil {
 		return "", err

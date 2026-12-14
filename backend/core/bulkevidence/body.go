@@ -28,7 +28,7 @@ func (s *bodyState) readHeader(line []byte) error {
 		return err
 	}
 	h := s.header
-	if h.Type != "header" || h.Kind != "config.set" || h.DriverProtocol != 1 || h.TargetKind != "DEVICE_LIST" {
+	if h.Type != "header" || h.Kind != "config.set" || (h.DriverProtocol != 1 && h.DriverProtocol != 2) || h.TargetKind != "DEVICE_LIST" {
 		return fmt.Errorf("%w: unsupported header, operation kind, driver protocol or target kind", ErrSchema)
 	}
 	if h.IssuerID == "" || h.TenantID == "" || h.ChangeToken == "" || h.Name == "" ||

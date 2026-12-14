@@ -5,16 +5,78 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
+	kuberuntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
+
+func TestALockLostWhilePlanningClusterPrerequisitesStopsApply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX fake tofu")
+	}
+	fakeHome(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "tofu")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	kubeconfig := kubeFixture(t, dir, "kubeconfig", testKubeContext, map[string]string{testKubeContext: "unused.invalid"})
+	t.Setenv("KUBECONFIG", kubeconfig)
+	script := `#!/bin/sh
+case "$1" in
+  version) echo '{"terraform_version":"1.8.0","platform":"linux_amd64","provider_selections":{}}' ;;
+  init|import) ;;
+  show) echo '{"format_version":"1.0","values":{"root_module":{"resources":[{"address":"module.traefik[0].helm_release.traefik"}]}}}' ;;
+  plan)
+    for arg in "$@"; do
+      case "$arg" in -out=*) : > "${arg#-out=}" ;; esac
+    done
+    : > "$0.plan"
+    ;;
+  apply) : > "$0.apply"; exit 1 ;;
+  *) echo "unexpected subcommand: $1" >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		cs := fake.NewClientset(heldLease(testClaimNS, "installer", "prod", now, "1"))
+		cs.PrependReactor("get", "leases", func(clienttesting.Action) (bool, kuberuntime.Object, error) {
+			if _, err := os.Stat(bin + ".plan"); os.IsNotExist(err) {
+				return false, nil, nil
+			} else if err != nil {
+				return true, nil, err
+			}
+			// The plan script signals the takeover before exiting.
+			return true, heldLease(testClaimNS, "successor", "prod", now, "2"), nil
+		})
+		st := &State{KubeContext: testKubeContext, Claim: &Claim{client: cs, ns: testClaimNS, holder: "installer", lastHeld: now}}
+		_, err := applyClusterPrereqs(t.Context(), st, testClusterUID, []string{"enable_ingress_nginx=false"}, infraNamespace)
+		if _, statErr := os.Stat(bin + ".plan"); statErr != nil {
+			t.Fatalf("prerequisites did not run the plan: %v (applyClusterPrereqs returned %v)", statErr, err)
+		}
+		if _, statErr := os.Stat(bin + ".apply"); !os.IsNotExist(statErr) {
+			t.Errorf("OpenTofu apply ran after takeover (apply marker check: %v)", statErr)
+		}
+		if !errors.Is(err, ErrClaimLost) {
+			t.Fatalf("applyClusterPrereqs returned %v, want ErrClaimLost", err)
+		}
+	})
+}
 
 // 🔴 NO ARCHIVE MEANS NO VARIABLES, NOT EMPTY ONES. Every archive variable has a
 // default in the instance root, and an empty endpoint does NOT mean "no archive" to

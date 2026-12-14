@@ -54,16 +54,26 @@ $$;`
 var inactivityAlarmSyncTrigger = `CREATE OR REPLACE TRIGGER sync_inactivity_alarm_time BEFORE INSERT OR UPDATE OF inactivity_alarm_time, inactivity_alarm_time_v2
 ON ` + inactivityAlarmSyncTable + ` FOR EACH ROW EXECUTE FUNCTION "device-state".sync_inactivity_alarm_time();`
 
-var inactivityAlarmSyncBackfill = `WITH batch AS (
-    SELECT id FROM ` + inactivityAlarmSyncTable + `
+// Page by the primary key to bound the scan without sorting the entire table for
+// each batch. These candidates are only read; the next CTE takes the row locks.
+var inactivityAlarmSyncCandidates = `SELECT id FROM ` + inactivityAlarmSyncTable + `
     WHERE id > ? AND inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2
-    ORDER BY id LIMIT 1000 FOR UPDATE SKIP LOCKED
+    ORDER BY id LIMIT 1000`
+
+var inactivityAlarmSyncLockRows = `SELECT id FROM ` + inactivityAlarmSyncTable + `
+    WHERE id IN (SELECT id FROM candidates)
+      AND inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2
+    ORDER BY tenant_id COLLATE "C", device_token COLLATE "C", id FOR UPDATE SKIP LOCKED`
+
+var inactivityAlarmSyncBackfill = `WITH candidates AS MATERIALIZED (
+    ` + inactivityAlarmSyncCandidates + `
+), batch AS (
+    ` + inactivityAlarmSyncLockRows + `
 ), repaired AS (
     UPDATE ` + inactivityAlarmSyncTable + ` SET inactivity_alarm_time_v2 = inactivity_alarm_time
     WHERE id IN (SELECT id FROM batch)
-    RETURNING id
 )
-SELECT COALESCE(max(id), -1) FROM repaired`
+SELECT COALESCE(max(id), -1) FROM candidates`
 
 var inactivityAlarmSyncPending = `SELECT EXISTS (
     SELECT 1 FROM ` + inactivityAlarmSyncTable + ` WHERE inactivity_alarm_time IS DISTINCT FROM inactivity_alarm_time_v2
@@ -74,27 +84,20 @@ var inactivityAlarmSyncPending = `SELECT EXISTS (
 // same committed value. UPDATE detects changes on either side, including NULL clears.
 // Replaying old-to-new reconciliation only touches rows that still differ.
 //
-// The backfill never waits on a row lock (SKIP LOCKED): waiting behind a v1.15 batch writer
-// is the lock-order cycle documented at SweepInactive. A row a writer held is therefore
-// left for the next pass, after a pause, up to inactivityAlarmSyncPasses times; a writer's
-// locks last one batch, so a later pass finds the row free. The same pause covers the
-// trigger install giving up on its lock_timeout behind a busy table. Only when the rows
-// still differ after every pass does the migration fail, because a mismatch left behind is
-// a wrong answer from the deprecated field, and the next attempt starts again from the top.
+// SKIP LOCKED can still wait when PostgreSQL follows an updated row version (see
+// SweepInactive). Each batch locks in the v1.15 writers' bytewise order and sets a
+// lock timeout. Skipped rows, lock timeouts and deadlocks are retried on later passes.
+// If the passes run out, the migration fails and can be replayed from the top.
 func NewInactivityAlarmTimeSyncSchema() *gormigrate.Migration {
 	return newInactivityAlarmTimeSync(inactivityAlarmSyncPasses, inactivityAlarmSyncPause)
 }
 
 const (
-	// inactivityAlarmSyncPasses and inactivityAlarmSyncPause bound the wait for rows a writer
-	// holds to about a minute: well inside the migration Job's deadline, and many times the
-	// one transaction a writer holds its locks for.
-	inactivityAlarmSyncPasses = 12
-	inactivityAlarmSyncPause  = 5 * time.Second
+	// Allow up to 12 passes, with at most 55 seconds of pauses within the Job deadline.
+	inactivityAlarmSyncPasses      = 12
+	inactivityAlarmSyncPause       = 5 * time.Second
+	inactivityAlarmSyncLockTimeout = `SET LOCAL lock_timeout = '5s'`
 )
-
-// lockNotAvailable is the SQLSTATE of a statement that gave up on its lock_timeout.
-const lockNotAvailable = "55P03"
 
 func newInactivityAlarmTimeSync(passes int, pause time.Duration) *gormigrate.Migration {
 	return &gormigrate.Migration{
@@ -117,7 +120,7 @@ func newInactivityAlarmTimeSync(passes int, pause time.Duration) *gormigrate.Mig
 					}
 				}
 				done, err := inactivityAlarmSyncPass(db, &installed)
-				if err != nil && !isLockNotAvailable(err) {
+				if err != nil && !isInactivityAlarmSyncLockConflict(err) {
 					return err
 				}
 				if done {
@@ -126,7 +129,7 @@ func newInactivityAlarmTimeSync(passes int, pause time.Duration) *gormigrate.Mig
 				last = err
 			}
 			if last != nil {
-				return fmt.Errorf("inactivity alarm time reconciliation: no lock after %d passes: %w", passes, last)
+				return fmt.Errorf("inactivity alarm time reconciliation: lock contention after %d passes: %w", passes, last)
 			}
 			return fmt.Errorf("inactivity alarm time reconciliation is incomplete after %d passes: "+
 				"rows were held by writers throughout", passes)
@@ -142,7 +145,7 @@ func inactivityAlarmSyncPass(db *gorm.DB, installed *bool) (bool, error) {
 		return inactivityAlarmSyncBackfillPass(db)
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`SET LOCAL lock_timeout = '5s'`).Error; err != nil {
+		if err := tx.Exec(inactivityAlarmSyncLockTimeout).Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(inactivityAlarmSyncFunction).Error; err != nil {
@@ -159,23 +162,38 @@ func inactivityAlarmSyncPass(db *gorm.DB, installed *bool) (bool, error) {
 func inactivityAlarmSyncBackfillPass(db *gorm.DB) (bool, error) {
 	for after := int64(-1); ; {
 		var next int64
-		if err := db.Raw(inactivityAlarmSyncBackfill, after).Row().Scan(&next); err != nil {
+		var pending bool
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(inactivityAlarmSyncLockTimeout).Error; err != nil {
+				return err
+			}
+			if err := tx.Raw(inactivityAlarmSyncBackfill, after).Row().Scan(&next); err != nil {
+				return err
+			}
+			if next >= 0 {
+				return nil
+			}
+			// Check across all pages, including rows a writer held when we passed them.
+			return tx.Raw(inactivityAlarmSyncPending).Row().Scan(&pending)
+		}); err != nil {
 			return false, err
 		}
 		if next < 0 {
-			break
+			return !pending, nil
 		}
 		after = next
 	}
-	// Count without SKIP LOCKED: a row left only because a writer held it still differs.
-	var pending bool
-	if err := db.Raw(inactivityAlarmSyncPending).Row().Scan(&pending); err != nil {
-		return false, err
-	}
-	return !pending, nil
 }
 
-func isLockNotAvailable(err error) bool {
+func isInactivityAlarmSyncLockConflict(err error) bool {
 	var coded interface{ SQLState() string }
-	return errors.As(err, &coded) && coded.SQLState() == lockNotAvailable
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.SQLState() {
+	case "55P03", "40P01": // lock_not_available, deadlock_detected
+		return true
+	default:
+		return false
+	}
 }

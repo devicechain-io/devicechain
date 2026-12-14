@@ -309,6 +309,9 @@ func (api *Api) CreateEntityRelationship(ctx context.Context,
 	}
 	if created.SourceType != string(entity.TypeDevice) {
 		if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockRelationshipGroupsForCreate(tx, []EntityRelationship{*created}); err != nil {
+				return err
+			}
 			return createRelationshipWithGenerationTx(tx, created)
 		}); err != nil {
 			return nil, err
@@ -320,6 +323,9 @@ func (api *Api) CreateEntityRelationship(ctx context.Context,
 	// device's queued ownership fact commit together.
 	var queued ownershipQueued
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockRelationshipGroupsForCreate(tx, []EntityRelationship{*created}); err != nil {
+			return err
+		}
 		if request.DeviceAuthored {
 			var current EntityRelationshipType
 			// SHARE conflicts with the flip's UPDATE lock until this edge commits.

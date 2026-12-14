@@ -39,6 +39,11 @@ func newTestApi(t *testing.T) *Api {
 	// thing the suite can actually prove.
 	db, err := gorm.Open(sqlite.Open("file::memory:?_pragma=foreign_keys(1)"), &gorm.Config{})
 	require.NoError(t, err)
+	return newTestApiOn(t, db)
+}
+
+func newTestApiOn(t *testing.T, db *gorm.DB) *Api {
+	t.Helper()
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	// Run the REAL migrations (tables + every index + the grant FKs), then the tests

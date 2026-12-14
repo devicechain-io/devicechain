@@ -102,7 +102,7 @@ Operator 假定基础设施已经存在，负责 `Instance` 生命周期，而�
 
 ## API 接口 {#api-surface}
 
-平台的数据和管理 API 使用 GraphQL，支持自省并描述自身。每个提供 API 的服务都提供自己的模式；`user-management` 和 `ai-inference` 还提供独立的管理模式。没有 gRPC，也没有需要与这些模式并行维护的领域 REST API。
+平台的数据和管理 API 使用 GraphQL，支持自省并描述自身。每个提供 API 的服务都提供自己的模式；`user-management`、`ai-inference`、`event-management` 和 `device-management` 还提供独立的管理模式。没有 gRPC，也没有需要与这些模式并行维护的领域 REST API。
 
 服务间的大多数流量通过 NATS 异步传递。如果服务在执行操作时需要另一个服务立即返回结果或执行动作，则使用短期服务令牌直接调用该服务的 GraphQL 端点。例如，命令入队前检查设备是否存在，以及检测规则发送命令。
 

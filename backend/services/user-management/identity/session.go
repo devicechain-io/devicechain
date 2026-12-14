@@ -89,8 +89,9 @@ type sessionRecord struct {
 	// Unlinking deletes that row and linking again creates another, so the sign-ins the
 	// removed link admitted stay ended even if the identity is relinked on the same
 	// connection, to the same external account or another. Zero for a password sign-in and
-	// for a single sign-on recorded by a build that predates it, which is admitted on any
-	// link the identity holds on the connection, as that build admitted it.
+	// for a single sign-on recorded by v1.14, which is admitted only on a link that
+	// predates the callback and within the session ceiling. An instance can finish
+	// upgrading to v1.15 and start its v1.16 rollout while such a session is still live.
 	LinkID uint      `json:"link_id,omitempty"`
 	Anchor time.Time `json:"anchor"`
 	// Amr is how a PASSWORD sign-in proved who the person is (auth.AmrPasswordOnly,
@@ -533,7 +534,7 @@ func (m *Manager) standingSession(ctx context.Context, sid auth.SessionID, id *i
 }
 
 // linkPredates reports whether link existed at anchor, the callback time a record WITHOUT a link
-// id (written by the previous release) was made at: the only link such a record can have rested
+// id (written by v1.14) was made at: the only link such a record can have rested
 // on. A link created after it is a relink.
 func linkPredates(link *iam.IdentityLink, anchor time.Time) bool {
 	return !link.CreatedAt.After(anchor)
@@ -691,19 +692,36 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 		}
 		return nil, err
 	}
-	ok, err := m.hasSsoWayIn(ctx, id)
+	err = m.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		if err := tx.LockIdentity(ctx, id.ID); err != nil {
+			return err
+		}
+		locked, err := tx.IdentityByID(ctx, id.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		ok, err := hasSsoWayIn(ctx, tx, locked)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrClearPasswordNoOtherWayIn
+		}
+		if err := tx.SetPasswordHash(ctx, locked, ""); err != nil {
+			return err
+		}
+		// The second factor protects only password sign-ins. Remove it, seed included,
+		// in the same transaction as the password.
+		if _, err := tx.RemoveMfa(ctx, m.secrets, locked.ID); err != nil {
+			return err
+		}
+		id = locked
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, ErrClearPasswordNoOtherWayIn
-	}
-	if err := m.iam.SetPasswordHash(ctx, id, ""); err != nil {
-		return nil, err
-	}
-	// The second factor protects only password sign-ins, so with the password gone it protects
-	// nothing: remove it, seed included, in one transaction.
-	if _, err := m.iam.RemoveMfa(ctx, m.secrets, id.ID); err != nil {
 		return nil, err
 	}
 	m.recordAuthLabeled(ctx, rdb.AuditOpPasswordCleared, actor(ctx), "", id.Email)
@@ -713,25 +731,27 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 	return id, nil
 }
 
-// hasSsoWayIn reports whether the identity is linked to an enabled connection that would
+// hasSsoWayIn reports whether the identity is linked to a usable connection that would
 // let it sign in.
-func (m *Manager) hasSsoWayIn(ctx context.Context, id *iam.Identity) (bool, error) {
-	links, err := m.iam.LinksForIdentity(ctx, id.ID)
+func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, error) {
+	links, err := tx.LinksForIdentity(ctx, id.ID)
 	if err != nil {
 		return false, err
 	}
 	for _, l := range links {
-		conn, err := m.iam.IdpConnectionByID(ctx, l.ConnectionID)
+		conn, err := tx.IdpConnectionByID(ctx, l.ConnectionID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				continue
 			}
 			return false, err
 		}
-		if !conn.Enabled {
+		// The same test a sign-in's start applies: a connection that cannot begin one is
+		// no way in, whether it is disabled or its discovery approval was withdrawn.
+		if !usableConnection(conn) {
 			continue
 		}
-		if conn.Kind == iam.IdpKindInstance || len(id.SystemRoles) == 0 {
+		if conn.Kind == iam.IdpKindInstance || (conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) == 0) {
 			return true, nil
 		}
 	}

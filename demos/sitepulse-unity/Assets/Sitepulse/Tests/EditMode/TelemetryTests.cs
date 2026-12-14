@@ -55,14 +55,56 @@ namespace DeviceChain.Sitepulse.Tests
             var r = new DeviceReading("SP-LD-0003", DeviceReading.Profile.Equipment)
                 .Set(MeasurementKeys.FuelPct, 57, I).Set(MeasurementKeys.PayloadT, 6.2, I).Set(MeasurementKeys.TyrePressureKpa, 540, I)
                 .Set(MeasurementKeys.EngineTempC, 91, I).Set(MeasurementKeys.EngineHours, 4210, I);
-            Assert.AreEqual("57 %", r.Format(MeasurementKeys.FuelPct));
+            Assert.AreEqual("57.0 %", r.Format(MeasurementKeys.FuelPct));
             Assert.AreEqual("6.2 t", r.Format(MeasurementKeys.PayloadT));
-            Assert.AreEqual("540 kPa", r.Format(MeasurementKeys.TyrePressureKpa));
+            Assert.AreEqual("540.0 kPa", r.Format(MeasurementKeys.TyrePressureKpa));
             Assert.AreEqual("91 °C", r.Format(MeasurementKeys.EngineTempC));
             Assert.AreEqual("4210 h", r.Format(MeasurementKeys.EngineHours));
             r.Set(MeasurementKeys.PayloadT, 0, I);
             Assert.AreEqual("0 t", r.Format(MeasurementKeys.PayloadT));
             Assert.IsNull(new DeviceReading("x", DeviceReading.Profile.Plant).Format(MeasurementKeys.ThroughputTph));
+        }
+
+        [Test]
+        public void AReadingARuleWatchesNeverPrintsAsItsLineWhenItIsBelowIt()
+        {
+            // the low-fuel rule fires below 15 % and the tyre rule below 600 kPa: a value just under either is shown under it, one decimal, rounded down
+            var r = new DeviceReading("SP-HL-0006", DeviceReading.Profile.Equipment)
+                .Set(MeasurementKeys.FuelPct, 14.96, I).Set(MeasurementKeys.TyrePressureKpa, 599.96, I).Set(MeasurementKeys.EngineTempC, 104.6, I);
+            Assert.AreEqual("14.9 %", r.Format(MeasurementKeys.FuelPct));
+            Assert.AreEqual("599.9 kPa", r.Format(MeasurementKeys.TyrePressureKpa));
+            Assert.AreEqual("105 °C", r.Format(MeasurementKeys.EngineTempC), "a reading no rule watches from below keeps whole numbers");
+            r.Set(MeasurementKeys.FuelPct, 15.0, I).Set(MeasurementKeys.TyrePressureKpa, 600.04, I);
+            Assert.AreEqual("15.0 %", r.Format(MeasurementKeys.FuelPct), "at the line is at the line");
+            Assert.AreEqual("600.0 kPa", r.Format(MeasurementKeys.TyrePressureKpa));
+            r.Set(MeasurementKeys.FuelPct, 8.2, I);
+            Assert.AreEqual("8.2 %", r.Format(MeasurementKeys.FuelPct), "a value that is already one decimal is not rounded down past itself");
+        }
+
+        [Test]
+        public void AMachineIsNamedTheWayAViewerFollowsIt()
+        {
+            Assert.AreEqual("Truck 6", MachineNames.Of("SP-HL-0006"));
+            Assert.AreEqual("Loader 2", MachineNames.Of("SP-LD-0002"));
+            Assert.AreEqual("Dozer 14", MachineNames.Of("SP-DZ-0014"));
+            Assert.AreEqual("Crusher", MachineNames.Of("SP-PL-0001"));
+            Assert.AreEqual("SP-XX-0001", MachineNames.Of("SP-XX-0001"), "an id of any other shape is its own name");
+            Assert.AreEqual("SP-HL-", MachineNames.Of("SP-HL-"));
+            Assert.AreEqual("SP-HL-00a6", MachineNames.Of("SP-HL-00a6"));
+            Assert.AreEqual("SP-HL-0000", MachineNames.Of("SP-HL-0000"));
+        }
+
+        [Test]
+        public void ACommandsStateIsOneWordPerPlatformState()
+        {
+            var words = new System.Collections.Generic.HashSet<string>();
+            foreach (CommandState s in Enum.GetValues(typeof(CommandState)))
+                if (s != CommandState.Unknown) Assert.IsTrue(words.Add(CommandKeys.StateWords(CommandStatus.Of(s))), s + " has a word of its own");
+            Assert.AreEqual("Sent", CommandKeys.StateWords(CommandStatus.Of(CommandState.Sent)));
+            Assert.AreEqual("Complete", CommandKeys.StateWords(CommandStatus.Of(CommandState.Successful)));
+            Assert.AreEqual("Timed out", CommandKeys.StateWords(CommandStatus.Of(CommandState.Timeout)), "a timeout never reads as a failure");
+            Assert.AreEqual("Awaiting delivery", CommandKeys.StateWords(CommandStatus.Of(CommandState.Parked)), "PARKED is a delivery state, not where the truck is");
+            Assert.AreEqual("REWOUND", CommandKeys.StateWords(CommandStatus.Parse("REWOUND")), "an unknown state keeps the platform's text");
         }
 
         [Test]
@@ -111,7 +153,9 @@ namespace DeviceChain.Sitepulse.Tests
             Assert.AreEqual("Throughput", MeasurementKeys.Label(MeasurementKeys.ThroughputTph));
             Assert.AreEqual("Running", MeasurementKeys.Label(MeasurementKeys.PlantRunning));
             Assert.AreEqual("Low fuel", AlarmKeys.Label(AlarmKeys.LowFuel));
-            Assert.AreEqual("Go refuel", CommandKeys.Label(CommandKeys.GotoRefuel));
+            Assert.AreEqual("Refuel", CommandKeys.Label(CommandKeys.GotoRefuel));
+            Assert.AreEqual("Low tyre pressure", AlarmKeys.Label(AlarmKeys.TyrePressureLow));
+            Assert.AreEqual("Engine overheating", AlarmKeys.Label(AlarmKeys.EngineOverheat));
             Assert.Throws<ArgumentException>(() => MeasurementKeys.Label("haul_cycle_s"));
             Assert.AreEqual(MeasurementKeys.FuelPct, AlarmKeys.Metric(AlarmKeys.LowFuel));
             Assert.AreEqual(MeasurementKeys.EngineTempC, AlarmKeys.Metric(AlarmKeys.EngineOverheat));

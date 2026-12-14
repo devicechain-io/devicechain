@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/devicechain-io/dc-device-management/model"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,10 +31,10 @@ func newHeldTokenReads() *heldTokenReads {
 	return &heldTokenReads{token: "tok", started: make(chan heldTokenRead, 8), stop: make(chan struct{})}
 }
 
-func (s *heldTokenReads) read(_ context.Context, tenant string, ids []uint) (map[uint]string, error) {
-	tokens := make(map[uint]string, len(ids))
+func (s *heldTokenReads) read(_ context.Context, tenant string, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
+	tokens := make(map[uint]model.CurrentDeviceToken, len(ids))
 	for _, id := range ids {
-		tokens[id] = s.token
+		tokens[id] = model.CurrentDeviceToken{Token: s.token}
 	}
 	err := s.err
 	call := heldTokenRead{tenant: tenant, ids: ids, finish: make(chan struct{})}

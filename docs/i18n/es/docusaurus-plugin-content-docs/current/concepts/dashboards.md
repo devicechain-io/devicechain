@@ -205,6 +205,8 @@ Una aplicación React embebe un panel en vivo construyendo un único hub con un 
 
 La aplicación independiente **`/dash`** es el embebedor externo de referencia. Tiene su propio inicio de sesión. Indícale el token de un panel y obtiene la versión de ese panel que está activa en ese momento; o pega una definición exportada, que no necesita acceso al servicio y es la vía de un embebedor externo o de una vista previa sin conexión. En ambos casos puedes añadir un manifiesto de vinculación, y renderiza el resultado.
 
+Los enlaces públicos de paneles están en Preview y desactivados de forma predeterminada. Cuando un operador los habilita para un tenant y configura los proxies de confianza, cualquiera que tenga un enlace válido puede abrir el panel publicado compartido en `/dash/share.html` sin iniciar sesión. Consulta [Enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
+
 En cuanto a la creación, es solo de visualización: no hay editor ni guardado, y solo pide la versión activa, nunca el borrador. Aun así, las acciones de widget siguen disponibles. Un visor con `alarm:write` o `command:write` puede reconocer y limpiar alarmas y despachar comandos a dispositivos reales desde el panel que renderiza, y el servidor hace valer esos derechos en cualquier caso.
 
 #### Renovación de sesión y modo quiosco {#session-refresh-and-kiosk-mode}

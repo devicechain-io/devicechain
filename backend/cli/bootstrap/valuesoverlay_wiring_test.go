@@ -120,7 +120,7 @@ func TestTheRecordIsBoundedWhenItIsWritten(t *testing.T) {
 		t.Fatal("an overlay over the annotation cap was encoded")
 	}
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
-	if err := recordValuesOverlay(t.Context(), dyn, "prod", big); err == nil {
+	if err := recordValuesOverlay(t.Context(), dyn, "prod", big, noFence); err == nil {
 		t.Error("an overlay over the annotation cap was recorded")
 	}
 	if _, has := readBack(t, dyn, "prod").Annotations[AnnotationValuesOverlay]; has {

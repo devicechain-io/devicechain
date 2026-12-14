@@ -15,6 +15,7 @@
 | Pod 处于 Pending、反复重启或未就绪 | 查看受影响 Pod 的描述，检查调度、镜像、卷和探针故障。如果发生重启，在替换之前检查上一个容器的日志。 | [容器重启](./observability.md#container-restarts)和[升级说明中的启动拒绝条件](/1.6/deployment/releases-and-upgrades#v160-before-upgrade)。 |
 | 首次高可用安装期间多个 device-management Pod 反复崩溃重启 | 将 device-management 缩减为一个副本，待其迁移完成且 Pod 就绪后，再恢复预期副本数。v1.15 修复了导致该循环的迁移锁等待；在混合版本滚动升级期间，旧 Pod 的阻塞数据库查询被取消后可能重启，且可能不止一次。如果日志显示数据库角色无法取消等待方且启动持续受阻，请使用单副本方法。如果迁移锁丢失，服务会停止该次迁移尝试、启动失败并重试。 | [容器重启](./observability.md#container-restarts)和[升级说明](./releases-and-upgrades.md)。 |
 | 在 v1.14 到 v1.15 的滚动升级期间，device-state 或 notification-management 的读取返回 `cached plan must not change result type` | v1.14 副本在首次复用迁移前已准备好的语句时可能返回该错误，每个数据库连接一次。请重试读取，或将请求发送到已升级的副本。 | [升级说明](./releases-and-upgrades.md)。 |
+| 在 v1.15 到 v1.16 的滚动升级期间，device-state 迁移因锁争用失败 | 遇到锁冲突时，回填最多执行 12 轮，每轮间隔五秒。如果争用持续，请等正在进行的写入完成后重试升级。 | [升级说明](./releases-and-upgrades.md)。 |
 | 恢复后 user-management 拒绝启动，其他服务始终未就绪 | 查看 user-management 的启动错误。错误的根密钥无法解开已存储的签名密钥；重启无法修复。 | [根密钥恢复](./disaster-recovery.md#root-key)和[验证托管文件](./disaster-recovery.md#verify)。 |
 | 登录成功，但 API 调用返回 401 | 检查客户端令牌的受众和接收服务的拒绝日志；有效令牌也可能绑定到了其他资源。 | [令牌受众检查](./observability.md#token-audience-checks)。 |
 | 用户无法通过第二因素验证 | 检查时钟同步和账户审计记录。如果在密码验证成功后的猜测尝试中被锁定，应先重置密码，再重置第二因素。 | [第二因素锁定](./observability.md#mfa-alerts)。 |
@@ -78,5 +79,6 @@ kubectl -n dci-acme logs YOUR_POD -c YOUR_CONTAINER --previous
 | 权限审查和租户下线期间 | 审查服务账户和角色；删除租户时，验证擦除完成并执行操作员负责的清理。 | [服务账户](../user-guide/service-accounts.md)和[租户删除](./tenant-deletion.md#operator-steps)。 |
 
 流和对象命令处于 **Preview** 阶段：`dcctl backup inspect --verify` 检查列出的字节，
-`dcctl restore --plan` 只生成计划。没有执行恢复的命令，也没有协调的数据库检查点。
-请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。
+`dcctl restore --plan` 只生成计划。要恢复对象，请运行
+`dcctl restore <instance> --from <backup-set> --apply --only object-store`。流恢复属于实验性功能，
+不受支持。请单独规划数据库恢复。请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。

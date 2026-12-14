@@ -201,15 +201,22 @@ func TestIncarnationMigrationIsNullableAndRerunnable(t *testing.T) {
 }
 
 func TestDeviceDeletionUsesStampedIncarnationInsteadOfTimestamp(t *testing.T) {
-	for _, id := range []int64{16, 17} {
-		api := newSQLiteProjectionApi(t, "stamped")
-		ctx := core.WithTenant(context.Background(), "a")
-		cutoff := time.Now().UTC().Add(-time.Hour)
-		require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{deletionUpdate("a", "truck-7", cutoff)}))
-		require.NoError(t, api.RDB.DB(ctx).Model(&DeviceState{}).Where("device_token = ?", "truck-7").UpdateColumn("incarnation", id).Error)
-		applied, err := api.ApplyDeviceDeleted(ctx, "truck-7", 17, cutoff)
-		require.NoError(t, err)
-		require.True(t, applied)
-		requireLiveCounts(t, api, "a", "truck-7", 0)
-	}
+	api := newSQLiteProjectionApi(t, "stamped")
+	ctx := core.WithTenant(context.Background(), "a")
+	cutoff := time.Now().UTC().Add(-time.Hour)
+	u := withIncarnation(withLongText(deletionUpdate("a", "truck-7", cutoff)), 17)
+	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
+
+	// The replacement allocated 17 before 23 but committed after 23 was deleted.
+	applied, err := api.ApplyDeviceDeleted(ctx, "truck-7", 23, cutoff)
+	require.NoError(t, err)
+	require.False(t, applied)
+	requireLiveCounts(t, api, "a", "truck-7", 1)
+	requireLongTextKept(t, api, "a", "truck-7")
+
+	// A matching fact still applies even if it predates projection creation.
+	applied, err = api.ApplyDeviceDeleted(ctx, "truck-7", 17, cutoff)
+	require.NoError(t, err)
+	require.True(t, applied)
+	requireLiveCounts(t, api, "a", "truck-7", 0)
 }

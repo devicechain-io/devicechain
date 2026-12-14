@@ -6,7 +6,7 @@ title: 运行自动化区域
 
 **Preview.** 自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。在此版本中，意图只会被观察并据此报告，该区域不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
 
-该区域提供的每一个计数，都是**期望记录**的计数：即 DeviceChain 为每台设备保存的配置，而不是设备上报的状态。计数为零表示没有任何记录与意图不同，并不证明有设备应用了任何内容。
+影子偏差计数将意图与 DeviceChain 的期望记录进行比较。使用 `dcctl intent counts TOKEN` 或 `intentConfigurationCounts` 可以查看同时基于期望记录和设备最近一次被接受的上报的计数。使用 `dcctl intent status TOKEN --watch` 或 `intentEvents` 可以跟踪生命周期和评估的变化。
 
 `automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 

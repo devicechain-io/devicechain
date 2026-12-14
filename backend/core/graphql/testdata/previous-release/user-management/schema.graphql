@@ -543,6 +543,8 @@ type TenantGovernance {
     # from. Unlike the ceilings above this is not a metered value; it is here because it
     # is the same per-tenant fact, on the same service-token read, with the same cache.
     purgeState: String!
+    """Creation time of this tenant, which changes when its token is reused."""
+    incarnation: String!
     """
     Token of the tier (the operator-defined packaging level) the tenant belongs to. Every
     tenant has exactly one.
@@ -951,6 +953,60 @@ type AgentApprovalAccess {
     canApprove: Boolean!
 }
 
+"""(Preview: may change in a minor release.) Live authority to propose an alarm acknowledgement for one customer."""
+type DelegatedAlarmAckProposalAuthority {
+    """(Preview: may change in a minor release.) Exact version of the delegated acknowledgement protocol."""
+    protocol: String!
+    """(Preview: may change in a minor release.) Customer token in the caller's tenant."""
+    customer: String!
+    """(Preview: may change in a minor release.) Principal of the verified proposer."""
+    principal: String!
+    """(Preview: may change in a minor release.) Sign-in identifier of the verified proposer."""
+    session: String!
+    """(Preview: may change in a minor release.) Opaque identifier for this incarnation of the proposer's membership."""
+    membership: String!
+    """(Preview: may change in a minor release.) Review requirements to record with the proposal."""
+    review: DelegatedAlarmAckReviewTerms!
+    """(Preview: may change in a minor release.) Maximum lifetime of a proposal and its proposer proof, in seconds."""
+    ttlSeconds: Int!
+    """(Preview: may change in a minor release.) Maximum submissions per hour for the proposing membership, counted across all of its customers."""
+    proposalsPerHour: Int!
+    """(Preview: may change in a minor release.) Opaque signed evidence to retain server-side with the original proposal binding."""
+    proposerProof: String!
+}
+
+"""(Preview: may change in a minor release.) Policy for reviewing a delegated alarm acknowledgement."""
+type DelegatedAlarmAckReviewTerms {
+    """(Preview: may change in a minor release.) Number of distinct reviewers required."""
+    required: Int!
+    """(Preview: may change in a minor release.) Explicit tenant-owned authority each reviewer must hold."""
+    authorities: [String!]!
+    """(Preview: may change in a minor release.) Maximum age of the reviewer's second-factor verification, in seconds."""
+    stepUpMaxAgeSeconds: Int!
+    """(Preview: may change in a minor release.) Whether the proposing person may review their own proposal."""
+    selfRule: String!
+    """(Preview: may change in a minor release.) Source of the customer review policy."""
+    policySource: String!
+    """(Preview: may change in a minor release.) Version of the customer review policy."""
+    policyVersion: String!
+}
+
+"""(Preview: may change in a minor release.) Proposer binding saved when the proposal was submitted."""
+input DelegatedAlarmAckReviewInput {
+    """(Preview: may change in a minor release.) Recorded customer token."""
+    customer: String!
+    """(Preview: may change in a minor release.) Recorded proposer principal."""
+    principal: String!
+    """(Preview: may change in a minor release.) Recorded proposer sign-in identifier."""
+    session: String!
+    """(Preview: may change in a minor release.) Recorded proposer membership identifier."""
+    membership: String!
+    """(Preview: may change in a minor release.) Recorded review policy version."""
+    policyVersion: String!
+    """(Preview: may change in a minor release.) Signed proposer evidence saved with this proposal."""
+    proposerProof: String!
+}
+
 """(Preview: may change in a minor release.) One published version of this tenant's agent policy. Versions are never changed or removed."""
 type AgentPolicyVersion {
     """(Preview: may change in a minor release.) The version number. It only grows: a rollback publishes a new, higher version."""
@@ -1161,6 +1217,26 @@ type PrincipalSessionStanding {
     sid: String!
     """(Preview: may change in a minor release.) Whether the sign-in is still open for the identity that holds this sign-in name now, and that identity is enabled and has an enabled, unscoped membership with every requested authority."""
     qualifies: Boolean!
+    """(Preview: may change in a minor release.) An opaque value naming the identity that holds this sign-in, as it stands now; null unless the sign-in qualifies. It changes when the identity's sessions are all ended (its email deleted and re-created, its password or second factor set or reset, a disable, or an administrator signing it out everywhere), and not when the person signs out. Pass it to principalIncarnationStanding later to ask whether the same identity still qualifies."""
+    incarnation: String
+}
+
+"""(Preview: may change in a minor release.) A person named by a sign-in name and an identity incarnation recorded earlier."""
+input PrincipalIncarnationInput {
+    """(Preview: may change in a minor release.) The person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The incarnation principalSessionStanding named for this person. Empty never qualifies."""
+    incarnation: String!
+}
+
+"""(Preview: may change in a minor release.) An identity incarnation's current standing in this tenant."""
+type PrincipalIncarnationStanding {
+    """(Preview: may change in a minor release.) The requested person's sign-in name."""
+    principal: String!
+    """(Preview: may change in a minor release.) The requested incarnation, as it was asked."""
+    incarnation: String!
+    """(Preview: may change in a minor release.) Whether the identity holding this sign-in name now is still the incarnation named, is enabled, and has an enabled, unscoped membership with every requested authority."""
+    qualifies: Boolean!
 }
 
 """
@@ -1217,6 +1293,21 @@ type Query {
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
     ): [PrincipalSessionStanding!]!
+    """
+    (Preview: may change in a minor release.) Service-only: principalStanding bound to an identity
+    incarnation recorded earlier rather than to a sign-in name or a live sign-in. A pair qualifies
+    only while the identity holding the sign-in name now is still that incarnation (its sessions
+    have not all been ended since), is enabled, and holds an enabled, unscoped membership of this
+    tenant with every listed authority. It outlives the person signing out. An empty incarnation
+    never qualifies. Answers only the device-management service's own token; every other caller is
+    refused.
+    """
+    principalIncarnationStanding(
+        """(Preview: may change in a minor release.) The incarnations to check, 1 to 10."""
+        incarnations: [PrincipalIncarnationInput!]!
+        """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
+        authorities: [String!]!
+    ): [PrincipalIncarnationStanding!]!
     """
     The token of every tenant on the instance. Returns tokens only, not tenant records.
     Requires tenant:read, which only an instance-level caller holds, so a tenant user,
@@ -1348,6 +1439,23 @@ type Query {
     agentPolicy: AgentPolicy!
     """(Preview: may change in a minor release.) Answers only the caller's OWN standing, without agent:admin. Requires a person's own session; agent-origin tokens and scoped sessions are refused. Reveals no other principals or policy document."""
     agentApprovalAccess: AgentApprovalAccess!
+    """
+    (Preview: may change in a minor release.) Checks a proposer's own console bearer and live membership for a customer. Returns null
+    when the rollout switch is off or live standing is lost. Creates no proposal.
+    """
+    delegatedAlarmAckProposalAuthority(
+        """(Preview: may change in a minor release.) Customer token in the caller's signed scope and live membership."""
+        customer: String!
+    ): DelegatedAlarmAckProposalAuthority
+    """
+    (Preview: may change in a minor release.) Checks the reviewer's own console bearer, current second factor, and both live memberships.
+    Requires the signed proposer proof and its original binding. Returns the exact protocol
+    on success or null without live eligibility. Creates no approval or acknowledgement.
+    """
+    delegatedAlarmAckReviewAuthority(
+        """(Preview: may change in a minor release.) Original binding and signed proposer proof recorded at submission."""
+        input: DelegatedAlarmAckReviewInput!
+    ): String
     """(Preview: may change in a minor release.) The published versions of this tenant's agent policy, newest first. Requires agent:admin."""
     agentPolicyVersions(
         """(Preview: may change in a minor release.) How many versions to return: 1 to 100. Defaults to 20."""
@@ -1644,22 +1752,34 @@ type Mutation {
     caller: it is the tenant connection whose verified domain is the identity's own email
     domain, and it must be enabled and approved. Needs the identity token of a PASSWORD sign-in,
     and the provider must report the identity's own email address. Returns where to send the
-    browser; the provider then returns to `returnTo` with `linked=1`, or with `error=` set to
+    browser, and sets a short-lived HttpOnly cookie on this response: the link completes only in
+    the browser that holds it, so call this from the browser that will visit the address. The
+    provider then returns to `returnTo` with `linked=1`, or with `error=` set to
     `link_email_mismatch` (the provider reported a different address), `link_unverified_email`
     (the provider did not vouch for the address), `link_session_ended` (the password sign-in
     ended first), `link_already_linked` (the provider account or this identity is already
-    linked), `link_not_allowed`, or a sign-in's own `idp_error` or `refused`. Each refusal here
-    carries `extensions.code`: SSO_LINK_SESSION_REQUIRED (the identity token is invalid or
-    expired, or its sign-in ended: sign in with the password again), SSO_LINK_PASSWORD_REQUIRED
-    (the sign-in came through a provider), SSO_LINK_NOT_ALLOWED (the identity holds a system
-    role), SSO_LINK_NO_CONNECTION (no enabled, approved tenant connection serves the email
-    domain) or SSO_LINK_ALREADY_LINKED. Rate limited per source address.
+    linked), `link_browser_mismatch` (the address was followed in a browser other than the one
+    that called this), `link_step_up_required` (the account needs the password again, below),
+    `link_not_allowed`, or a sign-in's own `idp_error` or `refused`. An account whose password
+    was set by accepting an invitation must sign in again here to link: give `password`, and
+    `mfaCode` when the account has a second factor. Each refusal here carries
+    `extensions.code`: SSO_LINK_SESSION_REQUIRED (the identity token is invalid or expired, or
+    its sign-in ended: sign in with the password again), SSO_LINK_PASSWORD_REQUIRED (the
+    sign-in came through a provider), SSO_LINK_NOT_ALLOWED (the identity holds a system role),
+    SSO_LINK_NO_CONNECTION (no enabled, approved tenant connection serves the email domain),
+    SSO_LINK_ALREADY_LINKED, SSO_LINK_STEP_UP_REQUIRED (give the password), SSO_LINK_MFA_REQUIRED
+    (give the password and a code) or SSO_LINK_STEP_UP_FAILED (the password or code is not
+    correct). Rate limited per source address.
     """
     beginSsoLink(
         """The identity token from a password login."""
         identityToken: String!
         """Where the provider's answer sends the browser back to: this instance's own completion page."""
         returnTo: String!
+        """The account's password, checked again. Needed when the password was set by accepting an invitation; checked whenever it is given."""
+        password: String
+        """A code from the account's authenticator, or a recovery code. Needed with `password` when the account has a second factor."""
+        mfaCode: String
     ): SsoBegin!
     """
     Changes the signed-in user's own first and last name and returns the updated user. The

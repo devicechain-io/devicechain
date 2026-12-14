@@ -293,6 +293,7 @@ func (w *dmWorld) activeSince(profileToken string) time.Time {
 // reconcile client pointed at device-management's schema.
 type reconcileRig struct {
 	t       *testing.T
+	db      *gorm.DB
 	dm      *dmWorld
 	src     *schemaFactSource
 	rp      *ResolvedEventsProcessor
@@ -314,11 +315,11 @@ func newReconcileRig(t *testing.T, dm *dmWorld) *reconcileRig {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
 	singleConnection(t, db)
-	if err := db.AutoMigrate(&model.DetectRule{}, &model.ProfileActive{}, &model.DeviceRoster{},
+	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &model.DetectRule{}, &model.ProfileActive{}, &model.DeviceRoster{},
 		&model.DeviceAttribute{}, &model.DeviceAttributeDeletion{}, &model.DetectSnapshot{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	rig := &reconcileRig{t: t, dm: dm, derived: &captureWriter{}}
+	rig := &reconcileRig{t: t, db: db, dm: dm, derived: &captureWriter{}}
 	count := func(tx *gorm.DB) {
 		if tx.Error == nil && tx.RowsAffected > 0 && tx.Statement.Table != "detect_snapshots" {
 			rig.writes.Add(1)
@@ -346,6 +347,7 @@ func newReconcileRig(t *testing.T, dm *dmWorld) *reconcileRig {
 		procCtx:            context.Background(),
 		ruleUpdates:        make(chan ruleUpdate, 64),
 		armUpdates:         make(chan armUpdate, 256),
+		seriesDrops:        make(chan seriesDrop, 256),
 		attrUpdates:        make(chan attrUpdate, 256),
 		fenceUpdates:       make(chan fenceUpdate, 8),
 		factAbsent:         newAbsentSeen(),
@@ -380,6 +382,8 @@ func (r *reconcileRig) pump() {
 			r.rp.applyRuleUpdate(upd)
 		case au := <-r.rp.armUpdates:
 			r.rp.applyArmRecheck(au)
+		case sd := <-r.rp.seriesDrops:
+			r.rp.applySeriesDrop(sd)
 		case at := <-r.rp.attrUpdates:
 			r.rp.applyAttrRecheck(at)
 		default:
@@ -446,6 +450,8 @@ func (r *reconcileRig) sweep() {
 			r.rp.applyRuleUpdate(upd)
 		case au := <-r.rp.armUpdates:
 			r.rp.applyArmRecheck(au)
+		case sd := <-r.rp.seriesDrops:
+			r.rp.applySeriesDrop(sd)
 		case at := <-r.rp.attrUpdates:
 			r.rp.applyAttrRecheck(at)
 		case <-done:

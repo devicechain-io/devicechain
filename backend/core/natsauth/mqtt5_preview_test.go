@@ -25,7 +25,7 @@ import (
 
 const (
 	mqtt5TestInstance = "inst"
-	mqtt5TestSubject  = "$DC.inst.mqtt5q.events.acme.devices.dev.events"
+	mqtt5TestSubject  = "$DC.inst.mqtt5q.events.acme.pending"
 )
 
 func TestMQTT5OffKeepsSharedAPPStreamManagement(t *testing.T) {
@@ -42,6 +42,28 @@ func TestMQTT5OffKeepsSharedAPPStreamManagement(t *testing.T) {
 	cfg.Description = "updated during overlap"
 	_, err = js.UpdateStream(&cfg)
 	require.NoError(t, err, "a v1.12 shared login must still be able to update its APP stream")
+}
+
+func TestMQTT5PreviewAddsOnlyItsRuntimeAPPGrants(t *testing.T) {
+	users, err := ServiceUsers(mqtt5TestInstance)
+	require.NoError(t, err)
+	app := users[AppAccount]
+	responder := LoginUser(calloutArea)
+	handoff := LoginUser("event-sources")
+	stamped := MQTT5StampedAuthorizeSubject(mqtt5TestInstance)
+	capture := messaging.DeviceEventsSubject(mqtt5TestInstance, "acme", "sensor")
+	require.False(t, app[responder].subscribes(stamped))
+	require.False(t, app[handoff].publishes(capture))
+	_, err = AddMQTT5PreviewPermissions(mqtt5TestInstance, "1", users)
+	require.NoError(t, err)
+	require.True(t, app[responder].subscribes(stamped))
+	require.False(t, app[handoff].publishes(capture))
+	bridge, err := MQTT5HandoffAPPPermissions(mqtt5TestInstance, false)
+	require.NoError(t, err)
+	require.True(t, bridge.publishes(capture))
+	require.False(t, bridge.publishes(messaging.DeviceEventsSubject("another", "acme", "sensor")))
+	require.False(t, bridge.publishes(messaging.DeviceUplinkSubject(mqtt5TestInstance, "acme", "sensor")))
+	require.False(t, bridge.publishes(mqtt5TestSubject))
 }
 
 func TestMQTT5PreviewAccountBoundary(t *testing.T) {

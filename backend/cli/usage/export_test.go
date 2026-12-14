@@ -27,6 +27,7 @@ type fixture struct {
 	initial, final string
 	registryReads  int
 	days           map[string]string
+	admissions     map[string]string
 	fetched        []string
 	refuse         string
 	dimensions     bool
@@ -61,6 +62,12 @@ func (f *fixture) Query(_ context.Context, endpoint, query string, vars map[stri
 			return fmt.Errorf("forbidden")
 		}
 		return json.Unmarshal([]byte(f.days[tenant]), out)
+	case "ai", "connectors":
+		if vars["from"] != "2024-01-01" || vars["to"] != "2024-01-02" || vars["tenant"] != "alpha" {
+			return fmt.Errorf("unexpected admission variables: %v", vars)
+		}
+		f.fetched = append(f.fetched, endpoint)
+		return json.Unmarshal([]byte(f.admissions[endpoint]), out)
 	default:
 		return fmt.Errorf("unexpected endpoint %q", endpoint)
 	}
@@ -314,5 +321,107 @@ func exportFixture(t *testing.T, f *fixture, tenant, format, path string, out *b
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Export(context.Background(), f, "registry", "events", tenant, days, format, path, out, f.dimensions)
+	urls := Endpoints{Registry: "registry", Events: "events"}
+	if _, ok := f.admissions["ai"]; ok {
+		urls.AI = "ai"
+	}
+	if _, ok := f.admissions["connectors"]; ok {
+		urls.Connectors = "connectors"
+	}
+	return Export(context.Background(), f, urls, tenant, days, format, path, out, f.dimensions)
+}
+
+const (
+	receiptOne = `{"tenant":"alpha","day":"2024-01-01","count":0,"quality":"LOWER_BOUND"}`
+	receiptTwo = `{"tenant":"alpha","day":"2024-01-02","count":4294967298,"quality":"LOWER_BOUND"}`
+)
+
+func admissionFixture() *fixture {
+	roster := registry(activeAlpha)
+	return &fixture{
+		initial: roster, final: roster,
+		days: map[string]string{"alpha": report(secondDay, firstDay)},
+		admissions: map[string]string{
+			"ai":         `{"tenantInferenceUsage":[` + receiptTwo + "," + receiptOne + "]}",
+			"connectors": `{"tenantConnectorUsage":[` + strings.Replace(receiptOne, `"count":0`, `"count":7`, 1) + "," + strings.Replace(receiptTwo, "4294967298", "9", 1) + "]}",
+		},
+	}
+}
+
+func TestAdmissionExportJoinsByDay(t *testing.T) {
+	for format, want := range map[string]string{
+		"csv": strings.TrimSuffix(csvHeader, "\n") + ",aiAdmissions,aiQuality,connectorAdmissions,connectorQuality\n" +
+			"alpha,partner,2024-01-01,4294967297,2,1,0.5,true,0,LOWER_BOUND,7,LOWER_BOUND\n" +
+			"alpha,partner,2024-01-02,0,0,0,0,false,4294967298,LOWER_BOUND,9,LOWER_BOUND\n",
+		"json": `[{"tenant":"alpha","tier":"partner","day":"2024-01-01","eventsIngested":4294967297,"devicesActive":2,"devicesPeak":1,"devicesAvg":0.5,"complete":true,"aiAdmissions":0,"aiQuality":"LOWER_BOUND","connectorAdmissions":7,"connectorQuality":"LOWER_BOUND"},
+{"tenant":"alpha","tier":"partner","day":"2024-01-02","eventsIngested":0,"devicesActive":0,"devicesPeak":0,"devicesAvg":0,"complete":false,"aiAdmissions":4294967298,"aiQuality":"LOWER_BOUND","connectorAdmissions":9,"connectorQuality":"LOWER_BOUND"}]
+`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			f := admissionFixture()
+			var out bytes.Buffer
+			if err := exportFixture(t, f, "", format, "-", &out); err != nil || out.String() != want {
+				t.Fatalf("got %q, %v, want %q", out.String(), err, want)
+			}
+		})
+	}
+}
+
+func TestAdmissionExportRejectsInvalidCoverage(t *testing.T) {
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"missing day", receiptTwo + ",", "", "expected 2 admission days"},
+		{"extra day", receiptTwo, receiptTwo + "," + receiptOne, "expected 2 admission days"},
+		{"duplicate", receiptTwo, receiptOne, "expected one admission row for 2024-01-02"},
+		{"outside range", "2024-01-02", "2024-01-03", "expected one admission row for 2024-01-02"},
+		{"wrong tenant", "alpha", "beta", "unexpected tenant"},
+		{"missing count", `"count":0,`, "", "invalid admission count"},
+		{"null count", `"count":0`, `"count":null`, "invalid admission count"},
+		{"negative count", "4294967298", "-1", "invalid admission count"},
+		{"fraction", "4294967298", "1.5", "cannot unmarshal"},
+		{"missing quality", `,"quality":"LOWER_BOUND"`, "", "expected LOWER_BOUND"},
+		{"wrong quality", "LOWER_BOUND", "COMPLETE", "expected LOWER_BOUND"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := admissionFixture()
+			f.admissions["ai"] = strings.Replace(f.admissions["ai"], tc.old, tc.replacement, 1)
+			assertNoExport(t, f, "", `tenant "alpha"`, "AI admissions", tc.want)
+		})
+	}
+	f := admissionFixture()
+	f.admissions["connectors"] = `{"tenantConnectorUsage":null}`
+	assertNoExport(t, f, "", "connector admissions", "expected 2 admission days")
+}
+
+func TestAdmissionExportRechecksPurgeAfterCollection(t *testing.T) {
+	f := admissionFixture()
+	f.final = registry(strings.Replace(activeAlpha, "active", "purging", 1))
+	assertNoExport(t, f, "", "purging")
+	if !slices.Equal(f.fetched, []string{"alpha", "ai", "connectors"}) || f.registryReads != 2 {
+		t.Fatalf("fetched %v, registry reads %d", f.fetched, f.registryReads)
+	}
+}
+
+// The admission columns were published before the dimensions existed, so a
+// request for both keeps them where they were and appends the dimensions after.
+func TestExportWithAdmissionsAndDimensionsAppendsDimensionsLast(t *testing.T) {
+	first := strings.TrimSuffix(firstDay, "}") + `,"registeredDevices":3,"commandsAccepted":null}`
+	second := strings.TrimSuffix(secondDay, "}") + `,"registeredDevices":null,"commandsAccepted":0}`
+	for format, want := range map[string]string{
+		"csv": strings.TrimSuffix(csvHeader, "\n") + ",aiAdmissions,aiQuality,connectorAdmissions,connectorQuality,registeredDevices,commandsAccepted\n" +
+			"alpha,partner,2024-01-01,4294967297,2,1,0.5,true,0,LOWER_BOUND,7,LOWER_BOUND,3,\n" +
+			"alpha,partner,2024-01-02,0,0,0,0,false,4294967298,LOWER_BOUND,9,LOWER_BOUND,,0\n",
+		"json": `[{"tenant":"alpha","tier":"partner","day":"2024-01-01","eventsIngested":4294967297,"devicesActive":2,"devicesPeak":1,"devicesAvg":0.5,"complete":true,"aiAdmissions":0,"aiQuality":"LOWER_BOUND","connectorAdmissions":7,"connectorQuality":"LOWER_BOUND","registeredDevices":3,"commandsAccepted":null},
+{"tenant":"alpha","tier":"partner","day":"2024-01-02","eventsIngested":0,"devicesActive":0,"devicesPeak":0,"devicesAvg":0,"complete":false,"aiAdmissions":4294967298,"aiQuality":"LOWER_BOUND","connectorAdmissions":9,"connectorQuality":"LOWER_BOUND","registeredDevices":null,"commandsAccepted":0}]
+`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			f := admissionFixture()
+			f.dimensions = true
+			f.days["alpha"] = report(second, first)
+			var out bytes.Buffer
+			if err := exportFixture(t, f, "", format, "-", &out); err != nil || out.String() != want {
+				t.Fatalf("got %q, %v, want %q", out.String(), err, want)
+			}
+		})
+	}
 }

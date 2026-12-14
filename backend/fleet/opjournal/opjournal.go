@@ -13,7 +13,7 @@
 // Lock order, shared with every writer of the provider tables: cluster, then instance, then
 // operation, then the append. Each write here locks the instance row FOR UPDATE first.
 //
-// Unserved: nothing here is part of a covered interface, and nothing calls it yet.
+// Unserved: nothing here is part of a covered interface.
 package opjournal
 
 import (
@@ -66,7 +66,7 @@ func legal(from, to State) bool {
 	return false
 }
 
-// Actions an operation may name. They are the provider executor's InstanceOperation actions.
+// Journal actions match the database constraint. Only a subset translates to InstanceOperation.
 var actions = map[string]bool{"Bootstrap": true, "Upgrade": true, "AreaChange": true, "Restore": true, "Teardown": true}
 
 // Actor is a signed-in person: the issuer and subject of their identity token, the identity's
@@ -157,7 +157,7 @@ func (s *Store) Request(ctx context.Context, in NewOperation) (Operation, error)
 	if in.Project == "" || in.Instance == "" || !actions[in.Action] || !in.Requester.person() || in.RequestID == "" {
 		return Operation{}, fmt.Errorf("%w: a request needs a project, an instance, a known action, a person and a request id", ErrInvalid)
 	}
-	canonical, digest, err := canonicalObject(in.Request)
+	canonical, digest, err := CanonicalRequest(in.Request)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -435,11 +435,16 @@ func appendEvent(tx *gorm.DB, instance, operation string, to State, detail strin
 		requestID, at).Error
 }
 
-// canonicalObject returns the canonical bytes and ledger digest of a JSON object.
-func canonicalObject(raw json.RawMessage) (json.RawMessage, string, error) {
+// CanonicalRequest returns the exact bytes and approval digest used by Store.Request.
+func CanonicalRequest(raw json.RawMessage) (json.RawMessage, string, error) {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 		return nil, "", fmt.Errorf("%w: the request must be a JSON object", ErrInvalid)
+	}
+	// Canonical form collapses a repeated key to its last value, so a request approved from
+	// the stored bytes would differ from the one a reader of the submitted bytes saw.
+	if err := rejectDuplicateKeys(raw); err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	canonical, err := ledger.Canonical(json.RawMessage(raw))
 	if err != nil {
@@ -507,4 +512,47 @@ func utc(t *time.Time) *time.Time {
 func isUniqueViolation(err error, constraint string) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == constraint
+}
+
+// rejectDuplicateKeys fails when any JSON object in raw repeats a key.
+func rejectDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				if seen[key] {
+					return fmt.Errorf("the request repeats the key %q", key)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return walk()
 }

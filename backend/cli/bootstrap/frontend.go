@@ -120,8 +120,9 @@ func applyIngressControllerChoice(st *State, inst *dcv1beta1.Instance, opts Upgr
 // recordIngressController writes the choice onto the declaration, or removes it when empty.
 // A compare-and-swap, like every declaration write -- one that an operator status write does
 // not lose (updateInstanceMetadata).
-func recordIngressController(ctx context.Context, dyn dynamic.Interface, instance, value string) error {
-	return updateInstanceMetadata(ctx, dyn, instance, "the front-end choice", func(inst *dcv1beta1.Instance) (bool, error) {
+func recordIngressController(ctx context.Context, dyn dynamic.Interface, instance, value string,
+	confirm func(context.Context) error) error {
+	return updateInstanceMetadata(ctx, dyn, instance, "the front-end choice", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
 		if value == "" {
 			if _, had := inst.Annotations[AnnotationIngressController]; !had {
 				return false, nil

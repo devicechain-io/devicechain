@@ -25,6 +25,7 @@ import (
 type fenceSessionCase struct {
 	typed  *fake.Clientset
 	opened []*dcv1beta1.Instance
+	claims []*Claim
 	ran    bool
 }
 
@@ -42,7 +43,8 @@ func (c *fenceSessionCase) run(t *testing.T, write bool, declared ...string) err
 	s := fenceSession{
 		dyn: declarationClient(objs...), typed: c.typed, kubeContext: testKubeContext,
 		namespace: func() (string, error) { return testClaimNS, nil },
-		openLedger: func(_ context.Context, inst *dcv1beta1.Instance, fn func(*rolloutfence.Ledger) error) error {
+		openLedger: func(_ context.Context, inst *dcv1beta1.Instance, claim *Claim, fn func(*rolloutfence.Ledger) error) error {
+			c.claims = append(c.claims, claim)
 			if inst == nil {
 				t.Fatal("the fence ledger was opened for an instance that is not declared")
 			}

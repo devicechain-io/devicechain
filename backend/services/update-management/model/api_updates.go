@@ -539,15 +539,41 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 
 	var view *UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
+			return err
+		}
+		available, err := lockAvailableArtifact(tx, artifact.ID)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return refuse(CodeArtifactNotAvailable, "artifact %q is no longer available", artifact.Token)
+		}
 		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts)
 		view = v
 		return err
 	})
 	if err != nil {
+		// PostgreSQL aborts the transaction on a unique violation. Only the
+		// tenant/device/component index proves another assignment won.
+		if currentAssignmentConflict(err) {
+			return nil, refuse(CodeUpdateInProgress, "device %q was assigned an update at the same moment", deviceToken)
+		}
 		return nil, err
 	}
 	api.publishCurrentAssignment(ctx, view)
 	return view, nil
+}
+
+// lockAvailableArtifact rechecks the preflight read and holds the row through
+// commit. PostgreSQL lets dispatchers share the lock but retirement must wait.
+func lockAvailableArtifact(tx *gorm.DB, id uint) (bool, error) {
+	var found []Artifact
+	if tx.Dialector.Name() == "postgres" {
+		tx = tx.Clauses(clause.Locking{Strength: clause.LockingStrengthShare})
+	}
+	res := tx.Select("id").Where("id = ? AND state = ?", id, StateAvailable).Find(&found)
+	return len(found) == 1, res.Error
 }
 
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
@@ -574,6 +600,11 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	}
 	if len(current) == 1 {
 		cur := current[0]
+		// At READ COMMITTED this row may have appeared after the history read.
+		// The supersede CAS protects only against changes after this read.
+		if inc := cur.DeviceIncarnation; inc.Valid && inc.Int64 > 0 && uint64(inc.Int64) > facts.Incarnation {
+			return nil, refuse(CodeDeviceReplaced, "device %q was replaced after it was looked up", deviceToken)
+		}
 		var at []UpdateAttempt
 		if err := tx.Where("assignment_id = ?", cur.ID).Limit(1).Find(&at).Error; err != nil {
 			return nil, err
@@ -642,13 +673,6 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 		asg.SignatureId = sql.NullInt64{Int64: int64(pin.Signature.ID), Valid: true}
 	}
 	if err := tx.Create(&asg).Error; err != nil {
-		// The partial unique index admits one current row per device and component, so a
-		// concurrent assign that got in first surfaces here as a constraint error.
-		var again []UpdateAssignment
-		if q := tx.Where("device_token = ? AND component = ? AND superseded_at IS NULL", deviceToken, artifact.Component).
-			Limit(1).Find(&again); q.Error == nil && len(again) == 1 {
-			return nil, refuse(CodeUpdateInProgress, "device %q was assigned an update at the same moment", deviceToken)
-		}
 		return nil, err
 	}
 	att := UpdateAttempt{
@@ -693,7 +717,7 @@ func (api *Api) pinSignature(tx *gorm.DB, artifact *Artifact) (*SignaturePin, er
 
 // saveAttempt writes the columns a reducer step decided, only if nobody changed the row since it
 // was read. It reports whether it won; a loser re-reads and tries again.
-func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Attempt) (bool, error) {
+func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Attempt, guards ...clause.Expression) (bool, error) {
 	if api.beforeSave != nil {
 		api.beforeSave(row)
 	}
@@ -703,7 +727,7 @@ func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Att
 	}
 	cols["version"] = row.Version + 1
 	cols["updated_at"] = api.now()
-	res := api.RDB.DB(ctx).Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).
+	res := api.RDB.DB(ctx).Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).Clauses(guards...).
 		Where("id = ? AND version = ?", row.ID, row.Version).Updates(cols)
 	if res.Error != nil {
 		return false, res.Error
@@ -879,6 +903,12 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return
 	}
+	// Shared by the post-commit path and every sync answer. Cancellation
+	// stays available while new effects and grants are fenced.
+	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
+		api.Undelivered.Add(1)
+		return
+	}
 	api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
 }
 
@@ -990,9 +1020,10 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 	}
 	// Whatever the device says it runs is recorded first, whether or not there is an attempt to reconcile:
 	// the installed version is an observation in its own right.
+	observed := api.observedAt(ctx)
 	if rep.Running != nil && rep.Running.Version != "" {
 		if err := api.recordInstalled(ctx, deviceToken, facts.Incarnation, rep.Component, rep.Running.Version, rep.Running.Digest,
-			api.observedAt(ctx), InstalledSourceInventory); err != nil {
+			observed, InstalledSourceInventory); err != nil {
 			return "", err
 		}
 	}
@@ -1016,15 +1047,36 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 		if verdict != ota.VerdictApplied {
 			return verdict, nil
 		}
-		won, err := api.saveAttempt(ctx, *row, next)
+		// Require this observation to still be current at the attempt write. The upsert may have
+		// lost to newer inventory, or another replica may have overtaken it since. A redelivery
+		// of the winning observation can still finish an interrupted reconciliation.
+		evidence := api.inventoryStillCurrent(ctx, deviceToken, facts.Incarnation, rep.Component, *rep.Running, observed)
+		won, err := api.saveAttempt(WithObservedAt(ctx, observed), *row, next, gorm.Expr("EXISTS (?)", evidence))
 		if err != nil {
 			return "", err
 		}
 		if won {
 			return ota.VerdictApplied, nil
 		}
+		// Retry a lost attempt version, but never retry superseded evidence.
+		var matches int64
+		if err := evidence.Count(&matches).Error; err != nil {
+			return "", err
+		}
+		if matches == 0 {
+			return ota.VerdictUnconfirmed, nil
+		}
 	}
 	return "", errors.New("update attempt changed too often to reconcile an inventory")
+}
+
+// inventoryStillCurrent selects the installed-version row only while it still holds exactly this
+// inventory observation: the same broker time, source, version and digest. A newer observation that
+// overtook it, or one that lost the upsert in the first place, selects nothing.
+func (api *Api) inventoryStillCurrent(ctx context.Context, deviceToken string, incarnation uint64, component string, running ota.Running, observed time.Time) *gorm.DB {
+	return api.RDB.DB(ctx).Model(&DeviceInstalledComponent{}).Select("id").
+		Where("device_token = ? AND device_incarnation = ? AND component = ?", deviceToken, incarnation, component).
+		Where("observed_at = ? AND source = ? AND version = ? AND digest = ?", observed, InstalledSourceInventory, running.Version, running.Digest)
 }
 
 // CurrentUpdates returns the device's current assignments whose attempt is still live, for a sync
@@ -1161,6 +1213,9 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 	if ttl <= 0 || ttl > MaxCapabilityTTL {
 		ttl = MaxCapabilityTTL
 	}
+	if err := api.admitUpdate(ctx, deviceToken, assignmentToken); err != nil {
+		return nil, err
+	}
 	exp := api.now().Add(ttl).Truncate(time.Second)
 	capability, err := api.MintCapability(ctx, Capability{Tenant: tenant, DeviceToken: deviceToken,
 		AssignmentID: asg.Token, Digest: row.TargetDigest, ArtifactTok: artifact.Token, Expires: exp})
@@ -1182,6 +1237,9 @@ func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken s
 		// A grant that cannot be framed would be rejected by the device however often it is
 		// retried; the device asks again and gets the same refusal, which is counted.
 		return fmt.Errorf("framing a download grant: %w", err)
+	}
+	if err := api.admitUpdate(ctx, deviceToken, assignmentToken); err != nil {
+		return err
 	}
 	return api.Desired.PublishDesired(ctx, deviceToken, body)
 }
@@ -1246,6 +1304,9 @@ func (api *Api) ResolveDownload(ctx context.Context, c *Capability) (*DownloadTa
 	}
 	if artifact.State != StateAvailable || !artifact.BlobRef.Valid {
 		return nil, ErrDownloadGone
+	}
+	if err := api.admitUpdate(ctx, c.DeviceToken, c.AssignmentID); err != nil {
+		return nil, err
 	}
 	return &DownloadTarget{Artifact: *artifact, Ref: artifact.BlobRef.String}, nil
 }

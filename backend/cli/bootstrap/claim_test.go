@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -837,6 +838,109 @@ func TestConfirmHeldRefusesALeaseUnrenewedForItsDuration(t *testing.T) {
 	}
 }
 
+// A wall clock that stepped forward (or a machine that slept) makes the Lease this run wrote look
+// old while nobody has touched it. That is settled by renewing it, not by declaring loss for good:
+// the confirmation passes and the Lease carries a fresh renewTime. A reclaimed Lease still fails.
+func TestConfirmHeldSettlesAnOldRenewTimeByRenewingNotByDeclaringLoss(t *testing.T) {
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, c)
+	l, err := getLease(t, cs, testClaimNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := metav1.NewMicroTime(time.Now().Add(-3 * claimLeaseDuration))
+	l.Spec.RenewTime = &old
+	if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), l, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ConfirmHeld(t.Context()); err != nil {
+		t.Fatalf("an untouched Lease with an old renewTime was declared lost: %v", err)
+	}
+	after, err := getLease(t, cs, testClaimNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(after.Spec.RenewTime.Time) > claimLeaseDuration {
+		t.Fatal("the confirmation did not renew the Lease it suspected")
+	}
+	if c.Lost() {
+		t.Fatal("the run was latched lost over a stepped clock")
+	}
+}
+
+func TestConfirmHeldRejectsASuccessorsFreshRenewalAfterConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const holder = "original-operator"
+		now := time.Now()
+		lease := heldLease(testClaimNS, holder, "prod", now.Add(-2*claimLeaseDuration), "1")
+		cs := fake.NewClientset(lease)
+		claim := &Claim{client: cs, ns: testClaimNS, holder: holder, lastHeld: now}
+		leases := coordinationv1.SchemeGroupVersion.WithResource("leases")
+		updates := 0
+		cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			updates++
+			successor := heldLease(testClaimNS, "successor", "prod", now, "2")
+			if err := cs.Tracker().Update(leases, successor, testClaimNS); err != nil {
+				t.Fatal(err)
+			}
+			return true, nil, apierrors.NewConflict(leases.GroupResource(), claimLeaseName, errors.New("holder changed"))
+		})
+
+		if err := claim.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) || updates != 1 {
+			t.Fatalf("confirmation returned %v after %d renewal attempts; want ErrClaimLost after one conflict", err, updates)
+		}
+		// Restore a Lease that would pass an uncached confirmation.
+		if err := cs.Tracker().Update(leases, heldLease(testClaimNS, holder, "prod", now, "3"), testClaimNS); err != nil {
+			t.Fatal(err)
+		}
+		cs.ClearActions()
+		if err := claim.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) || !claim.Lost() || len(cs.Actions()) != 0 {
+			t.Fatalf("confirmation returned %v after restoring the Lease, with %d API calls; want latched loss",
+				err, len(cs.Actions()))
+		}
+	})
+}
+
+// The wall-clock suspicion starts at one lease duration: a renewTime three-quarters of it old is
+// left alone, one a quarter past it is renewed. Mutant: a doubled window leaves the second old.
+func TestConfirmHeldWallClockWindowIsOneLeaseDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		renewed bool
+	}{{"inside the window", claimLeaseDuration * 3 / 4, false}, {"past the window", claimLeaseDuration * 5 / 4, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := fake.NewClientset()
+			c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			releaseOnCleanup(t, c)
+			l, err := getLease(t, cs, testClaimNS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := metav1.NewMicroTime(time.Now().Add(-tc.age))
+			l.Spec.RenewTime = &at
+			if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.ConfirmHeld(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after, _ := getLease(t, cs, testClaimNS)
+			renewed := time.Since(after.Spec.RenewTime.Time) < claimLeaseDuration/4
+			if renewed != tc.renewed {
+				t.Fatalf("renewed=%v, want %v", renewed, tc.renewed)
+			}
+		})
+	}
+}
+
 // A Conflict on the delete while this run is still the holder (something else wrote the Lease,
 // an annotation say) is retried, not taken for a reclaim; one that never clears is an error.
 func TestReleaseCheckedRetriesAConflictWhileStillTheHolder(t *testing.T) {
@@ -920,7 +1024,7 @@ func TestReclaimRefusesWhenThereIsNothingToReclaim(t *testing.T) {
 	cs := fake.NewClientset()
 	sleep, calls := reclaimWindow(nil)
 
-	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 	if err == nil {
 		t.Fatalf("reclaiming an unclaimed cluster produced a claim: %+v", c)
 	}
@@ -966,7 +1070,7 @@ func TestReclaimRefusesALiveHolder(t *testing.T) {
 		}
 	})
 
-	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+	c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 	if err == nil {
 		t.Fatalf("a live holder's lock was stolen: %+v", c)
 	}
@@ -1026,7 +1130,7 @@ func TestReclaimTakesAnAbandonedLock(t *testing.T) {
 			cs := fake.NewClientset(l)
 			sleep, calls := reclaimWindow(nil)
 
-			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 			if err != nil {
 				t.Fatalf("an untouched lock could not be reclaimed: %v", err)
 			}
@@ -1104,7 +1208,7 @@ func TestReclaimTreatsAConflictAsThePreviousHolderBeingAlive(t *testing.T) {
 		})
 		sleep, _ := reclaimWindow(nil)
 
-		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 		if err == nil {
 			t.Fatalf("a steal the API server refused was reported as a success: %+v", c)
 		}
@@ -1136,7 +1240,7 @@ func TestReclaimTreatsAConflictAsThePreviousHolderBeingAlive(t *testing.T) {
 		broken.Store(true)
 		sleep, _ := reclaimWindow(nil)
 
-		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, sleep)
+		c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmedLease(t, cs), sleep)
 		if err == nil {
 			t.Fatalf("a failed steal was reported as a success: %+v", c)
 		}
@@ -1159,7 +1263,7 @@ func TestAnInterruptedReclaimLeavesTheHolderAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if c, err := Reclaim(ctx, cs, testClaimNS, testKubeContext); err == nil {
+	if c, err := Reclaim(ctx, cs, testClaimNS, testKubeContext, confirmedLease(t, cs)); err == nil {
 		t.Fatalf("a reclaim that never completed its window took the lock anyway: %+v", c)
 	}
 	cur, err := getLease(t, cs, testClaimNS)
@@ -1281,4 +1385,86 @@ func TestThePipelineFenceStopsBeforeTheNextStep(t *testing.T) {
 			t.Errorf("the pipeline ran %v", *ran)
 		}
 	})
+}
+
+// A reclaim that lands between the suspicion renewal's read and its update makes the update a
+// Conflict, which renewOnce tolerates while the monotonic clock is fresh: the confirmation must
+// not take that for proof. Mutant: dropping the read-back after renewOnce.
+func TestConfirmHeldNeedsAnAcknowledgedRenewalWhenTheClockIsSuspect(t *testing.T) {
+	cs := fake.NewClientset()
+	c, err := AcquireClaim(t.Context(), cs, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, c)
+	l, err := getLease(t, cs, testClaimNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := metav1.NewMicroTime(time.Now().Add(-3 * claimLeaseDuration))
+	l.Spec.RenewTime = &old
+	if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), l, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	gvr := coordinationv1.SchemeGroupVersion.WithResource("leases")
+	cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		cur, _ := cs.Tracker().Get(gvr, testClaimNS, claimLeaseName)
+		stolen := cur.(*coordinationv1.Lease).DeepCopy()
+		other := "another-operator"
+		stolen.Spec.HolderIdentity = &other
+		_ = cs.Tracker().Update(gvr, stolen, testClaimNS)
+		return true, nil, apierrors.NewConflict(gvr.GroupResource(), claimLeaseName, errors.New("changed"))
+	})
+	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("err %v; want ErrClaimLost", err)
+	}
+}
+
+// confirmedLease is the Lease as the operator would be shown it before typing its holder
+// back: nil when there is none.
+func confirmedLease(t *testing.T, cs *fake.Clientset) *coordinationv1.Lease {
+	t.Helper()
+	l, err := cs.CoordinationV1().Leases(testClaimNS).Get(t.Context(), claimLeaseName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// 🔴 THE RECLAIM TAKES ONLY THE HOLDER THE OPERATOR CONFIRMED. One that released the lock,
+// with somebody else taking it before the window was watched, is refused however abandoned
+// the new holder then looks: nobody confirmed that one was gone.
+func TestReclaimRefusesAHolderNobodyConfirmed(t *testing.T) {
+	const theirs = "colleague@another-laptop/2222/eeff0011"
+	const next = "someone-else@third-laptop/3333/aabbccdd"
+	for _, change := range []string{"holder", "lease"} {
+		t.Run(change, func(t *testing.T) {
+			l := heldLease(testClaimNS, theirs, "prod", time.Now().Add(-3*time.Hour), "100")
+			l.UID = "first-lease"
+			cs := fake.NewClientset(l)
+			confirmed := confirmedLease(t, cs)
+			now := l.DeepCopy()
+			if change == "holder" {
+				h := next
+				now.Spec.HolderIdentity = &h
+			} else {
+				now.UID = "second-lease"
+			}
+			if _, err := cs.CoordinationV1().Leases(testClaimNS).Update(t.Context(), now, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			sleep, _ := reclaimWindow(nil)
+			c, err := reclaim(t.Context(), cs, testClaimNS, testKubeContext, confirmed, sleep)
+			if err == nil || !strings.Contains(err.Error(), "changed hands") {
+				t.Fatalf("reclaim of an unconfirmed holder = %+v, %v", c, err)
+			}
+			cur, err := getLease(t, cs, testClaimNS)
+			if err != nil || cur.UID != now.UID || ptrString(cur.Spec.HolderIdentity) != ptrString(now.Spec.HolderIdentity) {
+				t.Fatalf("the refused reclaim changed the lock: %+v, %v", cur, err)
+			}
+		})
+	}
 }

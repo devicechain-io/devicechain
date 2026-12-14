@@ -339,9 +339,24 @@ func TestRejectDuplicateKeysAtEveryDepth(t *testing.T) {
 	for _, bad := range []string{
 		`{"a":1,"a":2}`, `{"a":1,"A":2}`, `{"x":{"a":1,"a":2}}`, `{"x":[{"a":1,"a":2}]}`,
 		`{"x":{"y":{}},"x":1}`, `{"x":[1,2],"x":1}`, `{`,
+		// encoding/json matches field names by Unicode case folding, in which U+017F (long s)
+		// is s and U+212A (Kelvin sign) is k: these name one field twice.
+		"{\"subject\":1,\"\u017fubject\":2}", "{\"manifest\":1,\"manife\u017ft\":2}", "{\"k\":1,\"\u212a\":2}",
 	} {
 		require.Error(t, rejectDuplicateKeys([]byte(bad)), bad)
 	}
+}
+
+func TestParseStatementRejectsUnicodeDuplicatePredicateKeys(t *testing.T) {
+	approval := statement([]byte("m"), testRelease, testCommit)
+	predicate := approval["predicate"].(map[string]any)
+	_, err := parseStatement(encode(t, approval))
+	require.NoError(t, err)
+
+	predicate["manifeſt"] = "sha256:" + hexOf([]byte("other manifest"))
+	_, err = parseStatement(encode(t, approval))
+	require.ErrorIs(t, err, ErrRefused)
+	require.ErrorContains(t, err, `duplicate key "manifeſt"`)
 }
 
 // The DSSE layer refuses a statement with trailing data before this parser sees it today; the

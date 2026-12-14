@@ -4,6 +4,8 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -228,5 +230,59 @@ func TestSafetyPlansRejectAmbiguousTargetsAndInvalidBounds(t *testing.T) {
 		req.FailureRate = &f
 		_, err := e.api.CreateRollout(ctx, req)
 		require.Error(t, err)
+	}
+}
+
+// A target naming another tenant's assignment, as a forged or corrupted row would, must not let that
+// tenant's attempt promote this rollout's cohort or count toward its failure rate. The tenant scope
+// covers the target table; only the join's own tenant predicate covers the attempt table.
+func TestRolloutSafetyIgnoresForeignAttempts(t *testing.T) {
+	for _, state := range []ota.State{ota.StateUpdated, ota.StateFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			e := newRolloutEnv(t, 1)
+			e.api.RolloutSafety = true
+			ctx, other := tenantCtx("acme"), tenantCtx("globex")
+			_, err := e.api.CreateRollout(ctx, RolloutCreateRequest{Token: "guarded", ArtifactToken: "fw-2", GroupToken: "fleet",
+				MaxInFlight: 1, Cohorts: []RolloutCohort{{Name: "canary", DeviceTokens: []string{"dev-0"}, ManualPromotion: true},
+					{Name: "all", Percentage: 100}},
+				FailureRate: &RolloutFailureRate{Percentage: 50, WindowSeconds: 600, MinimumSamples: 1}})
+			require.NoError(t, err)
+			var r UpdateRollout
+			require.NoError(t, e.api.RDB.DB(ctx).Where("token = ?", "guarded").First(&r).Error)
+			require.NoError(t, e.api.RDB.DB(ctx).Where("rollout_id = ?", r.ID).Delete(&UpdateRolloutTarget{}).Error)
+
+			seed := func(ctx context.Context, token string) int64 {
+				asg := UpdateAssignment{Token: token, DeviceToken: "dev-0", Component: "firmware", ArtifactId: 1}
+				require.NoError(t, e.api.RDB.DB(ctx).Create(&asg).Error)
+				require.NoError(t, e.api.RDB.DB(ctx).Create(&UpdateAttempt{Token: token + "-attempt", AssignmentId: asg.ID,
+					DeviceToken: "dev-0", Component: "firmware", State: string(state)}).Error)
+				require.NoError(t, e.api.RDB.DB(ctx).Model(&UpdateAttempt{}).Where("assignment_id = ?", asg.ID).
+					Update("updated_at", e.clock).Error)
+				return int64(asg.ID)
+			}
+			target := UpdateRolloutTarget{RolloutId: r.ID, DeviceToken: "dev-0", Status: TargetDispatched,
+				AssignmentId: sql.NullInt64{Int64: seed(other, "foreign"), Valid: true}, Cohort: r.CurrentCohort}
+			require.NoError(t, e.api.RDB.DB(ctx).Create(&target).Error)
+
+			p, err := cohortProgress(e.api.RDB.DB(ctx), &r)
+			require.NoError(t, err)
+			require.Equal(t, RolloutProgress{Total: 1, InFlight: 1}, p, "a foreign attempt is no outcome of this cohort")
+			halted, err := e.api.rateHalt(e.api.RDB.DB(ctx), &r)
+			require.NoError(t, err)
+			require.False(t, halted, "a foreign attempt is no sample of this rollout")
+
+			// Control: the same target naming this tenant's own attempt is counted by both.
+			require.NoError(t, e.api.RDB.DB(ctx).Model(&target).Update("assignment_id", seed(ctx, "own")).Error)
+			p, err = cohortProgress(e.api.RDB.DB(ctx), &r)
+			require.NoError(t, err)
+			want := RolloutProgress{Total: 1, Succeeded: 1}
+			if state == ota.StateFailed {
+				want = RolloutProgress{Total: 1, Failed: 1}
+			}
+			require.Equal(t, want, p)
+			halted, err = e.api.rateHalt(e.api.RDB.DB(ctx), &r)
+			require.NoError(t, err)
+			require.Equal(t, state == ota.StateFailed, halted)
+		})
 	}
 }

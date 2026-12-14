@@ -9,7 +9,7 @@ import (
 )
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
-	ID: "20270201120000",
+	ID: "20270310120000",
 	Migrate: func(db *gorm.DB) error {
 		for _, ddl := range usageInventoryDDL {
 			if err := db.Exec(ddl).Error; err != nil {

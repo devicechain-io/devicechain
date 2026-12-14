@@ -8,12 +8,14 @@ title: dcctl 命令参考
 列出所有 `dcctl` 命令及其标志和默认值。本页由二进制文件中的命令定义自动生成，因此不会落后于实现；在终端中运行 `dcctl <命令> --help` 可看到相同的文本。
 
 :::note
-下面的命令和标志参考为自动生成，仅提供英文版本。
+部分说明和标志帮助以英文显示。
 :::
 
 ## dcctl {#dcctl}
 
 DeviceChain CLI.
+
+请在脚本中匹配 HTTP 状态码或 GraphQL 错误码。`dcctl` 会用固定描述替换服务器提供的错误文本。GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。
 
 ```
 dcctl [command]
@@ -678,11 +680,11 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device configuration bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - 预览。创建设备批量变更
 * [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device configuration bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - 预览。规划设备批量变更
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
@@ -730,13 +732,13 @@ dcctl bulk-change abort TOKEN [flags]
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device configuration bulk change
+预览。创建设备批量变更
 
 ### Synopsis
 
-Preview. Create a device configuration bulk change.
+预览。创建设备批量变更。
 
-Use --kind config.set and --key with either --value and --type or --unset.
+使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -752,8 +754,8 @@ dcctl bulk-change create [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 预览。已声明的 SHARED 键（必填）。
+      --kind string                预览。变更类型：config.set 或 facets.set（必填）。
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -1035,13 +1037,13 @@ dcctl bulk-change pause TOKEN [flags]
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device configuration bulk change
+预览。规划设备批量变更
 
 ### Synopsis
 
-Preview. Plan a device configuration bulk change.
+预览。规划设备批量变更。
 
-Use --kind config.set and --key with either --value and --type or --unset.
+使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -1057,8 +1059,8 @@ dcctl bulk-change plan [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 预览。已声明的 SHARED 键（必填）。
+      --kind string                预览。变更类型：config.set 或 facets.set（必填）。
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -2206,7 +2208,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ### Options
 
@@ -2229,7 +2231,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2263,7 +2265,7 @@ Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ### Options
 
@@ -2280,17 +2282,17 @@ Preview: the executor is installed and verified but executes no operations in th
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - 批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
-Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. An approval cannot be edited or removed; unenroll and enroll again to start over.
+批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。
 
 ```
 dcctl executor releases allow [flags]
@@ -2319,7 +2321,7 @@ Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ```
 dcctl executor status [flags]
@@ -2347,7 +2349,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview。此版本会安装并验证执行器，暂不支持执行操作。
 
 ```
 dcctl executor unenroll [flags]
@@ -2726,6 +2728,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - 将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2929,6 +2932,33 @@ dcctl instances release <instance> [flags]
   -h, --help                  help for release
       --kube-context string   kube context of the cluster holding the declaration
       --yes                   skip the confirmation prompt
+```
+
+### SEE ALSO
+
+* [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+
+## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
+
+将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1
+
+### Synopsis
+
+启动或继续整个集群的 Instance 存储重写。
+
+当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。
+
+升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。
+
+```
+dcctl instances rewrite-storage [flags]
+```
+
+### Options
+
+```
+  -h, --help                  help for rewrite-storage
+      --kube-context string   要重写的集群的 kubeconfig 上下文（必填）
 ```
 
 ### SEE ALSO
@@ -5057,6 +5087,8 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -5099,8 +5131,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -5109,6 +5145,8 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+即使 MQTT 5 Preview 已关闭，`dcctl upgrade` 也会检查代理配置、Secret、Helm 历史记录和工作负载，以确认 Preview 状态。如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own
@@ -5286,28 +5324,21 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
+* [dcctl usage export](#dcctl-usage-export)	 - 以 CSV 或 JSON 格式导出租户的每日事件用量
 
 ## dcctl usage export {#dcctl-usage-export}
 
-Export daily tenant event usage as CSV or JSON
+以 CSV 或 JSON 格式导出租户的每日事件用量
 
 ### Synopsis
 
-Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
-tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly event rollups finalized.
-The event figures exclude events stored after their hour was finalized.
-Use --include-dimensions after upgrading all serving pods
-to append registeredDevices and commandsAccepted. A blank CSV field or JSON null means the
-source has no sealed figure for that day. The two dimensions have independent coverage.
+每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。因此，即使 `complete=true`，结果仍可能遗漏这些事件。
 
-An operator identity needs tenant:read on user-management and usage:read on event-management.
-Each export is published only after all selected tenants and days have been verified.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
-Export billing history before tenant purge. Purge erases usage and removes the tenant from
-the registry.
+使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。
+
+所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。
+
+运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。清除会删除用量数据，并从注册表中移除该租户。
 
 ```
 dcctl usage export [flags]
@@ -5323,13 +5354,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string        output format (csv or json) (default "csv")
-      --from string          first day, YYYY-MM-DD UTC (required)
-  -h, --help                 help for export
-      --include-dimensions   append registered devices and commands accepted
-  -o, --output string        output file path, or - for stdout (default "-")
-      --tenant string        exact tenant token (omit to export all tenants)
-      --to string            last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）
+      --include-dimensions               追加已注册设备数和已接受命令数
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands
@@ -5359,8 +5391,7 @@ and the container image tag this binary deploys by default.
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
 
-The manifest: line of a released build shows the release artifact-list digest and the
-image count. An unstamped build reports none (not a release build).
+正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。未写入发行元数据的构建会显示 `none (not a release build)`。
 
 ```
 dcctl version [flags]

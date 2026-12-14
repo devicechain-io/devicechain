@@ -25,12 +25,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/deadletters"
 	"github.com/devicechain-io/dc-user-management/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/placement"
 	"github.com/devicechain-io/dc-user-management/purge"
 	"github.com/devicechain-io/dc-user-management/schema"
@@ -104,6 +106,13 @@ func runSubcommand(args []string, env breakGlassEnv) (handled bool, code int) {
 		return true, runBreakGlass(context.Background(), args[2:], env)
 	}
 	return false, 0
+}
+
+// Read the switch once so live decisions and role writes agree before serving.
+func configureDelegatedAlarmAck(manager *identity.Manager, service *admin.Service) {
+	enabled := os.Getenv(identity.DelegatedAlarmAckEnableEnv) == "true"
+	manager.SetDelegatedAlarmAck(enabled)
+	service.SetDelegatedAlarmAck(enabled)
 }
 
 // lifecycleCallbacks is the service's whole lifecycle wiring, as a function so a test can build
@@ -396,6 +405,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	AdminService = newAdminService(newIAMStore(), Configuration.TenantPurgeSettle(),
 		Configuration.TenantPurgeTokenHold(), DeadLetterStore, serviceAccountKey, secretStore, IdentityManager)
 	AdminService.SetAgentActuation(Configuration.AgentActuation.Enabled)
+	configureDelegatedAlarmAck(IdentityManager, AdminService)
 
 	// Map of providers injected into the graphql http context.
 	providers := dataPlaneProviders(AdminService, IdentityManager, SettingsService, BlobStore)
@@ -626,6 +636,12 @@ func registerAdminHandler() {
 	adminProviders := map[gqlcore.ContextKey]interface{}{
 		graphql.ContextAdminKey:    AdminService,
 		graphql.ContextAdminSsoKey: IdentityManager,
+	}
+	if Microservice.FunctionalArea != "" {
+		infra := Microservice.InstanceConfiguration.Infrastructure
+		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
+		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.New(client, IdentityManager.IssueReadinessEvidenceToken,
+			claimreadiness.InClusterInventory(Microservice.InstanceId), infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint())
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }

@@ -547,7 +547,11 @@ func TestAnInstallRefusesABadSnapshotClassBeforeAnyWrite(t *testing.T) {
 		if err != nil || gotDyn == nil || gotTyped == nil {
 			t.Errorf("class %q: an install with nothing to refuse got (%v, %v, %v)", class, gotDyn, gotTyped, err)
 		}
-		if looked := len(dyn.Actions()) > 0; looked != (class != "") {
+		looked := false
+		for _, action := range dyn.Actions() {
+			looked = looked || action.Matches("get", "volumesnapshotclasses")
+		}
+		if looked != (class != "") {
 			t.Errorf("class %q: the VolumeSnapshotClass was read: %v", class, looked)
 		}
 	}

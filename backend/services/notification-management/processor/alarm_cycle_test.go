@@ -10,6 +10,7 @@ import (
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-notification-management/model"
+	"github.com/stretchr/testify/require"
 )
 
 // cycleEvent builds one transition for alarm "a1" in the cycle that began at raised.
@@ -113,4 +114,36 @@ func TestASecondCycleOfTheSameAlarmEscalates(t *testing.T) {
 	if open, err = api.OpenNotificationStates(ctx); err != nil || len(open) != 0 {
 		t.Fatalf("cycle two acknowledged must leave no candidate; got %d (err %v)", len(open), err)
 	}
+}
+
+func TestStaleDeescalationCannotChangeNewCycleSeverity(t *testing.T) {
+	api, ctx := fencedApi(t), tenantScoped()
+	seedEscalatingPolicy(t, api, ctx)
+	n, smtp, _ := twoChannelNotifier(t, api)
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	second := first.Add(time.Hour)
+	clock := first
+	n.now = func() time.Time { return clock }
+
+	require.NoError(t, n.Notify(ctx, cycleEvent(dmcontract.AlarmEventRaised, first, first)))
+	require.NoError(t, n.Notify(ctx, cycleEvent(dmcontract.AlarmEventCleared, first, first.Add(2*time.Minute))))
+	clock = second
+	require.NoError(t, n.Notify(ctx, cycleEvent(dmcontract.AlarmEventRaised, second, second)))
+	require.Len(t, smtp.sent, 2)
+
+	down := cycleEvent(dmcontract.AlarmEventDeescalated, first, first.Add(time.Minute))
+	down.Severity = "MINOR"
+	require.NoError(t, n.Notify(ctx, down))
+	open, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	require.True(t, open[0].CycleRaisedAt.Valid && open[0].CycleRaisedAt.Time.Equal(second))
+	if open[0].Severity != "CRITICAL" {
+		t.Errorf("late de-escalation changed cycle two's severity to %s", open[0].Severity)
+	}
+
+	clock = second.Add(6 * time.Minute)
+	require.NoError(t, n.Escalate(ctx, open[0], enabledPolicies(t, api, ctx), clock, 5))
+	require.Equal(t, []string{"RAISED", "RAISED", "RENOTIFIED"}, smtp.types())
+	require.Equal(t, "CRITICAL", smtp.sent[2].Alarm.Severity)
 }

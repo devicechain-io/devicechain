@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -35,7 +36,12 @@ var testRootKey = []byte("0123456789abcdef0123456789abcdef")
 // token-uniqueness behavior runs against the real constraint, not a bare table.
 func newTestApi(t *testing.T) *Api {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	return newTestApiDSN(t, ":memory:")
+}
+
+func newTestApiDSN(t *testing.T, dsn string) *Api {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
@@ -116,6 +122,212 @@ func TestConnectorCrud(t *testing.T) {
 	found, err = api.ConnectorsByToken(ctx, []string{"pager"})
 	require.NoError(t, err)
 	assert.Len(t, found, 0)
+}
+
+func TestDeleteConnectorAfterConcurrentChange(t *testing.T) {
+	for _, change := range []string{"delete", "rename", "delete and reuse"} {
+		t.Run(change, func(t *testing.T) {
+			api := newTestApi(t)
+			ctx := core.WithTenant(context.Background(), "acme")
+			req := &ConnectorCreateRequest{Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig}
+			_, err := api.CreateConnector(ctx, req)
+			require.NoError(t, err)
+			_, err = api.CreateConnector(core.WithTenant(ctx, "other"), req)
+			require.NoError(t, err)
+
+			// Let a second writer commit after the first resolved the token.
+			fired := false
+			require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:change", func(tx *gorm.DB) {
+				if fired || tx.Statement.Table != "connectors" {
+					return
+				}
+				fired = true
+				if change == "rename" {
+					_, err := api.RenameConnector(ctx, "pager", "renamed")
+					require.NoError(t, err)
+					return
+				}
+				deleted, err := api.DeleteConnector(ctx, "pager")
+				require.NoError(t, err)
+				require.True(t, deleted)
+				if change == "delete and reuse" {
+					_, err := api.CreateConnector(ctx, req)
+					require.NoError(t, err)
+				}
+			}))
+			deleted, err := api.DeleteConnector(ctx, "pager")
+			require.True(t, fired)
+			require.False(t, deleted)
+			if change == "delete" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrConflict)
+			}
+		})
+	}
+}
+
+func TestDeleteConnectorRetriesRolledBackDeadlock(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+	_, err = api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+	require.NoError(t, err)
+	// A v1.16 delete can hold the versions while waiting for our parent.
+	// Abort after the parent DELETE so retrying only the failed statement cannot work.
+	attempts := 0
+	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:deadlock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connector_versions" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(&pgconn.PgError{Code: "40P01"})
+			}
+		}
+	}))
+	deleted, err := api.DeleteConnector(ctx, "pager")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.Equal(t, 2, attempts)
+	found, err := api.ConnectorsByToken(ctx, []string{"pager"})
+	require.NoError(t, err)
+	require.Empty(t, found)
+}
+
+func TestRenameConnectorRejectsSourceRenameAndReuse(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func() *ConnectorVersion {
+		t.Helper()
+		_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: "pager", Type: string(ConnectorTypeMQTT), Config: mqttConfig,
+		})
+		require.NoError(t, err)
+		v, err := api.PublishConnector(ctx, "pager", nil, nil, "author", nil)
+		require.NoError(t, err)
+		return v
+	}
+	a := create()
+	var b *ConnectorVersion
+	// Commit the competing rename and reuse after the original lookup.
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse_source", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "connectors" {
+			return
+		}
+		fired = true
+		_, err := api.RenameConnector(ctx, "pager", "archived")
+		require.NoError(t, err)
+		b = create()
+	}))
+
+	got, err := api.RenameConnector(ctx, "pager", "alerts")
+	require.NotNil(t, b)
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Nil(t, got)
+	for token, want := range map[string]*ConnectorVersion{"archived": a, "pager": b} {
+		v, err := api.LatestPublishedConnector(ctx, token)
+		require.NoError(t, err, token)
+		assert.Equal(t, want.ConnectorID, v.ConnectorID)
+		assert.Equal(t, want.ID, v.ID)
+	}
+}
+
+func TestRenameConnectorReturnsTheRowItUpdated(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func(token string) *Connector {
+		t.Helper()
+		c, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: token, Type: string(ConnectorTypeMQTT), Config: mqttConfig,
+		})
+		require.NoError(t, err)
+		return c
+	}
+	a, b := create("pager"), create("other")
+	// A second writer can take the destination as soon as the rename
+	// commits. Interleave it before any subsequent nontransactional lookup.
+	lookups := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:reuse_destination", func(tx *gorm.DB) {
+		if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx || tx.Statement.Table != "connectors" {
+			return
+		}
+		lookups++
+		if lookups == 2 {
+			require.NoError(t, api.RDB.DB(ctx).Model(a).Update("token", "archived").Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(b).Update("token", "alerts").Error)
+		}
+	}))
+
+	got, err := api.RenameConnector(ctx, "pager", "alerts")
+	require.NoError(t, err)
+	require.Positive(t, lookups, "the hook must observe the initial lookup")
+	require.Equal(t, a.ID, got.ID)
+	require.Equal(t, "alerts", got.Token)
+}
+
+func TestDeleteConnectorCannotSplitIdentityAcrossRenameAndReuse(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	create := func(secret string) *ConnectorVersion {
+		t.Helper()
+		_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
+			Token: "shared", Type: string(ConnectorTypeMQTT), Config: mqttConfig, Secret: &secret,
+		})
+		require.NoError(t, err)
+		v, err := api.PublishConnector(ctx, "shared", nil, nil, "author", nil)
+		require.NoError(t, err)
+		return v
+	}
+	a := create("first")
+	var b *ConnectorVersion
+	// Commit both changes after delete has read A, before its first write.
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "connectors" {
+			return
+		}
+		fired = true
+		_, err := api.RenameConnector(ctx, "shared", "renamed")
+		require.NoError(t, err)
+		b = create("second")
+	}))
+
+	deleted, err := api.DeleteConnector(ctx, "shared")
+	require.NotNil(t, b)
+	assert.False(t, deleted)
+	assert.ErrorIs(t, err, ErrConflict)
+	for token, want := range map[string]*ConnectorVersion{"renamed": a, "shared": b} {
+		got, err := api.LatestPublishedConnector(ctx, token)
+		if assert.NoError(t, err, token) {
+			assert.Equal(t, want.ID, got.ID)
+			assert.Equal(t, want.ConnectorID, got.ConnectorID)
+		}
+	}
+	assert.Equal(t, "first", secretValue(t, api, ctx, "renamed"))
+	assert.Equal(t, "second", secretValue(t, api, ctx, "shared"))
+}
+
+func TestDeleteConnectorRemovesVersionPublishedJustBeforeParentDelete(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	c, err := api.CreateConnector(ctx, &ConnectorCreateRequest{Token: "c", Type: string(ConnectorTypeMQTT), Config: mqttConfig})
+	require.NoError(t, err)
+	// Model the snapshot that becomes visible when a publisher releases the
+	// parent lock. Use the transaction's connection to avoid SQLite writer contention.
+	v := &ConnectorVersion{ConnectorID: c.ID, Version: 1, Type: c.Type, Config: c.Config}
+	require.NoError(t, api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:publish", func(tx *gorm.DB) {
+		if tx.Statement.Table == "connectors" {
+			require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Create(v).Error)
+		}
+	}))
+	deleted, err := api.DeleteConnector(ctx, c.Token)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	require.NotZero(t, v.ID)
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&ConnectorVersion{}).Where("connector_id = ?", c.ID).Count(&count).Error)
+	require.Zero(t, count, "a publish that won the parent lock must not leave an orphan")
 }
 
 // TestCreateConnectorRejectsUnknownType fails closed on a type outside the vocabulary.
@@ -249,28 +461,18 @@ func TestSecretSurvivesTokenRename(t *testing.T) {
 	assert.Equal(t, "keep", secretValue(t, api, ctx, "new"))
 }
 
-// failOnPutStore wraps a real store but forces Put to fail, to exercise the
-// create-rollback-on-seal-failure path without a live store outage.
-type failOnPutStore struct {
-	secrets.SecretStore
-}
-
-func (s failOnPutStore) Put(ctx context.Context, ref secrets.SecretRef, value []byte) error {
-	return errors.New("simulated seal failure")
-}
-
 // TestCreateRollsBackOnSecretFailure verifies that when sealing the credential fails,
 // the connector row is rolled back so the create is atomic (no row without its secret,
 // and the token is freed for a retry).
 func TestCreateRollsBackOnSecretFailure(t *testing.T) {
 	api := newTestApi(t)
-	api.Secrets = failOnPutStore{api.Secrets}
+	failSecretWrites(t, api)
 	ctx := core.WithTenant(context.Background(), "acme")
 
 	_, err := api.CreateConnector(ctx, &ConnectorCreateRequest{
 		Token: "c", Type: string(ConnectorTypeMQTT), Config: mqttConfig, Secret: strp("s"),
 	})
-	require.Error(t, err)
+	require.ErrorIs(t, err, errBindingSecretWrite)
 
 	found, err := api.ConnectorsByToken(ctx, []string{"c"})
 	require.NoError(t, err)

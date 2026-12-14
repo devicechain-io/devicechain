@@ -347,7 +347,7 @@ func TestAnInstancesConnectionLimitCountsItsRelationalAreas(t *testing.T) {
 		{"default", &State{Profile: "default"}, 8 * per},
 		// ...plus ai-inference and outbound-connectors, and automation's migration Job: automation's
 		// own pool is on its own login (areaLoginWired); mcp and the ingests hold none.
-		{"full", &State{Profile: "full"}, 10*per + migrateJobConnections},
+		{"full", &State{Profile: "full"}, 10*per + 2*receiptPoolSize*rolloutSurge + migrateJobConnections},
 		{"explicit areas win over the profile", &State{Profile: "full",
 			EnabledAreas: []string{"user-management", "event-sources", "event-management", "mcp"}}, 1 * per},
 	} {
@@ -481,6 +481,20 @@ func TestTheRelationalAreasAreTheServicesThatOpenTheRelationalStore(t *testing.T
 	}
 	if got, _ := strconv.Atoi(string(m[1])); got != servicePoolSize {
 		t.Errorf("services open pools of %d connections and each is budgeted at %d", got, servicePoolSize)
+	}
+}
+
+func TestTheReceiptPoolSizeMatchesTheServicePools(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "core", "usagereceipt", "pools.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^const PoolConnections\s*=\s*(\d+)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("backend/core/usagereceipt/pools.go no longer declares PoolConnections")
+	}
+	if got, _ := strconv.Atoi(string(m[1])); got != receiptPoolSize {
+		t.Errorf("receipt pools open %d connections and each is budgeted at %d", got, receiptPoolSize)
 	}
 }
 

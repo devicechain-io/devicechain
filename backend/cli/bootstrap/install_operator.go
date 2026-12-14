@@ -70,8 +70,7 @@ func claimForInstall(ctx context.Context, st *State) error {
 	return nil
 }
 
-// stillHoldsTheCluster is Install's fence, and it is the counterpart of the check
-// Pipeline.Run performs at every step boundary.
+// stillHoldsTheCluster is the write fence for install and upgrade.
 //
 // 🔴 A LOCK NOBODY RE-ASKS ABOUT IS A LOCK THAT STOPS WORKING THE MOMENT IT IS
 // TAKEN AWAY. `AcquireClaim` decides who may start; it cannot decide who may
@@ -79,8 +78,8 @@ func claimForInstall(ctx context.Context, st *State) error {
 // reclaimed by a second operator — deliberately, with a typed confirmation — and
 // without this it would wake up and carry on applying to the same cluster, which
 // is the two-appliers-one-cluster outcome the whole mechanism exists to prevent.
-// The bootstrap pipeline gets this for free at each step; Install is a straight
-// line of function calls with no boundaries, so it has to ask by name.
+// The bootstrap pipeline checks at each step; install and upgrade ask by name
+// before each write batch and require a live answer.
 //
 // 🔑 THE HONEST BOUND IS THE REMAINDER OF THE CALL IN FLIGHT, not the gap between
 // checks — the cluster apply is ten minutes long, and nothing here cancels it
@@ -89,12 +88,25 @@ func claimForInstall(ctx context.Context, st *State) error {
 // Pipeline.Run documents the same limitation for the same reason.
 func stillHoldsTheCluster(ctx context.Context, st *State, before string) error {
 	if st.Claim == nil {
+		// 🔴 A NIL CLAIM PASSES ON PURPOSE, AND ONLY BECAUSE THE ENTRIES REFUSE TO GET HERE WITHOUT
+		// ONE. A real install takes the lock before its first write (ClaimCluster returns an error,
+		// never a nil claim) and a real upgrade refuses to run without one (takeUpgradeClaim);
+		// the only runs that reach a fence holding none are a rehearsal, which writes nothing, and
+		// the in-process tests that drive a single step. Making the fence itself fail closed would
+		// leave every such step untestable without a live lease, so the guarantee lives at the two
+		// entries instead.
 		return nil
 	}
-	if err := st.Claim.CheckHeld(ctx); err != nil {
+	if err := st.Claim.ConfirmHeld(ctx); err != nil {
 		return fmt.Errorf("stopping before %s: %w", before, err)
 	}
 	return nil
+}
+
+// lockFence is stillHoldsTheCluster as a confirm function, for a writer that asks before each
+// attempt.
+func lockFence(st *State, before string) func(context.Context) error {
+	return func(ctx context.Context) error { return stillHoldsTheCluster(ctx, st, before) }
 }
 
 // installOperator puts the CRDs, RBAC and controller Deployment on the cluster,

@@ -81,8 +81,8 @@ namespace DeviceChain.Sitepulse.Domain
         public static string Label(string alarmKey) => alarmKey switch
         {
             LowFuel => "Low fuel",
-            EngineOverheat => "Engine overheat",
-            TyrePressureLow => "Tyre pressure low",
+            EngineOverheat => "Engine overheating",
+            TyrePressureLow => "Low tyre pressure",
             _ => throw new ArgumentException("not a Sitepulse alarm: " + alarmKey, nameof(alarmKey)),
         };
     }
@@ -100,9 +100,47 @@ namespace DeviceChain.Sitepulse.Domain
         public static string Label(string commandKey) => commandKey switch
         {
             GotoArea => "Go to area",
-            GotoRefuel => "Go refuel",
+            GotoRefuel => "Refuel",
             _ => throw new ArgumentException("not a Sitepulse command: " + commandKey, nameof(commandKey)),
         };
+
+        /// <summary>
+        /// What a card prints for a command's state: the platform's state in plain words, one word per state, so a TIMEOUT never reads as
+        /// a FAILED and a SENT never reads as done. An unknown state keeps the platform's raw text.
+        /// </summary>
+        public static string StateWords(CommandStatus status) => status.State switch
+        {
+            CommandState.Queued => "Queued",
+            CommandState.Held => "On hold",
+            CommandState.Sent => "Sent",
+            CommandState.Parked => "Awaiting delivery",
+            CommandState.Successful => "Complete",
+            CommandState.Failed => "Failed",
+            CommandState.Timeout => "Timed out",
+            CommandState.Expired => "Expired",
+            CommandState.Cancelled => "Cancelled",
+            _ => status.Label,
+        };
+    }
+
+    /// <summary>
+    /// What a viewer calls a machine: "Truck 6" for SP-HL-0006, "Loader 2", "Dozer 4", "Crusher" for the plant. The device id stays the
+    /// lookup key and is printed beside the name where someone needs to find the machine; an id of any other shape is its own name.
+    /// </summary>
+    public static class MachineNames
+    {
+        public static string Of(string deviceId)
+        {
+            if (string.IsNullOrEmpty(deviceId)) return deviceId;
+            string kind = deviceId.StartsWith("SP-HL-", StringComparison.Ordinal) ? "Truck"
+                : deviceId.StartsWith("SP-LD-", StringComparison.Ordinal) ? "Loader"
+                : deviceId.StartsWith("SP-DZ-", StringComparison.Ordinal) ? "Dozer"
+                : deviceId.StartsWith("SP-PL-", StringComparison.Ordinal) ? "Crusher"
+                : null;
+            if (kind == null || deviceId.Length <= 6 || !int.TryParse(deviceId.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
+                return deviceId;
+            return kind == "Crusher" ? (n == 1 ? kind : kind + " " + n) : kind + " " + n;
+        }
     }
 
     /// <summary>An alarm on a card: which rule, how severe, and its state after the last transition.</summary>
@@ -305,14 +343,18 @@ namespace DeviceChain.Sitepulse.Domain
             CommandStamp = null;
         }
 
-        /// <summary>A key's value with its unit ("47 %", "720 t/h"), or null when there is none.
+        /// <summary>A key's value with its unit ("47.0 %", "720 t/h"), or null when there is none.
         /// A BOOLEAN key reads "Yes" or "No".</summary>
         public string Format(string key)
         {
             if (flags.TryGetValue(key, out var f)) return f ? "Yes" : "No";
             if (!values.TryGetValue(key, out var v)) return null;
             string unit = MeasurementKeys.Unit(key);
-            string num = key == MeasurementKeys.PayloadT && v > 0.0 && v < 10.0
+            // a reading a rule watches against a line (fuel, tyre pressure) keeps one decimal, rounded DOWN, so a value just below the
+            // line never prints as the line itself: 14.96 % beside a low-fuel alarm reads 14.9 %, not 15 %
+            string num = RuleLines.TryBelow(key, out _)
+                ? (Math.Floor(v * 10.0 + 1e-9) / 10.0).ToString("0.0", CultureInfo.InvariantCulture)
+                : key == MeasurementKeys.PayloadT && v > 0.0 && v < 10.0
                 ? v.ToString("0.0", CultureInfo.InvariantCulture)
                 : Math.Round(v).ToString("0", CultureInfo.InvariantCulture);
             return num + " " + unit;

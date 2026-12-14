@@ -102,7 +102,7 @@ A consumer stores only an opaque **handle**. The value is write-only over the AP
 
 ## API surface
 
-The platform's data and admin APIs are GraphQL, which is introspectable and self-documenting. Each service that exposes an API serves its own schema; `user-management` and `ai-inference` also serve separate administrative schemas. There is no gRPC, and no REST API over the domain to maintain alongside the schemas.
+The platform's data and admin APIs are GraphQL, which is introspectable and self-documenting. Each service that exposes an API serves its own schema; `user-management`, `ai-inference`, `event-management` and `device-management` also serve separate administrative schemas. There is no gRPC, and no REST API over the domain to maintain alongside the schemas.
 
 Most traffic between services is asynchronous over NATS. When a service needs an answer or an action from another service at the moment it acts, it calls that service's GraphQL endpoint directly, using a short-lived service token. Checking that a device exists before a command is enqueued is one example; a detection rule sending a command is another.
 

@@ -22,6 +22,8 @@ does not revoke human JWTs or kick devices' existing broker sessions; see [Durin
 This page covers what happens between those two moments: what to expect, what can hold a deletion
 open, and what the platform deliberately keeps.
 
+Before deleting a tenant, export any billing history you need with `dcctl usage export --tenant <token> --from <YYYY-MM-DD> --to <YYYY-MM-DD>` and your operator sign-in flags. The operator needs `tenant:read` and `usage:read`. If purge starts before or during collection, the command fails without publishing a result.
+
 ## What happens, and when {#timeline}
 
 | | |

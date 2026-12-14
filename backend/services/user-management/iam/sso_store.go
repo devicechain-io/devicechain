@@ -328,6 +328,15 @@ func (s *Store) LinksForIdentity(ctx context.Context, identityID uint) ([]Identi
 // connection under a different subject (ErrIdentityAlreadyLinked).
 func (s *Store) CreateIdentityLink(ctx context.Context, l *IdentityLink) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// As with self-service linking, take the identity before the link's
+		// unique entries. Waiting for the FK check would reverse unlink's order.
+		// FOR NO KEY UPDATE, not FOR UPDATE: a pod that predates this lock inserts the
+		// same link unique entry first and then takes FOR KEY SHARE on the identity for
+		// the foreign key, which FOR UPDATE would block while this insert waits on its
+		// unique entry. NO KEY UPDATE still conflicts with ClearPassword's FOR UPDATE.
+		if err := lockIdentityForMembership(tx, l.IdentityID); err != nil {
+			return err
+		}
 		return createIdentityLinkIn(tx, l)
 	})
 }
@@ -392,19 +401,33 @@ func createIdentityLinkIn(tx *gorm.DB, l *IdentityLink) error {
 // DeleteIdentityLink removes an identity's link on a connection, reporting whether there
 // was one.
 func (s *Store) DeleteIdentityLink(ctx context.Context, identityID, connectionID uint) (bool, error) {
-	res := s.sys(ctx).Where("identity_id = ? AND connection_id = ?", identityID, connectionID).
-		Delete(&IdentityLink{})
-	return res.RowsAffected > 0, res.Error
+	return s.deleteIdentityLink(ctx, identityID, "connection_id = ?", connectionID)
 }
 
 // DeleteIdentityLinkByID removes one link by its id, reporting whether it was there. A link
 // removed and made again is a new row, so this never removes a replacement.
-func (s *Store) DeleteIdentityLinkByID(ctx context.Context, linkID uint) (bool, error) {
+func (s *Store) DeleteIdentityLinkByID(ctx context.Context, identityID, linkID uint) (bool, error) {
 	if linkID == 0 {
 		return false, errors.New("a link to remove needs its id")
 	}
-	res := s.sys(ctx).Where("id = ?", linkID).Delete(&IdentityLink{})
-	return res.RowsAffected > 0, res.Error
+	return s.deleteIdentityLink(ctx, identityID, "id = ?", linkID)
+}
+
+// Both an administrator's unlink and a self-service rollback must serialize
+// with ClearPassword's check for another way in, through commit. FOR NO KEY UPDATE
+// conflicts with ClearPassword's FOR UPDATE and a self-service link's FOR SHARE, and
+// leaves an older pod's foreign-key check on the identity free (see CreateIdentityLink).
+func (s *Store) deleteIdentityLink(ctx context.Context, identityID uint, predicate string, key uint) (bool, error) {
+	var removed bool
+	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockIdentityForMembership(tx, identityID); err != nil {
+			return err
+		}
+		res := tx.Where("identity_id = ?", identityID).Where(predicate, key).Delete(&IdentityLink{})
+		removed = res.RowsAffected > 0
+		return res.Error
+	})
+	return removed && err == nil, err
 }
 
 // UpsertLinkRequest records a refused sign-in for a superuser to decide. The same external
@@ -660,6 +683,17 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 		if served == 0 {
 			return nil
 		}
+		// Provisioning checked the tenant before this transaction. Hold it
+		// through the membership write so a purge cannot pass its zero count
+		// in between. Concurrent sign-ins may share the lock.
+		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("token = ? AND purge_state = ?", tenant, PurgeActive).First(&Tenant{}).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if err := syncManagedMembershipIn(tx, identityID, tenant, connectionID, roles, &changed); err != nil {
 			return err
 		}
@@ -704,10 +738,24 @@ var ErrIdentityLinkGone = errors.New("the identity link the sign-in rests on was
 
 // syncManagedMembershipIn is SyncManagedMembership's membership half, inside its transaction.
 func syncManagedMembershipIn(tx *gorm.DB, identityID uint, tenant string, connectionID uint, roles []Role, changed *bool) error {
-
-	var mem Membership
-	err := tx.Preload("TenantRoles").
-		Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+	find := func() (Membership, error) {
+		var mem Membership
+		err := tx.Preload("TenantRoles").
+			Where("identity_id = ? AND tenant_id = ?", identityID, tenant).First(&mem).Error
+		return mem, err
+	}
+	// The identity is locked before its membership is read, whether this creates the
+	// membership or changes the roles or enabled state of one it already manages: FOR NO KEY
+	// UPDATE, as every membership writer takes it (lockIdentityForMembership). A creation
+	// without it could deadlock its unique entry against an operator's addition holding the
+	// lock. A promotion without it could commit while an operator holds the lock, after the
+	// operator judged its authority over the membership's roles and before its write, so the
+	// operator's change would land on a membership it never judged. The connection is held
+	// first (SyncManagedMembership); nothing takes an identity and then a connection.
+	if err := lockIdentityForMembership(tx, identityID); err != nil {
+		return err
+	}
+	mem, err := find()
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		if len(roles) == 0 {

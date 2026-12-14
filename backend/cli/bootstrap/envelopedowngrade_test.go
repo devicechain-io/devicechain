@@ -97,7 +97,7 @@ func TestTheEnvelopeSwitchLeavesTheRecordsTheRuleReads(t *testing.T) {
 	ctx := context.Background()
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 
-	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true); err != nil {
+	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true, noFence); err != nil {
 		t.Fatal(err)
 	}
 	a := readBack(t, dyn, "prod").Annotations
@@ -143,21 +143,21 @@ func TestTheEnvelopeSwitchLeavesTheRecordsTheRuleReads(t *testing.T) {
 	}
 
 	// Found on with no record (set outside dcctl): recorded as such; a record that exists is kept.
-	if err := recordEnvelopesEnabled(ctx, other, "fresh", false); err != nil {
+	if err := recordEnvelopesEnabled(ctx, other, "fresh", false, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if v := readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt]; !strings.Contains(v, "set outside dcctl") {
 		t.Fatalf("enabled-at = %q", v)
 	}
 	before := readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt]
-	if err := recordEnvelopesEnabled(ctx, other, "fresh", false); err != nil {
+	if err := recordEnvelopesEnabled(ctx, other, "fresh", false, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if readBack(t, other, "fresh").Annotations[AnnotationEnvelopesEnabledAt] != before {
 		t.Fatal("an existing record was rewritten")
 	}
 	// Turning it on AGAIN clears the marks of the earlier off.
-	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true); err != nil {
+	if err := recordEnvelopesEnabled(ctx, dyn, "prod", true, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if readBack(t, dyn, "prod").Annotations[AnnotationEnvelopesOffMarks] != "" {

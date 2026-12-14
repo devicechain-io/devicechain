@@ -140,10 +140,13 @@ func (m *Manager) BeginTotpEnrollment(ctx context.Context, identityToken, passwo
 	if err != nil {
 		return nil, err
 	}
-	factor, err := m.iam.BeginMfaEnrollment(ctx, m.secrets, id.ID, seed)
+	factor, err := m.iam.BeginMfaEnrollmentFor(ctx, m.secrets, id, seed)
 	if err != nil {
-		if errors.Is(err, iam.ErrMfaAlreadyEnrolled) {
+		switch {
+		case errors.Is(err, iam.ErrMfaAlreadyEnrolled):
 			return nil, ErrMfaAlreadyEnrolled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return nil, sessionRefusal(errSessionEnded)
 		}
 		return nil, err
 	}
@@ -245,9 +248,12 @@ func (m *Manager) RegenerateRecoveryCodes(ctx context.Context, identityToken, pa
 	if err != nil {
 		return nil, err
 	}
-	if err := m.iam.ReplaceMfaRecoveryCodes(ctx, id.ID, digests); err != nil {
-		if errors.Is(err, iam.ErrMfaFactorNotFound) {
+	if err := m.iam.ReplaceMfaRecoveryCodes(ctx, id, digests); err != nil {
+		switch {
+		case errors.Is(err, iam.ErrMfaFactorNotFound):
 			return nil, ErrMfaNotEnabled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return nil, sessionRefusal(errSessionEnded)
 		}
 		return nil, err
 	}
@@ -267,8 +273,11 @@ func (m *Manager) DisableTotp(ctx context.Context, identityToken, password, code
 		return err
 	}
 	if err := m.iam.DisableMfa(ctx, m.secrets, id); err != nil {
-		if errors.Is(err, iam.ErrMfaFactorNotFound) {
+		switch {
+		case errors.Is(err, iam.ErrMfaFactorNotFound):
 			return ErrMfaNotEnabled
+		case errors.Is(err, iam.ErrMfaSessionEnded):
+			return sessionRefusal(errSessionEnded)
 		}
 		return err
 	}
@@ -280,8 +289,8 @@ func (m *Manager) DisableTotp(ctx context.Context, identityToken, password, code
 
 // reauthenticateWithCode checks the password and then a TOTP or recovery code against the
 // identity's ACTIVE factor, through the same locks a sign-in is checked through. A recovery code
-// it accepts is spent, and journalled as a sign-in's is (labelled mfaReauthLabelRecovery): what
-// the re-authentication was for may never happen, and the code is gone either way.
+// it accepts is spent, and journalled as a sign-in's is (labelled mfaReauthLabelRecovery), even
+// if the subsequent change fails. A sign-in that ended before the attempt spends no code.
 func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, password, code, source string) error {
 	code = compactCode(code)
 	if len(code) == 0 || len(code) > maxMfaCodeLen {
@@ -302,13 +311,20 @@ func (m *Manager) reauthenticateWithCode(ctx context.Context, id *iam.Identity, 
 	var method, result string
 	var attemptErr error
 	err = m.reauthenticate(ctx, id, password, func(ctx context.Context, ot credential.OneTime) error {
-		method, result, attemptErr = m.checkSecondFactor(ctx, ot, id, factor, code, source)
+		method, result, attemptErr = m.checkSecondFactorAttempt(ctx, ot, id, factor, code, source, true)
+		if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
+			// The code was never evaluated: a failure to decide, counted as one, not a success.
+			return attemptErr
+		}
 		m.countMfa(method, result)
 		if attemptErr != nil || result != "ok" {
 			return credential.ErrMismatch
 		}
 		return nil
 	})
+	if errors.Is(attemptErr, iam.ErrMfaSessionEnded) {
+		return ErrInvalidToken
+	}
 	if err != nil && !errors.Is(err, errCodeNotAccepted) {
 		return err
 	}

@@ -43,6 +43,10 @@ func TestRenderOperatorContents(t *testing.T) {
 	if strings.Contains(s, "image: controller:latest") {
 		t.Error("placeholder image was not overridden")
 	}
+	// "fleetmanagers" alone also catches an RBAC rule granting the resource.
+	if strings.Contains(s, "fleetmanagers") || strings.Contains(s, "--fleet-manager") {
+		t.Error("default operator manifests must leave FleetManager uninstalled and inactive")
+	}
 }
 
 // TestRenderOperatorLeaderElection checks the production deployment and its

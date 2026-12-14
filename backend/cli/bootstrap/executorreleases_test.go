@@ -248,12 +248,14 @@ func TestAllowExecutorReleaseHintsAnOldDefinitionOnlyWhenTheFieldIsRefused(t *te
 		err  error
 		hint bool
 	}{
-		"conflict":    {apierrors.NewConflict(gr, "cluster", errors.New("modified")), false},
-		"forbidden":   {apierrors.NewForbidden(gr, "cluster", errors.New("no")), false},
-		"unknown":     {apierrors.NewBadRequest(`unknown field "spec.approvedReleases"`), true},
-		"invalid":     {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", nil), false},
-		"too many":    {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", field.ErrorList{field.TooMany(field.NewPath("spec", "approvedReleases"), 33, 32)}), false},
-		"bad request": {apierrors.NewBadRequest("the body could not be decoded"), false},
+		"conflict":          {apierrors.NewConflict(gr, "cluster", errors.New("modified")), false},
+		"forbidden":         {apierrors.NewForbidden(gr, "cluster", errors.New("no")), false},
+		"unknown":           {apierrors.NewBadRequest(`strict decoding error: unknown field "spec.approvedReleases"`), true},
+		"invalid":           {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", nil), false},
+		"too many":          {apierrors.NewInvalid(schema.GroupKind{Group: gr.Group, Kind: "ExecutorEnrollment"}, "cluster", field.ErrorList{field.TooMany(field.NewPath("spec", "approvedReleases"), 33, 32)}), false},
+		"bad request":       {apierrors.NewBadRequest("the body could not be decoded"), false},
+		"unrelated unknown": {apierrors.NewBadRequest(`strict decoding error: unknown field "spec.unrelated"`), false},
+		"duplicate only":    {apierrors.NewBadRequest(`strict decoding error: duplicate field "spec.approvedReleases"`), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stampRelease(t, testReleaseManifest("v1.16.0", 'a'))
@@ -263,7 +265,7 @@ func TestAllowExecutorReleaseHintsAnOldDefinitionOnlyWhenTheFieldIsRefused(t *te
 			})
 			useExecutorDynamic(t, dyn)
 			err := AllowExecutorRelease(context.Background(), "", false, nil)
-			if err == nil || strings.Contains(err.Error(), "install first") != tc.hint {
+			if !errors.Is(err, tc.err) || strings.Contains(err.Error(), "install first") != tc.hint {
 				t.Fatalf("err = %v, want hint %v", err, tc.hint)
 			}
 		})

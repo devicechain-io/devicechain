@@ -37,6 +37,8 @@ const (
 	// servicePoolSize mirrors defaultMaxOpenConnections in backend/core/rdb, which no
 	// service overrides; held to it by the same test.
 	servicePoolSize = 20
+	// receiptPoolSize mirrors PoolConnections in backend/core/usagereceipt.
+	receiptPoolSize = 1
 	// rolloutSurge sizes the limit for a rollout rather than the steady state: with
 	// maxSurge 1 a new pod holds a full pool before the old one lets go of its own.
 	rolloutSurge = 2
@@ -57,7 +59,7 @@ func instanceAreas(st *State) ([]functionalarea.FunctionalArea, error) {
 }
 
 // instanceConnectionLimit is how many connections an instance's login may hold on the
-// shared relational store: every pod of every relational area it runs, at a full pool,
+// shared relational store: every pod of every relational area it runs, at full pools,
 // mid-rollout.
 //
 // 🔴 THE OPERATOR'S OVERLAY IS PART OF THE SIZING, NOT A FOOTNOTE TO IT. An overlay may raise
@@ -196,6 +198,11 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 		if len(effective) > 0 {
 			replicas = overlayAreaReplicas(chartDefaults, effective, string(a))
 			pool = overlayAreaPool(effective, string(a))
+		}
+		switch a {
+		case functionalarea.OutboundConn, functionalarea.AiInference:
+			// Each receipt pool uses the same login as the pod's live pool.
+			pool += receiptPoolSize
 		}
 		n := replicas * pool * rolloutSurge
 		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})

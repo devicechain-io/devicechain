@@ -293,8 +293,9 @@ func envelopeSwitchNames(e config.EnvelopesConfiguration) []string {
 // run that turns them on moves anything, so a run that dies half-way still leaves the record. A
 // switch that is already on but was never recorded (it was set outside dcctl) is recorded too. It
 // clears the off-marks: they described an earlier off.
-func recordEnvelopesEnabled(ctx context.Context, dyn dynamic.Interface, instance string, turningOn bool) error {
-	return mutateInstanceAnnotations(ctx, dyn, instance, func(a map[string]string) bool {
+func recordEnvelopesEnabled(ctx context.Context, dyn dynamic.Interface, instance string, turningOn bool,
+	confirm func(context.Context) error) error {
+	return mutateInstanceAnnotations(ctx, dyn, instance, confirm, func(a map[string]string) bool {
 		if a[AnnotationEnvelopesEnabledAt] != "" && !turningOn {
 			return false
 		}
@@ -335,7 +336,7 @@ func settleEnvelopeMarks(ctx context.Context, dyn dynamic.Interface, st *State) 
 		marks[suffix] = b.Last
 	}
 	raw, _ := json.Marshal(marks)
-	return mutateInstanceAnnotations(ctx, dyn, st.Instance, func(a map[string]string) bool {
+	return mutateInstanceAnnotations(ctx, dyn, st.Instance, lockFence(st, "recording when envelopes were turned off"), func(a map[string]string) bool {
 		if a[AnnotationEnvelopesOffMarks] != "" {
 			return false
 		}
@@ -347,8 +348,9 @@ func settleEnvelopeMarks(ctx context.Context, dyn dynamic.Interface, st *State) 
 // mutateInstanceAnnotations reads the Instance, lets change edit its annotations, and writes it
 // back as a compare-and-swap when change reports an edit -- one that an operator status write
 // does not lose (updateInstanceMetadata).
-func mutateInstanceAnnotations(ctx context.Context, dyn dynamic.Interface, instance string, change func(map[string]string) bool) error {
-	return updateInstanceMetadata(ctx, dyn, instance, "the envelope switch", func(inst *dcv1beta1.Instance) (bool, error) {
+func mutateInstanceAnnotations(ctx context.Context, dyn dynamic.Interface, instance string,
+	confirm func(context.Context) error, change func(map[string]string) bool) error {
+	return updateInstanceMetadata(ctx, dyn, instance, "the envelope switch", confirm, func(inst *dcv1beta1.Instance) (bool, error) {
 		if inst.Annotations == nil {
 			inst.Annotations = map[string]string{}
 		}

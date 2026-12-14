@@ -201,7 +201,7 @@ func TestTheStoreListsEveryPageAndDeletesEveryKey(t *testing.T) {
 	if d.lists < 3 {
 		t.Errorf("five keys in pages of two were read in %d request(s)", d.lists)
 	}
-	if err := store.Delete(ctx, testArchiveBucket, keys); err != nil {
+	if err := store.Delete(ctx, testArchiveBucket, keys, noFence); err != nil {
 		t.Fatal(err)
 	}
 	left := []string{}
@@ -237,7 +237,7 @@ func TestAKeyTheStoreRefusesIsAnError(t *testing.T) {
 	d, store := newS3Double(t)
 	d.failKey = testArchivePath + "/wals/3.gz"
 	err := store.Delete(context.Background(), testArchiveBucket, []string{
-		testArchivePath + "/wals/1.gz", testArchivePath + "/wals/3.gz", testArchivePath + "/wals/5.gz"})
+		testArchivePath + "/wals/1.gz", testArchivePath + "/wals/3.gz", testArchivePath + "/wals/5.gz"}, noFence)
 	if err == nil || !strings.Contains(err.Error(), d.failKey) {
 		t.Fatalf("a refused delete returned %v, want an error naming %s", err, d.failKey)
 	}

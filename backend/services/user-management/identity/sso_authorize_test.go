@@ -13,9 +13,12 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/cryptotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,6 +194,74 @@ func TestAuthorizeSsoResumesToConsentWithOriginalParams(t *testing.T) {
 	// The resume code is single use.
 	again := e.resume(landing, cookie)
 	require.Equal(t, http.StatusBadRequest, again.Code)
+}
+
+func TestResumeAuthorizeSsoRejectsPartiallyBoundCodes(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
+	e := newRefreshEnv(t, sessClient, auth.ScopeReadOnly)
+	e.m.issuerUrl = ssoTestIssuerURL
+	e.m.SetSsoHTTPClient(http.DefaultClient)
+
+	ctx := t.Context()
+	// The link must already exist at the callback's synthetic time.
+	linkedAt := time.Unix(1, 0).UTC()
+	const issuer = "https://idp.example.invalid"
+	conn := &iam.IdpConnection{
+		Token: "acme-idp", Name: "Acme", Kind: iam.IdpKindTenant, Issuer: issuer,
+		ClientID: "acme-client", Enabled: true, DiscoveryApprovedAt: &linkedAt,
+		DiscoverySnapshot: &iam.DiscoverySnapshot{Issuer: issuer},
+	}
+	require.NoError(t, e.store.CreateIdpConnection(ctx, conn))
+	id := &iam.Identity{Email: linkedEmail, Enabled: true}
+	require.NoError(t, e.store.CreateIdentity(ctx, id))
+	link := &iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "sub-pat", CreatedAt: linkedAt}
+	require.NoError(t, e.store.CreateIdentityLink(ctx, link))
+	require.NotZero(t, link.ID)
+	require.NotEmpty(t, id.SessionEpoch)
+
+	for _, tc := range []struct {
+		name   string
+		linkID uint
+		epoch  string
+		valid  bool
+	}{
+		{name: "both bindings", linkID: link.ID, epoch: id.SessionEpoch, valid: true},
+		{name: "missing link ID", epoch: id.SessionEpoch},
+		{name: "missing epoch", linkID: link.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				codes, sessions := &codesKVStub{}, &refreshKVStub{}
+				e.m.SetSsoStores(&codesKVStub{}, codes)
+				e.m.SetSessionStore(sessions)
+				const code = "fixed-authorize-resume-code"
+				const browserSecret = "fixed-browser-secret-for-the-authorize-resume"
+				raw, err := json.Marshal(ssoCode{
+					Kind: ssoKindAuthorize, ConnectionID: conn.ID, Email: id.Email,
+					LinkID: tc.linkID, Epoch: tc.epoch, CodeChallenge: pkceChallenge(browserSecret), Anchor: time.Now().UTC(),
+					Authorize: &AuthorizeParams{
+						ResponseType: "code", ClientID: sessClient, RedirectURI: sessRedirect,
+						Scope: auth.ScopeReadOnly, CodeChallenge: pkceChallenge(sessVerifier), CodeChallengeMethod: "S256",
+					},
+				})
+				require.NoError(t, err)
+				_, err = codes.Create(code, raw)
+				require.NoError(t, err)
+
+				got, err := e.m.ResumeAuthorizeSso(t.Context(), code, browserSecret)
+				if tc.valid {
+					require.NoError(t, err)
+					require.NotNil(t, got)
+					require.NotNil(t, got.Identity)
+					require.NotEmpty(t, got.Identity.IdentityToken)
+					return
+				}
+				require.ErrorIs(t, err, ErrSsoCodeInvalid)
+				require.Nil(t, got)
+				require.Empty(t, sessions.entries, "a refused resume wrote a session")
+			})
+		})
+	}
 }
 
 func TestConsentNeverAutoSkipped(t *testing.T) {

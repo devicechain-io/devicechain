@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
-JUDGE = runpy.run_path(str(HERE / "judge.py"))["judge"]
+JUDGE_MODULE = runpy.run_path(str(HERE / "judge.py"))
+JUDGE = JUDGE_MODULE["judge"]
 PROBE_EVIDENCE = runpy.run_path(str(HERE / "probe.py"))["evidence"]
 POD_INVENTORY = runpy.run_path(str(HERE / "podwatch.py"))["inventory"]
 FIXTURE = json.loads((HERE / "testdata/records.json").read_text(encoding="utf-8"))
@@ -63,6 +64,16 @@ class JudgeRecords(unittest.TestCase):
         self.refresh["samples"][-2:] = FIXTURE["never_minted_refresh_final"]
         self.expect("GAP", "refresh", "event-sources {tenant:read}")
 
+    def test_user_management_readiness_mint_is_required(self):
+        # The claims readiness query made user-management's tenant:read mint drivable, so the
+        # pair is no longer exempt: a run where the issuer never mints it is not clean.
+        for leg in self.record["legs"]:
+            for sample in leg["samples"]:
+                if sample["area"] == "user-management":
+                    sample["mints"] = []
+                    sample["checks"] = [c for c in sample["checks"] if c[0] != "user-management"]
+        self.expect("GAP", "user-management {tenant:read} has no successful mint")
+
     def test_missing_within_for_a_required_caller(self):
         for sample in self.fresh["samples"][:3]:
             sample["checks"][0][0] = "device-state"
@@ -84,6 +95,21 @@ class JudgeRecords(unittest.TestCase):
         for exemption, reason in zip(FIXTURE["bad_exemptions"], ("drivable", "no mint site")):
             with self.subTest(reason=reason):
                 self.expect("FAIL", reason, exemptions=[*EXEMPTIONS, exemption])
+
+    def test_skew_uses_the_issuer_image_for_user_management_as_a_caller(self):
+        old_pair = ("event-sources", "device:read")
+        new_pair = ("event-sources", "tenant:read")
+        claims_pair = ("user-management", "tenant:read")
+        required = [new_pair, claims_pair]
+        for leg, expected in {
+            "K0": [old_pair],
+            "K1-observe": [old_pair, claims_pair],
+            "K1-enforce": [old_pair, claims_pair],
+            "K2": [new_pair],
+            "K4-fresh": required,
+        }.items():
+            with self.subTest(leg=leg):
+                self.assertEqual(JUDGE_MODULE["leg_requirements"](leg, required, [old_pair]), expected)
 
     def test_caller_error(self):
         self.fresh["samples"][3]["mints"].append(["event-sources", "device:read", "error", 1])

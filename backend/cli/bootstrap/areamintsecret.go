@@ -114,12 +114,16 @@ func ensureAreaMintSecrets(ctx context.Context, typed kubernetes.Interface, st *
 		if err != nil {
 			return err
 		}
+		if err := stillHoldsTheCluster(ctx, st, "creating the area's mint credential Secret"); err != nil {
+			return err
+		}
 		if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
-			Name:      name,
-			Namespace: ns,
-			Type:      corev1.SecretTypeOpaque,
-			Labels:    map[string]string{"app.kubernetes.io/component": area},
-			Data:      map[string]string{areaMintCredentialKey: cred},
+			CreateOnly: true,
+			Name:       name,
+			Namespace:  ns,
+			Type:       corev1.SecretTypeOpaque,
+			Labels:     map[string]string{"app.kubernetes.io/component": area},
+			Data:       map[string]string{areaMintCredentialKey: cred},
 		}, time.Now); err != nil {
 			return err
 		}

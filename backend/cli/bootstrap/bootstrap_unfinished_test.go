@@ -252,7 +252,7 @@ func TestMovingAwayFromReadyDropsAnInertRecord(t *testing.T) {
 		inst.Annotations[unfinishedKey] = unfinishedValue
 		dyn := declaring(t, inst)
 		if err := recordUpgradedVersion(t.Context(), dyn, "prod",
-			upgradingTo("ghcr.io/devicechain-io", "v1.3.0")); err != nil {
+			upgradingFrom(inst, "ghcr.io/devicechain-io", "v1.3.0")); err != nil {
 			t.Fatal(err)
 		}
 		if v, kept := readBack(t, dyn, "prod").Annotations[unfinishedKey]; kept {

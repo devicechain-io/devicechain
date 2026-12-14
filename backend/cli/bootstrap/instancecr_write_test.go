@@ -47,10 +47,20 @@ func declaredInstance(t *testing.T, id string, mutate func(*dcv1beta1.Instance))
 // to derive it from — an empty scheme plus this map is the supported way to serve
 // a CRD type.
 func declarationClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	seed := make([]runtime.Object, 0, len(objs))
+	for _, obj := range objs {
+		if inst, ok := obj.(*unstructured.Unstructured); ok && inst.GetResourceVersion() == "" {
+			// A real GET of an existing Instance always returns a resourceVersion.
+			inst = inst.DeepCopy()
+			inst.SetResourceVersion("1")
+			obj = inst
+		}
+		seed = append(seed, obj)
+	}
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{instanceGVR: "InstanceList"},
-		objs...)
+		seed...)
 }
 
 // desiredSpec is what a re-run of the same bootstrap would write.

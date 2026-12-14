@@ -178,7 +178,10 @@ type mqtt5DeployedPreview struct {
 // one kind would report a single generation for it. The names begin with the instance id, so each
 // is anchored on a character that cannot be part of one, or on the bucket stream's "KV_".
 func deployedMQTT5Generations(instance, conf string) []string {
-	prefixes := []string{regexp.QuoteMeta(messaging.MQTT5WorkerBucket(instance, ""))}
+	prefixes := []string{
+		regexp.QuoteMeta(messaging.MQTT5WorkerBucket(instance, "")),
+		regexp.QuoteMeta(messaging.MQTT5RetryStream(instance, "")),
+	}
 	for _, lane := range messaging.MQTT5Lanes() {
 		prefixes = append(prefixes, regexp.QuoteMeta(messaging.MQTT5QueueStream(instance, "", lane)))
 	}
@@ -544,10 +547,11 @@ func writeMQTT5PreviewSecrets(ctx context.Context, typed kubernetes.Interface, s
 }
 
 // mqtt5PreviewReservation is what the Preview's topology reserves on one broker server: four lanes
-// at their byte cap and the heartbeat bucket. Zero while it is off.
+// at their byte cap, the retry stream and the heartbeat bucket. Zero while it is off.
 func mqtt5PreviewReservation(st *State) int64 {
 	if st.Values[mqtt5PreviewGenerationValue] == "" {
 		return 0
 	}
-	return int64(messaging.MQTT5LaneCount)*messaging.MQTT5DefaultQueueMaxBytes + messaging.MQTT5WorkerBucketMaxBytes
+	return int64(messaging.MQTT5LaneCount)*messaging.MQTT5DefaultQueueMaxBytes +
+		messaging.MQTT5WorkerBucketMaxBytes + messaging.MQTT5RetryMaxBytes
 }

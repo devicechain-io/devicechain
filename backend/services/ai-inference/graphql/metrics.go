@@ -59,6 +59,9 @@ const (
 type Metrics struct {
 	calls  *prometheus.CounterVec
 	tokens *prometheus.CounterVec
+	// receiptsLost counts usage receipts not written, by reason (usagereceipt's Lost*). The
+	// call each belongs to went ahead regardless.
+	receiptsLost *prometheus.CounterVec
 }
 
 // NewMetrics registers the counters under the service's Prometheus namespace. A nil
@@ -74,7 +77,19 @@ func NewMetrics(ms *core.Microservice) *Metrics {
 		tokens: ms.NewCounterVec("ai_inference_tokens_total",
 			"Inference tokens reported by the provider, by direction (bounded enum). The spend signal.",
 			[]string{"direction"}),
+		receiptsLost: ms.NewCounterVec("ai_inference_usage_receipts_lost_total",
+			"Inference usage receipts not written, by reason (queue_full, write_failed, tenant_purged). The call is unaffected; each is a call with no receipt.",
+			[]string{"reason"}),
 	}
+}
+
+// RecordReceiptsLost counts n usage receipts not written for reason. It is the loss callback
+// the service's usagereceipt.Batcher takes.
+func (m *Metrics) RecordReceiptsLost(reason string, n int) {
+	if m == nil || m.receiptsLost == nil || n <= 0 {
+		return
+	}
+	m.receiptsLost.WithLabelValues(reason).Add(float64(n))
 }
 
 // recordCall records one tenant inference request's terminal outcome.

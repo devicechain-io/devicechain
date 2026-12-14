@@ -90,7 +90,7 @@ func TestPurgeSweepsBothImportedDimensionsForOnlyTheTargetTenant(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "event-management"`).Error)
 	for _, m := range Migrations {
-		if m.ID == "20270201120000" {
+		if m.ID == "20270310120000" {
 			require.NoError(t, m.Migrate(db))
 		}
 	}

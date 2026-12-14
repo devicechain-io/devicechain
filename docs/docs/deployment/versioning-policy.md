@@ -80,7 +80,7 @@ and readers treat unknown condition types and reasons as Unknown.
 Instance `v1beta1` remains served throughout v2.x and is to be deprecated at v2.0.
 `spec.grafanaSSO`, `spec.compact` and the `InstanceConfiguration` kind are not removed at v2.0.
 They remain available while deprecated; removal is a v3 project and must satisfy the two-minor
-deprecation window in [Deprecation](#deprecation). Storage is still `v1beta1`; storage migration has not shipped.
+deprecation window in [Deprecation](#deprecation). From v1.16, `dcctl install` stores new Instance writes as `v1`; existing Instances move to `v1` storage as they are next written, and both versions stay served.
 
 #### Executor API promotion {#executor-api-promotion}
 
@@ -122,6 +122,9 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
+promotion: **covered from v2.0, when approvals move to a common approval model**.
+Delegated alarm acknowledgement: user-management's `delegatedAlarmAckProposalAuthority` and
+`delegatedAlarmAckReviewAuthority`, which answer null unless the process enables them;
 promotion: **covered from v2.0, when approvals move to a common approval model**.
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
@@ -205,6 +208,12 @@ In **v1.14** public dashboard share links join the preview tier: dashboard-manag
 `/dash/share.html` and the public endpoint's `sharedDashboard`, `sharedLatest` and `sharedHistory`
 operations. Promotion: **two minors after they joined (default)**. See
 [public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
+
+In **v1.16** snapshot bulk-change capability discovery joins the preview tier: device-management's
+`bulkChangeSnapshotCapabilities` query with its `BulkChangeSnapshotCapabilities` type. It reports the
+review contract version, driver protocol, supported kinds and limits separately from whether snapshot
+start is activated. It requires `fleet:operate`; scoped members are refused. Promotion: **two minors
+after it joined (default)**.
 
 ## Supported upgrade paths {#upgrade-paths}
 

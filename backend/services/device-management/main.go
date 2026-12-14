@@ -569,7 +569,12 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// OWN TOKEN (never a service token). Without its address every proposal and approval is
 	// refused with POLICY_UNAVAILABLE: nothing is decided without the policy.
 	if um := nmgr.Microservice.InstanceConfiguration.Infrastructure.UserManagement; um.Hostname != "" && um.Port != 0 {
-		api.AgentDecider = actiongate.NewCallerDecider(um.Endpoint().GraphQLURL())
+		endpoint := um.Endpoint().GraphQLURL()
+		api.AgentDecider = actiongate.NewCallerDecider(endpoint)
+		// User-management alone gates delegated ACK authority. Ask it on every request.
+		delegated := model.NewCallerDelegatedAlarmAuthority(endpoint)
+		api.DelegatedAlarmAuthority = delegated
+		api.DelegatedAlarmReviewAuthority = delegated
 	}
 	cached := model.NewCachedApi(api, caches)
 	// The write paths evict the hot-path caches through this seam (ADR-044 F2). The GraphQL
@@ -1286,6 +1291,17 @@ func wireIntegrationsCeilingResolver(peers *svcclient.Peers) {
 	Api.IntegrationsCeiling = governance.NewIntegrationsCeilingResolver(seam.Client, seam.URL)
 }
 
+// Wiring alone never reads a tier or enables snapshot execution. An unavailable
+// peer leaves a nil resolver whose Resolve method refuses the lookup.
+func wireFleetCeilingResolver(api *model.Api, peers *svcclient.Peers) {
+	seam, err := peers.UserManagement(auth.TenantRead)
+	if err != nil {
+		api.FleetCeiling = nil
+		return
+	}
+	api.FleetCeiling = governance.NewFleetCeilingResolver(seam.Client, seam.URL)
+}
+
 func wireRulesCeilingResolver(peers *svcclient.Peers) {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	if err != nil {
@@ -1302,6 +1318,9 @@ func wireRulesCeilingResolver(peers *svcclient.Peers) {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	if err := model.ConfigureFleetMembershipPreview(os.Getenv); err != nil {
+		return err
+	}
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	// Parse configuration.
 	err := parseConfiguration()
@@ -1461,6 +1480,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			wireGeoFenceCapsResolver(servicePeers)
 			wireCalculatedMetricsCeilingResolver(servicePeers)
 			wireIntegrationsCeilingResolver(servicePeers)
+			wireFleetCeilingResolver(Api, servicePeers)
 			wireRulesCeilingResolver(servicePeers)
 			if err = wireProvisioningEndpoint(); err != nil {
 				return err
@@ -1734,7 +1754,20 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return errors.New("MQTT 5 Preview requires the device auth callout")
 		}
 		CalloutResponder.WithFrontendDropCounter(MQTT5DoorDropped)
-		return CalloutResponder.ServeFrontend(seed, frontendPublic)
+		generation := os.Getenv("DC_MQTT5_PREVIEW_GENERATION")
+		if generation == "" {
+			return CalloutResponder.ServeFrontend(seed, frontendPublic)
+		}
+		if err := messaging.CheckMQTT5Generation(generation); err != nil {
+			return err
+		}
+		peer, err := servicePeers.UserManagement(auth.TenantRead)
+		if err != nil {
+			return err
+		}
+		return CalloutResponder.ServeStampedFrontend(seed, frontendPublic, func(ctx context.Context, tenant string) (time.Time, error) {
+			return governance.ReadTenantIncarnation(ctx, peer, tenant)
+		})
 	}); err != nil {
 		if CalloutResponder != nil {
 			err = errors.Join(err, CalloutResponder.Stop())

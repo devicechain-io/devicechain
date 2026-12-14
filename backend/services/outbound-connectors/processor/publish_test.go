@@ -12,6 +12,8 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/connectorwire"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
@@ -109,6 +111,42 @@ func TestExecutePublishSuccess(t *testing.T) {
 	assert.Equal(t, "p4ss", m.Password)
 }
 
+func TestPublishNeverMixesCredentialsAcrossDestinationChanges(t *testing.T) {
+	warm, api, sent := newPublishTestExecutor(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	seedMQTT(t, api, ctx, "pager", "original")
+	checkSend := func(host, password string) {
+		t.Helper()
+		sent.called = false
+		require.NoError(t, warm.Execute(ctx, publishReq("pager")).err)
+		require.True(t, sent.called)
+		target := sent.target.(connectorspec.MQTTTarget)
+		require.Len(t, target.Brokers, 1)
+		assert.Equal(t, host, target.Brokers[0].Host)
+		assert.Equal(t, password, target.Password)
+	}
+	checkSend("b:1883", "original")
+
+	_, err := api.UpdateConnector(ctx, "pager", &model.ConnectorUpdateRequest{
+		Config: dcgraphql.OptionalStringOf(`{"urls":["tcp://other:1883"],"topic":"alerts","username":"u"}`),
+		Secret: dcgraphql.OptionalStringOf("replacement"),
+	}, nil)
+	require.NoError(t, err)
+
+	// A fresh worker sees the new credential while the old broker is still published.
+	fresh := NewExecutor(NewSecretResolver(api.Secrets), api, loopbackGuard(), time.Second)
+	fresh.send = sent.fn
+	sent.called = false
+	res := fresh.Execute(ctx, publishReq("pager"))
+	assert.False(t, sent.called, "must not send the replacement to the old broker")
+	assert.True(t, res.retryable, "publishing the draft can resolve the mismatch")
+
+	// The first worker must not reuse its cached credential at the new broker.
+	_, err = api.PublishConnector(ctx, "pager", nil, nil, "alice", nil)
+	require.NoError(t, err)
+	checkSend("other:1883", "replacement")
+}
+
 // TestExecutePublishAnonymous sends with no password when the connector has no credential.
 func TestExecutePublishAnonymous(t *testing.T) {
 	e, api, cap := newPublishTestExecutor(t)
@@ -184,6 +222,42 @@ func TestExecutePublishSendFailureRetryable(t *testing.T) {
 	assert.True(t, res.retryable)
 	assert.Equal(t, outcomeRetry, res.outcome)
 	assert.True(t, cap.called)
+}
+
+func TestHandlePublishRetriesAfterVersionQueryFailure(t *testing.T) {
+	e, api, sent := newPublishTestExecutor(t)
+	seedMQTT(t, api, core.WithTenant(context.Background(), "acme"), "pager", "")
+	queries := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:version_query_failure", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.ConnectorVersion); ok {
+			queries++
+			if queries == 1 {
+				_ = tx.AddError(errors.New("connector versions temporarily unavailable"))
+			}
+		}
+	}))
+	dead, index := &fakeWriter{}, &fakeWriter{}
+	c := NewDispatchConsumer(&fakeReader{}, dead, index, testProducer(), e, nil, 5*time.Second, nil, 1,
+		nil, core.NewReadPacer(nil, "test"))
+	req := publishReq("pager")
+	firstAck, retryAck := &countingAcker{}, &countingAcker{}
+	first := withDispatchOrigin(wireMsg(t, dispatchSubject, 1, req, firstAck), 5)
+
+	c.handle(context.Background(), first)
+	require.Equal(t, 1, queries)
+	require.False(t, sent.called)
+	require.Zero(t, firstAck.n, "a failed version query must leave the dispatch for redelivery")
+	require.Empty(t, dead.written())
+	require.Empty(t, index.written())
+
+	retry := withDispatchOrigin(messaging.NewConsumedMessage(first.Subject, first.Value, 2, nil, retryAck), 5)
+	c.handle(context.Background(), retry)
+	require.Equal(t, 2, queries)
+	require.True(t, sent.called)
+	require.Equal(t, req.Payload, sent.payload)
+	require.Equal(t, 1, retryAck.n)
+	require.Empty(t, dead.written())
+	require.Empty(t, index.written())
 }
 
 // TestExecutePublishNoStoreUnsupported: an executor with no connector store treats publish

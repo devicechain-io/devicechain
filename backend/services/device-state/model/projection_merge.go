@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"time"
@@ -496,6 +497,9 @@ func mergeTenantBatch(tdb *gorm.DB, devices map[string][]int, updates []Projecti
 	for tok, idx := range devices {
 		tokens = append(tokens, tok)
 		for _, i := range idx {
+			if err := ValidateProjectionIncarnation(updates[i].Incarnation); err != nil {
+				return err
+			}
 			if updates[i].Incarnation != updates[idx[0]].Incarnation {
 				claims = true // mixed incarnations must fold in arrival order
 			}
@@ -599,6 +603,15 @@ func foldInto(row *DeviceState, idx []int, updates []ProjectionUpdate) {
 		u := updates[i]
 		applyEvent(row, storedTime(u.OccurredAt), storedTransition(u.Presence), u.Identity)
 	}
+}
+
+// ValidateProjectionIncarnation rejects wire IDs that would wrap in the signed
+// database column. Zero is the legacy unstamped case.
+func ValidateProjectionIncarnation(id uint64) error {
+	if id > math.MaxInt64 {
+		return fmt.Errorf("device projection incarnation exceeds bigint")
+	}
+	return nil
 }
 
 func eventIncarnation(e uint64) sql.NullInt64 {

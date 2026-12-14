@@ -554,7 +554,7 @@ func TestDryRunShowsTheOverlayDiff(t *testing.T) {
 func TestTheOverlayIsRecordedOnTheDeclarationAndSurvivesItsOtherWrites(t *testing.T) {
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 	overlay := loadTuning(t)
-	if err := recordValuesOverlay(t.Context(), dyn, "prod", overlay); err != nil {
+	if err := recordValuesOverlay(t.Context(), dyn, "prod", overlay, noFence); err != nil {
 		t.Fatal(err)
 	}
 	// An upgrade's own declaration write (version + phase) must not drop it.
@@ -571,7 +571,7 @@ func TestTheOverlayIsRecordedOnTheDeclarationAndSurvivesItsOtherWrites(t *testin
 	if d := diffOverlays(overlay, got); len(d) != 0 {
 		t.Errorf("the recorded overlay changed across declaration writes: %v", d)
 	}
-	if err := recordValuesOverlay(t.Context(), dyn, "prod", nil); err != nil {
+	if err := recordValuesOverlay(t.Context(), dyn, "prod", nil, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if _, has := readBack(t, dyn, "prod").Annotations[AnnotationValuesOverlay]; has {
@@ -596,7 +596,7 @@ func TestBootstrapRecordsTheOverlayAndARerunKeepsIt(t *testing.T) {
 		return existing, nil
 	}
 	writeInstanceDeclaration = func(context.Context, string, string, dcv1beta1.InstanceSpec, string, bool) error { return nil }
-	recordValuesOverlayFor = func(_ context.Context, _, _ string, o map[string]interface{}) error {
+	recordValuesOverlayFor = func(_ context.Context, _, _ string, o map[string]interface{}, _ func(context.Context) error) error {
 		writes++
 		recorded = o
 		return nil

@@ -18,7 +18,6 @@ import i18n from '@/i18n/config';
 import { resetSsoStateForTests } from '@/lib/sso';
 import { LinkSsoAccount } from './LinkSsoAccount';
 import { NavUser } from './NavUser';
-import { SsoLinkUpgradeInProgressError } from '@/lib/api/user-management';
 
 // An unsigned JWT-shaped string: the action only reads its expiry.
 const jwt = (claims: Record<string, unknown>) =>
@@ -39,7 +38,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/api/user-management', () => ({
   beginSso: vi.fn(),
   beginSsoLink: (...a: unknown[]) => mocks.beginSsoLink(...a),
-  SsoLinkUpgradeInProgressError: class SsoLinkUpgradeInProgressError extends Error {},
 }));
 vi.mock('@/auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -199,12 +197,6 @@ describe('LinkSsoAccount', () => {
     fireEvent.change(screen.getByLabelText(t('userMenu:linkSsoMfaCodeLabel')), { target: { value: '000000' } });
     fireEvent.click(continueButton());
     expect(await screen.findByText(t('userMenu:linkSsoErrorStepUpFailed'))).toBeTruthy();
-    expect(assign).not.toHaveBeenCalled();
-
-    // A step-up that reached a service still being upgraded: try again, nothing begun.
-    mocks.beginSsoLink.mockRejectedValueOnce(new SsoLinkUpgradeInProgressError());
-    fireEvent.click(continueButton());
-    expect(await screen.findByText(t('userMenu:linkSsoErrorUpgradeInProgress'))).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
 
     mocks.beginSsoLink.mockResolvedValueOnce(PROVIDER_URL);

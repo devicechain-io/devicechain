@@ -175,7 +175,10 @@ func fleetBaselineActivationIn(repo, tag string) (kinds, trigger bool, err error
 			}
 		}
 		// One process for every blob: a git per file costs minutes on a slow process spawn.
-		cmd := exec.Command("git", "cat-file", "--batch")
+		cmd, err := fleetGitCommand("cat-file", "--batch")
+		if err != nil {
+			return nil, err
+		}
 		if repo != "" {
 			cmd.Dir, cmd.Env = repo, fleetRepoEnv()
 		}
@@ -485,8 +488,22 @@ AND NOT tgisinternal ) THEN ` + statement + ` END IF; END $dcap$`
 	return normalize(sql) == normalize(statement) || normalize(sql) == normalize(wrapper)
 }
 
+func fleetGitCommand(args ...string) (*exec.Cmd, error) {
+	// Match releasebaseline.Tag when the offline runner mounts this checkout
+	// under another UID. Trust only this root and only for this command.
+	root, err := filepath.Abs("../../../..")
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command("git", append([]string{"-c", "safe.directory=" + filepath.ToSlash(root)}, args...)...), nil
+}
+
 func fleetGit(args ...string) (string, error) {
-	data, err := exec.Command("git", args...).CombinedOutput()
+	cmd, err := fleetGitCommand(args...)
+	if err != nil {
+		return "", err
+	}
+	data, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %v: %w: %s", args, err, data)
 	}

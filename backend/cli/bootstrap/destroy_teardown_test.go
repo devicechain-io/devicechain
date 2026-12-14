@@ -54,7 +54,7 @@ func newTeardownRig(t *testing.T, rels []*release.Release, namespaces []string, 
 	t.Cleanup(func() { pendingOperationForDestroy = previousPending })
 	pendingOperationForDestroy = func(context.Context, string, string, string) error { return nil }
 	r := &teardownRig{home: fakeHome(t)}
-	unreachableKubeContext(t) // the lock and the declaration release fail fast, and say so
+	unreachableKubeContext(t)
 	writeRecord(t, InstanceRecord{Instance: "acme", Provider: "local", Cluster: "c", KubeContext: "kind-c", Managed: true})
 	writeInstanceRootState(t, r.home, "acme", "instance/terraform.tfstate", stateWithAResource)
 	stubLiveInstanceInfrastructure(t, nil)
@@ -70,6 +70,11 @@ func newTeardownRig(t *testing.T, rels []*release.Release, namespaces []string, 
 		objs = append(objs, namespaceNamed(ns))
 	}
 	r.typed = fake.NewSimpleClientset(objs...)
+	previous := destroyClaimClients
+	t.Cleanup(func() { destroyClaimClients = previous })
+	destroyClaimClients = func(string) (string, kubernetes.Interface, error) {
+		return testClaimNS, r.typed, nil
+	}
 	deleted := map[string]bool{}
 	r.typed.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
 		r.calls = append(r.calls, "read install record")
@@ -109,7 +114,10 @@ func newTeardownRig(t *testing.T, rels []*release.Release, namespaces []string, 
 
 	restoreTofu := destroyInstanceInfrastructure
 	t.Cleanup(func() { destroyInstanceInfrastructure = restoreTofu })
-	destroyInstanceInfrastructure = func(_ context.Context, kubeContext, instance string) error {
+	destroyInstanceInfrastructure = func(ctx context.Context, kubeContext, instance string, confirm func(context.Context) error) error {
+		if err := confirm(ctx); err != nil {
+			return err
+		}
 		r.calls = append(r.calls, fmt.Sprintf("tofu destroy %s %s", kubeContext, instance))
 		live, _ := store.ListDeployed()
 		for _, rel := range live {

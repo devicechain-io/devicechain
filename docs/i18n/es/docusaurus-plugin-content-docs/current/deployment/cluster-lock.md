@@ -149,6 +149,24 @@ Si a tu cuenta le faltan estos permisos, `dcctl` te muestra la negativa del prop
 de la API (qué verbo, qué recurso, qué namespace, qué usuario) en lugar de presentarla como
 una caída del servicio.
 
+`dcctl instances rewrite-storage` necesita algo más, porque reescribe cada Instance y después
+modifica el estado de la CRD:
+
+- `list`, `get` y `update` sobre `instances.core.devicechain.io` (versión `v1`), en todo el
+  clúster;
+- `get` sobre el ConfigMap `dc-instance-storage-snapshot` y `get` y `update` sobre el
+  ConfigMap `dc-instance-storage-checkpoint`, ambos en `dc-k8s-system`;
+- `create` sobre los ConfigMaps del espacio de nombres `dc-k8s-system`;
+- `get` sobre el CRD `instances.core.devicechain.io` y `patch` sobre su subrecurso
+  `customresourcedefinitions/status`;
+- `get` sobre el namespace `kube-system`, cuyo UID identifica el clúster.
+
+Tras adquirir el bloqueo y leer el CRD y el punto de control, el comando revisa sus propios
+permisos antes de reescribir las instancias si `status.storedVersions` aún incluye `v1beta1`.
+Estas revisiones abarcan los permisos indicados para las instancias, los ConfigMaps y el estado
+del CRD. El comando lee directamente `kube-system` para obtener el UID del clúster. Una cuenta
+con `cluster-admin` ya tiene estos permisos.
+
 ## Reclamar un bloqueo cuya ejecución ya no está {#reclaim}
 
 Una ejecución que se mata antes de poder devolver el bloqueo (un portátil perdido, una
@@ -229,16 +247,18 @@ this cluster is not claimed; there is nothing to reclaim
 
 ### Qué le pasa a la ejecución reclamada {#fenced}
 
-La ejecución reclamada se entera y se detiene antes de empezar su paso siguiente. El titular
-vuelve a leer el bloqueo cada diez segundos para comprobar que sigue siendo suyo, y `dcctl`
-lo vuelve a comprobar además en cada frontera entre pasos:
+La ejecución reclamada se entera y se detiene. El titular vuelve a leer el bloqueo cada diez
+segundos para comprobar que sigue siendo suyo. El bootstrap comprueba si se ha perdido el
+Lease en cada frontera entre pasos. Install y upgrade exigen una confirmación en vivo de que
+el Lease sigue siendo suyo antes de cada lote de escrituras. Una llamada que ya esté en curso
+aún puede terminar después de la reclamación:
 
 ```
 stopping before "Apply infrastructure": this cluster was reclaimed by another
 operator: it is now held by bob@laptop/9912/3a7f…
 ```
 
-Una ejecución cercada (reclamada) no escribe nada más en el clúster. Eso incluye la anotación
+Cuando una ejecución cercada (reclamada) se da cuenta, no inicia más escrituras en el clúster. Eso incluye la anotación
 de fase en su propia declaración de instancia, porque esa declaración pertenece ya a quien
 la reclamó. Si esa ejecución, por lo demás, había conseguido terminar el primer arranque
 inicial de una instancia, sale con un error: no pudo registrar que el arranque terminó, así que

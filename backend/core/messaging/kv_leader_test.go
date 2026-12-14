@@ -232,6 +232,17 @@ func TestNewLeaderReadKVRefusesAMirror(t *testing.T) {
 	_, err = NewLeaderReadKV(js, mirror)
 	require.ErrorContains(t, err, "mirror or sourced")
 
+	sourced, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "leader-read-sourced",
+		Sources: []*nats.StreamSource{{Name: "leader-read"}}})
+	require.NoError(t, err)
+	status, err := sourced.Status()
+	require.NoError(t, err)
+	cfg := status.(*nats.KeyValueBucketStatus).StreamInfo().Config
+	require.Nil(t, cfg.Mirror)
+	require.Len(t, cfg.Sources, 1)
+	_, err = NewLeaderReadKV(js, sourced)
+	require.ErrorContains(t, err, "mirror or sourced")
+
 	// Control: the origin bucket, opened the same way, is accepted.
 	origin, err := js.KeyValue("leader-read")
 	require.NoError(t, err)

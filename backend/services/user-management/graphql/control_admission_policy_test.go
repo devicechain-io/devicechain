@@ -9,12 +9,14 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,4 +111,57 @@ func TestNewerInstanceControlAdmissionPolicyFailsClosed(t *testing.T) {
 	require.Len(t, got.Errors, 1)
 	require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
 	require.NotContains(t, string(got.Data), "SHADOW")
+}
+
+func TestControlAdmissionReadinessWire(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	rdbManager := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(rdbManager)
+	mgr := identity.NewManager(nil, rdbManager, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	require.NoError(t, store.CreateTenant(t.Context(), &iam.Tenant{Token: "acme", Enabled: true}))
+	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	ctx := context.WithValue(t.Context(), ContextAdminSsoKey, mgr)
+	query := `query($tenant: String!) {
+		tenantControlAdmissionReadiness(tenant: $tenant) { tenant effectiveMode ready prepared active blockers { area code subject } }
+	}`
+	vars := map[string]any{"tenant": "acme"}
+	require.NotEmpty(t, schema.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity}), query, "", vars).Errors)
+	caller := &auth.Claims{TokenType: auth.TokenTypeIdentity, Authorities: []string{string(auth.TenantRead)}}
+	ctx = auth.WithClaims(ctx, caller)
+	before, err := store.ControlAdmissionPolicy(ctx, "acme")
+	require.NoError(t, err)
+	result := schema.Exec(ctx, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
+		"blockers":[{"area":"user-management","code":"READINESS_EVIDENCE_UNAVAILABLE","subject":""},
+		{"area":"device-management","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""},
+		{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}]}}`, string(result.Data))
+	called := false
+	observed := []controljournal.ReadinessBlocker{}
+	withCheck := context.WithValue(ctx, ContextClaimsReadinessKey, claimreadiness.Check(func(_ context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
+		called = true
+		require.Equal(t, "acme", tenant)
+		require.Equal(t, "0", revision)
+		return observed
+	}))
+	denied := schema.Exec(auth.WithClaims(withCheck, &auth.Claims{TokenType: auth.TokenTypeIdentity}), query, "", vars)
+	require.NotEmpty(t, denied.Errors)
+	require.False(t, called)
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":true,"prepared":true,"active":false,"blockers":[]}}`, string(result.Data))
+	observed = []controljournal.ReadinessBlocker{{Area: controljournal.CommandDelivery, Code: "PATH_OBSERVATION_MISSING", Subject: "command_dispatch"}}
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlAdmissionReadiness":{"tenant":"acme","effectiveMode":"SHADOW","ready":false,"prepared":false,"active":false,
+		"blockers":[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"command_dispatch"}]}}`, string(result.Data))
+	observed = nil
+	result = schema.Exec(withCheck, query, "", vars)
+	require.Empty(t, result.Errors)
+	require.Contains(t, string(result.Data), `"ready":false`)
+	require.Contains(t, string(result.Data), `"code":"READINESS_EVIDENCE_UNAVAILABLE"`)
+	require.NotEmpty(t, schema.Exec(ctx, query, "", map[string]any{"tenant": "absent"}).Errors)
+	after, err := store.ControlAdmissionPolicy(ctx, "acme")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }

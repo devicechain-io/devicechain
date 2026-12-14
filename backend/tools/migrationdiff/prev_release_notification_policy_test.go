@@ -15,10 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: 937e94a0f1acb3b27b034864fdea25aa7ab89a91 (v1.14.0).
-// SNAPSHOT v1.14.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
+// Source commit: 15bcad02d71d1c36a5cfc8b8b33a8d3d5f7b1582 (v1.16.0).
+// SNAPSHOT v1.16.0:backend/services/notification-management/model/model_policies.go NotificationPolicy,
 // without its Rules association. The embedded gorm.Model (gorm v1.31.2) and TenantScoped,
-// TokenReference, NamedEntity and MetadataEntity from v1.14.0:backend/core/rdb/model.go are
+// TokenReference, NamedEntity and MetadataEntity from v1.16.0:backend/core/rdb/model.go are
 // expanded by hand. Never replace this with a live service model or a live embedded base.
 type notificationPolicyPrev struct {
 	ID                       uint `gorm:"primarykey"`
@@ -30,7 +30,7 @@ type notificationPolicyPrev struct {
 	Name                     sql.NullString `gorm:"size:128"`
 	Description              sql.NullString `gorm:"size:1024"`
 	Metadata                 *datatypes.JSON
-	DeviceTypeToken          sql.NullString
+	DeviceTypeToken          sql.NullString `gorm:"column:device_type_token_v2"`
 	ThrottleSeconds          sql.NullInt64
 	Enabled                  bool
 	EscalateAfterSeconds     sql.NullInt64
@@ -46,8 +46,9 @@ func (notificationPolicyPrev) TableName() string {
 	return "notification-management.notification_policies"
 }
 
-// A frozen legacy notification-management writer keeps creating, saving, reading and
-// deleting policies while v1.16 writes the replacement column.
+// A frozen previous-release notification-management writer keeps creating, saving, reading
+// and deleting policies, and what it writes in device_type_token_v2 is what the current
+// release reads.
 func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	tx := prevReleaseConn(t).Begin()
 	require.NoError(t, tx.Error)
@@ -63,18 +64,18 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 		return v
 	}
 
-	// v1.14 api_policies.go CreateNotificationPolicy: tx.Create(policy).
+	// v1.16 api_policies.go CreateNotificationPolicy: tx.Create(policy).
 	policy := &notificationPolicyPrev{
 		TenantId: tenant, Token: "scoped", Name: sql.NullString{String: "Scoped", Valid: true},
 		DeviceTypeToken: sql.NullString{String: "thermostat", Valid: true}, Enabled: true,
 	}
 	require.NoError(t, tx.Create(policy).Error)
-	require.Equal(t, policy.DeviceTypeToken, bridge("scoped"), "an old insert must populate the bridge column")
+	require.Equal(t, policy.DeviceTypeToken, bridge("scoped"), "a previous-release insert must populate the column the current release reads")
 	wide := &notificationPolicyPrev{TenantId: tenant, Token: "tenant-wide", Enabled: true}
 	require.NoError(t, tx.Create(wide).Error)
 	require.False(t, bridge("tenant-wide").Valid)
 
-	// A v1.16 write is visible to an old SELECT * and survives its whole-row Save.
+	// A current write is visible to the frozen reader and survives its whole-row Save.
 	require.NoError(t, tx.Exec(`UPDATE "notification-management".notification_policies
 		SET device_type_token_v2 = 'meter' WHERE tenant_id = ? AND token = 'scoped'`, tenant).Error)
 
@@ -88,12 +89,12 @@ func TestPrevReleaseNotificationPolicyWriters(t *testing.T) {
 	require.NoError(t, tx.Omit("Rules").Save(&got[0]).Error)
 	require.Equal(t, got[0].DeviceTypeToken, bridge("scoped"))
 
-	// A legacy clear is visible immediately to the replacement reader.
+	// A previous-release clear is visible immediately to the current reader.
 	got[0].DeviceTypeToken = sql.NullString{}
 	require.NoError(t, tx.Omit("Rules").Save(&got[0]).Error)
 	require.False(t, bridge("scoped").Valid)
 
-	// v1.14 DeleteNotificationPolicy: a hard delete by token.
+	// v1.16 DeleteNotificationPolicy: a hard delete by token.
 	require.NoError(t, tx.Unscoped().Where("tenant_id = ? AND token = ?", tenant, "scoped").
 		Delete(&notificationPolicyPrev{}).Error)
 	var left int64

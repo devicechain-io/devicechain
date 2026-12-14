@@ -2234,11 +2234,14 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	return nil
+	return startMQTT5Handoff()
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopMQTT5Handoff != nil {
+		stopMQTT5Handoff()
+	}
 	stopReplayCoverage()
 	stopGatewayFeedback()
 	// Stop the presence tap before the sources: it holds its own broker connection and

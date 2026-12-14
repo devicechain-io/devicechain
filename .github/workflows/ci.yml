@@ -572,6 +572,9 @@ jobs:
       - name: release-signature verifier self-test
         run: hack/verify-release-signatures.sh --self-test
 
+      - name: Stamped CLI packaging and handoff self-test
+        run: bash hack/release-cli-candidate.sh --self-test
+
       # The govulncheck wrapper decides which findings are allowed to pass. Its
       # allowlist is the one place in CI where a known vulnerability is waved
       # through on purpose, so proving the checker can still fail — on an
@@ -1903,6 +1906,12 @@ jobs:
       # A mutable `@v4` ref is code an outsider can change without a diff here.
       - name: Every action is pinned to a commit SHA
         run: hack/check-action-pins.sh
+
+      - name: LTS tooling self-tests
+        run: |
+          bash hack/lts.sh --self-test
+          bash hack/lts-backport.sh --self-test
+          bash hack/lts-upgrade-drill.sh --self-test
 
       # The loadtest gate's L3 negative control and positive test must drive
       # different tenants: the positive run's clean-tenant precheck would otherwise
@@ -3459,6 +3468,8 @@ jobs:
         working-directory: deploy/opentofu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
         with:
@@ -3608,19 +3619,10 @@ jobs:
             bash "$e" --self-test
           done
 
-      # The no-op plan gate for the deploy/gke -> modules/gke-cluster extraction. The self-test
-      # runs first and shows the gate refusing each planted defect (a dropped moved block, a
-      # renamed module call, a changed input, a changed settle trigger, an empty fixture
-      # directory) on a synthetic pair; a gate that has not been shown to refuse anything cannot
-      # tell "nothing to report" from "never looked". Then the sanitized states of the real root
-      # (its current shape and the pre-for_each loadgen shape) must plan as pure no-ops. Offline:
-      # a dummy token and -refresh=false, so no cloud is called.
-      - name: gke extraction no-op plan gate
-        working-directory: .
-        run: |
-          set -euo pipefail
-          hack/check-gke-extraction-plans.sh --self-test
-          hack/check-gke-extraction-plans.sh deploy/gke/fixtures
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
 
       # The fleet roots (deploy/fleet/*): what a manager runs, so enforced state and plan encryption
       # and a declared backend are checked, not trusted. fmt, init -backend=false, validate and
@@ -3633,6 +3635,11 @@ jobs:
       - name: fleet roots
         working-directory: .
         run: hack/check-fleet-roots.sh
+
+      - name: fleet prior-release no-op plans
+        working-directory: .
+        timeout-minutes: 3
+        run: bash hack/check-fleet-release-plans.sh
 
       # The provider's max_history default is 0, which keeps every revision of every
       # release forever. That is not a setting anyone chose, so a release added
@@ -4219,7 +4226,7 @@ jobs:
           DC_FLEET_TOFU="$(command -v tofu)"
           export DC_FLEET_TOFU
           go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun | ../../hack/check-fleetpg-count.sh TestFleetPG 1 10
-          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 5
+          go test -tags fleetpg -count=1 -timeout 20m -json ./tofurun/slotfence | ../../hack/check-fleetpg-count.sh TestFleetPG 1 8
 
       # The image itself, built for real: the pinned tofu verified against its checksum, the roots
       # baked with their lock files and providers mirrored, the runner's own layout check run in

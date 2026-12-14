@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -339,12 +340,43 @@ func (s *Service) requireAbove(a actor, target *iam.Membership) error {
 	return nil
 }
 
+// SetDelegatedAlarmAck is wired at startup from the same switch as live review.
+func (s *Service) SetDelegatedAlarmAck(enabled bool) { s.delegatedAlarmAck = enabled }
+
+// CheckDelegatedAlarmRoles checks the stored roles whenever a membership gains
+// reach, including redemption of an invitation issued before a switch-off.
+func CheckDelegatedAlarmRoles(tenant string, roles []iam.Role, enabled bool) error {
+	for _, r := range roles {
+		if slices.ContainsFunc(r.Authorities, auth.IsDelegatedAlarmAckAuthority) &&
+			(!enabled || r.Scope != iam.ScopeTenant || r.TenantID == nil || *r.TenantID != tenant) {
+			return refuse(CodeEscalation, "role %q cannot grant delegated alarm acknowledgement here", r.Token)
+		}
+	}
+	return nil
+}
+
 // requireAssignable refuses assigning a role carrying an authority the caller does not hold.
-func requireAssignable(a actor, roles []iam.Role) error {
+func requireAssignable(a actor, roles []iam.Role, tenant string, delegatedAlarmAck bool) error {
+	if err := CheckDelegatedAlarmRoles(tenant, roles, delegatedAlarmAck); err != nil {
+		return err
+	}
 	for _, r := range roles {
 		if missing := a.held.missingFrom(r.Authorities); missing != "" {
 			return refuse(CodeEscalation, "you cannot assign role %q: it grants %q, which you do not hold", r.Token, missing)
 		}
+		if err := requireDelegatedAlarmGrantCeiling(a, r.Authorities); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Delegating ACK is itself an alarm administration operation. The grantee receives
+// the narrow grant alone. Existing role and membership ceilings still apply.
+func requireDelegatedAlarmGrantCeiling(a actor, authorities []string) error {
+	if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) &&
+		(!a.held.has(string(auth.AlarmWrite)) || !a.held.has(string(auth.RoleWrite))) {
+		return refuse(CodeEscalation, "granting delegated alarm acknowledgement requires alarm:write and role:write")
 	}
 	return nil
 }
@@ -457,7 +489,7 @@ func (s *Service) Member(ctx context.Context, email string) (*MemberView, error)
 }
 
 func (s *Service) memberIn(ctx context.Context, tx *iam.Store, tenant, email string) (*MemberView, error) {
-	id, mem, err := loadTenantMember(ctx, tx, tenant, email)
+	id, mem, err := loadTenantMember(ctx, tx, tenant, email, false)
 	if err != nil {
 		return nil, err
 	}
@@ -470,11 +502,39 @@ func (s *Service) memberIn(ctx context.Context, tx *iam.Store, tenant, email str
 
 // loadTenantMember resolves an identity's membership in a tenant, answering NOT_FOUND —
 // the same answer — for an email that is malformed, unknown, or a member elsewhere only.
-func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string) (*iam.Identity, *iam.Membership, error) {
+func loadTenantMember(ctx context.Context, tx *iam.Store, tenant, email string, lockIdentity bool) (*iam.Identity, *iam.Membership, error) {
 	canonical, err := iam.CanonicalEmail(email)
 	if err != nil {
 		return nil, nil, ErrMemberNotFound
 	}
+	id, mem, err := readTenantMember(ctx, tx, tenant, canonical)
+	if err != nil || !lockIdentity {
+		return id, mem, err
+	}
+	// Only a member of this tenant is locked. The identity is global: locking it before
+	// membership is established would let one tenant's request wait on, and so time,
+	// another tenant's activity on an address it cannot see. Locked, both are read again,
+	// since the decision must rest on what the lock holds still.
+	if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
+		return nil, nil, err
+	}
+	locked, mem, err := readTenantMember(ctx, tx, tenant, canonical)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The address must still name the identity that was locked. Deleted and re-added between
+	// the two reads, the lock held no row and the address now resolves to a replacement that
+	// nothing has locked; deciding on it would be deciding on an unlocked read. Answered as if
+	// the member were gone, which the one that was named is.
+	if locked.ID != id.ID {
+		return nil, nil, ErrMemberNotFound
+	}
+	return locked, mem, nil
+}
+
+// readTenantMember reads an identity by canonical email and its membership in a tenant,
+// NOT_FOUND for either missing.
+func readTenantMember(ctx context.Context, tx *iam.Store, tenant, canonical string) (*iam.Identity, *iam.Membership, error) {
 	id, err := tx.IdentityByEmail(ctx, canonical)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, ErrMemberNotFound
@@ -532,11 +592,12 @@ type InvitationView struct {
 
 // ---- changing members -----------------------------------------------------------------------
 
-// memberChange runs fn for one member of the caller's tenant under the tenant lock, after
-// the checks every change shares: the tenant is live, the caller is resolved, the target
-// exists here, is not the caller, is not managed by an identity provider, and holds
-// nothing the caller does not. fn returns the membership's state after the change (nil
-// when it removes it); the last-administrator rule is then decided over the whole tenant.
+// memberChange runs fn under the tenant lock and the target identity lock. Lock the
+// identity before reading the target membership or editing its invitations, in the same
+// order as identity deletion and invitation redemption. The shared checks require a live
+// tenant and a different member who is unmanaged and holds only authorities the caller
+// holds. fn returns the membership's state after the change (nil when it removes it).
+// The last-administrator rule is then decided over the whole tenant.
 //
 // 🔴 No change here touches the person's session epoch, narrowing included (ADR-081
 // decision 8, as amended 2026-10-16). Every token exchange re-reads the membership and
@@ -544,7 +605,11 @@ type InvitationView struct {
 // epoch would add no revocation on top of that, and because the epoch is per IDENTITY it
 // would sign the person out of every OTHER tenant they belong to, letting this tenant's
 // administrator do that to them at will.
-func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email string,
+//
+// requireGrantCeiling decides, from the membership as it stands under the lock, whether the
+// change can widen what the member reaches; only then does the delegated ACK ceiling apply.
+// nil never applies it.
+func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email string, requireGrantCeiling func(mem *iam.Membership) bool,
 	fn func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error)) error {
 	return s.iam.InTransaction(ctx, func(tx *iam.Store) error {
 		if err := lockLiveTenant(ctx, tx, caller.Tenant); err != nil {
@@ -554,7 +619,7 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		if err != nil {
 			return err
 		}
-		id, mem, err := loadTenantMember(ctx, tx, caller.Tenant, email)
+		id, mem, err := loadTenantMember(ctx, tx, caller.Tenant, email, true)
 		if err != nil {
 			return err
 		}
@@ -567,6 +632,11 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		if err := s.requireAbove(a, mem); err != nil {
 			return err
 		}
+		if requireGrantCeiling != nil && requireGrantCeiling(mem) {
+			if err := requireAssignable(a, mem.TenantRoles, mem.TenantId, s.delegatedAlarmAck); err != nil {
+				return err
+			}
+		}
 		before, err := tx.TenantMemberships(ctx, caller.Tenant)
 		if err != nil {
 			return err
@@ -577,6 +647,50 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 		}
 		return requireAnAdminRemains(before, map[uint]*iam.Membership{mem.ID: after})
 	})
+}
+
+// scopeWithin reports whether next reaches no further than current. An empty scope is the
+// whole tenant: it is within only another empty scope, and every scope is within it.
+func scopeWithin(next, current []string) bool {
+	if len(current) == 0 {
+		return true
+	}
+	if len(next) == 0 {
+		return false
+	}
+	for _, anchor := range next {
+		if !slices.Contains(current, anchor) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameRoleSet(current, next []iam.Role) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for _, role := range current {
+		if !slices.ContainsFunc(next, func(r iam.Role) bool { return r.ID == role.ID }) {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceMemberRoles applies the assignment checks when the role set changes. With
+// the same roles, only widening the scope calls for the delegated ACK ceiling.
+func (s *Service) replaceMemberRoles(ctx context.Context, tx *iam.Store, a actor, mem *iam.Membership, roles []iam.Role, scope []string) error {
+	if sameRoleSet(mem.TenantRoles, roles) {
+		if !scopeWithin(scope, mem.Scope) {
+			return requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck)
+		}
+		return nil
+	}
+	if err := requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck); err != nil {
+		return err
+	}
+	return tx.ReplaceMembershipRoles(ctx, mem, roles)
 }
 
 // lockLiveTenant takes the tenant lock and refuses a tenant that is being deleted.
@@ -600,15 +714,12 @@ func (s *Service) SetMemberRoles(ctx context.Context, email string, roleTokens [
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, a actor, id *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		roles, err := tx.AssignableRolesByTokens(ctx, caller.Tenant, roleTokens)
 		if err != nil {
 			return nil, err
 		}
-		if err := requireAssignable(a, roles); err != nil {
-			return nil, err
-		}
-		if err := tx.ReplaceMembershipRoles(ctx, mem, roles); err != nil {
+		if err := s.replaceMemberRoles(ctx, tx, a, mem, roles, mem.Scope); err != nil {
 			return nil, err
 		}
 		next := *mem
@@ -632,7 +743,10 @@ func (s *Service) SetMemberScope(ctx context.Context, email string, anchors []Sc
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	// Narrowing a scope (or replacing it with the same one) adds no reach, so it needs no
+	// more authority than any other change to the member.
+	widens := func(mem *iam.Membership) bool { return !scopeWithin(scope, mem.Scope) }
+	err = s.memberChange(ctx, caller, email, widens, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if err := tx.SetMembershipScope(ctx, mem, scope); err != nil {
 			return nil, err
 		}
@@ -647,9 +761,10 @@ func (s *Service) SetMemberScope(ctx context.Context, email string, anchors []Sc
 // SetMemberAccess replaces a member's roles and scope together in the caller's tenant, in
 // one transaction: both land or neither does. The two single-purpose changes above are each
 // atomic but not together, so a console that saved roles and then scope could leave the roles
-// changed when the scope was refused. Every check either change makes is made here, once
-// over the combined result, and the last-administrator rule is decided on the membership as
-// it will stand with both applied.
+// changed when the scope was refused. A role set that stays the same follows the scope-only
+// rule: keeping or narrowing the scope adds no reach. Changing the role set checks assignment
+// of the requested roles. Both the scope and last-administrator checks use the resulting
+// role set.
 func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens []string, anchors []ScopeAnchorInput) (*MemberView, error) {
 	caller, err := tenantCaller(ctx)
 	if err != nil {
@@ -659,15 +774,12 @@ func (s *Service) SetMemberAccess(ctx context.Context, email string, roleTokens 
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, func(tx *iam.Store, a actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, a actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		roles, err := tx.AssignableRolesByTokens(ctx, caller.Tenant, roleTokens)
 		if err != nil {
 			return nil, err
 		}
-		if err := requireAssignable(a, roles); err != nil {
-			return nil, err
-		}
-		if err := tx.ReplaceMembershipRoles(ctx, mem, roles); err != nil {
+		if err := s.replaceMemberRoles(ctx, tx, a, mem, roles, scope); err != nil {
 			return nil, err
 		}
 		if err := tx.SetMembershipScope(ctx, mem, scope); err != nil {
@@ -689,7 +801,10 @@ func (s *Service) SetMemberEnabled(ctx context.Context, email string, enabled bo
 	if err != nil {
 		return nil, err
 	}
-	err = s.memberChange(ctx, caller, email, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	// Only enabling a disabled membership restores reach; an enable that is already in
+	// effect (a retry) and every disable need no more than any other change.
+	restores := func(mem *iam.Membership) bool { return enabled && !mem.Enabled }
+	err = s.memberChange(ctx, caller, email, restores, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if enabled && !mem.Enabled {
 			invs, err := tx.InvitationsForMemberships(ctx, []uint{mem.ID})
 			if err != nil {
@@ -719,7 +834,7 @@ func (s *Service) RemoveMember(ctx context.Context, email string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	err = s.memberChange(ctx, caller, email, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	err = s.memberChange(ctx, caller, email, nil, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		if err := tx.RemoveMembership(ctx, mem); err != nil {
 			return nil, err
 		}
@@ -797,7 +912,7 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 		if err != nil {
 			return err
 		}
-		if err := requireAssignable(a, roles); err != nil {
+		if err := requireAssignable(a, roles, caller.Tenant, s.delegatedAlarmAck); err != nil {
 			return err
 		}
 		id, err := tx.IdentityByEmail(ctx, email)
@@ -810,6 +925,13 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 		case err != nil:
 			return err
 		default:
+			// The identity is locked before its membership is looked for and written, as every
+			// membership creator does. FOR NO KEY UPDATE, not FOR UPDATE: the invitation's
+			// InvitedBy check takes FOR KEY SHARE on the inviter, and two tenants' administrators
+			// inviting each other would otherwise each hold the identity the other's check needs.
+			if err := tx.LockIdentityForMembership(ctx, id.ID); err != nil {
+				return err
+			}
 			if _, err := tx.MembershipByIdentityTenant(ctx, id.ID, caller.Tenant); err == nil {
 				return ErrAlreadyMember
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -839,9 +961,13 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 // invitationChange runs fn for a member of the caller's tenant who has not joined, under
 // the same checks as a membership change (memberChange) — an invitation is a membership
 // that has not been accepted yet, so acting on it is acting on that member.
-func (s *Service) invitationChange(ctx context.Context, caller TenantCaller, email string,
+func (s *Service) invitationChange(ctx context.Context, caller TenantCaller, email string, requireGrantCeiling bool,
 	fn func(tx *iam.Store, mem *iam.Membership, invs []iam.Invitation) error) error {
-	return s.memberChange(ctx, caller, email, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
+	var ceiling func(*iam.Membership) bool
+	if requireGrantCeiling {
+		ceiling = func(*iam.Membership) bool { return true }
+	}
+	return s.memberChange(ctx, caller, email, ceiling, func(tx *iam.Store, _ actor, _ *iam.Identity, mem *iam.Membership) (*iam.Membership, error) {
 		invs, err := tx.InvitationsForMemberships(ctx, []uint{mem.ID})
 		if err != nil {
 			return nil, err
@@ -866,7 +992,7 @@ func (s *Service) RevokeInvitation(ctx context.Context, email string) (*MemberVi
 	if err != nil {
 		return nil, err
 	}
-	err = s.invitationChange(ctx, caller, email, func(tx *iam.Store, mem *iam.Membership, invs []iam.Invitation) error {
+	err = s.invitationChange(ctx, caller, email, false, func(tx *iam.Store, mem *iam.Membership, invs []iam.Invitation) error {
 		n, err := tx.RevokeOpenInvitations(ctx, mem.ID, time.Now().UTC())
 		if err != nil {
 			return err
@@ -892,7 +1018,7 @@ func (s *Service) ReissueInvitation(ctx context.Context, email string) (*MemberV
 	if err != nil {
 		return nil, "", err
 	}
-	err = s.invitationChange(ctx, caller, email, func(tx *iam.Store, mem *iam.Membership, _ []iam.Invitation) error {
+	err = s.invitationChange(ctx, caller, email, true, func(tx *iam.Store, mem *iam.Membership, _ []iam.Invitation) error {
 		now := time.Now().UTC()
 		if _, err := tx.RevokeOpenInvitations(ctx, mem.ID, now); err != nil {
 			return err
@@ -929,9 +1055,12 @@ type TenantRoleInput struct {
 // requireDefinable refuses a role authority set the caller may not define: an unknown
 // authority (INVALID_VALUE), a system-tier one, or one the caller does not hold
 // (ESCALATION).
-func requireDefinable(a actor, authorities []string) error {
+func (s *Service) requireDefinable(a actor, authorities, stored []string) error {
 	for _, x := range authorities {
-		if !auth.ValidAuthority(x) {
+		// With Preview off, a role may retain an explicit grant it already
+		// stores. A wildcard does not count, and creates have no stored grants.
+		delegated := auth.IsDelegatedAlarmAckAuthority(x) && (s.delegatedAlarmAck || slices.Contains(stored, x))
+		if !auth.ValidAuthority(x) && !delegated {
 			return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf("unknown authority %q", x))
 		}
 		if auth.Authority(x) == auth.AuthorityAll {
@@ -945,7 +1074,7 @@ func requireDefinable(a actor, authorities []string) error {
 	if missing := a.held.missingFrom(authorities); missing != "" {
 		return refuse(CodeEscalation, "you cannot grant %q, which you do not hold", missing)
 	}
-	return nil
+	return requireDelegatedAlarmGrantCeiling(a, authorities)
 }
 
 // CreateTenantRole defines a role owned by the caller's tenant.
@@ -975,7 +1104,7 @@ func (s *Service) CreateTenantRole(ctx context.Context, in TenantRoleInput) (*ia
 		if err != nil {
 			return err
 		}
-		if err := requireDefinable(a, in.Authorities); err != nil {
+		if err := s.requireDefinable(a, in.Authorities, nil); err != nil {
 			return err
 		}
 		taken, err := tx.CatalogueRoleTokenTaken(ctx, in.Token)
@@ -1046,10 +1175,33 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 			return refuse(CodeEscalation, "you cannot change a role granting %q, which you do not hold", missing)
 		}
 		authorities := request.Authorities.ApplyTo(r.Authorities)
-		if err := requireDefinable(a, authorities); err != nil {
+		if err := s.requireDefinable(a, authorities, r.Authorities); err != nil {
 			return err
 		}
-		if narrows(newAuthSet(r.Authorities), newAuthSet(authorities)) {
+		if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) {
+			accounts, err := tx.ServiceAccountsHoldingRole(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if accounts > 0 {
+				return refuse(CodeEscalation, "a role assigned to service accounts cannot grant delegated alarm acknowledgement")
+			}
+		}
+		// A change to the authorities changes what every holder's membership grants, so the
+		// holders' identities are locked first (FOR NO KEY UPDATE, in id order), as every
+		// writer of what a membership grants takes its identity. An operator judging its
+		// authority over a holder's membership holds that lock until it writes; without it
+		// this edit could commit in between, and the operator's change would land on a
+		// membership granting what it never judged. Taken after the tenant lock, the order
+		// every tenant-plane writer uses; nothing takes an identity and then a tenant. The
+		// holders are read again under the locks, for the narrowing checks below.
+		narrowing := narrows(newAuthSet(r.Authorities), newAuthSet(authorities))
+		if narrowing || narrows(newAuthSet(authorities), newAuthSet(r.Authorities)) {
+			if err := lockRoleHolders(ctx, tx, r.ID); err != nil {
+				return err
+			}
+		}
+		if narrowing {
 			holders, err := tx.MembershipsHoldingRole(ctx, r.ID)
 			if err != nil {
 				return err
@@ -1087,6 +1239,20 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		return nil, err
 	}
 	return updated, nil
+}
+
+// lockRoleHolders locks the identities of every membership holding role roleID, in id order
+// (iam.Store.LockIdentitiesForMembership).
+func lockRoleHolders(ctx context.Context, tx *iam.Store, roleID uint) error {
+	holders, err := tx.MembershipsHoldingRole(ctx, roleID)
+	if err != nil {
+		return err
+	}
+	ids := make([]uint, 0, len(holders))
+	for i := range holders {
+		ids = append(ids, holders[i].IdentityID)
+	}
+	return tx.LockIdentitiesForMembership(ctx, ids)
 }
 
 // withRole returns roles with the role id's authorities replaced.

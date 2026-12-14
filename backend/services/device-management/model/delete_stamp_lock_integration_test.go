@@ -108,6 +108,23 @@ func raceAtTheStamp(t *testing.T, api *Api, waitingOn string, writer func() erro
 	}
 }
 
+// Start the raise on a second connection after the deletion's alarm cascade,
+// while the device is still visible to an unlocked read. The raise must wait
+// for the deletion to commit and then find no originator.
+func TestAlarmRaiseDuringDeviceDeletion(t *testing.T) {
+	api, ctx, ids := ownershipPgRig(t, 1)
+	api.suppressAlarmEventKickForTest = true
+	_, writerErr := raceAtTheStamp(t, api, `SELECT %"devices"%FOR UPDATE%`, func() error {
+		return api.ApplyAlarmContributorEdge(ctx, ids[0], "hot", "temp", "rule", AlarmEdgeRaised, "MAJOR", nil, tsec(10), new(bool))
+	})
+	deleteForOutbox(t, api, ctx, "pump-00000")
+	require.ErrorIs(t, writerErr(), gorm.ErrRecordNotFound)
+	var alarms []Alarm
+	require.NoError(t, api.RDB.DB(ctx).Find(&alarms).Error)
+	require.Empty(t, alarms)
+	require.Empty(t, alarmOutboxRows(t, api, ctx))
+}
+
 // deletedTimeOf is the deletion time the delete committed for token.
 func deletedTimeOf(t *testing.T, api *Api, ctx context.Context, etype, token string) time.Time {
 	t.Helper()

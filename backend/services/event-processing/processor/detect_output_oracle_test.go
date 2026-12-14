@@ -34,7 +34,7 @@ const (
 // detection and the first one from a LATER input swap places. It is what an overlapping publisher
 // that let a lane's successor go ahead of its predecessor would put on the broker. Timing is
 // untouched: every publish still completes before the checkpoint saves.
-var reorderVariant = outputVariant{name: "planted-reorder", checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
+var reorderVariant = outputVariant{name: "planted-reorder", checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) error {
 	firstInLane := map[string]int{}
 	done := map[string]bool{}
 	for i := range rp.pendingDets {
@@ -103,12 +103,12 @@ func earlyAckVariant(tb testing.TB) outputVariant {
 			w = &heldWriter{inner: inner}
 			return w
 		},
-		checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
-			ok := baselineCheckpoint(ctx, rp)
+		checkpoint: func(ctx context.Context, rp *ResolvedEventsProcessor) error {
+			checkpointErr := baselineCheckpoint(ctx, rp)
 			if err := w.release(); err != nil {
 				tb.Errorf("release held writes: %v", err)
 			}
-			return ok
+			return checkpointErr
 		},
 	}
 }

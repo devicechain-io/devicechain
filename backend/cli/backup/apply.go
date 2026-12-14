@@ -92,7 +92,7 @@ type ObjectRestore struct {
 // ApplyObjects restores the backup's object store into the target instance.
 //
 // Everything that can refuse is decided before the first write: the plan must
-// be for the instance the backup was taken from, every saved object must be for
+// be for the whole original instance, every saved object must be for
 // the target's backend, and, unless overwrite is set, every object already on
 // the target must be byte-identical to the backup's. Only missing objects (and,
 // with overwrite, differing ones) are written, so a run that stopped part way is
@@ -120,6 +120,9 @@ func (p *RestorePlan) ApplyObjects(ctx context.Context, current func(context.Con
 	// than migrated.
 	if p.manifest.Instance != p.instance {
 		return res, fmt.Errorf("restoring objects into another instance is not implemented: object references in the restored database name instance %q, not %q", p.manifest.Instance, p.instance)
+	}
+	if p.manifest.Tenant != "*" {
+		return res, fmt.Errorf("cannot restore objects from a backup for tenant %q: object restore requires a whole-instance backup", p.manifest.Tenant)
 	}
 	for _, key := range sortedKeys(p.objects) {
 		ref, err := blob.ParseRef(p.objects[key].Ref)

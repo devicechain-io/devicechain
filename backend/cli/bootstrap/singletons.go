@@ -395,7 +395,7 @@ var precheckSharedStore = func(ctx context.Context, st *State) (instanceStore, e
 	}
 	rdb := st.Install.Outputs.Rdb
 	var store instanceStore
-	err = withProvisionerSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
+	err = withProvisionerSession(ctx, st, rdb, func(q instanceDBQuerier) error {
 		// The instance's login and its area logins, together: what provisionInstanceDatabase admits.
 		if err := admitInstance(ctx, q, st.Instance, connectionAdmission{Limit: need.total(), Budget: rdb.MaxConnections, Areas: need.Areas}); err != nil {
 			return err

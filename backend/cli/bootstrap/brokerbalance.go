@@ -44,7 +44,7 @@ var brokerRebalance = rebalanceBrokerLeadership
 // rebalanceBrokerLeadership connects to the instance's broker and evens out which server leads
 // what. It returns a one-line summary, and an error only for something the operator should be
 // told about; the caller prints it as a warning.
-func rebalanceBrokerLeadership(ctx context.Context, st *State, typed *kubernetes.Clientset) (string, error) {
+func rebalanceBrokerLeadership(ctx context.Context, st *State, typed kubernetes.Interface) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, brokerRebalanceTimeout)
 	defer cancel()
 
@@ -313,7 +313,7 @@ func spreadLine(kind string, sp replication.Spread, servers []string) string {
 
 // runBrokerRebalance is the upgrade's step: it runs the rebalance, prints its summary and turns
 // every failure into a warning. It never returns an error.
-func runBrokerRebalance(ctx context.Context, st *State, typed *kubernetes.Clientset) {
+func runBrokerRebalance(ctx context.Context, st *State, typed kubernetes.Interface) {
 	runBrokerRebalanceAfter(ctx, st, typed, "The upgrade is complete")
 }
 
@@ -345,7 +345,7 @@ var stepBrokerRebalanceClient = func(kubeContext string) (*kubernetes.Clientset,
 
 // runBrokerRebalanceAfter runs the rebalance and turns every failure into a warning that starts
 // with done, which says what has nevertheless finished.
-func runBrokerRebalanceAfter(ctx context.Context, st *State, typed *kubernetes.Clientset, done string) {
+func runBrokerRebalanceAfter(ctx context.Context, st *State, typed kubernetes.Interface, done string) {
 	out(ctx).printf("%s", color.WhiteString("Evening out broker leadership... "))
 	summary, err := brokerRebalance(ctx, st, typed)
 	switch {
@@ -393,7 +393,7 @@ func RebalanceBroker(ctx context.Context, opts RebalanceBrokerOptions) error {
 
 // brokerPodUIDs maps each broker pod's name to its UID. A roll replaces the pods, so a pod whose UID
 // differs afterwards was restarted. nil when the pods could not be listed.
-func brokerPodUIDs(ctx context.Context, typed *kubernetes.Clientset, namespace string) map[string]string {
+func brokerPodUIDs(ctx context.Context, typed kubernetes.Interface, namespace string) map[string]string {
 	pods, err := natsPods(ctx, typed, namespace)
 	if err != nil {
 		return nil

@@ -215,11 +215,11 @@ const areaLoginSessionRounds = 3
 // each privilege it holds there; then DROP ROLE.
 //
 // 🔴 THE PROVISIONER'S CONNECT on the instance's database is given for the length of that
-// transaction and taken back on every way out of this function, a panic included (the deferred
+// transaction and, while the Lease is held, taken back even on panic (the deferred
 // call), on a context the caller's cancellation does not reach, and on a NEW session when the
 // one this run holds is gone (a cancellation in the middle of a statement closes it). A
 // take-back that fails anyway is added to the error returned, with the statement to run: it is
-// never dropped. What it cannot survive is the process being killed; the next disable-area, or
+// never dropped. After a process kill or Lease loss, the next disable-area, or
 // the next enable-area (ensureAreaLogin), takes it back then.
 func dropAreaLoginGuarded(ctx context.Context, q instanceDBQuerier, open areaDatabaseOpener, instance, area string) (actions []string, err error) {
 	role, found, err := validateAreaLoginForDrop(ctx, q, instance, area)
@@ -345,6 +345,9 @@ func takeBackDropGrants(ctx context.Context, q instanceDBQuerier, open areaDatab
 	if first == nil {
 		return nil
 	}
+	if errors.Is(first, ErrClaimLost) {
+		return fmt.Errorf("the provisioner's temporary CONNECT may remain until the next disable-area or enable-area: %w", first)
+	}
 	second := open(cctx, "postgres", takeBack)
 	if second == nil {
 		return nil
@@ -456,7 +459,7 @@ func endOneAreaLoginSessions(ctx context.Context, q instanceDBQuerier, ident, ro
 		}
 	}
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return total, fmt.Errorf("returning to the provisioner after acting as %q: %w", role, err)
+		return total, errors.Join(termErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", role, err))
 	}
 	if termErr != nil {
 		return total, fmt.Errorf("ending the sessions of the database login %q: %w", role, termErr)
@@ -478,7 +481,7 @@ func asInstanceLogin(ctx context.Context, q instanceDBQuerier, db, instance, stm
 	}
 	_, stmtErr := q.Exec(ctx, stmt)
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
-		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+		return errors.Join(stmtErr, fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err))
 	}
 	return stmtErr
 }

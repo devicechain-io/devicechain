@@ -63,7 +63,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 Instance `v1beta1` 将在整个 v2.x 系列继续提供服务，并计划在 v2.0 中弃用。
 v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration` 类型。
 它们在弃用期间仍然可用；移除属于 v3 的工作，且必须满足[弃用](#deprecation)章节规定的两个次版本的弃用期。
-存储版本仍为 `v1beta1`；存储迁移尚未发布。
+自 v1.16 起，`dcctl install` 会以 `v1` 存储 Instance 的新写入；现有 Instance 会在下一次写入时转为 `v1` 存储，两个版本均继续提供服务。
 
 #### 执行器 API 的提升 {#executor-api-promotion}
 
@@ -83,6 +83,7 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 它们的提升条件为**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
 
 自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
+委派告警确认：user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority`，除非进程启用它们，否则返回 null；提升条件：**从 v2.0 起受兼容性承诺保障，届时审批将采用通用审批模型**。
 GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及枚举值，提升条件与所属操作相同。`ServiceAccount.agent` 字段不属于预览：从引入它的版本起即受兼容性承诺保护。普通服务账户的角色仍受保障。
 
 批量变更就绪检查从 **v1.9** 起进入预览阶段，预览期限也从该版本开始。
@@ -135,6 +136,11 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 变更和专用类型、公开查看器页面 `/dash/share.html`，以及公开端点的 `sharedDashboard`、`sharedLatest`
 和 `sharedHistory` 操作。提升条件：**进入预览后经过两个次版本（默认）**。参见
 [公开仪表板分享链接](../user-guide/dashboards.md#public-dashboard-share-links)。
+
+在 **v1.16** 中，快照批量变更能力发现加入预览层级：device-management 的
+`bulkChangeSnapshotCapabilities` 查询及其 `BulkChangeSnapshotCapabilities` 类型。它将审查契约版本、
+驱动协议、支持的变更种类和各项上限与快照启动是否已激活分开报告。需要 `fleet:operate`；
+带范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
 ## 支持的升级路径 {#upgrade-paths}
 

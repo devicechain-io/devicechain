@@ -18,6 +18,49 @@ var docsRoot = filepath.Join("..", "..", "..", "docs")
 
 const regenerate = "regenerate with: cd backend/cli && go run . docs --out ../../docs"
 
+func TestOperatorHelp(t *testing.T) {
+	usageCmd := newUsageCommand()
+	exportCmd, _, err := usageCmd.Find([]string{"export"})
+	if err != nil || exportCmd == usageCmd {
+		t.Fatalf("find usage export: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		cmd  *cobra.Command
+		want []string
+	}{
+		{
+			name: "script errors",
+			cmd:  rootCmd,
+			want: []string{"Match HTTP status or GraphQL error codes in scripts", "replaces server-supplied error text with fixed descriptions"},
+		},
+		{
+			name: "MQTT 5 Preview readback",
+			cmd:  upgradeCmd,
+			want: []string{"Even with MQTT 5 Preview off", "broker configuration, Secrets, Helm history and workloads", "If a required read fails, the upgrade stops before making changes"},
+		},
+		{
+			name: "chart-only upgrade",
+			cmd:  upgradeCmd,
+			want: []string{"installed directly with the Helm chart, use 'helm upgrade'", "keep the external configuration Secret and its checksum current", "Create any versioned mount copy yourself before setting instance.configMountSecret"},
+		},
+		{
+			name: "usage export purge",
+			cmd:  exportCmd,
+			want: []string{"If purge has started for any selected tenant before or during collection, the export fails", "leaves stdout empty, and preserves an existing output file"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			help := strings.Join(strings.Fields(tc.cmd.Long), " ")
+			for _, want := range tc.want {
+				if !strings.Contains(help, want) {
+					t.Errorf("%s help is missing %q", tc.cmd.CommandPath(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestV110GraduatedHelp(t *testing.T) {
 	for _, c := range []*cobra.Command{testCmd, productCmd} {
 		t.Run(c.Name(), func(t *testing.T) {
@@ -120,6 +163,44 @@ func TestCommittedReferenceIsCurrent(t *testing.T) {
 		if normalize(got) != normalize(want) {
 			t.Errorf("%s is stale; %s", rel, regenerate)
 		}
+	}
+}
+
+func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
+	pages, err := renderReferencePages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"": {
+			"A v2 upgrade requires proof of v1-only storage",
+			"checkpoint written by dcctl install already provides that proof",
+			"Kubeconfig context of the cluster to rewrite (required)",
+		},
+		"es": {
+			"Si el CRD se creó con almacenamiento `v1`, el punto de control que registra `dcctl install` ya aporta esa prueba.",
+			"Contexto de kubeconfig del clúster que se reescribirá (obligatorio)",
+			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo",
+			"Tipo de cambio: config.set o facets.set (obligatorio)",
+			"el resultado puede omitir esos eventos incluso si `complete=true`",
+		},
+		"zh-CN": {
+			"如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
+			"要重写的集群的 kubeconfig 上下文（必填）",
+			"使用 `--kind facets.set` 时，请提供已声明的设备分面键",
+			"变更类型：config.set 或 facets.set（必填）",
+			"即使 `complete=true`，结果仍可能遗漏这些事件",
+		},
+	}
+	for _, page := range referencePages {
+		t.Run(page.path, func(t *testing.T) {
+			text := string(pages[page.path])
+			for _, phrase := range want[page.locale] {
+				if !strings.Contains(text, phrase) {
+					t.Errorf("reference is missing %q", phrase)
+				}
+			}
+		})
 	}
 }
 

@@ -108,7 +108,7 @@ func checkFleetAdmissionCountsWork(t *testing.T, pageCost string) {
 		}
 		capture.statements = nil
 		require.NoError(t, probe.RDB.DB(tenant).Transaction(func(tx *gorm.DB) error {
-			return probe.fleetAdmit(tenant, tx, 1)
+			return probe.fleetAdmit(tenant, tx, 1, nil)
 		}))
 		const wantOpenAndPlanned = int64(6*costPostedPerOp + costLinesPerOp)
 		for _, c := range []context.Context{tenant, core.WithSystemContext(tenant)} {

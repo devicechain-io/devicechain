@@ -394,6 +394,10 @@ func renewBrokerCertificate(ctx context.Context, typed kubernetes.Interface, st 
 		out(ctx).println(color.WhiteString("  Rolling the broker rather than swapping the certificate in place: %s.", whyNot))
 	}
 
+	// 🔴 THE FALLBACK RESTART COMES AFTER A WAIT OF UP TO brokerHotRenewTimeout: ask the lock again.
+	if err := stillHoldsTheCluster(ctx, st, "restarting the broker"); err != nil {
+		return false, err
+	}
 	if err := restartBroker(ctx, typed, ns); err != nil {
 		return false, err
 	}

@@ -187,12 +187,12 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 	}
 	// The operator's tuning rides on the declaration, so the first upgrade finds it there.
 	if valuesOverlayChanges(st) {
-		if err := recordValuesOverlayFor(ctx, st.KubeContext, st.Instance, st.ValuesOverlay); err != nil {
+		if err := recordValuesOverlayFor(ctx, st.KubeContext, st.Instance, st.ValuesOverlay, lockFence(st, "recording the values overlay")); err != nil {
 			return err
 		}
 	}
 	if st.DevAllowEgressChange {
-		if err := recordDevAllowEgressFor(ctx, st.KubeContext, st.Instance, st.DevAllowEgress); err != nil {
+		if err := recordDevAllowEgressFor(ctx, st.KubeContext, st.Instance, st.DevAllowEgress, lockFence(st, "recording the development egress allowance")); err != nil {
 			return err
 		}
 	}

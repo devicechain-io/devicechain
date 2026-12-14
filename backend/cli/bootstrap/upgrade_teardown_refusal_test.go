@@ -253,7 +253,7 @@ func TestTheTeardownRefusalIsMadeBeforeTheUpgradeCanStampAnyPhase(t *testing.T) 
 			return true
 		}
 		switch id.Name {
-		case "hydrateUpgradeState":
+		case "upgradeHydrateState":
 			if hydrate == token.NoPos {
 				hydrate = call.Pos()
 			}
@@ -273,7 +273,7 @@ func TestTheTeardownRefusalIsMadeBeforeTheUpgradeCanStampAnyPhase(t *testing.T) 
 		what string
 		pos  token.Pos
 	}{
-		{"hydrateUpgradeState", hydrate},
+		{"upgradeHydrateState", hydrate},
 		{"recordUpgradedVersion", record},
 		{"finishUpgradePhase", stamp},
 	} {

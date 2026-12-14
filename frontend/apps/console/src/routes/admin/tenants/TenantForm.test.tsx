@@ -1,44 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// 🔴 THIS FILE IS NOW THE LOAD-BEARING HALF OF THE GATE, NOT THE SECOND HALF.
-//
-// updateTenant USED TO BE a full replace of a tenant's governance overrides — a field the
-// request omitted was written as NULL, which cleared the override back to the tier's value
-// and then the platform default. Every override this form did not carry was one the next
-// save destroyed, no matter how unrelated the edit that triggered it. Renaming a tenant was
-// enough. There was no warning and no diff; the toast said saved.
-//
-// That was not hypothetical, and it happened TWICE. `heldCommandCeiling` shipped on the
-// admin API and in the full-replace set while this form built its governance payload from
-// the ingest, outbound and AI fields alone. The fix carried that one field and wrote the
-// rule down beside it — and `shedPriority`, already shipped and already in the same
-// full-replace set, stayed uncarried for another release. An operator could not even author
-// one from the console, and any save destroyed one set through the API.
-//
-// The server now leaves an omitted field alone, so the omission itself is no longer
-// destructive. What has NOT changed is this form: it renders all fifteen and restates all
-// fifteen on every save, and a blank box is submitted as an explicit `null`. So the
-// destructive spelling is still reachable and this form still sends it — the erasure is
-// now one keystroke away rather than automatic, which is a smaller hazard and the same one.
-//
-// 🔑 The lesson is unchanged and is why this file survives the conversion: a per-field
-// assertion list is the SAME artifact as the bug — both are someone's memory of which
-// fields exist. This file derives its expectation set from `AdminTenantUpdateRequest`, the
-// generated input type, so a governance column added to the schema is a COMPILE error here
-// until it is accounted for. The previous version asserted on four hand-picked keys out of
-// twelve and passed throughout the entire shedPriority window.
-//
-// The compile gate that used to be its other half is GONE, deliberately: `updateTenant` no
-// longer takes `Required<…>`, because forcing every key to be named would make a partial
-// update unexpressible from the SDK — see the note above `createTenant` in lib/api/admin.
-// That gate only ever proved the caller CONSIDERED a field, never that one was carried
-// over, since `null` compiles and `null` is precisely the erasure. Carrying it over is
-// this file's job, and now nothing else does it.
-//
-// The transport is the only seam faked. The form, the tier picker and the request it
-// builds all run for real, which is the only reason asserting on what went out means
-// anything.
+// Exercise the real form and transport variables. Only changed keys belong in an
+// edit, while create still has to account for every governance field.
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,43 +71,12 @@ function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
   };
 }
 
-// What an unrelated edit must send for EVERY field of the update request.
-//
-// 🔑 The `Record<keyof AdminTenantUpdateRequest, unknown>` annotation is the gate: add a
-// governance column to the schema, regenerate, and this object stops compiling until
-// someone states what the form is expected to do with it. That is the check the previous
-// hand-written list could not make.
-const PRESERVED: Record<keyof AdminTenantUpdateRequest, unknown> = {
-  // The edit itself must arrive, or "nothing was destroyed" is satisfied by a form that
-  // saved nothing at all.
-  name: 'Acme Industrial',
-  tierToken: 'gold',
-  config: '{"region":"eu-west"}',
-  ingestReadingsPerSecond: 500,
-  ingestBurst: 1000,
-  outboundCallsPerSecond: 250,
-  outboundBurst: 750,
-  aiExternalEnabled: true,
-  aiInferenceRequestsPerMinute: 12,
-  aiInferenceBurst: 30,
-  provisioningRegistrationsPerSecond: 20,
-  provisioningBurst: 500,
-  heldCommandCeiling: 2500,
-  shedPriority: 77,
-  // The three geofence caps. They arrive here by the same route the two above did — the
-  // `Record<keyof AdminTenantUpdateRequest, unknown>` annotation stopped compiling the day
-  // the schema gained them — which is the whole reason this file derives its key set rather
-  // than listing one.
-  geoFencePositionCeiling: 640,
-  geoFenceCeiling: 320,
-  geoFencePositionBudget: 44000,
-};
-
-// A tenant with no overrides at all must send an explicit null for each, never a value
-// it invented. Same derived key set, so a new column is accounted for on both sides.
-const CLEARED: Record<keyof AdminTenantUpdateRequest, unknown> = {
-  name: 'Acme Industrial',
-  tierToken: 'gold',
+// Only an explicit reassignment sends tierToken. Derive the remaining fields
+// from the schema so adding a governance override requires a new expectation.
+type UnchangedTierRequest = Record<Exclude<keyof AdminTenantUpdateRequest, 'tierToken'>, unknown>;
+// Clearing a populated form should send every null and the explicit consent revoke.
+const CLEARED: UnchangedTierRequest = {
+  name: null,
   config: null,
   ingestReadingsPerSecond: null,
   ingestBurst: null,
@@ -178,8 +111,11 @@ beforeEach(() => {
     Promise.resolve({
       // The tier picker. Save stays DISABLED until a tier is selected, so an empty
       // list here would leave every assertion below about a button that never fired.
-      tenantTiers: [{ id: 'tier-1', ...TIER, description: null, displayOrder: 1 }],
-      updateTenant: {},
+      tenantTiers: [
+        { id: 'tier-1', ...TIER, description: null, displayOrder: 1 },
+        { id: 'tier-2', ...TIER, token: 'bronze', name: 'Bronze', description: null, displayOrder: 2 },
+      ],
+      updateTenant: tenant(),
       createTenant: {},
     }),
   );
@@ -187,15 +123,16 @@ beforeEach(() => {
 
 /** Renders the real tabbed edit form (Effective tab supplied, as the detail page does). */
 function renderEdit(entity: AdminTenant) {
-  render(<TenantForm tenant={entity} onDone={vi.fn()} effectiveSettingsPanel={<div />} />);
+  return render(<TenantForm tenant={entity} onDone={vi.fn()} effectiveSettingsPanel={<div />} />);
 }
 
 async function clickSave() {
+  const index = requests().length;
   const save = await screen.findByRole('button', { name: 'Save changes' });
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(save);
-  await waitFor(() => expect(requests()).toHaveLength(1));
-  return requests()[0];
+  await waitFor(() => expect(requests()).toHaveLength(index + 1));
+  return requests()[index];
 }
 
 /**
@@ -212,39 +149,63 @@ function expectRequest(request: Record<string, unknown>, want: Record<string, un
 }
 
 describe('editing a tenant', () => {
-  it('carries every governance override through an edit that touched none of them', async () => {
+  it('retries a failed reassignment and omits the saved assignment on a later rename', async () => {
     renderEdit(tenant());
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Acme Industrial' } });
-
-    expectRequest(await clickSave(), PRESERVED);
+    fireEvent.click(document.getElementById('t-tier')!);
+    fireEvent.click(await screen.findByText('Bronze'));
+    gqlMock.mockRejectedValueOnce(new Error('Save failed'));
+    expectRequest(await clickSave(), { tierToken: 'bronze' });
+    await screen.findByText('Save failed');
+    gqlMock.mockResolvedValueOnce({ updateTenant: tenant({ tier: { ...TIER, token: 'bronze' } }) });
+    expectRequest(await clickSave(), { tierToken: 'bronze' });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Acme Industrial' } });
+    expectRequest(await clickSave(), { name: 'Acme Industrial' });
   });
 
-  // The counterweight. Without it the assertion above would pass just as well against a
-  // form that had begun inventing limits for a tenant that never carried any — which
-  // under a full replace is a silently imposed bound, not a preserved one.
-  it('sends an explicit null for every override a tenant does not have', async () => {
-    renderEdit(
-      tenant({
-        config: null,
-        ingestReadingsPerSecond: null,
-        ingestBurst: null,
-        outboundCallsPerSecond: null,
-        outboundBurst: null,
-        aiExternalEnabled: false,
-        aiInferenceRequestsPerMinute: null,
-        aiInferenceBurst: null,
-        provisioningRegistrationsPerSecond: null,
-        provisioningBurst: null,
-        heldCommandCeiling: null,
-        shedPriority: null,
-        geoFencePositionCeiling: null,
-        geoFenceCeiling: null,
-        geoFencePositionBudget: null,
-      }),
-    );
-    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Acme Industrial' } });
+  it('omits untouched overrides and equivalent numbers on rename', async () => {
+    renderEdit(tenant());
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: ' Acme Industrial ' } });
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }));
+    fireEvent.change(await screen.findByLabelText('Held command ceiling'), { target: { value: '2500.0' } });
+    expectRequest(await clickSave(), { name: 'Acme Industrial' });
+  });
 
+  it('omits untouched blanks and unchecked consent', async () => {
+    renderEdit(tenant({ config: null, ingestBurst: null, aiExternalEnabled: null }));
+    expectRequest(await clickSave(), {});
+  });
+
+  it('sends explicit clears and false when the operator clears all values', async () => {
+    renderEdit(tenant());
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: ' ' } });
+    fireEvent.change(document.getElementById('t-config')!, { target: { value: '' } });
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }));
+    await screen.findByLabelText('Held command ceiling');
+    for (const field of screen.getAllByRole('spinbutton')) {
+      fireEvent.change(field, { target: { value: '' } });
+    }
+    fireEvent.click(screen.getByRole('checkbox'));
     expectRequest(await clickSave(), CLEARED);
+  });
+
+  it('adopts the returned tier and refreshed limits while preserving in-flight edits', async () => {
+    const view = renderEdit(tenant());
+    const name = await screen.findByLabelText('Name');
+    fireEvent.change(name, { target: { value: 'Renamed' } });
+    const moved = tenant({ name: 'Renamed', tier: { ...TIER, name: 'Bronze', token: 'bronze' } });
+    let finish!: (result: { updateTenant: AdminTenant }) => void;
+    const pending = new Promise<{ updateTenant: AdminTenant }>((resolve) => { finish = resolve; });
+    gqlMock.mockReturnValueOnce(pending);
+    expectRequest(await clickSave(), { name: 'Renamed' });
+    fireEvent.change(name, { target: { value: 'Next' } });
+    finish({ updateTenant: moved });
+    await screen.findByText('Bronze');
+    view.rerender(<TenantForm tenant={{ ...moved, ingestBurst: 200 }} onDone={vi.fn()} effectiveSettingsPanel={<div />} />);
+    fireEvent.click(document.getElementById('t-tier')!);
+    fireEvent.click(await screen.findByText('Gold'));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }));
+    await screen.findByDisplayValue('200');
+    expectRequest(await clickSave(), { name: 'Next', tierToken: 'gold' });
   });
 
   // The backend resolves override -> TIER -> platform default, so a hint that says "inherit
@@ -285,22 +246,20 @@ describe('editing a tenant', () => {
   // is the shape in which one control writes another's state, and a test that only checked
   // the field it typed would pass while the other two were quietly overwritten.
   it.each([
-    ['Points per geofence', 'geoFencePositionCeiling', 900, { geoFenceCeiling: 320, geoFencePositionBudget: 44000 }],
-    ['Geofence count', 'geoFenceCeiling', 150, { geoFencePositionCeiling: 640, geoFencePositionBudget: 44000 }],
-    ['Geofence point budget', 'geoFencePositionBudget', 30000, { geoFencePositionCeiling: 640, geoFenceCeiling: 320 }],
-  ])('sends the %s the operator typed, and leaves the other caps alone', async (label, field, typed, others) => {
+    ['Points per geofence', 'geoFencePositionCeiling', 900],
+    ['Geofence count', 'geoFenceCeiling', 150],
+    ['Geofence point budget', 'geoFencePositionBudget', 30000],
+  ])('sends the %s the operator typed, and leaves the other caps alone', async (label, field, typed) => {
     renderEdit(tenant());
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Settings' }));
     fireEvent.change(await screen.findByLabelText(label as string), { target: { value: String(typed) } });
 
-    const sent = await clickSave();
-    expect(sent[field as string]).toBe(typed);
-    expect(sent).toMatchObject(others as Record<string, unknown>);
+    expectRequest(await clickSave(), { [field as string]: typed });
   });
 });
 
 // The create half of the same form. It was untested, and it shares one payload object
-// with the edit half — so a field dropped from `gov` breaks both, while a field the
+// with the edit half — so a field dropped from `tenantValues` breaks both, while a field the
 // create path alone forgets (token, tierToken) breaks only here.
 //
 // It is also the only mode that renders a TokenField, which is why the auth mock above
@@ -329,20 +288,11 @@ describe('creating a tenant', () => {
 
     // Every governance key present and null (nothing was typed), plus the two the
     // create path owns. Asserted whole, so a key the form stops sending fails here.
-    expectRequest(requests()[0], { ...CLEARED, name: 'NewCo', token: 'newco' });
+    expectRequest(requests()[0], { ...CLEARED, tierToken: 'gold', name: 'NewCo', token: 'newco' });
   });
 });
 
-// 🔴 The other half of the round trip, and the half the tests above structurally CANNOT
-// see: they hand the form a fixture, so a field the form can no longer READ BACK still
-// arrives. On a real screen it would arrive as undefined and be saved as null — which is
-// the defect, unobserved by every assertion above.
-//
-// The form's only data source is listTenants (TenantDetailPage), so a governance field
-// that query does not select is a field the next save destroys. Asserting it here keys
-// off `PRESERVED`, whose exhaustiveness over `keyof AdminTenantUpdateRequest` is checked
-// by the compiler — so this walks the same derived key set rather than a second list
-// someone would have to remember to update.
+// The detail query must seed every field the editor can change.
 describe('the query that feeds the form', () => {
   it('reads back every field the update request will replace', async () => {
     await listTenants();
@@ -370,7 +320,7 @@ describe('the query that feeds the form', () => {
     // named for the request field, and the one field whose read-back shape differs from
     // its write-back shape.
     expect(selected.has('tier')).toBe(true);
-    for (const field of Object.keys(PRESERVED).filter((f) => f !== 'tierToken')) {
+    for (const field of Object.keys(CLEARED)) {
       expect({ field, selected: selected.has(field) }).toStrictEqual({ field, selected: true });
     }
   });

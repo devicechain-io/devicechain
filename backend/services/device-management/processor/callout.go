@@ -688,7 +688,7 @@ func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trust
 }
 
 func (c *CalloutResponder) authorizeWithin(parent context.Context, req jwt.AuthorizationRequest, trusted bool, issuer string,
-	obs *calloutObs, checkToken func(context.Context, string) error) (userJWT string, errMsg string) {
+	obs *calloutObs, checkToken func(context.Context, string) error, options ...natsauth.GrantOption) (userJWT string, errMsg string) {
 	obs.path = calloutPathUnparsed
 	tenant, presented, ok := parseDeviceCredential(req.ConnectOptions.Username, req.ConnectOptions.Password)
 	if !ok {
@@ -774,7 +774,7 @@ func (c *CalloutResponder) authorizeWithin(parent context.Context, req jwt.Autho
 		}
 	}
 
-	userJWT, why := c.grantSession(ctx, req, tenant, device)
+	userJWT, why := c.grantSession(ctx, req, tenant, device, options...)
 	if why != "" {
 		obs.errored = why == grantRefusedFailure
 		return "", genericAuthFailure

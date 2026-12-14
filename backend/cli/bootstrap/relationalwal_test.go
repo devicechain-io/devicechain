@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -68,7 +69,9 @@ func TestRelationalWALRecordRetainsFailedApplyChoiceAndReset(t *testing.T) {
 	ctx := context.Background()
 	for _, completed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(completed), func(t *testing.T) {
-			typed := fake.NewSimpleClientset()
+			typed := fake.NewSimpleClientset(storageSnapshotReceipt())
+			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+			dyn := storagePreflightDynamic(t, betaStorageCRD())
 			if completed {
 				if err := writeInstalled(ctx, typed, aCompleteInstall(), installClock); err != nil {
 					t.Fatal(err)
@@ -76,11 +79,12 @@ func TestRelationalWALRecordRetainsFailedApplyChoiceAndReset(t *testing.T) {
 			}
 			orig := installClients
 			t.Cleanup(func() { installClients = orig })
-			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return nil, typed, nil }
+			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 			withClusterInstances(t, nil, nil)
 			retry := func(want *int) *State {
 				t.Helper()
 				st := installState(ClusterBinding{}, "local", InstallOptions{})
+				st.OperatorNamespace = testClaimNS
 				if _, _, err := connectAndRefuse(ctx, st, installSettingsFor(st), stateHere()); err != nil {
 					t.Fatal(err)
 				}
@@ -171,15 +175,18 @@ func TestRelationalWALChangesWithRunningInstances(t *testing.T) {
 			ctx := context.Background()
 			rec := aCompleteInstall()
 			rec.Settings.RelationalStoreMaxWALMiB = tc.previous
-			typed := fake.NewSimpleClientset()
+			typed := fake.NewSimpleClientset(storageSnapshotReceipt())
+			allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
+			dyn := storagePreflightDynamic(t, betaStorageCRD())
 			if err := writeInstalled(ctx, typed, rec, installClock); err != nil {
 				t.Fatal(err)
 			}
 			orig := installClients
 			t.Cleanup(func() { installClients = orig })
-			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return nil, typed, nil }
+			installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 			withClusterInstances(t, []string{"prod"}, nil)
 			st, settings := reinstallState()
+			st.OperatorNamespace = testClaimNS
 			st.RelationalStoreMaxWALMiB = &tc.next
 			if tc.changeHA {
 				settings.HA = !settings.HA

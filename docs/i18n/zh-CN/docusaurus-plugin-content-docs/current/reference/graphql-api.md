@@ -21,7 +21,7 @@ title: GraphQL API
 |---|---|
 | **参考页面** | [GraphQL Schema 参考](/reference/graphql/)：每个 Schema 一页，列出所有查询、变更、订阅和类型及其说明 |
 | **索引** | [`/schema/index.json`](pathname:///schema/index.json)：列出所有功能区、认证平面、端点和 Schema 文件 |
-| **Schema** | `/schema/<area>.graphql`；提供管理平面的三个功能区还包含 `-admin` 文件，user-management 还包含 `-settings` 文件 |
+| **Schema** | `/schema/<area>.graphql`；提供管理平面的四个功能区（`user-management`、`ai-inference`、`event-management` 和 `device-management`）还包含 `-admin` 文件，user-management 还包含 `-settings` 文件 |
 
 请先查看索引。它集中列出每个功能区的 Schema 所属认证平面，以及该平面接受的令牌。
 每个发布的 Schema 文件开头也有注释，说明自身的平面、端点和令牌。
@@ -60,8 +60,11 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `dashboard-management` | 仪表盘增删改查和版本管理 |
 | `outbound-connectors` | 每租户出站连接器增删改查 |
 | `notification-management` | 通知渠道和策略 |
-| `update-management` | 空中升级：制品目录、设备分配和按组发布（可选功能区；见下文） |
+| `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
 | `ai-inference` | 支持自然语言规则编写的单一调用 `inferRuleCandidate`；仅在启用可选推理服务时存在 |
+| `automation` | 预览。部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
+
+在 Preview 中，`device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
 另有五个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：
 

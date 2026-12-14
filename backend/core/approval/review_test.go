@@ -160,14 +160,16 @@ func TestCompareApprovalWindow(t *testing.T) {
 		want Change
 	}{
 		"approve-by later":   {func(x *Terms) { x.Expiry.ApproveBy = x.Expiry.ApproveBy.Add(time.Hour) }, ledger.PolicyWider},
-		"approve-by earlier": {func(x *Terms) { x.Expiry.ApproveBy = x.Expiry.ApproveBy.Add(-time.Hour) }, ledger.PolicyNarrower},
+		"approve-by earlier": {func(x *Terms) { x.Expiry.ApproveBy = x.Expiry.ApproveBy.Add(-time.Hour) }, ledger.PolicyIncomparable},
 		"requested earlier":  {func(x *Terms) { x.Expiry.RequestedAt = x.Expiry.RequestedAt.Add(-time.Hour) }, ledger.PolicyWider},
-		"requested later":    {func(x *Terms) { x.Expiry.RequestedAt = x.Expiry.RequestedAt.Add(time.Minute) }, ledger.PolicyNarrower},
+		"requested later":    {func(x *Terms) { x.Expiry.RequestedAt = x.Expiry.RequestedAt.Add(time.Minute) }, ledger.PolicyIncomparable},
 	} {
 		req := intentTerms()
 		c.edit(&req)
 		if got := Compare(intentTerms(), req); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
+		} else if Reusable(got) {
+			t.Errorf("%s: changed approval window is reusable", name)
 		}
 	}
 }

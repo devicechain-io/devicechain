@@ -20,10 +20,11 @@ import (
 // able to drift here. TestCommittedReferenceIsCurrent regenerates it and diffs.
 
 // docsPage is where each locale's copy of the reference lives, relative to the docs
-// root, and the front matter + notice that precede the shared generated body.
+// root, its locale, and the front matter and notice that precede the generated body.
 type docsPage struct {
 	path   string
 	header string
+	locale string
 }
 
 // referenceBodyIntro is the explicit id on the page heading, so a link into the page
@@ -40,21 +41,23 @@ var referencePages = []docsPage{
 			"for the same text at a terminal.\n\n",
 	},
 	{
-		path: "i18n/es/docusaurus-plugin-content-docs/current/reference/dcctl.md",
+		path:   "i18n/es/docusaurus-plugin-content-docs/current/reference/dcctl.md",
+		locale: "es",
 		header: "---\nsidebar_position: 4\ntitle: Referencia de comandos de dcctl\n---\n\n" +
 			"# Referencia de comandos de dcctl " + referenceBodyIntro + "\n\n" +
 			"Todos los comandos de `dcctl`, con sus opciones y valores predeterminados. Esta página se genera " +
 			"a partir de las definiciones de comandos del binario, así que no puede quedarse atrás; ejecuta " +
 			"`dcctl <comando> --help` para ver el mismo texto en un terminal.\n\n" +
-			":::note\nLa referencia de comandos y opciones que sigue se genera y está solo en inglés.\n:::\n\n",
+			":::note\nAlgunas descripciones y la ayuda de las opciones se muestran en inglés.\n:::\n\n",
 	},
 	{
-		path: "i18n/zh-CN/docusaurus-plugin-content-docs/current/reference/dcctl.md",
+		path:   "i18n/zh-CN/docusaurus-plugin-content-docs/current/reference/dcctl.md",
+		locale: "zh-CN",
 		header: "---\nsidebar_position: 4\ntitle: dcctl 命令参考\n---\n\n" +
 			"# dcctl 命令参考 " + referenceBodyIntro + "\n\n" +
 			"列出所有 `dcctl` 命令及其标志和默认值。本页由二进制文件中的命令定义自动生成，因此不会落后于实现；" +
 			"在终端中运行 `dcctl <命令> --help` 可看到相同的文本。\n\n" +
-			":::note\n下面的命令和标志参考为自动生成，仅提供英文版本。\n:::\n\n",
+			":::note\n部分说明和标志帮助以英文显示。\n:::\n\n",
 	},
 }
 
@@ -206,8 +209,7 @@ func closingRun(line string, from, n int) int {
 
 var mdxEscaper = strings.NewReplacer("<", `\<`, "{", `\{`, "}", `\}`, "&", `\&`)
 
-// renderReferenceBody renders every documented command as one markdown body. The
-// body is identical in every locale: it is the binary's own English text.
+// renderReferenceBody renders every documented command as one English markdown body.
 func renderReferenceBody() ([]byte, error) {
 	// The banner in the root command's Long text is colored for a terminal; the page
 	// must render the same whether or not the generator ran on one.
@@ -221,7 +223,8 @@ func renderReferenceBody() ([]byte, error) {
 	var buf bytes.Buffer
 	// The root gets a hand-written section: its Long text is an ASCII-art banner, which
 	// markdown would reflow into noise.
-	fmt.Fprintf(&buf, "## dcctl {#%s}\n\n%s.\n\n```\ndcctl [command]\n```\n\n", referenceAnchor(rootCmd), escapeMDX(rootCmd.Short))
+	fmt.Fprintf(&buf, "## dcctl {#%s}\n\n%s.\n\n%s\n\n```\ndcctl [command]\n```\n\n",
+		referenceAnchor(rootCmd), escapeMDX(rootCmd.Short), escapeMDX(scriptErrorHelp))
 	buf.WriteString("### Commands\n\n")
 	for _, c := range rootCmd.Commands() {
 		if documented(c) {
@@ -267,7 +270,11 @@ func renderReferencePages() (map[string][]byte, error) {
 	}
 	pages := make(map[string][]byte, len(referencePages))
 	for _, p := range referencePages {
-		pages[p.path] = append([]byte(p.header), body...)
+		localized, err := translateReferenceBody(p.locale, string(body))
+		if err != nil {
+			return nil, err
+		}
+		pages[p.path] = []byte(p.header + localized)
 	}
 	return pages, nil
 }

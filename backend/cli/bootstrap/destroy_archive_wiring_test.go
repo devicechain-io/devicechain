@@ -94,7 +94,7 @@ func (r *teardownRig) withInstallRecord(t *testing.T, external bool) {
 	if err := writeInstalled(context.Background(), r.typed, rec, installClock); err != nil {
 		t.Fatal(err)
 	}
-	stubRemoveInstanceDatabase(t, func(context.Context, string, string, ClusterRdb) error { return nil })
+	stubRemoveInstanceDatabase(t, func(context.Context, *State, string, ClusterRdb) error { return nil })
 }
 
 // 🔴 A DESTROY SAYS WHICH IN-CLUSTER ARCHIVE IT LEFT, AND DOES NOT CLOSE GREEN OVER IT.

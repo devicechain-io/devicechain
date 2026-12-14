@@ -10,7 +10,6 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { serverErrorCode } from '@/i18n/signInError';
-import { SsoLinkUpgradeInProgressError } from '@/lib/api/user-management';
 import { startSsoLink } from '@/lib/sso';
 import { errMessage } from '@/routes/common';
 
@@ -77,11 +76,6 @@ export function LinkSsoAccount() {
       // Left busy: the page is about to be replaced by the provider's.
       window.location.assign(url);
     } catch (err) {
-      if (err instanceof SsoLinkUpgradeInProgressError) {
-        setError(t('linkSsoErrorUpgradeInProgress'));
-        setBusy(false);
-        return;
-      }
       const code = serverErrorCode(err);
       if (code && SIGN_IN_AGAIN.has(code)) setSignInAgain(true);
       if (code === 'SSO_LINK_STEP_UP_REQUIRED' && stepUp === 'none') {

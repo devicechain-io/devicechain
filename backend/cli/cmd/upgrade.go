@@ -146,6 +146,11 @@ var upgradeCmd = &cobra.Command{
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
+forward the existing Helm values. If you use instance.existingSecret, keep the external
+configuration Secret and its checksum current. Create any versioned mount copy yourself
+before setting instance.configMountSecret.
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -186,8 +191,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -196,6 +205,10 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,
+Helm history and workloads for Preview state. If a required read fails, the upgrade
+stops before making changes. Restore access to the resource named in the error and retry.
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own

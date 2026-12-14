@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -140,6 +141,9 @@ func (r *SchemaResolver) InferRuleCandidate(ctx context.Context, args struct {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
 	}
+	// The usage receipt: an in-memory admission, written later off this path and counted as
+	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.
+	r.Receipts.Admit(tenant, rand.Text())
 	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, args.Request)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))

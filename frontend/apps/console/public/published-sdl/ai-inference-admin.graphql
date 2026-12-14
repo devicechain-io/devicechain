@@ -368,7 +368,34 @@ type InferenceResult {
     provider: String!
 }
 
+"""One tenant's recorded inference admissions for a UTC day."""
+type TenantInferenceUsageDay {
+    """Tenant token."""
+    tenant: String!
+    """UTC day of the first receipt write, as YYYY-MM-DD."""
+    day: String!
+    """Number of inference admissions recorded that day, as a whole number."""
+    count: Float!
+    """Always LOWER_BOUND. Receipts can be delayed or lost, even when the count is zero."""
+    quality: String!
+}
+
 type Query {
+    """
+    Preview. Returns daily inference admissions for one tenant, oldest first.
+    Includes both dates and zeroes for days without receipts, up to 366 days.
+    Counts calls admitted after provider resolution, regardless of outcome.
+    Requires usage:read.
+    """
+    tenantInferenceUsage(
+        """Tenant token."""
+        tenant: String!
+        """First UTC day, as YYYY-MM-DD."""
+        from: String!
+        """Last UTC day, as YYYY-MM-DD."""
+        to: String!
+    ): [TenantInferenceUsageDay!]!
+
     """Returns the provider with the given token, or null if there is none. Requires ai:admin."""
     # Look up a single provider by its token (requires ai:admin).
     aiProvider(

@@ -524,7 +524,99 @@ func (c *Claim) ConfirmHeld(ctx context.Context) error {
 		c.setLost(stale)
 		return stale
 	}
+	// 🔴 THE MONOTONIC CLOCK DOES NOT ALWAYS COUNT A SLEEP. time.Since reads the process's
+	// monotonic clock, which on some platforms stops while the machine is suspended, so a run
+	// that slept through several lease durations can still look freshly renewed to staleness
+	// above while a second operator has long since reclaimed the Lease. The Lease's own
+	// renewTime was written by THIS run, on THIS machine's wall clock (the holder matched
+	// above), so reading it back against this machine's wall clock compares one clock with
+	// itself, which the cross-machine rule at the top of this file does not forbid.
+	if rt := cur.Spec.RenewTime; rt != nil && time.Now().Round(0).Sub(rt.Time) > claimLeaseDuration {
+		// 🔴 A WALL CLOCK THAT STEPPED FORWARD, OR A READ THAT RETURNED AN OLDER RENEWAL, LOOKS THE SAME
+		// AS A SLEEP, AND LOSS IS LATCHED FOR GOOD. So the suspicion is settled with evidence: a
+		// renewal that carries the resourceVersion just read succeeds only if nobody has written
+		// the Lease since, i.e. nobody reclaimed it. Only a renewal that fails is a loss.
+		rerr := c.renewOnce()
+		if rerr == nil {
+			// renewOnce tolerates a failed write while the monotonic clock is fresh, so a conflict
+			// from a reclaim between its read and its update looks like success. Proof is read back:
+			// still this run's holder identity, and renewed just now.
+			back, gerr := c.client.CoordinationV1().Leases(c.ns).Get(ctx, claimLeaseName, metav1.GetOptions{})
+			switch {
+			case gerr != nil:
+				rerr = gerr
+			case ptrString(back.Spec.HolderIdentity) != c.holder:
+				rerr = fmt.Errorf("it is now held by %s", ptrString(back.Spec.HolderIdentity))
+			case back.Spec.RenewTime == nil || time.Now().Round(0).Sub(back.Spec.RenewTime.Time) > claimLeaseDuration:
+				rerr = errors.New("the renewal was not acknowledged")
+			}
+		}
+		if rerr != nil {
+			lost := fmt.Errorf("%w: the cluster lock was last renewed %s ago by this machine's own clock and "+
+				"could not be renewed now (%v), so another operator may already have reclaimed it", ErrClaimLost,
+				time.Now().Round(0).Sub(rt.Time).Round(time.Second), rerr)
+			c.setLost(lost)
+			return lost
+		}
+	}
 	return nil
+}
+
+// ConfirmHeldFor is ConfirmHeld for a write that starts now and may take up to window. Being
+// confirmed is not enough when the last renewal is old: the lease can expire, and a successor
+// reclaim it, inside the write. So the lease must outlast the window by BOTH clocks this run
+// can read: its own monotonic one (lastHeld) and the Lease's renewTime on its own wall clock,
+// which keeps counting while a machine is suspended and the monotonic clock may not (see
+// ConfirmHeld). When either falls short it renews once and asks again; a renewal that does not
+// land refuses the write rather than running it on an expiring lease.
+func (c *Claim) ConfirmHeldFor(ctx context.Context, window time.Duration) error {
+	if err := c.ConfirmHeld(ctx); err != nil {
+		return err
+	}
+	if c.outlasts(ctx, window) == nil {
+		return nil
+	}
+	if err := c.renewOnce(); err != nil {
+		return err
+	}
+	if err := c.ConfirmHeld(ctx); err != nil {
+		return err
+	}
+	return c.outlasts(ctx, window)
+}
+
+// outlasts reports whether the lease still has window left by both clocks.
+func (c *Claim) outlasts(ctx context.Context, window time.Duration) error {
+	short := func(age time.Duration, clock string) error {
+		return fmt.Errorf("the cluster lock was last renewed %s ago by %s and could not be renewed now, so it "+
+			"may expire inside a write of up to %s; nothing was written, try again", age.Round(time.Second), clock, window)
+	}
+	if age := c.heldFor(); age+window > claimLeaseDuration {
+		return short(age, "this run's own clock")
+	}
+	cur, err := c.client.CoordinationV1().Leases(c.ns).Get(ctx, claimLeaseName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("confirming this run still holds the cluster lock: %w", err)
+	}
+	if got := ptrString(cur.Spec.HolderIdentity); got != c.holder {
+		lost := fmt.Errorf("%w: it is now held by %s", ErrClaimLost, got)
+		c.setLost(lost)
+		return lost
+	}
+	if cur.Spec.RenewTime == nil {
+		return errors.New("the cluster lock carries no renewal time, so how long it has left cannot be told")
+	}
+	if age := time.Now().Round(0).Sub(cur.Spec.RenewTime.Time); age+window > claimLeaseDuration {
+		return short(age, "the lock's own renewal time")
+	}
+	return nil
+}
+
+// heldFor is how long ago this run last renewed the lease, by its own monotonic clock.
+func (c *Claim) heldFor() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastHeld)
 }
 
 func (c *Claim) cachedLoss() error {
@@ -604,6 +696,16 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 	return fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
 }
 
+// ReleaseSaying gives the lock back like Release, but a lock that could not be given back is
+// said, with the remedy, instead of being left on the cluster in silence: the next run is refused
+// by it, and the operator who is refused has no way to know this run could not delete it.
+func (c *Claim) ReleaseSaying(ctx context.Context, say func(format string, args ...any)) {
+	if err := c.ReleaseChecked(ctx); err != nil {
+		say("warning: this run could not give the cluster lock back (%v). The next run will be refused by "+
+			"it until it is reclaimed: run `dcctl instances reclaim` once this process has ended", err)
+	}
+}
+
 // releaseAttempts bounds ReleaseChecked's read-and-delete retries after a Conflict.
 const releaseAttempts = 5
 
@@ -615,8 +717,13 @@ const releaseAttempts = 5
 // resourceVersion from the confirming read, so a holder that wakes up and renews
 // between the confirmation and the steal wins — the reclaim fails with a Conflict
 // instead of silently overwriting a live claim.
-func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string) (*Claim, error) {
-	return reclaim(ctx, client, ns, kubeContext, sleepCtx)
+//
+// confirmed is the Lease the operator was shown and typed the holder of. The reclaim
+// takes only that Lease from that holder: one that was released and taken by somebody
+// else before the window was watched is refused, however abandoned it then looks,
+// because nobody confirmed its holder was gone.
+func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease) (*Claim, error) {
+	return reclaim(ctx, client, ns, kubeContext, confirmed, sleepCtx)
 }
 
 // reclaim is Reclaim with its wait injected.
@@ -630,13 +737,22 @@ func Reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext s
 //
 // A parameter rather than a package var: a var is mutable global state that one
 // test can leave pointing somewhere the next test does not expect.
-func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, sleep func(context.Context, time.Duration) error) (*Claim, error) {
+func reclaim(ctx context.Context, client kubernetes.Interface, ns, kubeContext string, confirmed *coordinationv1.Lease,
+	sleep func(context.Context, time.Duration) error) (*Claim, error) {
 	abandoned, existing, err := confirmAbandoned(ctx, client, ns, sleep)
 	if err != nil {
 		return nil, fmt.Errorf("checking the cluster lock: %w", err)
 	}
 	if existing == nil {
 		return nil, errors.New("this cluster is not claimed; there is nothing to reclaim")
+	}
+	if confirmed == nil {
+		return nil, errors.New("no confirmed holder to reclaim the cluster lock from")
+	}
+	if existing.UID != confirmed.UID || ptrString(existing.Spec.HolderIdentity) != ptrString(confirmed.Spec.HolderIdentity) {
+		return nil, fmt.Errorf("the cluster lock changed hands after you confirmed its holder (%s, now %s); "+
+			"nothing was taken. Rerun `dcctl instances reclaim` to see and confirm the current holder",
+			ptrString(confirmed.Spec.HolderIdentity), ptrString(existing.Spec.HolderIdentity))
 	}
 	if !abandoned {
 		return nil, heldError(existing, kubeContext)

@@ -86,6 +86,16 @@ kubectl --context <kube-context> get lease dcctl -n dc-k8s-system -o yaml
 
 如果账户缺少这些权限，`dcctl` 会显示 API 服务器的实际拒绝信息：操作、资源、命名空间及用户，而不会把它报告成服务中断。
 
+`dcctl instances rewrite-storage` 需要更多权限，因为它会改写每个 Instance，然后修改 CRD 的状态：
+
+- 在整个集群范围内对 `instances.core.devicechain.io`（`v1` 版本）的 `list`、`get` 和 `update` 权限；
+- 对 `dc-k8s-system` 中 ConfigMap `dc-instance-storage-snapshot` 的 `get` 权限，以及对该命名空间中 ConfigMap `dc-instance-storage-checkpoint` 的 `get` 和 `update` 权限；
+- 在 `dc-k8s-system` 命名空间中创建 ConfigMap 的 `create` 权限；
+- 对 `instances.core.devicechain.io` CRD 的 `get` 权限，以及对其 `customresourcedefinitions/status` 子资源的 `patch` 权限；
+- 对 `kube-system` 命名空间的 `get` 权限，该命名空间的 UID 用于标识集群。
+
+命令获取锁并读取 CRD 和检查点后，如果 `status.storedVersions` 仍包含 `v1beta1`，会在重写 Instance 前进行自身权限审查。审查涵盖上述 Instance、ConfigMap 和 CRD 状态的权限。命令直接读取 `kube-system` 命名空间以获取集群 UID。具有 `cluster-admin` 权限的账户已具备这些权限。
+
 ## 回收已退出运行留下的锁 {#reclaim}
 
 运行若在归还锁之前被终止，例如笔记本丢失、SSH 会话断开或进程被 OOM 杀死，就会留下锁，直到有人回收。
@@ -143,14 +153,14 @@ this cluster is not claimed; there is nothing to reclaim
 
 ### 被回收的运行会发生什么 {#fenced}
 
-被夺锁的运行会发现这一点，在开始下一步之前停止。持有者每十秒重新读取锁，检查它是否仍属于自己；`dcctl` 也会在每个步骤边界重新检查：
+被夺锁的运行会发现这一点并停止。持有者每十秒重新读取锁，检查它是否仍属于自己。引导（bootstrap）在步骤边界检查 Lease 是否已丢失；安装和升级在每批写入之前都要求实时确认 Lease 仍归自己所有。已在进行中的调用在回收之后仍可能执行完毕：
 
 ```
 stopping before "Apply infrastructure": this cluster was reclaimed by another
 operator: it is now held by bob@laptop/9912/3a7f…
 ```
 
-失去锁的运行不会再向集群写入任何内容，包括自身实例声明上的阶段注解，因为该声明现在属于回收者。如果这样的运行原本已成功完成实例的首次初始化，它仍会以错误退出：它无法记录初始化已完成。锁空闲后，再运行同一条命令即可。
+失去锁的运行一旦发现这一点，就不会再开始向集群写入，包括自身实例声明上的阶段注解，因为该声明现在属于回收者。如果这样的运行原本已成功完成实例的首次初始化，它仍会以错误退出：它无法记录初始化已完成。锁空闲后，再运行同一条命令即可。
 
 :::warning 回收无法中断已经开始的步骤
 检查发生在步骤*之间*。如果“应用基础设施”才运行一秒时发生回收，也必须等该步骤返回才能停止；基础设施应用可能持续数十分钟。因此风险窗口是当前步骤剩余的时间，而不是十秒检测间隔。这才是回收采用缓慢、手动、输入确认方式而不自动执行的实际原因。

@@ -104,7 +104,7 @@
   "roleTokenPlaceholder": "field-technician",
   "instanceRoleReadOnly": "此角色由平台运营方定义。它可以分配给成员，但只有运营方才能更改。",
   "authoritiesHint": "您自己不具备的权限显示为灰色：任何人授予的权限都不能超过自己所拥有的。",
-  "authorityAllHint": "所有租户权限，包括以后新增的。",
+  "authorityAllHint": "所有租户权限，需显式授予的权限除外。",
   "authorityNotHeld": "您不具备此权限，因此无法授予。",
   "roleSavedToast": "已保存角色 {{token}}。",
   "roleCreatedToast": "已创建角色 {{token}}。",

@@ -23,8 +23,10 @@ func TestAlarmLifecyclesPreserveWithholdingAndTenant(t *testing.T) {
 	require.NotNil(t, pending)
 	require.Nil(t, pending.PositionDerived)
 	otherCtx := core.WithTenant(context.Background(), "other")
-	raiseEdge(t, api, otherCtx, "other", "p/temp", "MAJOR", 10)
-	other := loadAlarm(t, api, otherCtx, "other")
+	device := deletionDevice(t, api, otherCtx, "other-device")
+	require.NoError(t, api.ApplyAlarmContributorEdge(otherCtx, device.ID, "other", "temperature", "p/temp", AlarmEdgeRaised, "MAJOR", nil, tsec(10), new(bool)))
+	other, err := api.alarmByOriginatorKey(otherCtx, "device", device.ID, "other")
+	require.NoError(t, err)
 	require.NotNil(t, other)
 	ctx := auth.WithClaims(core.WithTenant(context.Background(), "t1"),
 		&auth.Claims{TokenType: auth.TokenTypeService, Tenant: "t1", Authorities: []string{"alarm:read"}})

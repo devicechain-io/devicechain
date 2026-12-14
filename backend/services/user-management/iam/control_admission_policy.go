@@ -88,12 +88,8 @@ func (s *Store) SetControlAdmissionPolicy(ctx context.Context, tenant string, re
 	}
 	var next ControlAdmissionPolicyRevision
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var row Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", tenant).First(&row).Error; err != nil {
+		if _, err := lockControlTenant(tx, tenant); err != nil {
 			return err
-		}
-		if row.PurgeState.Deleted() {
-			return ErrTenantPurging
 		}
 		current, err := newestControlAdmissionPolicy(tx, tenant)
 		if err != nil {
@@ -123,11 +119,30 @@ func (s *Store) SetInstanceControlAdmissionPolicy(ctx context.Context, requested
 	return appendControlAdmissionPolicy(s.sys(ctx), current, requested, expected, actor, reason)
 }
 
-func appendControlAdmissionPolicy(db *gorm.DB, current ControlAdmissionPolicyRevision, requested control.Mode,
-	expected int64, actor, reason string) (ControlAdmissionPolicyRevision, error) {
+func lockControlTenant(tx *gorm.DB, tenant string) (uint, error) {
+	var row Tenant
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", tenant).First(&row).Error; err != nil {
+		return 0, err
+	}
+	if row.PurgeState.Deleted() {
+		return 0, ErrTenantPurging
+	}
+	return row.ID, nil
+}
+
+func controlAuditReason(actor, reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if actor == "" || len(actor) > 256 || reason == "" || len(reason) > 1024 {
-		return ControlAdmissionPolicyRevision{}, errors.New("control admission policy requires an actor and a reason of at most 1024 bytes")
+		return "", errors.New("control admission policy requires an actor and a reason of at most 1024 bytes")
+	}
+	return reason, nil
+}
+
+func appendControlAdmissionPolicy(db *gorm.DB, current ControlAdmissionPolicyRevision, requested control.Mode,
+	expected int64, actor, reason string) (ControlAdmissionPolicyRevision, error) {
+	reason, err := controlAuditReason(actor, reason)
+	if err != nil {
+		return ControlAdmissionPolicyRevision{}, err
 	}
 	if current.Revision != expected || current.Revision == math.MaxInt64 {
 		return ControlAdmissionPolicyRevision{}, ErrControlAdmissionPolicyRevision

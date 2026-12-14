@@ -316,9 +316,12 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 		if len(ids) == 0 {
 			return 0, nil
 		}
+		if err := markAttributeCleanup(tx); err != nil {
+			return 0, err
+		}
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion
 		// too, so a device that now survives cannot lose its attributes from a stale candidate.
-		result = tx.Unscoped().Where("id IN ?", ids).
+		result = tx.Unscoped().Where("id IN ? AND entity_type = ?", ids, "device").
 			Where(clause.Expr{SQL: attributeOwnerMissing}).Delete(&EntityAttribute{})
 	case "entity_attribute_generations":
 		ids := tx.Model(&AttributeGeneration{}).Select("id").

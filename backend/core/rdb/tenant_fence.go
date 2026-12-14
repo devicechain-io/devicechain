@@ -89,6 +89,12 @@ func ObserveTenantIncarnation(ctx context.Context) (context.Context, *TenantInca
 	if observation, ok := ctx.Value(tenantIncarnationKey{}).(*TenantIncarnation); ok {
 		return ctx, observation
 	}
+	return ObserveFreshTenantIncarnation(ctx)
+}
+
+// ObserveFreshTenantIncarnation gives an independent transaction its own result,
+// even when the caller is already observing a different write.
+func ObserveFreshTenantIncarnation(ctx context.Context) (context.Context, *TenantIncarnation) {
 	observation := new(TenantIncarnation)
 	return context.WithValue(ctx, tenantIncarnationKey{}, observation), observation
 }

@@ -58,6 +58,21 @@ type FleetConfigSetInput struct {
 	Unset     *bool
 }
 
+type FleetFacetsSetInput struct {
+	Key       string
+	ValueType string
+	Value     string
+}
+
+type FleetDevicesSetEnabledInput struct {
+	Enabled bool
+}
+
+type FleetGroupsMembershipInput struct {
+	GroupToken string
+	Action     string
+}
+
 type FleetOperationCreateSafetyInput struct {
 	MaxPostsPerSecond     *int32
 	FailureThreshold      *int32
@@ -66,12 +81,15 @@ type FleetOperationCreateSafetyInput struct {
 }
 
 type FleetOperationCreateRequestInput struct {
-	Token        string
-	Name         string
-	Kind         string
-	ConfigSet    *FleetConfigSetInput
-	DeviceTokens []string
-	Safety       *FleetOperationCreateSafetyInput
+	Token             string
+	Name              string
+	Kind              string
+	ConfigSet         *FleetConfigSetInput
+	FacetsSet         *FleetFacetsSetInput
+	DevicesSetEnabled *FleetDevicesSetEnabledInput
+	GroupsMembership  *FleetGroupsMembershipInput
+	DeviceTokens      []string
+	Safety            *FleetOperationCreateSafetyInput
 }
 
 func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreateRequest {
@@ -85,6 +103,15 @@ func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreate
 			cs.Unset = *in.ConfigSet.Unset
 		}
 		req.ConfigSet = cs
+	}
+	if in.FacetsSet != nil {
+		req.FacetsSet = &model.FleetFacetsSetIntent{Key: in.FacetsSet.Key, ValueType: in.FacetsSet.ValueType, Value: in.FacetsSet.Value}
+	}
+	if in.DevicesSetEnabled != nil {
+		req.DevicesSetEnabled = &model.FleetDevicesSetEnabledIntent{Enabled: in.DevicesSetEnabled.Enabled}
+	}
+	if in.GroupsMembership != nil {
+		req.GroupsMembership = &model.FleetGroupsMembershipIntent{GroupToken: in.GroupsMembership.GroupToken, Action: in.GroupsMembership.Action}
 	}
 	if in.Safety != nil {
 		req.Safety = model.FleetSafetyRequest{MaxPostsPerSecond: in.Safety.MaxPostsPerSecond, FailureThreshold: in.Safety.FailureThreshold,
@@ -511,7 +538,7 @@ func (r *FleetOperationResolver) EvidenceCapability() (*FleetEvidenceCapabilityR
 	if err != nil {
 		return nil, err
 	}
-	return &FleetEvidenceCapabilityResolver{brokerFailClosed: r.M.BrokerFailClosed, reportLog: complete}, nil
+	return &FleetEvidenceCapabilityResolver{brokerFailClosed: r.M.BrokerFailClosed, reportLog: complete, kind: r.M.Kind}, nil
 }
 
 func (r *FleetOperationResolver) Progress() (*FleetOperationProgressResolver, error) {
@@ -554,11 +581,22 @@ func nullable32(valid bool, v int32) *int32 {
 	return &v
 }
 
-type FleetEvidenceCapabilityResolver struct{ brokerFailClosed, reportLog bool }
+type FleetEvidenceCapabilityResolver struct {
+	brokerFailClosed, reportLog bool
+	kind                        string
+}
 
 func (r *FleetEvidenceCapabilityResolver) BrokerFailClosed() bool { return r.brokerFailClosed }
 func (r *FleetEvidenceCapabilityResolver) ReportLog() bool        { return r.reportLog }
 func (r *FleetEvidenceCapabilityResolver) Note() string {
+	switch r.kind {
+	case model.FleetKindGroupsMembership:
+		return "The platform records the committed static group membership change as SERVER_APPLIED. This verdict requires no device report."
+	case model.FleetKindDevicesSetEnabled:
+		return "The platform records the committed device enabled-state change as SERVER_APPLIED. This verdict requires no device report."
+	case model.FleetKindFacetsSet:
+		return "The platform records the committed facet write as SERVER_APPLIED. This verdict requires no device report."
+	}
 	if !r.reportLog {
 		return "Report capture is incomplete for one or more targeted devices. Evidence may rely on latest reported state; intermediate reports may be missing."
 	}
@@ -575,6 +613,7 @@ func (r *FleetOperationProgressResolver) Refused() int32          { return r.M.R
 func (r *FleetOperationProgressResolver) Skipped() int32          { return r.M.Skipped }
 func (r *FleetOperationProgressResolver) Cancelled() int32        { return r.M.Cancelled }
 func (r *FleetOperationProgressResolver) Confirmed() int32        { return r.M.Confirmed }
+func (r *FleetOperationProgressResolver) ServerApplied() int32    { return r.M.ServerApplied }
 func (r *FleetOperationProgressResolver) Failed() int32           { return r.M.Failed }
 func (r *FleetOperationProgressResolver) Superseded() int32       { return r.M.Superseded }
 func (r *FleetOperationProgressResolver) Ambiguous() int32        { return r.M.Ambiguous }

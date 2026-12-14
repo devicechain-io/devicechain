@@ -17,18 +17,18 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 )
 
 var certNow = time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 
-func instanceWithCert(leaf, ca string) *corev1beta1.Instance {
-	i := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Annotations: map[string]string{}}}
+func instanceWithCert(leaf, ca string) *dcv1.Instance {
+	i := &dcv1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Annotations: map[string]string{}}}
 	if leaf != "" {
-		i.Annotations[corev1beta1.AnnotationBrokerCertificateNotAfter] = leaf
+		i.Annotations[dcv1.AnnotationBrokerCertificateNotAfter] = leaf
 	}
 	if ca != "" {
-		i.Annotations[corev1beta1.AnnotationBrokerCANotAfter] = ca
+		i.Annotations[dcv1.AnnotationBrokerCANotAfter] = ca
 	}
 	return i
 }
@@ -40,29 +40,29 @@ func TestCertificateVerdict(t *testing.T) {
 	decade := at(3000 * day)
 	cases := []struct {
 		name   string
-		inst   *corev1beta1.Instance
+		inst   *dcv1.Instance
 		status metav1.ConditionStatus
 		reason string
 	}{
-		{"nothing published is Unknown, never valid", instanceWithCert("", ""), metav1.ConditionUnknown, corev1beta1.ReasonCertificateNotPublished},
-		{"a year left is valid", instanceWithCert(at(365*day), decade), metav1.ConditionTrue, corev1beta1.ReasonCertificateValid},
-		{"31 days left is still valid", instanceWithCert(at(31*day), decade), metav1.ConditionTrue, corev1beta1.ReasonCertificateValid},
-		{"exactly 30 days left is expiring soon", instanceWithCert(at(30*day), decade), metav1.ConditionTrue, corev1beta1.ReasonCertificateExpiringSoon},
-		{"a day left is expiring soon, not expired", instanceWithCert(at(day), decade), metav1.ConditionTrue, corev1beta1.ReasonCertificateExpiringSoon},
-		{"the moment of expiry is expired", instanceWithCert(at(0), decade), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"long past is expired", instanceWithCert(at(-90*day), decade), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"the authority expiring soon counts though the leaf is fine", instanceWithCert(at(300*day), at(10*day)), metav1.ConditionTrue, corev1beta1.ReasonCertificateExpiringSoon},
-		{"an expired authority beats a fresh leaf", instanceWithCert(at(300*day), at(-day)), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"expired beats expiring soon", instanceWithCert(at(5*day), at(-day)), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"a leaf alone is judged", instanceWithCert(at(5*day), ""), metav1.ConditionTrue, corev1beta1.ReasonCertificateExpiringSoon},
-		{"garbage is Unknown, not valid", instanceWithCert("next tuesday", decade), metav1.ConditionUnknown, corev1beta1.ReasonCertificateUnreadable},
-		{"an unreadable authority date is Unknown too", instanceWithCert(at(300*day), "soon"), metav1.ConditionUnknown, corev1beta1.ReasonCertificateUnreadable},
-		{"a garbage leaf cannot hide an expired authority", instanceWithCert("junk", at(-day)), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"a garbage authority cannot hide an expired leaf", instanceWithCert(at(-day), "junk"), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
-		{"a garbage leaf does not hide an authority expiring soon", instanceWithCert("junk", at(3*day)), metav1.ConditionTrue, corev1beta1.ReasonCertificateExpiringSoon},
+		{"nothing published is Unknown, never valid", instanceWithCert("", ""), metav1.ConditionUnknown, dcv1.ReasonCertificateNotPublished},
+		{"a year left is valid", instanceWithCert(at(365*day), decade), metav1.ConditionTrue, dcv1.ReasonCertificateValid},
+		{"31 days left is still valid", instanceWithCert(at(31*day), decade), metav1.ConditionTrue, dcv1.ReasonCertificateValid},
+		{"exactly 30 days left is expiring soon", instanceWithCert(at(30*day), decade), metav1.ConditionTrue, dcv1.ReasonCertificateExpiringSoon},
+		{"a day left is expiring soon, not expired", instanceWithCert(at(day), decade), metav1.ConditionTrue, dcv1.ReasonCertificateExpiringSoon},
+		{"the moment of expiry is expired", instanceWithCert(at(0), decade), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"long past is expired", instanceWithCert(at(-90*day), decade), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"the authority expiring soon counts though the leaf is fine", instanceWithCert(at(300*day), at(10*day)), metav1.ConditionTrue, dcv1.ReasonCertificateExpiringSoon},
+		{"an expired authority beats a fresh leaf", instanceWithCert(at(300*day), at(-day)), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"expired beats expiring soon", instanceWithCert(at(5*day), at(-day)), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"a leaf alone is judged", instanceWithCert(at(5*day), ""), metav1.ConditionTrue, dcv1.ReasonCertificateExpiringSoon},
+		{"garbage is Unknown, not valid", instanceWithCert("next tuesday", decade), metav1.ConditionUnknown, dcv1.ReasonCertificateUnreadable},
+		{"an unreadable authority date is Unknown too", instanceWithCert(at(300*day), "soon"), metav1.ConditionUnknown, dcv1.ReasonCertificateUnreadable},
+		{"a garbage leaf cannot hide an expired authority", instanceWithCert("junk", at(-day)), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"a garbage authority cannot hide an expired leaf", instanceWithCert(at(-day), "junk"), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
+		{"a garbage leaf does not hide an authority expiring soon", instanceWithCert("junk", at(3*day)), metav1.ConditionTrue, dcv1.ReasonCertificateExpiringSoon},
 		{"a non-UTC offset is read as the instant it names",
 			instanceWithCert(certNow.Add(-time.Hour).In(time.FixedZone("x", 5*3600)).Format(time.RFC3339), ""),
-			metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
+			metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -103,20 +103,20 @@ func TestCertificateGatesReadyOnlyWhenExpired(t *testing.T) {
 	ds := []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 1, 1, 1)}
 	for _, c := range []struct {
 		name   string
-		inst   *corev1beta1.Instance
+		inst   *dcv1.Instance
 		status metav1.ConditionStatus
 		reason string
 	}{
-		{"valid", instanceWithCert(at(365*day), ""), metav1.ConditionTrue, corev1beta1.ReasonReady},
-		{"expiring soon does not gate", instanceWithCert(at(3*day), ""), metav1.ConditionTrue, corev1beta1.ReasonReady},
-		{"unknown does not gate", instanceWithCert("", ""), metav1.ConditionTrue, corev1beta1.ReasonReady},
-		{"unreadable does not gate", instanceWithCert("junk", ""), metav1.ConditionTrue, corev1beta1.ReasonReady},
-		{"expired gates", instanceWithCert(at(-day), ""), metav1.ConditionFalse, corev1beta1.ReasonCertificateExpired},
+		{"valid", instanceWithCert(at(365*day), ""), metav1.ConditionTrue, dcv1.ReasonReady},
+		{"expiring soon does not gate", instanceWithCert(at(3*day), ""), metav1.ConditionTrue, dcv1.ReasonReady},
+		{"unknown does not gate", instanceWithCert("", ""), metav1.ConditionTrue, dcv1.ReasonReady},
+		{"unreadable does not gate", instanceWithCert("junk", ""), metav1.ConditionTrue, dcv1.ReasonReady},
+		{"expired gates", instanceWithCert(at(-day), ""), metav1.ConditionFalse, dcv1.ReasonCertificateExpired},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.inst.Spec.ImageVersion = "1.0.0"
 			st := computeStatus(c.inst, withInactiveAreas(c.inst, ds), testObservedVersions(ds), certNow)
-			ready := findCondition(st.Conditions, corev1beta1.ConditionReady)
+			ready := findCondition(st.Conditions, dcv1.ConditionReady)
 			if ready == nil || ready.Status != c.status || ready.Reason != c.reason {
 				t.Fatalf("Ready = %+v, want %s/%s", ready, c.status, c.reason)
 			}
@@ -129,10 +129,10 @@ func TestWorkloadTroubleOutranksExpiredCertificateInReady(t *testing.T) {
 	inst := instanceWithCert(at(-time.Hour), "")
 	inst.Spec.ImageVersion = "1.0.0"
 	st := computeStatus(inst, withInactiveAreas(inst, []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 0, 1, 1)}), nil, certNow)
-	if r := findCondition(st.Conditions, corev1beta1.ConditionReady); r == nil || r.Reason != corev1beta1.ReasonAreaUnavailable {
+	if r := findCondition(st.Conditions, dcv1.ConditionReady); r == nil || r.Reason != dcv1.ReasonAreaUnavailable {
 		t.Fatalf("Ready = %+v, want AreaUnavailable", r)
 	}
-	if c := findCondition(st.Conditions, corev1beta1.ConditionBrokerCertificateValid); c == nil || c.Status != metav1.ConditionFalse {
+	if c := findCondition(st.Conditions, dcv1.ConditionBrokerCertificateValid); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("BrokerCertificateValid = %+v, want False regardless", c)
 	}
 }
@@ -170,12 +170,12 @@ func TestReconcileRequeuesForTheNextCertificateBoundary(t *testing.T) {
 	if err := clientgoscheme.AddToScheme(sch); err != nil {
 		t.Fatal(err)
 	}
-	if err := corev1beta1.AddToScheme(sch); err != nil {
+	if err := dcv1.AddToScheme(sch); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
 		name string
-		inst *corev1beta1.Instance
+		inst *dcv1.Instance
 		want time.Duration
 	}{
 		{"unpublished asks for nothing", instanceWithCert("", ""), 0},
@@ -186,7 +186,7 @@ func TestReconcileRequeuesForTheNextCertificateBoundary(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.inst.Name = "x"
-			cl := fake.NewClientBuilder().WithScheme(sch).WithObjects(c.inst).WithStatusSubresource(&corev1beta1.Instance{}).Build()
+			cl := fake.NewClientBuilder().WithScheme(sch).WithObjects(c.inst).WithStatusSubresource(&dcv1.Instance{}).Build()
 			r := &InstanceReconciler{Client: cl, Scheme: sch, Now: func() time.Time { return certNow }}
 			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "x"}})
 			if err != nil {

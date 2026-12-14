@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrProviderInUse refuses the delete of a provider that anything still points at: a
@@ -135,16 +136,22 @@ func (api *Api) MenuForTenant(ctx context.Context, tierToken string) (*Menu, err
 		return nil, fmt.Errorf("a tenant's menu cannot be resolved in the system context: it would read across tenants")
 	}
 
+	return menuForTenant(api.RDB.DB(ctx), tierToken)
+}
+
+// Keep the tenant context throughout. Tier grants and providers are global,
+// so the scoping callback only adds a predicate to the additive grants.
+func menuForTenant(db *gorm.DB, tierToken string) (*Menu, error) {
 	var tierGrants []AIProviderTierGrant
 	if strings.TrimSpace(tierToken) != "" {
-		if err := api.sys(ctx).Where("tier_token = ?", tierToken).Find(&tierGrants).Error; err != nil {
+		if err := db.Where("tier_token = ?", tierToken).Find(&tierGrants).Error; err != nil {
 			return nil, err
 		}
 	}
 
 	// Tenant-scoped: the callback adds the tenant predicate. See the note above.
 	var tenantGrants []AIProviderTenantGrant
-	if err := api.RDB.DB(ctx).Find(&tenantGrants).Error; err != nil {
+	if err := db.Find(&tenantGrants).Error; err != nil {
 		return nil, err
 	}
 
@@ -170,7 +177,7 @@ func (api *Api) MenuForTenant(ctx context.Context, tierToken string) (*Menu, err
 	// out of service without unpicking its packaging, so a disabled provider must not
 	// serve even where it is granted.
 	var providers []AIProvider
-	if err := api.sys(ctx).Where("id IN ? AND enabled = ?", ids, true).Find(&providers).Error; err != nil {
+	if err := db.Where("id IN ? AND enabled = ?", ids, true).Find(&providers).Error; err != nil {
 		return nil, err
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i].Token < providers[j].Token })
@@ -281,18 +288,12 @@ func (api *Api) GrantProviderToTier(ctx context.Context, tierToken, providerToke
 		return err
 	}
 
-	return api.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing AIProviderTierGrant
-		err := tx.Where("tier_token = ? AND provider_id = ?", tierToken, providerID).First(&existing).Error
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, gorm.ErrRecordNotFound):
-		default:
-			return err
-		}
-		return tx.Create(&AIProviderTierGrant{TierToken: tierToken, ProviderID: providerID}).Error
-	})
+	// Let the unique index arbitrate simultaneous grants. A duplicate leaves
+	// the default mark untouched and affects zero rows for the audit journal.
+	return api.sys(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tier_token"}, {Name: "provider_id"}},
+		DoNothing: true,
+	}).Create(&AIProviderTierGrant{TierToken: tierToken, ProviderID: providerID}).Error
 }
 
 // RevokeProviderFromTier withdraws a tier's offer of a provider, reporting whether a
@@ -326,10 +327,8 @@ func (api *Api) RevokeProviderFromTier(ctx context.Context, tierToken, providerT
 	case err != nil:
 		return false, err
 	}
-	if err := api.sys(ctx).Delete(&existing).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	result := api.sys(ctx).Delete(&existing)
+	return result.Error == nil && result.RowsAffected == 1, result.Error
 }
 
 // ListTierGrants returns every tier grant with its provider, for the operator surface.
@@ -463,8 +462,12 @@ func (api *Api) ClearTierDefault(ctx context.Context, tierToken string) error {
 // non-monotonic rule this whole design exists to make unexpressible, and it would fit
 // here more naturally than anywhere else in the service. It does not belong here.
 func (api *Api) TierDefault(ctx context.Context, tierToken string) (*AIProvider, error) {
+	return readTierDefault(api.sys(ctx), tierToken)
+}
+
+func readTierDefault(db *gorm.DB, tierToken string) (*AIProvider, error) {
 	var grant AIProviderTierGrant
-	err := api.sys(ctx).Where("tier_token = ? AND is_default = ?", tierToken, true).
+	err := db.Where("tier_token = ? AND is_default = ?", tierToken, true).
 		First(&grant).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -474,7 +477,7 @@ func (api *Api) TierDefault(ctx context.Context, tierToken string) (*AIProvider,
 	}
 
 	var provider AIProvider
-	err = api.sys(ctx).Where("id = ?", grant.ProviderID).First(&provider).Error
+	err = db.Where("id = ?", grant.ProviderID).First(&provider).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		// The FK (ON DELETE RESTRICT) makes this unreachable; answer "no default" rather
@@ -502,19 +505,12 @@ func (api *Api) GrantProviderToTenant(ctx context.Context, tenantToken, provider
 	if err != nil {
 		return err
 	}
-	return api.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing AIProviderTenantGrant
-		err := tx.Where("tenant_id = ? AND provider_id = ?", tenantToken, providerID).First(&existing).Error
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		grant := AIProviderTenantGrant{ProviderID: providerID}
-		grant.TenantId = tenantToken
-		return tx.Create(&grant).Error
-	})
+	grant := AIProviderTenantGrant{ProviderID: providerID}
+	grant.TenantId = tenantToken
+	return api.sys(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "provider_id"}},
+		DoNothing: true,
+	}).Create(&grant).Error
 }
 
 // RevokeProviderFromTenant removes a tenant's additive grant, reporting whether one was
@@ -538,10 +534,8 @@ func (api *Api) RevokeProviderFromTenant(ctx context.Context, tenantToken, provi
 	case err != nil:
 		return false, err
 	}
-	if err := api.sys(ctx).Delete(&existing).Error; err != nil {
-		return false, err
-	}
-	return true, nil
+	result := api.sys(ctx).Delete(&existing)
+	return result.Error == nil && result.RowsAffected == 1, result.Error
 }
 
 // ListTenantGrants returns the additive grants for one tenant (operator surface, system

@@ -788,6 +788,7 @@ type fakeUpgradeTofu struct {
 	applyCalls int
 	outputs    map[string]tfexec.OutputMeta
 	outputErr  error
+	shown      []string
 }
 
 func (f *fakeUpgradeTofu) Show(context.Context, ...tfexec.ShowOption) (*tfjson.State, error) {
@@ -797,7 +798,8 @@ func (f *fakeUpgradeTofu) Plan(context.Context, ...tfexec.PlanOption) (bool, err
 	f.planCalls++
 	return true, nil
 }
-func (f *fakeUpgradeTofu) ShowPlanFile(context.Context, string, ...tfexec.ShowOption) (*tfjson.Plan, error) {
+func (f *fakeUpgradeTofu) ShowPlanFile(_ context.Context, path string, _ ...tfexec.ShowOption) (*tfjson.Plan, error) {
+	f.shown = append(f.shown, path)
 	i := f.planCalls - 1
 	if i >= len(f.plans) {
 		i = len(f.plans) - 1

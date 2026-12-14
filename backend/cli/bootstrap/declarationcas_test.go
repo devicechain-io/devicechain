@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestTheOverlayRecordSurvivesAnOperatorStatusWrite(t *testing.T) {
 	updates := raceOnFirstUpdate(t, dyn, operatorStatusWrite)
 	overlay := loadTuning(t)
 
-	if err := recordValuesOverlay(t.Context(), dyn, "prod", overlay); err != nil {
+	if err := recordValuesOverlay(t.Context(), dyn, "prod", overlay, noFence); err != nil {
 		t.Fatalf("a status-only write between the read and the write failed the record: %v", err)
 	}
 	if *updates != 2 {
@@ -120,7 +121,7 @@ func TestTheOverlayRecordStillRefusesARealConcurrentEdit(t *testing.T) {
 			dyn := declarationClient(declaredInstance(t, "prod", nil))
 			updates := raceOnFirstUpdate(t, dyn, tc.between)
 
-			err := recordValuesOverlay(t.Context(), dyn, "prod", loadTuning(t))
+			err := recordValuesOverlay(t.Context(), dyn, "prod", loadTuning(t), noFence)
 			if err == nil || !strings.Contains(err.Error(), "changed while the values overlay was being recorded") {
 				t.Fatalf("a concurrent edit must be refused loudly, got %v", err)
 			}
@@ -146,7 +147,7 @@ func TestTheOverlayRecordGivesUpOnEndlessStatusWrites(t *testing.T) {
 		updates++
 		return true, nil, apierrors.NewConflict(instanceGVR.GroupResource(), "prod", errors.New("modified"))
 	})
-	err := recordValuesOverlay(t.Context(), dyn, "prod", loadTuning(t))
+	err := recordValuesOverlay(t.Context(), dyn, "prod", loadTuning(t), noFence)
 	if err == nil || !strings.Contains(err.Error(), "changed while the values overlay was being recorded") {
 		t.Fatalf("want a loud conflict, got %v", err)
 	}
@@ -160,10 +161,36 @@ func TestTheOverlayRecordGivesUpOnEndlessStatusWrites(t *testing.T) {
 func TestTheFrontEndRecordSurvivesAnOperatorStatusWrite(t *testing.T) {
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
 	raceOnFirstUpdate(t, dyn, operatorStatusWrite)
-	if err := recordIngressController(t.Context(), dyn, "prod", "nginx"); err != nil {
+	if err := recordIngressController(t.Context(), dyn, "prod", "nginx", noFence); err != nil {
 		t.Fatalf("a status-only write failed the front-end record: %v", err)
 	}
 	if got := readBack(t, dyn, "prod").Annotations[AnnotationIngressController]; got != "nginx" {
 		t.Errorf("front-end choice = %q, want nginx", got)
+	}
+}
+
+// noFence is the confirm of a metadata write in a test that is not about the cluster lock.
+func noFence(context.Context) error { return nil }
+
+// 🔴 A RETRY IS A WRITE, AND IT ASKS THE LOCK AGAIN. A run that lost the cluster lock between
+// a status-only conflict and its retry writes nothing more.
+func TestAMetadataRetryAsksTheLockAgain(t *testing.T) {
+	dyn := declarationClient(declaredInstance(t, "prod", nil))
+	updates := raceOnFirstUpdate(t, dyn, operatorStatusWrite)
+	lost := errors.New("cluster lock lost")
+	asked := 0
+	confirm := func(context.Context) error {
+		asked++
+		if asked > 1 {
+			return lost
+		}
+		return nil
+	}
+	err := recordValuesOverlay(t.Context(), dyn, "prod", loadTuning(t), confirm)
+	if !errors.Is(err, lost) {
+		t.Fatalf("retry after losing the lock = %v, want the lock's refusal", err)
+	}
+	if *updates != 1 {
+		t.Fatalf("%d updates; the retry wrote without the lock", *updates)
 	}
 }

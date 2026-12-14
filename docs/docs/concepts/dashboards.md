@@ -204,6 +204,8 @@ A React application embeds a live dashboard by constructing one hub with a resol
 
 The standalone **`/dash`** application is the reference external embedder. It has its own login. Give it a dashboard token and it fetches the version of that dashboard that is currently live; or paste an exported definition, which needs no access to the service and is how an external embedder or an offline preview works. Either way you can add a binding manifest, and it renders the result.
 
+Public dashboard share links are in Preview and off by default. When an operator enables them for a tenant and configures trusted proxies, anyone with a valid link can open the shared published dashboard at `/dash/share.html` without signing in. See [Public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
+
 It is view-only as to authoring: there is no editor and no save, and it only ever asks for the live version, never the draft. Widget actions stay available, though. A viewer holding `alarm:write` or `command:write` can acknowledge and clear alarms and dispatch commands to real devices from the dashboard it renders, and the server enforces those rights either way.
 
 #### Session refresh and kiosk mode {#session-refresh-and-kiosk-mode}

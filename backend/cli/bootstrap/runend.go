@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"time"
 
 	"github.com/fatih/color"
@@ -59,14 +60,9 @@ func finishBootstrapPhase(ctx context.Context, st *State, runErr error, connect 
 //
 // 🔴 A FENCED RUN WRITES NOTHING. Once the claim is lost the declaration belongs to
 // whoever reclaimed it, and stamping Failed would overwrite the phase of a run that is
-// live and doing well. CheckHeld is what establishes that — asked of the API server
+// live and doing well. ConfirmHeld is what establishes that — asked of the API server
 // here, not read from the renewal loop's cached flag, which can be a full interval out
-// of date at exactly this moment ("Wait for readiness" runs without a fence). A run
-// that never HELD the lock (claim == nil) DOES stamp. An upgrade now refuses rather than
-// run without one (takeUpgradeClaim), so for it that is only a dry run, which records
-// nothing; destroy still warns and continues when it cannot take one, so such a run has
-// already rewritten the declaration unfenced, and refusing it the terminal phase buys no
-// safety.
+// of date at exactly this moment ("Wait for readiness" runs without a fence).
 //
 // 🔴 AND NOT OVER A TEARDOWN. Destroying is the phase value another command ACTS on —
 // writeInstanceCR refuses a rebuild over it and hydrateUpgradeState refuses an upgrade
@@ -88,34 +84,61 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	if claim != nil {
-		if err := claim.CheckHeld(cleanup); err != nil {
-			return runEndUnrecorded(out(ctx), verb, st, runErr,
-				fmt.Errorf("the cluster lock was taken over before the outcome could be recorded: %w", err))
-		}
-	}
 	phase := dcv1beta1.PhaseReady
 	if runErr != nil {
 		phase = dcv1beta1.PhaseFailed
 	}
-	// 🔑 A READ THAT FAILS NEEDS NO ARM OF ITS OWN: setInstancePhase reads the same
-	// declaration through the same client before it patches, so a read this could not
-	// make is a write that cannot happen either — and that reports below.
-	current, readErr := readInstanceCR(cleanup, dyn, instance)
-	if readErr == nil && current != nil &&
-		current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
-		out(ctx).println(color.YellowString(
-			"warning: instance %q is part-way through being DESTROYED, so this %s left the "+
-				"declaration saying so rather than recording itself as %s.\n"+
-				"  Finish the teardown with `dcctl destroy %s`, which is resumable, and build it "+
-				"again with `dcctl bootstrap` afterwards.", instance, verb, phase, instance))
-		return nil
-	}
-	if err := setInstancePhase(cleanup, dyn, instance, phase); err != nil {
+	// 🔴 A CONFLICT IS RE-READ, NOT REPORTED. The stamp names the revision it read, so a teardown
+	// begun meanwhile is never overwritten; but the operator writes the declaration's status as a
+	// matter of course, and that also moves the revision. One such write between the read and the
+	// patch would otherwise leave an upgrade that succeeded saying Upgrading, with a warning. So a
+	// conflict reads the declaration again, asks the lock again, honours a teardown, and tries again,
+	// a bounded number of times.
+	uid := st.InstanceUID
+	for attempt := 1; ; attempt++ {
+		current, readErr := readInstanceCR(cleanup, dyn, instance)
+		if readErr != nil {
+			return runEndUnrecorded(out(ctx), verb, st, runErr, readErr)
+		}
+		if claim != nil {
+			if err := claim.ConfirmHeld(cleanup); err != nil {
+				err = fmt.Errorf("could not confirm the cluster lock before recording the outcome: %w", err)
+				if verb == "upgrade" {
+					return err
+				}
+				return runEndUnrecorded(out(ctx), verb, st, runErr, err)
+			}
+		}
+		if current == nil {
+			return nil
+		}
+		if attempt == 1 && uid == "" {
+			uid = string(current.UID)
+		}
+		if string(current.UID) != uid || current.DeletionTimestamp != nil {
+			return fmt.Errorf("refusing to record %s on instance %q because its declaration was replaced or is being deleted", phase, instance)
+		}
+		if current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
+			out(ctx).println(color.YellowString(
+				"warning: instance %q is part-way through being DESTROYED, so this %s left the "+
+					"declaration saying so rather than recording itself as %s.\n"+
+					"  Finish the teardown with `dcctl destroy %s`, which is resumable, and build it "+
+					"again with `dcctl bootstrap` afterwards.", instance, verb, phase, instance))
+			return nil
+		}
+		err := patchInstancePhase(cleanup, dyn, current, phase, true)
+		if err == nil {
+			return nil
+		}
+		if apierrors.IsConflict(err) && attempt < maxRunEndStampAttempts {
+			continue
+		}
 		return runEndUnrecorded(out(ctx), verb, st, runErr, err)
 	}
-	return nil
 }
+
+// maxRunEndStampAttempts bounds recordRunEnded's re-reads after a conflicting write.
+const maxRunEndStampAttempts = 3
 
 // runEndUnrecorded is what a terminal stamp that could not be made amounts to. After a
 // FAILED run, or over an instance whose first bootstrap had already finished, it is a

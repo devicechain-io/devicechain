@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // fakeGroups is device-management's group resolver: tenant/group to its members, paged.
@@ -174,6 +175,71 @@ func (e *rolloutEnv) assignmentCount(t *testing.T, device string) int64 {
 	var n int64
 	require.NoError(t, e.api.RDB.DB(tenantCtx("acme")).Model(&UpdateAssignment{}).Where("device_token = ?", device).Count(&n).Error)
 	return n
+}
+
+func TestRetirementCommittedBeforeDispatchPreventsAssignment(t *testing.T) {
+	for _, path := range []string{"direct", "rollout"} {
+		t.Run(path, func(t *testing.T) {
+			e := newRolloutEnv(t, 1)
+			other := NewApi(e.api.RDB, e.store, e.api.Limits)
+			exerciseRetirementBeforeDispatch(t, tenantCtx("acme"), e.api, other, e.desired, path)
+		})
+	}
+}
+
+func exerciseRetirementBeforeDispatch(t *testing.T, ctx context.Context, a, other *Api, desired *recorder, path string) {
+	t.Helper()
+	var id uint
+	if path == "rollout" {
+		_, err := a.CreateRollout(ctx, RolloutCreateRequest{Token: "r1", ArtifactToken: "fw-2", GroupToken: "fleet", MaxInFlight: 1})
+		require.NoError(t, err)
+		devices := a.Devices
+		a.Devices = &syncDevices{err: errors.New("hold the inline step")}
+		v, err := a.StartRollout(ctx, "r1")
+		require.NoError(t, err)
+		a.Devices = devices
+		id = v.Rollout.ID
+	}
+
+	// Retire on the other replica once the first has read AVAILABLE. On
+	// PostgreSQL the rollout can hold its own row lock during retirement.
+	retired := false
+	retire := func() {
+		retired = true
+		got, err := other.RetireArtifact(ctx, "fw-2")
+		require.NoError(t, err)
+		require.Equal(t, StateRetired, got.State)
+	}
+	if path == "rollout" && a.RDB.Database.Dialector.Name() == "postgres" {
+		a.beforeDispatch = retire
+	} else {
+		// SQLite has only one connection, so interleave before BEGIN.
+		require.NoError(t, a.RDB.Database.Callback().Query().After("gorm:query").Register("test:retire", func(tx *gorm.DB) {
+			if !retired && tx.Statement.Table == "artifacts" && tx.RowsAffected == 1 {
+				retire()
+			}
+		}))
+	}
+	if path == "direct" {
+		_, err := a.AssignArtifact(ctx, "dev-0", "fw-2")
+		requireRefusal(t, err, CodeArtifactNotAvailable)
+	} else {
+		step, err := a.StepRollout(ctx, id)
+		require.NoError(t, err)
+		require.Zero(t, step.Dispatched)
+		got, err := a.RolloutByToken(ctx, "r1")
+		require.NoError(t, err)
+		require.Equal(t, RolloutPaused, got.Rollout.State)
+		require.Equal(t, PauseArtifactNotAssignable, got.Rollout.PauseReason)
+		require.Equal(t, 1, got.Progress.Pending)
+	}
+	require.True(t, retired)
+	for _, row := range []any{&UpdateAssignment{}, &UpdateAttempt{}} {
+		var n int64
+		require.NoError(t, a.RDB.DB(ctx).Model(row).Count(&n).Error)
+		require.Zero(t, n, "%T", row)
+	}
+	require.Empty(t, desired.sent)
 }
 
 func TestAStartedRolloutDispatchesExactlyTheCapAndPublishesEachAssignment(t *testing.T) {

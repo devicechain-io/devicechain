@@ -525,6 +525,17 @@ type TenantGovernance {
     # Read by device-management when an integration is created.
     integrationsPerTenant: Int
 
+    "Preview target limit per snapshot operation. Null inherits 10,000. Snapshot execution remains disabled."
+    fleetTargetsPerOperation: Int
+    "Preview limit on unposted fleet lines per tenant. Null inherits 20,000."
+    fleetUnpostedLines: Int
+    "Preview limit on fleet lines awaiting evidence per tenant. Null inherits 100,000."
+    fleetEvidenceOpenLines: Int
+    "Preview limit on retained fleet lines per tenant. Null inherits 500,000."
+    fleetRetainedLines: Int
+    "Preview limit on fleet posting attempts per second per tenant. Null inherits 50."
+    fleetAttemptsPerSecond: Int
+
     """
     Maximum concurrent GraphQL subscriptions for this tenant across serving replicas,
     as set by its tier. Null means the instance subscription allowance applies.
@@ -543,6 +554,8 @@ type TenantGovernance {
     # from. Unlike the ceilings above this is not a metered value; it is here because it
     # is the same per-tenant fact, on the same service-token read, with the same cache.
     purgeState: String!
+    """Creation time of this tenant, which changes when its token is reused."""
+    incarnation: String!
     """
     Token of the tier (the operator-defined packaging level) the tenant belongs to. Every
     tenant has exactly one.
@@ -949,6 +962,60 @@ type AgentApprovalAccess {
     instanceEnabled: Boolean!
     """(Preview: may change in a minor release.) Whether the caller currently has approver standing for this release's alarm proposals."""
     canApprove: Boolean!
+}
+
+"""(Preview: may change in a minor release.) Live authority to propose an alarm acknowledgement for one customer."""
+type DelegatedAlarmAckProposalAuthority {
+    """(Preview: may change in a minor release.) Exact version of the delegated acknowledgement protocol."""
+    protocol: String!
+    """(Preview: may change in a minor release.) Customer token in the caller's tenant."""
+    customer: String!
+    """(Preview: may change in a minor release.) Principal of the verified proposer."""
+    principal: String!
+    """(Preview: may change in a minor release.) Sign-in identifier of the verified proposer."""
+    session: String!
+    """(Preview: may change in a minor release.) Opaque identifier for this incarnation of the proposer's membership."""
+    membership: String!
+    """(Preview: may change in a minor release.) Review requirements to record with the proposal."""
+    review: DelegatedAlarmAckReviewTerms!
+    """(Preview: may change in a minor release.) Maximum lifetime of a proposal and its proposer proof, in seconds."""
+    ttlSeconds: Int!
+    """(Preview: may change in a minor release.) Maximum submissions per hour for the proposing membership, counted across all of its customers."""
+    proposalsPerHour: Int!
+    """(Preview: may change in a minor release.) Opaque signed evidence to retain server-side with the original proposal binding."""
+    proposerProof: String!
+}
+
+"""(Preview: may change in a minor release.) Policy for reviewing a delegated alarm acknowledgement."""
+type DelegatedAlarmAckReviewTerms {
+    """(Preview: may change in a minor release.) Number of distinct reviewers required."""
+    required: Int!
+    """(Preview: may change in a minor release.) Explicit tenant-owned authority each reviewer must hold."""
+    authorities: [String!]!
+    """(Preview: may change in a minor release.) Maximum age of the reviewer's second-factor verification, in seconds."""
+    stepUpMaxAgeSeconds: Int!
+    """(Preview: may change in a minor release.) Whether the proposing person may review their own proposal."""
+    selfRule: String!
+    """(Preview: may change in a minor release.) Source of the customer review policy."""
+    policySource: String!
+    """(Preview: may change in a minor release.) Version of the customer review policy."""
+    policyVersion: String!
+}
+
+"""(Preview: may change in a minor release.) Proposer binding saved when the proposal was submitted."""
+input DelegatedAlarmAckReviewInput {
+    """(Preview: may change in a minor release.) Recorded customer token."""
+    customer: String!
+    """(Preview: may change in a minor release.) Recorded proposer principal."""
+    principal: String!
+    """(Preview: may change in a minor release.) Recorded proposer sign-in identifier."""
+    session: String!
+    """(Preview: may change in a minor release.) Recorded proposer membership identifier."""
+    membership: String!
+    """(Preview: may change in a minor release.) Recorded review policy version."""
+    policyVersion: String!
+    """(Preview: may change in a minor release.) Signed proposer evidence saved with this proposal."""
+    proposerProof: String!
 }
 
 """(Preview: may change in a minor release.) One published version of this tenant's agent policy. Versions are never changed or removed."""
@@ -1383,6 +1450,23 @@ type Query {
     agentPolicy: AgentPolicy!
     """(Preview: may change in a minor release.) Answers only the caller's OWN standing, without agent:admin. Requires a person's own session; agent-origin tokens and scoped sessions are refused. Reveals no other principals or policy document."""
     agentApprovalAccess: AgentApprovalAccess!
+    """
+    (Preview: may change in a minor release.) Checks a proposer's own console bearer and live membership for a customer. Returns null
+    when the rollout switch is off or live standing is lost. Creates no proposal.
+    """
+    delegatedAlarmAckProposalAuthority(
+        """(Preview: may change in a minor release.) Customer token in the caller's signed scope and live membership."""
+        customer: String!
+    ): DelegatedAlarmAckProposalAuthority
+    """
+    (Preview: may change in a minor release.) Checks the reviewer's own console bearer, current second factor, and both live memberships.
+    Requires the signed proposer proof and its original binding. Returns the exact protocol
+    on success or null without live eligibility. Creates no approval or acknowledgement.
+    """
+    delegatedAlarmAckReviewAuthority(
+        """(Preview: may change in a minor release.) Original binding and signed proposer proof recorded at submission."""
+        input: DelegatedAlarmAckReviewInput!
+    ): String
     """(Preview: may change in a minor release.) The published versions of this tenant's agent policy, newest first. Requires agent:admin."""
     agentPolicyVersions(
         """(Preview: may change in a minor release.) How many versions to return: 1 to 100. Defaults to 20."""

@@ -627,6 +627,50 @@ func TestFleetPGJournalRequestIDIsIdempotent(t *testing.T) {
 	require.Equal(t, int64(2), countRows(t, db, `SELECT count(*) FROM provider_instance_operations`))
 }
 
+func TestFleetPGRequestIsStampedAfterTheInstanceLock(t *testing.T) {
+	env, db := journal(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	locker := env.ConnectArea(t, "fleet").WithContext(ctx).Begin()
+	require.NoError(t, locker.Error)
+	defer locker.Rollback()
+	require.NoError(t, locker.Exec(`SELECT id FROM provider_instances WHERE id = 'i1' FOR UPDATE`).Error)
+
+	start := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(start.UnixNano())
+	writer := New(env.ConnectArea(t, "fleet")).WithClock(func() time.Time {
+		return time.Unix(0, clock.Load()).UTC()
+	})
+	type outcome struct {
+		op  Operation
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		op, err := writer.Request(ctx, request("i1"))
+		done <- outcome{op, err}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+		return err == nil && waiting == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	want := start.Add(time.Minute)
+	clock.Store(want.UnixNano())
+	require.NoError(t, locker.Commit().Error)
+	got := <-done
+	require.NoError(t, got.err)
+	stored, err := writer.Get(ctx, "project-a", got.op.ID)
+	require.NoError(t, err)
+	require.True(t, stored.CreatedAt.Equal(want), "stored request time %s, want %s", stored.CreatedAt, want)
+	require.True(t, stored.LastProgressAt.Equal(want))
+	ev := events(t, writer, "i1")
+	require.Len(t, ev, 1)
+	require.True(t, ev[0].At.Equal(want))
+}
+
 func countRows(t *testing.T, db *gorm.DB, sql string) int64 {
 	t.Helper()
 	var n int64

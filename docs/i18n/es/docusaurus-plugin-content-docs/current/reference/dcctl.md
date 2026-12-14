@@ -8,12 +8,14 @@ title: Referencia de comandos de dcctl
 Todos los comandos de `dcctl`, con sus opciones y valores predeterminados. Esta página se genera a partir de las definiciones de comandos del binario, así que no puede quedarse atrás; ejecuta `dcctl <comando> --help` para ver el mismo texto en un terminal.
 
 :::note
-La referencia de comandos y opciones que sigue se genera y está solo en inglés.
+Algunas descripciones y la ayuda de las opciones se muestran en inglés.
 :::
 
 ## dcctl {#dcctl}
 
 DeviceChain CLI.
+
+En tus scripts, comprueba el estado HTTP o los códigos de error de GraphQL. `dcctl` sustituye el texto de error del servidor por descripciones fijas. Si GraphQL rechaza una solicitud con un código desconocido o sin código, usa una descripción genérica.
 
 ```
 dcctl [command]
@@ -678,11 +680,11 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl bulk-change abort](#dcctl-bulk-change-abort)	 - Preview. Abort a bulk change
-* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Preview. Create a device configuration bulk change
+* [dcctl bulk-change create](#dcctl-bulk-change-create)	 - Vista previa. Crea un cambio masivo en dispositivos
 * [dcctl bulk-change evidence](#dcctl-bulk-change-evidence)	 - Preview. Export, verify and publish trust for signed bulk-change evidence
 * [dcctl bulk-change lines](#dcctl-bulk-change-lines)	 - Preview. List every page of a bulk change's lines
 * [dcctl bulk-change pause](#dcctl-bulk-change-pause)	 - Preview. Pause a bulk change
-* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Preview. Plan a device configuration bulk change
+* [dcctl bulk-change plan](#dcctl-bulk-change-plan)	 - Vista previa. Planifica un cambio masivo en dispositivos
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Preview. Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Preview. Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
@@ -730,13 +732,13 @@ dcctl bulk-change abort TOKEN [flags]
 
 ## dcctl bulk-change create {#dcctl-bulk-change-create}
 
-Preview. Create a device configuration bulk change
+Vista previa. Crea un cambio masivo en dispositivos
 
 ### Synopsis
 
-Preview. Create a device configuration bulk change.
+Vista previa. Crea un cambio masivo en dispositivos.
 
-Use --kind config.set and --key with either --value and --type or --unset.
+Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -752,8 +754,8 @@ dcctl bulk-change create [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 Vista previa. Clave SHARED declarada (obligatoria).
+      --kind string                Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -1035,13 +1037,13 @@ dcctl bulk-change pause TOKEN [flags]
 
 ## dcctl bulk-change plan {#dcctl-bulk-change-plan}
 
-Preview. Plan a device configuration bulk change
+Vista previa. Planifica un cambio masivo en dispositivos
 
 ### Synopsis
 
-Preview. Plan a device configuration bulk change.
+Vista previa. Planifica un cambio masivo en dispositivos.
 
-Use --kind config.set and --key with either --value and --type or --unset.
+Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
 The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
 Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
@@ -1057,8 +1059,8 @@ dcctl bulk-change plan [flags]
       --device stringArray         Preview. Device token; repeat for each device, preserving order
       --devices-file string        Preview. UTF-8 file containing one device token per nonempty line
       --failure-threshold int      Preview. Positive failed/refused line count that pauses dispatch; omitted on create: no limit
-      --key string                 Preview. Declared SHARED configuration key (required)
-      --kind string                Preview. Change kind: config.set (required)
+      --key string                 Vista previa. Clave SHARED declarada (obligatoria).
+      --kind string                Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).
       --max-posts-per-second int   Preview. Maximum posts per second, from 1 to 50; omitted on resume: unchanged (default 10)
       --name string                Preview. Display name; defaults to the bulk change token
   -o, --output string              Preview. Output format: table or json (default "table")
@@ -2206,7 +2208,7 @@ Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ### Options
 
@@ -2229,7 +2231,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2263,7 +2265,7 @@ Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ### Options
 
@@ -2280,17 +2282,17 @@ Preview: the executor is installed and verified but executes no operations in th
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Approve this dcctl's release for Bootstrap and Upgrade (Preview)
+Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
-Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. An approval cannot be edited or removed; unenroll and enroll again to start over.
+Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
 
 ```
 dcctl executor releases allow [flags]
@@ -2319,7 +2321,7 @@ Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ```
 dcctl executor status [flags]
@@ -2347,7 +2349,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview: the executor is installed and verified but executes no operations in this release
+Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
 
 ```
 dcctl executor unenroll [flags]
@@ -2726,6 +2728,7 @@ Inspect the DeviceChain instances on this machine
 * [dcctl instances list](#dcctl-instances-list)	 - List the instances bootstrapped on this machine and the clusters they live in
 * [dcctl instances reclaim](#dcctl-instances-reclaim)	 - Take the cluster lock from an operator whose run has stopped
 * [dcctl instances release](#dcctl-instances-release)	 - Remove an instance declaration without destroying the instance
+* [dcctl instances rewrite-storage](#dcctl-instances-rewrite-storage)	 - Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD
 
 ## dcctl instances break-glass {#dcctl-instances-break-glass}
 
@@ -2929,6 +2932,33 @@ dcctl instances release <instance> [flags]
   -h, --help                  help for release
       --kube-context string   kube context of the cluster holding the declaration
       --yes                   skip the confirmation prompt
+```
+
+### SEE ALSO
+
+* [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+
+## dcctl instances rewrite-storage {#dcctl-instances-rewrite-storage}
+
+Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD
+
+### Synopsis
+
+Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.
+
+Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.
+
+Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, el punto de control que registra `dcctl install` ya aporta esa prueba.
+
+```
+dcctl instances rewrite-storage [flags]
+```
+
+### Options
+
+```
+  -h, --help                  help for rewrite-storage
+      --kube-context string   Contexto de kubeconfig del clúster que se reescribirá (obligatorio)
 ```
 
 ### SEE ALSO
@@ -5057,6 +5087,8 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
+Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.
+
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.
 The operator and its CRDs are cluster-scoped: there is one copy, shared by every
@@ -5099,8 +5131,12 @@ install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
 other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected, and a flag-less upgrade is refused only when the
-instance is declared at a release newer than this dcctl.
+This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
+is declared at a release newer than this dcctl, and when it would replace images pinned by
+digest with tags: the instance's release pins images of a release other than the declared
+one (an upgrade that did not finish), or its broker is pinned and the instance's release is
+missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
+newer dcctl can still repair an instance on an older pinned release.
 
 It replaces no credential. Every credential the instance is running on is read back
 and kept: the database passwords, the broker's authority and logins, the
@@ -5109,6 +5145,8 @@ become a credential change. The one thing it can create is a credential that did
 exist yet: the first upgrade of an instance built before them mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
+
+Aunque MQTT 5 Preview esté desactivado, `dcctl upgrade` comprueba la configuración del broker, los Secrets, el historial de Helm y las cargas de trabajo para determinar el estado de Preview. Si falla una lectura necesaria, la actualización se detiene antes de aplicar cambios. Restablece el acceso al recurso indicado en el error y vuelve a intentarlo.
 
 The one thing it removes is the shared message broker login of an instance upgraded
 from a release that had one. The upgrade that gives every area a login of its own
@@ -5286,28 +5324,21 @@ Work with tenant event usage
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl usage export](#dcctl-usage-export)	 - Export daily tenant event usage as CSV or JSON
+* [dcctl usage export](#dcctl-usage-export)	 - Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ## dcctl usage export {#dcctl-usage-export}
 
-Export daily tenant event usage as CSV or JSON
+Exportar el uso diario de eventos por tenant en CSV o JSON
 
 ### Synopsis
 
-Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
-range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
-tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
-when the roster is read. A row with complete=true has all 24 hourly event rollups finalized.
-The event figures exclude events stored after their hour was finalized.
-Use --include-dimensions after upgrading all serving pods
-to append registeredDevices and commandsAccepted. A blank CSV field or JSON null means the
-source has no sealed figure for that day. The two dimensions have independent coverage.
+Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. `--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. Una fila con `complete=true` tiene cerrados los 24 agregados horarios de eventos. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.
 
-An operator identity needs tenant:read on user-management and usage:read on event-management.
-Each export is published only after all selected tenants and days have been verified.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
-Export billing history before tenant purge. Purge erases usage and removes the tenant from
-the registry.
+Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.
+
+Usa `--include-dimensions` cuando todos los pods en servicio estén actualizados para añadir `registeredDevices` y `commandsAccepted` después de las columnas de admisiones, si las hay. Un campo CSV vacío o un `null` en JSON indica que el origen no tiene una cifra sellada para ese día. Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.
+
+La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.
 
 ```
 dcctl usage export [flags]
@@ -5323,13 +5354,14 @@ dcctl usage export [flags]
 ### Options
 
 ```
-      --format string        output format (csv or json) (default "csv")
-      --from string          first day, YYYY-MM-DD UTC (required)
-  -h, --help                 help for export
-      --include-dimensions   append registered devices and commands accepted
-  -o, --output string        output file path, or - for stdout (default "-")
-      --tenant string        exact tenant token (omit to export all tenants)
-      --to string            last day, YYYY-MM-DD UTC (required)
+      --format string                    output format (csv or json) (default "csv")
+      --from string                      first day, YYYY-MM-DD UTC (required)
+  -h, --help                             help for export
+      --include-admissions stringArray   añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)
+      --include-dimensions               añade los dispositivos registrados y los comandos aceptados
+  -o, --output string                    output file path, or - for stdout (default "-")
+      --tenant string                    exact tenant token (omit to export all tenants)
+      --to string                        last day, YYYY-MM-DD UTC (required)
 ```
 
 ### Options inherited from parent commands
@@ -5359,8 +5391,7 @@ and the container image tag this binary deploys by default.
 A dcctl built outside the makefile carries no build stamps; the fields it cannot
 know are reported as unknown rather than guessed.
 
-The manifest: line of a released build shows the release artifact-list digest and the
-image count. An unstamped build reports none (not a release build).
+En una compilación publicada, la línea `manifest:` muestra el resumen criptográfico de la lista de artefactos de la versión y el número de imágenes. Una compilación sin los metadatos de publicación muestra `none (not a release build)`.
 
 ```
 dcctl version [flags]

@@ -52,7 +52,16 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			require.Contains(t, onVars, "nats_mqtt5_preview")
 			require.Len(t, on["MQTT5_PREVIEW"], 2)
 			require.Len(t, on["MQTT5_OPS"], 1)
-			require.Equal(t, off[natsauth.AppAccount], on[natsauth.AppAccount])
+			dm := natsauth.LoginUser("device-management")
+			before, after := off[natsauth.AppAccount], on[natsauth.AppAccount]
+			require.Len(t, after, len(before))
+			for user, permissions := range before {
+				if user != dm {
+					require.Equal(t, permissions, after[user], user)
+				}
+			}
+			require.NotContains(t, before[dm].Subscribe.Allow, natsauth.MQTT5StampedAuthorizeSubject(st.Instance))
+			require.Contains(t, after[dm].Subscribe.Allow, natsauth.MQTT5StampedAuthorizeSubject(st.Instance))
 			require.Equal(t, off[natsauth.SystemAccount], on[natsauth.SystemAccount])
 		})
 	}

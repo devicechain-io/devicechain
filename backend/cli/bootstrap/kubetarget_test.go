@@ -187,8 +187,10 @@ func TestTofuIsHandedTheFileTheClientReads(t *testing.T) {
 	t.Run("destroy", func(t *testing.T) {
 		bin, log := pinRecordingTofu(t)
 		tf, _ := newTofuExec(t.TempDir(), bin, "shared")
-		uninstall := func(context.Context, string, string, string) (bool, error) { return false, nil }
-		if err := destroyOpenedInstanceRoot(ctx, tf, "shared", "acme", uninstall); err != nil {
+		uninstall := func(context.Context, string, string, string, func(context.Context) error) (bool, error) {
+			return false, nil
+		}
+		if err := destroyOpenedInstanceRoot(ctx, tf, "shared", "acme", uninstall, noFence); err != nil {
 			t.Fatal(err)
 		}
 		check(t, log, "destroy")
@@ -463,9 +465,11 @@ func TestEachRunnerSiteIsHandedTheCallersKubeContext(t *testing.T) {
 	})
 	t.Run("destroyInstanceRoot", func(t *testing.T) {
 		old := destroyUninstaller
-		destroyUninstaller = func(context.Context, string, string, string) (bool, error) { return false, nil }
+		destroyUninstaller = func(context.Context, string, string, string, func(context.Context) error) (bool, error) {
+			return false, nil
+		}
 		t.Cleanup(func() { destroyUninstaller = old })
-		if err := destroyInstanceRoot(ctx, "shared", "acme"); err != nil {
+		if err := destroyInstanceRoot(ctx, "shared", "acme", noFence); err != nil {
 			t.Fatal(err)
 		}
 		check(t, "destroy")

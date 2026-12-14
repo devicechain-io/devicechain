@@ -19,9 +19,8 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// currentTokensRead reads which of a tenant's devices still exist and the token each holds now,
-// keyed by device ID, with one statement (model.Api.CurrentDeviceTokens).
-type currentTokensRead func(ctx context.Context, tenant string, ids []uint) (map[uint]string, error)
+// currentTokensRead reads each device's current token and graph version in one statement.
+type currentTokensRead func(ctx context.Context, tenant string, ids []uint) (map[uint]model.CurrentDeviceToken, error)
 
 const (
 	// Limit the size and number of distinct shapes of the SQL IN list.
@@ -78,10 +77,11 @@ type deviceCurrentCheck struct {
 	ctx   context.Context
 	id    uint
 	token string
-	// done is closed once current and err are set.
-	done    chan struct{}
-	current bool
-	err     error
+	// done is closed once the answer is set.
+	done         chan struct{}
+	current      bool
+	scopeVersion string
+	err          error
 }
 
 // deviceCurrentReadCap is the most token-current reads a pod runs at once across every tenant:
@@ -110,7 +110,7 @@ func newDeviceCurrentReads(read currentTokensRead) *deviceCurrentReads {
 	}
 }
 
-func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (bool, error) {
+func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (bool, string, error) {
 	c := &deviceCurrentCheck{ctx: ctx, id: device.ID, token: device.Token, done: make(chan struct{})}
 	tenant := device.TenantId
 	r.mu.Lock()
@@ -125,7 +125,7 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 
 	select {
 	case <-c.done:
-		return c.current, c.err
+		return c.current, c.scopeVersion, c.err
 	case <-ctx.Done():
 		// A check already sealed into a batch stays there. A queued check whose caller
 		// has gone away does not have to wait for a slot to be removed.
@@ -135,7 +135,7 @@ func (r *deviceCurrentReads) check(ctx context.Context, device *model.Device) (b
 			r.dropIdle(tenant, q)
 		}
 		r.mu.Unlock()
-		return false, ctx.Err()
+		return false, "", ctx.Err()
 	}
 }
 
@@ -171,7 +171,7 @@ func (r *deviceCurrentReads) dropIdle(tenant string, q *deviceCurrentQueue) {
 }
 
 type currentTokensResult struct {
-	tokens map[uint]string
+	tokens map[uint]model.CurrentDeviceToken
 	err    error
 }
 
@@ -183,7 +183,7 @@ type deviceCurrentRead struct {
 
 // readBounded fails the batch at the deadline even if the driver's context cancellation is
 // ignored. The clock also rejects an answer received after the deadline if the timer fires late.
-func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *deviceCurrentQueue, ids []uint) (map[uint]string, error) {
+func (r *deviceCurrentReads) readBounded(ctx context.Context, tenant string, q *deviceCurrentQueue, ids []uint) (map[uint]model.CurrentDeviceToken, error) {
 	started := r.now()
 	deadline := started.Add(r.timeout)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
@@ -274,7 +274,10 @@ func (r *deviceCurrentReads) answer(tenant string, q *deviceCurrentQueue, batch 
 			c.err = err
 		} else {
 			held, exists := tokens[c.id]
-			c.current = exists && held == c.token
+			c.current = exists && held.Token == c.token
+			if c.current {
+				c.scopeVersion = held.ScopeVersion
+			}
 		}
 		close(c.done)
 	}

@@ -102,7 +102,7 @@ Un consumidor almacena solo un **handle** opaco. El valor es de solo escritura a
 
 ## Superficie de API
 
-Las APIs de datos y de administración de la plataforma son GraphQL, que es introspectable y autodocumentado. Cada servicio que expone una API sirve su propio esquema; `user-management` y `ai-inference` sirven además esquemas administrativos separados. No hay gRPC, ni una API REST sobre el dominio que mantener junto a los esquemas.
+Las APIs de datos y de administración de la plataforma son GraphQL, que es introspectable y autodocumentado. Cada servicio que expone una API sirve su propio esquema; `user-management`, `ai-inference`, `event-management` y `device-management` sirven además esquemas administrativos separados. No hay gRPC, ni una API REST sobre el dominio que mantener junto a los esquemas.
 
 La mayor parte del tráfico entre servicios es asíncrono sobre NATS. Cuando un servicio necesita una respuesta o una acción de otro servicio en el momento en que actúa, llama directamente al endpoint GraphQL de ese servicio con un token de servicio de corta duración. Comprobar que un dispositivo existe antes de encolar un comando es un ejemplo; que una regla de detección envíe un comando es otro.
 

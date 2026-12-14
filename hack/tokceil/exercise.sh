@@ -350,6 +350,9 @@ cmd_skew() {
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
   REGISTRY=localhost:5000 TAG="$tag" bash "$root/deploy/local/build-images.sh"
   bash "$root/hack/ensure-operand-image.sh" "$cluster_name"
+  # The baseline's CRD stores v1beta1, so this install is a storage flip: it needs a verified
+  # control-plane snapshot receipt first (hack/lib/instance-storage-receipt.sh).
+  ensure_instance_storage_receipt "$root" "$out/instance-storage"
   "$dcctl" install local --yes --cluster "$cluster_name" --no-monitoring --registry localhost:5000 --version "$tag" 2>&1 | scrub
   # K3 starts at K0 on the original install. The remaining directions use image
   # pins on its upgraded configuration and database.
@@ -410,12 +413,16 @@ cmd_skew() {
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh
   enforce_legs K4-enforce "$tag" "$head_images"
+  if ! git -C "$root" show "$baseline:hack/tokceil/exempt.json" >"$out/baseline-exempt.json" 2>/dev/null; then
+    cp "$root/hack/tokceil/exempt.json" "$out/baseline-exempt.json"
+  fi
   jq -s --arg baseline "$baseline" --argjson grants "$baseline_has_grants" --argjson mode "$baseline_has_mode" \
-    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" --arg k2share "$k2_share_links" '
+    --slurpfile s9 "$out/s9.json" --slurpfile bsites "$out/baseline-sites.json" \
+    --slurpfile bexempt "$out/baseline-exempt.json" --arg k2share "$k2_share_links" '
       {required_legs: ["K0", "K1-observe", "K1-enforce", "K2", "K3", "K4-fresh", "K4-refresh",
                        "K4-enforce", "N1", "N2", "N3"],
        skew: {$baseline, baseline_has_grants: $grants, baseline_has_mode: $mode, s9: $s9[0],
-              baseline_sites: $bsites[0], k2_share_links: $k2share}, legs: .}
+              baseline_sites: $bsites[0], baseline_exemptions: $bexempt[0], k2_share_links: $k2share}, legs: .}
   ' "$out"/{K0,K1-observe,K1-enforce,K2-checked,K3,K4-fresh,K4-refresh,K4-enforce,N1,N2,N3}.leg.json >"$out/record.json"
   exercise_judge "$out/record.json"
 }

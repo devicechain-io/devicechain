@@ -1,0 +1,104 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package charttest
+
+import (
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
+)
+
+func TestClaimReadinessCensusUsesDedicatedNamespaceCredential(t *testing.T) {
+	const template = "devicechain/templates/claim-readiness-census.yaml"
+	const name = "dc-devicechain-claim-readiness"
+	for _, enabled := range []bool{false, true} {
+		input := "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\n"
+		if enabled {
+			input += "claimReadinessCensus:\n  enabled: true\n"
+		}
+		files, err := renderWithRootKeyLookup(t, input, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (strings.TrimSpace(files[template]) != "") != enabled {
+			t.Fatalf("census objects rendered with enabled=%v: %s", enabled, files[template])
+		}
+		if enabled {
+			decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(files[template]), 4096)
+			var account corev1.ServiceAccount
+			var role rbacv1.Role
+			var binding rbacv1.RoleBinding
+			for _, resource := range []any{&account, &role, &binding} {
+				if err := decoder.Decode(resource); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if account.Name != name || account.Namespace == "" || account.AutomountServiceAccountToken == nil || *account.AutomountServiceAccountToken {
+				t.Fatalf("unexpected census account: %+v", account)
+			}
+			wantRules := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}}
+			if role.Kind != "Role" || role.Name != name || role.Namespace != account.Namespace || !reflect.DeepEqual(role.Rules, wantRules) {
+				t.Fatalf("unexpected census role: %+v", role)
+			}
+			wantSubjects := []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: account.Namespace}}
+			if binding.Kind != "RoleBinding" || binding.Namespace != account.Namespace || binding.RoleRef.Kind != "Role" ||
+				binding.RoleRef.Name != name || !reflect.DeepEqual(binding.Subjects, wantSubjects) {
+				t.Fatalf("unexpected census role binding: %+v", binding)
+			}
+		}
+
+		decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(files["devicechain/templates/deployment.yaml"]), 4096)
+		var userManagement bool
+		for {
+			var deployment appsv1.Deployment
+			err := decoder.Decode(&deployment)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deployment.Kind != "Deployment" {
+				continue
+			}
+			isUserManagement := deployment.Spec.Template.Labels["devicechain.io/functional-area"] == "user-management"
+			userManagement = userManagement || isUserManagement
+			pod := deployment.Spec.Template.Spec
+			var censusVolume bool
+			for _, volume := range pod.Volumes {
+				if volume.Name == "claim-readiness-census" {
+					censusVolume = volume.Projected != nil && len(volume.Projected.Sources) == 3 &&
+						volume.Projected.Sources[0].ServiceAccountToken != nil && volume.Projected.Sources[0].ServiceAccountToken.Path == "token"
+				}
+			}
+			var censusMount, secretName bool
+			for _, container := range pod.Containers {
+				for _, mount := range container.VolumeMounts {
+					censusMount = censusMount || (mount.Name == "claim-readiness-census" && mount.MountPath == "/var/run/devicechain/claim-readiness" && mount.ReadOnly)
+				}
+				for _, env := range container.Env {
+					secretName = secretName || (env.Name == "DC_CLAIM_READINESS_CONFIG_SECRET" && env.Value == configSecret)
+				}
+			}
+			wantCensus := enabled && isUserManagement
+			if (pod.ServiceAccountName == name) != wantCensus || censusVolume != wantCensus || censusMount != wantCensus || secretName != wantCensus {
+				t.Errorf("unexpected census wiring for %s with enabled=%v", deployment.Name, enabled)
+			}
+		}
+		if !userManagement {
+			t.Fatal("user-management Deployment did not render")
+		}
+	}
+	conflict := "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\n" +
+		"claimReadinessCensus:\n  enabled: true\nserviceAccount:\n  name: " + name + "\n"
+	if _, err := renderWithRootKeyLookup(t, conflict, nil); err == nil || !strings.Contains(err.Error(), "must differ from the dedicated claim readiness census account") {
+		t.Fatalf("shared service account could take the census identity: %v", err)
+	}
+}

@@ -246,6 +246,10 @@ const (
 	// operator performs, not a change to the device or its profile.
 	AlarmRead  Authority = "alarm:read"
 	AlarmWrite Authority = "alarm:write"
+	// Preview grants for tenant-owned roles only, after writer convergence.
+	// Each requires an explicit console grant and confers no raw write.
+	AlarmDelegatedAckPropose Authority = "alarm:propose-delegated-ack"
+	AlarmDelegatedAckReview  Authority = "alarm:review-delegated-ack"
 
 	// Command delivery (command-delivery).
 	CommandRead  Authority = "command:read"
@@ -612,7 +616,7 @@ var vocabulary = map[Authority]Tiers{
 	IntentWrite: tenant,
 }
 
-// ValidAuthority reports whether s names a known, GRANTABLE authority (including the
+// ValidAuthority reports whether s belongs to the ordinary role vocabulary (including the
 // super-authority "*"). A proposal authority is known but not grantable, so it answers false:
 // no role and no service-token request may name one (see proposal.go).
 func ValidAuthority(s string) bool {
@@ -640,7 +644,25 @@ func ReservedServiceAuthorities() []string {
 // ValidServiceAuthority includes capabilities reserved to inter-service tokens.
 // The mint ceiling separately limits which caller may name each capability.
 func ValidServiceAuthority(s string) bool {
-	return slices.Contains(reservedServiceAuthorities, Authority(s)) || ValidAuthority(s)
+	return slices.Contains(reservedServiceAuthorities, Authority(s)) || (ValidAuthority(s) && !IsDelegatedAlarmAckAuthority(s))
+}
+
+// Staged grants stay out of the ordinary catalogue and service-token vocabulary.
+// User-management admits them separately on the enabled tenant plane.
+var stagedAuthorities = []Authority{AlarmDelegatedAckPropose, AlarmDelegatedAckReview}
+
+// StagedAuthorities returns the authorities behind a separate rollout switch.
+func StagedAuthorities() []string {
+	out := make([]string, len(stagedAuthorities))
+	for i, a := range stagedAuthorities {
+		out[i] = string(a)
+	}
+	return out
+}
+
+// IsDelegatedAlarmAckAuthority identifies the console-only delegated ACK grants.
+func IsDelegatedAlarmAckAuthority(s string) bool {
+	return s == string(AlarmDelegatedAckPropose) || s == string(AlarmDelegatedAckReview)
 }
 
 // TiersOf returns the set of tiers an authority belongs to. It reports ok=false for
@@ -649,10 +671,10 @@ func ValidServiceAuthority(s string) bool {
 // untiered authority means rather than receiving a plausible default. Callers that
 // gate on the answer must fail closed when ok is false.
 //
-// A proposal authority is tenant-tier (it acts within one tenant) even though it is not in the
-// grantable vocabulary: see proposal.go.
+// Derived proposal authorities and opt-in delegated ACK grants are tenant-tier
+// even though neither belongs to the ordinary role catalogue.
 func TiersOf(a Authority) (Tiers, bool) {
-	if _, ok := proposalSources[a]; ok {
+	if _, ok := proposalSources[a]; ok || IsDelegatedAlarmAckAuthority(string(a)) {
 		return tenant, true
 	}
 	t, ok := vocabulary[a]

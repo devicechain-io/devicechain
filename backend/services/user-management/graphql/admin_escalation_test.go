@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -62,7 +63,10 @@ func newAdminEscalationEnv(t *testing.T) *adminEscalationEnv {
 	}
 	require.NoError(t, store.CreateTenant(ctx, &iam.Tenant{Token: "acme", Enabled: true}))
 	// An enabled instance connection makes clearing root's password a legitimate operation.
-	conn := &iam.IdpConnection{Token: "instance", Kind: iam.IdpKindInstance, Enabled: true}
+	// A usable connection: enabled, with an approved discovery snapshot, so it is a way in.
+	approvedAt := time.Now()
+	conn := &iam.IdpConnection{Token: "instance", Kind: iam.IdpKindInstance, Enabled: true,
+		DiscoverySnapshot: &iam.DiscoverySnapshot{}, DiscoveryApprovedAt: &approvedAt}
 	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).Create(conn).Error)
 	mgr := identity.NewManager(nil, rdbm, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
 	mgr.SetSessionStore(emptyAdminSessionStore{})

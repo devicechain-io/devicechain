@@ -143,7 +143,115 @@ before step 3 and exercise the same mutation on that pod in step 4.
    additive schema for this rehearsal and return the instance to the
    candidate images before running Harborpulse.
 
+## v1.15 to v1.16 readiness drill
+
+Repeat the mixed-pod setup above with v1.15.0 as the starting version. Use
+a fresh cluster and the candidate built from the worktree. Keep the
+v1.15 DM and CD templates for the negative controls. Port-forward the
+candidate user-management Pod's GraphQL port and use an identity token
+with `tenant:read`. Use a separate tenant for a control read to verify
+that planted data defects stay scoped to their tenant.
+
+For the target tenant, exercise a direct SHARED write, a bulk attribute
+post, command enqueue, campaign firing, and dispatch. Record the effects
+and journal rows. Place a hold before pulling a command and before writing
+its SHARED configuration key. Keep a second command in `HELD` under the
+ordinary delivery window gate so it has a live verdict during every probe.
+Check that each held effect's evaluated verdict and baseline result are
+visible. For a hold that yields `WOULD_REFUSE`, require `SHADOW / CONTINUE`
+on the winning receipt and verify the actual pull and desired revision.
+
+Use the same judge before and during every defect. In a clean run the
+permanent blockers are the ledger's, because its driver still lacks
+ControlClaims, and one `WRITER_INVENTORY_UNAVAILABLE` per area, because this
+release does not mount the census credential (see the activation criteria).
+The policy continues to serve SHADOW. Store evidence still arrives through
+each area's Service. The judge compares the extra blockers exactly, so the
+permanent blockers cannot make a missed defect pass.
+
+```bash
+# Set admin_url to the candidate Pod's /admin/graphql URL, tenant to the
+# target tenant token, and identity_token to the operator's identity token.
+readiness() {
+  jq -n --arg tenant "$tenant" '{
+    query: "query($tenant:String!){tenantControlAdmissionReadiness(tenant:$tenant){tenant effectiveMode ready blockers{area code subject}}}",
+    variables: {tenant:$tenant}
+  }' | curl -fsS "$admin_url" -H "Authorization: Bearer $identity_token" \
+    -H 'Content-Type: application/json' --data-binary @-
+}
+
+judge_readiness() {
+  readiness | jq -e --arg tenant "$tenant" --argjson expected "$1" '
+    (.errors // [] | length) == 0 and
+    (.data.tenantControlAdmissionReadiness |
+      .tenant == $tenant and .effectiveMode == "SHADOW" and .ready == false and
+      ([.blockers[] | select(.area == "core" and .code == "LEDGER_CONTROL_CLAIMS_UNAVAILABLE")] | length) == 1 and
+      ([.blockers[] | select(.code == "WRITER_INVENTORY_UNAVAILABLE") | .area] | sort)
+        == ["command-delivery", "device-management"] and
+      ([.blockers[] | select(.code != "LEDGER_CONTROL_CLAIMS_UNAVAILABLE" and .code != "WRITER_INVENTORY_UNAVAILABLE")]
+        | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))'
+}
+
+judge_readiness '[]'
+```
+
+Each DM and CD process serves one evidence read at a time, at least a
+second apart, and bounds it to half a second, because the read shares the
+shard's journal connection with the live SHADOW writer. Leave more than a
+second between `readiness` calls; a refused read shows as missing evidence,
+never as a pass.
+
+Plant one row or catalog defect at a time on the target tenant's owning
+primary. Snapshot affected rows or definitions before changing them and
+restore them after each check. For a floor or verdict that the corrective
+worker is refreshing, repeat the plant and probe until both occur within
+one refresh interval. A probe that never observes the planted blocker
+fails the drill. Before moving on, require `judge_readiness '[]'` again.
+
+| Defect | Expected extra blocker `area / code / subject` |
+| --- | --- |
+| Remove the tenant's retained DIRECT `attribute_observation` rows from the DM journal. | `device-management / PATH_OBSERVATION_MISSING / shared_attribute` |
+| Remove the tenant's `command_dispatch` journal rows. | `command-delivery / PATH_OBSERVATION_MISSING / command_dispatch` |
+| Set the DM policy projection's `synced_at` more than 60 seconds in the past. | `device-management / POLICY_FLOOR_STALE / <empty>` |
+| Set the current CD floor's `synced_at` more than two seconds in the past and preserve its version tuple. | `command-delivery / CLAIM_FLOOR_STALE / <empty>` |
+| Expire the `HELD` command's verdict by setting its `refresh_after` in the past while leaving the floor fresh. | `command-delivery / COMMAND_VERDICT_STALE / <empty>` |
+| Drop DM's `dc_enforce_control_write` trigger. Recreate and disable it using its original definition. | `device-management / DATABASE_GUARD_MISSING / <empty>` |
+| Enable CD's `dc_enforce_dispatch_control` trigger with both SHADOW constraints still installed. Disable it after the probe. | `command-delivery / DATABASE_GUARD_INCORRECT / <empty>` |
+
+With each defect present, repeat the held pull or SHARED write through the
+applicable writer. First capture the readiness result when the effect
+would repopulate an intentionally removed observation. Check the same
+successful baseline effects and compare the authoritative policy
+revision and the two stores' NULL activation epochs before and after the
+readiness queries. Run both binary roll directions with the guards and
+policies retained.
+
+The two `LIVE_OLD_WRITER` defects (a v1.15 DM clone and a v1.15 CD clone,
+each pinned to a successful write) wait for the census credential below. Run
+them in the release that mounts it.
+
 ## v2.0 activation criteria
+
+Before the readiness result can gate ENFORCE:
+
+- Give the writer census its own credential. Listing pods through the
+  release's shared ServiceAccount would grant every workload that mounts its
+  token namespace-wide pod list, so the census needs a dedicated
+  user-management ServiceAccount. Its Role and RoleBinding must be optional,
+  because an installer identity that cannot create RBAC must still be able to
+  upgrade. Then restore the two `LIVE_OLD_WRITER` controls above.
+- Discover writer credentials beyond `DC_RDB_USER`. A relabeled DM or CD clone
+  can write through the mounted instance document, so the census must count
+  an area's pods by the stores they can reach, not only by the login Secret
+  they name. Plant a relabeled old clone next to a correctly labeled candidate
+  as the negative control.
+- Bind the evidence queries to an identity a peer cannot choose. They trust
+  the service token's subject, and the shared-secret mint accepts a
+  caller-chosen subject, so any holder of the shared secret can read a
+  tenant's readiness evidence as user-management. The evidence is read-only
+  and that holder can already mint `tenant:read`, so this release discloses
+  nothing new, but evidence that gates ENFORCE must come from an area-bound
+  user-management credential.
 
 Close OTA assignment and every other known writer bypass. Verify R10
 conversion makes a live hold tenant-owned when the placer loses access.

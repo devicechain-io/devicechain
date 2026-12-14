@@ -197,6 +197,12 @@ func TestTheDrainVisitsEachTenantUnderItsOwnTenant(t *testing.T) {
 	}))
 	assignDozer(t, api, ctx, "acme-mining")
 
+	before := queuedOwnership(t, api)
+	_, err := api.DrainOwnershipFacts(core.WithSystemContext(context.Background()), OwnershipDrainPageSize)
+	require.Error(t, err)
+	require.Empty(t, pub.facts)
+	require.Equal(t, before, queuedOwnership(t, api))
+
 	res, err := api.DrainOwnershipFacts(context.Background(), 2)
 	require.NoError(t, err)
 	require.Equal(t, 2, res.Tenants)

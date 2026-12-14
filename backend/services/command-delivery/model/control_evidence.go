@@ -256,7 +256,8 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	// with no point key device-management refuses the question, so both are asked as before.
 	tenant, _ := core.TenantFromContext(ctx)
 	window, remembering := api.neverHeldWindow()
-	remembering = remembering && tenant != "" && api.neverHeld != nil
+	enforcing := audit != nil && audit.activation.Verified
+	remembering = remembering && !enforcing && tenant != "" && api.neverHeld != nil
 	skippable := remembering && confirmed && pointKey != ""
 	evidence := enqueueControlEvidence{api: api, path: path}
 	if skippable {
@@ -306,7 +307,7 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 				continue
 			}
 		} else {
-			answer, err = api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
+			answer, err = api.readControlEvidenceChunk(budget, chunk, pointKey, effect, enforcing)
 		}
 		duration := api.evidenceNow().Sub(sent)
 		if err != nil {

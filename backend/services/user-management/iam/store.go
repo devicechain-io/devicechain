@@ -143,7 +143,7 @@ func (s *Store) ListIdentities(ctx context.Context) ([]Identity, error) {
 // read without it is incomplete by construction.
 func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	var tenants []Tenant
-	err := s.sys(ctx).Preload("Tier").Order("token").Find(&tenants).Error
+	err := s.sys(ctx).Joins("Tier").Order("iam_tenants.token").Find(&tenants).Error
 	return tenants, err
 }
 
@@ -251,18 +251,29 @@ func (s *Store) SetPasswordHash(ctx context.Context, id *Identity, hash string) 
 	return nil
 }
 
+// ErrInvitedPasswordUnavailable means the identity no longer has an empty password slot.
+var ErrInvitedPasswordUnavailable = errors.New("the invitation can no longer set this identity's password")
+
 // SetInvitedPasswordHash sets the password of an identity redeeming an invitation code: the
 // hash, a fresh session epoch, PasswordFromInvitation, and the vouch of the accepting
 // membership alone. The password then admits a password sign-in only to that tenant until
 // another tenant vouches for it (AdmitInvitedPassword) or the operator sets a password.
+// During a rolling upgrade, this predicate protects a new redemption when an old writer
+// commits a password first. The reverse order and old membership writers still depend on
+// the rollout completing so every writer takes the identity lock.
 func (s *Store) SetInvitedPasswordHash(ctx context.Context, id *Identity, mem *Membership, hash string) error {
 	epoch := NewSessionEpoch()
-	if err := s.sys(ctx).Model(id).Updates(map[string]any{
+	var row Identity
+	res := s.sys(ctx).Model(&row).Where("id = ?", id.ID).Where("password_hash = ?", "").Updates(map[string]any{
 		"password_hash":            hash,
 		"session_epoch":            epoch,
 		"password_from_invitation": true,
-	}).Error; err != nil {
-		return err
+	})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrInvitedPasswordUnavailable
 	}
 	if err := s.AdmitInvitedPassword(ctx, mem); err != nil {
 		return err
@@ -270,6 +281,7 @@ func (s *Store) SetInvitedPasswordHash(ctx context.Context, id *Identity, mem *M
 	id.PasswordHash = hash
 	id.SessionEpoch = epoch
 	id.PasswordFromInvitation = true
+	id.UpdatedAt = row.UpdatedAt
 	return nil
 }
 
@@ -365,11 +377,11 @@ func (s *Store) IdentityByID(ctx context.Context, id uint) (*Identity, error) {
 	return &out, nil
 }
 
-// TenantByToken resolves a control-plane tenant by its token (with its ADR-065
-// tier preloaded), or returns gorm.ErrRecordNotFound.
+// TenantByToken reads the tenant and its tier in one statement. A separate
+// preload can see the old tier edited or deleted after a reassignment.
 func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error) {
 	var t Tenant
-	if err := s.sys(ctx).Preload("Tier").Where("token = ?", token).First(&t).Error; err != nil {
+	if err := s.sys(ctx).Joins("Tier").Where("iam_tenants.token = ?", token).First(&t).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -402,6 +414,12 @@ func (s *Store) SetMembershipEnabled(ctx context.Context, mem *Membership, enabl
 // (identity, tenant) unique index — see DeleteIdentity.
 func (s *Store) RemoveMembership(ctx context.Context, mem *Membership) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// Acceptance locks the identity, then the invitation, then writes the
+		// membership. Serialize on that identity before the delete can hold the
+		// membership and wait for the invitation through ON DELETE CASCADE.
+		if err := lockIdentityForMembership(tx, mem.IdentityID); err != nil {
+			return err
+		}
 		if err := tx.Model(mem).Association("TenantRoles").Clear(); err != nil {
 			return err
 		}
@@ -498,39 +516,17 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	return s.sys(ctx).Create(t).Error
 }
 
-// UpdateTenant persists the ADMIN-mutable fields of an already-loaded tenant (name,
-// config, governance overrides). It Selects exactly those columns rather than a
-// full-row Save: the self-service branding_* columns (ADR-038/058) must NOT be
-// rewritten from the value loaded here — a concurrent logo upload could have moved
-// branding_logo (and GC'd the old blob), so a stale full-row write would point it at
-// a just-deleted object and orphan the new one. Select preserves the JSON serializer
-// on Config and writes a nil governance pointer as NULL (clear-to-inherit).
-//
-// AiExternalEnabled (ADR-056 §6) is in the Select list so an operator can both
-// grant AND revoke consent on update: an explicit Select writes the column even at
-// its zero value (false), and a nil pointer writes NULL — so a revoked consent
-// actually clears rather than leaving a stale `true` that would keep routing the
-// tenant's data to an external model (a fail-OPEN bug this list guards against).
-//
-// TierID (ADR-065) is in the Select list because a tenant's tier may change live
-// (decision 14: settings-only, no flush, no drain — nothing durable is keyed on the
-// tier, so it converges on core/governance's existing 60s TTL). Its NOT NULL FK is
-// what keeps a bad write loud: the caller resolves a tier TOKEN to this id, so an
-// omitted tier would land as 0 and violate the constraint rather than silently
-// re-tiering the tenant.
-//
-// EVERY admin-mutable governance column must appear here. One omitted from the list
-// is silently unwritable: the update appears to succeed while the old value
-// survives, which for a limit means a tightened ceiling never takes effect.
-func (s *Store) UpdateTenant(ctx context.Context, t *Tenant) error {
-	return s.sys(ctx).Model(t).
-		Select("Name", "Config", "TierID", "IngestReadingsPerSecond", "IngestBurst",
-			"OutboundCallsPerSecond", "OutboundBurst", "AiExternalEnabled",
-			"AiInferenceRequestsPerMinute", "AiInferenceBurst", "ShedPriority",
-			"ProvisioningRegistrationsPerSecond", "ProvisioningBurst",
-			"HeldCommandCeiling", "GeoFencePositionCeiling", "GeoFenceCeiling",
-			"GeoFencePositionBudget").
-		Updates(t).Error
+// UpdateTenant writes only the admin fields supplied by the caller. Select
+// preserves the Config serializer and writes explicit nil and false values.
+func (s *Store) UpdateTenant(ctx context.Context, t *Tenant, columns []string) error {
+	if len(columns) == 0 {
+		return nil
+	}
+	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // UpdateTenantFields writes only the named columns of an already-loaded tenant,
@@ -714,11 +710,16 @@ func (s *Store) CreateTenantTier(ctx context.Context, t *TenantTier) error {
 	return s.sys(ctx).Create(t).Error
 }
 
-// UpdateTenantTier persists the mutable fields of an already-loaded tier (name,
-// description, config) by primary key. Save writes every column, so the caller
-// loads-then-mutates to avoid clobbering the token.
-func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier) error {
-	return s.sys(ctx).Save(t).Error
+// UpdateTenantTier persists only the supplied fields, including explicit clears.
+func (s *Store) UpdateTenantTier(ctx context.Context, t *TenantTier, columns []string) error {
+	if len(columns) == 0 {
+		return nil
+	}
+	result := s.sys(ctx).Model(t).Select(columns).Updates(t)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // DeleteTenantTier hard-deletes a tier row. The caller must first establish that no

@@ -188,27 +188,38 @@ func livePodsProjection(ctx context.Context, kube kubernetes.Interface, d *appsv
 	return "", nil
 }
 
-// rootKeyExposure names the first way spec lets a container read the instance entry (the
-// root key in it) of the instance config Secret, canonical, or of one of its mount copies
-// (canonical-mount-<16 hex>): a Secret volume or projected source that maps the entry at any
-// path or mounts every entry, or an env or envFrom that reads it, in any app, init or ephemeral
-// container. "" when nothing does. An area the chart gives only instance-runtime must have none
-// of these, whatever volume or container carries it and whatever Secret its own volume mounts.
+// rootKeyExposure names the first way spec lets a container read the root key: the instance
+// entry of the instance config Secret, canonical, or of one of its mount copies
+// (canonical-mount-<16 hex>), or the rootKey entry of the instance's dedicated root-key Secret
+// (rootKeySecretName). It looks for a Secret volume or projected source that maps the entry at
+// any path or mounts every entry, or an env or envFrom that reads it, in any app, init or
+// ephemeral container. "" when nothing does. An area the chart gives only instance-runtime must
+// have none of these, whatever volume or container carries it and whatever Secret its own
+// volume mounts. canonical is instanceConfigSecretName of the instance.
 func rootKeyExposure(spec corev1.PodSpec, canonical string) string {
-	ours := func(name string) bool {
+	dedicated := rootKeySecretName(strings.TrimSuffix(strings.TrimPrefix(canonical, "dci-"), "-config"))
+	// keyEntry is the entry of Secret name that holds the root key, "" for a Secret that holds none.
+	keyEntry := func(name string) string {
+		if name == dedicated {
+			return rootKeySecretKey
+		}
 		digest, isCopy := strings.CutPrefix(name, canonical+"-mount-")
-		return name == canonical || isCopy && isLowerHex(digest, 16)
+		if name == canonical || isCopy && isLowerHex(digest, 16) {
+			return "instance"
+		}
+		return ""
 	}
 	items := func(name, via string, items []corev1.KeyToPath) string {
-		if !ours(name) {
+		entry := keyEntry(name)
+		if entry == "" {
 			return ""
 		}
 		if len(items) == 0 {
-			return fmt.Sprintf("mounts every entry of Secret %s through %s, its instance entry and the root key in it among them", name, via)
+			return fmt.Sprintf("mounts every entry of Secret %s through %s, its %s entry and the root key in it among them", name, via, entry)
 		}
 		for _, item := range items {
-			if item.Key == "instance" {
-				return fmt.Sprintf("projects entry instance of Secret %s, which holds the root key, at path %s through %s", name, item.Path, via)
+			if item.Key == entry {
+				return fmt.Sprintf("projects entry %s of Secret %s, which holds the root key, at path %s through %s", entry, name, item.Path, via)
 			}
 		}
 		return ""
@@ -232,13 +243,18 @@ func rootKeyExposure(spec corev1.PodSpec, canonical string) string {
 	}
 	env := func(container string, envFrom []corev1.EnvFromSource, env []corev1.EnvVar) string {
 		for _, from := range envFrom {
-			if from.SecretRef != nil && ours(from.SecretRef.Name) {
-				return fmt.Sprintf("passes every entry of Secret %s, its instance entry and the root key in it among them, to container %s", from.SecretRef.Name, container)
+			if from.SecretRef == nil {
+				continue
+			}
+			if entry := keyEntry(from.SecretRef.Name); entry != "" {
+				return fmt.Sprintf("passes every entry of Secret %s, its %s entry and the root key in it among them, to container %s", from.SecretRef.Name, entry, container)
 			}
 		}
 		for _, e := range env {
-			if ref := e.ValueFrom; ref != nil && ref.SecretKeyRef != nil && ours(ref.SecretKeyRef.Name) && ref.SecretKeyRef.Key == "instance" {
-				return fmt.Sprintf("passes entry instance of Secret %s, which holds the root key, to container %s as %s", ref.SecretKeyRef.Name, container, e.Name)
+			if ref := e.ValueFrom; ref != nil && ref.SecretKeyRef != nil {
+				if entry := keyEntry(ref.SecretKeyRef.Name); entry != "" && ref.SecretKeyRef.Key == entry {
+					return fmt.Sprintf("passes entry %s of Secret %s, which holds the root key, to container %s as %s", entry, ref.SecretKeyRef.Name, container, e.Name)
+				}
 			}
 		}
 		return ""

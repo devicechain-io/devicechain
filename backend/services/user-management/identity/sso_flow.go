@@ -52,18 +52,11 @@ import (
 // Kinds of state record and login code. Every redeemer checks its record's kind FIRST.
 const (
 	ssoKindLogin     = "login"
-	ssoKindLink      = "link"
 	ssoKindAuthorize = "authorize" // the MCP authorize page's sign-in; resumed only by ResumeAuthorizeSso
-	// ssoKindBoundLink is a link bound to the browser that began it, the only link state this
-	// release writes. A kind of its own, not "link", because pods of the previous release share
-	// the state bucket during a rolling upgrade: they complete a "link" state with neither the
-	// browser check nor the step-up, and refuse a kind they do not know. A bound link that
-	// returns to one of them therefore fails closed instead of completing unbound.
+	// ssoKindBoundLink is a link bound to the browser that began it. v1.15 pods read
+	// and write this same kind in the shared state bucket during a rolling upgrade.
 	ssoKindBoundLink = "link_bound"
 )
-
-// isLinkKind is whether a state is a link's: bound, or the previous release's.
-func isLinkKind(kind string) bool { return kind == ssoKindBoundLink || kind == ssoKindLink }
 
 // Outcomes, as counted on devicechain_usermanagement_sso_logins_total and written to the
 // audit journal. Every refusal has a name of its own.
@@ -158,11 +151,11 @@ type ssoCode struct {
 	// only if that link already existed at the code's anchor (linkPredates).
 	//
 	// 🔴 The ROLLING-UPGRADE WINDOW, documented because it cannot be closed from this side: the
-	// previous release shares this bucket. Its redeemer ignores link_id and epoch, and the codes
-	// its callback writes carry neither, with an anchor stamped after its own link read, so a
+	// v1.14 shares this bucket during its roll to v1.15. Its redeemer ignores link_id and
+	// epoch, and its callback writes neither. It stamps the anchor after its own link read, so a
 	// relink racing ITS callback passes linkPredates. Both need an older pod to hold one end of
-	// a 60-second code, so the window ends SsoCodeTTL (+10 s) after the last older pod stops: no
-	// code without these fields can be redeemed after that.
+	// a 60-second code, so the window ends SsoCodeTTL (+10 s) after the last v1.14 pod stops.
+	// Upgrading through v1.15 does not guarantee that this much time has elapsed.
 	LinkID uint `json:"link_id,omitempty"`
 	// Epoch is the identity's session epoch at the callback. A rotation in the minute before the
 	// code is redeemed (sign out everywhere, a password reset, a disable, a delete and re-create
@@ -171,7 +164,7 @@ type ssoCode struct {
 	// same rolling-upgrade window as LinkID's above, and it has the same bound. A rotation
 	// ("sign out everywhere", a reset, a disable) that lands between an older pod's callback and
 	// an upgraded pod's redemption does not end the sign-in, and the session it starts lives on
-	// as any session does, until it is ended or its ceiling passes; the previous release's
+	// as any session does, until it is ended or its ceiling passes; the v1.14
 	// redeemer ignores this field in the other direction. Refusing every code without an epoch
 	// would close one direction only, at the cost of failing each sign-in split across versions.
 	Epoch string `json:"epoch,omitempty"`
@@ -481,7 +474,7 @@ func consumeEntry(kv nats.KeyValue, entry nats.KeyValueEntry) (bool, error) {
 // other change means another return got there first.
 func consumeState(kv nats.KeyValue, entry nats.KeyValueEntry, st ssoState) (bool, error) {
 	ok, err := consumeEntry(kv, entry)
-	if err != nil || ok || !isLinkKind(st.Kind) || st.BrowserRefused {
+	if err != nil || ok || st.Kind != ssoKindBoundLink || st.BrowserRefused {
 		return ok, err
 	}
 	again, found, err := peekKV(kv, entry.Key())
@@ -597,6 +590,14 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
 	}
+	// Reject unsupported state kinds before processing provider data.
+	switch st.Kind {
+	case ssoKindLogin, ssoKindAuthorize, ssoKindBoundLink:
+	default:
+		spend()
+		m.countSso("unknown", SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
+	}
 	conn, err := m.iam.IdpConnectionByToken(ctx, connectionToken)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		// A store failure judges nothing, so it spends nothing: the same return can be tried
@@ -609,7 +610,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 	// A link's return in a browser that did not begin it is refused before ANYTHING spends the
 	// state, the checks of the path included: otherwise a stranger holding the state's address
 	// could void the link by delivering it at an unknown or another connection's path.
-	if isLinkKind(st.Kind) && !linkBrowserBound(st, linkSecret) {
+	if st.Kind == ssoKindBoundLink && !linkBrowserBound(st, linkSecret) {
 		return m.refuseLinkBrowser(ctx, entry, st, conn, known)
 	}
 	if !known {
@@ -709,7 +710,7 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		// Same identity resolution; they differ in the record written (its kind, and for
 		// authorize the pending request) and in who may redeem it.
 		return m.finishLogin(ctx, conn, st, claims, returnTo, finish)
-	case ssoKindLink, ssoKindBoundLink:
+	case ssoKindBoundLink:
 		return m.finishLink(ctx, conn, st, claims, returnTo, finish)
 	}
 	// An unknown-kind state is not completable.
@@ -901,6 +902,14 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	if time.Since(rec.Anchor) > SsoCodeTTL+10*time.Second {
 		return nil, ErrSsoCodeInvalid
 	}
+	// v1.14 wrote neither binding; from v1.15 the callback copies both from the resolved
+	// link and identity, so a code carrying only one is not a legacy code. The one way a
+	// released callback writes such a code is an identity row with an empty session epoch,
+	// which no sign-in can mint for anyway; refusing it here also stops a reset that sets the
+	// epoch inside the code's minute from completing a code issued before it.
+	if (rec.LinkID == 0) != (rec.Epoch == "") {
+		return nil, ErrSsoCodeInvalid
+	}
 
 	conn, err := m.iam.IdpConnectionByID(ctx, rec.ConnectionID)
 	// The connection is judged again as it is NOW, as the callback judged it: a connection
@@ -923,7 +932,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// is not signed in by a code minted before the unlink.
 	// The session records WHICH link, so an unlink ends it even if the identity is linked again;
 	// and it is the link the callback resolved, so an unlink and relink since then starts none.
-	// A code written by the previous release names no link; it is completed only on a link
+	// A code written by v1.14 names no link; it is completed only on a link
 	// that already existed at its callback.
 	link, err := m.iam.IdentityLinkOn(ctx, id.ID, conn.ID)
 	if err != nil || (rec.LinkID != 0 && link.ID != rec.LinkID) || (rec.LinkID == 0 && !linkPredates(link, rec.Anchor)) {
@@ -942,10 +951,21 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// epoch first and then ends every recorded session, so a rotation that this re-read does not
 	// see will still find and end the one just recorded; one it does see refuses the code
 	// before a token is minted from the epoch it ended.
-	if now, err := m.iam.IdentityByEmail(ctx, rec.Email); err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch {
+	//
+	// The token is minted from the re-read, as a password sign-in's is: a system role removed
+	// since the first read does not rotate the epoch, and must not be minted from the copy that
+	// still holds it. A role granted since then is refused through a tenant connection here, as
+	// the first read refuses it (Rule C.1).
+	now, err := m.iam.IdentityByEmail(ctx, rec.Email)
+	if err != nil || now.ID != id.ID || !now.Enabled || now.SessionEpoch != id.SessionEpoch ||
+		conn.Kind == iam.IdpKindTenant && len(now.SystemRoles) > 0 {
 		m.discardSession(id.Email, sid)
+		if err == nil && conn.Kind == iam.IdpKindTenant && len(now.SystemRoles) > 0 {
+			m.countSso(conn.Token, SsoOutcomeRefusedSystemRole)
+		}
 		return nil, ErrSsoCodeInvalid
 	}
+	id = now
 	tok, err := m.issueFederatedIdentity(id, conn, sid)
 	if err != nil {
 		m.discardSession(id.Email, sid)

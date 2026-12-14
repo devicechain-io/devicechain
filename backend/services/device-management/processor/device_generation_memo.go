@@ -29,7 +29,7 @@ const (
 // it asked.
 type deviceGenerationMemo struct {
 	read    deviceGenerationRead
-	current func(context.Context, *model.Device) (bool, error)
+	current func(context.Context, *model.Device) (bool, string, error)
 	ttl     time.Duration
 	now     func() time.Time
 	entries *lruSet[cachedDeviceGeneration]
@@ -41,7 +41,7 @@ type cachedDeviceGeneration struct {
 	readAt     time.Time
 }
 
-func newDeviceGenerationMemo(read deviceGenerationRead, current func(context.Context, *model.Device) (bool, error), capacity int, ttl time.Duration) *deviceGenerationMemo {
+func newDeviceGenerationMemo(read deviceGenerationRead, current func(context.Context, *model.Device) (bool, string, error), capacity int, ttl time.Duration) *deviceGenerationMemo {
 	if capacity <= 0 {
 		capacity = defaultDeviceGenerationEntries
 	}
@@ -59,8 +59,8 @@ func (m *deviceGenerationMemo) evict(tenant, token string) {
 	m.entries.remove(deviceGenerationKey(tenant, token))
 }
 
-// check answers whether an event admitted at the given instant belongs to the device.
-func (m *deviceGenerationMemo) check(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+// check answers whether an admission belongs to the device and returns the live scope version.
+func (m *deviceGenerationMemo) check(ctx context.Context, device *model.Device, admitted time.Time) (bool, string, error) {
 	key := deviceGenerationKey(device.TenantId, device.Token)
 	now := m.now()
 	cached, hit := m.entries.get(key)
@@ -69,14 +69,14 @@ func (m *deviceGenerationMemo) check(ctx context.Context, device *model.Device, 
 		var err error
 		generation, err = m.read(ctx, device)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if generation.Settled {
 			m.entries.put(key, cachedDeviceGeneration{deviceID: device.ID, generation: generation, readAt: now})
 		}
 	}
 	if !generation.Admits(admitted) {
-		return false, nil
+		return false, "", nil
 	}
 	return m.current(ctx, device)
 }

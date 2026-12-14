@@ -89,6 +89,7 @@ type Mode string
 const (
 	ModeInherit Mode = "INHERIT"
 	ModeShadow  Mode = "SHADOW"
+	ModeEnforce Mode = "ENFORCE"
 )
 
 var ErrInvalidPolicyMode = errors.New("invalid v1.13 control admission policy mode")
@@ -108,10 +109,8 @@ func ResolveV112Mode(requested, effective Mode) (Mode, error) {
 
 type Action string
 
-const ActionContinue Action = "CONTINUE"
-
-// V112Action has no enforce branch. A future policy or a fixture can supply its
-// raw inputs without creating an enforcement path in this build.
-func V112Action(_ Mode, _ Decision) Action {
-	return ActionContinue
-}
+const (
+	ActionContinue Action = "CONTINUE"
+	ActionRefuse   Action = "REFUSE"
+	ActionDefer    Action = "DEFER"
+)

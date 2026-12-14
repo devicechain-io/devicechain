@@ -151,9 +151,7 @@ func TestAnEventReadsItsProfileRelationshipsAndScopeAtTheSameTime(t *testing.T) 
 			t.Errorf("%s gets = %d, want %d", name, got, w)
 		}
 	}
-	if stmts := rig.statements(); len(stmts) != 0 {
-		t.Errorf("an event the caches answered reached the database %d times: %v", len(stmts), stmts)
-	}
+	rig.requireOnlyCurrentDeviceRead()
 }
 
 // addAnchor tracks the rig's device to one more area.
@@ -368,7 +366,7 @@ func holdStatements(t *testing.T, db *gorm.DB, hold time.Duration) *holdingPool 
 // 🔑 A MEASUREMENT THAT FAILS VALIDATION NEVER READS RELATIONSHIPS OR SCOPED GROUPS FROM THE
 // DATABASE, as before the reads were made at once. The caches are read ahead; the database
 // is read only where the lookup is used, which an invalid event never reaches.
-func TestAnInvalidMeasurementReadsOnlyItsProfileFromTheDatabase(t *testing.T) {
+func TestAnInvalidMeasurementReadsNoGraphFromTheDatabase(t *testing.T) {
 	rig := newSlowRig(t, true, 0)
 	rig.resetCounters()
 
@@ -376,13 +374,15 @@ func TestAnInvalidMeasurementReadsOnlyItsProfileFromTheDatabase(t *testing.T) {
 	if err == nil || reason != uint(resolvedevent.FailureReason_Invalid) {
 		t.Fatalf("resolve = (reason %d, %v), want Invalid", reason, err)
 	}
+	var readProfile bool
 	for _, s := range rig.statements() {
+		readProfile = readProfile || strings.Contains(s, "device_profiles")
 		if strings.Contains(s, "entity_relationships") || strings.Contains(s, "entity_group") {
 			t.Errorf("an invalid measurement read the database beyond its profile: %s", s)
 		}
 	}
-	if len(rig.statements()) == 0 {
-		t.Fatal("the invalid measurement made no database read at all; the caches were not empty")
+	if !readProfile {
+		t.Fatal("the invalid measurement did not read its profile from the database")
 	}
 }
 

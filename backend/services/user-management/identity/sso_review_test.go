@@ -59,7 +59,7 @@ func TestRedeemersRefuseAMislabelledRecordOnKindAlone(t *testing.T) {
 	require.NotEmpty(t, l.Code)
 	sentry, err := e.m.ssoCodesKV.Get(l.Code)
 	require.NoError(t, err)
-	for _, kind := range []string{ssoKindAuthorize, ssoKindLink, authCodeKind} {
+	for _, kind := range []string{ssoKindAuthorize, ssoKindBoundLink, authCodeKind} {
 		k := b64(randBytes(32))
 		_, err = e.m.ssoCodesKV.Create(k, relabel(t, sentry.Value(), kind))
 		require.NoError(t, err)

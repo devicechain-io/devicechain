@@ -14,6 +14,8 @@ import (
 
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
+	"github.com/devicechain-io/dcctl/operator"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -82,22 +84,31 @@ func dryRunInstallWith(t *testing.T, ctx context.Context, opts InstallOptions) (
 	return out, err
 }
 
-// installedCluster is a cluster serving the snapshot API and holding aCompleteInstall's
-// record.
+// installedCluster has the live Instance CRD, verified snapshot and completed install.
 func installedCluster(t *testing.T) (*dynamicfake.FakeDynamicClient, *fake.Clientset) {
 	t.Helper()
-	dyn, typed := snapshotCluster(false, nil)
+	snapshot := storageSnapshotReceipt()
+	ns, err := operator.Namespace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Namespace = ns
+	typed := fake.NewClientset(snapshot)
+	allowExecutorReviews(typed, func(*authorizationv1.SelfSubjectAccessReview) bool { return true })
 	if err := writeInstalled(context.Background(), typed, aCompleteInstall(), installClock); err != nil {
 		t.Fatal(err)
 	}
 	typed.ClearActions()
-	return dyn, typed
+	return storagePreflightDynamic(t, betaStorageCRD()), typed
 }
 
 func actionsOf(typed *fake.Clientset, dyn *dynamicfake.FakeDynamicClient) []interface{ GetVerb() string } {
 	var acts []interface{ GetVerb() string }
 	for _, a := range typed.Actions() {
-		acts = append(acts, a)
+		// A self-subject access review is evaluated and returned without persisting anything.
+		if !a.Matches("create", "selfsubjectaccessreviews") {
+			acts = append(acts, a)
+		}
 	}
 	for _, a := range dyn.Actions() {
 		acts = append(acts, a)

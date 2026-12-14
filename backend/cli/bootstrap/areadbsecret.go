@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -109,7 +110,11 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 		if err != nil {
 			return nil, err
 		}
+		if err := stillHoldsTheCluster(ctx, st, "creating the area's database login Secret"); err != nil {
+			return nil, err
+		}
 		if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
+			CreateOnly:  true,
 			Name:        name,
 			Namespace:   ns,
 			Type:        corev1.SecretTypeOpaque,
@@ -248,6 +253,10 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 			continue
 		}
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
+		if err := stillHoldsTheCluster(ctx, st, "restarting "+area+" after the failed release"); err != nil {
+			releaseErr = errors.Join(releaseErr, err)
+			break
+		}
 		_, err := typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
 		switch {
 		case apierrors.IsNotFound(err):

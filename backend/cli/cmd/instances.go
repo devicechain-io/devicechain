@@ -362,5 +362,38 @@ func writeInstancesJSON(ctx context.Context, out io.Writer, known []bootstrap.Kn
 func init() {
 	instancesListCmd.Flags().StringVarP(&instancesOutput, "output", "o", "table", "output format: table or json")
 	instancesCmd.AddCommand(instancesListCmd)
+	instancesCmd.AddCommand(newInstanceStorageRewriteCmd())
 	rootCmd.AddCommand(instancesCmd)
+}
+
+func newInstanceStorageRewriteCmd() *cobra.Command {
+	var kubeContext string
+	cmd := &cobra.Command{
+		Use:   "rewrite-storage",
+		Short: "Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions",
+		Long: `Start or resume the cluster-wide Instance storage rewrite.
+
+Run dcctl instances rewrite-storage --kube-context <context> after dcctl install switches
+an existing CRD to v1 storage. The command uses the verified control-plane snapshot
+receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
+fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
+interrupted rewrite.
+
+A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
+checkpoint written by dcctl install already provides that proof.`,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if kubeContext == "" {
+				return fmt.Errorf("--kube-context must name the cluster to rewrite")
+			}
+			if err := bootstrap.RewriteInstanceStorage(cmd.Context(), kubeContext); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Instance storage rewrite complete.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&kubeContext, "kube-context", "", "Kubeconfig context of the cluster to rewrite (required)")
+	return cmd
 }

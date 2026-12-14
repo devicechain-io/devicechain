@@ -83,7 +83,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **更改语言**，与登录页相同。
 - **编辑个人资料**（见下文）。
 - **将账户关联到单点登录。** **Link single sign-on account**（关联单点登录账户）会把你现有的账户与组织的身份提供商关联起来，此后即可通过它登录。此操作需要最近一次密码登录，因此通过单点登录登录时不提供该选项。参见[关联](/concepts/single-sign-on#linking)。
-- **退出登录**，即 **Sign out**（退出登录）。
+- **退出登录**，即 **Sign out**（退出登录）。退出登录后，下一次令牌刷新、租户选择或 API 会话状态检查都会发现该登录已结束，复制部署的实例同样如此。
 
 实例运维人员还会看到 **Admin console**（管理控制台），在实例提供该功能时还会看到 **Metrics**（指标）。
 

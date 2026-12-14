@@ -1,0 +1,231 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Match complete help passages so an edit to their English source requires review.
+// Commands, examples, and flag definitions come from the same Cobra rendering.
+var referenceTranslations = []struct {
+	english, spanish, chinese string
+}{
+	{
+		english: `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
+error text with fixed descriptions. GraphQL refusals with an unknown or missing code
+use a generic description.`,
+		spanish: "En tus scripts, comprueba el estado HTTP o los códigos de error de GraphQL. " +
+			"`dcctl` sustituye el texto de error del servidor por descripciones fijas. " +
+			"Si GraphQL rechaza una solicitud con un código desconocido o sin código, usa una descripción genérica.",
+		chinese: "请在脚本中匹配 HTTP 状态码或 GraphQL 错误码。`dcctl` 会用固定描述替换服务器提供的错误文本。" +
+			"GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。",
+	},
+	{
+		english: `For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
+forward the existing Helm values. If you use instance.existingSecret, keep the external
+configuration Secret and its checksum current. Create any versioned mount copy yourself
+before setting instance.configMountSecret.`,
+		spanish: "Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. " +
+			"Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. " +
+			"Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.",
+		chinese: "如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。" +
+			"如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。" +
+			"如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。",
+	},
+	{
+		english: `Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,
+Helm history and workloads for Preview state. If a required read fails, the upgrade
+stops before making changes. Restore access to the resource named in the error and retry.`,
+		spanish: "Aunque MQTT 5 Preview esté desactivado, `dcctl upgrade` comprueba la configuración del broker, los Secrets, " +
+			"el historial de Helm y las cargas de trabajo para determinar el estado de Preview. " +
+			"Si falla una lectura necesaria, la actualización se detiene antes de aplicar cambios. " +
+			"Restablece el acceso al recurso indicado en el error y vuelve a intentarlo.",
+		chinese: "即使 MQTT 5 Preview 已关闭，`dcctl upgrade` 也会检查代理配置、Secret、Helm 历史记录和工作负载，以确认 Preview 状态。" +
+			"如果任何必要的读取失败，升级会在做出更改前停止。请恢复对错误中指出的资源的访问权限，然后重试。",
+	},
+	{
+		english: "Preview. Create a device bulk change.",
+		spanish: "Vista previa. Crea un cambio masivo en dispositivos.",
+		chinese: "预览。创建设备批量变更。",
+	},
+	{
+		english: "Preview. Plan a device bulk change.",
+		spanish: "Vista previa. Planifica un cambio masivo en dispositivos.",
+		chinese: "预览。规划设备批量变更。",
+	},
+	{
+		english: "Preview. Create a device bulk change",
+		spanish: "Vista previa. Crea un cambio masivo en dispositivos",
+		chinese: "预览。创建设备批量变更",
+	},
+	{
+		english: "Preview. Plan a device bulk change",
+		spanish: "Vista previa. Planifica un cambio masivo en dispositivos",
+		chinese: "预览。规划设备批量变更",
+	},
+	{
+		english: "Use --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.",
+		spanish: "Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. " +
+			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.",
+		chinese: "使用 `--kind config.set` 时，请提供 `--key`，并提供 `--value` 和 `--type`，或改用 `--unset`。" +
+			"使用 `--kind facets.set` 时，请提供已声明的设备分面键、类型和非空且不全为空白字符的值。",
+	},
+	{
+		english: "Preview. Declared SHARED key (required)",
+		spanish: "Vista previa. Clave SHARED declarada (obligatoria).",
+		chinese: "预览。已声明的 SHARED 键（必填）。",
+	},
+	{
+		english: "Preview. Change kind: config.set or facets.set (required)",
+		spanish: "Vista previa. Tipo de cambio: config.set o facets.set (obligatorio).",
+		chinese: "预览。变更类型：config.set 或 facets.set（必填）。",
+	},
+	{
+		english: "Rewrite every Instance into v1 storage and retire v1beta1 from the CRD's stored versions",
+		spanish: "Reescribe todas las instancias con almacenamiento v1 y retira v1beta1 de las versiones almacenadas del CRD",
+		chinese: "将所有 Instance 重写为 v1 存储，并从 CRD 的存储版本中移除 v1beta1",
+	},
+	{
+		english: `Start or resume the cluster-wide Instance storage rewrite.
+
+Run dcctl instances rewrite-storage --kube-context <context> after dcctl install switches
+an existing CRD to v1 storage. The command uses the verified control-plane snapshot
+receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
+fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
+interrupted rewrite.
+
+A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
+checkpoint written by dcctl install already provides that proof.`,
+		spanish: "Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.\n\n" +
+			"Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. " +
+			"El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, " +
+			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.\n\n" +
+			"Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, " +
+			"el punto de control que registra `dcctl install` ya aporta esa prueba.",
+		chinese: "启动或继续整个集群的 Instance 存储重写。\n\n" +
+			"当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。" +
+			"该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，" +
+			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。\n\n" +
+			"升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
+	},
+	{
+		english: "Kubeconfig context of the cluster to rewrite (required)",
+		spanish: "Contexto de kubeconfig del clúster que se reescribirá (obligatorio)",
+		chinese: "要重写的集群的 kubeconfig 上下文（必填）",
+	},
+	{
+		english: "Export daily tenant event usage as CSV or JSON",
+		spanish: "Exportar el uso diario de eventos por tenant en CSV o JSON",
+		chinese: "以 CSV 或 JSON 格式导出租户的每日事件用量",
+	},
+	{
+		english: "append registered devices and commands accepted",
+		spanish: "añade los dispositivos registrados y los comandos aceptados",
+		chinese: "追加已注册设备数和已接受命令数",
+	},
+	{
+		english: "add ai, connectors, or both (Preview, comma-separated or repeated)",
+		spanish: "añade ai, connectors o ambos (versión preliminar, separados por comas o repitiendo la opción)",
+		chinese: "添加 ai、connectors 或两者（预览版，可用逗号分隔或重复指定）",
+	},
+	{
+		english: `Export one row per tenant per UTC calendar day. Both dates are inclusive, with a maximum
+range of 366 days. --from must be on or after 1970-01-01. The default roster includes every registered tenant, including disabled
+tenants. Use --tenant to select one exact token. The tier is the tenant's current assignment
+when the roster is read. A row with complete=true has all 24 hourly event rollups finalized. An
+event stored after its hour was finalized is not counted, so complete=true is not a guarantee
+that every stored event is included.
+
+Use --include-admissions ai,connectors (Preview) to add daily counts and quality for both services.
+Select ai for admitted inference calls or connectors for attempted connector dispatches.
+Counts use the UTC receipt date and are always LOWER_BOUND, even at zero or when events
+are complete. Each selected service must support usage:read and return every requested day.
+
+Use --include-dimensions after upgrading all serving pods to append registeredDevices and
+commandsAccepted after any admission columns. A blank CSV field or JSON null means the
+source has no sealed figure for that day. The two dimensions have independent coverage,
+and complete=true does not describe them.
+
+An operator identity needs tenant:read on user-management and usage:read on event-management.
+Each export is published only after all selected tenants and days have been verified.
+If purge has started for any selected tenant before or during collection, the export fails.
+An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+Export billing history before tenant purge. Purge erases usage and removes the tenant from
+the registry.`,
+		spanish: "Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. " +
+			"`--from` debe ser igual o posterior a `1970-01-01`. La lista predeterminada incluye todos los tenants registrados, incluso los deshabilitados. " +
+			"Usa `--tenant` para seleccionar un token exacto. El nivel es el que tiene asignado el tenant al leer la lista. " +
+			"Una fila con `complete=true` tiene cerrados los 24 agregados horarios de eventos. Los eventos almacenados después de que se cierre su agregado horario quedan fuera del recuento. " +
+			"Por eso, el resultado puede omitir esos eventos incluso si `complete=true`.\n\n" +
+			"Usa `--include-admissions ai,connectors` (versión preliminar) para añadir los recuentos diarios y su calidad. Selecciona `ai` para las llamadas de inferencia admitidas o `connectors` para los intentos de envío de los conectores. Los recuentos se agrupan por fecha de registro en UTC y siempre indican un límite inferior (`LOWER_BOUND`), incluso si son cero o los eventos están completos. Cada servicio seleccionado requiere `usage:read` y debe devolver todos los días solicitados.\n\n" +
+			"Usa `--include-dimensions` cuando todos los pods en servicio estén actualizados para añadir `registeredDevices` y `commandsAccepted` después de las columnas de admisiones, si las hay. " +
+			"Un campo CSV vacío o un `null` en JSON indica que el origen no tiene una cifra sellada para ese día. " +
+			"Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.\n\n" +
+			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
+			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
+			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
+			"Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.",
+		chinese: "每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。" +
+			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
+			"一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
+			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
+			"所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。" +
+			"CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。" +
+			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +
+			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
+			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
+			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +
+			"清除会删除用量数据，并从注册表中移除该租户。",
+	},
+	{
+		english: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
+		spanish: "Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)",
+		chinese: "批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）",
+	},
+	{
+		english: "Preview: the executor is installed and verified but executes no operations in this release",
+		spanish: "Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.",
+		chinese: "Preview。此版本会安装并验证执行器，暂不支持执行操作。",
+	},
+	{
+		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
+			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
+		spanish: "Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. " +
+			"El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
+			"Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.",
+		chinese: "批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。" +
+			"执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。" +
+			"批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。",
+	},
+	{
+		english: `The manifest: line of a released build shows the release artifact-list digest and the
+image count. An unstamped build reports none (not a release build).`,
+		spanish: "En una compilación publicada, la línea `manifest:` muestra el resumen criptográfico de la lista de artefactos de la versión " +
+			"y el número de imágenes. Una compilación sin los metadatos de publicación muestra `none (not a release build)`.",
+		chinese: "正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。" +
+			"未写入发行元数据的构建会显示 `none (not a release build)`。",
+	},
+}
+
+func translateReferenceBody(locale, body string) (string, error) {
+	if locale == "" {
+		return body, nil
+	}
+	for _, prose := range referenceTranslations {
+		source := escapeMDX(prose.english)
+		if !strings.Contains(body, source) {
+			return "", fmt.Errorf("dcctl reference translation for %s has no matching English help: %q", locale, prose.english)
+		}
+		translated := prose.spanish
+		if locale == "zh-CN" {
+			translated = prose.chinese
+		}
+		body = strings.ReplaceAll(body, source, escapeMDX(translated))
+	}
+	return body, nil
+}

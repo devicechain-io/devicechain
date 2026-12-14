@@ -3,8 +3,9 @@
 
 // Package frontend implements the undeployed MQTT 5 Preview transport. It applies a
 // signed device grant to QoS 0 uplinks and live downlinks. JetStream holds the serving
-// lease and replica membership. QoS 1 and QoS 2 uplinks, retained publishes, aliases,
-// enhanced authentication, Will messages and persistent sessions are unsupported.
+// lease and replica membership. QoS 1 uplinks are staged for a future activation.
+// QoS 2 uplinks, retained publishes, aliases, enhanced authentication, Will messages
+// and persistent sessions are unsupported.
 package frontend
 
 import (
@@ -60,6 +61,7 @@ type Stats struct {
 
 	AuthUnavailable      atomic.Int64
 	Publish0Failed       atomic.Int64
+	QoS1QuotaRefused     atomic.Int64
 	ConnectionLimit      atomic.Int64
 	DownlinkTooLarge     atomic.Int64
 	DownlinkQueueFull    atomic.Int64
@@ -77,13 +79,27 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
+	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
+
+	// The Preview rollout must supply the separate queue connection and handoff readiness
+	// before serving. The current listener has only its APP connection.
+	qos1 *qos1Queue
+
 	Stats Stats
+
+	// controlDenials receives the latched control-subscription denial; controlConfirmed is the
+	// connection's reconnect count at which both control grants were last confirmed. Both are
+	// set by ServeSessionControl, under mu, before any renewal can succeed.
+	controlDenials   <-chan error
+	controlConfirmed atomic.Uint64
 
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
+	qos1FleetUntil  atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
 	brokerKicks     *nats.Subscription
+	controlDenied   atomic.Bool
 	routeHealthy    atomic.Bool
 	publishSubjects []string
 	mu              sync.Mutex
@@ -215,7 +231,8 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
 		publishSubjects: messaging.MQTT5PublishSubjects(cfg.Instance, cfg.RawUplinks),
-		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{}}, nil
+		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{},
+		downlinkAckTimeout: downlinkAckTimeout}, nil
 }
 
 // CheckRoute refreshes CONNECT readiness and the independently enforced serving lease.
@@ -230,20 +247,26 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 // renewServingLease renews this replica's membership and, on success, its serving lease.
 func (s *Server) renewServingLease(ctx context.Context) error {
 	started := time.Now()
-	err := s.renewMembership(ctx)
-	if err == nil && s.cfg.Instance != "" {
-		err = s.brokerKicksDenied()
-	}
-	if err != nil {
+	if err := s.renewMembership(ctx); err != nil {
+		s.qos1FleetUntil.Store(nil)
 		s.routeHealthy.Store(false)
 		return err
 	}
-	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
-	return nil
+	until := started.Add(messaging.MQTT5SessionLease)
+	if s.qos1 != nil {
+		s.refreshQoS1Fleet(ctx, until)
+	}
+	return s.setServingLease(until)
 }
 
 func (s *Server) probeRoute(ctx context.Context, probe func(context.Context) error) error {
 	err := probe(ctx)
+	if err == nil && s.qos1 != nil {
+		err = s.qos1.refresh(ctx, s.cfg.Instance, s.cfg.RawUplinks)
+	}
+	if s.controlDenied.Load() {
+		err = nats.ErrPermissionViolation
+	}
 	s.routeHealthy.Store(err == nil)
 	return err
 }
@@ -307,14 +330,14 @@ func (s *Server) routeReadyLocked() bool {
 		return false
 	}
 	if s.cfg.Instance == "" {
-		return true
+		return s.qos1 == nil
 	}
-	return s.routeHealthy.Load()
+	return s.routeHealthy.Load() && (s.qos1 == nil || s.qos1.currentSample() != nil)
 }
 
 func (s *Server) serving() bool {
 	until := s.leaseUntil.Load()
-	return s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
+	return !s.controlDenied.Load() && s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
 }
 
 // Serve accepts connections until Close.

@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 )
 
 // testProducer is the service's dead-letter producer over a Microservice literal: its counter is
@@ -31,6 +32,42 @@ func registeredProducer() (*deadletter.Producer, *prometheus.Registry) {
 }
 
 const connectorsLost = "devicechain_outboundconnectors_dead_letter_lost_total"
+
+type recoveringDeadWriter struct {
+	fakeWriter
+	ack         *countingAcker
+	attempts    int
+	acksAtWrite int
+}
+
+func (w *recoveringDeadWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
+	w.attempts++
+	if w.attempts <= 2 {
+		return context.DeadlineExceeded
+	}
+	w.acksAtWrite = w.ack.n
+	return w.fakeWriter.WriteMessages(ctx, msgs...)
+}
+
+func TestFinalDeliveryRetriesDeadLetterWriteBeforeAck(t *testing.T) {
+	producer, reg := registeredProducer()
+	ack := &countingAcker{}
+	dead := &recoveringDeadWriter{ack: ack}
+	e := NewExecutor(NewSecretResolver(&fakeSecretStore{}), nil, loopbackGuard(), 5*time.Second)
+	c := NewDispatchConsumer(&fakeReader{}, dead, nil, producer, e, nil, 5*time.Second, nil, 1,
+		nil, core.NewReadPacer(nil, "test"))
+	msg := messaging.NewConsumedMessage(dispatchSubject, []byte("{ \"kind\": \"httpCall\" }\n"), messaging.MaxDeliver, nil, ack)
+
+	c.deadLetter(core.WithTenant(context.Background(), "acme"), msg, "rule-7", "httpCall", outcomeDead)
+
+	require.Equal(t, 3, dead.attempts)
+	copies := dead.written()
+	require.Len(t, copies, 1)
+	require.Equal(t, msg.Value, copies[0].Value)
+	require.Zero(t, dead.acksAtWrite, "the source was acked before the copy was stored")
+	require.Equal(t, 1, ack.n)
+	require.Zero(t, gatheredCounter(t, reg, connectorsLost))
+}
 
 // gatheredCounter reads a plain counter off reg by its full exported name.
 func gatheredCounter(t *testing.T, reg *prometheus.Registry, name string) float64 {

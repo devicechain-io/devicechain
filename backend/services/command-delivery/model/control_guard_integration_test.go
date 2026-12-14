@@ -41,7 +41,9 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 		// An advanced floor represents the hold placed by device-management mid-roll.
 		require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_floors SET generation = 3 WHERE tenant_id = 'held'`).Error)
 		require.NoError(t, NewDispatchGuardSchema().Migrate(tx))
-		return NewDispatchGuardSchema().Migrate(tx)
+		require.NoError(t, NewDispatchGuardSchema().Migrate(tx))
+		require.NoError(t, NewDispatchCoverageSchema().Migrate(tx))
+		return NewDispatchCoverageSchema().Migrate(tx)
 	}))
 	assertDispatchGuardCatalog(t, db)
 	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_admission_policies
@@ -99,6 +101,13 @@ func TestPostgresDispatchGuardEnforcingFixture(t *testing.T) {
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control`).Error)
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".command_control_verdicts ENABLE ALWAYS TRIGGER dc_lock_dispatch_coverage`).Error)
+	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_activation_stages
+(tenant_id, prepared_epoch, prepared_revision) VALUES ('active', 17, 3)`).Error)
+	blocked := tx.Exec(`UPDATE "command-delivery".commands SET status = 'SENT', dispatch_nonce = 'legacy' WHERE id = ?`, fresh.ID)
+	require.NoError(t, blocked.Error)
+	require.Zero(t, blocked.RowsAffected, "prepare fences old pods even before the policy exists")
+	require.NoError(t, tx.Exec(`DELETE FROM "command-delivery".control_activation_stages WHERE tenant_id = 'active'`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch) VALUES ('active', 'SHADOW', 'ENFORCE', 3, 17)`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".command_control_floors
@@ -107,16 +116,17 @@ VALUES ('active', 1, 1, 'PRESENT', 2, 1, 1, now(), now())`).Error)
 
 	stamp := func(id uint, epoch, generation int) {
 		t.Helper()
-		require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_floors SET synced_at = clock_timestamp() WHERE tenant_id = 'active'`).Error)
+		require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_floors SET observed_at = clock_timestamp(), synced_at = clock_timestamp() WHERE tenant_id = 'active'`).Error)
 		require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".command_control_verdicts
 (tenant_id, placement_epoch, incarnation, command_id, token, created_at, status, dispatch_nonce,
  device, point, generation, coverage_epoch, source_epoch, read_at, refresh_after, decision, activation_epoch, policy_revision)
 SELECT tenant_id, 1, 1, id, token, created_at, status, dispatch_nonce, device_token, name,
- ?, 1, 1, now(), now() + interval '1 minute', '{"Result":"ADMITTED"}', ?, 3
+ ?, 1, 1, now(), now() + interval '1 minute', '{"Result":"ADMITTED","DeviceCoverage":{"Device":1,"Generation":3},"CoverageEpoch":"a"}', ?, 3
 FROM "command-delivery".commands WHERE id = ?
 ON CONFLICT (tenant_id, placement_epoch, incarnation, command_id) DO UPDATE
 SET status = excluded.status, dispatch_nonce = excluded.dispatch_nonce, activation_epoch = excluded.activation_epoch,
-generation = excluded.generation, refresh_after = excluded.refresh_after`, generation, epoch, id).Error)
+policy_revision = excluded.policy_revision,
+generation = excluded.generation, refresh_after = excluded.refresh_after, decision = excluded.decision`, generation, epoch, id).Error)
 	}
 	transition := func(nonce string, ids ...uint) int64 {
 		t.Helper()
@@ -125,12 +135,37 @@ generation = excluded.generation, refresh_after = excluded.refresh_after`, gener
 		return out.RowsAffected
 	}
 	stamp(fresh.ID, 17, 2)
+	// The first insert, before there is any other row to lock, must
+	// exclude another connection for this device through commit.
+	var available bool
+	require.NoError(t, db.Raw(`SELECT pg_try_advisory_xact_lock(hashtext('active'), hashtext('pump'))`).Scan(&available).Error)
+	require.False(t, available)
+	require.NoError(t, db.Raw(`SELECT pg_try_advisory_xact_lock(hashtext('active'), hashtext('other'))`).Scan(&available).Error)
+	require.True(t, available)
+	stamp(stale.ID, 16, 2)
+	for _, decision := range []string{
+		`{"DeviceCoverage":{"Device":1,"Generation":4},"CoverageEpoch":"a"}`,
+		`{"DeviceCoverage":{"Device":1,"Generation":3},"CoverageEpoch":"b"}`,
+		`{}`,
+	} {
+		require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_verdicts SET decision = ?
+WHERE tenant_id = 'active' AND command_id = ?`, decision, stale.ID).Error)
+		require.Zero(t, transition("conflict", fresh.ID), "legacy claim ignored conflicting coverage")
+	}
 	stamp(stale.ID, 16, 2)
 	require.EqualValues(t, 2, transition("claim", stale.ID, fresh.ID, other.ID))
 	var status string
 	require.NoError(t, tx.Raw(`SELECT status FROM "command-delivery".commands WHERE id = ?`, stale.ID).Scan(&status).Error)
 	require.Equal(t, "QUEUED", status)
 	stamp(fresh.ID, 17, 2)
+	require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_verdicts SET policy_revision = 2
+WHERE tenant_id = 'active' AND command_id = ?`, fresh.ID).Error)
+	require.Zero(t, transition("prior-revision", fresh.ID))
+	stamp(fresh.ID, 17, 2)
+	require.NoError(t, tx.Exec(`UPDATE "command-delivery".command_control_verdicts SET decision = '{}'
+WHERE tenant_id = 'active' AND command_id = ?`, stale.ID).Error)
+	require.Zero(t, transition("conflicting-confirm", fresh.ID))
+	stamp(stale.ID, 16, 2)
 	require.EqualValues(t, 1, transition("transport", fresh.ID))
 	require.Zero(t, transition("replayed-authorization", fresh.ID), "the previous SENT nonce cannot authorize another rotation")
 	stamp(fresh.ID, 17, 1)
@@ -149,6 +184,6 @@ func assertDispatchGuardCatalog(t *testing.T, db *gorm.DB) {
 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
 WHERE t.tgrelid = '"command-delivery".commands'::regclass AND t.tgname = 'dc_enforce_dispatch_control'
   AND NOT t.tgisinternal AND t.tgtype = 23 AND t.tgenabled = 'D' AND t.tgqual IS NULL
-  AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure AND p.prosrc = ?`, dispatchGuardFunctionSource).Scan(&matches).Error)
+  AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure AND p.prosrc = ?`, dispatchCoverageSource).Scan(&matches).Error)
 	require.Equal(t, 1, matches)
 }

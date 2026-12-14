@@ -170,6 +170,80 @@ func TestPublishedDashboardUnknownTokenIsNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
+// Replace the dashboard after the caller has read its ID and published pointer.
+// Version 1 of the replacement is history by the time the caller resumes.
+func replaceAfterDashboardLookup(t *testing.T, api *Api, ctx context.Context) *Dashboard {
+	t.Helper()
+	seedDraft(t, api, ctx)
+	_, original, err := api.PublishDashboard(ctx, "d", nil, nil, "alice", nil)
+	require.NoError(t, err)
+	api.ShareTargets = allSharesExist{}
+	var replacement Dashboard
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:reuse_token", func(tx *gorm.DB) {
+		if fired || tx.Statement.Table != "dashboards" {
+			return
+		}
+		fired = true
+		ok, err := api.DeleteDashboard(ctx, "d")
+		require.NoError(t, err)
+		require.True(t, ok)
+		d, err := api.CreateDashboard(ctx, &DashboardCreateRequest{Token: "d", Definition: defB})
+		require.NoError(t, err)
+		require.NotEqual(t, original.ID, d.ID)
+		_, _, err = api.PublishDashboard(ctx, "d", nil, nil, "bob", nil)
+		require.NoError(t, err)
+		_, err = api.UpdateDashboard(ctx, "d", &DashboardUpdateRequest{Definition: util.OptionalStringOf(defA)}, nil)
+		require.NoError(t, err)
+		_, current, err := api.PublishDashboard(ctx, "d", nil, nil, "bob", nil)
+		require.NoError(t, err)
+		_, err = api.ShareDashboard(ctx, "d", []string{"customer:acme"})
+		require.NoError(t, err)
+		replacement = *current
+	}))
+	return &replacement
+}
+
+func TestPublishedDashboardDoesNotFollowAReusedToken(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	replacement := replaceAfterDashboardLookup(t, api, ctx)
+
+	dash, version, err := api.PublishedDashboard(ctx, "d")
+	require.NotZero(t, replacement.ID, "replacement hook did not run")
+	if err == nil {
+		assert.Equal(t, dash.ID, version.DashboardID)
+		assert.Equal(t, *dash.PublishedVersion, version.Version)
+		assert.JSONEq(t, defA, string(version.Definition), "replacement version 1 is author-only")
+		return
+	}
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Nil(t, dash)
+	require.Nil(t, version)
+}
+
+func TestDeleteDashboardDoesNotFollowAReusedToken(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	replacement := replaceAfterDashboardLookup(t, api, ctx)
+
+	deleted, err := api.DeleteDashboard(ctx, "d")
+	require.NotZero(t, replacement.ID, "replacement hook did not run")
+	require.NoError(t, err)
+	assert.False(t, deleted)
+	dash, current, err := api.PublishedDashboard(ctx, "d")
+	require.NoError(t, err)
+	assert.Equal(t, replacement.ID, dash.ID)
+	assert.Equal(t, int32(2), current.Version)
+	first, err := api.DashboardVersion(ctx, "d", 1)
+	require.NoError(t, err)
+	assert.JSONEq(t, defB, string(first.Definition))
+	var shares []DashboardShare
+	require.NoError(t, api.RDB.DB(ctx).Where("dashboard_id = ?", replacement.ID).Find(&shares).Error)
+	require.Len(t, shares, 1)
+	assert.Equal(t, "customer:acme", shares[0].Anchor())
+}
+
 func TestDashboardVersionReadsOneSnapshotBody(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")

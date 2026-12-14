@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"sort"
@@ -163,6 +164,17 @@ var tableSweepExemptions = map[string]string{
 		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
 		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
 		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
+	"device-management.fleet_operation_counters": "a protocol-2 bulk change's per-operation totals, written only " +
+		"by the line-journal trigger when a protocol-2 operation's lines are written. Protocol 2 is live: a facets.set " +
+		"change on an explicit device list is created and posted at protocol 2, and its lines are counted here (snapshot " +
+		"targeting and waves are the parts still off). The probe's bulk changes are all config.set, protocol-1 " +
+		"device-list operations whose lines the trigger deliberately does not count, so no row exists. The table's tenant " +
+		"column is proved by the purge coverage gate, and the counts, facets.set included, by device-management's Postgres " +
+		"storage suite.",
+	"device-management.fleet_operation_waves": "a protocol-2 bulk change's wave records, which nothing creates yet: " +
+		"wave execution is not enabled in this release, and the protocol-2 kind that does run (facets.set) posts without " +
+		"waves, so no operation is ever divided into waves. The table's tenant column is proved by the purge coverage " +
+		"gate, and its counts by device-management's Postgres storage suite.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +
@@ -175,22 +187,29 @@ var tableSweepExemptions = map[string]string{
 		"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 		"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
 		"through agentProposals.",
+	"device-management.delegated_alarm_proposals": "the delegated alarm ACK ledger, written only by " +
+		"submitDelegatedAlarmAck. Every submit first needs the staged " +
+		"alarm:propose-delegated-ack grant, which no role, service token or mint can carry in this build, so the " +
+		"ledger is never touched. The table's tenant column is proved by the purge coverage gate.",
+	"device-management.delegated_alarm_decisions": "the terminal decisions for delegated alarm ACK receipts. " +
+		"Both approveDelegatedAlarmAck and rejectDelegatedAlarmAck require a receipt and the staged " +
+		"alarm:review-delegated-ack grant, neither available to the probe. The purge coverage gate " +
+		"proves the table's tenant column.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
-	// These hold what DEVICES produce, not what a tenant creates. The load-test harness
-	// drives them hard with real oracles; a second, weaker set of assertions here would
-	// be worse than none, and the drill deliberately sends no telemetry.
+	// Presence alone can populate device_states even without measurements. The rig
+	// round-trips one short STRING reading on a fresh profile with no rules, so both
+	// device_states and latest_measurements must now be covered on every run.
 	"device-management.integration_unregistered_devices": "sightings of sender-named devices, written " +
 		"only by the ingest path's service-plane lookup (resolveIntegrationDevice). That call needs a " +
 		"service token and the integration's bearer token, which is shown once at creation, so a " +
-		"tenant user's session cannot make it; the drill sends no device traffic by design. The table " +
+		"tenant user's session cannot make it; the reading uses direct HTTP ingest. The table " +
 		"is an observation list (capped, clearable), and its foreign key and tenant column are " +
 		"proved by the purge coverage gate.",
-	"device-state.device_states": "the live last-known-state projection, written from device traffic. " +
-		"The drill sends no telemetry by design, and the load harness owns this with real oracles.",
-	"device-state.latest_locations": "the latest-location projection, written from device traffic. " +
-		"Same owner and same reason as device_states.",
-	"device-state.latest_measurement_texts": "Long latest STRING values, written from device traffic; covered by the device-state projection tests.",
+	"device-state.latest_locations": "the sweep sends only a measurement. The load harness " +
+		"exercises location projection.",
+	"device-state.latest_measurement_texts": "the short STRING reading fits inline in latest_measurements. " +
+		"Device-state projection tests cover long values.",
 	"device-state.projection_affinity_source_dedup": "the device-state affinity applied-member ledger, which " +
 		"only the fenced affinity bucket writers write: they are not in this build, and an affinity instance " +
 		"refuses to serve without them. It is also off on the drill instance (projection.deviceAffinity defaults " +
@@ -202,12 +221,9 @@ var tableSweepExemptions = map[string]string{
 		"affinity bootstrap Job. The drill instance runs with it off (the default), where the migration " +
 		"creates the table empty. Its tenant column is proved by the purge coverage gate and the affinity " +
 		"purge integration test.",
-	"device-state.latest_measurements": "the latest-measurement projection, written from device traffic. " +
-		"Same owner and same reason as device_states.",
 	"device-state.dropped_measurements": "the record of measurement keys the platform discarded at resolution, " +
 		"written from device traffic (a key the profile does not declare, with a value that is not a number). " +
-		"Same owner and same reason as device_states: the drill sends no telemetry, and the load harness " +
-		"owns the device plane.",
+		"The reading uses a declared STRING key, so nothing is discarded.",
 	// 🔑 event-processing.device_attributes IS NOT HERE, AND IT WAS. The exemption said it
 	// is "fed from the event pipeline rather than from the tenant API", and that was simply
 	// wrong: setEntityAttribute in device-management PROJECTS into it, so seeding a tenant
@@ -273,31 +289,31 @@ var tableSweepExemptions = map[string]string{
 		"tenant column is proved by the purge coverage gate, and the matching, settling and deadline " +
 		"paths by the lpwan package's store, feed and adapter tests.",
 	"device-management.alarms": "alarm objects are RAISED by the REACT pipeline when a rule fires. " +
-		"Nothing fires in a drill that sends no telemetry, and creating one by hand would assert " +
+		"The reading's profile has no rules, and creating an alarm by hand would assert " +
 		"the row rather than the engine that produces it.",
 	"device-management.alarm_cycle_suppressions": "the suppression stamp on one alarm cycle, written only by " +
 		"the alarm cycle-start transaction when an alarm is raised while a window matches. No alarm is raised " +
-		"in a drill that sends no telemetry (see device-management.alarms), so there is no cycle to stamp, " +
+		"by the reading (see device-management.alarms), so there is no cycle to stamp, " +
 		"and stamping a hand-made alarm would assert the row rather than the path that writes it. The window " +
 		"itself is seeded (alarm-suppression-window); the stamp's transaction, reads and withholding are " +
 		"proved by device-management's model and Postgres tests.",
 	"device-management.alarm_dispositions": "an operator's label on one alarm cycle, written by " +
-		"setAlarmDisposition on an alarm that exists. No alarm is raised in a drill that sends no " +
-		"telemetry (see device-management.alarms), so there is nothing to label, and labelling a hand-made " +
+		"setAlarmDisposition on an alarm that exists. The reading raises no alarm " +
+		"(see device-management.alarms), so there is nothing to label, and labelling a hand-made " +
 		"alarm would assert the row rather than the path that produces it. The label's write, reads, " +
 		"scope and alarm cascade are proved by device-management's own model, wire and Postgres tests.",
 	"notification-management.notification_deferrals": "a page HELD by a policy's quiet hours. The only " +
 		"writer is DeferNotifications, called by the policy notifier when an ALARM state change arrives " +
 		"inside a quiet stretch, and the row is deleted when it is released. No alarm is raised in a " +
-		"drill that sends no telemetry (see device-management.alarms), so nothing is held. The policy's " +
+		"profile without rules (see device-management.alarms), so nothing is held. The policy's " +
 		"quiet-hours configuration itself lives on notification_policies, which the seed covers.",
 	"notification-management.notification_attempts": "the delivery ledger: one row per attempt to send " +
 		"an ALARM's notification through a channel. The only writer is the policy notifier's " +
 		"AttemptLedger, after it tries a channel for an alarm state change, an escalation or a quiet-hours " +
-		"release. No alarm is raised in a drill that sends no telemetry (see device-management.alarms), " +
+		"release. The reading raises no alarm (see device-management.alarms), " +
 		"so nothing is attempted and nothing is recorded.",
 	"event-processing.rule_stats": "written only by RuleStatStore.RecordFire, i.e. when a rule actually " +
-		"FIRES. No telemetry, no fire, no row.",
+		"FIRES. The reading's profile has no rules to fire.",
 	"event-processing.rule_stat_sweeps": "written only by the hourly stranded rule-stat sweep, in the " +
 		"transaction that deletes a superseded version's rule_stats rows after a week without a fire. " +
 		"No fire means no rule_stats row to sweep (see event-processing.rule_stats), so no record. The " +
@@ -369,6 +385,10 @@ var tableSweepExemptions = map[string]string{
 		"making another. The seed leaves no key with two live rows, so there is nothing to collapse and it is empty; " +
 		"device-management's drain removes each row once the key's group membership and configuration are " +
 		"repaired, so a row that stays means that repair is failing, which is a finding this bucket should report.",
+	"device-management.effect_permits": "the automation-to-device effect permit receipts. Nothing in the served " +
+		"path reserves a permit yet: automation delivery is gated off and only tests call the primitive, so no " +
+		"API request can write a row and empty is the only state an instance can be in. A row here means " +
+		"something reserved a device permit, which this release has no caller to do.",
 	"device-management.agent_effect_outboxes": "the agent-execution outbox: a row lives from the commit of an " +
 		"approved agent proposal's execution until the effect relay has published its event and the broker " +
 		"has acknowledged it. Only an executed agent proposal writes one and the seed proposes nothing " +
@@ -387,6 +407,19 @@ var tableSweepExemptions = map[string]string{
 		"first agent execution of a tenant seeds it or when a kill event for the tenant is applied. Agent " +
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
+
+	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
+	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
+
+	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
+		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
+		"coordinator: no served policy change can prepare an epoch.",
+	"device-management.control_activation_stages": "a tenant's prepared activation stamp in device-management. " +
+		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
+		"coordinator: no served policy change can prepare an epoch.",
+
+	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
+		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +
@@ -445,6 +478,17 @@ var tableSweepExemptions = map[string]string{
 	"notification-management.notification_states": "escalation state for a notification the policy has " +
 		"actually dispatched. It follows an ALARM, which follows a rule firing, which the drill does " +
 		"not do — so it is downstream of two things that are exempt above for their own reasons.",
+
+	// ---- usage receipts of actions the drill does not take -------------------
+	"outbound-connectors.tenant_usage_connector_receipts": "one row per REACT connector dispatch handed " +
+		"to a sender, written only by the dispatch executor. A dispatch follows a rule firing a connector " +
+		"action, and both seeded detection rules are authored disabled (detect_rules above), so no dispatch " +
+		"exists to record. The connector itself is seeded and read back; the purge coverage gate proves " +
+		"the table's tenant column.",
+	"ai-inference.tenant_usage_ai_receipts": "one row per tenant inference that resolved a provider and " +
+		"was about to call it. Providers are instance-wide records the drill does not register " +
+		"(ai-inference.secrets above), so no tenant inference reaches a provider and none is recorded. " +
+		"The purge coverage gate proves the table's tenant column.",
 
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +
@@ -521,13 +565,56 @@ func runTableSweep(ctx context.Context, argv []string) error {
 		return failWith(exitSetup, "could not reach the instance database: %w", err)
 	}
 
+	rep, err := awaitTableCoverage(ctx, func(opts *sql.TxOptions) (tableSweepReport, error) {
+		var report tableSweepReport
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			report, err = scanTableCoverage(ctx, tx, tenant, deployed)
+			return err
+		}, opts)
+		return report, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, a := range deployed.undeployed() {
+		fmt.Printf("    not measured: %s - %s; no table of its exists in this database\n", a, notDeployedReason(a))
+	}
+	printTableSweep(rep, tenant)
+	if !rep.ok() {
+		return failWith(exitCoverage, "%s", tableSweepFailure(rep))
+	}
+	return nil
+}
+
+// Keep the rig's three-minute budget for the control observer's 30s flush
+// and event-processing's partition handover (~50s). Only a complete scan
+// can pass. Never pool rows across attempts or retry a failed query.
+func awaitTableCoverage(ctx context.Context, scan func(*sql.TxOptions) (tableSweepReport, error)) (tableSweepReport, error) {
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		// Residue issues one SELECT per table. Take one snapshot per attempt,
+		// closing it before waiting so the next attempt sees new commits.
+		rep, err := scan(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil || rep.ok() || !time.Now().Before(deadline) {
+			return rep, err
+		}
+		select {
+		case <-ctx.Done():
+			return tableSweepReport{}, ctx.Err()
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+func scanTableCoverage(ctx context.Context, db *gorm.DB, tenant string, deployed deployedAreas) (tableSweepReport, error) {
 	plan, err := tenantpurge.Classify(ctx, db)
 	if err != nil {
-		return failWith(exitSetup, "could not classify the instance database: %w", err)
+		return tableSweepReport{}, failWith(exitSetup, "could not classify the instance database: %w", err)
 	}
 	actionable := plan.Actionable()
 	if len(actionable) < tableSweepFloor {
-		return failWith(exitSetup,
+		return tableSweepReport{}, failWith(exitSetup,
 			"the classifier found only %d tenant-scoped table(s), and a real instance has at least %d.\n"+
 				"    Every check below would pass vacuously on a set this small, so this refuses to\n"+
 				"    report a result. The usual causes are a connection to the wrong database on the\n"+
@@ -544,7 +631,7 @@ func runTableSweep(ctx context.Context, argv []string) error {
 	// half of the result reads it. Tables, the only half read here, does not.
 	res, err := tenantpurge.Residue(ctx, db, plan, tenant, time.Now().UTC())
 	if err != nil {
-		return failWith(exitSetup, "could not count rows for tenant %q: %w", tenant, err)
+		return tableSweepReport{}, failWith(exitSetup, "could not count rows for tenant %q: %w", tenant, err)
 	}
 	rows := make(map[string]int64, len(res.Tables))
 	for _, t := range res.Tables {
@@ -558,18 +645,9 @@ func runTableSweep(ctx context.Context, argv []string) error {
 		names = append(names, e.Table.String())
 	}
 	if err := checkUndeployedAreasHaveNoTables(names, deployed); err != nil {
-		return err
+		return tableSweepReport{}, err
 	}
-	for _, a := range deployed.undeployed() {
-		fmt.Printf("    not measured: %s - %s; no table of its exists in this database\n", a, notDeployedReason(a))
-	}
-
-	rep := reconcileTableCoverage(actionable, rows, tableSweepExemptions)
-	printTableSweep(rep, tenant)
-	if rep.ok() {
-		return nil
-	}
-	return failWith(exitCoverage, "%s", tableSweepFailure(rep))
+	return reconcileTableCoverage(actionable, rows, tableSweepExemptions), nil
 }
 
 func printTableSweep(rep tableSweepReport, tenant string) {

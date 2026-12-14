@@ -81,7 +81,7 @@ Instance `v1beta1` seguirá ofreciéndose durante toda la serie v2.x y se declar
 `spec.grafanaSSO`, `spec.compact` y el tipo `InstanceConfiguration` no se eliminan en v2.0.
 Siguen disponibles mientras están obsoletos; su eliminación es un proyecto de v3 y debe respetar las
 dos versiones menores de obsolescencia descritas en [Obsolescencia](#deprecation).
-El almacenamiento sigue en `v1beta1`; la migración de almacenamiento aún no se ha publicado.
+Desde v1.16, `dcctl install` almacena las nuevas escrituras de Instance como `v1`; las Instances existentes pasan al almacenamiento `v1` la próxima vez que se escriben, y ambas versiones siguen ofreciéndose.
 
 #### Promoción de la API del ejecutor {#executor-api-promotion}
 
@@ -123,6 +123,9 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` y `rejectAutomationReview` de device-management, y `compareRuleVersions`
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
+promoción: **cubierta desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
+El reconocimiento delegado de alarmas: `delegatedAlarmAckProposalAuthority` y
+`delegatedAlarmAckReviewAuthority` de user-management, que responden null salvo que el proceso las habilite;
 promoción: **cubierta desde v2.0, cuando las aprobaciones pasen a un modelo común de aprobación**.
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.
@@ -214,6 +217,13 @@ visor público `/dash/share.html` y las operaciones `sharedDashboard`, `sharedLa
 `sharedHistory` del endpoint público. Promoción: **dos versiones menores después de entrar
 (predeterminada)**. Consulta
 [enlaces públicos de paneles](../user-guide/dashboards.md#public-dashboard-share-links).
+
+En **v1.16** el descubrimiento de capacidades de cambios masivos por instantánea entra en vista previa:
+la consulta `bulkChangeSnapshotCapabilities` de device-management con su tipo
+`BulkChangeSnapshotCapabilities`. Informa de la versión del contrato de revisión, el protocolo del
+controlador, los tipos admitidos y los límites por separado de si el inicio por instantánea está
+activado. Requiere `fleet:operate`; los miembros con ámbito se rechazan. Promoción: **dos versiones
+menores después de entrar (predeterminada)**.
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

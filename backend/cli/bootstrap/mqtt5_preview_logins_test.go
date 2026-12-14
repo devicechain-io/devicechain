@@ -246,7 +246,7 @@ func TestMQTT5PreviewActivationRendersLoginsSecretsAndTheHookSwitch(t *testing.T
 func TestMQTT5PreviewReservesFourLanesAndTheHeartbeatBucket(t *testing.T) {
 	st := aWritableState()
 	st.Values[mqtt5PreviewGenerationValue] = "1"
-	want := 4*messaging.MQTT5DefaultQueueMaxBytes + messaging.MQTT5WorkerBucketMaxBytes
+	want := 4*messaging.MQTT5DefaultQueueMaxBytes + messaging.MQTT5WorkerBucketMaxBytes + messaging.MQTT5RetryMaxBytes
 	require.Equal(t, want, mqtt5PreviewReservation(st))
 
 	n := &config.NatsConfiguration{}

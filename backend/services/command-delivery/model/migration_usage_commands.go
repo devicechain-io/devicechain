@@ -9,7 +9,7 @@ import (
 )
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
-	ID: "20270201120000",
+	ID: "20270310120000",
 	Migrate: func(db *gorm.DB) error {
 		// The tables, the trigger and the first covered day become visible together.
 		// CREATE TRIGGER takes a lock that conflicts with every command writer, so the

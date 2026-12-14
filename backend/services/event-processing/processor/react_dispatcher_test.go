@@ -13,12 +13,17 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/react"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // reactFakeResolver returns a canned rule / not-found / error for the dispatcher under test.
@@ -196,6 +201,41 @@ func TestReactHandleLeavesResolverErrorUnacked(t *testing.T) {
 	if ack.acks != 0 {
 		t.Fatalf("a resolver error must be left unacked (retry), not acked: acks=%d", ack.acks)
 	}
+}
+
+func TestReactHandleRetriesAfterRuleStoreQueryFailure(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DetectRule{}))
+	store := model.NewDetectRuleStore(&rdb.RdbManager{Database: db})
+	ev, rule := sendCmdEvent(), sendCmdRule()
+	definition, err := json.Marshal(rule)
+	require.NoError(t, err)
+	require.NoError(t, store.Upsert(core.WithTenant(context.Background(), ev.Tenant), []model.DetectRule{{
+		RuleId: rule.ID, Tenant: ev.Tenant, ProfileVersionToken: "p@1", RuleToken: "r1", Definition: string(definition),
+	}}))
+	queries := 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:rule_query_failure", func(tx *gorm.DB) {
+		queries++
+		if queries == 1 {
+			_ = tx.AddError(errors.New("rule database temporarily unavailable"))
+		}
+	}))
+	sink := &reactFakeSink{}
+	rd := newTestReactDispatcher(NewStoreRuleResolver(store), sink)
+	firstAck, retryAck := &fakeAck{}, &fakeAck{}
+
+	rd.handle(derivedMsg(t, ev.Tenant, ev, 1, firstAck))
+	require.Equal(t, 1, queries)
+	require.Zero(t, firstAck.acks, "a failed rule query must leave the event for redelivery")
+	require.Empty(t, sink.attempted)
+
+	rd.handle(derivedMsg(t, ev.Tenant, ev, 2, retryAck))
+	require.Equal(t, 2, queries)
+	require.Len(t, sink.sent, 1)
+	require.Equal(t, ev.Series, sink.sent[0].DeviceToken)
+	require.Equal(t, "setMode", sink.sent[0].Command)
+	require.Equal(t, 1, retryAck.acks)
 }
 
 // deadRecorder captures what an arm writes, so the test can assert on the letter rather

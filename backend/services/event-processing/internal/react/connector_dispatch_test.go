@@ -373,6 +373,27 @@ func TestDispatchConnectorGuardedOutNotCharged(t *testing.T) {
 	}
 }
 
+func TestDispatchConnectorRenderFailureDoesNotSpendQuota(t *testing.T) {
+	sink := &fakeConnectorSink{}
+	m := newFakeMetrics()
+	gate := &fakeGate{admit: true}
+	rule := httpCallRule(rules.HTTPCallAction{URL: "https://x/y", BodyTemplate: "42"})
+	var drops []string
+	d := NewDispatcher(fakeResolver{rule: rule, found: true}, nil, nil, sink, gate, m,
+		WithDropObserver(func(reason string) { drops = append(drops, reason) }))
+
+	res := d.Dispatch(context.Background(), evt())
+	if res.Outcome != Done || len(res.Shed) != 0 {
+		t.Fatalf("render failure must be done with no sheds, got %+v", res)
+	}
+	if len(drops) != 1 || drops[0] != DropRenderError || m.connectorShed["httpCall"] != 0 {
+		t.Fatalf("want one render drop and zero quota sheds, got drops=%v sheds=%v", drops, m.connectorShed)
+	}
+	if len(gate.charged) != 0 || len(sink.attempted) != 0 {
+		t.Fatalf("render failure charged the gate %d times and called the sink %d times", len(gate.charged), len(sink.attempted))
+	}
+}
+
 // TestConnectorContentKeyNormalization proves the durable idempotency token applies the SAME
 // normalization as the authoring gate (rules.ActionDedupKey): semantically identical actions (empty
 // vs "POST" method, header-name case) map to ONE token, so a redelivery/replay after a

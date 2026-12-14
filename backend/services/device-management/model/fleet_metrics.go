@@ -58,7 +58,7 @@ var (
 		FleetHoldPostError, FleetHoldRateLimit}
 	bulkChangeSettlements = []string{string(ledger.SettlementConfirmed), string(ledger.SettlementFailed),
 		string(ledger.SettlementSuperseded), string(ledger.SettlementAmbiguous), string(ledger.SettlementResolvedConfirmed),
-		string(ledger.SettlementResolvedFailed)}
+		string(ledger.SettlementResolvedFailed), string(ledger.SettlementServerApplied)}
 	bulkChangeBases          = []string{"REPORT_LOG", "LATEST_STATE", bulkChangeNoBasis}
 	bulkChangeAuthority      = []string{"qualified", "revoked", "unavailable"}
 	bulkChangeFenceActions   = []string{"POST", "CREATE", fleetEventStart, fleetEventPause, fleetEventResume, fleetEventAbort, fleetEventExpire, fleetEventAutoPause, fleetEventDispatched, "RESOLVE", "RETENTION"}
@@ -589,7 +589,7 @@ func (c fleetRowCounts) add(table string, n int64) {
 // idx_fleet_operation_lines_deadline, for the reason fleetPlannedRemains gives.
 func fleetOverdueSettleBy(db *gorm.DB, now time.Time) ([]time.Time, error) {
 	var overdue []time.Time
-	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
+	drivable := db.Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope).Select("id")
 	err := db.Model(&FleetOperationLine{}).Where(fleetPostedPredicate+" AND settlement IS NULL AND settle_by < ? AND operation_id IN (?)",
 		now, drivable).Order("settle_by").Limit(1).Pluck("settle_by", &overdue).Error
 	return overdue, err

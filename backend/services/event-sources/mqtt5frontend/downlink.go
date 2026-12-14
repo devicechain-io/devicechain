@@ -160,7 +160,7 @@ func (c *conn) sendDownlink(out downlink) {
 				break
 			}
 		}
-		d.inflight[d.lastID] = time.Now().Add(downlinkAckTimeout)
+		d.inflight[d.lastID] = time.Now().Add(c.s.downlinkAckTimeout)
 		binary.BigEndian.PutUint16(out.prefix[out.idAt:], d.lastID)
 	}
 	c.wmu.Lock()
@@ -182,10 +182,15 @@ func (c *conn) sendDownlink(out downlink) {
 	c.flushLocked()
 }
 
-// watchDownlinkAcks closes a stalled live session.
+// watchDownlinkAcks closes a stalled live session. Time the reader spent waiting on a QoS 1
+// append moves every outstanding deadline back by exactly that time, and no deadline is judged
+// while the reader is waiting: a device that acknowledged in time is not closed because the
+// listener could not read its PUBACK. Only real waiting is credited, so a device cannot hold
+// the deadline off with a stream of quick uplinks.
 func (c *conn) watchDownlinkAcks() {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
+	var seen time.Duration
 	for {
 		select {
 		case <-c.done:
@@ -193,6 +198,17 @@ func (c *conn) watchDownlinkAcks() {
 		case now := <-tick.C:
 			d := &c.down
 			d.mu.Lock()
+			blocked, waiting := c.readerBlocked(now)
+			if blocked > seen {
+				for id, due := range d.inflight {
+					d.inflight[id] = due.Add(blocked - seen)
+				}
+				seen = blocked
+			}
+			if waiting {
+				d.mu.Unlock()
+				continue
+			}
 			for _, due := range d.inflight {
 				if !now.Before(due) {
 					c.s.Stats.DownlinkAckDropped.Add(int64(len(d.inflight) + len(d.waiting)))

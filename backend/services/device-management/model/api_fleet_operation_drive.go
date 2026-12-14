@@ -371,7 +371,7 @@ func (api *Api) holdForUndecidedLines(db *gorm.DB, op *FleetOperation, res *Flee
 // keep POST_ERROR active even on a pass that only waits for next_attempt_at.
 func fleetDependencyLines(db *gorm.DB, opID uint) *gorm.DB {
 	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate+" AND attempts > 0 AND last_error_code IN ?",
-		opID, []string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY"})
+		opID, []string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY", fleetControlDeferred})
 }
 
 // fleetPlannedRemains answers whether any line of the operation is still PLANNED, reading at most one
@@ -562,7 +562,7 @@ func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *Fle
 			return nil, nil, err
 		}
 		changes := map[string]any{"dispatch": FleetDispatchDispatched, "dispatched_at": now}
-		if posted == 0 {
+		if posted == 0 || fleetServerAppliedKind(cur.Kind) {
 			changes["evidence"], changes["closed_at"] = fleetEvidenceClosedText, now
 		}
 		return changes, &FleetOperationEvent{Kind: fleetEventDispatched}, nil

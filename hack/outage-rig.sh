@@ -103,6 +103,8 @@ fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH"; }
 
 k() { kubectl --kubeconfig "$kubeconfig" --context "$kube_context" "$@"; }
+# shellcheck source=lib/instance-storage-receipt.sh
+. "$repo_root/hack/lib/instance-storage-receipt.sh"
 kn() { k -n "$namespace" "$@"; }
 
 # ---------------------------------------------------------------------------
@@ -182,6 +184,9 @@ EOF
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing prerequisites and bootstrapping $instance (images $tag, built from this tree)"
   # --cluster, not --kube-context: dcctl then owns the cluster and can colocate (see hack/ota-rig.sh).
+  # A reused cluster an earlier tree installed may still store Instances as v1beta1; this
+  # install then flips storage and needs a verified snapshot receipt first.
+  ensure_instance_storage_receipt "$repo_root" "$state_dir/instance-storage"
   "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag"
   "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host localhost --no-tls --build --version "$tag"
   say "UP COMPLETE: run 'hack/outage-rig.sh run'"

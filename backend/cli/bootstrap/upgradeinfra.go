@@ -60,10 +60,15 @@ const (
 	// either is a plan made against a state that does not describe the running instance.
 	natsReleaseAddress = "module.nats.helm_release.nats"
 
-	// upgradePlanFile is the saved plan, beside the state in the instance's own
-	// directory (mode 0700). It carries bcrypt hashes and the CA, as the state does, and
-	// is removed when the upgrade ends.
-	upgradePlanFile = "upgrade.tfplan"
+	// upgradePlanPattern names the saved plan, beside the state in the instance's own
+	// directory (mode 0700); the star is filled in per run. It carries bcrypt hashes and the
+	// CA, as the state does, and is removed when the upgrade ends.
+	//
+	// 🔴 ONE FILE PER RUN, NEVER A FIXED PATH. Planning happens before the cluster lock, so two
+	// runs on one instance (a rehearsal beside a real upgrade) plan at the same time; a fixed
+	// name let the second replace the plan the first had reviewed, which the first then applied
+	// by filename, or delete it in its own cleanup.
+	upgradePlanPattern = "upgrade-*.tfplan"
 
 	// brokerRolloutTimeout matches the nats release's own timeout
 	// (modules/nats/main.tf), which is sized for a rolling restart of every server.
@@ -1545,6 +1550,13 @@ func (p *upgradeInfraPlan) Close() error {
 	return hardenStateFiles(p.rootdir)
 }
 
+func (p *upgradeInfraPlan) closeAfterUpgrade(ctx context.Context, runErr error) error {
+	if err := p.Close(); err != nil {
+		out(ctx).println(color.YellowString("warning: cleaning up the saved infrastructure plan: %v", err))
+	}
+	return runErr
+}
+
 // planUpgradeInfra settles the instance's inputs, opens the instance root (bootstrap's
 // extract, init and fences) and returns a judged plan of it. It changes nothing in the
 // cluster. The caller closes the plan.
@@ -1600,8 +1612,13 @@ func prepareUpgradePlan(ctx context.Context, st *State, tf upgradeTofu, rootdir 
 
 // planGated plans to a saved file and judges it. Its stdout stays quiet: see tofuExec.
 func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []string, instance string) (*upgradeInfraPlan, error) {
-	planPath := filepath.Join(rootdir, upgradePlanFile)
-	if err := os.Remove(planPath); err != nil && !os.IsNotExist(err) {
+	f, err := os.CreateTemp(rootdir, upgradePlanPattern)
+	if err != nil {
+		return nil, fmt.Errorf("making a file for instance %q's infrastructure plan: %w", instance, err)
+	}
+	planPath := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(planPath)
 		return nil, err
 	}
 	opts := []tfexec.PlanOption{tfexec.Out(planPath)}
@@ -1609,6 +1626,7 @@ func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []strin
 		opts = append(opts, tfexec.Var(v))
 	}
 	if _, err := tf.Plan(ctx, opts...); err != nil {
+		_ = os.Remove(planPath)
 		return nil, fmt.Errorf("planning instance %q's infrastructure: %w. Nothing has been changed", instance, err)
 	}
 	// Before it is read, not after: the file holds what the state holds.
@@ -1685,7 +1703,15 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 	// then fails, or an output read that fails after it, would leave the next (flagless) run
 	// deriving the value the operator had just replaced. The plan has been judged by now, so a
 	// refused one never gets here.
+	if err := stillHoldsTheCluster(ctx, st, "recording the event store tuning"); err != nil {
+		return err
+	}
 	if err := writeEventStoreVarFile(p.rootdir, st); err != nil {
+		return err
+	}
+	// 🔴 THE FENCE SITS DIRECTLY BEFORE THE APPLY, after any planning: a lock reclaimed while
+	// the plan was being made or read must stop this run before it applies it.
+	if err := stillHoldsTheCluster(ctx, st, "applying the instance infrastructure plan"); err != nil {
 		return err
 	}
 	if err := p.tf.Apply(ctx, applyPlan(p.planPath)); err != nil {
@@ -1698,14 +1724,25 @@ func applyUpgradeInfra(ctx context.Context, st *State, p *upgradeInfraPlan, wait
 				"admission webhook was unreachable, and it did not recover: %w (original apply error: %v)",
 				st.Instance, werr, err)
 		}
+		// 🔴 THE ADMISSION WAIT CAN TAKE MINUTES; the re-plan and the second apply are writes.
+		if ferr := stillHoldsTheCluster(ctx, st, "re-planning and re-applying the instance infrastructure"); ferr != nil {
+			return ferr
+		}
 		again, perr := planGated(ctx, p.tf, p.rootdir, p.vars, p.instance)
 		if perr != nil {
 			return fmt.Errorf("%w (the apply that triggered the re-plan failed with: %v)", perr, err)
 		}
 		again.kept, again.notes = p.kept, p.notes
 		again.walNotice, again.walWarnings = p.walNotice, p.walWarnings
+		// The plan this run reviewed first is replaced by the one it just judged; its file is
+		// this run's own to remove.
+		_ = os.Remove(p.planPath)
 		*p = *again
 		p.say()
+		// ...and again after the re-plan, which is the part of the retry that takes the time.
+		if ferr := stillHoldsTheCluster(ctx, st, "re-applying the instance infrastructure"); ferr != nil {
+			return ferr
+		}
 		if rerr := p.tf.Apply(ctx, applyPlan(p.planPath)); rerr != nil {
 			return fmt.Errorf("applying instance %q's infrastructure, retried after waiting on the "+
 				"CloudNativePG admission webhook: %w (the apply that triggered the wait failed with: %v)",

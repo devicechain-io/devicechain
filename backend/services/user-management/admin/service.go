@@ -55,6 +55,8 @@ type Service struct {
 	agentActuation  bool
 	tenantActuation TenantActuation
 
+	delegatedAlarmAck bool
+
 	// settle and tokenHold are the purge coordinator's two windows (ADR-077), carried here
 	// so a caller asking what a deletion is waiting on gets an answer derived from the
 	// SAME values the coordinator decides on.

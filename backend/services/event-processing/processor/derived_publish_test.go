@@ -276,9 +276,9 @@ func TestThePlantedDefectsStillFailAtAWideWindow(t *testing.T) {
 	t.Run("reorder", func(t *testing.T) {
 		v := variantPipelined(32)
 		v.name = "planted-reorder-D32"
-		v.checkpoint = func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
+		v.checkpoint = func(ctx context.Context, rp *ResolvedEventsProcessor) error {
 			swapFirstTwoInputsPerLane(rp)
-			return rp.checkpoint(ctx)
+			return productionOutputCheckpoint(ctx, rp)
 		}
 		r := newOutputRig(t, outputRigSpec{fx: oracleFixture, broker: newOverlapWriter(50*time.Microsecond, 200*time.Microsecond),
 			variant: v, checkpointEvents: oracleCheckpoint, stats: newSqliteRuleStatStore(t, nil)})
@@ -295,10 +295,10 @@ func TestThePlantedDefectsStillFailAtAWideWindow(t *testing.T) {
 			held = &heldWriter{inner: inner}
 			return held
 		}
-		v.checkpoint = func(ctx context.Context, rp *ResolvedEventsProcessor) bool {
-			ok := rp.checkpoint(ctx)
+		v.checkpoint = func(ctx context.Context, rp *ResolvedEventsProcessor) error {
+			err := productionOutputCheckpoint(ctx, rp)
 			require.NoError(t, held.release())
-			return ok
+			return err
 		}
 		r := newOutputRig(t, outputRigSpec{fx: oracleFixture, variant: v, checkpointEvents: oracleCheckpoint,
 			stats: newSqliteRuleStatStore(t, nil)})
@@ -904,7 +904,7 @@ func drivePass(t *testing.T, rp *ResolvedEventsProcessor, check func(*publishPas
 		close(p.jobs)
 		p.workers.Wait()
 	}
-	return p.finish()
+	return p.finish() == nil
 }
 
 // heldNow is what the byte budget should count at this moment: every payload prepared, not

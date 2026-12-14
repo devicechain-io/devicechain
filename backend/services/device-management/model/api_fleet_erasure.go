@@ -7,16 +7,24 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const fleetMaintenanceChunk = 10000
+
+// A variable so tests can cross a foreground erasure chunk boundary with two lines.
+var fleetErasureChunk = fleetMaintenanceChunk
+
+// fleetErasureNoteBatch bounds the resolution notes one statement binds. A variable only so a test
+// can cross a batch boundary with a handful of notes.
+var fleetErasureNoteBatch = rdb.MaxLookupKeys
 
 // fleetErasureRepairWindow is how many of one tenant's lines one repair pass reads. A variable only
 // so a test can walk a window through a handful of lines.
@@ -56,25 +64,63 @@ func redactFleetDeviceOnTx(tx *gorm.DB, deviceID uint) error {
 	return redactFleetDeviceLinesOnTx(tx, deviceID, false, nil)
 }
 
+type fleetErasureLine struct {
+	ID        uint
+	Remaining int
+}
+
 // counts, when not nil, receives the rows redacted by table (the repair pass reports them).
 func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts fleetRowCounts) error {
-	for {
-		var lines []FleetOperationLine
-		query := tx.Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
-		if repair {
-			query = query.Where("operation_id IN (?)", fleetMaintenanceProtocol(tx.Model(&FleetOperation{}).Select("id")))
-		}
-		if err := query.Scopes(fleetLineLockOrder).Limit(fleetMaintenanceChunk).Find(&lines).Error; err != nil {
+	query := tx.Model(&FleetOperationLine{}).Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
+	if repair {
+		query = query.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
+	}
+	query = query.Limit(fleetErasureChunk).Session(&gorm.Session{})
+	var lines []fleetErasureLine
+	if err := query.Scopes(fleetLineLockOrder).Find(&lines).Error; err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	// A single UPDATE (including repair) gets counter order from the trigger.
+	// For a full foreground chunk, finish locking this device's lines by ID
+	// under K_dev before taking ANY counter lock. Keep both passes bounded.
+	remaining := len(lines)
+	for !repair && len(lines) == fleetErasureChunk {
+		after := lines[len(lines)-1].ID
+		if err := query.Where("id > ?", after).Scopes(fleetLineLockOrder).Find(&lines).Error; err != nil {
 			return err
 		}
-		if len(lines) == 0 {
-			return nil
+		remaining += len(lines)
+	}
+	// Collected across chunks and locked once, after the last one.
+	seen := map[int64]bool{}
+	var notes []int64
+	var now time.Time
+	for {
+		if len(lines) != remaining || remaining == 0 {
+			// Feed consecutive counter ranges to the trigger. The unique
+			// (operation_id, target_id) index allows one wave per device per
+			// operation. Locked rows cannot disappear, so count in the same
+			// snapshot to catch a planner inserting a line without K_dev.
+			if err := query.Select("id, count(*) OVER () AS remaining").
+				Order("tenant_id, operation_id, id").Find(&lines).Error; err != nil {
+				return err
+			}
+			if len(lines) == 0 && remaining == 0 {
+				return redactFleetResolutionNotesOnTx(tx, notes, now, counts)
+			}
+			if len(lines) == 0 || lines[0].Remaining != remaining {
+				return errors.New("bulk-change lines changed during device erasure")
+			}
 		}
 		ids := make([]uint, len(lines))
 		for i := range lines {
 			ids[i] = lines[i].ID
 		}
-		now, err := fleetMaintenanceNow(tx)
+		var err error
+		now, err = fleetMaintenanceNow(tx)
 		if err != nil {
 			return err
 		}
@@ -92,7 +138,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 			{Name: "id"}, {Name: "tenant_id"}, {Name: "operation_id"}, {Name: "resolution_id"},
 		}}).Where("id IN ? AND redacted_at IS NULL", ids)
 		if repair {
-			update = update.Where("operation_id IN (?)", fleetMaintenanceProtocol(tx.Model(&FleetOperation{}).Select("id")))
+			update = update.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
 		}
 		if err := update.Updates(changes).Error; err != nil {
 			return err
@@ -100,8 +146,6 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		counts.add("lines", int64(len(updated)))
 		// RETURNING captures the resolution reference after any line-lock wait.
 		// Clearing one shared note also removes it from surviving targets' views.
-		seen := map[int64]bool{}
-		var notes []int64
 		events := make([]FleetOperationEvent, len(updated))
 		for i, current := range updated {
 			if current.ResolutionId.Valid && !seen[current.ResolutionId.Int64] {
@@ -111,30 +155,49 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 			events[i] = FleetOperationEvent{TenantId: current.TenantId, OperationId: current.OperationId,
 				LineId: sql.NullInt64{Int64: int64(current.ID), Valid: true}, At: now, Kind: "REDACTED"}
 		}
-		if len(notes) != 0 {
-			var locked []FleetOperationEvent
-			if err := tx.Select("id").Where("id IN ? AND kind = 'RESOLUTION'", notes).
-				Scopes(fleetEventLockOrder).Find(&locked).Error; err != nil {
-				return err
-			}
-			res := tx.Model(&FleetOperationEvent{}).Where("id IN ? AND kind = 'RESOLUTION'", notes).
-				Updates(map[string]any{"note": "", "note_redacted_at": now})
-			if res.Error != nil {
-				return res.Error
-			}
-			counts.add("events", res.RowsAffected)
-		}
 		if len(events) != 0 {
 			if err := tx.CreateInBatches(&events, 500).Error; err != nil {
 				return err
 			}
 		}
-		// A delete must erase every line atomically. Repair commits one bounded
-		// chunk; remaining lines are eligible again on the next maintenance pass.
 		if repair {
-			return nil
+			return redactFleetResolutionNotesOnTx(tx, notes, now, counts)
 		}
+		remaining -= len(ids)
+		lines = lines[:0]
 	}
+}
+
+// redactFleetResolutionNotesOnTx clears the shared resolution notes once, after the last chunk.
+//
+// 🔴 ONE ORDERED LOCK PASS PER TRANSACTION, NOT ONE PER CHUNK. A resolution note is shared by
+// every line it resolved, so two erasures over disjoint lines meet on the same event rows. Each
+// pass is ordered by event ID, but chunks follow operation order, so locking per chunk would take
+// a later chunk's lower IDs after an earlier chunk's higher ones while an erasure whose lines fit
+// one chunk takes them in ID order: a cycle (40P01). Locking them all here, after every line and
+// counter lock, keeps the order lines, counters, events that retention uses too.
+//
+// The notes are bound in batches of fleetErasureNoteBatch because a device can hold more distinct
+// retained resolutions than one statement can bind (Postgres allows 65,535 parameters). The IDs
+// are sorted first and the batches taken in ascending order, so the pass as a whole still locks
+// in event-ID order, the same order a single statement would have used.
+func redactFleetResolutionNotesOnTx(tx *gorm.DB, notes []int64, now time.Time, counts fleetRowCounts) error {
+	notes = slices.Clone(notes)
+	slices.Sort(notes)
+	for batch := range slices.Chunk(notes, fleetErasureNoteBatch) {
+		var locked []FleetOperationEvent
+		if err := tx.Select("id").Where("id IN ? AND kind = 'RESOLUTION'", batch).
+			Scopes(fleetEventLockOrder).Find(&locked).Error; err != nil {
+			return err
+		}
+		res := tx.Model(&FleetOperationEvent{}).Where("id IN ? AND kind = 'RESOLUTION'", batch).
+			Updates(map[string]any{"note": "", "note_redacted_at": now})
+		if res.Error != nil {
+			return res.Error
+		}
+		counts.add("events", res.RowsAffected)
+	}
+	return nil
 }
 
 func fleetMaintenanceNow(tx *gorm.DB) (time.Time, error) {
@@ -144,10 +207,6 @@ func fleetMaintenanceNow(tx *gorm.DB) (time.Time, error) {
 	var now time.Time
 	err := tx.Raw("SELECT clock_timestamp()").Scan(&now).Error
 	return now, err
-}
-
-func fleetMaintenanceProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("driver_protocol >= ? AND driver_protocol <= ?", 1, ledger.SupportedDriverProtocol)
 }
 
 // RepairFleetErasure covers deletes by previous-minor pods. The correlated
@@ -185,7 +244,7 @@ func (api *Api) RepairFleetErasure(ctx context.Context) error {
 	lines := q("FleetOperationLine")
 	devices := db.Model(&Device{}).Select("1").Where(q("Device") + ".id = " + lines + ".target_id").
 		Where(q("Device") + ".tenant_id = " + lines + ".tenant_id")
-	ops := fleetMaintenanceProtocol(db.Model(&FleetOperation{}).Select("1")).
+	ops := fleetDrivableScope(db.Model(&FleetOperation{}).Select("1")).
 		Where(q("FleetOperation") + ".id = " + lines + ".operation_id").Where(q("FleetOperation") + ".tenant_id = " + lines + ".tenant_id")
 	window := db.Where("target_id > ?", after)
 	next := int64(0) // the cursor after a finished window: the window's last device, or the start again

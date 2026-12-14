@@ -4,8 +4,10 @@
 package lpwan
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -64,6 +66,39 @@ func TestATTSAckNackSentAndFailedMapOnlyToWhatTheyProve(t *testing.T) {
 	require.JSONEq(t, `{"reason":"DOWNLINK_FAILED"}`, *e.Payload)
 	require.Zero(t, r.pend.size())
 	require.Equal(t, 1, r.m.get(AckFailed))
+}
+
+func TestDefinitiveUnsentSurvivesPublishFailureAndSweep(t *testing.T) {
+	ctx := context.Background()
+	r := newAckRig(t)
+	p := r.seedTTS(t)
+	store := newDBPending(t)
+	require.NoError(t, store.Add(ctx, p))
+	r.f.pending = store
+	r.now = p.DeadlineAt.Add(time.Second)
+	rep := ttsFailed(0, "pkg/networkserver", "confirmed_multicast_downlink")
+	r.resp.fail = errors.New("broker down")
+	require.False(t, r.deliver(t, rep, 1).acked)
+	require.Equal(t, 1, r.m.get(AckResponseFail))
+
+	// Another replica sweeps before the report redelivers.
+	r.resp.fail = nil
+	other := newAckRig(t)
+	other.f.pending = store
+	other.now = r.now.Add(SettleLease + time.Second)
+	other.f.Sweep(ctx)
+	require.Len(t, other.resp.envs, 1)
+	got := other.resp.envs[0]
+	require.False(t, got.Success)
+	require.Equal(t, cmddownlink.ReachUnsent, got.Reach)
+	require.Equal(t, p.CommandToken, got.CommandToken)
+	require.Equal(t, p.DispatchNonce, got.DispatchNonce)
+	require.JSONEq(t, `{"reason":"DOWNLINK_FAILED"}`, *got.Payload)
+	require.Zero(t, other.m.get(AckDeadline))
+	require.Equal(t, 1, other.m.get(AckFailed))
+	r.now = other.now
+	require.True(t, r.deliver(t, rep, 2).acked)
+	require.Empty(t, r.resp.envs)
 }
 
 func ttsFailed(attempt int, ns, name string) cmddownlink.DownlinkReport {

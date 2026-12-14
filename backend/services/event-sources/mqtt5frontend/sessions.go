@@ -23,7 +23,9 @@ type observedOwner struct {
 	since    time.Time
 }
 
-// ServeSessionControl confirms the directed subscription before publishing any membership.
+const qos1MemberPrefix = "qos1-"
+
+// ServeSessionControl confirms both subscriptions before publishing any membership.
 //
 // It also hears every broker session kick and ends the sessions each one names, and it ends
 // every session when the listener's connection to the broker drops. A device-management pod
@@ -33,35 +35,114 @@ type observedOwner struct {
 // this listener was not connected to hear it. The listener never answers a broker kick, so the
 // broker responder's reply is still the one the requester reads.
 func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
-	s.member = rand.Text()
-	if s.cfg.Instance != "" {
-		kicks, err := messaging.SubscribeSynced(s.nc, messaging.SessionKickSubject(s.cfg.Instance), s.observeBrokerKick)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.brokerKicksDenied(); err != nil {
-			_ = kicks.Unsubscribe()
-			return nil, err
-		}
-		s.mu.Lock()
-		s.brokerKicks = kicks
-		s.mu.Unlock()
-		s.watchBrokerConnection()
+	member := rand.Text()
+	if s.qos1 != nil {
+		member = qos1MemberPrefix + member
 	}
-	return messaging.SubscribeSynced(s.nc, messaging.MQTT5ControlSubject(s.cfg.Instance, s.member), s.answerSessionControl)
+	control := messaging.MQTT5ControlSubject(s.cfg.Instance, member)
+	if s.cfg.Instance == "" {
+		s.member = member
+		return messaging.SubscribeSynced(s.nc, control, s.answerSessionControl)
+	}
+	if s.controlDenied.Load() {
+		return nil, nats.ErrPermissionViolation
+	}
+	kick := messaging.SessionKickSubject(s.cfg.Instance)
+	reconnects := s.nc.Stats().Reconnects
+	denied := s.watchControlPermissions(kick, control)
+	kicks, err := messaging.SubscribeSynced(s.nc, kick, s.observeBrokerKick)
+	if err != nil {
+		return nil, err
+	}
+	directed, err := messaging.SubscribeSynced(s.nc, control, s.answerSessionControl)
+	if err == nil {
+		err = s.confirmControlPermissions(reconnects, denied)
+	}
+	if err != nil {
+		_ = kicks.Unsubscribe()
+		if directed != nil {
+			_ = directed.Unsubscribe()
+		}
+		return nil, err
+	}
+	s.mu.Lock()
+	s.member = member
+	s.brokerKicks = kicks
+	s.controlDenials = denied
+	s.controlConfirmed.Store(reconnects)
+	s.mu.Unlock()
+	s.watchBrokerConnection()
+	return directed, nil
 }
 
-// brokerKicksDenied reports a broker refusal of the session-kick subscription. The broker answers
-// the round trip that confirms a subscription even when it refuses it, and reports the refusal
-// on the side, as the connection's last error; a reconnect resubscribes and is refused again.
-// Serving without the subscription would admit sessions an old device-management pod's
-// revocation cannot end, so the listener neither starts nor renews its serving lease.
-func (s *Server) brokerKicksDenied() error {
-	err := s.nc.LastError()
-	if errors.Is(err, nats.ErrPermissionViolation) &&
-		strings.Contains(err.Error(), `"`+messaging.SessionKickSubject(s.cfg.Instance)+`"`) {
-		return fmt.Errorf("the listener's broker login may not hear session kicks: %w", err)
+// nats.go reports subscription violations with a nil subscription. Match the
+// quoted subject in the SUB error, excluding publish errors and other replicas.
+func (s *Server) watchControlPermissions(kick, control string) <-chan error {
+	denied := make(chan error, 1)
+	previous := s.nc.ErrorHandler()
+	s.nc.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrPermissionViolation) &&
+			(strings.Contains(err.Error(), `Subscription to "`+kick+`"`) ||
+				strings.Contains(err.Error(), `Subscription to "`+control+`"`)) &&
+			s.controlDenied.CompareAndSwap(false, true) {
+			s.dropServingLease()
+			denied <- err
+		}
+		if previous != nil {
+			previous(nc, sub, err)
+		}
+	})
+	return denied
+}
+
+// In nats.go v1.56.0 the reader runs processTransientError before processPong:
+// it sets nc.err and queues the callback, but asyncCBDispatcher may still be
+// busy even after another flush. Only doReconnect clears nc.err. Thus a clean
+// connection across both SUBs proves no denial was queued. ANY error (even one
+// overwriting a denial) requires waiting for the latch or failing closed.
+func (s *Server) confirmControlPermissions(reconnects uint64, denied <-chan error) error {
+	if err := s.nc.LastError(); err != nil {
+		select {
+		case denial := <-denied:
+			return fmt.Errorf("MQTT 5 session control denied: %w", denial)
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		case <-time.After(messaging.SubscribeConfirmTimeout):
+			return fmt.Errorf("cannot confirm MQTT 5 session control permissions: %w", err)
+		}
 	}
+	if !s.nc.IsConnected() || s.nc.Stats().Reconnects != reconnects {
+		return nats.ErrDisconnected
+	}
+	if s.controlDenied.Load() {
+		return nats.ErrPermissionViolation
+	}
+	return nil
+}
+
+// reconfirmControlPermissions confirms both control grants again after every reconnect, before
+// a renewal may restore the serving lease. nats.go resends both SUBs when it reconnects, and a
+// broker that now refuses one answers with an -ERR whose callback is queued asynchronously:
+// the lease, dropped on the disconnect, must not come back (and admit devices) while that
+// denial is still in the queue. A device-management pod that predates the Preview revokes
+// through the broker kick alone, so a session admitted in that window could outlive its
+// revocation. The flush is the same round trip the startup SUBs end with: the broker answers
+// the resent SUBs before the PONG, so after it either nc.err holds the refusal or none came.
+func (s *Server) reconfirmControlPermissions() error {
+	reconnects := s.nc.Stats().Reconnects
+	if s.controlConfirmed.Load() == reconnects {
+		return nil
+	}
+	if err := s.nc.FlushTimeout(messaging.SubscribeConfirmTimeout); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	denied := s.controlDenials
+	s.mu.Unlock()
+	if err := s.confirmControlPermissions(reconnects, denied); err != nil {
+		return err
+	}
+	s.controlConfirmed.Store(reconnects)
 	return nil
 }
 
@@ -101,6 +182,7 @@ func (s *Server) watchBrokerConnection() {
 func (s *Server) dropServingLease() {
 	s.mu.Lock()
 	s.leaseUntil.Store(nil)
+	s.qos1FleetUntil.Store(nil)
 	if s.leaseTimer != nil {
 		s.leaseTimer.Stop()
 	}
@@ -111,9 +193,43 @@ func (s *Server) dropServingLease() {
 	}
 }
 
+// refreshQoS1Fleet runs after taking or renewing the common serving lease.
+// v1.15 registers an unversioned membership before becoming eligible and uses
+// the same owner CAS. A standby cannot become eligible while this lease holds.
+// Keep QoS 1 off until all the old memberships have aged out of the broker.
+func (s *Server) refreshQoS1Fleet(ctx context.Context, until time.Time) {
+	stream := messaging.KvStreamName(messaging.LockBucketName(s.cfg.Instance))
+	prefix := messaging.MQTT5MemberSubject(s.cfg.Instance, "")
+	info, err := s.js.StreamInfo(stream, nats.Context(ctx), &nats.StreamInfoRequest{SubjectsFilter: prefix + "*"})
+	if err != nil || messaging.CheckMQTT5ControlStore(info) != nil ||
+		info.State.Subjects[messaging.MQTT5MemberSubject(s.cfg.Instance, s.member)] == 0 {
+		s.qos1FleetUntil.Store(nil)
+		return
+	}
+	for subject := range info.State.Subjects {
+		member, ok := strings.CutPrefix(subject, prefix)
+		if !ok || !strings.HasPrefix(member, qos1MemberPrefix) {
+			s.qos1FleetUntil.Store(nil)
+			return
+		}
+	}
+	s.qos1FleetUntil.Store(&until)
+}
+
+func (s *Server) qos1FleetReady() bool {
+	until := s.qos1FleetUntil.Load()
+	return until != nil && time.Now().Before(*until) && s.serving()
+}
+
 func (s *Server) renewMembership(ctx context.Context) error {
+	if s.controlDenied.Load() {
+		return nats.ErrPermissionViolation
+	}
 	if s.member == "" {
 		return errors.New("MQTT 5 session control has not started")
+	}
+	if err := s.reconfirmControlPermissions(); err != nil {
+		return err
 	}
 	stream := messaging.KvStreamName(messaging.LockBucketName(s.cfg.Instance))
 	info, err := s.js.StreamInfo(stream, nats.Context(ctx))
@@ -147,11 +263,17 @@ func (s *Server) renewMembership(ctx context.Context) error {
 			}
 		}
 	}
+	if s.controlDenied.Load() {
+		return nats.ErrPermissionViolation
+	}
 	if _, err := s.js.Publish(subject, []byte(s.member), nats.Context(ctx),
 		nats.ExpectStream(stream), nats.ExpectLastSequencePerSubject(revision)); err != nil {
 		return err
 	}
 	s.owner = observedOwner{}
+	if s.controlDenied.Load() {
+		return nats.ErrPermissionViolation
+	}
 	_, err = s.js.Publish(messaging.MQTT5MemberSubject(s.cfg.Instance, s.member), []byte("1"),
 		nats.Context(ctx), nats.ExpectStream(stream))
 	return err
@@ -259,11 +381,22 @@ func (s *Server) publishPresence(c *conn, ended time.Time) {
 	}
 }
 
-func (s *Server) setServingLease(until time.Time) {
+func (s *Server) setServingLease(until time.Time) error {
 	s.mu.Lock()
+	// Serialize installation with dropServingLease, including a renewal whose
+	// broker write succeeded before the denial but whose reply arrived later.
+	if s.controlDenied.Load() {
+		s.mu.Unlock()
+		return nats.ErrPermissionViolation
+	}
+	// A reconnect during the renewal resends both SUBs, which have not been confirmed.
+	if s.controlDenials != nil && s.nc.Stats().Reconnects != s.controlConfirmed.Load() {
+		s.mu.Unlock()
+		return nats.ErrDisconnected
+	}
 	if s.closed || !time.Now().Before(until) {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	var expired []*conn
 	if previous := s.leaseUntil.Load(); previous != nil && !time.Now().Before(*previous) {
@@ -278,6 +411,7 @@ func (s *Server) setServingLease(until time.Time) {
 	for _, socket := range expired {
 		socket.close()
 	}
+	return nil
 }
 
 func (s *Server) expireServingLease(until *time.Time) {

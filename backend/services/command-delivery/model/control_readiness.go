@@ -1,0 +1,149 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"gorm.io/gorm"
+)
+
+func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
+	guard := controljournal.GuardContract{
+		Schema: controljournal.CommandDelivery, Table: "commands",
+		Trigger: "dc_enforce_dispatch_control", Function: "dc_require_dispatch_control",
+		Source: dispatchCoverageSource, TriggerType: 23, DispatchStamps: true,
+	}
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
+		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			for _, path := range []struct {
+				stage    controljournal.Stage
+				baseline string
+			}{
+				{controljournal.StageCommandEnqueue, controljournal.BaselineCommitted},
+				{controljournal.StageCampaignFiring, string(ElementDispatched)},
+				{controljournal.StageCommandDispatch, controljournal.BaselineCommitted},
+			} {
+				found, err := controljournal.ObservedPath(tx, tenant, now, path.stage, "", path.baseline)
+				if err != nil {
+					return err
+				}
+				if found {
+					out.Paths = append(out.Paths, string(path.stage))
+				}
+			}
+			incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil {
+				return err
+			}
+			key := dispatchEpoch(tenant, placement, incarnation)
+			var floor commandControlFloor
+			err = floorAt(tx.Where("tenant_id = ?", tenant), key).Take(&floor).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			out.Floor = controljournal.FloorVersion(control.ClaimFloor{
+				Tenant: floor.TenantId, Group: placement.Group, Placement: floor.PlacementEpoch,
+				Incarnation: floor.SourceEpoch, Presence: floor.Presence, Generation: floor.Generation,
+				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
+			})
+			out.FloorCurrent = readinessFloorCurrent(floor, now)
+			out.VerdictsCurrent, err = readinessVerdicts(tx, key, floor, now)
+			return err
+		})
+	if err == nil && api.RDB.EvidencePlacementOf(ctx) != placement {
+		err = controljournal.ErrStoreUnavailable
+	}
+	return out, err
+}
+
+func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
+	// Both stamps come from other clocks (the floor worker's pod and DM's store), so
+	// they may sit up to ReadinessClockSkew ahead of this store's statement time.
+	ahead := now.Add(controljournal.ReadinessClockSkew)
+	return floor.SyncedAt != nil && !floor.SyncedAt.After(ahead) &&
+		now.Sub(*floor.SyncedAt) < dispatchFloorFreshness && !floor.ObservedAt.After(ahead) &&
+		now.Sub(floor.ObservedAt) < dispatchFloorFreshness
+}
+
+var errReadinessVerdict = errors.New("missing or stale command verdict")
+
+func readinessVerdicts(tx *gorm.DB, key dispatchTenantEpoch, floor commandControlFloor, now time.Time) (bool, error) {
+	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+	// Membership can change without advancing the tenant floor. As in dispatch,
+	// all points on a device must agree, even across command batches.
+	type coverage struct {
+		version control.DeviceCoverageVersion
+		hash    string
+	}
+	devices := make(map[string]coverage)
+	var commands []Command
+	err := tx.Select("id", "token", "created_at", "device_token", "name", "status", "dispatch_nonce",
+		"origin_class", "control_kind", "control_writer", "batch_id").
+		Where("tenant_id = ? AND status IN ?", key.tenant, active).
+		FindInBatches(&commands, 128, func(_ *gorm.DB, _ int) error {
+			ids := make([]uint, 0, len(commands))
+			for _, cmd := range commands {
+				ids = append(ids, cmd.ID)
+			}
+			var rows []commandControlVerdict
+			if err := floorAt(tx.Where("tenant_id = ? AND command_id IN ?", key.tenant, ids), key).Find(&rows).Error; err != nil {
+				return err
+			}
+			verdicts := make(map[uint]commandControlVerdict, len(rows))
+			for _, verdict := range rows {
+				verdicts[verdict.CommandId] = verdict
+			}
+			for _, cmd := range commands {
+				v := verdicts[cmd.ID]
+				if !currentReadinessVerdict(v, &cmd, floor, now) {
+					return errReadinessVerdict
+				}
+				stamp := coverage{*v.Decision.DeviceCoverage, v.Decision.CoverageEpoch}
+				if prior, ok := devices[cmd.DeviceToken]; ok && prior != stamp {
+					return errReadinessVerdict
+				}
+				devices[cmd.DeviceToken] = stamp
+			}
+			return nil
+		}).Error
+	if errors.Is(err, errReadinessVerdict) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func currentReadinessVerdict(v commandControlVerdict, cmd *Command, floor commandControlFloor, now time.Time) bool {
+	if floor.TenantId == "" || v.TenantId != floor.TenantId || v.PlacementEpoch != floor.PlacementEpoch ||
+		v.Incarnation != floor.Incarnation || v.Status != cmd.Status || v.DispatchNonce != cmd.DispatchNonce ||
+		!v.matchesEffect(cmd) || !v.matchesFloor(floor) || !v.RefreshAfter.After(now) {
+		return false
+	}
+	// A refresh schedule cannot extend the decision's own lifetime or
+	// certify a payload copied from an earlier floor. PostgreSQL stores
+	// the read timestamp at microsecond precision.
+	return currentControlDecision(v.Decision, v.ReadAt, floor, now)
+}
+
+func currentControlDecision(d control.Decision, readAt time.Time, floor commandControlFloor, now time.Time) bool {
+	if d.ObservedAt == nil || d.ObservedAt.UnixMicro() != readAt.UnixMicro() ||
+		d.ObservedAt.After(now.Add(controljournal.ReadinessClockSkew)) || now.Sub(*d.ObservedAt) >= dispatchVerdictFreshness ||
+		d.ValidUntil == nil || !d.ValidUntil.After(now) || !d.ValidUntil.After(*d.ObservedAt) ||
+		d.Generation == nil || *d.Generation != floor.Generation ||
+		d.FloorCoverageEpoch == nil || *d.FloorCoverageEpoch != floor.CoverageEpoch ||
+		d.DeviceCoverage == nil || d.DeviceCoverage.Device == 0 || d.DeviceCoverage.Generation < 0 || d.CoverageEpoch == "" {
+		return false
+	}
+	switch d.Result {
+	case control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse:
+		return true
+	default:
+		return false
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/httpsink"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/usagereceipt"
 	"github.com/devicechain-io/dc-microservice/webhooksig"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/devicechain-io/dc-outbound-connectors/model"
@@ -64,6 +65,9 @@ type Executor struct {
 	send func(ctx context.Context, t connectorspec.Target, payload []byte, idempotencyKey string) error
 	// defaultTimeout bounds a send whose action specified no timeout.
 	defaultTimeout time.Duration
+	// receipts captures a usage receipt for each dispatch a sender attempted, best effort and
+	// off the send path (usagereceipt.Batcher). nil captures nothing.
+	receipts *usagereceipt.Batcher
 }
 
 // NewExecutor builds the executor over a secret resolver, the connector store (for publish
@@ -84,6 +88,26 @@ func NewExecutor(resolver *SecretResolver, connectors *model.Api, guard *egress.
 		defaultTimeout: defaultTimeout,
 		send:           publish.NewSender(guard).Send,
 	}
+}
+
+// WithReceipts hands the executor the process's usage-receipt batcher and returns it. Admitting
+// a receipt never blocks or fails a send; see usagereceipt.Batcher.
+func (e *Executor) WithReceipts(r *usagereceipt.Batcher) *Executor {
+	e.receipts = r
+	return e
+}
+
+// admitReceipt records the usage receipt of a dispatch whose send has returned err. It runs
+// AFTER the send, so it can never delay one, and only for a send that was ATTEMPTED: a delivered
+// dispatch, or one the destination failed (a redelivery of it is the same receipt). A dispatch
+// refused locally before anything left this service — the egress boundary, a refused credential
+// or signing key, a target no client can be built for — was never sent and is not counted.
+func (e *Executor) admitReceipt(req *connectorwire.ConnectorDispatchRequest, err error) {
+	if err != nil && (errors.Is(err, egress.ErrBlocked) || errors.Is(err, httpsink.ErrAuthRefused) ||
+		errors.Is(err, httpsink.ErrSigningRefused) || errors.Is(err, publish.ErrPublishConfig)) {
+		return
+	}
+	e.receipts.Admit(req.Tenant, req.IdempotencyKey)
 }
 
 // Execute performs the dispatch and classifies the result. The request has already passed
@@ -204,6 +228,7 @@ func (e *Executor) executeHTTPCall(ctx context.Context, req *connectorwire.Conne
 		IdempotencyKey: req.IdempotencyKey,
 		Signing:        signing,
 	})
+	e.admitReceipt(req, err)
 	if err != nil {
 		// A destination the egress boundary refused is TERMINAL, and separating it here is the whole
 		// point of the sentinel. Left in the transient branch it would be retried to the redelivery
@@ -272,14 +297,12 @@ func (e *Executor) effectiveSendTimeout(authoredMs int) time.Duration {
 	return time.Duration(effMs) * time.Millisecond
 }
 
-// sendContext bounds one outbound send: its timeout, further capped to end sendMargin before the
+// sendContext bounds resolution or delivery by its timeout, capped to end sendMargin before the
 // message's AckDeadline when ctx carries one (messaging.AckDeadlineFrom). A send still running when
 // the broker redelivers its message is a send a second worker is about to make again; ending it
 // with room to spare turns that duplicate into an ordinary retry.
 //
-// It caps only the send. The dead-letter writes the consumer makes after a failed send run on the
-// caller's context, which carries the AckDeadline as a value and no deadline, so a letter is never
-// cut short by the send's budget.
+// Dead-letter writes keep the caller's context so they can finish after this budget expires.
 func sendContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(timeout)
 	if ackDeadline, ok := messaging.AckDeadlineFrom(ctx); ok {
@@ -305,10 +328,15 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 			err: fmt.Errorf("publish is not executable: no connector store configured")}
 	}
 
+	// The version and credential reads share the single resolve budget reserved
+	// by rateWaitDeadline, even when the version query waits for a connection.
+	resolveCtx, cancelResolve := sendContext(ctx, secretResolveTimeout)
+	defer cancelResolve()
+
 	// Resolve the ConnectorRef to its latest published version (tenant-confined via ctx). A
 	// since-deleted connector or a draft-only (never-published) one is terminal — a redelivery cannot
 	// make it resolvable/published; the author must fix the rule or publish the connector.
-	version, err := e.connectors.LatestPublishedConnector(ctx, p.ConnectorRef)
+	version, err := e.connectors.LatestPublishedConnector(resolveCtx, p.ConnectorRef)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return execOutcome{outcome: outcomeInvalid, retryable: false,
@@ -328,9 +356,7 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 	// store error is retryable (never proceed on an unknown credential state). The handle is keyed by
 	// the parent connector's immutable id (rename-safe), matching the write path.
 	var secret string
-	resolveCtx, cancelResolve := context.WithTimeout(ctx, secretResolveTimeout)
-	resolved, err := e.secrets.Resolve(resolveCtx, req.Tenant, model.ConnectorSecretName(version.ConnectorID))
-	cancelResolve()
+	resolved, err := e.connectors.ResolveConnectorSecret(resolveCtx, version)
 	switch {
 	case errors.Is(err, secrets.ErrSecretNotFound):
 		secret = "" // anonymous connector — no credential configured
@@ -364,7 +390,9 @@ func (e *Executor) executePublish(ctx context.Context, req *connectorwire.Connec
 	// The idempotency key is FORWARDED where the protocol carries metadata (a Kafka header, an
 	// SNS/SQS attribute) so a downstream consumer can deduplicate on it; nothing here deduplicates.
 	// At-least-once redelivery is otherwise the contract.
-	if err := e.send(sendCtx, target, []byte(req.Payload), req.IdempotencyKey); err != nil {
+	err = e.send(sendCtx, target, []byte(req.Payload), req.IdempotencyKey)
+	e.admitReceipt(req, err)
+	if err != nil {
 		// A destination the egress guard refused is TERMINAL, and it is checked FIRST: the address
 		// will not become public on redelivery, and an operator reading the letter needs "blocked",
 		// not "invalid" or "dead".

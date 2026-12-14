@@ -27,6 +27,5 @@
   "linkSsoStepUpMfaExplain": "Geben Sie Ihr Passwort und einen Code aus Ihrer Authentifizierungs-App ein, um ein Konto zu verknüpfen.",
   "linkSsoPasswordLabel": "Passwort",
   "linkSsoMfaCodeLabel": "Authentifizierungscode",
-  "linkSsoErrorStepUpFailed": "Das Passwort oder der Code ist nicht korrekt.",
-  "linkSsoErrorUpgradeInProgress": "Der Dienst wird gerade aktualisiert. Versuchen Sie die Verknüpfung gleich noch einmal."
+  "linkSsoErrorStepUpFailed": "Das Passwort oder der Code ist nicht korrekt."
 }

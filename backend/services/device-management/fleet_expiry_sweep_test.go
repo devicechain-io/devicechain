@@ -126,7 +126,7 @@ func TestFleetExpiryTaskCallsRealExpiryRepeatedly(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "expiry")
 	seed := func(token string) uint {
 		op := &model.FleetOperation{Token: token, Kind: "config.set", Name: token,
-			Dispatch: model.FleetDispatchReady, DriverProtocol: 1,
+			Dispatch: model.FleetDispatchReady, DriverProtocol: 1, TargetKind: "DEVICE_LIST",
 			ExpiresAt: sql.NullTime{Time: time.Now().Add(-time.Minute), Valid: true}}
 		require.NoError(t, db.WithContext(ctx).Create(op).Error)
 		// Like the real create path, provide the runtime row where expiry publishes its control request.

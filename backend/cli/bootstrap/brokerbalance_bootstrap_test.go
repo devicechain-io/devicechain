@@ -36,7 +36,7 @@ func TestBootstrapEvensOutBrokerLeadershipOnceTheInstanceIsReady(t *testing.T) {
 func TestABootstrapRebalanceFailureWarnsAndNeverFailsTheBootstrap(t *testing.T) {
 	withRebalanceClient(t, func(string) (*kubernetes.Clientset, error) { return nil, nil })
 	called := false
-	withRebalance(t, func(context.Context, *State, *kubernetes.Clientset) (string, error) {
+	withRebalance(t, func(context.Context, *State, kubernetes.Interface) (string, error) {
 		called = true
 		return "", errors.New("connecting to the broker: refused")
 	})
@@ -61,7 +61,7 @@ func TestABootstrapRebalanceFailureWarnsAndNeverFailsTheBootstrap(t *testing.T) 
 // No kube client is a warning too, and the rebalance is not attempted without one.
 func TestABootstrapRebalanceWithNoClusterWarns(t *testing.T) {
 	withRebalanceClient(t, func(string) (*kubernetes.Clientset, error) { return nil, errors.New("no kubeconfig") })
-	withRebalance(t, func(context.Context, *State, *kubernetes.Clientset) (string, error) {
+	withRebalance(t, func(context.Context, *State, kubernetes.Interface) (string, error) {
 		t.Fatal("rebalance attempted without a client")
 		return "", nil
 	})
@@ -78,7 +78,7 @@ func TestADryRunBootstrapDoesNotRebalance(t *testing.T) {
 		t.Fatal("a dry run built a client")
 		return nil, nil
 	})
-	withRebalance(t, func(context.Context, *State, *kubernetes.Clientset) (string, error) {
+	withRebalance(t, func(context.Context, *State, kubernetes.Interface) (string, error) {
 		t.Fatal("a dry run rebalanced")
 		return "", nil
 	})

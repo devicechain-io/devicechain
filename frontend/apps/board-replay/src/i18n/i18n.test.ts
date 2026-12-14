@@ -75,7 +75,7 @@ describe('chrome catalogs', () => {
 
   it('puts the fixed phrase first in the label, with the date and the run after it', () => {
     expect(files['./locales/en/chrome.json'].default.replayLabel).toBe(
-      'Replay of a recorded run · {{date}} · {{runId}}',
+      'Replay of a simulated run recorded on DeviceChain · {{date}} · {{runId}}',
     );
   });
 });
@@ -99,8 +99,8 @@ describe('the "live" scanner', () => {
 describe('plural forms', () => {
   it('count the machines in the singular where the language has one', async () => {
     await setReplayLocale('en');
-    expect(i18n.t('provenanceMachines', { count: 1 })).toBe('1 simulated machine, its own DeviceChain device.');
-    expect(i18n.t('provenanceMachines', { count: 19 })).toBe('19 simulated machines, each its own DeviceChain device.');
+    expect(i18n.t('provenanceMachines', { count: 1 })).toBe('1 simulated machine, reporting as its own device.');
+    expect(i18n.t('provenanceMachines', { count: 19 })).toBe('19 simulated machines, each reporting as its own device.');
     await setReplayLocale('es');
     expect(i18n.t('provenanceMachines', { count: 1 })).toContain('1 máquina simulada');
     await setReplayLocale('zh-CN');

@@ -51,6 +51,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -367,7 +368,7 @@ func rejectDuplicateKeys(doc []byte) error {
 				valueDone(stack)
 				continue
 			}
-			k := strings.ToLower(tok.(string))
+			k := foldKey(tok.(string))
 			if top.keys[k] {
 				return fmt.Errorf("duplicate key %q", tok)
 			}
@@ -400,4 +401,17 @@ func isNil(v any) bool {
 		return rv.IsNil()
 	}
 	return false
+}
+
+// foldKey maps a JSON object key to one representative of its Unicode simple case-folding
+// class, the matching encoding/json applies to field names: strings.ToLower alone leaves
+// U+017F (long s) and U+212A (Kelvin sign) apart from the s and k they fold to.
+func foldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, s)
 }

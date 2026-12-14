@@ -102,6 +102,18 @@ func TestGenerateAcceptsADockerManifestList(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestGenerateStillAcceptsAnIndexWithoutMediaType(t *testing.T) {
+	in := generateInput(t)
+	area := "event-management"
+	idx := encode(t, map[string]any{
+		"schemaVersion": 2,
+		"manifests":     json.RawMessage(indexEntriesJSON(t, koIndex(area))),
+	})
+	in.Images[area] = AreaImage{Reference: testRegistry + "/" + area + "@" + rolloutfence.ReplayManifestSHA256(idx), Index: idx}
+	_, err := Generate(in)
+	require.NoError(t, err)
+}
+
 func indexEntriesJSON(t *testing.T, entries []testEntry) []byte {
 	var doc struct {
 		Manifests json.RawMessage `json:"manifests"`

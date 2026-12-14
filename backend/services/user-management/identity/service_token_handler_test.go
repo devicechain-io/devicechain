@@ -14,7 +14,25 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 )
+
+func TestServiceMintRefusesDelegatedAlarmAckGrantsInObserveMode(t *testing.T) {
+	const secret = "shared-service-secret"
+	h := ServiceTokenHandler(func() string { return secret }, func(string, []string) (auth.IssuedToken, error) {
+		t.Error("the service mint signed a console-only grant")
+		return auth.IssuedToken{}, nil
+	}, nil, ServiceTokenCeilingObserve)
+	for _, grant := range []auth.Authority{auth.AlarmDelegatedAckPropose, auth.AlarmDelegatedAckReview} {
+		body, err := json.Marshal(auth.ServiceTokenRequest{Subject: "device-management", Authorities: []string{string(grant)}})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, auth.ServiceTokenPath, bytes.NewReader(body))
+		req.Header.Set(auth.ServiceSecretHeader, secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+}
 
 func TestServiceTokenHandlerEnforcesCeilingBeforeSigning(t *testing.T) {
 	const secret = "shared-service-secret"
@@ -27,6 +45,8 @@ func TestServiceTokenHandlerEnforcesCeilingBeforeSigning(t *testing.T) {
 		wantSigning int
 	}{
 		{"event-management", auth.CommandWrite, "event-management", auth.CeilingOver, http.StatusForbidden, 0},
+		{"event-management", auth.UsageRead, "event-management", auth.CeilingWithin, http.StatusOK, 1},
+		{"event-processing", auth.UsageRead, "event-processing", auth.CeilingOver, http.StatusForbidden, 0},
 		{"event-management", auth.AuthorityAll, "event-management", auth.CeilingWildcard, http.StatusForbidden, 0},
 		{"unknown-service", auth.DeviceRead, auth.UnknownCallerLabel, auth.CeilingUnknownCaller, http.StatusForbidden, 0},
 		{"event-processing", auth.CommandWrite, "event-processing", auth.CeilingWithin, http.StatusOK, 1},
@@ -42,10 +62,13 @@ func TestServiceTokenHandlerEnforcesCeilingBeforeSigning(t *testing.T) {
 	for name, observer := range observers {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range cases {
-				t.Run(string(tc.verdict), func(t *testing.T) {
+				t.Run(tc.subject+"/"+string(tc.authority), func(t *testing.T) {
 					signed := 0
-					issue := func(string, []string) (auth.IssuedToken, error) {
+					issue := func(subject string, authorities []string) (auth.IssuedToken, error) {
 						signed++
+						if subject != tc.subject || len(authorities) != 1 || authorities[0] != string(tc.authority) {
+							t.Fatalf("signer got %q %v, want %q [%s]", subject, authorities, tc.subject, tc.authority)
+						}
 						return auth.IssuedToken{Token: "signed", ExpiresAt: time.Now().Add(time.Minute)}, nil
 					}
 					h := ServiceTokenHandler(func() string { return secret }, issue, observer, ServiceTokenCeilingEnforce)

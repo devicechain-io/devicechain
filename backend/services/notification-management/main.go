@@ -302,18 +302,13 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				}
 			}
 
-			// Escalation scheduler (N.D): re-notify open alarms that stay unacknowledged and
-			// uncleared past their policy's escalation window, up to a bounded number of tiers. A
-			// negative interval disables escalation (alarms then page only on event transitions).
-			if Configuration.EscalationSweepSeconds >= 0 {
-				EscalationScheduler = processor.NewEscalationScheduler(Microservice, Api, Notifier,
-					Configuration.EscalationSweepInterval(), Configuration.DefaultMaxEscalations,
-					core.NewNoOpLifecycleCallbacks())
-				if err := EscalationScheduler.Initialize(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
+			// Escalation scheduler (N.D): re-notifies open alarms that stay unacknowledged and
+			// uncleared past their policy's escalation window, up to a bounded number of tiers.
+			// It is built unconditionally: a negative interval turns escalation off, but the same
+			// scheduler releases held notifications and sends pending clears, which must still go.
+			EscalationScheduler = processor.NewEscalationScheduler(Microservice, Api, Notifier,
+				Configuration, core.NewNoOpLifecycleCallbacks())
+			return EscalationScheduler.Initialize(ctx)
 		},
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{

@@ -172,7 +172,8 @@ func TestAnUpgradeKeepsTheLwm2mIdentitiesWithoutReadingASecretFromTheRelease(t *
 	if anywhere(previous, psk) {
 		t.Fatal("the release values hold the key")
 	}
-	if data, ok := lwm2mSecret(t, typed); !ok || string(data["DC_LWM2M_PSK_1"]) != psk {
+	key := lwm2mPSKEnv(first.Lwm2mIdentities[0])
+	if data, ok := lwm2mSecret(t, typed); !ok || string(data[key]) != psk {
 		t.Fatalf("the Secret was not written: %v", data)
 	}
 
@@ -198,10 +199,10 @@ func TestAnUpgradeKeepsTheLwm2mIdentitiesWithoutReadingASecretFromTheRelease(t *
 	if stamp2 != stamp1 {
 		t.Fatal("an upgrade that was given no file changed the pods' stamp, which would roll them for nothing")
 	}
-	if data, _ := lwm2mSecret(t, typed); string(data["DC_LWM2M_PSK_1"]) != psk {
+	if data, _ := lwm2mSecret(t, typed); string(data[key]) != psk {
 		t.Fatalf("an upgrade disturbed the key Secret: %v", data)
 	}
-	if !releaseHoldsLwm2mIdentities(fresh) || !anywhere(fresh, "DC_LWM2M_PSK_1") || !anywhere(fresh, "dci-dctest-lwm2m-identities") {
+	if !releaseHoldsLwm2mIdentities(fresh) || !anywhere(fresh, key) || !anywhere(fresh, "dci-dctest-lwm2m-identities") {
 		t.Fatalf("an upgrade dropped the identities: %v", fresh["functionalAreas"])
 	}
 	if anywhere(fresh, psk) {
@@ -216,6 +217,108 @@ func TestAnUpgradeKeepsTheLwm2mIdentitiesWithoutReadingASecretFromTheRelease(t *
 			t.Fatal("the upgraded manifest holds the key")
 		}
 	}
+}
+
+func TestLwm2mNumberedKeySurvivesUntilRollout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	status := rolloutDone
+	status.Replicas++ // Helm succeeded, but one old replica can still restart.
+	dep := rolledDeployment("dci-dctest", lwm2mAreaName, 2, status)
+	typed := versionedCluster(dep)
+	old := distinctPSK("old")
+	const numbered = "DC_LWM2M_PSK_1"
+	if _, err := syncLw(ctx, typed, lwm2mState(nil), map[string]string{numbered: old}, false); err != nil {
+		t.Fatal(err)
+	}
+	st := lwm2mState(lwm2mIDs(distinctPSK("other")))
+	st.Evolving = true
+	st.Lwm2mIdentities[0].Tenant = "other"
+	post, err := settleLwm2mIdentities(ctx, typed, st, nil, nil, helmValues(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if post.run == nil {
+		t.Fatal("missing cleanup for the old numbered key")
+	}
+	if err := post.run(ctx); err == nil {
+		t.Error("pruning must be deferred while the old replica is running")
+	}
+	if data, _ := lwm2mSecret(t, typed); string(data[numbered]) != old {
+		t.Fatal("the old pod lost its numbered key")
+	}
+	dep.Status = rolloutDone
+	if _, err := typed.AppsV1().Deployments(dep.Namespace).UpdateStatus(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := post.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := lwm2mSecret(t, typed)
+	id := st.Lwm2mIdentities[0]
+	if len(data) != 1 || string(data[lwm2mPSKEnv(id)]) != id.PSK {
+		t.Fatal("the completed rollout must keep only the new key")
+	}
+}
+
+func TestLwm2mReorderPreservesOldIdentityBindingsUntilRollout(t *testing.T) {
+	t.Parallel()
+	a := Lwm2mIdentity{Identity: "alpha", Tenant: "acme", ExternalID: "sensor", PSK: distinctPSK("a")}
+	b := Lwm2mIdentity{Identity: "beta", Tenant: "other", ExternalID: "sensor", PSK: distinctPSK("b")}
+	typed := versionedCluster()
+	ctx := t.Context()
+	first := lwm2mState([]Lwm2mIdentity{a, b})
+	previous := helmValues(first)
+	if _, err := settleLwm2mIdentities(ctx, typed, first, nil, nil, previous); err != nil {
+		t.Fatal(err)
+	}
+
+	// Follow each generation's config -> environment -> Secret, independently
+	// of the naming convention used by the writer.
+	check := func(vals map[string]any, want []Lwm2mIdentity) {
+		t.Helper()
+		area := vals["functionalAreas"].(map[string]any)[lwm2mAreaName].(map[string]any)
+		security := area["config"].(map[string]any)["security"].(map[string]any)
+		ids := security["identities"].([]any)
+		keys := map[string]string{}
+		for _, entry := range area["extraEnv"].([]any) {
+			env := entry.(map[string]any)
+			ref := env["valueFrom"].(map[string]any)["secretKeyRef"].(map[string]any)
+			if ref["name"] != lwm2mIdentitiesSecretName(first.Instance) {
+				t.Fatalf("wrong Secret reference: %v", ref)
+			}
+			keys[env["name"].(string)] = ref["key"].(string)
+		}
+		data, ok := lwm2mSecret(t, typed)
+		if !ok || len(ids) != len(want) {
+			t.Fatal("missing identities or Secret")
+		}
+		for i, expected := range want {
+			id := ids[i].(map[string]any)
+			key := keys[id["pskEnv"].(string)]
+			if id["identity"] != expected.Identity || id["tenant"] != expected.Tenant || string(data[key]) != expected.PSK {
+				t.Errorf("wrong binding for %s/%s via %q", expected.Tenant, expected.Identity, key)
+			}
+		}
+	}
+	check(previous, first.Lwm2mIdentities)
+
+	next := lwm2mState([]Lwm2mIdentity{b, a})
+	next.Evolving = true
+	fresh, _, err := releaseValues(ctx, chartForTest(t), next, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := settleLwm2mIdentities(ctx, typed, next, previous, nil, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := fmt.Errorf("helm upgrade failed")
+	if err := finishOwnedSecrets(ctx, next, failed, []postReleaseStep{post}, func(m string) { t.Error(m) }); err != failed {
+		t.Fatalf("expected release failure, got %v", err)
+	}
+	check(previous, first.Lwm2mIdentities)
+	check(fresh, next.Lwm2mIdentities)
 }
 
 // A rotation replaces the dcctl-written Secret in place, moves the stamp (so the pods roll), and
@@ -245,8 +348,9 @@ func TestAFileGivenAgainRotatesTheLwm2mSecretAndReplacesTheCarriedIdentities(t *
 	// What releaseValues does for a run that decides the identities.
 	carryReleaseValues(fresh, withoutLwm2mIdentities(previous))
 
-	if data, _ := lwm2mSecret(t, typed); string(data["DC_LWM2M_PSK_1"]) != newPSK {
-		t.Fatalf("the Secret still holds the old key: %v", data)
+	data, _ := lwm2mSecret(t, typed)
+	if string(data[lwm2mPSKEnv(ids[0])]) != newPSK || string(data[lwm2mPSKEnv(first.Lwm2mIdentities[0])]) != oldPSK {
+		t.Fatal("the Secret must resolve both identities before the release succeeds")
 	}
 	if stamp1 == stamp2 {
 		t.Fatal("a rotation did not change the stamp, so the pods would not roll")
@@ -286,7 +390,7 @@ func TestWithdrawingTheLwm2mIdentitiesRemovesTheSecretAndTheCarriedLeaves(t *tes
 	if _, ok := lwm2mSecret(t, typed); !ok {
 		t.Fatal("the Secret was removed BEFORE the release")
 	}
-	if err := finishOwnedSecrets(context.Background(), nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
+	if err := finishOwnedSecrets(context.Background(), &State{}, nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lwm2mSecret(t, typed); ok {
@@ -295,7 +399,7 @@ func TestWithdrawingTheLwm2mIdentitiesRemovesTheSecretAndTheCarriedLeaves(t *tes
 	if stamp2 != "" {
 		t.Fatalf("a stamp is set for a Secret that is gone: %q", stamp2)
 	}
-	if releaseHoldsLwm2mIdentities(fresh) || anywhere(fresh, "DC_LWM2M_PSK_1") || anywhere(fresh, "credentialsChecksum") {
+	if releaseHoldsLwm2mIdentities(fresh) || anywhere(fresh, lwm2mPSKEnv(first.Lwm2mIdentities[0])) || anywhere(fresh, "credentialsChecksum") {
 		t.Fatalf("the withdrawn identities were carried back: %v", fresh["functionalAreas"])
 	}
 }

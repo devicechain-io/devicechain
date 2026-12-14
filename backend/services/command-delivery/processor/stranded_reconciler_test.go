@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 // lwm2mSource is what an LwM2M device is ACTUALLY projected with: lwm2m-ingest holds a
@@ -25,6 +26,49 @@ import (
 // VALUE NOTHING EMITS — the same fiction that made the Sparkplug deny list unreachable in
 // production while its tests stayed green. See sparkplugSource for that story.
 const lwm2mSource = "lwm2m"
+
+func TestStrandedNeverRearmsAcknowledgedPull(t *testing.T) {
+	api := realApi(t)
+	ctx := gateTenantCtx()
+	queueFor(t, api, "cmd-pull", "pull")
+	queueFor(t, api, "cmd-push", "push")
+	pulled, err := api.PullCommands(ctx, "pull", 1)
+	require.NoError(t, err)
+	require.Len(t, pulled, 1)
+	ok, err := api.AcknowledgeDelivery(ctx, "cmd-pull", "pull")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, claimed, err := api.MarkSentByToken(ctx, "cmd-push")
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	before := loadByToken(t, api, ctx, "cmd-pull")
+	require.True(t, before.DeliveredTime.Valid)
+	require.Equal(t, model.EvidenceDeviceAck, before.DeliveryEvidence.String)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Command{}).
+		Where("token IN ?", []string{"cmd-pull", "cmd-push"}).
+		Update("sent_time", time.Now().Add(-2*StrandedSentGrace)).Error)
+
+	// The pull overlay preserves the source of the device's last event.
+	reader := &scriptedReader{states: map[string]presence.State{
+		"pull": asserted(false, lwm2mSource),
+		"push": asserted(false, lwm2mSource),
+	}}
+	proc := &CommandDeliveryProcessor{Api: api, Presence: presence.WithPullChannels(reader,
+		pullSet{pull: map[string]bool{"pull": true}})}
+	require.NoError(t, proc.reconcileStrandedPage(context.Background()))
+	require.Equal(t, model.CommandParked.String(), gateStatusOf(t, api, "cmd-push"))
+	after := loadByToken(t, api, ctx, "cmd-pull")
+	if after.Status != model.CommandSent.String() {
+		t.Errorf("acknowledged pull became %s, want SENT", after.Status)
+	}
+	require.Equal(t, pulled[0].Command.DispatchNonce, after.DispatchNonce)
+	require.Equal(t, before.DeliveredTime, after.DeliveredTime)
+	require.Equal(t, before.DeliveryEvidence, after.DeliveryEvidence)
+	again, err := api.PullCommands(ctx, "pull", 1)
+	require.NoError(t, err)
+	require.Empty(t, again, "the device received its acknowledged command again")
+}
 
 // strandedCmd builds a command in the shape the scan returns them: SENT, aged, and
 // carrying the dispatch nonce its claim stamped.

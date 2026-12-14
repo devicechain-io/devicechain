@@ -67,11 +67,12 @@ const (
 	SettlementAmbiguous         Settlement = "AMBIGUOUS"
 	SettlementResolvedConfirmed Settlement = "RESOLVED_CONFIRMED"
 	SettlementResolvedFailed    Settlement = "RESOLVED_FAILED"
+	SettlementServerApplied     Settlement = "SERVER_APPLIED"
 )
 
 func (v Settlement) Valid() bool {
 	switch v {
-	case SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed:
+	case SettlementConfirmed, SettlementFailed, SettlementSuperseded, SettlementAmbiguous, SettlementResolvedConfirmed, SettlementResolvedFailed, SettlementServerApplied:
 		return true
 	default:
 		return false
@@ -95,6 +96,7 @@ var legalLineStates = map[lineState]bool{
 	{PostingPosted, SettlementAmbiguous}:         true,
 	{PostingPosted, SettlementResolvedConfirmed}: true,
 	{PostingPosted, SettlementResolvedFailed}:    true,
+	{PostingPosted, SettlementServerApplied}:     true,
 }
 
 // LegalLineState accepts only listed pairs; settlement is possible only on POSTED.
@@ -102,11 +104,14 @@ func LegalLineState(posting Posting, settlement *Settlement) bool {
 	if settlement == nil {
 		return legalLineStates[lineState{posting, ""}]
 	}
-	if !settlement.Valid() {
+	if !posting.CanSettle() || !settlement.Valid() {
 		return false
 	}
 	return legalLineStates[lineState{posting, *settlement}]
 }
+
+// CanSettle excludes terminal refusals even when device evidence arrives later.
+func (v Posting) CanSettle() bool { return v == PostingPosted }
 
 var postingTransitions = map[[2]Posting]bool{
 	{PostingPlanned, PostingPosted}:    true,
@@ -123,6 +128,7 @@ var settlementTransitions = map[[2]Settlement]bool{
 	{"", SettlementFailed}:                             true,
 	{"", SettlementSuperseded}:                         true,
 	{"", SettlementAmbiguous}:                          true,
+	{"", SettlementServerApplied}:                      true,
 	{SettlementAmbiguous, SettlementConfirmed}:         true,
 	{SettlementAmbiguous, SettlementFailed}:            true,
 	{SettlementAmbiguous, SettlementSuperseded}:        true,

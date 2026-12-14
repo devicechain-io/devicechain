@@ -27,6 +27,5 @@
   "linkSsoStepUpMfaExplain": "Enter your password and a code from your authenticator app to link an account.",
   "linkSsoPasswordLabel": "Password",
   "linkSsoMfaCodeLabel": "Authenticator code",
-  "linkSsoErrorStepUpFailed": "The password or code is not correct.",
-  "linkSsoErrorUpgradeInProgress": "The service is being upgraded. Try linking again in a moment."
+  "linkSsoErrorStepUpFailed": "The password or code is not correct."
 }

@@ -9,16 +9,53 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 )
+
+// A timeout can arrive after confirmation, even after a later batch cancellation.
+// None of the three release writes still owns that dispatch.
+func TestConfirmedDispatchSurvivesStaleRelease(t *testing.T) {
+	for _, scenario := range []string{"retry", "exhaustion", "cancelled batch"} {
+		t.Run(scenario, func(t *testing.T) {
+			api := newBatchTestApi(t)
+			ctx := core.WithTenant(context.Background(), "A")
+			batch := seedBatchWithCommands(t, api, ctx, "batch", map[string]string{"pump": CommandQueued.String()})
+			cmd := commandRow(t, api, ctx, "cmd-pump")
+			nonce, ok, err := api.MarkSent(ctx, cmd.ID)
+			require.NoError(t, err)
+			require.True(t, ok)
+			confirmed, ok, err := api.ConfirmDispatch(ctx, cmd.Token, nonce)
+			require.NoError(t, err)
+			require.True(t, ok)
+			switch scenario {
+			case "exhaustion":
+				api.MaxDispatchFailures = 1
+			case "cancelled batch":
+				_, err = api.CancelCommandBatch(ctx, batch)
+				require.NoError(t, err)
+			}
+
+			landed, moved, err := api.ReleaseClaim(ctx, cmd.ID, nonce)
+			require.NoError(t, err)
+			require.False(t, moved, "stale release moved the confirmed command to %s", landed)
+			row := loadOrFail(t, api, ctx, cmd.ID)
+			require.Equal(t, CommandSent.String(), row.Status)
+			require.Equal(t, confirmed, row.DispatchNonce.String)
+			require.Zero(t, row.DispatchFailures)
+		})
+	}
+}
 
 // reclaim puts a released row back into SENT the way a dispatcher does, so a test can walk
 // a command up to the bound through the real writes rather than by editing columns.
-func reclaim(t *testing.T, api *Api, ctx context.Context, id uint) {
+func reclaim(t *testing.T, api *Api, ctx context.Context, id uint) string {
 	t.Helper()
-	if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+	nonce, claimed, err := api.MarkSent(ctx, id)
+	if err != nil || !claimed {
 		t.Fatalf("re-claiming %d must land (claimed=%v err=%v); a released command has to be "+
 			"claimable again or there is no retry to bound", id, claimed, err)
 	}
+	return nonce
 }
 
 // TestAnUnsetBoundIsThePlatformDefaultAndNotZero is the gate on the inversion that would be
@@ -32,12 +69,12 @@ func reclaim(t *testing.T, api *Api, ctx context.Context, id uint) {
 func TestAnUnsetBoundIsThePlatformDefaultAndNotZero(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
-	id := seedWithStatus(t, api, ctx, "unconfigured", CommandSent)
+	id, nonce := sentWithNonce(t, api, ctx, "unconfigured")
 
 	if api.MaxDispatchFailures != 0 {
 		t.Fatal("premise lost: this test needs an Api with no configured bound")
 	}
-	landed, released, err := api.ReleaseClaim(ctx, id)
+	landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 	if err != nil || !released {
 		t.Fatalf("release: landed=%q released=%v err=%v", landed, released, err)
 	}
@@ -61,10 +98,10 @@ func TestTheFailureCountIsStoredAndDrivesTheBound(t *testing.T) {
 	api := newTestApi(t)
 	api.MaxDispatchFailures = 3
 	ctx := core.WithTenant(context.Background(), "A")
-	id := seedWithStatus(t, api, ctx, "counted", CommandSent)
+	id, nonce := sentWithNonce(t, api, ctx, "counted")
 
 	for failure := 1; failure <= 2; failure++ {
-		landed, released, err := api.ReleaseClaim(ctx, id)
+		landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 		if err != nil || !released {
 			t.Fatalf("failure %d: release must land (released=%v err=%v)", failure, released, err)
 		}
@@ -77,10 +114,10 @@ func TestTheFailureCountIsStoredAndDrivesTheBound(t *testing.T) {
 				"logged, because the bound is tested against the column",
 				failure, got.DispatchFailures)
 		}
-		reclaim(t, api, ctx, id)
+		nonce = reclaim(t, api, ctx, id)
 	}
 
-	landed, released, err := api.ReleaseClaim(ctx, id)
+	landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 	if err != nil || !released {
 		t.Fatalf("the exhausting release must land (released=%v err=%v)", released, err)
 	}
@@ -104,10 +141,10 @@ func TestAHigherBoundKeepsRetryingPastTheLowerOne(t *testing.T) {
 	api := newTestApi(t)
 	api.MaxDispatchFailures = 6
 	ctx := core.WithTenant(context.Background(), "A")
-	id := seedWithStatus(t, api, ctx, "patient", CommandSent)
+	id, nonce := sentWithNonce(t, api, ctx, "patient")
 
 	for failure := 1; failure <= 5; failure++ {
-		landed, released, err := api.ReleaseClaim(ctx, id)
+		landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 		if err != nil || !released {
 			t.Fatalf("failure %d: release must land (released=%v err=%v)", failure, released, err)
 		}
@@ -115,9 +152,9 @@ func TestAHigherBoundKeepsRetryingPastTheLowerOne(t *testing.T) {
 			t.Fatalf("failure %d landed on %q with a bound of 6; a bound an operator raised must "+
 				"actually be the number in force", failure, landed)
 		}
-		reclaim(t, api, ctx, id)
+		nonce = reclaim(t, api, ctx, id)
 	}
-	if landed, _, err := api.ReleaseClaim(ctx, id); err != nil || landed != CommandFailed {
+	if landed, _, err := api.ReleaseClaim(ctx, id, nonce); err != nil || landed != CommandFailed {
 		t.Fatalf("the sixth failure landed on %q (err=%v), want FAILED", landed, err)
 	}
 }
@@ -151,7 +188,7 @@ func TestACancelledBatchStillWinsOverTheDispatchBound(t *testing.T) {
 		t.Fatalf("stage the failure count: %v", err)
 	}
 
-	landed, released, err := api.ReleaseClaim(ctx, claimed.ID)
+	landed, released, err := api.ReleaseClaim(ctx, claimed.ID, claimed.DispatchNonce.String)
 	if err != nil || !released {
 		t.Fatalf("release: landed=%q released=%v err=%v", landed, released, err)
 	}
@@ -208,9 +245,12 @@ func TestReleasingATerminalRowNeitherCountsNorFails(t *testing.T) {
 	api := newTestApi(t)
 	api.MaxDispatchFailures = 3
 	ctx := core.WithTenant(context.Background(), "A")
-	id := seedWithStatus(t, api, ctx, "answered", CommandSuccessful)
+	id, nonce := sentWithNonce(t, api, ctx, "answered")
+	if err := forceStatus(api, ctx, id, CommandSuccessful); err != nil {
+		t.Fatal(err)
+	}
 
-	landed, released, err := api.ReleaseClaim(ctx, id)
+	landed, released, err := api.ReleaseClaim(ctx, id, nonce)
 	if err != nil {
 		t.Fatalf("release on a terminal row errored: %v", err)
 	}
@@ -243,8 +283,8 @@ func TestTheExhaustedTerminalIsDistinguishableFromATimeout(t *testing.T) {
 	// A bound of 1 is refused by config validation and is used here deliberately: it makes
 	// the exhausting release the FIRST one, so this test states one behaviour rather than
 	// re-walking the loop the count test already owns.
-	exhausted := seedWithStatus(t, api, ctx, "never-sent", CommandSent)
-	if landed, _, err := api.ReleaseClaim(ctx, exhausted); err != nil || landed != CommandFailed {
+	exhausted, nonce := sentWithNonce(t, api, ctx, "never-sent")
+	if landed, _, err := api.ReleaseClaim(ctx, exhausted, nonce); err != nil || landed != CommandFailed {
 		t.Fatalf("staging the exhausted row: landed=%q err=%v", landed, err)
 	}
 

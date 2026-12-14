@@ -211,7 +211,7 @@ namespace DeviceChain.Sitepulse.Visuals
         /// </summary>
         public Func<DateTimeOffset> Clock;
 
-        /// <summary>A replayed card says "replayed" in its status tag. An offline render switches it off: the footage is disclosed in its description and captions, never on the frame.</summary>
+        /// <summary>A replayed card says "replay" in its status tag. An offline render switches it off: the footage is disclosed in its description and captions, never on the frame.</summary>
         public bool ReplayTag = true;
 
         /// <summary>
@@ -485,9 +485,10 @@ namespace DeviceChain.Sitepulse.Visuals
             t.edgeRect = Image(card, "Edge", Vector2.zero, new Vector2(4f, 100f), Accent);
             t.edge = t.edgeRect.GetComponent<Image>();
             t.title = Label(card, "Title", Vector2.zero, new Vector2(CardW - 40f, 24f), 20, FontStyle.Bold, Accent);
-            t.title.text = t.reading.DeviceId;
+            // the name a viewer follows ("Truck 6"), and under it the device id the console lists, so a card can be found there
+            t.title.text = MachineNames.Of(t.reading.DeviceId);
             t.kind = Label(card, "Kind", Vector2.zero, new Vector2(CardW - 24f, 18f), 14, FontStyle.Normal, Muted);
-            t.kind.text = t.kindLabel;
+            t.kind.text = t.reading.DeviceId;
             t.tag = Label(card, "Tag", Vector2.zero, new Vector2(120f, 18f), 13, FontStyle.Normal, Muted);
             t.tag.alignment = TextAnchor.UpperRight;
             var dot = new GameObject("Status", typeof(RectTransform)).AddComponent<RawImage>();
@@ -628,7 +629,7 @@ namespace DeviceChain.Sitepulse.Visuals
             {
                 if (f.geofence.points != null)
                     foreach (var p in f.geofence.points) fence.Add(new Vector3(p.x, p.y, p.z));
-                label = "Geofence  " + name;
+                label = name + " boundary";
             }
             return fence;
         }
@@ -725,6 +726,18 @@ namespace DeviceChain.Sitepulse.Visuals
         static IReadOnlyList<string> KeysOf(Target t) =>
             MachineModel.KeysFor(t.rig == null ? EquipmentKind.Plant : t.rig.Kind == MachineKind.Hauler ? EquipmentKind.Hauler : t.rig.Kind == MachineKind.Loader ? EquipmentKind.Loader : EquipmentKind.Dozer);
 
+        /// <summary>Whether the target's profile reports a key: a dozer's card has no payload row, since a dozer reports none.</summary>
+        static bool Reports(Target t, string key)
+        {
+            foreach (var k in KeysOf(t))
+                if (k == key) return true;
+            return false;
+        }
+
+        /// <summary>The platform's severity (MAJOR) as a card prints it (Major); an unfamiliar one is printed as sent.</summary>
+        static string SeverityWords(string severity) =>
+            severity.Length > 1 && severity.ToUpperInvariant() == severity ? severity.Substring(0, 1) + severity.Substring(1).ToLowerInvariant() : severity;
+
         static Color InkOf(RowTone tone) => tone == RowTone.Dim ? Dim : tone == RowTone.Ink ? Ink : tone == RowTone.Warn ? Warn : Grey;
 
         /// <summary>Write a reading into its card: the rows it shows, its alarm and its status. What each
@@ -755,8 +768,8 @@ namespace DeviceChain.Sitepulse.Visuals
                     Draw("Speed", CardPresenter.Row(observed, r.SpeedKmh.HasValue ? r.SpeedKmh.Value.ToString("0") + " km/h" : null,
                         r.SpeedStamp?.OccurredAt, now, live, false, FreshnessRule.LocationFreshWithin));
                 else if (planned == CardPresenter.CommandToken)
-                    Draw(CommandKeys.Label(r.Command), CardPresenter.CommandRow(observed, r.CommandStatus.Value.Label, r.CommandStatus.Value.IsTerminal, r.CommandStamp?.ObservedAt, now, live));
-                else Metric(planned, warn: alarmKeyRow != null && planned == first);
+                    Draw(CommandKeys.Label(r.Command), CardPresenter.CommandRow(observed, CommandKeys.StateWords(r.CommandStatus.Value), r.CommandStatus.Value.IsTerminal, r.CommandStamp?.ObservedAt, now, live));
+                else if (plant || Reports(t, planned)) Metric(planned, warn: alarmKeyRow != null && planned == first);
             }
 
             if (plant) stopped = r.TryGetFlag(MeasurementKeys.PlantRunning, out bool running) && !running;
@@ -770,7 +783,7 @@ namespace DeviceChain.Sitepulse.Visuals
             if (alarm)
             {
                 var a0 = r.FirstAlarm;
-                Set(t.alarmText, (string.IsNullOrEmpty(a0.Severity) ? "ALARM" : a0.Severity) + "  " + AlarmKeys.Label(a0.Key));
+                Set(t.alarmText, AlarmKeys.Label(a0.Key) + (string.IsNullOrEmpty(a0.Severity) ? "" : "  ·  " + SeverityWords(a0.Severity)));
             }
 
             var sv = CardPresenter.Status(r.Provenance, r.NewestOccurredAt, now, live, alarm, stopped, ReplayTag);

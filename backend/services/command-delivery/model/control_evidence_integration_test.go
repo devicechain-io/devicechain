@@ -11,8 +11,11 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,13 +103,32 @@ func TestDispatchFloorReplayAndPurgeOnPostgres(t *testing.T) {
 }
 
 func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *testing.T) {
+	testDispatchReverdictReceipts(t, "dccmdreverdict", false)
+}
+
+func TestDispatchReverdictDetectsMissingWinningReceiptOnPostgres(t *testing.T) {
+	testDispatchReverdictReceipts(t, "dccmdreverdictmissing", true)
+}
+
+func testDispatchReverdictReceipts(t *testing.T, database string, dropDrainReceipt bool) {
+	t.Helper()
 	// The floor worker scans the whole database. Give the two replicas their own
 	// database so the fixture reader only has to answer for the tenant it serves.
-	first := newPostgresApiOn(t, "dccmdreverdict")
-	second := &Api{RDB: first.RDB}
+	first := newPostgresApiOn(t, database)
+	second := NewApi(first.RDB)
 	ctx := as(core.WithTenant(context.Background(), "s4-dispatch-floor"), personClaims())
 	for _, api := range []*Api{first, second} {
 		api.PullChannels = pullResolver{pull: map[string]bool{"pull-device": true}}
+	}
+	receiptQuery := func(effect string) *gorm.DB {
+		return first.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch, effect)
+	}
+	waitForReceipt := func(effect string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var count int64
+			return receiptQuery(effect).Model(&controljournal.Row{}).Count(&count).Error == nil && count == 1
+		}, 5*time.Second, 5*time.Millisecond, "waiting for receipt %s", effect)
 	}
 	run := func(label string) map[string]string {
 		req := func(route, device string) *Command {
@@ -154,22 +176,53 @@ func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *tes
 			first.syncDispatchEvidence(context.Background(), 0, &cursor)
 			cursor = 0
 			second.syncDispatchEvidence(context.Background(), 0, &cursor)
+			waitForReceipt(sweep.Token + "/" + claim)
+		}
+		candidates, err := first.DrainableCommands(ctx, drain.DeviceToken, 1)
+		require.NoError(t, err)
+		require.Len(t, candidates, 1)
+		var awaitConfirm, releaseAfterDrain func()
+		if label == "shadow" && !dropDrainReceipt {
+			awaitConfirm, releaseAfterDrain = forceDispatchReceiptOverlap(t,
+				first.ControlJournal.EvidenceDB(ctx), second.ControlJournal.EvidenceDB(ctx))
 		}
 		confirmed, won, err := second.ConfirmDispatch(ctx, sweep.Token, claim)
 		require.NoError(t, err)
 		require.True(t, won)
+		if awaitConfirm != nil {
+			awaitConfirm()
+		}
+		journal := first.ControlJournal
+		if label == "shadow" && dropDrainReceipt {
+			// Keep capture and the winning update in place. A closed journal refuses
+			// this one receipt at Try without changing the returned nonce.
+			first.ControlJournal = controljournal.New(nil, first.RDB, controljournal.StageCommandDispatch, nil)
+			require.NoError(t, first.ControlJournal.Close(t.Context()))
+		}
+		drained, won, err := first.MarkSentByToken(ctx, candidates[0].Token)
+		first.ControlJournal = journal
+		require.NoError(t, err)
+		require.True(t, won)
+		require.NotEmpty(t, drained)
+		if releaseAfterDrain != nil {
+			releaseAfterDrain()
+		}
+		require.Equal(t, sql.NullString{String: drained, Valid: true}, loadOrFail(t, first, ctx, drain.ID).DispatchNonce)
+		if label == "shadow" {
+			waitForReceipt(sweep.Token + "/" + confirmed)
+		}
 		nudged, won, err := second.MarkSent(WithDispatchRoute(ctx, "nudge"), nudge.ID)
 		require.NoError(t, err)
 		require.True(t, won)
-		candidates, err := first.DrainableCommands(ctx, drain.DeviceToken, 1)
-		require.NoError(t, err)
-		require.Len(t, candidates, 1)
-		drained, won, err := first.MarkSentByToken(ctx, candidates[0].Token)
-		require.NoError(t, err)
-		require.True(t, won)
+		if label == "shadow" {
+			waitForReceipt(nudge.Token + "/" + nudged)
+		}
 		pulled, err := first.PullCommands(ctx, pull.DeviceToken, 1)
 		require.NoError(t, err)
 		require.Len(t, pulled, 1)
+		if label == "shadow" {
+			waitForReceipt(pull.Token + "/" + pulled[0].Command.DispatchNonce.String)
+		}
 		ageSent(t, first, ctx, pull.Token, time.Hour)
 		reclaimed, err := second.PullCommands(ctx, pull.DeviceToken, 1)
 		require.NoError(t, err)
@@ -190,8 +243,12 @@ func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *tes
 	}
 	for route, effect := range want {
 		var receipt controljournal.Row
-		require.NoError(t, first.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch, effect).
-			Take(&receipt).Error)
+		err := receiptQuery(effect).Take(&receipt).Error
+		if dropDrainReceipt && route == "MARK_SENT_BY_TOKEN" {
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound, "receipt for %s (%s)", route, effect)
+			continue
+		}
+		require.NoError(t, err, "receipt for %s (%s)", route, effect)
 		require.Equal(t, route, receipt.BaselineReason)
 		require.Contains(t, []control.Outcome{control.OutcomeWouldRefuse, control.OutcomeWouldDefer}, receipt.Decision.Result)
 		require.Equal(t, control.ActionContinue, receipt.Action)
@@ -199,6 +256,62 @@ func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *tes
 			require.Equal(t, control.ReasonFloorUninitialized, receipt.Decision.Reason)
 		}
 	}
+}
+
+func forceDispatchReceiptOverlap(t *testing.T, first, second *gorm.DB) (awaitConfirm, releaseAfterDrain func()) {
+	t.Helper()
+	require.NotNil(t, first)
+	require.NotNil(t, second)
+	pool, err := first.DB()
+	require.NoError(t, err)
+	confirmLocked, resumeConfirm, drainTriedTwice := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	parked := sync.OnceFunc(func() { close(confirmLocked) })
+	release := sync.OnceFunc(func() { close(resumeConfirm) })
+	t.Cleanup(release)
+	require.NoError(t, second.Callback().Create().Before("gorm:create").Register("test:park_confirmation", func(tx *gorm.DB) {
+		rows, ok := tx.Statement.Dest.(*[]controljournal.Row)
+		if !ok || len(*rows) != 1 || (*rows)[0].BaselineReason != "CONFIRM_DISPATCH" {
+			return
+		}
+		// The append already holds the real tenant capacity lock at this point.
+		parked()
+		select {
+		case <-resumeConfirm:
+		case <-tx.Statement.Context.Done():
+		}
+	}))
+	attempts := 0
+	require.NoError(t, first.Callback().Row().After("gorm:row").Register("test:count_drain_lock_queries", func(tx *gorm.DB) {
+		if tx.Error == nil && strings.HasPrefix(tx.Statement.SQL.String(), "SELECT pg_try_advisory_xact_lock(") {
+			attempts++
+			if attempts == 2 {
+				close(drainTriedTwice)
+			}
+		}
+	}))
+	wait := func(ch <-chan struct{}, message string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal(message)
+		}
+	}
+	awaitConfirm = func() {
+		wait(confirmLocked, "confirmation never acquired the tenant capacity lock")
+	}
+	releaseAfterDrain = func() {
+		wait(drainTriedTwice, "drain never tried the tenant capacity lock twice")
+		// The row callback fires before Scan consumes the answer. Wait for the
+		// transaction to return its single connection before releasing the lock.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		conn, err := pool.Conn(ctx)
+		require.NoError(t, err)
+		release()
+		require.NoError(t, conn.Close())
+	}
+	return awaitConfirm, releaseAfterDrain
 }
 
 func TestLockedControlJournalCannotDelayEffectsOnPostgres(t *testing.T) {

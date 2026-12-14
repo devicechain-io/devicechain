@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -47,7 +46,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 		// Check actual lines in the abort hint to avoid repeatedly taking the
 		// exclusive fence for posted aborts before their warning/expiry window.
 		// Eligibility is still re-read under that fence below.
-		err := fleetMaintenanceProtocol(db).Select("id").Where("id > ?", after).
+		err := fleetRetentionProtocol(db).Select("id").Where("id > ?", after).
 			Where("lines_purged_at <= ? OR (lines_purged_at IS NULL AND (pause_reason = ? OR (dispatch = 'ABORTED' AND posted_line_count = 0 AND NOT EXISTS (?)) OR (evidence = 'CLOSED' AND closed_at <= ?) OR (evidence = 'OPEN' AND created_at <= ?)))", now.Add(-fleetTombstoneRetention), fleetRetentionExpired, postedLines, now.Add(-fleetClosedRetention), now.Add(-fleetOpenRetention+fleetRetentionWarning)).
 			Order("id").Limit(100).Find(&ops).Error
 		if err != nil {
@@ -76,7 +75,11 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
-				if !ledger.Drivable(ledger.DriverProtocol(op.DriverProtocol)) {
+				if !fleetOperationMaintainable(&op) {
+					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
+					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
+						return fleetDeleteTombstone(tx, &op, counts)
+					}
 					return nil
 				}
 				var live int64
@@ -252,6 +255,15 @@ func fleetDeleteTombstone(tx *gorm.DB, op *FleetOperation, counts fleetRowCounts
 	res = tx.Delete(op)
 	counts.add("operations", res.RowsAffected)
 	return res.Error
+}
+
+// Besides explicit lists, retention may only delete tombstones of dropped snapshot plans.
+func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
+	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
+}
+
+func fleetDroppedSnapshotPlan(op *FleetOperation) bool {
+	return fleetIsSnapshotPlan(op) && op.Dispatch == FleetDispatchAborted && op.LinesPurgedAt.Valid
 }
 
 // Like the expiry sweep's cursor, this is advisory, process-local state. A new

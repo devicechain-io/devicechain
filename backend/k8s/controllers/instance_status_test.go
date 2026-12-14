@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/controllers"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -52,8 +54,10 @@ func startStatusRig(t *testing.T) *statusRig {
 	}
 	t.Cleanup(func() { _ = env.Stop() })
 
-	if err := dcv1beta1.AddToScheme(scheme.Scheme); err != nil {
-		t.Fatal(err)
+	for _, add := range []func(*runtime.Scheme) error{dcv1beta1.AddToScheme, dcv1.AddToScheme} {
+		if err := add(scheme.Scheme); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
@@ -258,6 +262,37 @@ func TestOperatorIgnoresStatusOnlyUpdates(t *testing.T) {
 	}
 	r.await(t, inst.Name, "certificate publication", func(i *dcv1beta1.Instance) bool {
 		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionTrue, dcv1beta1.ReasonCertificateValid)
+	})
+}
+
+func TestOperatorRefreshesCertificateStatusOnBetaCAExpiryReplacement(t *testing.T) {
+	r := startStatusRig(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	inst := newInstance("ca-expiry-watch", func(i *dcv1beta1.Instance) {
+		i.Annotations = map[string]string{
+			dcv1beta1.AnnotationBrokerCertificateNotAfter: now.Add(365 * 24 * time.Hour).Format(time.RFC3339),
+			dcv1beta1.AnnotationBrokerCANotAfter:          now.Add(730 * 24 * time.Hour).Format(time.RFC3339),
+		}
+	})
+	if err := r.c.Create(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	live := r.await(t, inst.Name, "initial valid certificate status", func(i *dcv1beta1.Instance) bool {
+		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionTrue, dcv1beta1.ReasonCertificateValid)
+	})
+	generation := live.Generation
+	live.Annotations[dcv1beta1.AnnotationBrokerCANotAfter] = now.Add(-time.Hour).Format(time.RFC3339)
+	if err := r.c.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if live.Generation != generation {
+		t.Fatalf("replacing the CA expiry changed generation from %d to %d", generation, live.Generation)
+	}
+	// The next scheduled certificate check is an hour away. The annotation event
+	// through the v1 watch must refresh status within the fixture's 15-second wait.
+	r.await(t, inst.Name, "expired certificate status after the beta annotation update", func(i *dcv1beta1.Instance) bool {
+		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionFalse, dcv1beta1.ReasonCertificateExpired)
 	})
 }
 

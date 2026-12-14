@@ -6,7 +6,7 @@ title: Running the automation area
 
 **Preview.** The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. In this release an intent is observed and reported on, and the area does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
 
-Every count the area serves is a count of the **desired record**: the configuration DeviceChain holds for each device, not what the device has reported. A count of zero means no record differs from the intent. It does not show that any device applied anything.
+Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
 
 `automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 

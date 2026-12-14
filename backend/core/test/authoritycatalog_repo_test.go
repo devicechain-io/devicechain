@@ -57,7 +57,8 @@ func scanWorkspaceAuthorityChecks(t *testing.T) *authorityCatalogScan {
 
 // declaredAuthorities is the vocabulary as core/auth serves it (the grantable authorities,
 // without the super-authority) plus the proposal authorities, which are known but derived,
-// and the authorities reserved to service tokens.
+// the authorities reserved to service tokens, and the staged ones (named and checked, not yet
+// grantable).
 func declaredAuthorities(t *testing.T, constants map[string]string) []string {
 	t.Helper()
 	var out []string
@@ -67,6 +68,7 @@ func declaredAuthorities(t *testing.T, constants map[string]string) []string {
 		}
 	}
 	out = append(out, auth.ReservedServiceAuthorities()...)
+	out = append(out, auth.StagedAuthorities()...)
 	for _, v := range constants {
 		if auth.IsProposalAuthority(v) {
 			out = append(out, v)

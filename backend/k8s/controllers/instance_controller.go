@@ -23,7 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
 // InstanceReconciler reconciles a Instance object.
@@ -80,6 +81,7 @@ func (r *InstanceReconciler) now() time.Time {
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list;watch
 //+kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+//+kubebuilder:rbac:groups="",resources=nodes,verbs=get
 
 // Reconcile observes an Instance and writes its OBSERVED status.
 //
@@ -111,13 +113,13 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	if reader == nil {
 		reader = r.Client
 	}
-	instance := &corev1beta1.Instance{}
+	instance := &dcv1.Instance{}
 	if err := reader.Get(ctx, req.NamespacedName, instance); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	workloads := []client.ListOption{
-		client.InNamespace(corev1beta1.InstanceNamespace(instance.Name)),
+		client.InNamespace(dcv1beta1.InstanceNamespace(instance.Name)),
 		client.MatchingLabels{instanceLabel: instance.Name},
 	}
 	var deployments appsv1.DeploymentList
@@ -133,12 +135,19 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	}
 
 	now := r.now()
-	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items)
+	nodes := newNodePlatforms(ctx, reader)
+	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items, nodes.of)
 	desired := computeStatus(instance, deployments.Items, versions, now)
 	// 🔴 TIME IS AN INPUT NO EVENT ANNOUNCES. A certificate crosses its warning window
 	// and then its expiry with nothing in the cluster changing, so every pass schedules
 	// its own next look (a published expiry is re-read at least hourly).
 	_, recheck := certificateVerdict(instance, now)
+	// Nor does a node announce that it became readable: a pass that could not read a
+	// Pod's node looks again soon, or a platform child stays uncounted until some
+	// unrelated event arrives.
+	if nodes.unread && (recheck == 0 || recheck > nodeRecheck) {
+		recheck = nodeRecheck
+	}
 	result := ctrl.Result{RequeueAfter: recheck}
 	if apiequality.Semantic.DeepEqual(instance.Status, desired) {
 		return result, nil
@@ -163,8 +172,8 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	return result, nil
 }
 
-func snapshotRegressed(areas []corev1beta1.AreaStatus, ds []appsv1.Deployment) bool {
-	prior := make(map[string]*corev1beta1.DeploymentRevision, len(areas))
+func snapshotRegressed(areas []dcv1.AreaStatus, ds []appsv1.Deployment) bool {
+	prior := make(map[string]*dcv1.DeploymentRevision, len(areas))
 	for _, area := range areas {
 		prior[area.Name] = area.Deployment
 	}
@@ -206,9 +215,9 @@ func instanceStatusPredicate() predicate.Predicate {
 		}
 		oldAnnotations, newAnnotations := e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()
 		for _, key := range []string{
-			corev1beta1.AnnotationBrokerCertificateNotAfter,
-			corev1beta1.AnnotationBrokerCANotAfter,
-			corev1beta1.AnnotationAlertRouting,
+			dcv1.AnnotationBrokerCertificateNotAfter,
+			dcv1.AnnotationBrokerCANotAfter,
+			dcv1beta1.AnnotationAlertRouting,
 		} {
 			old, oldOK := oldAnnotations[key]
 			current, currentOK := newAnnotations[key]
@@ -272,7 +281,7 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	mapWorkload := handler.EnqueueRequestsFromMapFunc(workloadToInstance)
 	childPredicate := childWorkloadPredicate(mgr.GetCache())
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1beta1.Instance{}, builder.WithPredicates(instanceStatusPredicate())).
+		For(&dcv1.Instance{}, builder.WithPredicates(instanceStatusPredicate())).
 		// Deployments are a core API and always present, so watching them is safe where
 		// watching an optional CRD is not (above). Only an instance's own functional-area
 		// workloads can enqueue anything.

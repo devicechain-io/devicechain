@@ -4,6 +4,8 @@
 package controljournal
 
 import (
+	"time"
+
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,13 +14,15 @@ import (
 var decisionReasons = map[control.Outcome][]control.Reason{
 	control.OutcomeAdmitted:       {control.ReasonNone},
 	control.OutcomeManualOverHold: {control.ReasonNone},
-	control.OutcomeWouldRefuse:    {control.ReasonControlHold, control.ReasonControlClaim},
+	control.OutcomeWouldRefuse:    {control.ReasonControlHold, control.ReasonControlClaim, control.ReasonPreconditionFailed},
 	control.OutcomeUnknown: {
 		control.ReasonClaimStoreUnavailable, control.ReasonTimeout, control.ReasonUnresolvedScope,
 		control.ReasonUnsupportedProtocol, control.ReasonInvalidEvidence, control.ReasonGenerationRaced, control.ReasonBudgetExhausted,
 		control.ReasonVerdictExpired, control.ReasonWriteBoundaryUnverified, control.ReasonReaderPanic,
 	},
-	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized},
+	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized,
+		control.ReasonObservationMissing, control.ReasonObservationStale, control.ReasonEffectBudgetFull,
+		control.ReasonInterlockInvalid, control.ReasonBudgetUnavailable},
 	control.OutcomeNoEvidence: {control.ReasonNone},
 }
 
@@ -104,12 +108,32 @@ func (m *metrics) action(stage Stage, action control.Action) {
 	}
 }
 
-// Boundary records the observed adapter action before attempting the audit handoff.
-// The effect path keeps its baseline behavior regardless of the adapter result.
+// resolveActionAt is the build gate the boundary consults. Only a test replaces it, to see the
+// effect instant the boundary forwards while the real gate stays closed.
+var resolveActionAt = control.ResolveActionAt
+
+// Boundary handles writers without a decision-time policy observation.
 func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
-	action := control.V112Action(control.ModeShadow, decision)
-	j.RecordBoundaryAction(stage, action)
-	return action
+	row := Row{Stage: stage, Decision: decision}
+	return j.BoundaryFor(&row, control.Activation{}, control.PolicyStamp{})
+}
+
+// BoundaryFor captures the policy and action together before the audit handoff.
+// The raw decision remains unchanged even if its policy stamp is stale.
+func (j *Journal) BoundaryFor(row *Row, active control.Activation, evidence control.PolicyStamp) control.Action {
+	if evidence.Tenant != row.TenantId {
+		evidence = control.PolicyStamp{}
+	}
+	// The effect instant is the capture's; a row not yet stamped is being decided now.
+	at := row.CapturedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	resolved := resolveActionAt(active, evidence, row.Decision, at)
+	row.Mode, row.Action = resolved.Mode, resolved.Action
+	row.capturePolicy(active)
+	j.RecordBoundaryAction(row.Stage, row.Action)
+	return row.Action
 }
 
 // RecordBoundaryAction observes the adapter output independently of the journal sink.

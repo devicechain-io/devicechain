@@ -300,6 +300,78 @@ func hydrateUpgradeState(
 	return st, nil
 }
 
+type upgradeDeclarationInputs struct {
+	imageRegistry string
+	imageVersion  string
+	profile       string
+	extraAreas    []string
+	// settings are the other values the plan read out of the declaration and carries into the
+	// Helm values and the broker plan (the MQTT fail-closed and device-uplink choices, trusted
+	// proxies, the connection ceiling, exposure, size and the like). The four fields above name the
+	// inputs whose change gets a precise message; these are compared as one, so a declaration edited
+	// under the plan is refused rather than recorded as kept while the release applies the earlier
+	// value. Recovery, which the write carries forward from its own fresh read, is not here: a
+	// concurrent edit to it is meant to survive.
+	settings planSettings
+	// shardGroups and annotations are the rest of what the plan read out of the declaration:
+	// the shard groups and the annotations (the values overlay, the development egress allowance,
+	// the front-end choice and the envelope record) that Helm and OpenTofu render from. The
+	// declaration write carries a concurrent edit to them forward, but the release would still
+	// apply what the plan read, so an edit under the plan is refused like the settings above.
+	shardGroups *dcv1beta1.ShardGroupsSpec
+	annotations map[string]string
+}
+
+// planAnnotationKeys are the declaration annotations an upgrade plan is built from.
+var planAnnotationKeys = []string{
+	AnnotationValuesOverlay, AnnotationDevAllowEgress, AnnotationIngressController,
+	AnnotationEnvelopesEnabledAt, AnnotationEnvelopesOffMarks,
+}
+
+// planAnnotationsOf is the subset of a declaration's annotations an upgrade plan read.
+func planAnnotationsOf(annotations map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, k := range planAnnotationKeys {
+		if v, ok := annotations[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// planSettings is the subset of a declaration an upgrade plan is built from and a concurrent edit
+// must not slip under.
+type planSettings struct {
+	HA, Compact, Monitoring, CNPG, GrafanaSSO, TLS, TrustedProxiesExplicit bool
+	Size, Sharding, Host, MQTTExposure, MQTTHost                           string
+	MQTTDeviceUplinks, MQTTFailClosed                                      *bool
+	BrokerMaxConnections                                                   int32
+	TrustedProxies                                                         []string
+	ObjectStore                                                            *dcv1beta1.ObjectStoreSpec
+}
+
+func planSettingsOf(s dcv1beta1.InstanceSpec) planSettings {
+	c := s.DeepCopy()
+	return planSettings{
+		HA: c.HA, Compact: c.Compact, Monitoring: c.Monitoring, CNPG: c.CNPG, GrafanaSSO: c.GrafanaSSO, TLS: c.TLS,
+		TrustedProxiesExplicit: c.TrustedProxiesExplicit,
+		Size:                   c.Size, Sharding: c.Sharding, Host: c.Host, MQTTExposure: c.MQTTExposure, MQTTHost: c.MQTTHost,
+		MQTTDeviceUplinks: c.MQTTDeviceUplinks, MQTTFailClosed: c.MQTTFailClosed,
+		BrokerMaxConnections: c.BrokerMaxConnections, TrustedProxies: c.TrustedProxies, ObjectStore: c.ObjectStore,
+	}
+}
+
+func upgradeInputsFrom(spec dcv1beta1.InstanceSpec) *upgradeDeclarationInputs {
+	return &upgradeDeclarationInputs{
+		imageRegistry: spec.ImageRegistry,
+		imageVersion:  spec.ImageVersion,
+		profile:       spec.Profile,
+		extraAreas:    slices.Clone(spec.ExtraFunctionalAreas),
+		settings:      planSettingsOf(spec),
+		shardGroups:   spec.ShardGroups.DeepCopy(),
+	}
+}
+
 // applyUpgradeDeclaration settles everything an upgrade takes from the declaration,
 // separated from the cluster reads around it so the assembly can be exercised without
 // one — which is what lets a test render the chart from these values and let the
@@ -450,6 +522,9 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 			"cannot deploy: %w", opts.Instance, err)
 	}
 	st.EnabledAreas = areas
+	if err := st.ResolveInstanceImagePins(); err != nil {
+		return err
+	}
 
 	// 🔴 SOURCES FOR AN AREA THAT IS NOT DEPLOYED WOULD BE ACCEPTED AND NEVER USED. A bootstrap
 	// implies the area; an upgrade does not change an instance's shape, so it says which verb does.
@@ -526,6 +601,8 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// different instance — it failed to render at all, several minutes in, with a
 	// schema error naming a value the operator never typed.
 	st.Values["ingressHost"] = ingressHostFor(st)
+	st.upgradeInputs = upgradeInputsFrom(inst.Spec)
+	st.upgradeInputs.annotations = planAnnotationsOf(inst.Annotations)
 	return nil
 }
 

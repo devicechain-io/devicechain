@@ -25,6 +25,24 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
 }
 
+func TestDeferralLeaseMigrationIsReplayable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.NoError(t, db.Exec("CREATE TABLE notification_deferrals (id INTEGER PRIMARY KEY)").Error)
+	require.NoError(t, db.Exec("INSERT INTO notification_deferrals (id) VALUES (1)").Error)
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270302000000" })
+	require.NotEqual(t, -1, i)
+	require.NoError(t, Migrations[i].Migrate(db))
+	require.NoError(t, db.Exec("INSERT INTO notification_deferrals (id) VALUES (2)").Error)
+	require.NoError(t, Migrations[i].Migrate(db))
+	var count int
+	require.NoError(t, db.Raw("SELECT count(*) FROM notification_deferrals WHERE lease_until IS NULL").Row().Scan(&count))
+	require.Equal(t, 2, count)
+}
+
 // The offline Go gate has no PostgreSQL server. Pin the rollout SQL here as well
 // as exercising it in migrationdiff against actual PostgreSQL writers.
 func TestPolicyScopeSyncMigrationSQL(t *testing.T) {

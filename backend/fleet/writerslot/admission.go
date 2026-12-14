@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -27,12 +28,12 @@ const clearSlotSQL = `holder_run_uid = NULL, doubted_from = NULL, uncertain_sinc
 	containment = NULL, containment_observed_at = NULL, quarantine_reason = NULL`
 
 // lifecyclePermits is the part of the admission table that depends on the cluster's lifecycle. A
-// TEARING_DOWN cluster admits only DESTROY (itself refused in this build) and RECOVER; a DESTROYED
+// TEARING_DOWN cluster admits only DESTROY and RECOVER; a DESTROYED
 // one admits nothing. A lifecycle this build does not know was rejected when the identity was read.
 func lifecyclePermits(lifecycle, kind string) bool {
 	switch lifecycle {
 	case LifecycleIntent, LifecycleActive:
-		return true
+		return kind != KindDestroy
 	case LifecycleTearingDown:
 		return kind == KindDestroy || kind == KindRecover
 	case LifecycleDestroyed:
@@ -51,6 +52,9 @@ func validateSpec(s RunSpec) error {
 	if !in(s.CloudIdentityRole, "apply", "destroy") {
 		return unknown("cloud_identity_role", s.CloudIdentityRole)
 	}
+	if (s.Kind == KindDestroy) != (s.CloudIdentityRole == "destroy") {
+		return admitRefused("cloud identity role %s does not match %s", s.CloudIdentityRole, s.Kind)
+	}
 	if s.CloudPrincipal == "" {
 		return admitRefused("the cloud principal the run impersonates is required")
 	}
@@ -64,6 +68,38 @@ func validateSpec(s RunSpec) error {
 	return nil
 }
 
+func (a *fakeDestroy) checkRequest(s RunSpec) error {
+	if a == nil {
+		return ErrDestroyNotImplemented
+	}
+	// Never let actorOrSystem fill in a missing operator for a destructive request.
+	if strings.TrimSpace(s.Actor.ID) == "" || strings.TrimSpace(s.Actor.Issuer) == "" ||
+		s.Actor.Issuer == reservedSystemIssuer || s.Actor != a.operator {
+		return admitRefused("DESTROY requires the authorizing operator")
+	}
+	if s.ClusterUID != a.clusterUID || s.RequestID != a.requestID || s.CredentialMode != ModeKindJWKS ||
+		s.ModuleDigest == "" || s.ModuleDigest != a.moduleDigest || s.CloudPrincipal != a.principal {
+		return admitRefused("DESTROY does not match the authorized fake run")
+	}
+	return nil
+}
+
+func (a *fakeDestroy) checkFixture(id *identityRow, now time.Time) error {
+	if !now.Before(a.expiresAt) {
+		return admitRefused("DESTROY authorization expired")
+	}
+	if id.StateBackend == nil || *id.StateBackend != BackendPG || id.CloudResourceID == nil ||
+		*id.CloudResourceID == "" || id.FirstSubmitAt == nil || id.OwnershipNonce == nil {
+		return admitRefused("DESTROY requires a known resource and ownership intent on the fake pg fixture")
+	}
+	intent := Intent{Project: id.ProjectID, Location: id.Location, CloudName: id.CloudName,
+		Nonce: *id.OwnershipNonce, FirstSubmitAt: *id.FirstSubmitAt, CloudResourceID: *id.CloudResourceID}
+	if reason := CheckClusterIdentity(intent, a.observed); reason != ReasonVerified {
+		return admitRefused("DESTROY ownership check failed: %s", reason)
+	}
+	return nil
+}
+
 // Acquire is T1 (and T8a for a RECOVER run): it admits a run, or refuses with the rule that
 // refused. A normal run starts only from FREE; a RECOVER run only from EXCLUDED. Intent is
 // persisted before submission: first_submit_at is written in this transaction, before any Job
@@ -72,12 +108,12 @@ func validateSpec(s RunSpec) error {
 // Admission, all of which must hold: the lease is ours; the slot is FREE (EXCLUDED for RECOVER);
 // the cluster is managed, or the kind is DRIFT_CHECK; the lifecycle permits the kind; the record
 // is not tombstoned; the Observer's last listing is complete and fresh; every cloud operation is
-// settled; the kind is not DESTROY.
+// settled. Only an explicitly authorized integration fixture can admit DESTROY.
 func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
-	// DESTROY is in the vocabulary so the admission table is complete. Executing it is a typed
-	// refusal in every build of this slice, before anything else is looked at.
 	if spec.Kind == KindDestroy {
-		return nil, ErrDestroyNotImplemented
+		if err := m.cfg.destroy.checkRequest(spec); err != nil {
+			return nil, err
+		}
 	}
 	if !in(spec.Kind, allKinds...) {
 		return nil, unknown("kind", spec.Kind)
@@ -106,15 +142,13 @@ func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
 			return fmt.Errorf("writerslot: slot for %s vanished", spec.ClusterUID)
 		}
 
-		// Step 3: what the Observer last saw.
-		var fresh struct {
-			Present  bool
+		// Step 3: lock the listing now, but measure its age after the identity lock wait.
+		var listing struct {
 			Complete bool
-			Fresh    bool
+			ListedAt *time.Time
 		}
-		if err := tx.Raw(`SELECT true AS present, observer_list_complete AS complete,
-				(observer_listed_at IS NOT NULL AND observer_listed_at > clock_timestamp() - (? * interval '1 millisecond')) AS fresh
-			FROM cluster_observations WHERE cluster_uid = ? FOR SHARE`, m.cfg.ObservationFreshness.Milliseconds(), spec.ClusterUID).Scan(&fresh).Error; err != nil {
+		if err := tx.Raw(`SELECT observer_list_complete AS complete, observer_listed_at AS listed_at
+			FROM cluster_observations WHERE cluster_uid = ? FOR SHARE`, spec.ClusterUID).Scan(&listing).Error; err != nil {
 			return fmt.Errorf("writerslot: read observation: %w", err)
 		}
 
@@ -153,6 +187,21 @@ func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
 			return admitRefused("a %q-backend run has no per-run state role", backend)
 		}
 
+		if spec.Kind == KindDestroy {
+			// Check expiry after waiting for the locks. Look for a prior attempt
+			// before checking FREE so retries see its disposition even while HELD.
+			var now time.Time
+			if err := tx.Raw(`SELECT clock_timestamp()`).Scan(&now).Error; err != nil {
+				return fmt.Errorf("writerslot: read destroy authorization clock: %w", err)
+			}
+			if err := m.cfg.destroy.checkFixture(id, now); err != nil {
+				return err
+			}
+			if err := checkDestroyAttempt(tx, spec); err != nil {
+				return err
+			}
+		}
+
 		var to string
 		switch spec.Kind {
 		case KindRecover:
@@ -175,17 +224,21 @@ func (m *Manager) Acquire(ctx context.Context, spec RunSpec) (*Run, error) {
 			to = StateHeld
 		}
 
-		if !fresh.Present || !fresh.Complete || !fresh.Fresh {
-			return admitRefused("the Observer has no complete listing newer than %v: could not list is not nothing running", m.cfg.ObservationFreshness)
+		// Step 7: sample the database clock with the final admission read.
+		var ops struct {
+			Unsettled int64
+			CheckedAt time.Time
 		}
-
-		// Step 7 is read here only to decide; the Observer's own writes never take the slot row.
-		var unsettled int64
-		if err := tx.Raw(`SELECT count(*) FROM cloud_operations WHERE cluster_uid = ? AND `+unsettledPredicate, spec.ClusterUID).Scan(&unsettled).Error; err != nil {
+		if err := tx.Raw(`SELECT count(*) AS unsettled, clock_timestamp() AS checked_at
+			FROM cloud_operations WHERE cluster_uid = ? AND `+unsettledPredicate, spec.ClusterUID).Scan(&ops).Error; err != nil {
 			return fmt.Errorf("writerslot: read operations: %w", err)
 		}
-		if unsettled > 0 {
-			return admitRefused("%d cloud operation(s) are not settled", unsettled)
+		if !listing.Complete || listing.ListedAt == nil || ops.CheckedAt.IsZero() ||
+			ops.CheckedAt.Sub(*listing.ListedAt) >= m.cfg.ObservationFreshness.Truncate(time.Millisecond) {
+			return admitRefused("the Observer has no complete listing newer than %v: could not list is not nothing running", m.cfg.ObservationFreshness)
+		}
+		if ops.Unsettled > 0 {
+			return admitRefused("%d cloud operation(s) are not settled", ops.Unsettled)
 		}
 
 		// Intent precedes submission: first_submit_at is set in the transaction that takes the slot.

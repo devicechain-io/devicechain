@@ -22,7 +22,15 @@ type row struct {
 	DevicesPeak    int32   `json:"devicesPeak"`
 	DevicesAvg     float64 `json:"devicesAvg"`
 	Complete       bool    `json:"complete"`
-	dimensions     dimensionValues
+
+	AIAdmissions        *int64 `json:"aiAdmissions,omitempty"`
+	AIQuality           string `json:"aiQuality,omitempty"`
+	ConnectorAdmissions *int64 `json:"connectorAdmissions,omitempty"`
+	ConnectorQuality    string `json:"connectorQuality,omitempty"`
+
+	// Unexported so a row marshals without them; the JSON writer appends them
+	// after every other field, and only when they were requested.
+	dimensions dimensionValues
 }
 
 type dimensionValues struct {
@@ -30,11 +38,19 @@ type dimensionValues struct {
 	CommandsAccepted  *int64 `json:"commandsAccepted"`
 }
 
-func writeRows(w io.Writer, format string, dimensions bool, collect func(func(row) error) error) error {
+// Columns and fields keep the order published before the dimensions existed:
+// the event figures, then the admissions, and the dimensions last.
+func writeRows(w io.Writer, format string, urls Endpoints, dimensions bool, collect func(func(row) error) error) error {
 	switch format {
 	case "csv":
 		cw := csv.NewWriter(w)
 		header := []string{"tenant", "tier", "day", "eventsIngested", "devicesActive", "devicesPeak", "devicesAvg", "complete"}
+		if urls.AI != "" {
+			header = append(header, "aiAdmissions", "aiQuality")
+		}
+		if urls.Connectors != "" {
+			header = append(header, "connectorAdmissions", "connectorQuality")
+		}
 		if dimensions {
 			header = append(header, "registeredDevices", "commandsAccepted")
 		}
@@ -46,6 +62,12 @@ func writeRows(w io.Writer, format string, dimensions bool, collect func(func(ro
 				r.Tenant, r.Tier, r.Day, strconv.FormatInt(r.EventsIngested, 10),
 				strconv.FormatInt(int64(r.DevicesActive), 10), strconv.FormatInt(int64(r.DevicesPeak), 10),
 				strconv.FormatFloat(r.DevicesAvg, 'g', -1, 64), strconv.FormatBool(r.Complete),
+			}
+			if r.AIAdmissions != nil {
+				fields = append(fields, strconv.FormatInt(*r.AIAdmissions, 10), r.AIQuality)
+			}
+			if r.ConnectorAdmissions != nil {
+				fields = append(fields, strconv.FormatInt(*r.ConnectorAdmissions, 10), r.ConnectorQuality)
 			}
 			if dimensions {
 				fields = append(fields, formatCount(r.dimensions.RegisteredDevices), formatCount(r.dimensions.CommandsAccepted))

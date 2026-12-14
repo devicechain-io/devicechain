@@ -81,6 +81,9 @@ const actionUnknown = "unknown"
 type DispatchMetrics struct {
 	dispatched *prometheus.CounterVec
 	unlettered *prometheus.CounterVec
+	// receiptsLost counts usage receipts the best-effort batcher could not write, by reason
+	// (DispatchReceipts). Every one is a dispatch that WAS delivered and has no receipt.
+	receiptsLost *prometheus.CounterVec
 	// clockFallback counts the dispatches the egress limiter metered on a fallback clock because
 	// they carried no usable trigger time (core.NewRateClockFallbacks).
 	clockFallback func(core.MeteringClock)
@@ -106,8 +109,20 @@ func NewDispatchMetrics(ms *core.Microservice) *DispatchMetrics {
 		dispatched: ms.NewCounterVec("connector_dispatch_total",
 			"Outbound connector dispatch requests processed, by action and terminal outcome (bounded enums).",
 			[]string{"action", "outcome"}),
+		receiptsLost: ms.NewCounterVec("connector_usage_receipts_lost_total",
+			"Connector dispatch usage receipts not written, by reason (queue_full, write_failed, tenant_purged). Delivery is unaffected; each is a delivered dispatch with no receipt.",
+			[]string{"reason"}),
 		clockFallback: core.NewRateClockFallbacks(ms),
 	}
+}
+
+// RecordReceiptsLost counts n usage receipts lost for reason. It is the loss callback
+// NewDispatchReceipts takes.
+func (m *DispatchMetrics) RecordReceiptsLost(reason string, n int) {
+	if m == nil || m.receiptsLost == nil || n <= 0 {
+		return
+	}
+	m.receiptsLost.WithLabelValues(reason).Add(float64(n))
 }
 
 func (m *DispatchMetrics) recordUnlettered(action, outcome string) {

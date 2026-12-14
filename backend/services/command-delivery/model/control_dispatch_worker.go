@@ -293,6 +293,10 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	if err := floorAt(db, key).Take(&floor).Error; err != nil || floor.SyncedAt == nil {
 		return
 	}
+	active, err := api.commandActivation(db)
+	if err != nil {
+		return
+	}
 	api.dispatchFloor.publishHead(key, floor)
 	// Fill this replica from a peer's idempotent CAS before spending a DM call.
 	var stored []commandControlVerdict
@@ -310,7 +314,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	due := pending[:0]
 	for _, cmd := range pending {
 		v, found := byID[cmd.ID]
-		if found && v.matchesFloor(floor) && v.matchesEffect(&cmd) && v.Status == cmd.Status && v.DispatchNonce == cmd.DispatchNonce {
+		if found && v.matchesActivation(active) && v.matchesFloor(floor) && v.matchesEffect(&cmd) && v.Status == cmd.Status && v.DispatchNonce == cmd.DispatchNonce {
 			api.dispatchFloor.publishVerdict(dispatchFloorKey{key, cmd.ID}, v)
 			continue
 		}
@@ -350,6 +354,9 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 			Device: cmd.DeviceToken, Point: cmd.Name, Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
 			Generation: floor.Generation, CoverageEpoch: floor.CoverageEpoch, SourceEpoch: floor.SourceEpoch,
 			ReadAt: readAt, RefreshAfter: refreshAfter, Decision: decision}
+		if active.Verified {
+			v.ActivationEpoch, v.PolicyRevision = &active.Epoch, &active.Revision
+		}
 		if api.saveDispatchVerdict(ctx, key, cmd, floor, v) {
 			api.dispatchFloor.publishVerdict(dispatchFloorKey{key, cmd.ID}, v)
 		}
@@ -367,12 +374,16 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 		if !survives(verdict.ReadAt, rdb.TenantIncarnation{Epoch: timeFromDispatchEpoch(key.epoch), Known: key.known}) {
 			return nil
 		}
+		active, err := api.commandActivation(tx)
+		if err != nil || !verdict.matchesActivation(active) {
+			return err
+		}
 		// The command and floor predicates are read in the INSERT snapshot.
 		// The worker never locks the command or advances its business state.
 		res := tx.Exec(`INSERT INTO command_control_verdicts
 			(tenant_id, placement_epoch, incarnation, command_id, token, created_at, status, dispatch_nonce,
-			 device, point, class, kind, writer, generation, coverage_epoch, source_epoch, read_at, refresh_after, decision)
-			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			 device, point, class, kind, writer, generation, coverage_epoch, source_epoch, read_at, refresh_after, decision, activation_epoch, policy_revision)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			WHERE EXISTS (SELECT 1 FROM commands WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL
 				AND token = ? AND created_at = ? AND status = ? AND dispatch_nonce IS NOT DISTINCT FROM ?
 				AND device_token = ? AND name = ? AND origin_class IS NOT DISTINCT FROM ?
@@ -385,11 +396,13 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 				dispatch_nonce = excluded.dispatch_nonce, device = excluded.device, point = excluded.point,
 				class = excluded.class, kind = excluded.kind, writer = excluded.writer, generation = excluded.generation,
 				coverage_epoch = excluded.coverage_epoch, source_epoch = excluded.source_epoch, read_at = excluded.read_at,
-				refresh_after = excluded.refresh_after, decision = excluded.decision
+				refresh_after = excluded.refresh_after, decision = excluded.decision,
+			activation_epoch = excluded.activation_epoch, policy_revision = excluded.policy_revision
 			WHERE command_control_verdicts.read_at <= excluded.read_at`,
 			verdict.TenantId, verdict.PlacementEpoch, verdict.Incarnation, verdict.CommandId, verdict.Token, verdict.CreatedAt,
 			verdict.Status, verdict.DispatchNonce, verdict.Device, verdict.Point, verdict.Class, verdict.Kind, verdict.Writer,
 			verdict.Generation, verdict.CoverageEpoch, verdict.SourceEpoch, verdict.ReadAt, verdict.RefreshAfter, string(encoded),
+			verdict.ActivationEpoch, verdict.PolicyRevision,
 			key.tenant, cmd.ID, cmd.Token, cmd.CreatedAt, cmd.Status, cmd.DispatchNonce, cmd.DeviceToken, cmd.Name,
 			cmd.OriginClass, cmd.ControlKind, cmd.ControlWriter, cmd.BatchId,
 			key.tenant, key.placement.Generation, key.epoch, floor.Presence, floor.Generation, floor.CoverageEpoch, floor.SourceEpoch)

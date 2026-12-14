@@ -23,10 +23,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/devicechain-io/dc-k8s/imageindex"
 )
 
-// Schema is the manifest format this build writes and the only one it reads.
-const Schema = 1
+const (
+	// Schema is the original digest-only manifest format.
+	Schema = 1
+	// IndexSchema requires the exact image index bytes for every image.
+	IndexSchema = 2
+)
 
 // MaxReleaseLength bounds a release name, as the executor's API fields do (the release guard
 // in release.yml refuses a longer tag before anything is pushed).
@@ -53,6 +59,9 @@ type Artifact struct {
 	Kind       string `json:"kind"`
 	Repository string `json:"repository"`
 	Digest     string `json:"digest"`
+	// Index is the exact registry response named by Digest in an IndexSchema image.
+	// JSON encodes these bytes as base64 to preserve the original hash and child descriptors.
+	Index []byte `json:"index,omitempty"`
 }
 
 // Manifest is one release's published artifacts.
@@ -78,12 +87,11 @@ var (
 	hostRE    = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*$`)
 )
 
-// Validate refuses a manifest that is not exactly one well-formed release record: the schema
-// this build reads, a vX.Y.Z[-rc.N] release, a registry, at least one image and exactly one
-// chart, names unique and sorted, every digest a sha256 digest.
+// Validate checks the release record, including the bytes named by each IndexSchema image
+// digest. Schema 1 records carry only artifact digests.
 func (m Manifest) Validate() error {
-	if m.Schema != Schema {
-		return fmt.Errorf("manifest schema %d, this build reads %d", m.Schema, Schema)
+	if m.Schema != Schema && m.Schema != IndexSchema {
+		return fmt.Errorf("manifest schema %d, this build reads %d and %d", m.Schema, Schema, IndexSchema)
 	}
 	if !releaseRE.MatchString(m.Release) || len(m.Release) > MaxReleaseLength {
 		return fmt.Errorf("manifest release %q is not vX.Y.Z[-prerelease]", m.Release)
@@ -112,6 +120,13 @@ func (m Manifest) Validate() error {
 		}
 		if !digestRE.MatchString(a.Digest) {
 			return fmt.Errorf("artifact %q: digest %q is not sha256:<64 hex>", a.Name, a.Digest)
+		}
+		if m.Schema == IndexSchema && a.Kind == KindImage {
+			if _, err := imageindex.ValidateRelease(a.Index, a.Digest); err != nil {
+				return fmt.Errorf("artifact %q: %w", a.Name, err)
+			}
+		} else if a.Index != nil {
+			return fmt.Errorf("artifact %q: index bytes are only allowed for schema %d images", a.Name, IndexSchema)
 		}
 	}
 	if images == 0 {
@@ -145,6 +160,21 @@ func (m Manifest) Images() []Artifact {
 		}
 	}
 	return out
+}
+
+// IndexChild returns the manifest digest for an OS and architecture in this image index.
+// The release index admits only one child per OS and architecture, including variants.
+func (a Artifact) IndexChild(platform string) (string, error) {
+	images, err := imageindex.ValidateRelease(a.Index, a.Digest)
+	if err != nil {
+		return "", err
+	}
+	for _, image := range images {
+		if image.Platform == platform || strings.HasPrefix(image.Platform, platform+"/") {
+			return image.Digest, nil
+		}
+	}
+	return "", fmt.Errorf("index %s has no child for node platform %q", a.Digest, platform)
 }
 
 // canonical sorts, validates and encodes. The sort is on a copy: the caller's slice is not

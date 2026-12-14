@@ -5,7 +5,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,63 @@ import (
 func TestDeletionResweepSchedule(t *testing.T) {
 	require.False(t, resweepRearm(false), "clean and clear when no older transaction can persist late anchors")
 	require.True(t, resweepRearm(true), "an in-flight writer must keep the resweep armed")
+}
+
+// Exercise the PostgreSQL activity predicate and schedule CAS in the default
+// suite. Only the server functions are stand-ins. The integration test runs
+// the two transactions that produce this activity row on PostgreSQL.
+type resweepDialect struct{ gorm.Dialector }
+
+func (resweepDialect) Name() string { return "postgres" }
+
+type resweepPool struct{ gorm.ConnPool }
+
+func (p resweepPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	query = strings.NewReplacer("current_database()", "'events'", "pg_backend_pid()", "1").Replace(query)
+	return p.ConnPool.QueryContext(ctx, query, args...)
+}
+
+func (p resweepPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	query = strings.ReplaceAll(query, "now() + make_interval(secs => ?)",
+		"strftime('%Y-%m-%d %H:%M:%S+00:00', 'now', '+' || ? || ' seconds')")
+	return p.ConnPool.ExecContext(ctx, query, args...)
+}
+
+func TestResweepWaitsForWriterStartedBeforeWatermarkCommit(t *testing.T) {
+	api := newPersistenceTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.recordEntityDeletion(ctx, "area", "floor", t0)
+	require.NoError(t, err)
+	db := api.RDB.Database
+	var w EntityDeletionWatermark
+	require.NoError(t, api.RDB.DB(ctx).Take(&w).Error)
+	started := w.ArmedAt.Add(time.Millisecond)
+	require.NoError(t, db.Exec("CREATE TABLE pg_stat_activity (datname TEXT, pid INTEGER, xact_start DATETIME)").Error)
+	require.NoError(t, db.Exec("INSERT INTO pg_stat_activity VALUES ('events', 2, ?)", started).Error)
+	db.Dialector = resweepDialect{db.Dialector}
+	db.SkipDefaultTransaction = true
+	db.Statement.ConnPool = resweepPool{db.Statement.ConnPool}
+
+	require.NoError(t, api.ResweepEntityDeletionWatermark(context.Background(), w))
+	var retry EntityDeletionWatermark
+	require.NoError(t, api.RDB.DB(ctx).Take(&retry).Error)
+	require.NotNil(t, retry.ResweepAfter, "a writer starting between arm and commit can still persist late anchors")
+	assert.False(t, retry.ResweepAfter.Equal(*w.ResweepAfter))
+	require.NotNil(t, retry.ArmedAt)
+	assert.True(t, retry.ArmedAt.After(started), "even an older pod using a strict comparison must wait for this writer")
+
+	// New traffic must neither hide the late writer nor postpone cleanup forever.
+	require.NoError(t, db.Exec("INSERT INTO pg_stat_activity VALUES ('events', 3, ?)", started.Add(time.Second)).Error)
+	require.NoError(t, api.ResweepEntityDeletionWatermark(context.Background(), retry))
+	var again EntityDeletionWatermark
+	require.NoError(t, api.RDB.DB(ctx).Take(&again).Error)
+	require.NotNil(t, again.ResweepAfter)
+	assert.Equal(t, retry.ArmedAt, again.ArmedAt)
+	require.NoError(t, db.Exec("DELETE FROM pg_stat_activity WHERE pid = 2").Error)
+	require.NoError(t, api.ResweepEntityDeletionWatermark(context.Background(), again))
+	var cleared EntityDeletionWatermark
+	require.NoError(t, api.RDB.DB(ctx).Take(&cleared).Error)
+	assert.Nil(t, cleared.ResweepAfter)
 }
 
 func TestDeletionWatermarkMonotonicAcrossOffsets(t *testing.T) {

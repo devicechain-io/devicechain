@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -49,6 +51,13 @@ func fleetAdmissionTenantKey(tenant string) int64 {
 }
 
 func fleetAdmissionInstanceKey() int64 { return rdb.AdvisoryLockKey("\x00fleet-adm-instance\x00") }
+
+func fleetLockAdmission(tx *gorm.DB, tenant string) error {
+	if err := fleetLock(tx, fleetAdmissionTenantKey(tenant), false); err != nil {
+		return err
+	}
+	return fleetLock(tx, fleetAdmissionInstanceKey(), false)
+}
 
 // fleetLock takes a transaction-scoped advisory lock. PostgreSQL only: the SQLite unit fixtures have
 // one writer at a time, so there is nothing to serialise.
@@ -107,7 +116,15 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, err
 	}
 	if existing == nil {
-		plan, err := api.planNormalized(ctx, n)
+		if err := n.validateNewIntent(req); err != nil {
+			return nil, err
+		}
+		if fleetServerAppliedKind(n.kind) {
+			if err := api.fleetCheckOrphans(ctx); err != nil {
+				return nil, err
+			}
+		}
+		plan, err := api.planFleetAdmission(ctx, n)
 		if err != nil {
 			return nil, err
 		}
@@ -124,8 +141,8 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 	if existing.Dispatch != FleetDispatchPlanning {
 		return existing, nil
 	}
-	// The earlier call died between the steps: plan again (the digest proves it is the same request)
-	// and finish.
+	// Finish an existing reservation using its original admission rules. The digest
+	// still has to match, even for a request a newer build would refuse to admit.
 	plan, err := api.planNormalized(ctx, n)
 	if err != nil {
 		return nil, err
@@ -162,10 +179,8 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			reversalOf = sql.NullInt64{Int64: int64(n.reversal.original.ID), Valid: true}
 		}
 		// Tenant lock first, then instance: the one order everything takes them in.
-		for _, key := range []int64{fleetAdmissionTenantKey(tenant), fleetAdmissionInstanceKey()} {
-			if err := fleetLock(tx, key, false); err != nil {
-				return err
-			}
+		if err := fleetLockAdmission(tx, tenant); err != nil {
+			return err
 		}
 		// A racing create of the same request may have finished while this one waited for the locks: it is
 		// a replay and must be answered as one, not refused for the budget its twin just used.
@@ -179,15 +194,31 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if err := api.fleetAdmit(ctx, tx, len(plan.Lines)); err != nil {
+		if err := api.fleetAdmit(ctx, tx, len(plan.Lines), nil); err != nil {
 			return err
+		}
+		if fleetServerAppliedKind(n.kind) {
+			if err := fleetActivationCheck(tx); err != nil {
+				if errors.Is(err, ErrFleetOperationNotActivated) {
+					return fleetErr(FleetCodeNotActivated, "%s", err.Error())
+				}
+				return err
+			}
+		}
+		// Only new reservations acquire a protocol. Never restamp a replay.
+		var active control.Activation
+		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
+			var err error
+			active, err = attributeActivation(tx)
+			if err != nil {
+				return err
+			}
 		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: n.intentJSON, ContractVersion: 1,
-			// The protocol is decided in one place: nothing here uses a feature a protocol-2 engine defines.
-			DriverProtocol: int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{})),
+			DriverProtocol: int32(fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
 			MaxPostsPerSecond: int32(*n.safety.MaxPostsPerSecond), EffPostsPerSecond: int32(*n.safety.MaxPostsPerSecond),
 			FailureThreshold: nullInt32(n.safety.FailureThreshold), EffFailureThreshold: nullInt32(n.safety.FailureThreshold),
@@ -234,28 +265,26 @@ func nullInt32(v *int64) sql.NullInt32 {
 // fleetAdmit counts the admission budgets inside step 1, under the tenant and instance locks.
 // A PLANNING header already counts its lines (its target count), so a created-then-abandoned
 // operation cannot be used to run past the retained-lines budget.
-func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
-	exceeded := func(quota string, format string, args ...any) error {
-		e := fleetErr(FleetCodeQuotaExceeded, format, args...)
-		if strings.HasPrefix(quota, "instance.") {
-			// What the instance as a whole holds is other tenants' business: say which limit, not how full.
-			e.Message = "the instance-wide limit " + strings.TrimPrefix(quota, "instance.") + " is reached; retry later"
-		}
-		e.Quota = quota
-		return e
-	}
+func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot *governance.FleetCeilings) error {
 	type scope struct {
-		name                                     string
-		db                                       *gorm.DB
-		unstarted, unposted, retained, hour, day int
+		name                 string
+		db                   *gorm.DB
+		unstarted, hour, day int
+		unposted, retained   int
+		evidence             int64
 	}
 	sysCtx := core.WithSystemContext(ctx)
 	scopes := []scope{
-		{"tenant", tx, ledger.TenantUnstartedOperations, ledger.TenantUnpostedLines, ledger.TenantRetainedLines, ledger.TenantCreatesPerHour, ledger.TenantCreatesPerDay},
+		{"tenant", tx, ledger.TenantUnstartedOperations, ledger.TenantCreatesPerHour, ledger.TenantCreatesPerDay, ledger.TenantUnpostedLines, ledger.TenantRetainedLines, 0},
 		// Instance counts select counts only, under a system context: no row of any tenant is read. They run
 		// on the SAME transaction as the tenant counts, so the connection that holds the admission locks
 		// never waits for a second one from the pool.
-		{"instance", tx.WithContext(sysCtx), ledger.InstanceUnstartedOperations, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, 0, 0},
+		{"instance", tx.WithContext(sysCtx), ledger.InstanceUnstartedOperations, 0, 0, ledger.InstanceUnpostedLines, ledger.InstanceRetainedLines, fleetAdmissionBudgets.instanceEvidenceOpen},
+	}
+	if snapshot != nil {
+		scopes[0].unposted = snapshot.UnpostedLines
+		scopes[0].retained = snapshot.RetainedLines
+		scopes[0].evidence = int64(snapshot.EvidenceOpenLines)
 	}
 	for _, s := range scopes {
 		db := s.db
@@ -264,26 +293,19 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 			return err
 		}
 		if int(unstarted)+1 > s.unstarted {
-			return exceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
+			return fleetQuotaExceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
-		var planning struct{ N sql.NullInt64 }
-		if err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0) AS n").Where("dispatch = ?", FleetDispatchPlanning).Scan(&planning).Error; err != nil {
+		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained); err != nil {
 			return err
 		}
-		unposted, err := fleetUnpostedLines(db)
-		if err != nil {
-			return err
-		}
-		reserved := planning.N.Int64
-		if int(unposted+reserved)+lines > s.unposted {
-			return exceeded(s.name+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", s.name, unposted+reserved, s.unposted)
-		}
-		retained, err := fleetRetainedLines(db)
-		if err != nil {
-			return err
-		}
-		if int(retained)+lines > s.retained {
-			return exceeded(s.name+".retainedLines", "the %s already retains %d operation lines (limit %d)", s.name, retained, s.retained)
+		if snapshot != nil {
+			open, err := fleetSnapshotExposure(db, 0)
+			if err != nil {
+				return err
+			}
+			if open+int64(lines) > s.evidence {
+				return fleetQuotaExceeded(s.name+".evidenceOpenLines", "the tenant evidence-open line limit is reached; retry after evidence settles")
+			}
 		}
 		if s.hour > 0 {
 			now := time.Now()
@@ -297,10 +319,43 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 					return err
 				}
 				if int(created) >= w.limit {
-					return exceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
+					return fleetQuotaExceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func fleetQuotaExceeded(quota string, format string, args ...any) error {
+	e := fleetErr(FleetCodeQuotaExceeded, format, args...)
+	if strings.HasPrefix(quota, "instance.") {
+		// Instance usage belongs to other tenants. Reveal only the limit.
+		e.Message = "the instance-wide limit " + strings.TrimPrefix(quota, "instance.") + " is reached; retry later"
+	}
+	e.Quota = quota
+	return e
+}
+
+// A new reservation adds its entire target count. Start and resume add zero:
+// the sealed candidate is already in both counts.
+func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained int) error {
+	var usage struct{ Reserved, Unposted int64 }
+	reservations := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0)").Where("dispatch = ?", FleetDispatchPlanning)
+	// One MVCC snapshot sees either the full reservation or the sealed lines,
+	// even when another transaction seals between admission's other queries.
+	if err := db.Raw("SELECT (?) AS reserved, (?) AS unposted", reservations, fleetUnpostedQuery(db)).Scan(&usage).Error; err != nil {
+		return err
+	}
+	if held := usage.Unposted + usage.Reserved; held+int64(added) > int64(unposted) {
+		return fleetQuotaExceeded(scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
+	}
+	held, err := fleetRetainedLines(db)
+	if err != nil {
+		return err
+	}
+	if held+int64(added) > int64(retained) {
+		return fleetQuotaExceeded(scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
 	}
 	return nil
 }
@@ -310,17 +365,12 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 //
 // 🔴 NOT A COUNT OF THE LINES TABLE. That count ran under the admission locks (the instance one
 // included) and read every retained line, up to the instance's whole budget, on every create. The
-// headers give the same number exactly. Create step two writes an operation's target_count lines in
-// the transaction that sets its plan digest and moves it out of PLANNING, and nothing else inserts
-// a line; retention deletes them, adding what it deleted to purged_line_count in the same
-// transaction, and stamps lines_purged_at once none is left. So a header with no lines_purged_at
-// holds target_count - purged_line_count lines when its plan digest is set, and has reserved
-// target_count while it is PLANNING. A PLANNING header abandoned and aborted never had its plan
-// digest set and holds nothing. A previous-release pod's purge does not add to purged_line_count,
-// which only overstates what is retained until that operation's purge completes.
+// headers give the same number. A staged prefix, even during abandoned-plan cleanup, is covered
+// by the full reservation until the header leaves PLANNING. Only sealed operations deduct
+// retention's committed purges. An older writer that omits the deduction can only overstate usage.
 func fleetRetainedLines(db *gorm.DB) (int64, error) {
 	var held struct{ N sql.NullInt64 }
-	err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count - purged_line_count), 0) AS n").
+	err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(CASE WHEN dispatch = 'PLANNING' THEN target_count ELSE target_count - purged_line_count END), 0) AS n").
 		Where("lines_purged_at IS NULL AND (dispatch = ? OR plan_digest <> '')", FleetDispatchPlanning).Scan(&held).Error
 	return held.N.Int64, err
 }
@@ -340,6 +390,9 @@ func (api *Api) fleetCreateStepTwo(ctx context.Context, tenant string, op *Fleet
 			// A concurrent finisher (or the abandoned-planning sweep) got here first.
 			out = &current
 			return nil
+		}
+		if !fleetOperationDrivable(&current) {
+			return fleetErr(FleetCodeNewerThanServer, "this bulk change cannot be planned by this build")
 		}
 		lines := make([]FleetOperationLine, 0, len(plan.Lines))
 		for _, l := range plan.Lines {
@@ -529,6 +582,7 @@ func (api *Api) FleetOperationLines(ctx context.Context, token string, c FleetLi
 type FleetOperationProgress struct {
 	Planned, Posted, Refused, Skipped, Cancelled       int32
 	Confirmed, Failed, Superseded, Ambiguous, Resolved int32
+	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
 }
 
@@ -560,6 +614,8 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 			switch ledger.Settlement(r.Settlement.String) {
 			case ledger.SettlementConfirmed:
 				p.Confirmed += n
+			case ledger.SettlementServerApplied:
+				p.ServerApplied += n
 			case ledger.SettlementFailed:
 				p.Failed += n
 			case ledger.SettlementSuperseded:
@@ -621,17 +677,24 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 // statement, so they are counted in one snapshot.
 func fleetUnpostedLines(db *gorm.DB) (int64, error) {
 	var n int64
+	err := fleetUnpostedQuery(db).Scan(&n).Error
+	return n, err
+}
+
+func fleetUnpostedQuery(db *gorm.DB) *gorm.DB {
+	// Staged lines use the same uniqueness and posting state as sealed lines.
+	// Their PLANNING header already charges the whole target count.
+	staged := db.Model(&FleetOperation{}).Select("id").Where("dispatch = 'PLANNING' AND snapshot_id IS NOT NULL")
+	lines := db.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("operation_id NOT IN (?)", staged)
 	if db.Dialector.Name() == "postgres" {
-		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id")
+		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id", "operation_id")
 		first := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NULL")
 		retries := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NOT NULL")
 		// The alias matches the model so the tenant callback can qualify the outer predicate.
 		source := fleetDueLineUnion{clause.Expr{
 			SQL: "((?) UNION ALL (?)) AS fleet_operation_lines", Vars: []any{first, retries},
 		}}
-		err := db.Model(&FleetOperationLine{}).Clauses(source).Count(&n).Error
-		return n, err
+		return lines.Clauses(source)
 	}
-	err := db.Model(&FleetOperationLine{}).Where("true AND " + fleetPlannedPredicate).Count(&n).Error
-	return n, err
+	return lines.Where("true AND " + fleetPlannedPredicate)
 }

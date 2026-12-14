@@ -99,12 +99,15 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 		{name: "switch drops inline legacy key", external: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, refusal: "dci-devicechain-config"},
 		{name: "missing external entry", external: true, dedicated: "missing-entry", legacy: rootKeyFixture, refusal: "dci-devicechain-root-key"},
 		{name: "missing external Secret", external: true, refusal: "dci-devicechain-root-key"},
+		// The runtime decoder folds U+017F (long s) to s and U+212A (Kelvin sign) to k.
+		{name: "root key in external runtime under folded spellings", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture,
+			runtime: "{\"Infra\u017ftructure\":{\"\u017fecrets\":{\"root\u212aey\":\"planted\"}}}", refusal: "entry instance-runtime must omit"},
 		{name: "same inline", inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with legacy retained", external: true, inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with external config", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "external config missing the legacy entry", external: true, externalConfig: true, dedicated: rootKeyFixture, refusal: "entry instance (infrastructure.secrets.rootKey)"},
 		{name: "external config missing the legacy key", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: "missing-key", refusal: "entry instance (infrastructure.secrets.rootKey)"},
-		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "instance-runtime"},
+		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "entry instance-runtime must omit"},
 		{name: "fresh inline", inline: rootKeyFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,7 +306,10 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 			return nil, fmt.Errorf("unexpected Kubernetes lookup")
 		}
 		labelled, ok := s.copies[name]
+		data, hasData := s.secrets[name]
 		switch {
+		case hasData:
+			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":%s}`, name, data)
 		case !ok:
 			status = http.StatusNotFound
 			body = `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`
@@ -440,5 +446,74 @@ functionalAreas:
 	}
 	if files, err := render("device-state"); err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "DC_REPLAY_WRITER_ROLLOUT") {
 		t.Fatalf("another area's DC_REPLAY_WRITER_ROLLOUT was refused: %v", err)
+	}
+}
+
+// A configMountSecret is what every pod that does not use the root key mounts instead of the
+// canonical instance config Secret, so the copy gets the canonical Secret's checks: a key-free
+// instance-runtime entry (in any spelling the runtime decoder accepts) and an instance entry
+// holding the deployed key.
+func TestRootKeyChecksTheConfigMountCopy(t *testing.T) {
+	const mount = "dci-devicechain-config-mount-0123456789abcdef"
+	entries := func(runtime, legacy string) string {
+		e := map[string][]byte{}
+		if runtime != "" {
+			e["instance-runtime"] = []byte(runtime)
+		}
+		if legacy != "" {
+			e["instance"] = []byte(legacy)
+		}
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	key := func(k string) string { return fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, k) }
+	for _, tc := range []struct {
+		name, copy, refusal string
+	}{
+		{name: "a copy of the canonical entries", copy: entries("{}", key(rootKeyFixture))},
+		{name: "root key in the copy's runtime entry", copy: entries(key(rootKeyFixture), key(rootKeyFixture)), refusal: mount + " entry instance-runtime must omit"},
+		{name: "case-folded root key in the copy's runtime entry", copy: entries(`{"Infrastructure":{"Secrets":{"ROOTKEY":"planted"}}}`, key(rootKeyFixture)), refusal: mount + " entry instance-runtime must omit"},
+		{name: "unreadable runtime entry in the copy", copy: entries("not json", key(rootKeyFixture)), refusal: mount + " must supply a key-free instance-runtime"},
+		{name: "no runtime entry in the copy", copy: entries("", key(rootKeyFixture)), refusal: mount + " must supply a key-free instance-runtime"},
+		{name: "a different key in the copy's instance entry", copy: entries("{}", key(differentRootKey)), refusal: mount},
+		{name: "no key in the copy's instance entry", copy: entries("{}", `{"infrastructure":{"secrets":{}}}`), refusal: mount},
+		{name: "no instance entry in the copy", copy: entries("{}", ""), refusal: mount},
+		{name: "the copy is missing from a live cluster", copy: "", refusal: mount + ", named by instance.configMountSecret, does not exist"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+				"\n  configMountSecret: " + mount + "\n  existingRootKeySecret: dci-devicechain-root-key\nmetrics:\n  natsBrokerHost: dc-nats\n"
+			secrets := map[string]string{
+				configSecret:  entries("{}", key(rootKeyFixture)),
+				rootKeySecret: fmt.Sprintf(`{"rootKey":%q}`, base64.StdEncoding.EncodeToString([]byte(rootKeyFixture))),
+				mount:         tc.copy,
+			}
+			if tc.copy == "" {
+				delete(secrets, mount)
+			}
+			_, err := renderWithRootKeyLookup(t, input, secrets)
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refusal) ||
+				!strings.Contains(err.Error(), "keep the deployed key") || strings.Contains(err.Error(), "ADR-") {
+				t.Fatalf("expected a refusal naming %q and telling the operator to keep the deployed key, got %v", tc.refusal, err)
+			}
+		})
+	}
+}
+
+// Offline there is nothing to read, so a configMountSecret renders without the copy.
+func TestRootKeyConfigMountCopyRendersOffline(t *testing.T) {
+	input := "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+		"\n  configMountSecret: dci-devicechain-config-mount-0123456789abcdef\n  existingRootKeySecret: dci-devicechain-root-key\nmetrics:\n  natsBrokerHost: dc-nats\n"
+	if _, err := renderWithRootKeyLookup(t, input, nil); err != nil {
+		t.Fatal(err)
 	}
 }

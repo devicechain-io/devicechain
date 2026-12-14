@@ -390,6 +390,37 @@ func TestAnAckedPullIsNeverHandedOutAgain(t *testing.T) {
 	assertStatus(t, api, ctx, "settled", CommandSent)
 }
 
+// An acknowledgement does not rotate the nonce. A park based on an earlier scan
+// must still lose, even when the batch was cancelled while the device held the command.
+func TestParkLosesToPullAckAfterScan(t *testing.T) {
+	api, ctx := pullApi(t)
+	batch := seedBatchWithCommands(t, api, ctx, "fleet", map[string]string{"d": CommandQueued.String()})
+	if got, err := api.PullCommands(ctx, "d", 1); err != nil || len(got) != 1 {
+		t.Fatalf("pull: got %d, err=%v", len(got), err)
+	}
+	ageSent(t, api, ctx, "cmd-d", time.Hour)
+	page, _, err := api.StrandedSentCommands(ctx, StrandedCursor{}, time.Now(), 1)
+	if err != nil || len(page) != 1 {
+		t.Fatalf("scan: got %d, err=%v", len(page), err)
+	}
+	if ok, err := api.AcknowledgeDelivery(ctx, "cmd-d", "d"); err != nil || !ok {
+		t.Fatalf("ack: ok=%v err=%v", ok, err)
+	}
+	checkPark := func() {
+		t.Helper()
+		landed, moved, err := api.ParkClaim(ctx, page[0].Token, page[0].DispatchNonce.String)
+		if err != nil || moved || landed != "" {
+			t.Fatalf("park after ack: landed=%s moved=%v err=%v", landed, moved, err)
+		}
+		assertStatus(t, api, ctx, "cmd-d", CommandSent)
+	}
+	checkPark()
+	if _, err := api.CancelCommandBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	checkPark()
+}
+
 // TestFailUnacknowledgedPullsCoversDevicesThatStoppedPulling: the sweep's cross-device form.
 func TestFailUnacknowledgedPullsCoversDevicesThatStoppedPulling(t *testing.T) {
 	api, ctx := pullApi(t)

@@ -144,6 +144,8 @@ mosquitto_image="eclipse-mosquitto:2@sha256:860aeb5d63ce509508f6dcfb2bc8a1c1dd2b
 # Reuse the existing curl pin and output scrubbing conventions.
 # shellcheck source=lib/area-rig.sh
 source "$root/hack/lib/area-rig.sh"
+# shellcheck source=lib/instance-storage-receipt.sh
+source "$root/hack/lib/instance-storage-receipt.sh"
 k() { MSYS_NO_PATHCONV=1 kubectl --kubeconfig "$kubeconfig" --context "$context" "$@"; }
 ns() { k -n "$namespace" "$@"; }
 cluster_uid() { k --request-timeout=10s get ns kube-system -o jsonpath='{.metadata.uid}'; }

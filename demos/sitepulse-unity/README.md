@@ -5,13 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 
 # Sitepulse (Unity)
 
-Sitepulse is a showcase scene for DeviceChain: an earthworks quarry where a fleet of dozers,
-wheel loaders and haul trucks report telemetry to a DeviceChain instance and carry out commands
-sent from it. The scene shows what the platform observed and what the machine did, side by side,
-so a viewer can follow a command from the console to the machine and back.
+Sitepulse is a quarry where you can watch DeviceChain look after a working fleet. A haul truck
+runs low on fuel, and DeviceChain sends it to the fuel bay without anyone stepping in; it refuels
+and goes back to work. Another truck starts losing tyre pressure, and that one is left to an
+operator, who sends it to the equipment yard from the console. Each machine's card shows its
+readings and what it was last asked to do, and its activity list shows who said what and when:
+DeviceChain, the machine itself, or the person running the demo.
 
 **Status.** The scene connects to a DeviceChain instance. In **live** mode each of the 18 machines
-and the plant is a real device: it signs in with its own credential, publishes over MQTT through the
+and the plant is its own DeviceChain device: it signs in with its own credential, publishes over MQTT through the
 [Unity SDK](../../sdks/unity), receives and answers commands, and the cards show only what the
 platform reports back. The default **choreographed** mode is a scripted preview with illustrative
 values and needs no instance, and **replay** plays a recorded live run back with no network (see
@@ -19,8 +21,8 @@ values and needs no instance, and **replay** plays a recorded live run back with
 its roads, site props, processing plant and vegetation, drawn in one clean, stylized look. The
 scene's look is still being worked on (see [Known limitations](#known-limitations)).
 
-A second showcase, [Towerpulse](../towerpulse-unity) (a simulated facility-services campus with 31
-devices), reuses the same shared connection package and acceptance approach.
+For a building-services example, see [Towerpulse](../towerpulse-unity): a simulated
+facility-services campus with 31 devices, built on the same shared connection package.
 
 ## Quick start
 
@@ -145,15 +147,21 @@ and at the refuel bay an attendant holds the dispenser's hose to a truck while i
 `IotOverlay` is the data layer a DeviceChain console would put over the site: a few device
 cards, a pulsing ring under a machine with an active alarm, and a dashed geofence round the rim
 of the cut with the zone's name on the line. A card shows only what the Sitepulse device profiles
-model, under the platform's own measurement keys: for a dozer, loader or haul truck `fuel_pct`,
-`engine_temp_c`, `engine_hours`, `payload_t` and `tyre_pressure_kpa`, its speed (derived from its
+model, under the platform's own measurement keys: for a loader or haul truck `fuel_pct`,
+`engine_temp_c`, `engine_hours`, `payload_t` and `tyre_pressure_kpa`; for a dozer, which carries
+no payload and runs on tracks, the first three only; for each machine its speed (derived from its
 location), its active alarms (`low-fuel`, `engine-overheat`, `tyre-pressure-low`) and the state
-of the last command sent to it (`goto-area` or `goto-refuel`; QUEUED, SENT, SUCCESSFUL or
-FAILED); for the primary crusher `throughput_tph` and `plant_running`, a boolean. Each card draws
+of the last command sent to it (`goto-area` or `goto-refuel`, printed as Go to area or Refuel;
+the platform's QUEUED, SENT, SUCCESSFUL or FAILED printed as Queued, Sent, Complete or Failed, one
+word for each of the platform's states so a TIMEOUT never reads as a failure); for the primary
+crusher `throughput_tph` and `plant_running`, a boolean. Each card draws
 one small typed record, `DeviceReading` (`Scripts/Domain/Telemetry.cs`), keyed by those platform
 keys, which refuses a key, an alarm or a command its profile does not define. The keys stay the
-data model; the card shows each one by a short label with its unit ("Fuel 57 %", "Tyre pressure
-690 kPa", "Throughput 720 t/h", "Running Yes"), the values set in a monospaced face.
+data model; the card shows each one by a short label with its unit ("Fuel 57.0 %", "Tyre pressure
+690.0 kPa", "Throughput 720 t/h", "Running Yes"), the values set in a monospaced face. Fuel and tyre
+pressure, the two readings a rule watches against a line, keep one decimal rounded down, so a truck
+at 14.96 % beside its low-fuel alarm reads 14.9 %, never 15 %. A card is headed by the name a
+viewer follows ("Truck 6") with the device id the console lists ("SP-HL-0006") under it.
 The example alarm is a truck at the refuel bay with `low-fuel` raised and the `goto-refuel`
 command that the low-fuel rule sends. Every frame the overlay finds each target's bounds on
 screen, lands its leader on the machine's cab roof (or on the crusher's hopper), and places its
@@ -423,7 +431,7 @@ an existing run is never overwritten) holding:
 | `device.ndjson` | what the devices did: samples the broker acknowledged, link states, each command received (token, key, payload, arrival sequence) and what became of it, every row of each machine's timeline, and the route each machine starts and stops driving (`route`, as points on the ground) |
 | `presenter.ndjson` | what the presenter did, and changes of the scene's clock speed |
 
-The recorder is a passenger: a disk that fills stops the recording (logged once), never the run. Its size and write
+If the recording stops, the run carries on: a disk that fills stops the recording (logged once), never the run. Its size and write
 cost are logged every minute and when it closes, and kept in `run.json`.
 
 **Replay.** `Sitepulse.exe -sitepulse-replay <runId|path> [-sitepulse-record <dir>] [-sitepulse-replay-start <s>]`
@@ -448,9 +456,12 @@ shot (it needs ffmpeg and says so when it is missing).
 `cards` (`false`, or a list of machine ids whose cards show, one more each `cardStagger` seconds), `drawer` (`true`,
 `"full"`), `panel`, `route`, `zoneLabels` (`true`, or the seconds into the shot they fade in), `featured` (a measurement
 drawn first on the selected card), `cardScale`, `maxCards` (the most cards drawn at once, 1 to 6; the selected machine's
-comes first, so `1` keeps a one-protagonist shot to that machine's card) and `chips`. The **proof drawer** lists what happened to the selected
-machine, each row with its time (UTC) and who says so: the platform (a sample below a rule's line, an alarm changing state,
-a command changing state), the device (its own timeline), the presenter. It draws only what happened: a state the observer
+comes first, so `1` keeps a one-protagonist shot to that machine's card) and `chips`. The **activity drawer** (the proof drawer in the code) lists what happened to the selected
+machine, each row with its time (UTC) and who says so: DeviceChain (a sample below a rule's line, an alarm changing state,
+a command changing state), the machine (its own timeline), the presenter. Rows are printed in a viewer's words ("Low fuel
+alarm raised · Major", "Refuel request sent", "Done: refuelled from 14.6% to 95.0%"); each row keeps the platform's and
+the machine's own terms underneath (`ProofRow.Text`), and a machine's words the drawer does not recognise are printed as it
+wrote them. It draws only what happened: a state the observer
 never saw has no row, and a device's SUCCESS is never drawn as the platform's SUCCESSFUL. The rows of one command read in the order
 it happened to it (queued, sent, the device receiving and accepting it, the device's outcome, the platform's finishing state), never
 by comparing clocks; the platform does not date the states between queued and finished, so those rows say "seen hh:mm:ss" (when
@@ -458,19 +469,26 @@ this app saw them), not when they happened. The **machine panel** shows the
 machine's own profile metrics with units and the time each was last observed (a dozer's three, a truck's five). The
 **route highlight** draws the route the machine is driving on the terrain, from the task layer live and from the
 recorded `route` lines of `device.ndjson` in a replay. A **chip** is small print rendered into the frame
-(`{"text":"Command sent","event":{...},"duration":3}` starts when its recorded event did, or `offset` seconds after it, never before); only a shot file gives one.
+(`{"text":"Sent to refuel","event":{...},"duration":3}` starts when its recorded event did, or `offset` seconds after it, never before); only a shot file gives one.
 There is no flag for the badge, the readiness panel, the key help or a replay tag: a render has none, and a shot file that
 asks for one is refused. In the app, **D** toggles the drawer, **I** the panel and **Z** the zone names (the platform's own area names: Live asks
 the platform once, read-only, and records the answer; a replay reads the recording; Choreographed, which is offline and illustrative,
 carries the manifest's copy. A zone the platform does not name, or a platform that cannot be asked, shows no label and the log says why); **K** punctures the selected machine's tyre (a slow leak through the model's own publish path, the
 presenter's input like **P**).
 
-**The feature video.** `tools/video-take.sh` records the one live take (the player's `-sitepulse-video-run`: it waits up to 5 minutes for every
+**The feature video.** It follows Truck 6 (SP-HL-0006) as its fuel drops below 15% and DeviceChain sends it to the fuel
+bay, where it refuels and goes back to work. Then Truck 3 (SP-HL-0003) develops a slow puncture: the tyre rule raises an
+alarm and sends nothing, and an operator sends the truck to the equipment yard from the console. Every chapter the replay
+player lists says only what the recording shows by then. `tools/video-take.sh` records the one live take (the player's `-sitepulse-video-run`: it waits up to 5 minutes for every
 device to be observed, saying which one is not every 10 seconds, and otherwise exits 1 with the reason in `video-run.json`; then steady work,
 the low-fuel cycle on SP-HL-0006, the puncture on SP-HL-0003, then the operator's `goto-area sp-zone-yard` to SP-HL-0003,
 which you send from the console or, with `--unattended`, `tools/video_take.py operator` sends). The shots are
 `tools/shots/sitepulse-video.json` (every Unity shot of the script, 16:9), `sitepulse-video-9x16.json` (the portrait cut)
-and `sitepulse-website-loop.json` (a 26 s seamless loop for the website).
+and `sitepulse-website-loop.json` (a 26 s seamless loop for the website, captioned "Truck 6 is running low", "Fuel below
+15%", "Sent to refuel", "Refuelling complete" and "Back to work", each from its recorded event; disclose it as a replay of
+a simulated shift recorded on DeviceChain, edited for length). The take's `video-run.json` gives each step a viewer's
+chapter title and note beside its own log line, and `tools/recording_to_board.py` shows the chapter while still checking
+the log's claims against the recording.
 
 **The console shots.** With `--unattended`, the operator's part is done through the console's own UI by a headless browser
 (`tools/console_capture.py`, one-time install with `tools/console-recorder-setup.sh`: a venv holding Playwright and its Chromium, no sudo),
@@ -485,7 +503,7 @@ a console part that fails before it sends falls back to it. Stand-alone against 
 
 ## Quality levels
 
-- **PC**: the full look (MSAA, screen-space ambient occlusion, long four-cascade shadows).
+- **PC**: the full look (MSAA, screen-space ambient occlusion, long three-cascade shadows).
 - **Laptop**: for integrated or entry graphics: no MSAA or ambient occlusion, shorter two-cascade
   shadows, a coarser terrain mesh, a shorter tree distance and half the effects.
 

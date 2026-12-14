@@ -18,7 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func withRebalance(t *testing.T, f func(context.Context, *State, *kubernetes.Clientset) (string, error)) {
+func withRebalance(t *testing.T, f func(context.Context, *State, kubernetes.Interface) (string, error)) {
 	t.Helper()
 	old := brokerRebalance
 	brokerRebalance = f
@@ -28,7 +28,7 @@ func withRebalance(t *testing.T, f func(context.Context, *State, *kubernetes.Cli
 // A rebalance that fails is a warning: runBrokerRebalance returns nothing, so there is no error
 // to propagate into the upgrade, and what it prints says the upgrade is complete.
 func TestAFailedRebalanceWarnsAndNeverFailsTheUpgrade(t *testing.T) {
-	withRebalance(t, func(context.Context, *State, *kubernetes.Clientset) (string, error) {
+	withRebalance(t, func(context.Context, *State, kubernetes.Interface) (string, error) {
 		return "", errors.New("connecting to the broker: refused")
 	})
 	out := captureStdout(t, func() { runBrokerRebalance(context.Background(), &State{Instance: "x"}, nil) })
@@ -40,7 +40,7 @@ func TestAFailedRebalanceWarnsAndNeverFailsTheUpgrade(t *testing.T) {
 }
 
 func TestAPartialRebalanceSaysWhatLanded(t *testing.T) {
-	withRebalance(t, func(context.Context, *State, *kubernetes.Clientset) (string, error) {
+	withRebalance(t, func(context.Context, *State, kubernetes.Interface) (string, error) {
 		return "5 of 6 leader moves landed", errors.New("1 move(s) failed: s to n1: nope")
 	})
 	out := captureStdout(t, func() { runBrokerRebalance(context.Background(), &State{Instance: "x"}, nil) })

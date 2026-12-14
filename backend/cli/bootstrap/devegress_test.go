@@ -152,14 +152,14 @@ func TestTheOverlayStillRefusesAllowedDestinations(t *testing.T) {
 
 func TestDevAllowEgressRecordRoundTrip(t *testing.T) {
 	dyn := declarationClient(declaredInstance(t, "prod", nil))
-	if err := recordDevAllowEgress(t.Context(), dyn, "prod", []string{"10.0.0.0/8", "192.168.1.20/32"}); err != nil {
+	if err := recordDevAllowEgress(t.Context(), dyn, "prod", []string{"10.0.0.0/8", "192.168.1.20/32"}, noFence); err != nil {
 		t.Fatal(err)
 	}
 	back := readBack(t, dyn, "prod")
 	if got := DevAllowEgressOf(back); !reflect.DeepEqual(got, []string{"10.0.0.0/8", "192.168.1.20/32"}) {
 		t.Errorf("recorded %v", got)
 	}
-	if err := recordDevAllowEgress(t.Context(), dyn, "prod", nil); err != nil {
+	if err := recordDevAllowEgress(t.Context(), dyn, "prod", nil, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if got := DevAllowEgressOf(readBack(t, dyn, "prod")); len(got) != 0 {

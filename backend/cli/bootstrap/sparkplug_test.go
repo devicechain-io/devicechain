@@ -640,7 +640,7 @@ func TestWithdrawingOrRetiringAPasswordRemovesTheSecretAndTheCarriedLeaves(t *te
 			if _, ok := brokerSecret(t, typed); !ok {
 				t.Fatal("the Secret was removed BEFORE the release")
 			}
-			if err := finishOwnedSecrets(context.Background(), nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
+			if err := finishOwnedSecrets(context.Background(), &State{}, nil, []postReleaseStep{post}, func(m string) { t.Fatal(m) }); err != nil {
 				t.Fatal(err)
 			}
 			if _, ok := brokerSecret(t, typed); ok {

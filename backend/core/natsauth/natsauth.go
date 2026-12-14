@@ -546,8 +546,9 @@ func DevicePermissions(instanceId, tenant, deviceToken string, opts ...GrantOpti
 type GrantOption func(*grantOptions)
 
 type grantOptions struct {
-	deviceUplink   bool
-	x509Credential uint
+	deviceUplink      bool
+	x509Credential    uint
+	tenantIncarnation time.Time
 }
 
 // X509CredentialTag identifies the database generation that authorized a broker session.
@@ -580,6 +581,9 @@ func SignDeviceUserJWT(issuerSeed, userNkey, instanceId, tenant, deviceToken str
 	}
 	if grant.x509Credential != 0 {
 		uc.Tags.Add(X509CredentialTag(grant.x509Credential))
+	}
+	if !grant.tenantIncarnation.IsZero() {
+		uc.Tags.Add(fmt.Sprintf("%s%d", tenantIncarnationTag, grant.tenantIncarnation.UnixNano()))
 	}
 	perms, err := DevicePermissions(instanceId, tenant, deviceToken, opts...)
 	if err != nil {

@@ -154,7 +154,7 @@
 # that file for why, and for how each drill falsifies a wrong declaration. `ranwhat`
 # is the check that neither was quietly skipped.
 #
-# WHY THE BASELINE BUILDS ITS OWN dcctl
+# WHY THE BASELINE NEEDS ITS OWN dcctl
 #
 # 🔴 The working tree's dcctl embeds the working tree's CHART. Pointing it at the
 # previous release's IMAGES would deploy a new chart around old binaries: the
@@ -163,7 +163,9 @@
 # upgrade — it is a combination no operator has ever run, failing for a reason
 # that has nothing to do with the release.
 #
-# So the baseline half is built from the baseline TAG: its chart, its images, its
+# On the stamped v2 drill we run the verified bridge and candidate binaries.
+# We still extract the bridge tag for schemas and compatibility probes.
+# Otherwise the baseline half is built from the baseline TAG: its chart, its images, its
 # CLI. `git archive` rather than a worktree, because the stash and worktree state
 # of this repository is shared with other checkouts and a rig should not leave
 # entries in it.
@@ -530,13 +532,28 @@ upgrade_tag="${DC_UPGRADE_TAG:-}"
 
 work="${DC_UPGRADE_WORK:-$HOME/.devicechain-upgrade-rig}"
 baseline_src="$work/src"
-# GOEXE is ".exe" on Windows and empty elsewhere, matching backend/cli/Makefile.
-goexe="$(go env GOEXE)"
-baseline_dcctl="$baseline_src/backend/cli/build/dcctl$goexe"
-# The WORKING TREE's dcctl — the one being released, and the only one that has the
-# `upgrade` verb. Built into the repo's own gitignored build dir, which is where
-# `make -C backend/cli build` puts it and where a developer already looks for it.
-target_dcctl="$repo_root/backend/cli/build/dcctl$goexe"
+# Every phase is a separate process. Select both paths before dispatch,
+# including for phases that call the CLI without first building it.
+select_drill_clis() {
+  case "${DC_UPGRADE_CANDIDATE:-0}" in
+  1)
+    [[ "$upgrade_images" == pull && "$upgrade_tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ &&
+       "$baseline_tag" =~ ^v1\.18\.(0|[1-9][0-9]*)$ && "${DC_UPGRADE_ALLOW_SKIPPED_MINOR:-0}" == 0 ]] ||
+      fail "the candidate requires a supported v1.18 bridge and a v2 RC in pull mode"
+    baseline_dcctl="${DC_BASELINE_CLI:-}"
+    target_dcctl="${DC_TARGET_CLI:-}"
+    [[ -f "$baseline_dcctl" && -x "$baseline_dcctl" && -f "$target_dcctl" && -x "$target_dcctl" &&
+       ! "$baseline_dcctl" -ef "$target_dcctl" ]] || fail "both verified dcctl binaries are required"
+    ;;
+  0)
+    [[ -z "${DC_BASELINE_CLI:-}${DC_TARGET_CLI:-}" ]] || fail "unexpected partial candidate handoff"
+    goexe="$(go env GOEXE)"
+    baseline_dcctl="$baseline_src/backend/cli/build/dcctl$goexe"
+    target_dcctl="$repo_root/backend/cli/build/dcctl$goexe"
+    ;;
+  *) fail "invalid candidate mode" ;;
+  esac
+}
 apiprobe="$work/bin/apiprobe"
 receipt="$work/receipt.json"
 sweep_receipt="$work/receipt-coverage.json"
@@ -579,6 +596,8 @@ sso_stub_mount_ca=true
 k() { kubectl --context "$kube_context" "$@"; }
 # shellcheck source=lib/sso-stub-idp.sh
 . "$repo_root/hack/lib/sso-stub-idp.sh"
+# shellcheck source=lib/instance-storage-receipt.sh
+. "$repo_root/hack/lib/instance-storage-receipt.sh"
 
 # idp_baseline_supported succeeds when a seed against the baseline's tree will write the
 # single sign-on connection, i.e. when the baseline serves the admin operations to create
@@ -898,7 +917,7 @@ extract_baseline() {
   git -C "$repo_root" archive --format=tar "$baseline_tag" | tar -x -C "$baseline_src"
   [[ -f "$baseline_src/backend/cli/Makefile" ]] ||
     fail "the extracted $baseline_tag tree has no backend/cli; this rig cannot build its dcctl"
-  repoint_baseline_chart_source
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 0 ]]; then repoint_baseline_chart_source; fi
 }
 
 # repoint_baseline_chart_source rewrites the CloudNativePG chart source in the
@@ -916,7 +935,7 @@ extract_baseline() {
 # the question the drill asks is unchanged; refusing to patch it just means the
 # drill reports an upstream outage as a failure of this release.
 #
-# 🔑 It is honest here for a reason particular to this rig: the baseline is already
+# This workaround only applies on the ordinary path, where the baseline is
 # BUILT FROM SOURCE by build_baseline_dcctl, not downloaded as the released binary.
 # Byte-identity with the shipped artifact was never a property of this drill, so
 # this changes the kind of edit, not the kind of thing being tested. (Contrast
@@ -978,6 +997,10 @@ repoint_baseline_chart_source() {
 }
 
 build_baseline_dcctl() {
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    [[ -x "$baseline_dcctl" ]] || fail "verified baseline CLI disappeared"
+    return
+  fi
   say "building $baseline_tag's own dcctl (its chart, not the working tree's)"
   make -C "$baseline_src/backend/cli" build >/dev/null
   # A baseline tag cut before the Makefile added the platform suffix builds a bare "dcctl".
@@ -997,9 +1020,12 @@ build_baseline_dcctl() {
 # the OLD overlay, which is a subtler version of the defect this whole check
 # exists to catch: an operator that looks upgraded and a CRD set that is not.
 #
-# On the pull path the working tree IS the tag being released (the release
-# workflow checks out that commit), so this is the released dcctl in both modes.
+# Only the verified candidate path uses the stamped release archive.
 build_target_dcctl() {
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    [[ -x "$target_dcctl" ]] || fail "verified target CLI disappeared"
+    return
+  fi
   say "building the working tree's dcctl (it carries \`dcctl upgrade\`)"
   make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$target_dcctl" ]] || fail "the working tree's dcctl was not built at $target_dcctl"
@@ -1469,7 +1495,7 @@ cmd_up() {
     # 🔴 --version, THE SAME ONE THE BOOTSTRAP BELOW GETS, AND FOR A REASON THAT IS NOT
     # SYMMETRY. Every release that has this command also owns the OPERATOR from it, so
     # this install is what puts the baseline's controller on the cluster — and this
-    # dcctl was built from the baseline's source by `build_baseline_dcctl`, which pins
+    # dcctl (on the ordinary path) was built from the baseline source, which pins
     # no image version (see the Makefile, where that absence is deliberate). Without a
     # version it has no image to install and refuses, so the cluster the whole drill
     # runs on would never be prepared. The baseline's operator is the one under test:
@@ -1659,8 +1685,7 @@ $baseline_tag will actually meet."
   # and the install proceed at all. The registry and version are deliberately NOT part
   # of that comparison, which is why re-installing at the target tag is allowed.
   say "dcctl install → the cluster's operator and CRDs to $target_tag"
-  "$target_dcctl" install local --yes --compact \
-    "${install_target[@]}" \
+  install_with_instance_storage_overlap "$target_dcctl" install local "${install_target[@]}" --yes --compact \
     --registry "$target_registry" --version "$target_tag" ||
     fail "THE CLUSTER INSTALL FAILED, before the instance was touched at all. This is a
 finding: an operator on $baseline_tag following the documented procedure types this
@@ -1709,6 +1734,91 @@ it there. Read the two together before reading either as an upgrade defect."
   record_drill_ran data
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
 }
+
+install_with_instance_storage_overlap() (
+  local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
+  local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
+  local leader holder original probe="" raw attempt overlap_uid install_pid="" paused=0 pending
+  if [[ "$(instance_storage_rendered "$repo_root")" != v1 ]]; then
+    "$@"
+    exit $?
+  fi
+  storage="$(k get crd "$crd" -o 'jsonpath={.spec.versions[?(@.storage==true)].name}')" || fail "could not read live Instance storage"
+  # A run that flipped storage and died before its overlap proofs leaves this marker naming the
+  # CRD it flipped. A retry would see v1 storage and take the plain path, going green with
+  # neither proof made, so it is refused instead: recreate the rig cluster to rerun the flip.
+  pending="$work/instance-storage-flip.pending"
+  if [[ "$storage" != v1beta1 ]]; then
+    if [[ -s "$pending" && "$(cat "$pending")" == "$(k get crd "$crd" -o jsonpath='{.metadata.uid}')" ]]; then
+      fail "an earlier run flipped this cluster's Instance storage to v1 without finishing the overlap proof
+(the old leader's beta status write and the new leader's v1 observation); recreate the rig cluster to run it again"
+    fi
+    "$@"
+    exit $?
+  fi
+
+  ns="$(operator_namespace)"
+  pod="$(instance_storage_etcd_pod)" ||
+    fail "the storage flip drill needs a single kind API server and etcd member"
+  leader="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the baseline operator leader"
+  original="$(k get "$beta" "$instance" -o jsonpath='{.spec.imageVersion}')" || fail "could not read the beta Instance"
+  [[ -n "$leader" && -n "$original" ]] || fail "the baseline operator and seeded Instance must be ready for the flip"
+  record_instance_storage_snapshot "$pod" "$ns" "$work" || fail "could not verify the rig's snapshot"
+  k get crd "$crd" -o jsonpath='{.metadata.uid}' >"$pending" || fail "could not record the pending storage flip"
+
+  # Pause the rollout so a status write after the flip can only come from the old leader.
+  trap 'if [[ -n "$install_pid" ]]; then kill "$install_pid" 2>/dev/null || true; wait "$install_pid" 2>/dev/null || true; fi
+        if [[ "$paused" == 1 ]]; then k -n "$ns" rollout resume "$deploy" >/dev/null 2>&1 || true; fi
+        # A run that dies after a probe write must not leave the seeded Instance asking
+        # for a version that does not exist: put back the one it was seeded with.
+        if [[ -n "$probe" ]]; then
+          k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '"'"'{spec:{imageVersion:$version}}'"'"')" >/dev/null 2>&1 ||
+            warn "could not restore the seeded Instance'"'"'s imageVersion $original after a failed storage flip drill"
+        fi' EXIT
+  k -n "$ns" rollout pause "$deploy" || fail "could not keep the baseline operator running across the flip"
+  paused=1
+  "$@" &
+  install_pid=$!
+  k wait --timeout=120s --for='jsonpath={.spec.versions[?(@.storage==true)].name}=v1' "crd/$crd" ||
+    fail "install did not switch the CRD to v1 storage"
+
+  # The installer and this judge use separate clients. Wait until an actual beta write
+  # is encoded as v1 by the kind API server before relying on the changed CRD.
+  raw=
+  for attempt in {1..30}; do
+    probe="v0.0.0-instance-storage-$attempt"
+    k patch "$beta" "$instance" --type=merge -p "{\"spec\":{\"imageVersion\":\"$probe\"}}" >/dev/null || fail "beta spec write failed after the flip"
+    raw="$(MSYS_NO_PATHCONV=1 instance_storage_etcd "$pod" get "/registry/core.devicechain.io/instances/$instance" --print-value-only | jq -er '.apiVersion')" ||
+      fail "could not read the Instance's stored encoding"
+    [[ "$raw" == core.devicechain.io/v1 ]] && break
+    sleep 1
+  done
+  [[ "$raw" == core.devicechain.io/v1 ]] || fail "a beta write did not persist as v1 (stored as $raw)"
+  k wait "$beta/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$probe" ||
+    fail "the old leader did not write status through beta after the storage flip"
+  [[ "$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" == "$leader" ]] || fail "the old event was observed after the leader changed"
+  overlap_uid="$(k get "$beta" "$instance" -o jsonpath='{.metadata.uid}')" || fail "could not read the beta Instance UID"
+  [[ -n "$overlap_uid" && "$(k get "$v1" "$instance" -o jsonpath='{.metadata.uid}')" == "$overlap_uid" ]] ||
+    fail "the two endpoints did not return the same Instance during the flip"
+
+  k -n "$ns" rollout resume "$deploy" || fail "could not start the new operator rollout"
+  paused=0
+  wait "$install_pid" || fail "dcctl install failed after resuming the operator rollout"
+  install_pid=
+  holder=
+  for attempt in {1..60}; do
+    holder="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the operator leader"
+    [[ -n "$holder" && "$holder" != "$leader" ]] && break
+    sleep 1
+  done
+  [[ -n "$holder" && "$holder" != "$leader" ]] || fail "the new operator never acquired leadership"
+  k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '{spec:{imageVersion:$version}}')" >/dev/null ||
+    fail "could not restore the seeded Instance's requested version through beta"
+  probe=""
+  k wait "$v1/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$original" ||
+    fail "the new leader did not observe the beta edit through v1"
+  rm -f -- "$pending"
+)
 
 # assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the
 # instance's database: no private schema, no table, no SECURITY DEFINER routine.
@@ -2502,6 +2612,14 @@ This is a finding about the release, not about the upgrade: verify and the read 
 have already passed, so the rows carried across and every door still answers. What
 failed is a CREATE, on an instance that is running the code under test."
 
+  # A quiet device need not have a state row, but presence alone can give it
+  # one. Drive the projection on purpose and read it back for THIS tenant.
+  stringmetric_forward
+  probe_stringmetric "$sweep_receipt" ||
+    fail "the sweep tenant's text reading did not round-trip (apiprobe exit $?)"
+  stringmetric_cleanup
+  trap - EXIT
+
   local pod user secret port rc=0
   pod="$(pg_pod)"
   rdb_db="$(rdb_database "$pod" devices)"
@@ -2518,27 +2636,10 @@ failed is a CREATE, on an instance that is running the code under test."
   pg_pw="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "$secret" \
     -o jsonpath='{.data.password}' | base64 -d)"
 
-  # 🔴 A COVERAGE answer is re-asked for a bounded time, and only a COVERAGE answer.
-  # Some tables are not written by the API call that seeds them: event-processing
-  # projects device-management's roster, attribute and active-version facts into its
-  # own tables, and it consumes them only while it holds its detection partition. An
-  # upgrade that rolls the broker can leave the previous replica's lease to EXPIRE
-  # rather than be released, and the new replica then waits out the lease and its
-  # handover slack (about fifty seconds) before it reads a single fact. The facts are
-  # durable and arrive; a sweep taken seconds after the seed simply reads before
-  # they have. The bound stays well short of anything that would let a table no
-  # entity writes to pass: that one is still empty when the window closes, and fails
-  # exactly as before.
-  local deadline=$((SECONDS + 180))
-  while :; do
-    rc=0
-    PGPASSWORD="$pg_pw" "$apiprobe" tablesweep \
-      --dsn "postgres://${user}@127.0.0.1:${port}/${rdb_db}?sslmode=disable" \
-      --tenant "$sweep_tenant" --deployed-areas "$deployed_areas" || rc=$?
-    [[ $rc -eq $APIPROBE_EXIT_COVERAGE && $SECONDS -lt $deadline ]] || break
-    note "not every table holds a row yet; asking again in 10s (event-processing's projections are written asynchronously)"
-    sleep 10
-  done
+  # apiprobe waits for asynchronous writes before printing its verdict.
+  PGPASSWORD="$pg_pw" "$apiprobe" tablesweep \
+    --dsn "postgres://${user}@127.0.0.1:${port}/${rdb_db}?sslmode=disable" \
+    --tenant "$sweep_tenant" --deployed-areas "$deployed_areas" || rc=$?
   stop_forward
   trap - EXIT
 
@@ -2810,7 +2911,7 @@ operator_namespace() {
     "$repo_root/backend/k8s/config/default/kustomization.yaml"
 }
 
-# operator_in_step <image-ref> <wanted-tag>
+# operator_in_step <image-ref> <wanted-tag> [wanted-digest]
 #
 #   0  the reference carries exactly the wanted tag
 #   1  it carries a DIFFERENT tag — the skew finding
@@ -2823,12 +2924,25 @@ operator_namespace() {
 # an untagged reference reports skew against whatever it is compared to. And
 # `…/operator@sha256:abc…` yields the digest hex, manufacturing a finding out of a
 # pin that is stricter than any tag. Splitting the last path segment first, and
-# refusing a digest outright, is what makes both of those say "cannot tell".
+# refusing a BARE digest outright, is what makes both of those say "cannot tell".
+#
+# A released dcctl pins the operator by its index digest AND keeps the tag
+# (…/operator:v2.0.0-rc.1@sha256:…), so the stamped v2 drill sees that shape. The
+# tag before the digest is the release the pin was written for, and is read as
+# such; only a reference with no tag left once the digest is cut cannot tell.
+#
+# 🔴 BUT THE TAG IS ONLY WHAT THE PIN WAS WRITTEN FOR, NOT WHAT IT PULLS. A reference
+# carrying the right tag beside the previous release's digest runs the previous
+# release. So when the wanted index digest is known (the stamped v2 drill knows it
+# from the operator's pushed record), the reference must carry exactly that digest:
+# a different digest, or none, is SKEW.
 operator_in_step() {
-  local last="${1##*/}" want="$2"
-  [[ "$last" != *@* ]] || return 2
+  local last="${1##*/}" want="$2" want_digest="${3:-}" digest=""
+  [[ "$last" == *@* ]] && digest="${last#*@}"
+  last="${last%%@*}"
   [[ "$last" == *:* ]] || return 2
   [[ "${last##*:}" == "$want" ]] || return 1
+  [[ -z "$want_digest" || "$digest" == "$want_digest" ]] || return 1
   return 0
 }
 
@@ -2839,9 +2953,14 @@ cmd_operator() {
 check has no version to measure the operator AGAINST, and comparing it to a guess
 would report skew or agreement at random."
 
-  local want ns listing
+  local want ns listing want_digest=""
   want="$(sed -n 2p "$target_file")"
   [[ -n "$want" ]] || fail "$target_file names no tag; the upgrade did not finish writing it"
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    want_digest="${DC_UPGRADE_OPERATOR_DIGEST:-}"
+    [[ "$want_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the stamped drill needs the operator's pushed index
+digest in DC_UPGRADE_OPERATOR_DIGEST; without it a stale digest under the right tag would pass"
+  fi
   ns="$(operator_namespace)"
   [[ -n "$ns" ]] || fail "backend/k8s/config/default/kustomization.yaml declares no namespace, so
 this check cannot find the operator. It was renamed or removed — read that file."
@@ -2866,7 +2985,7 @@ or dcctl never installed it. Neither is evidence about the upgrade."
   while read -r name image; do
     [[ -n "$name" ]] || continue
     rc=0
-    operator_in_step "$image" "$want" || rc=$?
+    operator_in_step "$image" "$want" "$want_digest" || rc=$?
     case "$rc" in
     0) matched=$((matched + 1)); note "$name  $image  ✓ at $want" ;;
     1) skewed+=("$name  $image") ;;
@@ -2928,36 +3047,40 @@ is why this blocks the release rather than being noted in it."
 }
 
 # operator_instance_versions: the Instance resource definition this release installs serves the seeded
-# Instance at v1, and the versions the API server has STORED are still exactly the tree's storage version.
-# A release that adds a served version must not quietly move storage; one that does lists a second stored
-# version, and every object would then need migrating before the old one could ever be dropped.
+# Instance at v1 and v1beta1, with the tree's storage version active. Kubernetes
+# records both stored versions when an existing cluster flips to v1.
 #
 # Control: a read at v2, a version the definition does not serve, must FAIL, so the v1 read is not a
 # kubectl that resolves any version to the same thing.
 operator_instance_versions() {
-  local crd_file="$repo_root/backend/k8s/config/crd/bases/core.devicechain.io_instances.yaml" storage got stored rc
+  local crd_file="$repo_root/backend/k8s/config/crd/bases/core.devicechain.io_instances.yaml" storage got live stored rc
   grep -qE '^    name: v1$' "$crd_file" || {
     note "the tree's Instance resource definition serves no v1, so there is no v1 read to make"
     return 0
   }
-  storage="$(awk '/^    name: /{n=$2} /^    storage: true/{print n}' "$crd_file")"
+  storage="$(instance_storage_rendered "$repo_root")"
   [[ "$storage" =~ ^v[0-9a-z]+$ ]] || fail "cannot read the storage version out of $crd_file (got '$storage')"
   got="$(kubectl --context "$kube_context" get instances.v1.core.devicechain.io "$instance" \
     -o jsonpath='{.apiVersion} {.metadata.name}' 2>&1)" ||
     fail "THE SEEDED INSTANCE DOES NOT READ AT v1: $got"
   [[ "$got" == "core.devicechain.io/v1 $instance" ]] ||
     fail "a read of the seeded Instance at v1 answered '$got', not core.devicechain.io/v1 $instance"
-  stored="$(kubectl --context "$kube_context" get crd instances.core.devicechain.io -o json | jq -c '.status.storedVersions')" ||
+  got="$(k get instances.v1beta1.core.devicechain.io "$instance" -o jsonpath='{.apiVersion} {.metadata.name}')" ||
+    fail "the seeded Instance does not read at v1beta1"
+  [[ "$got" == "core.devicechain.io/v1beta1 $instance" ]] || fail "the beta read returned '$got'"
+  live="$(k get crd instances.core.devicechain.io -o json)" ||
     fail "could not read the Instance resource definition's stored versions"
-  [[ "$stored" == "[\"$storage\"]" ]] ||
-    fail "THE INSTANCE RESOURCE DEFINITION'S STORED VERSIONS ARE $stored, not exactly [\"$storage\"]: something
-stored Instances at a version other than the one this release declares for storage"
+  [[ "$(jq -cr '[.spec.versions[] | select(.storage) | .name]' <<<"$live")" == "[\"$storage\"]" ]] ||
+    fail "the live Instance resource definition does not use $storage for storage"
+  stored="$(jq -c '.status.storedVersions | sort' <<<"$live")"
+  [[ "$stored" == "[\"$storage\"]" || ( "$storage" == v1 && "$stored" == '["v1","v1beta1"]' ) ]] ||
+    fail "the Instance CRD reports unexpected stored versions: $stored (active storage: $storage)"
   rc=0
   kubectl --context "$kube_context" get instances.v2.core.devicechain.io "$instance" >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] ||
     fail "THE CONTROL DID NOT FAIL: a read of the Instance at v2, which the definition does not serve, answered, so the
 v1 read above does not show v1 is served"
-  note "the seeded Instance reads at v1, stored versions are exactly [\"$storage\"], and a read at v2 fails ✓"
+  note "the seeded Instance reads at v1 and v1beta1, storage is $storage with history $stored, and a read at v2 fails ✓"
 }
 
 # ---------------------------------------------------------------------------
@@ -4191,15 +4314,9 @@ stringmetric_cleanup() {
   stringmetric_pid=""
 }
 
-cmd_stringmetric() {
-  need kubectl
-  need jq
-  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first: the reading is posted as the seed's tenant"
-  [[ -x "$apiprobe" ]] || build_apiprobe
-  load_exit_codes
-  local ns deploy i args rc
+stringmetric_forward() {
+  local ns deploy i
   ns="$(instance_namespace)"
-  say "STRING METRIC — a text reading declared, posted and read back on the upgraded instance"
   deploy="$(kubectl --context "$kube_context" -n "$ns" get deployments \
     -l "devicechain.io/functional-area=event-sources,!$oldpod_label" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)" || deploy=""
   [[ -n "$deploy" ]] || fail "this instance runs no event-sources Deployment, so there is no HTTP ingress to post the reading to"
@@ -4213,11 +4330,26 @@ cmd_stringmetric() {
   done
   (exec 3<>"/dev/tcp/127.0.0.1/$stringmetric_port") 2>/dev/null ||
     fail "the port-forward to event-sources' HTTP ingress never opened on $stringmetric_port: $(cat "$work/stringmetric-forward.log")"
+}
 
-  args=(--server "$api_server" --scheme "$api_scheme" --receipt "$receipt" --schemas "$repo_root/backend/services"
-    --events-url "http://127.0.0.1:$stringmetric_port")
+probe_stringmetric() {
+  local tenant_receipt="$1"
+  shift
+  "$apiprobe" stringmetric --server "$api_server" --scheme "$api_scheme" --receipt "$tenant_receipt" \
+    --schemas "$repo_root/backend/services" --events-url "http://127.0.0.1:$stringmetric_port" "$@"
+}
+
+cmd_stringmetric() {
+  need kubectl
+  need jq
+  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first: the reading is posted as the seed's tenant"
+  [[ -x "$apiprobe" ]] || build_apiprobe
+  load_exit_codes
+  local rc
+  say "STRING METRIC — a text reading declared, posted and read back on the upgraded instance"
+  stringmetric_forward
   rc=0
-  "$apiprobe" stringmetric "${args[@]}" || rc=$?
+  probe_stringmetric "$receipt" || rc=$?
   [[ "$rc" -eq 0 ]] || fail "THE STRING METRIC PHASE FAILED on the upgraded instance (apiprobe exit $rc; output above).
 $APIPROBE_EXIT_MISMATCH a read door answered something other than the text, $APIPROBE_EXIT_MISSING the reading never became readable,
 $APIPROBE_EXIT_REFUSED a declaration, a create or the ingress refused, $APIPROBE_EXIT_SETUP the phase could not run (no finding)."
@@ -4228,7 +4360,7 @@ $APIPROBE_EXIT_REFUSED a declaration, a create or the ingress refused, $APIPROBE
     note "no read-value control: this tree serves no text producer, so the phase above asserted the declaration is refused"
   else
     rc=0
-    "$apiprobe" stringmetric "${args[@]}" --control read-value || rc=$?
+    probe_stringmetric "$receipt" --control read-value || rc=$?
     [[ "$rc" -ne 0 ]] || fail "THE STRING METRIC CONTROL DID NOT FAIL: a probe reading \`value\` where the text lives passed, so the
 read-back above would pass a reading that lost its text"
     [[ "$rc" -eq "$APIPROBE_EXIT_MISMATCH" ]] || fail "THE STRING METRIC CONTROL IS INCONCLUSIVE: it failed with exit $rc where
@@ -8466,7 +8598,50 @@ $got"
 # every real run until the operator gap is closed, which means its red says almost
 # nothing on its own — a check hard-wired to fail would look identical. Proving it
 # reports AGREEMENT when the tags agree is what makes the red mean something.
+selftest_drill_clis() (
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  # The rig's own settings, given to each call rather than assigned here: the subshell
+  # keeps them from leaking either way, and a call-scoped value is what shellcheck can see.
+  as_candidate() { upgrade_images=pull upgrade_tag=v2.0.0-rc.1 baseline_tag=v1.18.10 "$@"; }
+  in_fixture() { repo_root="$tmp/target" baseline_src="$tmp/from" "$@"; }
+  export DC_UPGRADE_CANDIDATE=1 DC_UPGRADE_ALLOW_SKIPPED_MINOR=0
+  export DC_BASELINE_CLI="$tmp/bridge" DC_TARGET_CLI="$tmp/rc"
+  printf '#!/usr/bin/env bash\necho "${0##*/} $1" >> "%s/log"\n' "$tmp" > "$DC_BASELINE_CLI"
+  cp "$DC_BASELINE_CLI" "$DC_TARGET_CLI"
+  chmod +x "$DC_BASELINE_CLI" "$DC_TARGET_CLI"
+  # shellcheck disable=SC2329  # invoked by the build functions under test
+  make() {
+    [[ "$DC_UPGRADE_CANDIDATE" == 0 ]] || fail "candidate tried to build"
+    echo "$2" >> "$tmp/made"
+  }
+  as_candidate in_fixture select_drill_clis
+  in_fixture build_baseline_dcctl
+  "$baseline_dcctl" install
+  in_fixture build_target_dcctl
+  "$target_dcctl" upgrade
+  as_candidate in_fixture select_drill_clis
+  "$target_dcctl" upgrade
+  [[ "$(< "$tmp/log")" == $'bridge install\nrc upgrade\nrc upgrade' ]] || fail "wrong drill binaries"
+  if (DC_TARGET_CLI='' as_candidate select_drill_clis) 2>/dev/null ||
+    (DC_BASELINE_CLI='' as_candidate select_drill_clis) 2>/dev/null ||
+    (DC_UPGRADE_ALLOW_SKIPPED_MINOR=1 as_candidate select_drill_clis) 2>/dev/null; then
+    fail "accepted an incomplete CLI pair or a skipped-minor override"
+  fi
+  DC_UPGRADE_CANDIDATE=0 DC_BASELINE_CLI='' DC_TARGET_CLI=''
+  in_fixture select_drill_clis
+  mkdir -p "$(dirname "$baseline_dcctl")" "$(dirname "$target_dcctl")"
+  cp "$tmp/bridge" "$baseline_dcctl"
+  cp "$tmp/rc" "$target_dcctl"
+  in_fixture build_baseline_dcctl
+  in_fixture build_target_dcctl
+  [[ "$(< "$tmp/made")" == "$tmp/from/backend/cli"$'\n'"$tmp/target/backend/cli" ]] ||
+    fail "ordinary drill did not build both CLIs"
+)
+
 selftest() {
+  selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
   (
     helm_fixture="$(mktemp -d)"
@@ -8570,11 +8745,11 @@ HELM
   note "a kubectl error, and an empty log, yield no port"
 
   expect_step() {
-    local image="$1" want="$2" expected="$3" label="$4"
+    local image="$1" want="$2" expected="$3" label="$4" want_digest="${5:-}"
     rc=0
-    operator_in_step "$image" "$want" || rc=$?
+    operator_in_step "$image" "$want" "$want_digest" || rc=$?
     [[ "$rc" -eq "$expected" ]] ||
-      fail "SELF-TEST FAILED ($label): operator_in_step '$image' '$want' returned $rc, wanted $expected"
+      fail "SELF-TEST FAILED ($label): operator_in_step '$image' '$want' '$want_digest' returned $rc, wanted $expected"
     note "$label"
   }
 
@@ -8785,7 +8960,13 @@ a direct call runs THE DRILL with no auth window"
   expect_step "ghcr.io/devicechain-io/operator:v0.11.0" "v0.12.0" 1 "the baseline's tag is SKEW"
   expect_step "localhost:5000/operator:head-20260819" "head-20260819" 0 "a registry PORT is not read as a tag"
   expect_step "localhost:5000/operator" "head-20260819" 2 "an untagged reference cannot tell, and says so"
-  expect_step "ghcr.io/devicechain-io/operator@sha256:abc123" "v0.12.0" 2 "a digest pin cannot tell, and says so"
+  expect_step "ghcr.io/devicechain-io/operator@sha256:abc123" "v0.12.0" 2 "a bare digest pin cannot tell, and says so"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "a released dcctl's tag-and-index pin is IN STEP"
+  expect_step "ghcr.io/devicechain-io/operator:v1.18.3@sha256:abc123" "v2.0.0-rc.1" 1 "the bridge's tag-and-index pin is SKEW"
+  expect_step "localhost:5000/operator@sha256:abc123" "head-20260819" 2 "a registry PORT before a bare digest still cannot tell"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "the wanted index digest under the wanted tag is IN STEP" "sha256:abc123"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:def456" "v2.0.0-rc.1" 1 "the wanted tag over another digest is SKEW" "sha256:abc123"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1" "v2.0.0-rc.1" 1 "the wanted tag with no digest is SKEW when a digest is wanted" "sha256:abc123"
 
   # LOCKSTEP, not a restatement. apiprobe owns the exit codes this rig imports and
   # branches on; the operator finding needs one of its own, and the two vocabularies
@@ -9111,6 +9292,8 @@ install_target: $line"
     fail "SELF-TEST FAILED: cmd_up does not let update-management assign an unverified artifact before it
 seeds a baseline that cannot sign, so the seed's update-assignment is refused on such a baseline"
   body="$(declare -f cmd_tablesweep)"
+  [[ "$body" == *'" seed '*'probe_stringmetric "$sweep_receipt"'*'" tablesweep '* ]] ||
+    fail "SELF-TEST FAILED: the table sweep must round-trip a reading under its own receipt before counting"
   [[ "$body" != *allow_unverified_artifacts* ]] ||
     fail "SELF-TEST FAILED: cmd_tablesweep allows unverified artifacts, although its seed signs the artifact it
 assigns: the sweep would run against a deviation from the shipped default in the area under test"
@@ -9406,6 +9589,7 @@ cmd_down() {
   note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
 }
 
+select_drill_clis
 case "${1:-all}" in
 mode)
   # Printed bare, with no banner, because the workflow reads it. Everything this
@@ -9450,6 +9634,7 @@ selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in
   "") selftest ;;
+  clis) selftest_drill_clis ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"

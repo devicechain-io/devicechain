@@ -413,7 +413,7 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 
 	// runtime-load
 	ev := runtimeLoadEvidence{pods: pods, podsGap: podsUnknown, secretName: runtimeName}
-	ev.known, ev.knownOK = knownLoaderImage()
+	ev.known, ev.knownOK = knownLoaderImage(ctx, typed)
 	switch {
 	case deployR.err != nil:
 		ev.podsGap = unread("Deployment "+doctorArea, deployR.err)

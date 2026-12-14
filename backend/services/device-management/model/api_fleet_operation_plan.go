@@ -89,12 +89,15 @@ type FleetSafetyRequest struct {
 
 // FleetOperationCreateRequest is a plan or create request.
 type FleetOperationCreateRequest struct {
-	Token        string
-	Name         string
-	Kind         string
-	ConfigSet    *FleetConfigSetIntent
-	DeviceTokens []string
-	Safety       FleetSafetyRequest
+	Token             string
+	Name              string
+	Kind              string
+	ConfigSet         *FleetConfigSetIntent
+	FacetsSet         *FleetFacetsSetIntent
+	DevicesSetEnabled *FleetDevicesSetEnabledIntent
+	GroupsMembership  *FleetGroupsMembershipIntent
+	DeviceTokens      []string
+	Safety            FleetSafetyRequest
 }
 
 // FleetPlanLine is one planned line: admitted when Code is empty, refused at plan time otherwise.
@@ -146,19 +149,13 @@ type fleetNormalized struct {
 	reversal *fleetReversalNormalized
 }
 
-// normalizeFleetRequest validates req and computes the request digest, touching no database. The
-// create path calls it first so the replay probe can run before any target is resolved.
+// normalizeFleetRequest computes the stable request digest before create probes for
+// a replay. New admission checks run after that probe.
 func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, error) {
 	if req == nil {
 		return nil, fleetErr(FleetCodeInvalidRequest, "a request is required")
 	}
-	if req.Kind != FleetKindConfigSet {
-		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
-	}
-	if req.ConfigSet == nil {
-		return nil, fleetErr(FleetCodeInvalidRequest, "configSet is required for kind %s", FleetKindConfigSet)
-	}
-	intent, err := normalizeConfigSet(req.ConfigSet)
+	intent, err := normalizeFleetIntent(req)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +190,43 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 		return nil, err
 	}
 	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest}, nil
+}
+
+func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
+	switch req.Kind {
+	case FleetKindConfigSet:
+		if req.ConfigSet == nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "configSet is the only intent accepted for kind %s", req.Kind)
+		}
+		return normalizeConfigSet(req.ConfigSet)
+	case FleetKindFacetsSet:
+		if req.FacetsSet == nil || req.ConfigSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "facetsSet is the only intent accepted for kind %s", req.Kind)
+		}
+		return canonicalFleetFacetsSet(*req.FacetsSet)
+	case FleetKindDevicesSetEnabled:
+		if req.DevicesSetEnabled == nil || req.ConfigSet != nil || req.FacetsSet != nil || req.GroupsMembership != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "devicesSetEnabled is the only intent accepted for kind %s", req.Kind)
+		}
+		return *req.DevicesSetEnabled, nil
+	case FleetKindGroupsMembership:
+		if !ledger.Executable(req.Kind) {
+			return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
+		}
+		if req.GroupsMembership == nil || req.ConfigSet != nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "groupsMembership is the only intent accepted for kind %s", req.Kind)
+		}
+		return normalizeFleetGroupsMembership(*req.GroupsMembership)
+	default:
+		return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
+	}
+}
+
+func (n *fleetNormalized) validateNewIntent(req *FleetOperationCreateRequest) error {
+	if facet, ok := n.intent.(FleetFacetsSetIntent); ok {
+		return validateFleetFacetInput(req.FacetsSet, facet)
+	}
+	return nil
 }
 
 func normalizeConfigSet(in *FleetConfigSetIntent) (FleetConfigSetIntent, error) {
@@ -242,12 +276,16 @@ func normalizeFleetTokens(in []string) []string {
 }
 
 func normalizeFleetSafety(in FleetSafetyRequest) (ledger.Safety, error) {
-	rate := int64(ledger.DefaultMaxPostsPerSecond)
+	return normalizeFleetSafetyWithLimit(in, ledger.TenantPostsPerSecond)
+}
+
+func normalizeFleetSafetyWithLimit(in FleetSafetyRequest, ceiling int) (ledger.Safety, error) {
+	rate := int64(min(ledger.DefaultMaxPostsPerSecond, ceiling))
 	if in.MaxPostsPerSecond != nil {
 		rate = int64(*in.MaxPostsPerSecond)
 	}
-	if rate < 1 || rate > ledger.TenantPostsPerSecond {
-		return ledger.Safety{}, fleetErr(FleetCodeInvalidRequest, "maxPostsPerSecond must be 1-%d", ledger.TenantPostsPerSecond)
+	if rate < 1 || rate > int64(ceiling) {
+		return ledger.Safety{}, fleetErr(FleetCodeInvalidRequest, "maxPostsPerSecond must be 1-%d", ceiling)
 	}
 	deadline := int64(ledger.DefaultSettleDeadlineSeconds)
 	if in.SettleDeadlineSeconds != nil {
@@ -284,7 +322,29 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 	if err != nil {
 		return nil, err
 	}
-	return api.planNormalized(ctx, n)
+	if err := n.validateNewIntent(req); err != nil {
+		return nil, err
+	}
+	return api.planFleetAdmission(ctx, n)
+}
+
+func (api *Api) planFleetAdmission(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
+	// A replay finishing PLANNING must not depend on the group still existing.
+	if intent, ok := n.intent.(FleetGroupsMembershipIntent); ok {
+		if err := validateFleetMembershipGroup(api.RDB.DB(ctx), intent.GroupToken); err != nil {
+			return nil, err
+		}
+	}
+	plan, err := api.planNormalized(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	if intent, ok := n.intent.(FleetFacetsSetIntent); ok {
+		if err := previewFleetFacetConfiguration(api.RDB.DB(ctx), intent, plan.Lines); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
 }
 
 func (api *Api) planNormalized(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
@@ -294,6 +354,20 @@ func (api *Api) planNormalized(ctx context.Context, n *fleetNormalized) (*FleetP
 // planNormalizedOn is planNormalized on a given session, so the intent seam's preview can run the
 // same code inside its own read-only, time-bounded transaction.
 func planNormalizedOn(db *gorm.DB, n *fleetNormalized) (*FleetPlan, error) {
+	// A sealed NUL reaches here only when a retry finishes a reservation an earlier build took
+	// (admission refuses it now). Finish it rather than refuse: refused here, the reservation
+	// would sit in PLANNING until it is abandoned, while finished, posting refuses each of its
+	// lines terminally (FACET_VALUE_INVALID). The declaration lookup is skipped, since PostgreSQL
+	// cannot take a NUL as a text parameter.
+	if intent, ok := n.intent.(FleetFacetsSetIntent); ok && !fleetFacetHasNUL(intent) {
+		decision, err := fleetFacetDeclarationOn(db, intent)
+		if err != nil {
+			return nil, err
+		}
+		if decision != nil {
+			return nil, fleetErr(decision.code, "%s", decision.detail)
+		}
+	}
 	ids := make(map[string]uint, len(n.tokens))
 	for start := 0; start < len(n.tokens); start += rdb.MaxLookupKeys {
 		chunk := n.tokens[start:min(start+rdb.MaxLookupKeys, len(n.tokens))]

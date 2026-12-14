@@ -123,6 +123,11 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
 		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
 
+	mustExec(t, db, `INSERT INTO "ai-inference".tenant_usage_ai_receipts (tenant_id, receipt_id)
+		VALUES (?, 'same-receipt-id')`, tenant)
+	mustExec(t, db, `INSERT INTO "outbound-connectors".tenant_usage_connector_receipts (tenant_id, dispatch_key)
+		VALUES (?, 'same-dispatch-key')`, tenant)
+
 	mustExec(t, db, `INSERT INTO "device-management".area_types (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+1, tenant, tenant+"-at")
 	mustExec(t, db, `INSERT INTO "device-management".areas (id, tenant_id, token, area_type_id)
@@ -130,6 +135,18 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_proposals
+	               (created_at, expires_at, tenant_id, token, membership, customer, request_id, principal, session_id, digest, terms)
+	             VALUES (now(), now() + interval '15 minutes', ?, 'shared-proposal', 'shared-member',
+	                     'shared-customer', 'shared-request', ?, 'session', 'digest', '{}')`, tenant, tenant+"-proposer")
+	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_decisions
+	               (tenant_id, proposal_token, decision, actor, digest, decided_at, effect_ref)
+	             VALUES (?, 'shared-proposal', 'REJECTED', ?, 'digest', now(), '')`, tenant, tenant+"-reviewer")
+	mustExec(t, db, `INSERT INTO "device-management".effect_permits
+	               (tenant_id, tenant_epoch, effect_id, device_id, device_token, device_generation, request_hash,
+	                writer, point, state, owner, generation, evidence_kind, evidence_ref, created_at)
+	             VALUES (?, TIMESTAMPTZ '0001-01-01 00:00:00+00', 'drill-effect', ?, ?, 0, decode(repeat('ab', 32), 'hex'),
+	                     'command', 'handoff', 'exposed', 'drill-worker', 1, '', '', now())`, tenant, base+3, tenant+"-dev")
 	mustExec(t, db, `INSERT INTO "device-management".device_token_tombstones
 	               (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
 	             VALUES (?, 'shared-token', now(), false, false, '')`, tenant)
@@ -168,6 +185,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".asset_types (id, tenant_id, token, active_version) VALUES (?, ?, ?, 1)`, base+20, tenant, tenant+"-asset-type")
 	mustExec(t, db, `INSERT INTO "device-management".asset_type_versions (id, tenant_id, asset_type_id, version, property_schema) VALUES (?, ?, ?, 1, '{}')`, base+21, tenant, base+20)
 	mustExec(t, db, `INSERT INTO "device-management".entity_groups (id, tenant_id, token, member_type, membership_mode, active_version) VALUES (?, ?, ?, 'DEVICE', 'STATIC', 1)`, base+22, tenant, tenant+"-group")
+	// The graph tables' deferred trigger has already written this tenant's version row; the
+	// explicit upsert seeds it whether or not the trigger did, and stays one row either way.
+	mustExec(t, db, `INSERT INTO "device-management".event_scope_versions (tenant_id, version) VALUES (?, ?) ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version`, tenant, tenant+"-scope")
 	mustExec(t, db, `INSERT INTO "device-management".entity_group_versions (id, tenant_id, entity_group_id, version, selector, member_type, selector_schema) VALUES (?, ?, ?, 1, 'true', 'DEVICE', 1)`, base+23, tenant, base+22)
 	mustExec(t, db, `INSERT INTO "device-management".geo_fence_set_versions (id, tenant_id, version, snapshot, minted_at) VALUES (?, ?, 1, '{}', now())`, base+24, tenant)
 	mustExec(t, db, `INSERT INTO "dashboard-management".dashboards (id, tenant_id, token, definition, published_version) VALUES (?, ?, ?, '{}', 1)`, base+20, tenant, tenant+"-dashboard")
@@ -237,6 +257,15 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		             VALUES (?, ?, now() - make_interval(mins => ?), ?, 'device-management', 3, ?, 'no such device', true)`,
 			tenant, fmt.Sprintf("%s-row-%d", tenant, i), 10+i, base+i, tenant+"-ghost")
 	}
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_generations
+		(tenant_id, epoch, generation, first_hour, sources)
+		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_hours
+		(tenant_id, epoch, generation, hour, sources)
+		VALUES (?, '0001-01-01 UTC', 'drill', '2026-12-11 00:00 UTC', '{}')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_coverage_receipts
+		(tenant_id, epoch, generation, source, receipt, hour, outcome, device_token)
+		VALUES (?, '0001-01-01 UTC', 'drill', 'http', 'event-1', '2026-12-11 00:00 UTC', 'stored', 'device-1')`, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".replay_budgets (tenant_id) VALUES (?)`, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".replay_jobs
 		(tenant_id, id, request_id, selectors, actor, truncated, created_at)
@@ -374,7 +403,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	require.NoError(t, err)
 	// The v1.12 classifier also recognizes a character tenant_id on a new table.
 	// Keep counts directly sweepable while old user-management pods still serve purges.
-	var countTenantColumn, evidenceTenantColumn string
+	var countTenantColumn, evidenceTenantColumn, delegatedTenantColumn string
+	var decisionTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
@@ -383,12 +413,20 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		if entry.Table.String() == "device-management.secrets" && entry.Class == tenantpurge.ClassDirect {
 			evidenceTenantColumn = entry.Column
 		}
+		if entry.Table.String() == "device-management.delegated_alarm_proposals" && entry.Class == tenantpurge.ClassDirect {
+			delegatedTenantColumn = entry.Column
+		}
+		if entry.Table.String() == "device-management.delegated_alarm_decisions" && entry.Class == tenantpurge.ClassDirect {
+			decisionTenantColumn = entry.Column
+		}
 		if !strings.HasPrefix(entry.Table.Schema, "_") {
 			drillTables = append(drillTables, entry.Table.String())
 		}
 	}
 	require.Equal(t, "tenant_id", countTenantColumn)
 	require.Equal(t, "tenant_id", evidenceTenantColumn)
+	require.Equal(t, "tenant_id", delegatedTenantColumn)
+	require.Equal(t, "tenant_id", decisionTenantColumn)
 	require.NoError(t, checkPurgeSeedCoverage(drillTables, tenantRowCounts(), purgeSeedExemptions))
 
 	// The seed itself has to be proven, or an INSERT that silently did nothing would

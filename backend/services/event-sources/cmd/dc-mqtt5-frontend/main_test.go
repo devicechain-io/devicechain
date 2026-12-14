@@ -4,12 +4,14 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -89,6 +91,55 @@ func TestSettingsRequireLoopbackAndDedicatedLogin(t *testing.T) {
 		_, err := readSettings(func(k string) string { return env[k] })
 		require.ErrorContains(t, err, key)
 	}
+}
+
+func TestQoS1SettingsRequireThePreviewLoginAndGenerationTogether(t *testing.T) {
+	env := validEnv(t)
+	read := func() (settings, error) {
+		return readSettings(func(k string) string { return env[k] })
+	}
+	s, err := read()
+	require.NoError(t, err)
+	require.Empty(t, s.generation)
+	env["DC_MQTT5_PREVIEW_GENERATION"] = "7"
+	_, err = read()
+	require.ErrorContains(t, err, "DC_MQTT5_LISTENER_PASSWORD")
+	env["DC_MQTT5_LISTENER_PASSWORD"] = "queue-only"
+	s, err = read()
+	require.NoError(t, err)
+	require.Equal(t, "7", s.generation)
+}
+
+type recordedEnabler struct{ generations []string }
+
+func (r *recordedEnabler) EnableQoS1(_ *nats.Conn, generation string) error {
+	r.generations = append(r.generations, generation)
+	return nil
+}
+
+func TestQoS1IsEnabledOnlyWhenTheSettingsOptIn(t *testing.T) {
+	connects := 0
+	connect := func() (*nats.Conn, error) {
+		connects++
+		return &nats.Conn{}, nil
+	}
+	off := &recordedEnabler{}
+	closeOff, err := enableQoS1(off, settings{}, connect)
+	require.NoError(t, err)
+	closeOff()
+	require.Empty(t, off.generations)
+	require.Zero(t, connects, "no opt-in, no Preview connection")
+
+	on := &recordedEnabler{}
+	_, err = enableQoS1(on, settings{generation: "7", previewPassword: "queue-only"}, connect)
+	require.NoError(t, err)
+	require.Equal(t, []string{"7"}, on.generations, "the opt-in binds the listener to its queue")
+	require.Equal(t, 1, connects)
+
+	_, err = enableQoS1(&recordedEnabler{}, settings{generation: "7"}, func() (*nats.Conn, error) {
+		return nil, errors.New("authorization violation")
+	})
+	require.ErrorContains(t, err, "MQTT 5 Preview account")
 }
 
 func TestReadinessFollowsVerifiedDependencies(t *testing.T) {

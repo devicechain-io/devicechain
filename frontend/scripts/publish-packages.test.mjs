@@ -38,6 +38,32 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const VERSION = '0.20.0-rc.1';
 
+it('release workflow selects the npm dist-tag', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const step = workflow.replaceAll('\r\n', '\n').match(
+    /^      - name: Publish to npmjs\.com\n(?:^        \S.*\n|^          \S.*\n)*?^        run: \|\n((?:^          .*\n)+)/m,
+  );
+  assert.ok(step, 'missing the npm publication run block');
+  const script = step[1].replace(/^ {10}/gm, '');
+  for (const [version, prerelease, movesLatest, line, tag] of [
+    ['v1.2.1', 'false', 'false', '1.2', 'lts-1-2'],
+    ['v1.3.0', 'false', 'true', '1.3', 'latest'],
+    ['v1.4.0-rc.1', 'true', 'false', '1.4', 'next'],
+  ]) {
+    const run = spawnSync('bash', ['-es'], {
+      input: 'node() { printf "%s\\n" "$@"; }\nPATH=\n' + script,
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, VERSION: version, IS_PRERELEASE: prerelease, MOVES_LATEST: movesLatest, LTS_LINE: line },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trimEnd().split(/\r?\n/), [
+      'scripts/publish-packages.mjs', '--version', version, '--tag', tag,
+    ]);
+  }
+});
+
 // npm, as far as the publisher can tell. CommonJS and named npm-cli.js, because that is
 // what launch.mjs accepts from npm_execpath.
 const FAKE_NPM = `

@@ -178,23 +178,22 @@ func TestNativeStreamReadBackRejectsDifferences(t *testing.T) {
 				metadata = []byte(`{"config":{"name":"events","subjects":["other"]},"state":{"first_seq":1,"last_seq":3,"messages":2}}`)
 			}
 			native := makeArchive(t, tc.name)
-			_, err := target.Subscribe("$JS.API.STREAM.SNAPSHOT.events", func(msg *nats.Msg) {
+			subscribeGuarded(t, target, "$JS.API.STREAM.SNAPSHOT.events", func(msg *nats.Msg, fail func(string, ...any)) {
 				var req struct {
 					Deliver string `json:"deliver_subject"`
 				}
 				if err := json.Unmarshal(msg.Data, &req); err != nil {
-					t.Error(err)
+					fail("%v", err)
 					return
 				}
 				msg.Respond(metadata)
 				target.Publish(req.Deliver, native)
 				target.Publish(req.Deliver, nil)
 			})
-			require.NoError(t, err)
 			require.NoError(t, target.Flush())
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			err = verifyRestoredStream(ctx, target, "events", request, bytes.NewReader(archived))
+			err := verifyRestoredStream(ctx, target, "events", request, bytes.NewReader(archived))
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {

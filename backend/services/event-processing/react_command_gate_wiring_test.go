@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -20,14 +21,17 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/deadletter"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
 )
 
-// peerStandIn answers as user-management's mint endpoint and as command-delivery's GraphQL
-// endpoint at once, and counts the createCommand mutations it is sent. Any other GraphQL query
-// (the per-tenant ceiling lookup) is refused, which leaves every tenant at the configured default.
-func peerStandIn(t *testing.T, secret string) (host string, port uint32, commands *atomic.Int64) {
+// wireReactCommandPeer serves the token mint and passes createCommand mutations to respond.
+// Other GraphQL queries are refused so REACT uses the configured default ceiling.
+func wireReactCommandPeer(t *testing.T, respond func(http.ResponseWriter, []byte)) {
 	t.Helper()
-	commands = &atomic.Int64{}
+	const secret = "react-wiring-secret"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch {
@@ -38,8 +42,7 @@ func peerStandIn(t *testing.T, secret string) (host string, port uint32, command
 			}
 			_, _ = w.Write([]byte(`{"token":"minted","expiresAt":1099511627776}`))
 		case strings.Contains(string(body), "createCommand"):
-			commands.Add(1)
-			_, _ = w.Write([]byte(`{"data":{"createCommand":{"command":{"token":"enqueued"},"rejection":null}}}`))
+			respond(w, body)
 		default:
 			http.Error(w, "not served", http.StatusNotFound)
 		}
@@ -49,7 +52,11 @@ func peerStandIn(t *testing.T, secret string) (host string, port uint32, command
 	require.NoError(t, err)
 	n, err := strconv.Atoi(p)
 	require.NoError(t, err)
-	return h, uint32(n), commands
+	port := uint32(n)
+	infra := &Microservice.InstanceConfiguration.Infrastructure
+	infra.ServiceAuth.Secret = secret
+	infra.UserManagement.Hostname, infra.UserManagement.Port, infra.UserManagement.InternalPort = h, port, port
+	infra.CommandDelivery.Hostname, infra.CommandDelivery.Port = h, port
 }
 
 // 🔴 THE COMMAND RATE GATE IS WIRED. The gate type is proved in internal/react; what only main can
@@ -59,12 +66,11 @@ func peerStandIn(t *testing.T, secret string) (host string, port uint32, command
 // With the gate not passed to the dispatcher, all three go out.
 func TestWiredReactDispatcherChargesTheCommandRateGate(t *testing.T) {
 	f := startReactFixture(t)
-	const secret = "gate-wiring-secret"
-	host, port, commands := peerStandIn(t, secret)
-	infra := &Microservice.InstanceConfiguration.Infrastructure
-	infra.ServiceAuth.Secret = secret
-	infra.UserManagement.Hostname, infra.UserManagement.Port, infra.UserManagement.InternalPort = host, port, port
-	infra.CommandDelivery.Hostname, infra.CommandDelivery.Port = host, port
+	var commands atomic.Int64
+	wireReactCommandPeer(t, func(w http.ResponseWriter, _ []byte) {
+		commands.Add(1)
+		_, _ = w.Write([]byte(`{"data":{"createCommand":{"command":{"token":"enqueued"},"rejection":null}}}`))
+	})
 	// A burst of one and a refill too slow to matter inside the test.
 	Configuration.OutboundCallsPerSecond = 0.0001
 	Configuration.OutboundBurst = 1
@@ -84,4 +90,62 @@ func TestWiredReactDispatcherChargesTheCommandRateGate(t *testing.T) {
 		20*time.Second, 20*time.Millisecond, "the three detections were not all dispatched and acked")
 	require.Equal(t, int64(1), commands.Load(),
 		"command-delivery was asked for a different number of commands than the tenant's burst allows: the command rate gate is not wired")
+}
+
+func TestWiredReactDispatcherDeadLettersExhaustedCommand(t *testing.T) {
+	f := startReactFixture(t)
+	// The peer runs concurrently with the test. A buffered channel records each token
+	// without holding a failed request open or blocking on an unexpected extra call.
+	tokens := make(chan string, messaging.MaxDeliver+1)
+	wireReactCommandPeer(t, func(w http.ResponseWriter, body []byte) {
+		var query struct {
+			Variables struct {
+				Request struct{ Token string }
+			}
+		}
+		if err := json.Unmarshal(body, &query); err != nil {
+			t.Errorf("decode command request: %v", err)
+		}
+		select {
+		case tokens <- query.Variables.Request.Token:
+		default:
+			t.Error("too many command attempts")
+		}
+		http.Error(w, "command peer unavailable", http.StatusServiceUnavailable)
+	})
+	reads := newRuleReads(0, time.Millisecond)
+	reads.open()
+	installRuleStoreWith(t, reads, rules.Action{Type: rules.ActionSendCommand, SendCommand: &rules.SendCommandAction{Command: "reboot"}})
+	nmgr := f.newManager(t)
+	nmgr.SetAckWaitForTesting(t, time.Second)
+	gate := processor.NewTermGate()
+	gate.Enter(func() bool { return true })
+	rd := f.wire(t, nmgr, gate)
+	require.NoError(t, rd.Start(context.Background()))
+	defer stopDispatcher(t, rd)
+
+	f.publishEvents(t, nmgr, "device-1")
+
+	stream := messaging.StreamName(f.area, streams.DeadLetters)
+	require.Eventually(t, func() bool {
+		info, err := f.js.StreamInfo(stream)
+		return err == nil && info.State.Msgs > 0
+	}, 12*time.Second, 20*time.Millisecond, "the production-wired REACT dispatcher never stored an exhaustion letter")
+	subject, letter := msgtest.OnlyDeadLetter(t, nmgr.Conn(), f.area)
+	require.Equal(t, messaging.ScopedSubject(f.area, "acme", streams.DeadLetters), subject)
+	require.Equal(t, deadletter.KindDetectionAction, letter.Kind)
+	require.Equal(t, deadletter.ReasonExhausted, letter.Reason)
+	require.Equal(t, lanesRuleID, letter.Reference)
+	require.EqualValues(t, messaging.MaxDeliver, letter.Attempts)
+	require.Len(t, tokens, messaging.MaxDeliver)
+	token := <-tokens
+	require.NotEmpty(t, token)
+	for len(tokens) > 0 {
+		require.Equal(t, token, <-tokens, "redelivery must reuse the command token")
+	}
+	require.Equal(t, "sendCommand/failed/"+token, letter.Detail)
+	require.Eventually(t, func() bool {
+		info := f.consumer(t)
+		return info.AckFloor.Stream == 1 && info.NumAckPending == 0
+	}, 5*time.Second, 20*time.Millisecond, "the exhausted derived event was not acked")
 }

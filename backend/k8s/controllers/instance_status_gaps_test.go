@@ -23,7 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dc "github.com/devicechain-io/dc-k8s/api/v1"
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
 func statusClient(t *testing.T, objects ...client.Object) *fake.ClientBuilder {
@@ -221,6 +222,9 @@ func TestInstanceStatusRetriesConflict(t *testing.T) {
 	patches := 0
 	c := statusClient(t, i).WithInterceptorFuncs(interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*dc.Instance); !ok || sub != "status" {
+				t.Fatalf("reconciler patched %T subresource %q, want *v1.Instance status", obj, sub)
+			}
 			patches++
 			data, err := p.Data(obj)
 			if err != nil {
@@ -275,7 +279,7 @@ func TestInstanceStatusWatchFiltersStatusUpdates(t *testing.T) {
 	if !p.Update(event.UpdateEvent{ObjectOld: after, ObjectNew: spec}) {
 		t.Error("a spec update failed the Instance watch predicate")
 	}
-	for _, key := range []string{dc.AnnotationBrokerCertificateNotAfter, dc.AnnotationBrokerCANotAfter, dc.AnnotationAlertRouting} {
+	for _, key := range []string{dc.AnnotationBrokerCertificateNotAfter, dc.AnnotationBrokerCANotAfter, dcv1beta1.AnnotationAlertRouting} {
 		published := after.DeepCopy()
 		published.Annotations = map[string]string{key: ""}
 		if !p.Update(event.UpdateEvent{ObjectOld: after, ObjectNew: published}) ||
@@ -296,7 +300,7 @@ func TestInstanceStatusDoesNotPublishSecrets(t *testing.T) {
 	i.Annotations = map[string]string{
 		dc.AnnotationBrokerCertificateNotAfter: rootKey,
 		dc.AnnotationBrokerCANotAfter:          credentialedURL,
-		dc.AnnotationAlertRouting:              "webhook," + token,
+		dcv1beta1.AnnotationAlertRouting:       "webhook," + token,
 	}
 	d := dep(token, credentialedURL+":1.12.0", 1, 1, 1, 1, 1, 1)
 	d.UID = "untrusted-deployment"

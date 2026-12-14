@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,17 @@ type RoleUpdateRequest struct {
 	// Contrast an OAuth client's scopes and redirect URIs, which the create path
 	// REQUIRES and which UpdateOAuthClient therefore refuses to empty.
 	Authorities dcgraphql.OptionalStringList
+}
+
+// TenantRoleAuthorities is the tenant-owned role checklist. The operator's
+// catalogue continues to use the ordinary vocabulary at both scopes.
+func (s *Service) TenantRoleAuthorities() []string {
+	out := auth.AuthoritiesForScope(auth.TierTenant)
+	if s.delegatedAlarmAck {
+		out = append(out, string(auth.AlarmDelegatedAckPropose), string(auth.AlarmDelegatedAckReview))
+		slices.Sort(out)
+	}
+	return out
 }
 
 // ListRoles returns the role catalog, optionally filtered to a scope.
@@ -343,10 +355,8 @@ func (g GovernanceOverrides) validate() error {
 	return nil
 }
 
-// applyTo writes every override onto a tenant row. A nil field writes NULL, which
-// clears the override back to the platform default — the update is a full replace of
-// the governance fields, not a partial patch. Every field set here must also appear
-// in Store.UpdateTenant's Select allowlist or the write is silently dropped.
+// applyTo populates the model for creation or a selective update. On update
+// only the columns named by the request are persisted.
 func (g GovernanceOverrides) applyTo(t *iam.Tenant) {
 	t.IngestReadingsPerSecond = g.IngestReadingsPerSecond
 	t.IngestBurst = g.IngestBurst
@@ -451,14 +461,36 @@ type TenantUpdateRequest struct {
 	GeoFencePositionBudget             dcgraphql.OptionalInt32
 }
 
-// governanceFor folds every override in this request onto the tenant's CURRENT values,
-// producing the set the update should leave behind. It is what lets the request keep
-// three states per field while validate() and applyTo() stay the single statement of
-// what an override may be and which column it lands in.
-//
-// 🔴 IT FOLDS ONTO t RATHER THAN BUILDING FROM THE REQUEST ALONE, and that is the whole
-// point: a request naming only `name` produces a GovernanceOverrides identical to what
-// the tenant already holds, so applyTo rewrites the same values instead of thirteen NULLs.
+// columns selects only supplied fields, including explicit nulls. The snapshot
+// used to validate the combined overrides may already be stale at write time.
+func (r *TenantUpdateRequest) columns() []string {
+	var columns []string
+	add := func(set bool, column string) {
+		if set {
+			columns = append(columns, column)
+		}
+	}
+	add(r.Name.Set, "Name")
+	add(r.TierToken.Set, "TierID")
+	add(r.Config.Set, "Config")
+	add(r.IngestReadingsPerSecond.Set, "IngestReadingsPerSecond")
+	add(r.IngestBurst.Set, "IngestBurst")
+	add(r.OutboundCallsPerSecond.Set, "OutboundCallsPerSecond")
+	add(r.OutboundBurst.Set, "OutboundBurst")
+	add(r.AiExternalEnabled.Set, "AiExternalEnabled")
+	add(r.AiInferenceRequestsPerMinute.Set, "AiInferenceRequestsPerMinute")
+	add(r.AiInferenceBurst.Set, "AiInferenceBurst")
+	add(r.ProvisioningRegistrationsPerSecond.Set, "ProvisioningRegistrationsPerSecond")
+	add(r.ProvisioningBurst.Set, "ProvisioningBurst")
+	add(r.ShedPriority.Set, "ShedPriority")
+	add(r.HeldCommandCeiling.Set, "HeldCommandCeiling")
+	add(r.GeoFencePositionCeiling.Set, "GeoFencePositionCeiling")
+	add(r.GeoFenceCeiling.Set, "GeoFenceCeiling")
+	add(r.GeoFencePositionBudget.Set, "GeoFencePositionBudget")
+	return columns
+}
+
+// governanceFor folds the request onto the loaded values for validation.
 func (r *TenantUpdateRequest) governanceFor(t *iam.Tenant) GovernanceOverrides {
 	return GovernanceOverrides{
 		IngestReadingsPerSecond:            r.IngestReadingsPerSecond.ApplyTo(t.IngestReadingsPerSecond),
@@ -612,21 +644,20 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 		return nil, err
 	}
 
-	// The tier the tenant currently sits at, so an OMITTED tierToken keeps it. Preloaded
-	// by TenantByToken; a tenant reaching here without one has a broken NOT NULL FK, and
-	// resolveTier's "tierToken is required" refusal is the loud, fail-closed reading —
-	// never a silent re-tier to whatever id happens to be in the row.
-	currentTier := ""
-	if t.Tier != nil {
-		currentTier = t.Tier.Token
-	}
-	tierToken, err := request.TierToken.ApplyToRequired("tierToken", currentTier)
-	if err != nil {
-		return nil, err
-	}
-	tier, err := s.resolveTier(ctx, tierToken)
-	if err != nil {
-		return nil, err
+	// An omitted tierToken must never reassert the tier from our snapshot.
+	tierID := t.TierID
+	if request.TierToken.Set {
+		tierToken, err := request.TierToken.ApplyToRequired("tierToken", "")
+		if err != nil {
+			return nil, err
+		}
+		tier, err := s.resolveTier(ctx, tierToken)
+		if err != nil {
+			return nil, err
+		}
+		tierID = tier.ID
+	} else if t.Tier == nil || t.Tier.Token == "" {
+		return nil, fmt.Errorf("tenant %q: %w", token, ErrTierNotFound)
 	}
 
 	config := t.Config
@@ -637,11 +668,11 @@ func (s *Service) UpdateTenant(ctx context.Context, token string, request *Tenan
 	}
 
 	t.Name = request.Name.ApplyToNullString(t.Name)
-	t.TierID = tier.ID
+	t.TierID = tierID
 	t.Config = config
 	t.AiExternalEnabled = request.AiExternalEnabled.ApplyTo(t.AiExternalEnabled)
 	overrides.applyTo(t)
-	if err := s.iam.UpdateTenant(ctx, t); err != nil {
+	if err := s.iam.UpdateTenant(ctx, t, request.columns()); err != nil {
 		return nil, err
 	}
 	return s.iam.TenantByToken(ctx, token)
@@ -748,7 +779,31 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 	if err := s.requireTenantActuation(); err != nil {
 		return false, err
 	}
-	if err := s.iam.BeginTenantPurge(ctx, t, time.Now().UTC()); err != nil {
+	// The fast refusal above is advisory. Serialize the decisive count and
+	// the purge with membership creation on this tenant's row.
+	started := false
+	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		current, err := tx.LockTenant(ctx, token)
+		if err != nil {
+			return err
+		}
+		if current.ID != t.ID {
+			return ErrTenantDeleted
+		}
+		if current.PurgeState.Deleted() {
+			return nil
+		}
+		n, err := tx.CountMembershipsInTenant(ctx, token)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrTenantHasMemberships
+		}
+		started = true
+		return tx.BeginTenantPurge(ctx, current, time.Now().UTC())
+	})
+	if err != nil {
 		return false, err
 	}
 	// Purge is committed even if notification fails. The purging retry path above
@@ -756,7 +811,7 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 	if err := s.notifyTenantPurgeBegan(ctx, token); err != nil {
 		return false, err
 	}
-	return true, nil
+	return started, nil
 }
 
 func (s *Service) notifyTenantPurgeBegan(ctx context.Context, token string) error {
@@ -908,11 +963,25 @@ func (s *Service) UpdateTenantTier(ctx context.Context, token string, request *T
 		}
 	}
 
-	t.Name = request.Name.ApplyToNullString(t.Name)
-	t.Description = request.Description.ApplyToNullString(t.Description)
-	t.Color = color
-	t.Config = config
-	if err := s.iam.UpdateTenantTier(ctx, t); err != nil {
+	// Omitted fields may have changed since loadTier. Never write them back.
+	var columns []string
+	if request.Name.Set {
+		t.Name = request.Name.ApplyToNullString(t.Name)
+		columns = append(columns, "name")
+	}
+	if request.Description.Set {
+		t.Description = request.Description.ApplyToNullString(t.Description)
+		columns = append(columns, "description")
+	}
+	if request.Color.Set {
+		t.Color = color
+		columns = append(columns, "color")
+	}
+	if request.Config.Set {
+		t.Config = config
+		columns = append(columns, "config")
+	}
+	if err := s.iam.UpdateTenantTier(ctx, t, columns); err != nil {
 		return nil, err
 	}
 	return s.iam.TenantTierByToken(ctx, token)

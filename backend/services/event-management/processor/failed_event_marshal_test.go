@@ -41,9 +41,16 @@ import (
 // an assertion that only counts calls.
 type recordingWriter struct {
 	messages []messaging.Message
+	// tenants is the tenant each message was published under (its context's), so a test can
+	// see WHERE a report went as well as what it carried.
+	tenants []string
 }
 
-func (w *recordingWriter) WriteMessages(_ context.Context, msgs ...messaging.Message) error {
+func (w *recordingWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	for range msgs {
+		w.tenants = append(w.tenants, tenant)
+	}
 	w.messages = append(w.messages, msgs...)
 	return nil
 }
@@ -66,7 +73,10 @@ func newFailedEventProcessor(t *testing.T) (*EventPersistenceProcessor, *recordi
 		failed,
 		core.NewNoOpLifecycleCallbacks(),
 		new(emtest.MockApi),
-		NewPersistMetrics(emtest.EventManagementMicroservice))
+		NewPersistMetrics(emtest.EventManagementMicroservice),
+		// No tenant here is erased: the fence reads clear. The fence's own cases are in
+		// TestAnErasedTenantsUnreadableEventIsNotArchived.
+		WithInvalidEventFence(func(context.Context, string) error { return nil }))
 	require.NoError(t, eproc.Initialize(context.Background()))
 	// Initialize starts the writers; stop them so none outlives the test (see the suite's
 	// TearDownTest). Refused, harmlessly, if the test already stopped the processor.

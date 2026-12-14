@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
+	"github.com/stretchr/testify/require"
 )
 
 // demotionWriter stands in for the durable stream, keeping every message so a test can
@@ -25,18 +26,20 @@ import (
 // it captures went through the real marshaller, so every field the emitter has to set is
 // asserted on the wire rather than on a struct the test helped build.
 type demotionWriter struct {
-	msgs []messaging.Message
+	msgs       []messaging.Message
+	lastTenant string
 	// failAfter, when positive, makes the (failAfter+1)-th write fail. It exists for the
 	// partial-failure case, which is the one place the walk's error handling matters.
 	failAfter int
 	err       error
 }
 
-func (w *demotionWriter) WriteMessages(_ context.Context, msgs ...messaging.Message) error {
+func (w *demotionWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
 	if w.failAfter > 0 && len(w.msgs) >= w.failAfter {
 		w.err = errors.New("nats: no responders available for subject devicechain.acme.inbound-events")
 		return w.err
 	}
+	w.lastTenant, _ = core.TenantFromContext(ctx)
 	w.msgs = append(w.msgs, msgs...)
 	return nil
 }
@@ -88,6 +91,93 @@ func decodeDemotions(t *testing.T, w *demotionWriter) []*esmodel.UnresolvedEvent
 		out = append(out, ev)
 	}
 	return out
+}
+
+func TestAssertedAndDemotionWalksStayWithinTenant(t *testing.T) {
+	api, w, _ := newDemotionApi(t)
+	at := demotionFixedNow.Add(-time.Hour)
+	seed := func(tenant, token string, session uint64, claim presence.Claim) *DeviceState {
+		t.Helper()
+		row, err := api.MergeDeviceState(core.WithTenant(context.Background(), tenant), token, at,
+			&PresenceTransition{Claim: claim, SessionId: session, OccurredAt: at}, DeviceIdentity{Source: "mqtt1"})
+		require.NoError(t, err)
+		return row
+	}
+	// Interleave IDs so a one-row page can leak a neighbour at either cursor.
+	a1 := seed("a", "online", 11, presence.ClaimConnected)
+	b1 := seed("b", "online", 21, presence.ClaimConnected)
+	a2 := seed("a", "offline", 12, presence.ClaimDisconnected)
+	b2 := seed("b", "offline", 22, presence.ClaimDisconnected)
+
+	for tenant, all := range map[string][]*DeviceState{"a": {a1, a2}, "b": {b1, b2}} {
+		t.Run(tenant, func(t *testing.T) {
+			ctx := core.WithTenant(context.Background(), tenant)
+			checkPage := func(rows []*DeviceState, want *DeviceState) {
+				t.Helper()
+				require.Len(t, rows, 1)
+				require.Equal(t, tenant, rows[0].TenantId)
+				require.Equal(t, want.ID, rows[0].ID)
+				require.Equal(t, want.DeviceToken, rows[0].DeviceToken)
+				require.Equal(t, want.SessionId, rows[0].SessionId)
+			}
+			for _, activeOnly := range []bool{false, true} {
+				var after uint64
+				for _, want := range all {
+					if activeOnly && !want.Active {
+						continue
+					}
+					rows, err := api.AssertedDeviceStates(ctx, "mqtt1", activeOnly, after, 1)
+					require.NoError(t, err)
+					checkPage(rows, want)
+					after = uint64(rows[0].ID)
+				}
+				rows, err := api.AssertedDeviceStates(ctx, "mqtt1", activeOnly, after, 1)
+				require.NoError(t, err)
+				require.Empty(t, rows)
+			}
+
+			for _, walk := range []struct {
+				tokens *[]string
+				rows   []*DeviceState
+			}{{nil, all}, {&[]string{"offline"}, all[1:]}} {
+				var after uint64
+				for _, want := range walk.rows {
+					rows, err := api.AssertedStatesForDemotion(ctx, "mqtt1", walk.tokens, after, 1)
+					require.NoError(t, err)
+					checkPage(rows, want)
+
+					result, err := api.DemoteAssertedPresence(ctx, "mqtt1", walk.tokens, after, 1, "ops", "retired")
+					require.NoError(t, err)
+					require.Equal(t, &PresenceDemotionResult{Scanned: 1, Demoted: 1, LastId: uint64(want.ID)}, result)
+					events := decodeDemotions(t, w)
+					require.Len(t, events, 1)
+					require.Equal(t, tenant, w.lastTenant)
+					require.Equal(t, want.DeviceToken, events[0].Device)
+					payload, ok := events[0].Payload.(*esmodel.UnresolvedStateChangePayload)
+					require.True(t, ok)
+					require.Equal(t, fmt.Sprint(want.SessionId), payload.SessionId)
+					w.msgs = nil
+					after = result.LastId
+				}
+				result, err := api.DemoteAssertedPresence(ctx, "mqtt1", walk.tokens, after, 1, "ops", "retired")
+				require.NoError(t, err)
+				require.Equal(t, &PresenceDemotionResult{}, result)
+				require.Empty(t, w.msgs)
+			}
+		})
+	}
+
+	ctx := context.Background()
+	rows, err := api.AssertedDeviceStates(ctx, "mqtt1", false, 0, 1)
+	require.ErrorIs(t, err, core.ErrNoTenant)
+	require.Empty(t, rows)
+	rows, err = api.AssertedStatesForDemotion(ctx, "mqtt1", nil, 0, 1)
+	require.ErrorIs(t, err, core.ErrNoTenant)
+	require.Empty(t, rows)
+	result, err := api.DemoteAssertedPresence(ctx, "mqtt1", nil, 0, 1, "ops", "retired")
+	require.ErrorIs(t, err, core.ErrNoTenant)
+	require.Nil(t, result)
+	require.Empty(t, w.msgs)
 }
 
 // TestTheEmittedDemotionCarriesTheArgumentSourceNotThisService is the field mapping,

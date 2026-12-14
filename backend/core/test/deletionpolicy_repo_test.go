@@ -17,6 +17,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "CancelDeletedDeviceCommands retains a monotone DeletedThrough timestamp. Claims compare command creation against that floor; later device facts can update Disabled without erasing the floor."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
+	"backend/services/device-management/model/effect_permit.go:effectPermit": {
+		deletionHistory, "A permit receipt records the device id, token and token generation it was decided for, and has no foreign key to devices, on purpose: withdrawing a device must not erase a possible exposure. Acquire, consume and recover lock the live device and refuse a changed token or generation, so a receipt never applies to replacement hardware. Release still resolves a withdrawn device's receipt. The tenant purge erases the rows."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
 	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshot": {
@@ -69,6 +71,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "Read shape of the event_anchors table; EntityAnchorReconciler and DeleteAnchorsForEntity remove the underlying EventAnchor rows strictly before DeletedTime, with an orphan sweep for missing entities."},
 	"backend/services/event-management/model/usage.go:tenantUsageDeviceRow": {
 		deletionHistory, "Day-stamped tenant_usage_devices entries deduplicate active-device billing counts within a UTC day. Keeping a deleted device's usage is intentional; this is tenant accounting, not device state."},
+	"backend/services/event-management/model/usage_coverage.go:tenantUsageCoverageReceipt": {
+		deletionHistory, "The receipt keeps a stored event's device token to deduplicate historical device counts within its UTC day. Device deletion and raw-event expiry leave the evidence readable. The tenant purge erases the receipts."},
 	"backend/services/event-processing/model/model.go:DeviceAttribute": {
 		deletionPurge, "handleEntityDeletedFact calls DeviceAttributeStore.PurgeDevice, deleting attributes through DeletedTime and retaining a separate fence against stale facts."},
 	"backend/services/event-processing/model/model.go:DeviceAttributeDeletion": {

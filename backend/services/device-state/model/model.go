@@ -40,8 +40,8 @@ const MaxAssertedPageSize = 1000
 // TODO(next MAJOR release): the device_states columns inactivity_timeout (NOT NULL DEFAULT 600)
 // and inactivity_alarm_time are no longer read or written by this release, and stay only
 // because dropping them would break a rolling upgrade (older pods still write them; the
-// sync_inactivity_alarm_time trigger mirrors inactivity_alarm_time into
-// inactivity_alarm_time_v2 for them). Drop both columns, the trigger and its function in one
+// bridge triggers mirror inactivity_alarm_time into
+// inactivity_alarm_time_v2 for them). Drop both columns, the triggers and their function in one
 // appended migration in the next MAJOR release (expand/contract).
 type DeviceState struct {
 	gorm.Model

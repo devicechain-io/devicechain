@@ -303,8 +303,8 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	// token — at which point the token in hand names a live tenant and the struct still
 	// says `purging`. That is not hypothetical: the advisory lock guarding a pass is a
 	// session lease, so a replica that loses its lock connection keeps going while a peer
-	// starts. The re-read shrinks the window; the relational store's in-transaction
-	// precondition (StillPurging) closes it.
+	// starts. Below, withOpenPurge also guards each operation against token reuse
+	// after this read, including stores that can address data only by token.
 	t, err := c.iam.TenantByToken(sys, tenant.Token)
 	if err != nil {
 		return fmt.Errorf("re-reading %q before purging it: %w", tenant.Token, err)
@@ -357,6 +357,15 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			t.Token, orphan)
 	}
 
+	withOpenPurge := func(fn func(*iam.Store) error) error {
+		return c.iam.InTransaction(sys, func(tx *iam.Store) error {
+			if err := tx.LockOpenPurge(sys, rec); err != nil {
+				return fmt.Errorf("locking open purge for %q at %v: %w", rec.Token, rec.Epoch, err)
+			}
+			return fn(tx)
+		})
+	}
+
 	total := int64(0)
 	// The lines this pass wrote, kept so the completion decision is made from them rather
 	// than from a second read: Waiting below is the same function anything reporting purge
@@ -369,20 +378,37 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 			return ctx.Err()
 		default:
 		}
-		started := time.Now()
-		line := c.eraseOne(ctx, store, t.Token, epoch, rec.ID, cleanSince[store.Name()])
-		// Before the carry below: this pass's own figure is the progress, not the running total.
-		c.metrics.recordErase(store.Name(), line.Rows, time.Since(started))
-		tally.addLine(line)
+		name := store.Name()
+		// Commit the invalidation first. An external erase can succeed even if
+		// saving its result fails. Only a recorded empty sweep may restore the
+		// old timestamp, otherwise the next pass must start both windows anew.
+		if cleanSince[name] != nil {
+			if err := withOpenPurge(func(tx *iam.Store) error {
+				return tx.RecordPurgeStore(sys, &iam.TenantPurgeStore{
+					TenantPurgeID: rec.ID, Store: name, Rows: carried[name], AttemptedAt: c.now(),
+				})
+			}); err != nil {
+				return fmt.Errorf("invalidating %q's clean result for %q: %w", name, t.Token, err)
+			}
+		}
+
 		// 🔴 ROWS ACCUMULATE ACROSS PASSES; THEY ARE NOT THIS PASS'S FIGURE. An erasure is
 		// idempotent by contract — the second call finds nothing and reports zero — and a
 		// purge cannot complete on its first pass, because the settle window has not
 		// elapsed. So a per-pass count is ZERO on every pass that could ever complete, and
 		// the row count the deletion record cites as evidence would read 0 for every real
 		// purge while every test using a fake that re-reports its rows looked healthy.
-		line.Rows += carried[store.Name()]
-		if err := c.iam.RecordPurgeStore(sys, line); err != nil {
-			return fmt.Errorf("recording %q's ledger line for %q: %w", store.Name(), t.Token, err)
+		var line *iam.TenantPurgeStore
+		if err := withOpenPurge(func(tx *iam.Store) error {
+			started := time.Now()
+			line = c.eraseOne(ctx, store, t.Token, epoch, rec.ID, cleanSince[name])
+			// Only this pass's progress counts towards the metric.
+			c.metrics.recordErase(name, line.Rows, time.Since(started))
+			tally.addLine(line)
+			line.Rows += carried[name]
+			return tx.RecordPurgeStore(sys, line)
+		}); err != nil {
+			return fmt.Errorf("sweeping and recording %q for %q: %w", name, t.Token, err)
 		}
 		total += line.Rows
 		lines = append(lines, *line)
@@ -426,7 +452,9 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	// A store that cannot lift its fence blocks the purge. It is not a partial success to
 	// record: this pass has not established that the areas are reopenable, and the next
 	// pass will try again with the token still held.
-	if err := c.liftFences(ctx, t.Token); err != nil {
+	if err := withOpenPurge(func(_ *iam.Store) error {
+		return c.liftFences(ctx, t.Token)
+	}); err != nil {
 		return err
 	}
 

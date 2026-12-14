@@ -32,7 +32,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
-import { beginSsoLink, SsoLinkUpgradeInProgressError } from './user-management';
+import { beginSsoLink } from './user-management';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
 function sdl(area: string): string {
@@ -252,24 +252,54 @@ describe('beginning an SSO link with a step-up', () => {
     '../../../backend/core/graphql/testdata/previous-release/user-management/schema.graphql'), 'utf8');
   const link = { identityToken: 'id', returnTo: '/', password: 'pw', mfaCode: '123456' };
 
+  // The arguments beginSsoLink binds in the document actually sent. Variables the document does
+  // not declare are ignored by the server, so checking the variables alone would pass a
+  // document that drops the step-up.
+  const boundArguments = (doc: unknown): Record<string, string> => {
+    const bound: Record<string, string> = {};
+    visit(parse(String(doc)), {
+      Field(node) {
+        if (node.name.value !== 'beginSsoLink') return;
+        for (const arg of node.arguments ?? []) {
+          if (arg.value.kind === Kind.VARIABLE) bound[arg.name.value] = arg.value.name.value;
+        }
+      },
+    });
+    return bound;
+  };
+
   it('sends the password and code to the current release', async () => {
     serve({ 'user-management': buildASTSchema(parse(sdl('user-management'))) });
     await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
     expect(gqlMock).toHaveBeenCalledTimes(1);
     expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
   });
 
-  it('does not begin without them on a pod of the previous release, which takes no step-up', async () => {
+  it('sends the password and code to the previous release, which takes the step-up', async () => {
     serve({ 'user-management': buildASTSchema(parse(previous())) });
-    await expect(beginSsoLink(link)).rejects.toBeInstanceOf(SsoLinkUpgradeInProgressError);
-    // Never a second request without the step-up: that pod would link without one.
+    await expect(beginSsoLink(link)).resolves.toBe('https://idp/authorize');
     expect(gqlMock).toHaveBeenCalledTimes(1);
+    expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
   });
 
-  it('propagates any other refusal of the step-up', async () => {
+  it('propagates a refusal of the step-up', async () => {
     const error = new GraphQLRequestError('wrong password', 200, [{ message: 'wrong password' }]);
     gqlMock.mockRejectedValueOnce(error);
     await expect(beginSsoLink(link)).rejects.toBe(error);
     expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['password', 'mfaCode'])('propagates unsupported step-up arguments without retrying (%s)', async (argument) => {
+    const message = `Unknown argument "${argument}" on field "Mutation.beginSsoLink".`;
+    const error = new GraphQLRequestError(message, 200, [{ message }]);
+    gqlMock.mockRejectedValueOnce(error).mockResolvedValueOnce({
+      beginSsoLink: { authorizationUrl: 'https://idp/authorize' },
+    });
+    await expect(beginSsoLink(link)).rejects.toBe(error);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+    expect(gqlMock.mock.calls[0][2]).toMatchObject({ password: 'pw', mfaCode: '123456' });
+    expect(boundArguments(gqlMock.mock.calls[0][1])).toMatchObject({ password: 'password', mfaCode: 'mfaCode' });
   });
 });

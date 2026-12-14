@@ -34,7 +34,6 @@ func TestAnEventReceivedAfterTheDeleteIsRefusedWithNoEviction(t *testing.T) {
 		t.Run(withdrawal, func(t *testing.T) {
 			rig := newCountingResolveRig(t, false, nil)
 			db := rig.db.WithContext(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
 			var iproc InboundEventsProcessor
 			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
 			rig.rez.deviceGeneration = iproc.deviceGeneration

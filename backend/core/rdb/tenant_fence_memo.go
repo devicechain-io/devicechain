@@ -85,7 +85,7 @@ func (p *fencePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.Conn
 	return &fenceTx{tx: tx, db: p.db}, nil
 }
 
-// PrepareContext does not forget, it DISABLES: the statement it returns can run the
+// PrepareContext disables the memo: the statement it returns can run the
 // fence write at any later moment, any number of times, and nothing about running it
 // reaches this wrapper again. So once a statement naming the fence table is prepared on
 // this transaction, no proof is recorded for the rest of it and every later write reads
@@ -96,10 +96,6 @@ func (t *fenceTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, 
 	}
 	return t.tx.PrepareContext(ctx, query)
 }
-
-// The three statement methods that carry their text forget every proof when the
-// statement names the fence table, so a transaction that writes the fence itself cannot
-// then be admitted on an answer it has just overturned.
 
 func (t *fenceTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	t.forgetIfFence(ctx, query)
@@ -136,24 +132,20 @@ func (t *fenceTx) GetDBConn() (*sql.DB, error) { return t.db, nil }
 // purged_tenants does not count as one that might have written it.
 type fenceReadKey struct{}
 
-// forgetIfFence drops every proof this transaction holds when query names the fence table
-// and is not the fence's own read.
+// forgetIfFence disables the memo for the rest of the transaction when a statement
+// might change the fence. Dropping only the current proofs would let a write inside
+// a savepoint prove a temporarily lifted fence clear. Rolling back the lift restores
+// the fence without naming its table, leaving the outer transaction with a stale proof.
 //
-// Between them, the statement methods above cover every way a statement reaches this
-// transaction. One that carries its text (a gorm Create or Exec, a Raw(...).Scan or
-// Raw(...).Row(), a direct ConnPool.ExecContext, an INSERT ... RETURNING) forgets when the
-// text names the fence and runs at once. One that can run later is PREPARED here, and
-// disables the memo when it names the fence. One whose text cannot be seen (StmtContext)
-// disables it regardless. The text test is deliberately a case-insensitive substring
-// match, and it over-forgets — a SELECT of the fence by anything but the fence check also
-// clears the memo — because over-forgetting costs one more read, never a wrong answer.
+// The case-insensitive substring match includes SELECTs other than the fence's
+// own read. A false positive only costs extra reads in this transaction.
 // What no wrapper can see is a statement that never reaches this transaction's
 // connection at all; a write on another connection is another transaction, which is the
 // window the doc comment on tenantFenceCheck accepts. The purge plants and lifts in
 // transactions of its own.
 func (t *fenceTx) forgetIfFence(ctx context.Context, query string) {
 	if namesFence(ctx, query) {
-		t.memo.forget()
+		t.memo.disable()
 	}
 }
 
@@ -196,8 +188,7 @@ type fenceMemo struct {
 	gen uint64
 	// clear is allocated on the first proof; nil for a transaction that never wrote.
 	clear map[string]struct{}
-	// off is set, and never cleared, once a statement that may write the fence can run
-	// out of this wrapper's sight (see fenceTx.PrepareContext and StmtContext). From then
+	// off is set, and never cleared, once a statement may write the fence. From then
 	// on prove records nothing, so clear stays nil and every write reads the fence.
 	off bool
 }

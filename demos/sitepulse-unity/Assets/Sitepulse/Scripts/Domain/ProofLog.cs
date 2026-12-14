@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using DeviceChain.Demos.Platform;
 
 namespace DeviceChain.Sitepulse.Domain
@@ -14,17 +15,25 @@ namespace DeviceChain.Sitepulse.Domain
     /// <summary>One row of a machine's evidence chain: when it happened, who says so, and the plain words.</summary>
     public readonly struct ProofRow
     {
-        public ProofRow(DateTimeOffset at, ProofSource source, string text, bool seen = false)
+        public ProofRow(DateTimeOffset at, ProofSource source, string text, bool seen = false, string display = null)
         {
             At = at;
             Source = source;
             Text = text;
             Seen = seen;
+            this.display = display;
         }
+
+        readonly string display;
 
         public DateTimeOffset At { get; }
         public ProofSource Source { get; }
+
+        /// <summary>The row as the evidence says it, in the platform's and the machine's own terms (keys, states, tokens): what tests and logs read.</summary>
         public string Text { get; }
+
+        /// <summary>The same row in a viewer's words (<see cref="ProofWords"/>): what the drawer prints. It says nothing <see cref="Text"/> does not.</summary>
+        public string Display => display ?? Text;
 
         /// <summary>
         /// The time is when THIS APP saw the state (the 1 Hz poll), not when it happened: the platform does not date the transitions of a
@@ -33,7 +42,7 @@ namespace DeviceChain.Sitepulse.Domain
         public bool Seen { get; }
 
         /// <summary>The label a drawer prints beside the row.</summary>
-        public string SourceLabel => Source == ProofSource.Platform ? "platform" : Source == ProofSource.Device ? "device" : "presenter";
+        public string SourceLabel => Source == ProofSource.Platform ? "DeviceChain" : Source == ProofSource.Device ? "machine" : "presenter";
     }
 
     /// <summary>Where a drawer reads its rows from; <see cref="Version"/> moves whenever a row is added or the log is cleared.</summary>
@@ -153,7 +162,7 @@ namespace DeviceChain.Sitepulse.Domain
             Version++;
         }
 
-        static Entry Plain(DateTimeOffset at, ProofSource source, string text) => new Entry { Row = new ProofRow(at, source, text), Stage = StageNone };
+        static Entry Plain(DateTimeOffset at, ProofSource source, string text, string display) => new Entry { Row = new ProofRow(at, source, text, false, display), Stage = StageNone };
 
         /// <summary>The tail of a command token a machine's "received" text carries: "goto-refuel (…abc)" is "abc".</summary>
         static string TailOf(string text)
@@ -238,7 +247,7 @@ namespace DeviceChain.Sitepulse.Domain
             if (!armed) return;
             lane.Armed[key] = false;
             var unit = MeasurementKeys.Unit(key);
-            Add(lane, Plain(occurredAt, ProofSource.Platform, $"sample {key} {Num(value, "0.0#")} {unit} — below the rule line ({Num(line)} {unit})"));
+            Add(lane, Plain(occurredAt, ProofSource.Platform, $"sample {key} {Num(value, "0.0#")} {unit} — below the rule line ({Num(line)} {unit})", ProofWords.Sample(key, value, line)));
         }
 
         /// <summary>
@@ -263,7 +272,7 @@ namespace DeviceChain.Sitepulse.Domain
             }
             else lane.AlarmLast[token] = (state, occurredAt);
 
-            Add(lane, Plain(occurredAt, ProofSource.Platform, "alarm " + key + " " + state + (string.IsNullOrEmpty(severity) ? "" : " · " + severity)));
+            Add(lane, Plain(occurredAt, ProofSource.Platform, "alarm " + key + " " + state + (string.IsNullOrEmpty(severity) ? "" : " · " + severity), ProofWords.Alarm(key, state, severity)));
         }
 
         /// <summary>
@@ -284,17 +293,17 @@ namespace DeviceChain.Sitepulse.Domain
             if (status == "QUEUED")
             {
                 if (!lane.Seen.Add(queuedKey)) return;
-                Add(lane, new Entry { Row = new ProofRow(anchor, ProofSource.Platform, "command " + name + " QUEUED", !queuedAt.HasValue), Stage = StageQueued, CommandToken = token, Queued = anchor });
+                Add(lane, new Entry { Row = new ProofRow(anchor, ProofSource.Platform, "command " + name + " QUEUED", !queuedAt.HasValue, ProofWords.Command(name, "QUEUED")), Stage = StageQueued, CommandToken = token, Queued = anchor });
                 return;
             }
 
             // first seen already past QUEUED: the platform still recorded when it queued the command
             if (queuedAt.HasValue && lane.Seen.Add(queuedKey))
-                Add(lane, new Entry { Row = new ProofRow(anchor, ProofSource.Platform, "command " + name + " QUEUED", false), Stage = StageQueued, CommandToken = token, Queued = anchor });
+                Add(lane, new Entry { Row = new ProofRow(anchor, ProofSource.Platform, "command " + name + " QUEUED", false, ProofWords.Command(name, "QUEUED")), Stage = StageQueued, CommandToken = token, Queued = anchor });
 
             if (!lane.Seen.Add("c|" + token + "|" + status)) return;
             var stage = status == "SENT" ? StageSent : CommandStatus.Parse(status).IsTerminal ? StageTerminal : StageOther;
-            Add(lane, new Entry { Row = new ProofRow(observedAt, ProofSource.Platform, "command " + name + " " + status, true), Stage = stage, CommandToken = token, Queued = anchor });
+            Add(lane, new Entry { Row = new ProofRow(observedAt, ProofSource.Platform, "command " + name + " " + status, true, ProofWords.Command(name, status)), Stage = stage, CommandToken = token, Queued = anchor });
         }
 
         /// <summary>A row of the machine's own timeline (its account of what it did). Kinds the drawer does not show are ignored.</summary>
@@ -305,7 +314,7 @@ namespace DeviceChain.Sitepulse.Domain
             var stage = kind == "received" ? StageReceived
                 : kind == "accepted" || kind == "refused" || kind == "superseded" ? StageAnswered
                 : kind == "outcome" ? StageOutcome : StageNone;
-            var e = Plain(at, source, Clip(kind + " · " + (text ?? "")));
+            var e = Plain(at, source, Clip(kind + " · " + (text ?? "")), Clip(ProofWords.Device(kind, text ?? "")));
             e.Kind = kind;
             e.Stage = stage;
             e.Tail = kind == "received" ? TailOf(text) : null;
@@ -334,6 +343,134 @@ namespace DeviceChain.Sitepulse.Domain
                 if (!keep[i]) { keep[i] = true; budget--; }
             for (var i = 0; i < all.Count; i++)
                 if (keep[i]) into.Add(all[i].Row);
+        }
+    }
+
+    /// <summary>
+    /// The drawer's rows in a viewer's words. Each says what its evidence says and no more: a command the platform SENT is "sent", never
+    /// "received"; the machine's SUCCESS is "done" and the platform's SUCCESSFUL is "complete", each beside its own source; a reading below
+    /// a line keeps one decimal rounded down, so it never prints as the line. A machine's words this does not recognise are shown as the
+    /// machine said them.
+    /// </summary>
+    public static class ProofWords
+    {
+        static string Num(double v, string format) => v.ToString(format, CultureInfo.InvariantCulture);
+
+        /// <summary>One decimal, rounded down: 14.96 is 14.9, never 15.0.</summary>
+        static string Down1(double v) => Num(Math.Floor(v * 10.0 + 1e-9) / 10.0, "0.0");
+
+        static bool Known(IReadOnlyList<string> list, string key)
+        {
+            foreach (var k in list)
+                if (k == key) return true;
+            return false;
+        }
+
+        public static string Sample(string key, double value, double line)
+        {
+            var unit = MeasurementKeys.Unit(key);
+            return $"{MeasurementKeys.Label(key)} {Down1(value)} {unit}, below {Num(line, "0.##")} {unit}";
+        }
+
+        public static string Alarm(string key, string state, string severity)
+        {
+            var what = Known(AlarmKeys.All, key) ? AlarmKeys.Label(key) : key;
+            var change = state == "ACTIVE" ? "raised" : state == "CLEARED" ? "cleared" : state.ToLowerInvariant();
+            return what + " alarm " + change + (string.IsNullOrEmpty(severity) ? "" : " · " + Capital(severity));
+        }
+
+        static string Capital(string s) => s.Length > 1 && s.ToUpperInvariant() == s ? s.Substring(0, 1) + s.Substring(1).ToLowerInvariant() : s;
+
+        /// <summary>What a command asks for: "Refuel", "Move" (to an area), or its key.</summary>
+        static string Task(string name) => name == CommandKeys.GotoRefuel ? "Refuel" : name == CommandKeys.GotoArea ? "Move" : name;
+
+        public static string Command(string name, string status)
+        {
+            var task = Task(name);
+            switch (status)
+            {
+                case "QUEUED": return task + " requested";
+                case "HELD": return task + " request on hold";
+                case "SENT": return task + " request sent";
+                case "PARKED": return task + " request awaiting delivery";
+                case "SUCCESSFUL": return task + " complete";
+                case "FAILED": return task + " failed";
+                case "TIMEOUT": return task + " timed out";
+                case "EXPIRED": return task + " request expired";
+                case "CANCELLED": return task + " cancelled";
+                default: return task + " " + status;
+            }
+        }
+
+        /// <summary>An area token as a place: the three Sitepulse areas by name, any other as itself.</summary>
+        static string Place(string area) => area switch
+        {
+            "sp-zone-yard" => "the equipment yard",
+            "sp-zone-cut" => "the excavation face",
+            "sp-zone-fill" => "the fill area",
+            "refuel bay" => "the fuel bay",
+            _ => area,
+        };
+
+        static readonly Regex Received = new Regex(@"^(\S+)(?: (\S+))? \(…?[^)]*\)$");
+        static readonly Regex Route = new Regex(@"^(.+): route (\d+) m, ETA (\d+) s$");
+        static readonly Regex ServiceAt = new Regex(@"^service (started|stopped) at ([0-9.]+)% fuel$");
+        static readonly Regex ServiceFinished = new Regex(@"^service finished: ([0-9.]+)% -> ([0-9.]+)%$");
+        static readonly Regex Refuelled = new Regex(@"^refuelled ([0-9.]+)% to ([0-9.]+)%$");
+        static readonly Regex LowFuelPrepared = new Regex(@"^prepare low-fuel cycle: fuel ([0-9.]+)% -> ([0-9.]+)%");
+        static readonly Regex LeakStarted = new Regex(@"^puncture \(a slow tyre leak\): tyre pressure ([0-9.]+) -> ([0-9.]+) kPa");
+
+        /// <summary>A row of the machine's own timeline, by its kind and text as the machine wrote them.</summary>
+        public static string Device(string kind, string text)
+        {
+            Match m;
+            switch (kind)
+            {
+                case "received":
+                    m = Received.Match(text);
+                    if (!m.Success) break;
+                    if (m.Groups[1].Value == CommandKeys.GotoRefuel) return "Refuel request received";
+                    if (m.Groups[1].Value == CommandKeys.GotoArea && m.Groups[2].Success) return "Request received: go to " + Place(m.Groups[2].Value);
+                    return "Request received: " + m.Groups[1].Value;
+                case "accepted":
+                    m = Route.Match(text);
+                    if (m.Success) return $"Heading to {Place(m.Groups[1].Value)}, {m.Groups[2].Value} m, about {m.Groups[3].Value} s";
+                    return "Heading to " + Place(text);
+                case "refused":
+                    return "Refused: " + text;
+                case "superseded":
+                    return "Replaced by a newer request";
+                case "refuelling":
+                    m = ServiceAt.Match(text);
+                    if (m.Success) return $"Refuelling {m.Groups[1].Value} at {m.Groups[2].Value}%";
+                    m = ServiceFinished.Match(text);
+                    if (m.Success) return $"Refuelling finished, {m.Groups[1].Value}% to {m.Groups[2].Value}%";
+                    if (text == "service started") return "Refuelling started";
+                    break;
+                case "outcome":
+                    if (text == "SUCCESS") return "Done";
+                    if (text.StartsWith("SUCCESS: ", StringComparison.Ordinal))
+                    {
+                        var note = text.Substring(9);
+                        m = Refuelled.Match(note);
+                        return m.Success ? $"Done: refuelled from {m.Groups[1].Value}% to {m.Groups[2].Value}%" : "Done: " + note;
+                    }
+
+                    if (text.StartsWith("FAILED: ", StringComparison.Ordinal)) return "Could not finish: " + text.Substring(8);
+                    if (text.StartsWith("DROPPED: ", StringComparison.Ordinal)) return "Dropped: " + text.Substring(9);
+                    break;
+                case "stalled":
+                    if (text == "out of fuel: stopped where it stood") return "Out of fuel, stopped";
+                    break;
+                case "presenter":
+                    m = LowFuelPrepared.Match(text);
+                    if (m.Success) return $"Demo: fuel set from {m.Groups[1].Value}% to {m.Groups[2].Value}%";
+                    m = LeakStarted.Match(text);
+                    if (m.Success) return $"Demo: slow tyre leak, {m.Groups[1].Value} to {m.Groups[2].Value} kPa";
+                    return "Demo: " + text;
+            }
+
+            return kind + " · " + text;
         }
     }
 }

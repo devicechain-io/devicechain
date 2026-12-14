@@ -213,6 +213,14 @@ func TestTenantAuthoritiesAreTheTenantTierVocabulary(t *testing.T) {
 	require.Contains(t, got, "*")
 	require.Contains(t, got, string(auth.MemberWrite))
 	require.NotContains(t, got, string(auth.TenantRead), "an instance authority was offered to a tenant role")
+
+	w.svc.SetDelegatedAlarmAck(true)
+	data, ext = w.exec(t, bossClaims(), `{ tenantAuthorities }`, nil)
+	require.Nil(t, ext)
+	enabled := data["tenantAuthorities"].([]any)
+	require.Len(t, enabled, len(got)+2)
+	require.Contains(t, enabled, string(auth.AlarmDelegatedAckPropose))
+	require.Contains(t, enabled, string(auth.AlarmDelegatedAckReview))
 }
 
 // tenantAuthorities needs role:read in particular: a member who may read members but not

@@ -13,6 +13,8 @@ title: 租户删除
 
 本页介绍这两个时刻之间会发生什么、哪些情况会阻碍删除完成，以及平台有意保留哪些记录。
 
+删除租户之前，请先导出所需的计费历史：运行 `dcctl usage export --tenant <token> --from <YYYY-MM-DD> --to <YYYY-MM-DD>`，并附上操作员的登录参数。操作员需要具备 `tenant:read` 和 `usage:read`。如果在收集期间或之前已开始清除，该命令会失败，且不会发布任何结果。
+
 ## 各阶段的时间安排 {#timeline}
 
 | | |

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -1021,6 +1022,13 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		if artifact == nil || artifact.ID != r.ArtifactId || api.artifactAssignable(artifact) != nil {
 			return pause(PauseArtifactNotAssignable)
 		}
+		available, err := lockAvailableArtifact(tx, r.ArtifactId)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return pause(PauseArtifactNotAssignable)
+		}
 		var compatible []string
 		if err := json.Unmarshal(artifact.CompatibleProfiles, &compatible); err != nil {
 			return fmt.Errorf("artifact %q has an unreadable compatibleProfiles document: %w", artifact.Token, err)
@@ -1081,6 +1089,13 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	return res, nil
 }
 
+// A rolled-back savepoint can restore an older current assignment. Its presence
+// alone proves nothing about why dispatch failed.
+func currentAssignmentConflict(err error) bool {
+	c, ok := conflict.As(err)
+	return ok && c.Constraint == "uix_update_assignments_current"
+}
+
 // dispatchOne decides one target inside the step's transaction. It returns the assignment to
 // publish (nil when an existing one was adopted), or a skip code and detail, or errTargetTaken.
 //
@@ -1123,6 +1138,10 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 	now := api.now()
 	var view *UpdateAssignmentView
 	body := func(sp *gorm.DB) error {
+		// Check before the target CAS, including adoption and savepoint retry.
+		if err := api.admitUpdate(ctx, c.target.DeviceToken, artifact.Token); err != nil {
+			return err
+		}
 		res := sp.Model(&UpdateRolloutTarget{ID: c.target.ID, DeviceToken: c.target.DeviceToken}).
 			Where("id = ? AND status = ?", c.target.ID, TargetPending).
 			Updates(map[string]any{"status": TargetDispatched, "dispatched_at": now, "updated_at": now})
@@ -1147,7 +1166,8 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 			Update("assignment_id", sql.NullInt64{Int64: int64(assignmentID), Valid: true}).Error
 	}
 	err := tx.Transaction(body)
-	if err != nil && !errors.Is(err, errTargetTaken) {
+	var re *RefusalError
+	if currentAssignmentConflict(err) || (errors.As(err, &re) && re.Code == CodeUpdateInProgress) {
 		// Lost a race to a concurrent assignment of THIS artifact to the device (a hand assign, or
 		// another rollout of it): the unique index or the supersede refused the dispatch, and the
 		// savepoint rolled it back. The device is on its way to the rollout's target, so it is
@@ -1162,16 +1182,16 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 	if err == nil || errors.Is(err, errTargetTaken) {
 		return view, "", "", err
 	}
-	var re *RefusalError
 	if errors.As(err, &re) {
 		if re.Code == CodeUnverifiedRefused {
 			return nil, "", "", err
 		}
 		return skip(re.Code, re.Msg)
 	}
-	// On PostgreSQL a unique-index loss to a concurrent assign of the same device and component
-	// is a raw error inside the savepoint (the assignment plane's own re-read cannot run in an
-	// aborted statement block). The savepoint is rolled back, so it can be asked here.
+	if !currentAssignmentConflict(err) {
+		return nil, "", "", err
+	}
+	// The savepoint has rolled back, so we can now read the concurrent winner.
 	var current []UpdateAssignment
 	if q := tx.Where("device_token = ? AND component = ? AND superseded_at IS NULL", c.target.DeviceToken, artifact.Component).
 		Limit(1).Find(&current); q.Error == nil && len(current) == 1 {

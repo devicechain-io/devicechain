@@ -197,6 +197,7 @@ describe('isIdentityArea', () => {
       'user-management/settings',
       'device-management/admin',
       'event-management/admin',
+      'outbound-connectors/admin',
       'ai-inference/admin',
     ];
     for (const area of identityAreas) {

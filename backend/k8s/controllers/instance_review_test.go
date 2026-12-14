@@ -5,6 +5,9 @@ package controllers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -18,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	dc "github.com/devicechain-io/dc-k8s/api/v1"
 )
 
 const (
@@ -493,6 +496,91 @@ func TestReviewBareRuntimeDigest(t *testing.T) {
 				t.Errorf("running = %q, want %q", st.Version.Running, tc.want)
 			}
 		})
+	}
+}
+
+func TestReviewPinnedIndexRollout(t *testing.T) {
+	amd64 := "sha256:" + strings.Repeat("a", 64)
+	arm64 := "sha256:" + strings.Repeat("b", 64)
+	foreign := "sha256:" + strings.Repeat("c", 64)
+	raw := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"platform":{"os":"linux","architecture":"amd64"}},
+{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"platform":{"os":"linux","architecture":"arm64"}}]}`, amd64, arm64)
+	index := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw)))
+	pinned := reviewRepo + newTag + "@" + index
+	record := base64.StdEncoding.EncodeToString([]byte(raw))
+	other := base64.StdEncoding.EncodeToString([]byte(strings.Replace(raw, amd64, foreign, 1)))
+
+	for _, tc := range []struct {
+		name, declared, image, imageID, annotation, want string
+	}{
+		{"index", pinned, index, index, record, newTag},
+		{"index without record", pinned, index, index, "", newTag},
+		{"amd64 child", pinned, amd64, amd64, record, newTag},
+		{"arm64 child", pinned, arm64, "docker-pullable://reg/device-management@" + arm64, record, newTag},
+		{"containerd child", pinned, pinned, "containerd://" + amd64, record, newTag},
+		{"foreign digest", pinned, foreign, foreign, record, ""},
+		{"tag cannot mask foreign ID", pinned, pinned, foreign, record, ""},
+		{"index cannot mask foreign ID", pinned, index, foreign, record, ""},
+		{"malformed ID", pinned, pinned, "sha256:bad", record, ""},
+		{"wrong repository", pinned, amd64, "reg/another@" + amd64, record, ""},
+		{"other index lists foreign digest", pinned, foreign, foreign, other, ""},
+		{"missing record", pinned, amd64, amd64, "", ""},
+		{"invalid record", pinned, amd64, amd64, "!", ""},
+		{"tag only", reviewRepo + newTag, reviewRepo + newTag, foreign, "", newTag},
+		// A pinned Pod with no index record (another renderer, an operator override) is
+		// read exactly as before the record existed: its reported tag still counts.
+		{"no record keeps the tag reading", pinned, pinned, foreign, "", newTag},
+		{"tag only ignores a record", reviewRepo + newTag, reviewRepo + newTag, foreign, record, newTag},
+		// Image only echoes the request: with a record and no ImageID nothing is claimed.
+		{"echoed index without ID", pinned, index, "", record, ""},
+		{"echoed tag without ID", pinned, pinned, "", record, ""},
+		// A child counts only on a node of its own platform.
+		{"arm64 child on amd64 node", pinned, arm64, arm64, record, ""},
+		{"amd64 child on arm64 node", pinned, amd64, amd64, record, ""},
+		{"child on unreadable node", pinned, amd64, amd64, record, ""},
+		{"child on unscheduled pod", pinned, amd64, amd64, record, ""},
+	} {
+		node := map[string]string{
+			"arm64 child":               "arm64-node",
+			"amd64 child on arm64 node": "arm64-node",
+			"child on unreadable node":  "missing-node",
+			"child on unscheduled pod":  "",
+		}
+		nodeName, ok := node[tc.name]
+		if !ok {
+			nodeName = "amd64-node"
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			i, d, objects := reviewObjects(newTag)
+			i.Status.LastUpgrade = &dc.ObservedUpgrade{From: oldTag, To: newTag, Result: upgradeActive}
+			d.Spec.Template.Spec.Containers[0].Image = tc.declared
+			pod := objects[3].(*corev1.Pod)
+			pod.Spec.Containers[0].Image = tc.declared
+			pod.Annotations = map[string]string{"devicechain.io/image-index": tc.annotation}
+			pod.Status.ContainerStatuses[0].Image = tc.image
+			pod.Status.ContainerStatuses[0].ImageID = tc.imageID
+			pod.Spec.NodeName = nodeName
+			objects = append(objects, reviewNode("amd64-node", "amd64"), reviewNode("arm64-node", "arm64"))
+			st := readStatus(t, &InstanceReconciler{Client: statusClient(t, objects...).Build()})
+			if st.Version.Running != tc.want {
+				t.Errorf("running = %q, want %q", st.Version.Running, tc.want)
+			}
+			if tc.want == "" {
+				reviewCondition(t, st, dc.ConditionRolloutComplete, metav1.ConditionUnknown, dc.ReasonVersionUnknown)
+				reviewRequireUpgrade(t, st, upgradeActive)
+			} else {
+				reviewCondition(t, st, dc.ConditionRolloutComplete, metav1.ConditionTrue, dc.ReasonRolloutComplete)
+				reviewRequireUpgrade(t, st, upgradeSucceeded)
+			}
+		})
+	}
+}
+
+func reviewNode(name, arch string) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: arch}},
 	}
 }
 

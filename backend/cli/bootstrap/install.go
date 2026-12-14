@@ -17,10 +17,17 @@ import (
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/fatih/color"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/csaupgrade"
 )
 
 // DefaultClusterName is the local cluster `dcctl install local` creates, and the one
@@ -117,6 +124,15 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := ValidateRelationalStoreWAL(opts.RelationalStoreMaxWALMiB); err != nil {
 		return err
 	}
+	pins, err := releaseIndexImages(opts.ImageRegistry, opts.ImageVersion, opts.BuildImages)
+	if err != nil {
+		return err
+	}
+	if pins != nil {
+		if _, err := requireReleaseIndex(pins, operator.ImageName); err != nil {
+			return err
+		}
+	}
 	run := runFrom(ctx)
 	opts.CreateCluster = true
 	run.enter(installflow.StepInstallCluster)
@@ -126,6 +142,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 
 	st := installState(binding, provider.Name(), opts)
+	st.releaseImagePins = pins
 	settings := installSettingsFor(st)
 
 	// 🔴 CHECKED BEFORE THE FIRST LINE IS PRINTED, INCLUDING UNDER --dry-run. The
@@ -178,7 +195,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// still hands the lock back.
 	defer func() {
 		if st.Claim != nil {
-			st.Claim.Release(ctx)
+			st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 			run.claimReleased()
 		}
 	}()
@@ -311,15 +328,29 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// that failure would leave the cluster recorded `applying`, which every later
 	// bootstrap refuses, over a step whose only cluster write is an idempotent
 	// ConfigMap. It is a no-op on every published path.
+	if st.BuildImages {
+		if err := stillHoldsTheCluster(ctx, st, "preparing the local image registry"); err != nil {
+			return err
+		}
+	}
 	if err := buildOperatorImageForInstall(ctx, st); err != nil {
+		return err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
 		return err
 	}
 	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
 		return err
 	}
-	// Fenced here and before each irreversible write below: everything above this
-	// point is a read or a refusal, and everything below it changes a cluster that
-	// may no longer be ours. See stillHoldsTheCluster.
+	// A move to v2 repeats its whole entry gate once the preparation (an image build, minutes
+	// on --build) is done, and BEFORE the credentials and the alert routing are written: a gate
+	// refusing after those would leave the cluster changed by a run that was refused. The
+	// storage recheck below still holds the apply to the CRD judged here.
+	if isV2Build(st.DcctlVersion) {
+		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
+			return err
+		}
+	}
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {
 		return err
@@ -330,9 +361,31 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// 🔴 BEFORE THE APPLY: the monitoring stack is told to read this Secret by name, and an
 	// Alertmanager whose configuration Secret is missing does not start.
 	if monitoringEnabled(st) {
-		if _, err := settleAlertRouting(ctx, typed, st.AlertRouting); err != nil {
+		if err := stillHoldsTheCluster(ctx, st, "settling the Alertmanager's routing"); err != nil {
+			return err
+		}
+		if _, err := settleAlertRouting(ctx, typed, st); err != nil {
 			return fmt.Errorf("settling the Alertmanager's routing: %w", err)
 		}
+	}
+	// 🔴 THE STORAGE-FLIP RECEIPT IS ASKED AGAIN against the CRD as it is NOW, just before
+	// the install is recorded as applying and the CRD apply that would flip it.
+	// connectAndRefuse judged the CRD minutes ago (credential settling and an image build sit
+	// between), and a v1beta1-storage CRD created in that gap, on a cluster that had none and
+	// so passed the first read, would otherwise be flipped with no receipt. A missing CRD is a
+	// first install only when the first check classed it as one. The operator apply is then
+	// pinned to the CRD this recheck judged (pinInstanceCRDApply): conditional on its UID and
+	// resourceVersion, or create-only when there was none, because the cluster Lease fences
+	// other dcctl runs, not other writers. A CRD that appeared since the first check is refused
+	// here: nothing since judged it.
+	recheck, err := recheckInstanceStorage(ctx, dyn, typed, st)
+	if err != nil {
+		return err
+	}
+	// 🔴 THE ALERT-ROUTING WRITE ABOVE IS A WRITE TOO: ask again before the record that tells the
+	// next run an apply is under way, which a run that lost the lock must not stamp.
+	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
+		return err
 	}
 	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
 		return err
@@ -354,8 +407,27 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// A dcctl built from source, an unparseable record version, or a hand-edited record
 	// can still leave the release ordering unknown or misrepresented.
 	run.enter(installflow.StepInstallOperator)
+	if err := stillHoldsTheCluster(ctx, st, "applying the operator and CRDs"); err != nil {
+		return err
+	}
 	if err := installOperator(ctx, st); err != nil {
 		return err
+	}
+	// A cluster with no completed install has never had Instances stored through an earlier
+	// release, so a CRD there that reports only v1 stores v1 from birth: either this apply
+	// created it, or an earlier attempt of this install did and stopped before recording it.
+	// It is recorded as needing no rewrite. A CRD the recheck saw must still be that CRD.
+	if st.instanceStorageNewInstall {
+		expectUID := ""
+		if recheck != nil {
+			expectUID = string(recheck.UID)
+		}
+		if err := stillHoldsTheCluster(ctx, st, "recording the new Instance CRD's v1 storage"); err != nil {
+			return err
+		}
+		if err := recordFreshV1Storage(ctx, dyn, typed, st.OperatorNamespace, expectUID); err != nil {
+			return fmt.Errorf("recording the new Instance CRD's v1 storage: %w", err)
+		}
 	}
 	run.enter(installflow.StepInstallPrerequisites)
 	if err := stillHoldsTheCluster(ctx, st, "applying the cluster prerequisites"); err != nil {
@@ -369,12 +441,18 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 		return err
 	}
 	if monitoringEnabled(st) {
+		if err := stillHoldsTheCluster(ctx, st, "publishing alert routing"); err != nil {
+			return err
+		}
 		// Read again from the cluster, not taken from the settle step above: a second dcctl
 		// run can have changed the routing during this apply. Best effort: the cluster is
 		// built, and an instance not patched now is patched by its next upgrade.
-		published, perrs := publishAlertRoutingToCluster(ctx, st.KubeContext)
+		published, perrs := publishAlertRoutingToCluster(ctx, st)
 		c.printf("  %s %s\n", color.WhiteString("Alert routing:"), SayAlertRouting(published))
 		for _, perr := range perrs {
+			if errors.Is(perr, ErrClaimLost) {
+				return perr
+			}
 			c.printf("  %s %v\n", color.YellowString("warning:"), perr)
 		}
 	}
@@ -388,8 +466,11 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// connections the store does not have yet. Measured: the apply finished with the
 	// store still on the old value.
 	run.enter(installflow.StepInstallDatabaseLogin)
+	if err := stillHoldsTheCluster(ctx, st, "preparing the base database identity"); err != nil {
+		return err
+	}
 	c.doing("creating the base database identity")
-	if err := withProvisionerSession(ctx, st.KubeContext, outputs.Rdb, func(q instanceDBQuerier) error {
+	if err := withProvisionerSession(ctx, st, outputs.Rdb, func(q instanceDBQuerier) error {
 		return storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections)
 	}); err != nil {
 		return c.fail("creating the base database identity", err)
@@ -450,7 +531,7 @@ func recordInstallAndWaitForStore(ctx context.Context, st *State, typed kubernet
 	}
 	run.recordIs(installflow.RecordInstalled)
 	if st.Claim != nil {
-		st.Claim.Release(ctx)
+		st.Claim.ReleaseSaying(ctx, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 		st.Claim = nil
 		run.claimReleased()
 	}
@@ -695,6 +776,24 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 			return nil, nil, c.fail("checking VolumeSnapshotClass "+class, err)
 		}
 		c.done()
+	}
+	st.instanceStorageNewInstall = prev.lastCompleted() == nil
+	if isV2Build(st.DcctlVersion) {
+		crd, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall)
+		if err != nil {
+			return nil, nil, err
+		}
+		if crd != nil {
+			st.instanceStorageCRDUID = string(crd.UID)
+		}
+		return dyn, typed, nil
+	}
+	crd, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, !st.DryRun)
+	if err != nil {
+		return nil, nil, err
+	}
+	if crd != nil {
+		st.instanceStorageCRDUID = string(crd.UID)
 	}
 	return dyn, typed, nil
 }
@@ -1031,5 +1130,109 @@ func storeRunsWithBudget(ctx context.Context, q instanceDBQuerier, want int) err
 		return notReady("the relational store runs with max_connections %d (restart pending: %t), "+
 			"and is being restarted onto %d", running, pending, want)
 	}
+	return nil
+}
+
+// recheckInstanceStorage repeats the storage preflight just before the install applies,
+// held to what connectAndRefuse first read: the same fresh-install classification, and the
+// same CRD. One deleted or replaced during the preparation is not silently treated as a
+// first install or as the CRD the receipt was checked against.
+func recheckInstanceStorage(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, st *State) (*apiextensionsv1.CustomResourceDefinition, error) {
+	recheck, err := preflightInstanceStorageCRD(ctx, dyn, typed, st.OperatorNamespace, st.instanceStorageNewInstall, true)
+	if err != nil {
+		return nil, err
+	}
+	if st.instanceStorageCRDUID == "" && recheck != nil {
+		// The first check found none, and every judgement since (the receipt, and on a v2 build
+		// the storage proof) was made about that absence. A CRD that appeared in between was
+		// judged by none of them.
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s was created by something else while this install prepared (the first check found none). Find what created it, then rerun dcctl install, which checks it again", instanceCRDName)
+	}
+	if st.instanceStorageCRDUID != "" && (recheck == nil || string(recheck.UID) != st.instanceStorageCRDUID) {
+		return nil, fmt.Errorf("Instance storage preflight: CRD %s was deleted or replaced while this install prepared (it read UID %s first). Find what changed it, then rerun dcctl install", instanceCRDName, st.instanceStorageCRDUID)
+	}
+	st.instanceStorageCRDPin = &instanceCRDPin{}
+	if recheck != nil {
+		st.instanceStorageCRDPin.uid, st.instanceStorageCRDPin.resourceVersion = string(recheck.UID), recheck.ResourceVersion
+	}
+	return recheck, nil
+}
+
+// adoptCreatedFields hands the fields a create recorded under an Update entry to the apply's
+// own manager, so the apply that follows (and every later one) owns them outright. Retried
+// on a conflict (the API server writes the new CRD's status at once), only while the object
+// is still the one this run created.
+func adoptCreatedFields(ctx context.Context, crds dynamic.ResourceInterface, created *unstructured.Unstructured) error {
+	cur := created
+	for range 5 {
+		patch, err := csaupgrade.UpgradeManagedFieldsPatch(cur, sets.New(operator.ApplyFieldManager), operator.ApplyFieldManager)
+		if err != nil || patch == nil {
+			return err
+		}
+		_, err = crds.Patch(ctx, cur.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
+		if !apierrors.IsConflict(err) {
+			if err != nil {
+				return fmt.Errorf("handing the created Instance CRD's fields to the apply: %w", err)
+			}
+			return nil
+		}
+		if cur, err = crds.Get(ctx, created.GetName(), metav1.GetOptions{}); err != nil {
+			return fmt.Errorf("reading the created Instance CRD: %w", err)
+		}
+		if cur.GetUID() != created.GetUID() {
+			return fmt.Errorf("Instance CRD %s was replaced right after this install created it. Find what replaced it, then rerun dcctl install", instanceCRDName)
+		}
+	}
+	return fmt.Errorf("Instance CRD %s kept changing while this install handed its fields to the apply; rerun dcctl install", instanceCRDName)
+}
+
+// instanceCRDPin is the Instance CRD the storage recheck judged: its UID and
+// resourceVersion, or no UID when there was none.
+type instanceCRDPin struct {
+	uid, resourceVersion string
+}
+
+// pinInstanceCRDApply holds the operator apply's write of the Instance CRD to the CRD the
+// storage recheck judged.
+//
+// 🔴 THE RECHECK IS EVIDENCE ABOUT ONE OBJECT, AND THE APPLY IS BY NAME. Without the pin, a
+// CRD replaced after the recheck (another writer, not another dcctl: the cluster Lease does
+// not fence those) would be flipped to v1 storage on a receipt verified for its
+// predecessor, and one created in the gap on a cluster that had none would be flipped with
+// no receipt at all. So the write is conditional on the judged UID and resourceVersion when
+// there was a CRD: the API server refuses a replaced or edited one. When there was none, it
+// is a CREATE, which the API server refuses if any CRD of that name exists by then, and the
+// created object is then pinned by UID. Either refusal stops the install before anything
+// else is applied; a rerun judges the CRD as it is then.
+//
+// 🔴 A PLAIN CREATE RECORDS ITS FIELDS UNDER AN Update ENTRY, and a later server-side apply
+// cannot remove a field another entry still owns: a release that dropped a field or a
+// version from the CRD would leave it behind. So the created fields are handed to the
+// apply's own manager (adoptCreatedFields) before the apply, as a client-side-apply
+// migration does.
+func pinInstanceCRDApply(ctx context.Context, dyn dynamic.Interface, pin *instanceCRDPin, obj *unstructured.Unstructured) error {
+	if pin == nil {
+		return fmt.Errorf("the Instance CRD apply has no storage recheck to be held to")
+	}
+	if pin.uid == "" {
+		crds := dyn.Resource(apiextensionsv1.SchemeGroupVersion.WithResource("customresourcedefinitions"))
+		created, err := crds.Create(ctx, obj.DeepCopy(), metav1.CreateOptions{FieldManager: operator.ApplyFieldManager})
+		if apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("Instance CRD %s was created by something else after this install checked there was none. Find what created it, then rerun dcctl install, which checks it again", instanceCRDName)
+		}
+		if err != nil {
+			return fmt.Errorf("creating the Instance CRD: %w", err)
+		}
+		if err := adoptCreatedFields(ctx, crds, created); err != nil {
+			return err
+		}
+		obj.SetUID(created.GetUID())
+		return nil
+	}
+	if pin.resourceVersion == "" {
+		return fmt.Errorf("Instance CRD %s has no resourceVersion for a conditional apply", instanceCRDName)
+	}
+	obj.SetUID(types.UID(pin.uid))
+	obj.SetResourceVersion(pin.resourceVersion)
 	return nil
 }

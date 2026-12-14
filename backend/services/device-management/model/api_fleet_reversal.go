@@ -111,7 +111,7 @@ func fleetReversibleDispatch(dispatch string) bool {
 
 // fleetReversalAdmissible is every refusal that depends only on the original's header.
 func fleetReversalAdmissible(orig *FleetOperation) error {
-	if !ledger.Drivable(ledger.DriverProtocol(orig.DriverProtocol)) {
+	if !fleetOperationDrivable(orig) {
 		return fleetErr(FleetCodeNewerThanServer, "bulk change %q was created by a newer release", orig.Token)
 	}
 	if orig.ReversalOf.Valid {

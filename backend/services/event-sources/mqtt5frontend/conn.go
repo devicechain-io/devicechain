@@ -41,12 +41,43 @@ type conn struct {
 	origin            string
 	maxWire           uint32
 	grant             *Grant
+	qos1              bool
 	done              chan struct{}
 	once              sync.Once
 
 	smu  sync.Mutex
 	subs map[string]*nats.Subscription
 	down downlinks
+
+	// The reader cannot see a downlink PUBACK while it waits on a QoS 1 append, so that wait
+	// does not count against the downlink acknowledgement deadline (watchDownlinkAcks).
+	bmu         sync.Mutex
+	blockSince  time.Time     // when the reader started waiting on an append; zero if not
+	blockedDone time.Duration // total of the finished append waits
+}
+
+// readerBlocked reports the total time the reader has spent waiting on QoS 1 appends, the
+// current wait included, and whether it is waiting now.
+func (c *conn) readerBlocked(now time.Time) (time.Duration, bool) {
+	c.bmu.Lock()
+	defer c.bmu.Unlock()
+	if c.blockSince.IsZero() {
+		return c.blockedDone, false
+	}
+	return c.blockedDone + max(0, now.Sub(c.blockSince)), true
+}
+
+// blockReader marks the reader as waiting on a QoS 1 append until the returned func runs.
+func (c *conn) blockReader() func() {
+	c.bmu.Lock()
+	c.blockSince = time.Now()
+	c.bmu.Unlock()
+	return func() {
+		c.bmu.Lock()
+		c.blockedDone += max(0, time.Since(c.blockSince))
+		c.blockSince = time.Time{}
+		c.bmu.Unlock()
+	}
 }
 
 func (c *conn) handle() {
@@ -160,6 +191,8 @@ func (c *conn) connect() (time.Duration, bool) {
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
+	// A grant without a tenant incarnation (a responder or user-management that predates it)
+	// still opens a QoS 0 session; accept advertises QoS 1 only for a stamped grant.
 	// MQTT No Local compares ClientIDs, including when the same ID reconnects on another replica.
 	origin := sha256.Sum256([]byte(in.ClientID))
 	c.origin = hex.EncodeToString(origin[:])
@@ -214,6 +247,16 @@ func (c *conn) connect() (time.Duration, bool) {
 func (c *conn) accept(ack *packets.ControlPacket) bool {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// Check the rollout proof again immediately before writing CONNACK.
+	if c.s.qos1 != nil && c.s.qos1FleetReady() && c.s.qos1.currentSample() != nil && !c.grant.TenantIncarnation.IsZero() {
+		p := ack.Content.(*packets.Connack).Properties
+		p.MaximumQOS = new(byte(1))
+		p.ReceiveMaximum = new(uint16(1))
+		if !c.controlFits(ack) {
+			return false
+		}
+		c.qos1 = true
+	}
 	c.connected = c.writeLocked(ack)
 	return c.connected
 }
@@ -286,7 +329,7 @@ func (c *conn) readLoop(deadline time.Duration) {
 		case packets.AUTH:
 			c.disconnect(0x8C) // Bad authentication method: no enhanced auth
 			return
-		default: // CONNECT again, PUBREC/PUBREL/PUBCOMP (only QoS 0 uplinks are supported)
+		default: // CONNECT again, PUBREC/PUBREL/PUBCOMP (no QoS 2 uplinks)
 			c.disconnect(packets.DisconnectProtocolError)
 			return
 		}
@@ -301,7 +344,7 @@ func (c *conn) grantExpired() bool {
 func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	s := c.s
 	switch {
-	case p.QoS > 0:
+	case p.QoS > 1 || (p.QoS == 1 && !c.qos1):
 		c.disconnect(packets.DisconnectQoSNotSupported)
 		return false
 	case p.Retain:
@@ -311,29 +354,50 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		c.disconnect(packets.DisconnectTopicAliasInvalid) // Topic Alias Maximum is 0
 		return false
 	}
+	// charge spends the tenant's publish budget; false means the PUBLISH was answered.
+	cost, charged := len(p.Payload)+len(p.Topic)+len(properties)*2+publishFramingBytes, false
+	charge := func() (ok, open bool) {
+		if s.cfg.Instance == "" {
+			return true, true
+		}
+		if !c.chargePublish(cost) {
+			if p.QoS == 1 {
+				s.Stats.QoS1QuotaRefused.Add(1)
+				return false, c.publishAck(p.PacketID, packets.PubackQuotaExceeded)
+			}
+			s.Stats.Publish0Failed.Add(1)
+			return false, true
+		}
+		charged = true
+		return true, true
+	}
+	defer func() {
+		if charged {
+			c.releasePublish(cost)
+		}
+	}()
+	// A refused QoS 1 PUBLISH keeps the connection open, so it is charged BEFORE it is
+	// authorized: a denied topic costs what an accepted one does, or a device could spend the
+	// listener's work without spending its tenant's budget. A denied QoS 0 PUBLISH closes the
+	// connection, and keeps its original order.
+	if p.QoS == 1 {
+		if ok, open := charge(); !ok {
+			return open
+		}
+	}
 	subject, err := authorizedSubject(p.Topic, c.grant.Pub, false)
 	switch {
 	case errors.Is(err, errGrant):
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackNotAuthorized) // also a DISCONNECT reason
-		return false
+		return c.denyPublish(p, packets.PubackNotAuthorized)
 	case err != nil:
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackTopicNameInvalid) // also a DISCONNECT reason
-		return false
+		return c.denyPublish(p, packets.PubackTopicNameInvalid)
 	case s.cfg.Instance != "" && !Allowed(s.publishSubjects, subject):
-		s.Stats.Denied.Add(1)
-		c.disconnect(packets.PubackNotAuthorized)
-		return false
+		return c.denyPublish(p, packets.PubackNotAuthorized)
 	}
-	if s.cfg.Instance != "" {
-		const framingBytes = 256
-		charge := len(p.Payload) + len(p.Topic) + len(properties)*2 + framingBytes
-		if !c.chargePublish(charge) {
-			s.Stats.Publish0Failed.Add(1)
-			return true
+	if p.QoS == 0 {
+		if ok, open := charge(); !ok {
+			return open
 		}
-		defer c.releasePublish(charge)
 	}
 	msg := &nats.Msg{Subject: subject, Data: p.Payload, Header: nats.Header{}}
 	msg.Header.Set(originHeader, c.origin)
@@ -341,12 +405,24 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	if len(properties) != 0 {
 		msg.Header.Set(propertiesHeader, encodeForwardedProperties(properties))
 	}
+	if p.QoS == 1 {
+		return c.appendQoS1(p, msg)
+	}
 	if !s.nc.IsConnected() || s.nc.PublishMsg(msg) != nil {
 		s.Stats.Publish0Failed.Add(1)
 	} else {
 		s.Stats.Published0.Add(1)
 	}
 	return true
+}
+
+func (c *conn) denyPublish(p *packets.Publish, reason byte) bool {
+	c.s.Stats.Denied.Add(1)
+	if p.QoS == 1 {
+		return c.publishAck(p.PacketID, reason)
+	}
+	c.disconnect(reason)
+	return false
 }
 
 func (c *conn) onSubscribe(in *packets.Subscribe) {

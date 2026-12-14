@@ -189,7 +189,7 @@ func TestDisableAreaRefusesAnInstanceOnAnotherRelease(t *testing.T) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}
 	}
-	DefaultImageVersion = "v0.21.1"
+	stampRelease(t, testReleaseManifest("v0.21.1", 'a'))
 	if _, err := disableAreaState(t, automationEnabledGuide(dcv1beta1.PhaseReady), "automation"); err != nil {
 		t.Errorf("the matching release was refused: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestADisabledAreaStaysDisabledThroughTheNextUpgrade(t *testing.T) {
 	before.Spec.ExtraFunctionalAreas = []string{"mcp", "automation"}
 	dyn := declaring(t, before)
 
-	st := upgradingTo("ghcr.io/devicechain-io", "v1.2.0")
+	st := upgradingFrom(before, "ghcr.io/devicechain-io", "v1.2.0")
 	st.EnableAreas = []string{"mcp"}
 	st.AreaChange = &AreaChange{Requested: []string{"automation"}, Removed: "automation"}
 	if err := recordUpgradedVersion(t.Context(), dyn, "prod", st); err != nil {
@@ -425,7 +425,7 @@ func TestDisableRemovesTheAreasRetainedFailedHooks(t *testing.T) {
 		areaHookPodFixture("guide-other-migrate-y", "other", corev1.PodFailed),
 		areaHookPodFixture("guide-automation-migrate-live", "automation", corev1.PodRunning),
 	)
-	actions, err := removeFailedAreaHooks(t.Context(), c, cleanupInstance, "automation")
+	actions, err := removeFailedAreaHooks(t.Context(), c, cleanupState(), "automation")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestDisableRemovesTheAreasRetainedFailedHooks(t *testing.T) {
 		t.Errorf("actions = %v, want one for the Job and one for the pod", actions)
 	}
 	// A second pass finds nothing.
-	if actions, err := removeFailedAreaHooks(t.Context(), c, cleanupInstance, "automation"); err != nil || len(actions) != 0 {
+	if actions, err := removeFailedAreaHooks(t.Context(), c, cleanupState(), "automation"); err != nil || len(actions) != 0 {
 		t.Errorf("a second pass did %v (err %v)", actions, err)
 	}
 }
@@ -943,5 +943,32 @@ func TestThePrecheckRefusesBeforeAnythingMovesAndAReadOnlyRunOpensNoSession(t *t
 	})
 	if !strings.Contains(out, "owns nothing") {
 		t.Errorf("a rehearsal does not say what the real run checks:\n%s", out)
+	}
+}
+
+// 🔴 NO SESSION BEFORE THE LOCK. A session on the shared store converges the provisioner role first
+// (a CREATE or ALTER ROLE as the database superuser), so the disable's login check is asked only
+// once the lock is held: the precheck that runs before it opens none, whether or not it is a
+// rehearsal, and Upgrade asks the login half after taking the lock.
+func TestTheDisablePrecheckBeforeTheLockOpensNoSessionAndTheLoginHalfFollowsTheLock(t *testing.T) {
+	savedLogin := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = savedLogin })
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+		t.Error("a session was opened before the cluster lock was held")
+		return nil
+	}
+	st := cleanupState()
+	st.DryRun = false
+	captureStdout(t, func() {
+		if err := precheckAreaRemoval(t.Context(), fake.NewSimpleClientset(), st); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	upgrade, _ := upgradeFuncDecl(t)
+	pos := disableCallPositions(t, upgrade)
+	if len(pos["takeUpgradeClaim"]) != 1 || len(pos["precheckAreaRemovalLogin"]) != 1 ||
+		pos["takeUpgradeClaim"][0] > pos["precheckAreaRemovalLogin"][0] {
+		t.Errorf("Upgrade does not ask the disable's login check after taking the lock: %v", pos)
 	}
 }

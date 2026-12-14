@@ -57,7 +57,7 @@ vi.mock('@/lib/api/admin', async (importOriginal) => {
     listTenantTiers: () => Promise.resolve([TIER]),
     updateTenant: (...args: unknown[]) => {
       updateTenant(...args);
-      return Promise.resolve({});
+      return Promise.resolve(tenant('globex', 'Globex Plus'));
     },
   };
 });
@@ -106,11 +106,11 @@ describe('TenantDetailPage across a direct tenant-to-tenant navigation', () => {
       expect(((await screen.findByLabelText('Name')) as HTMLInputElement).value).toBe('Globex Inc'),
     );
 
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Globex Plus' } });
     const save = await screen.findByRole('button', { name: 'Save changes' });
     await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(save);
     await waitFor(() => expect(updateTenant).toHaveBeenCalledTimes(1));
-    expect(updateTenant.mock.calls[0][0]).toBe('globex');
-    expect((updateTenant.mock.calls[0][1] as { name: string }).name).toBe('Globex Inc');
+    expect(updateTenant).toHaveBeenCalledWith('globex', { name: 'Globex Plus' });
   });
 });

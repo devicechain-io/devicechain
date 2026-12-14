@@ -288,6 +288,47 @@ func TestIntegrationNotificationWritersBlockAndReadCommittedState(t *testing.T) 
 	}
 }
 
+func TestIntegrationConcurrentFirstPageAndClearPreserveBothEffects(t *testing.T) {
+	api, ctx := claimsPostgres(t)
+	// Stop the page after it misses the row. Let the clear commit on a second
+	// connection before the page tries to insert its successful delivery.
+	read, release := make(chan struct{}), make(chan struct{})
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("claims:page_read", func(db *gorm.DB) {
+		if db.Statement.Context.Value(claimsControlKey{}) == true && errors.Is(db.Error, gorm.ErrRecordNotFound) {
+			close(read)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}))
+	raised := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+	cleared := raised.Add(time.Minute)
+	target := PagedTarget{ChannelID: 7, Channel: "ops"}
+	done := make(chan error, 1)
+	go func() {
+		_, err := api.RecordPagedFrom(context.WithValue(ctx, claimsControlKey{}, true), "a", "key", "CRITICAL",
+			raised, raised, []PagedTarget{target}, AlarmSource{}, raised, raised)
+		done <- err
+	}()
+	select {
+	case <-read:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	err := api.MarkCleared(ctx, "a", "key", "CRITICAL", raised, cleared)
+	close(release)
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	got := claimState(t, api, ctx, "a")
+	require.True(t, got.ClearedAt.Valid && got.ClearedAt.Time.Equal(cleared))
+	require.Equal(t, 1, got.NotifyCount)
+	require.Equal(t, map[string]bool{target.Key(): true}, got.PagedTargetSet())
+	open, err := api.OpenNotificationStates(ctx)
+	require.NoError(t, err)
+	require.Empty(t, open)
+}
+
 func TestIntegrationNotificationConcurrentFirstInserts(t *testing.T) {
 	api, ctx := claimsPostgres(t)
 	// Park both real API calls after their absent-row reads. A start barrier alone
@@ -344,13 +385,15 @@ func TestIntegrationNotificationConcurrentFirstInserts(t *testing.T) {
 					t.Fatal(ctx.Err())
 				}
 			}
-			require.Equal(t, 1, wins)
-			require.Equal(t, 1, conflicts)
 			got := claimState(t, api, ctx, method)
 			if method == "MarkCleared" {
+				require.Equal(t, 1, wins)
+				require.Equal(t, 1, conflicts)
 				require.True(t, got.ClearedAt.Valid)
 			} else {
-				require.Equal(t, 1, got.NotifyCount)
+				require.Equal(t, 2, wins)
+				require.Zero(t, conflicts)
+				require.Equal(t, 2, got.NotifyCount)
 			}
 		})
 	}

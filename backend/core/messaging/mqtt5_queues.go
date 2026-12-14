@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -103,6 +104,29 @@ func MQTT5QueueStream(instance, generation string, lane MQTT5Lane) string {
 // MQTT5QueueDurable is the lane's one reader.
 func MQTT5QueueDurable(instance, generation string, lane MQTT5Lane) string {
 	return MQTT5QueueStream(instance, generation, lane) + "-handoff"
+}
+
+// MQTT5QueueDeliveryID identifies one accepted record across handoff retries. Use the tenant
+// from the queue subject and the JetStream stream sequence, which stays fixed across reader
+// deletion and redelivery. An MQTT packet identifier can be reused for another publish.
+func MQTT5QueueDeliveryID(tenant, generation string, lane MQTT5Lane, sequence uint64) string {
+	if tenant == "" || strings.Contains(tenant, ".") || CheckMQTT5Generation(generation) != nil ||
+		lane < 0 || lane >= MQTT5LaneCount || sequence == 0 {
+		return ""
+	}
+	return tenant + ".mqtt5-g" + generation + "." + lane.String() + "." + strconv.FormatUint(sequence, 10)
+}
+
+// MQTT5HeaderTenantIncarnation is the authenticated tenant's creation time in RFC3339Nano.
+const MQTT5HeaderTenantIncarnation = "Devicechain-Mqtt5-Tenant-Incarnation"
+
+// MQTT5HeaderOriginalSubject carries the device route on tenant-bounded queue records.
+const MQTT5HeaderOriginalSubject = "Devicechain-Mqtt5-Original-Subject"
+
+// MQTT5QueueAppendSubject places all of a tenant's publishes in a lane under one
+// subject, so JetStream enforces the bound across devices and child routes.
+func MQTT5QueueAppendSubject(instance string, lane MQTT5Lane, tenant string) string {
+	return controlSubjectRoot + instance + mqtt5QueueSegment + lane.String() + "." + tenant + ".pending"
 }
 
 // MQTT5WorkerBucket is the handoff workers' heartbeat bucket for one activation generation.
@@ -225,23 +249,30 @@ type MQTT5QueueLimits struct {
 const (
 	MQTT5DefaultQueueMaxBytes int64 = 64 << 20
 	MQTT5DefaultQueueMaxMsgs  int64 = 100_000
+	// A tenant can hold at most 32 packets of at most 1 MiB plus headers in
+	// each 64 MiB default lane, even while no worker can settle its records.
+	MQTT5TenantQueueMaxMsgs   int64 = 32
+	MQTT5QueueDuplicateWindow       = 2 * time.Minute
 	MQTT5WorkerBucketMaxBytes int64 = 1 << 20
 )
 
 // MQTT5QueueConfig is the one stream configuration the Preview accepts for a lane.
 func MQTT5QueueConfig(instance, generation string, lane MQTT5Lane, limits MQTT5QueueLimits) *nats.StreamConfig {
 	return &nats.StreamConfig{
-		Name:        MQTT5QueueStream(instance, generation, lane),
-		Subjects:    []string{MQTT5QueueRoot(instance, lane)},
-		Retention:   nats.WorkQueuePolicy,
-		Storage:     nats.FileStorage,
-		Discard:     nats.DiscardNew,
-		MaxBytes:    limits.MaxBytes,
-		MaxMsgs:     limits.MaxMsgs,
-		Replicas:    max(1, limits.Replicas),
-		DenyDelete:  true,
-		Description: "MQTT 5 Preview accepted QoS 1 " + lane.String() + " awaiting platform handoff",
-		Metadata:    map[string]string{mqtt5QueueOwnerKey: instance, mqtt5QueueGenerationKey: generation},
+		Name:                 MQTT5QueueStream(instance, generation, lane),
+		Subjects:             []string{MQTT5QueueRoot(instance, lane)},
+		Retention:            nats.WorkQueuePolicy,
+		Storage:              nats.FileStorage,
+		Discard:              nats.DiscardNew,
+		MaxBytes:             limits.MaxBytes,
+		MaxMsgs:              limits.MaxMsgs,
+		MaxMsgsPerSubject:    MQTT5TenantQueueMaxMsgs,
+		DiscardNewPerSubject: true,
+		Duplicates:           MQTT5QueueDuplicateWindow,
+		Replicas:             max(1, limits.Replicas),
+		DenyDelete:           true,
+		Description:          "MQTT 5 Preview accepted QoS 1 " + lane.String() + " awaiting platform handoff",
+		Metadata:             map[string]string{mqtt5QueueOwnerKey: instance, mqtt5QueueGenerationKey: generation},
 	}
 }
 
@@ -261,27 +292,33 @@ func MQTT5QueueReaderConfig(instance, generation string, lane MQTT5Lane) *nats.C
 
 var errMQTT5Queue = errors.New("MQTT 5 Preview queue does not hold the durable-acceptance contract")
 
-// checkMQTT5QueueConfig refuses any drift that could let the broker remove or replace an
+// CheckMQTT5QueueConfig refuses any drift that could let the broker remove or replace an
 // accepted record before a reader ACKs it.
-func checkMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats.StreamConfig) error {
+func CheckMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats.StreamConfig) error {
 	bad := func(what string) error {
 		return fmt.Errorf("%w: stream %s %s", errMQTT5Queue, cfg.Name, what)
 	}
 	switch {
+	case cfg.Name != MQTT5QueueStream(instance, generation, lane):
+		return bad("has the wrong stream name")
 	case cfg.Metadata[mqtt5QueueOwnerKey] != instance || cfg.Metadata[mqtt5QueueGenerationKey] != generation:
 		return bad("is not owned by this instance's activation generation")
 	case cfg.Retention != nats.WorkQueuePolicy:
 		return bad("is not a work queue")
 	case cfg.Storage != nats.FileStorage:
 		return bad("is not file-backed")
-	case cfg.Discard != nats.DiscardNew || cfg.DiscardNewPerSubject:
+	case cfg.Discard != nats.DiscardNew:
 		return bad("does not refuse new records when full")
 	case cfg.MaxBytes <= 0 || cfg.MaxMsgs <= 0:
 		return bad("is not bounded")
 	case cfg.MaxAge != 0:
 		return bad("expires records by age")
-	case cfg.MaxMsgsPerSubject > 0:
+	case cfg.MaxMsgsPerSubject > 0 && !cfg.DiscardNewPerSubject:
 		return bad("evicts records per subject")
+	case cfg.DiscardNewPerSubject && cfg.MaxMsgsPerSubject != MQTT5TenantQueueMaxMsgs:
+		return bad("does not enforce the tenant record limit")
+	case cfg.NoAck:
+		return bad("suppresses publish acknowledgements")
 	case cfg.AllowMsgTTL || cfg.SubjectDeleteMarkerTTL != 0:
 		return bad("allows per-message TTLs")
 	case cfg.AllowRollup:
@@ -298,6 +335,25 @@ func checkMQTT5QueueConfig(instance, generation string, lane MQTT5Lane, cfg nats
 		return nil
 	}
 	return bad("carries an unknown seal mark")
+}
+
+// CheckMQTT5QueueAdmission requires the upgraded queue shape before a listener
+// can issue QoS 1 PUBACKs. A staged v1.15 queue lacks the per-tenant bound.
+func CheckMQTT5QueueAdmission(instance, generation string, lane MQTT5Lane, cfg nats.StreamConfig) error {
+	if err := CheckMQTT5QueueConfig(instance, generation, lane, cfg); err != nil {
+		return err
+	}
+	if !cfg.DiscardNewPerSubject || cfg.Duplicates < MQTT5QueueDuplicateWindow ||
+		cfg.Metadata[mqtt5QueueSealKey] != mqtt5SealSealed {
+		return fmt.Errorf("%w: stream %s is not sealed for bounded, deduplicated admission", errMQTT5Queue, cfg.Name)
+	}
+	// The provisioner sets no per-record cap. One added by hand could sit below the packet
+	// size the listener advertises, and a legal PUBLISH would then reach an append the broker
+	// refuses on size, which reads as an ambiguous failure rather than a quota.
+	if cfg.MaxMsgSize > 0 {
+		return fmt.Errorf("%w: stream %s caps the record size", errMQTT5Queue, cfg.Name)
+	}
+	return nil
 }
 
 func mqtt5ReaderConforms(name string, got nats.ConsumerConfig) bool {

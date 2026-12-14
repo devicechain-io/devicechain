@@ -54,6 +54,19 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
+		Path: "backend/services/command-delivery/model/control_activation.go", Func: "Api.CommandGrantsClear", Count: 2,
+		Why: "the activation quiescence proof, PostgreSQL only: a LOCK TABLE on commands in SHARE mode that " +
+			"waits out in-flight claimers and reads no row, then a pg_catalog read that checks the two dispatch " +
+			"guard triggers are enabled and bound to the expected function body. Neither touches a tenant row; " +
+			"the tenant's own SENT count is then read through Model(&Command{}) with its predicate",
+	},
+	{
+		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,
+		Why: "a LOCK TABLE on control_activation_stages IN SHARE MODE NOWAIT, PostgreSQL only and only while " +
+			"attribute claims are enforced: it fences a concurrent prepare or commit before the stage and policy " +
+			"are read, and reads no row. Those reads go through gorm on the tenant's own context",
+	},
+	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
 		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
 			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +
@@ -466,6 +479,11 @@ var rawSQLAllowList = []siteEntry{
 			"equate pp.tenant and pa.tenant with the row's own tenant. It deletes only that tenant's rows, and only derived " +
 			"health counters. Raw because the anti-join and the re-checked bounded subquery have no gorm form.",
 	},
+	{
+		Path: "backend/services/event-management/model/usage_coverage.go", Func: "Api.usageCoverageWrite", Count: 1,
+		Why: "a fixed LOCK TABLE statement that reads and writes no rows. Starting coverage can have no generation row " +
+			"to lock yet, so the table lock makes the erasure sweep wait and the subsequent epoch read and insert stay tenant scoped.",
+	},
 
 	{
 		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "invalidateDeletedX509Successors", Count: 1,
@@ -567,6 +585,11 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
+		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
+		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
+			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",
+	},
+	{
 		Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,
 		Why: "deletes the identity-, membership- and service-account-to-role join rows of the ONE role being deleted, by its " +
 			"primary key, under the system context; the caller has already resolved and authorised that role " +
@@ -584,6 +607,12 @@ var rawSQLAllowList = []siteEntry{
 // the reason the preferred resolution is to add the equality to the ON clause and delete
 // the entry.
 var rawJoinAllowList = []siteEntry{
+	{
+		Path: "backend/services/device-management/model/api_delegated_alarm_proposals.go", Func: "visibleDelegatedAlarmChunk", Count: 1,
+		Why: "joins a SUBQUERY over devices that the device scope callbacks have already filtered to the " +
+			"calling tenant and the selected customer, and the ON clause also carries " +
+			"d.tenant_id = alarms.tenant_id; the reader cannot parse a subquery join, so it fails closed here",
+	},
 	{
 		Path: "backend/services/device-management/model/api_credentials.go", Func: "Api.credentialsWithDevice", Count: 1,
 		Why: "association join to the credential's device, which the callback does not scope; the " +
@@ -610,6 +639,18 @@ var rawJoinAllowList = []siteEntry{
 		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.DeviceThresholdAttributePage", Count: 1,
 		Why: "joins devices through entity_attributes.entity_id, written by a tenant-scoped attribute " +
 			"write that resolves the entity token under the same tenant",
+	},
+	{
+		Path: "backend/services/user-management/iam/store.go", Func: "Store.ListTenants", Count: 1,
+		Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
+			"context. Both tables are instance-scoped catalogue rows with no tenant column; the join reads " +
+			"tenant and tier in one statement so a concurrent tier reassignment cannot be seen half-applied",
+	},
+	{
+		Path: "backend/services/user-management/iam/store.go", Func: "Store.TenantByToken", Count: 1,
+		Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
+			"context. Both tables are instance-scoped catalogue rows with no tenant column; the join reads " +
+			"tenant and tier in one statement so a concurrent tier reassignment cannot be seen half-applied",
 	},
 	{
 		Path: "backend/services/device-management/model/api_alarm_state.go", Func: "Api.AlarmCountsByDeviceType", Count: 1,

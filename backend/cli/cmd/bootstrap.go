@@ -647,6 +647,9 @@ func bootstrapRun(cmd *cobra.Command, args []string, observe func(*bootstrap.Sta
 
 			st := bootstrapStateFor(opts, binding, clusterUID, provider.Name(), enabledAreas, lwm2mIdentities,
 				valuesOverlay, objectStore, objectStoreFlagGiven(cmd.Flags().Changed), escrowPlan)
+			if err := st.ResolveInstanceImagePins(); err != nil {
+				return nil, err
+			}
 			st.RecoveryHold = bootstrapRecoveryHold
 			if installRec != nil {
 				bootstrap.FollowInstall(st, installRec)

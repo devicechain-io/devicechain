@@ -117,7 +117,7 @@ func TestEgressAllowanceReachesThePublishPath(t *testing.T) {
 	run := func(allowed []string) string {
 		var infra mscfg.InfrastructureConfiguration
 		infra.Egress.AllowedDestinations = allowed
-		e, err := newExecutor(infra, processor.NewSecretResolver(store), api, 3*time.Second)
+		e, err := newExecutor(infra, processor.NewSecretResolver(store), api, nil, 3*time.Second)
 		require.NoError(t, err)
 		return e.Execute(ctx, req).Outcome()
 	}
@@ -130,6 +130,6 @@ func TestEgressAllowanceReachesThePublishPath(t *testing.T) {
 	// A malformed allowance fails construction rather than being skipped.
 	var infra mscfg.InfrastructureConfiguration
 	infra.Egress.AllowedDestinations = []string{"127.0.0.1/8"}
-	_, err = newExecutor(infra, processor.NewSecretResolver(store), api, time.Second)
+	_, err = newExecutor(infra, processor.NewSecretResolver(store), api, nil, time.Second)
 	assert.Error(t, err)
 }

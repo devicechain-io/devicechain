@@ -246,7 +246,8 @@ func TestTrackedRelationshipMetricIsEmitted(t *testing.T) {
 	}
 	id := deviceIDOf(t, api, ctx, "src")
 	for i := 0; i < 2; i++ { // the first read loads from the database, the second hits the cache
-		got, err := ReadAheadForEvent(ctx, capi, &Device{DeviceTypeId: 1}).TrackedRelationshipsForDevice(ctx, id)
+		scopeCtx := WithEventScopeVersion(ctx, "initial")
+		got, err := ReadAheadForEvent(scopeCtx, capi, &Device{DeviceTypeId: 1}).TrackedRelationshipsForDevice(scopeCtx, id)
 		require.NoError(t, err)
 		require.Len(t, got.Results, 3)
 	}

@@ -92,12 +92,25 @@ type attributeKey struct {
 type absentSeen struct {
 	roster     map[string]map[string]model.DeviceRoster
 	attributes map[string]map[attributeKey]model.DeviceAttribute
+	// A failed handoff stops this tenant's rule sweep, so at most one is
+	// outstanding per tenant. Keep identities only, never stale definitions.
+	ruleRetries map[string]pendingRuleRepair
+}
+
+type pendingRuleRepair struct {
+	profile, version string
+	// activeSince is when the version this retry installs became active in device-management.
+	// It orders the retry against whatever the projection holds when it runs: only a version
+	// that became active LATER supersedes it.
+	activeSince time.Time
+	tokens      []string
 }
 
 func newAbsentSeen() *absentSeen {
 	return &absentSeen{
-		roster:     make(map[string]map[string]model.DeviceRoster),
-		attributes: make(map[string]map[attributeKey]model.DeviceAttribute),
+		roster:      make(map[string]map[string]model.DeviceRoster),
+		attributes:  make(map[string]map[attributeKey]model.DeviceAttribute),
+		ruleRetries: make(map[string]pendingRuleRepair),
 	}
 }
 
@@ -118,6 +131,11 @@ func (a *absentSeen) keepOnly(tenants []string) {
 	for t := range a.attributes {
 		if !listed[t] {
 			delete(a.attributes, t)
+		}
+	}
+	for t := range a.ruleRetries {
+		if !listed[t] {
+			delete(a.ruleRetries, t)
 		}
 	}
 }
@@ -213,6 +231,7 @@ tenantLoop:
 				// term's first tick sweeps again.
 				return false
 			case errors.Is(err, rdb.ErrTenantPurged):
+				delete(rp.factAbsent.ruleRetries, tenant)
 				log.Debug().Str("tenant", tenant).Msg("Skipping the fact reconcile for a tenant that is being erased.")
 				continue tenantLoop
 			default:
@@ -272,6 +291,58 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		rulesByVersion[r.ProfileVersionToken][r.RuleToken] = r
 	}
 
+	// A previous sweep may have committed the rows but failed to reload the
+	// active version. The ordinary diff can no longer see those changes. Rebuild
+	// just that handoff from this sweep's tenant-scoped rows, including removals.
+	if retry, ok := rp.factAbsent.ruleRetries[tenant]; ok {
+		if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
+			return counts, err
+		}
+		// The rows above were read before the remote profile read, so a newer publication
+		// may have been installed since. Decide from rows read NOW: if the profile's active
+		// version has moved on, the live engine already holds what that fact installed and
+		// this retry must not put an older version back over it.
+		current, found, err := rp.ProfileActiveStore.Load(ctx, tenant, retry.profile)
+		if err != nil {
+			return counts, err
+		}
+		//
+		// Only a LATER activation supersedes the retry. The version still active when the retry's
+		// own activation failed — its predecessor — differs too, and dropping on that would lose
+		// the rows the failed sweep committed: the ordinary diff below sees them as present and
+		// skips them, so the version would go live without them. Installing the retry under the
+		// predecessor's active version is harmless (superseded versions' rules are retained) and
+		// the sweep below then activates the version itself.
+		if found && current.ActiveVersionToken != retry.version && current.PublishedAt.After(retry.activeSince) {
+			delete(rp.factAbsent.ruleRetries, tenant)
+			goto sweep
+		}
+		fresh, err := rp.RuleStore.LoadTenant(ctx, tenant)
+		if err != nil {
+			return counts, err
+		}
+		retryRows := make(map[string]model.DetectRule)
+		for _, r := range fresh {
+			if r.ProfileVersionToken == retry.version {
+				retryRows[r.RuleToken] = r
+			}
+		}
+		var changed []dmcontract.PublishedDetectionRule
+		var removed []string
+		for _, token := range retry.tokens {
+			if row, present := retryRows[token]; present {
+				changed = append(changed, publishedRuleOf(row))
+			} else {
+				removed = append(removed, runtime.PublishedRuleID(tenant, retry.version, token))
+			}
+		}
+		if err := rp.signalRuleRepair(ctx, tenant, retry.profile, retry.version, changed, removed); err != nil {
+			return counts, err
+		}
+		delete(rp.factAbsent.ruleRetries, tenant)
+	}
+
+sweep:
 	for _, p := range profiles {
 		if p.ActiveSince.After(settledBefore) {
 			continue // activated moments ago: its fact may be in flight (see factSettle)
@@ -288,6 +359,15 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		held := rulesByVersion[p.VersionToken]
 		var changed []dmcontract.PublishedDetectionRule
 		var removed []string
+		retry := pendingRuleRepair{profile: wantActive.ProfileToken, version: p.VersionToken, activeSince: wantActive.PublishedAt}
+		activeChanged := false
+		// A write that committed before a later one failed is invisible to the next sweep's
+		// ordinary diff, so any early return after one must leave the handoff to be retried.
+		rememberRetry := func() {
+			if len(retry.tokens) > 0 || activeChanged {
+				rp.factAbsent.ruleRetries[tenant] = retry
+			}
+		}
 		wanted := make(map[string]bool)
 		for _, want := range factRuleRows(tenant, ev) {
 			wanted[want.RuleToken] = true
@@ -302,10 +382,12 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 				applied, err = rp.RuleStore.InsertIfAbsent(ctx, &want)
 			}
 			if err != nil {
+				rememberRetry()
 				return counts, err
 			}
 			if applied {
 				changed = append(changed, publishedRuleOf(want))
+				retry.tokens = append(retry.tokens, want.RuleToken)
 			}
 		}
 		for token, observed := range held {
@@ -314,21 +396,23 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 			}
 			applied, err := rp.RuleStore.DeleteIf(ctx, observed)
 			if err != nil {
+				rememberRetry()
 				return counts, err
 			}
 			if applied {
 				removed = append(removed, observed.RuleId)
+				retry.tokens = append(retry.tokens, token)
 			}
 		}
 		counts[projectionRules] += len(changed) + len(removed)
 
-		activeChanged := false
 		if observed, present := activeByProfile[wantActive.ProfileToken]; !present {
 			activeChanged, err = rp.ProfileActiveStore.InsertIfAbsent(ctx, wantActive)
 		} else if observed.ActiveVersionToken != wantActive.ActiveVersionToken {
 			activeChanged, err = rp.ProfileActiveStore.ReplaceIf(ctx, wantActive, observed)
 		}
 		if err != nil {
+			rememberRetry()
 			return counts, err
 		}
 		if activeChanged {
@@ -336,6 +420,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRules(ctx context.Context, ten
 		}
 		if len(changed) > 0 || len(removed) > 0 || activeChanged {
 			if err := rp.signalRuleRepair(ctx, tenant, wantActive.ProfileToken, p.VersionToken, changed, removed); err != nil {
+				rememberRetry()
 				return counts, err
 			}
 		}
@@ -372,6 +457,10 @@ func (rp *ResolvedEventsProcessor) signalRuleRepair(ctx context.Context, tenant,
 		return err
 	}
 	rp = owner
+	// Taken BEFORE the fence check below: an eviction the worker applies after this point moves
+	// the mark, and the worker then refuses the update (see installMark). One applied before it
+	// was asked for behind a planted fence, which the check below reads.
+	mark := rp.installMarkFor(tenant)
 	compiled, _ := runtime.CompilePublishedRules(tenant, versionToken, changed)
 	if !rp.seedFencesForPublishedRules(compiled) {
 		return errReconcileShutdown
@@ -387,8 +476,14 @@ func (rp *ResolvedEventsProcessor) signalRuleRepair(ctx context.Context, tenant,
 				ActiveVersionToken: row.ActiveVersionToken, PublishedAt: row.PublishedAt}
 		}
 	}
+	// The sweep's own fence check ran before the remote and database reads above. This one
+	// covers a purge that began since; one that reaches the worker after it is caught there,
+	// by the mark.
+	if err := rp.RuleStore.CheckTenantFence(ctx, tenant); err != nil {
+		return err
+	}
 	select {
-	case rp.ruleUpdates <- ruleUpdate{upserts: compiled, removals: removed, active: active}:
+	case rp.ruleUpdates <- ruleUpdate{upserts: compiled, removals: removed, active: active, mark: &mark}:
 		return nil
 	case <-rp.pctx().Done():
 		return errReconcileShutdown
@@ -434,6 +529,31 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 	}
 	seen := make(map[string]bool, len(entries))
 	var changed []string
+	tombstoned := make(map[string]bool)
+	// Every committed row is handed to the loop, including when a later write fails: the next
+	// sweep finds a committed row already current and would never signal it.
+	signal := func() error {
+		counts[projectionRoster] = len(changed)
+		for _, token := range changed {
+			// A tombstone also forgets the device's keyed detection state, as a delivered deletion
+			// does (handleEntityDeletedFact): a device re-created under the token would otherwise
+			// inherit the deleted one's raised latch. Signalled after the tombstone is persisted,
+			// since the loop decides what to drop from the row.
+			if tombstoned[token] && !rp.signalSeriesDrop(tenant, token) {
+				return errReconcileShutdown
+			}
+			if !rp.signalArmRecheck(tenant, token) {
+				return errReconcileShutdown
+			}
+		}
+		return nil
+	}
+	failed := func(err error) (map[reconcileProjection]int, error) {
+		if serr := signal(); serr != nil {
+			return counts, serr
+		}
+		return counts, err
+	}
 	for _, e := range entries {
 		seen[e.DeviceToken] = true
 		// The roster consumer's own drop rule: what the live path refuses, the repair path does
@@ -459,7 +579,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 			applied, err = rp.RosterStore.InsertIfAbsent(ctx, want)
 		}
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			changed = append(changed, e.DeviceToken)
@@ -477,20 +597,15 @@ func (rp *ResolvedEventsProcessor) reconcileTenantRoster(ctx context.Context, te
 		}
 		applied, err := rp.RosterStore.TombstoneIf(ctx, observed)
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			changed = append(changed, token)
+			tombstoned[token] = true
 		}
 	}
 	rp.factAbsent.roster[tenant] = next
-	counts[projectionRoster] = len(changed)
-	for _, token := range changed {
-		if !rp.signalArmRecheck(tenant, token) {
-			return counts, errReconcileShutdown
-		}
-	}
-	return counts, nil
+	return counts, signal()
 }
 
 // sameRosterRow reports whether two reads of a roster row saw the same row.
@@ -528,6 +643,21 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 	}
 	seen := make(map[attributeKey]bool, len(entries))
 	changed := make(map[string]bool)
+	// As for the roster: a committed value reaches the live view even when a later write fails.
+	signal := func() error {
+		for device := range changed {
+			if !rp.signalAttrRecheck(tenant, device) {
+				return errReconcileShutdown
+			}
+		}
+		return nil
+	}
+	failed := func(err error) (map[reconcileProjection]int, error) {
+		if serr := signal(); serr != nil {
+			return counts, serr
+		}
+		return counts, err
+	}
 	for _, e := range entries {
 		k := attributeKey{e.DeviceToken, e.Scope, e.AttrKey}
 		seen[k] = true
@@ -555,7 +685,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 			applied, err = rp.AttributeStore.InsertIfAbsent(ctx, want)
 		}
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			counts[projectionAttributes]++
@@ -574,7 +704,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 		}
 		applied, err := rp.AttributeStore.TombstoneIf(ctx, observed)
 		if err != nil {
-			return counts, err
+			return failed(err)
 		}
 		if applied {
 			counts[projectionAttributes]++
@@ -582,12 +712,7 @@ func (rp *ResolvedEventsProcessor) reconcileTenantAttributes(ctx context.Context
 		}
 	}
 	rp.factAbsent.attributes[tenant] = next
-	for device := range changed {
-		if !rp.signalAttrRecheck(tenant, device) {
-			return counts, errReconcileShutdown
-		}
-	}
-	return counts, nil
+	return counts, signal()
 }
 
 // sameAttributeRow reports whether two reads of an attribute row saw the same row.

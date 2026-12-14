@@ -464,6 +464,14 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	if err != nil {
 		return err
 	}
+	return writeValidatedInstanceDecl(ctx, dyn, id, existing, spec, dcctlVersion, phase, mark, hold...)
+}
+
+// writeValidatedInstanceDecl writes against the snapshot its caller used to prepare
+// the spec. An upgrade can retry a conflict by fetching that snapshot and rebuilding
+// the spec together. A bootstrap supplies a fixed spec and does not retry.
+func writeValidatedInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
+	spec dcv1beta1.InstanceSpec, dcctlVersion, phase string, mark firstBootstrapMark, hold ...bool) error {
 	recovery := len(hold) == 1 && hold[0]
 	if err := checkRecoveryDeclaration(existing, recovery); err != nil {
 		return err
@@ -546,16 +554,12 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	// Update a compare-and-swap: a declaration that changed underneath us is
 	// refused with a Conflict rather than overwritten.
 	//
-	// Its job is narrower than it was in the design's first draft. Mutual
-	// exclusion between two dcctl runs is the claim Lease's (claim.go); what is
-	// left for the precondition to catch is a HUMAN editing the CR during a run,
-	// which the Lease knows nothing about. A conflict here refuses — it does not
-	// re-read and retry, because a retry loop against a concurrent editor is how
-	// the edit gets silently reverted.
+	// The claim Lease excludes other dcctl runs. The precondition also protects
+	// writes from other clients, including the operator and direct CR edits.
 	if _, err := dyn.Resource(instanceGVR).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
 			return fmt.Errorf("the declaration for instance %q changed while this run was writing it; "+
-				"something else is editing it — re-run once you know what", id)
+				"something else is editing it — re-run once you know what: %w", id, err)
 		}
 		return fmt.Errorf("updating the instance declaration %q: %w", id, err)
 	}
@@ -655,8 +659,7 @@ func SetInstancePhase(ctx context.Context, kubeContext, id, phase string) error 
 // setInstancePhase is SetInstancePhase with the client supplied, split for the
 // reason writeInstanceCR is split from WriteInstanceCR: a caller that already
 // holds a client should not build a second one from a kubeconfig, and a write
-// only reachable through a kubeconfig is a write no test can watch. The terminal
-// stamp both verbs share (recordRunEnded) is that caller.
+// only reachable through a kubeconfig is a write no test can watch.
 func setInstancePhase(ctx context.Context, dyn dynamic.Interface, id, phase string) error {
 	existing, err := readInstanceCR(ctx, dyn, id)
 	if err != nil {
@@ -665,32 +668,28 @@ func setInstancePhase(ctx context.Context, dyn dynamic.Interface, id, phase stri
 	if existing == nil {
 		return nil
 	}
+	return patchInstancePhase(ctx, dyn, existing, phase, false)
+}
 
-	// 🔴 A MERGE PATCH ON ONE ANNOTATION, NOT AN UPDATE OF THE WHOLE OBJECT, and
-	// the difference is not stylistic. An Update carries the resourceVersion it
-	// read, which makes it a compare-and-swap — correct for the spec, wrong here.
-	// The operator writes status.conditions on this same object, and a status
-	// write bumps resourceVersion like any other; a phase write that lost that
-	// race would fail, and by the spec path's own rule a failure refuses. That
-	// would let a routine status update abort a bootstrap, or worse, stop destroy
-	// recording that it had started.
-	//
-	// Nothing contends for this annotation. dcctl is its only writer, so there is
-	// no lost update to protect against, and a patch that touches one key leaves
-	// every other field — including whatever the operator just wrote — alone.
-	//
-	// 🔴 ONE KEY, OR TWO IN ONE PATCH. The first-bootstrap record follows the phase
-	// (firstBootstrapRecordSurvives), and it is removed in the SAME merge patch, so
-	// there is no moment at which the declaration reads Ready beside a record, or the
-	// record gone beside a phase that is not Ready.
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, dcv1beta1.AnnotationPhase, phase)
+// patchInstancePhase changes the phase and first-bootstrap record atomically.
+// Terminal stamps use the revision checked for teardown. Starting teardown can
+// still record Destroying across concurrent operator status updates.
+func patchInstancePhase(ctx context.Context, dyn dynamic.Interface, existing *dcv1beta1.Instance, phase string, conditional bool) error {
+	annotations := map[string]any{dcv1beta1.AnnotationPhase: phase}
 	if _, has := existing.Annotations[dcv1beta1.AnnotationBootstrapUnfinished]; has &&
 		!firstBootstrapRecordSurvives(existing.Annotations[dcv1beta1.AnnotationPhase], phase) {
-		patch = fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:null}}}`,
-			dcv1beta1.AnnotationPhase, phase, dcv1beta1.AnnotationBootstrapUnfinished)
+		annotations[dcv1beta1.AnnotationBootstrapUnfinished] = nil
 	}
-	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
-		return fmt.Errorf("recording phase %q on instance %q: %w", phase, id, err)
+	metadata := map[string]any{"annotations": annotations}
+	if conditional {
+		metadata["resourceVersion"] = existing.ResourceVersion
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": metadata})
+	if err != nil {
+		return err
+	}
+	if _, err := dyn.Resource(instanceGVR).Patch(ctx, existing.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("recording phase %q on instance %q: %w", phase, existing.Name, err)
 	}
 	return nil
 }
@@ -714,6 +713,11 @@ func ReleaseInstanceDeclaration(ctx context.Context, kubeContext, id string) (re
 // releaseInstanceDeclaration is ReleaseInstanceDeclaration with the client supplied, so the
 // writes it makes can be watched by a test.
 func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id string) (released bool, err error) {
+	return releaseDeclaration(ctx, dyn, id, nil, func(context.Context) error { return nil })
+}
+
+func releaseDeclaration(ctx context.Context, dyn dynamic.Interface, id string, original *dcv1beta1.Instance,
+	confirm func(context.Context) error) (released bool, err error) {
 	existing, err := readInstanceCR(ctx, dyn, id)
 	if err != nil {
 		return false, err
@@ -721,9 +725,19 @@ func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id s
 	if existing == nil {
 		return false, fmt.Errorf("instance %q is not declared on this cluster", id)
 	}
+	if original != nil && existing.UID != original.UID {
+		return false, fmt.Errorf("refusing to release a replacement declaration for instance %q", id)
+	}
 	inst := existing.DeepCopy()
 	if !removeFinalizer(inst) && inst.DeletionTimestamp == nil {
-		return false, nil
+		// 🔴 NO FINALIZER IS NOT "ALREADY RELEASED". A run that lost the lock (or died)
+		// between the finalizer patch and the delete leaves exactly this: a live declaration,
+		// still reading Destroying, that refuses every later bootstrap. Delete it; the
+		// UID precondition still keeps the delete to the object that was read.
+		if err := deleteReadDeclaration(ctx, dyn, id, existing, confirm); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	// 🔴 A PATCH OF THE FINALIZERS ALONE, NOT AN UPDATE OF THE WHOLE OBJECT. This is the escape
 	// hatch for a cluster whose operator is gone or moved, which is exactly when the declaration
@@ -732,6 +746,9 @@ func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id s
 	// spec change made since the read is refused rather than overwritten.
 	patch, err := finalizerPatch(existing.ResourceVersion, inst.Finalizers)
 	if err != nil {
+		return false, err
+	}
+	if err := confirm(ctx); err != nil {
 		return false, err
 	}
 	if _, err := dyn.Resource(instanceGVR).Patch(ctx, id, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
@@ -747,14 +764,26 @@ func releaseInstanceDeclaration(ctx context.Context, dyn dynamic.Interface, id s
 	// nothing a reader can see. The UID precondition keeps the delete to the object
 	// that was read: a declaration recreated under the same name in between is not it.
 	if inst.DeletionTimestamp == nil {
-		uid := existing.UID
-		if err := dyn.Resource(instanceGVR).Delete(ctx, id, metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{UID: &uid},
-		}); err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("deleting the declaration for instance %q: %w", id, err)
+		if err := deleteReadDeclaration(ctx, dyn, id, existing, confirm); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+// deleteReadDeclaration deletes the declaration that was read, and only that one.
+func deleteReadDeclaration(ctx context.Context, dyn dynamic.Interface, id string, existing *dcv1beta1.Instance,
+	confirm func(context.Context) error) error {
+	if err := confirm(ctx); err != nil {
+		return err
+	}
+	uid := existing.UID
+	if err := dyn.Resource(instanceGVR).Delete(ctx, id, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("deleting the declaration for instance %q: %w", id, err)
+	}
+	return nil
 }
 
 // finalizerPatch is the merge patch that sets the finalizer list to exactly finalizers, guarded

@@ -1,0 +1,5 @@
+[
+  "module.gke_cluster.google_container_cluster.this",
+  "module.gke_cluster.google_container_node_pool.this[\"database\"]",
+  "module.gke_cluster.google_container_node_pool.this[\"services\"]"
+]

@@ -4,9 +4,13 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +20,7 @@ import (
 	apply "github.com/devicechain-io/dc-k8s/apply"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/fatih/color"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 // UpgradeOptions drives an instance upgrade. It reuses Options for the instance,
@@ -168,9 +174,16 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	announceBinding(binding, source, opts.Instance)
 	kubeContext := binding.KubeContext
 
-	dyn, _, typed, err := kubeClients(kubeContext)
+	dyn, typed, err := upgradeClients(kubeContext)
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
+	}
+	if !opts.areaChangeRequested() && !isV2Build(opts.DcctlVersion) {
+		// A missing endpoint otherwise looks like a missing declaration during hydration.
+		if _, err := readInstanceStorageCRD(ctx, dyn, false); err != nil {
+			err = refuseNoInstanceDefinition(err, InstallCommand(provider.Name(), binding))
+			return err
+		}
 	}
 
 	// READ THE INSTANCE BEFORE DECIDING ANYTHING, INCLUDING UNDER --dry-run.
@@ -187,12 +200,23 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// an override of both, so they cannot diverge. A dry run reads too: there is
 	// nothing to rehearse about an instance without looking at it, and everything
 	// here is a read.
-	st, err := hydrateUpgradeState(ctx, typed, provider, binding, opts)
+	st, err := upgradeHydrateState(ctx, typed, provider, binding, opts)
 	if err != nil {
 		return err
 	}
 	st.Evolving = true
 	st.AlertRouting = opts.AlertRouting
+	v2Entry := isV2Build(opts.DcctlVersion)
+	var v2OperatorNS string
+	if v2Entry {
+		v2OperatorNS, err = operator.Namespace()
+		if err != nil {
+			return err
+		}
+		if _, err := precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st); err != nil {
+			return err
+		}
+	}
 
 	if st.AreaChange != nil {
 		if st.AreaChange.Disabling() {
@@ -253,12 +277,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	fmt.Printf("  %s %s\n", color.WhiteString("Operator:"),
 		color.GreenString("the cluster's — checked, not moved (`dcctl install` moves it)"))
 
-	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE, while a refusal still
-	// means nothing has moved. See upgradeconnlimit.go.
-	if err := precheckUpgradeLogin(ctx, st); err != nil {
-		return err
-	}
-
 	// 🔴 THE INFRASTRUCTURE IS PLANNED AND JUDGED BEFORE THE FIRST WRITE, for the same
 	// reason as the budget above: every refusal it can raise — a plan that deletes or
 	// replaces, a state that does not describe this instance, a recovery window about to
@@ -267,6 +285,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// it plans and prints, and the apply below is never reached.
 	var infra *upgradeInfraPlan
 	if appliesInfrastructure(st) {
+		if err := precheckBrokerPin(ctx, typed, st); err != nil {
+			return err
+		}
 		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
 			var perr error
 			infra, perr = planUpgradeInfra(ctx, st)
@@ -275,9 +296,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			return err
 		}
 		defer func() {
-			if cerr := infra.Close(); cerr != nil && err == nil {
-				err = cerr
-			}
+			err = infra.closeAfterUpgrade(ctx, err)
 		}()
 		infra.say()
 	}
@@ -299,7 +318,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 
 	// 🔴 ONE MINOR AT A TIME, judged on what the workloads run, before the declaration is written.
-	// See skippedminor.go.
+	// See skippedminor.go. A v2 move is judged here too: the bridge-specific order check in
+	// the entry gate covers the crossing from v1.18, and this one a later v2 minor skipped.
 	if err := precheckSkippedMinor(ctx, typed, st, opts.AllowSkippedMinor); err != nil {
 		return err
 	}
@@ -314,6 +334,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// What the release carries forward is judged before the first write too: a carried value the
 	// release would refuse must refuse while nothing has moved, dry run included.
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
+		return err
+	}
+	// And a release an earlier run left part-way through a Helm apply, which Helm itself would
+	// refuse only after this run had rewritten credentials and infrastructure.
+	if err := precheckPendingRelease(st); err != nil {
 		return err
 	}
 
@@ -332,14 +357,80 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// run that is still ALIVE keeps renewing and cannot be reclaimed, and must be stopped
 	// first. The refusal says both. A dry run writes nothing and takes nothing.
 	var upgradeClaim *Claim
+	var v2Attempt *corev1.ConfigMap
 	if !opts.DryRun {
+		var attempt *corev1.ConfigMap
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
-			return requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding))
+			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			// 🔴 THE INSTALL RECORD WAS READ DURING HYDRATION, BEFORE THE LOCK. An install holds the same
+			// lock and rewrites it (applying, then installed), so what this upgrade was planned against
+			// is judged again now that nothing can move it.
+			if err := recheckInstallRecord(ctx, typed, st, InstallCommand(provider.Name(), binding)); err != nil {
+				return err
+			}
+			if v2Entry {
+				var err error
+				attempt, err = precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st)
+				return err
+			}
+			if opts.areaChangeRequested() {
+				return nil
+			}
+			ns, err := operator.Namespace()
+			if err != nil {
+				return fmt.Errorf("resolving the operator namespace for Instance storage preflight: %w", err)
+			}
+			return preflightInstanceStorage(ctx, dyn, typed, ns, false, false)
 		})
 		if err != nil {
 			return err
 		}
 		upgradeClaim = c
+		st.Claim = c
+		v2Attempt = attempt
+	}
+
+	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
+	// only session dcctl can open converges the provisioner role first (CREATE or ALTER ROLE as the
+	// database superuser: its password and connection limit), a write to a store the lock's holder
+	// may be using, so it is not made until the lock is held. A refusal here still means nothing of
+	// the instance has moved, and the lock is given back. See upgradeconnlimit.go. A dry run opens
+	// no session and takes no lock; it only says what the real run checks.
+	if err := precheckUpgradeLogin(ctx, st); err != nil {
+		giveBackUpgradeClaim(ctx, upgradeClaim)
+		return err
+	}
+	if st.AreaChange != nil && st.AreaChange.Disabling() && !st.AreaChange.Settled && !opts.DryRun {
+		if err := precheckAreaRemovalLogin(ctx, st); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return err
+		}
+	}
+
+	// The v2 entry attempt is recorded only once every refusal above has passed: a record left
+	// by a refusal would pin a retry to a target nothing has moved to.
+	if v2Attempt != nil {
+		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("confirming the claim before recording the v2 entry attempt: %w", err)
+		}
+		attempts := typed.CoreV1().ConfigMaps(v2OperatorNS)
+		var err error
+		if v2Attempt.ResourceVersion == "" {
+			_, err = attempts.Create(ctx, v2Attempt, metav1.CreateOptions{})
+		} else {
+			_, err = attempts.Update(ctx, v2Attempt, metav1.UpdateOptions{})
+		}
+		if err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("recording the v2 entry attempt for Instance %q: %w", st.Instance, err)
+		}
+		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("confirming the claim after recording the v2 entry attempt: %w", err)
+		}
 	}
 
 	// 🔴 THE DECLARATION IS UPDATED BEFORE ANYTHING MOVES, AND BOTH HALVES OF THAT
@@ -350,6 +441,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// itself. That is not a second release racing the phase stamp: nothing has been stamped and
 	// nothing will be.
 	if err := recordUpgradedVersion(ctx, dyn, opts.Instance, st); err != nil {
+		var written *afterDeclarationWrite
+		if errors.As(err, &written) && upgradeClaim != nil {
+			// The declaration already says Upgrading: close it out as Failed (finishUpgradePhase
+			// gives the lock back itself), rather than strand the phase.
+			err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+			upgradeClaim = nil
+			return err
+		}
 		giveBackUpgradeClaim(ctx, upgradeClaim)
 		return err
 	}
@@ -372,7 +471,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// The run's own error goes in and the command's comes out: finishUpgradePhase does
 	// the merge, so the one line here that is not reachable by a test is an assignment.
 	defer func() {
-		err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+		if upgradeClaim != nil {
+			err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, err)
+		}
 	}()
 
 	if opts.DryRun {
@@ -380,10 +481,13 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return nil
 	}
 
+	if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
+		return err
+	}
 	// 🔴 TURNING ENVELOPES ON IS RECORDED BEFORE THE MOVE that turns them on, so a run that dies
 	// half-way still leaves the record that the instance may hold some. See envelopedowngrade.go.
 	if overlayEnvelopesOn(st.ValuesOverlay) {
-		if err := recordEnvelopesEnabled(ctx, dyn, opts.Instance, !st.EnvelopesResolvedOn); err != nil {
+		if err := recordEnvelopesEnabled(ctx, dyn, opts.Instance, !st.EnvelopesResolvedOn, lockFence(st, "recording the envelope switch")); err != nil {
 			return err
 		}
 	}
@@ -392,20 +496,20 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// dies half-way leaves the declaration naming the tuning this run was asked for, and the
 	// flagless re-run finishes the job instead of rolling the moved half back.
 	if valuesOverlayChanges(st) {
-		if err := recordValuesOverlay(ctx, dyn, opts.Instance, st.ValuesOverlay); err != nil {
+		if err := recordValuesOverlay(ctx, dyn, opts.Instance, st.ValuesOverlay, lockFence(st, "recording the values overlay")); err != nil {
 			return err
 		}
 	}
 	// The development egress allowance, recorded before the move for the same reason.
 	if st.DevAllowEgressChange {
-		if err := recordDevAllowEgress(ctx, dyn, opts.Instance, st.DevAllowEgress); err != nil {
+		if err := recordDevAllowEgress(ctx, dyn, opts.Instance, st.DevAllowEgress, lockFence(st, "recording the development egress allowance")); err != nil {
 			return err
 		}
 	}
 	// And so is the front-end choice: a rollback to the Ingress objects has to survive the next
 	// plain upgrade, which re-derives everything from the cluster.
 	if st.IngressControllerChange {
-		if err := recordIngressController(ctx, dyn, opts.Instance, st.IngressControllerOverride); err != nil {
+		if err := recordIngressController(ctx, dyn, opts.Instance, st.IngressControllerOverride, lockFence(st, "recording the front-end choice")); err != nil {
 			return err
 		}
 	}
@@ -456,6 +560,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// broker in the infrastructure apply below regardless.
 	// The broker's pods as they are now, so the leadership step runs only if they were replaced.
 	brokerBefore := brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))
+	if err := stillHoldsTheCluster(ctx, st, "preparing the broker certificate"); err != nil {
+		return err
+	}
 	doing("checking the broker's certificate")
 	restarted, err := renewBrokerCertificate(ctx, typed, st)
 	if err != nil {
@@ -478,9 +585,12 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// pessimistic date stays (TestTheExpiryIsPublishedOnlyAfterTheBrokerRestartIsWaitedOn).
 	// Published whether or not anything was renewed, so an instance bootstrapped before the
 	// date existed gets it on its first upgrade.
+	if err := stillHoldsTheCluster(ctx, st, "publishing upgrade maintenance changes"); err != nil {
+		return err
+	}
 	if st.AlertRouting.Given() {
 		doing("changing where alerts are sent")
-		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st.AlertRouting); aerr != nil {
+		if _, aerr := applyAlertRoutingUpgrade(ctx, typed, dyn, st); aerr != nil {
 			return fail("changing where alerts are sent", aerr)
 		}
 		done()
@@ -488,7 +598,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		// instance this could not reach keeps its previous claim, and after a clear that claim
 		// is "routed" over an Alertmanager that drops everything. Re-running with the same
 		// flags is idempotent and tries again.
-		published, perrs := publishAlertRoutingToCluster(ctx, st.KubeContext)
+		published, perrs := publishAlertRoutingToCluster(ctx, st)
 		fmt.Printf("  %s %s\n", color.WhiteString("Alert routing:"), SayAlertRouting(published))
 		if len(perrs) > 0 {
 			return fail("publishing the alert routing", errors.Join(perrs...))
@@ -519,6 +629,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// event store's restart can overlap each other; both are waited on before the
 	// services move.
 	if infra != nil {
+		if err := stillHoldsTheCluster(ctx, st, "applying the instance infrastructure"); err != nil {
+			return err
+		}
 		if err := runStreamed("Applying the instance's message broker and event store", "infrastructure", func() error {
 			return applyUpgradeInfra(ctx, st, infra, clusterInfraWaits(st, typed, dyn))
 		}); err != nil {
@@ -528,6 +641,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 
 	// Grown before the release, shrunk once its services have rolled over, then the broker's
 	// callout encryption, and only then the Gateway's certificate gate: see upgradeRollout.
+	if err := stillHoldsTheCluster(ctx, st, "applying the instance release"); err != nil {
+		return err
+	}
 	if err := upgradeRollout(ctx, st, func() error {
 		if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {
 			return helmInstall(ctx, st)
@@ -556,6 +672,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		// reconnects this causes are the broker's ordinary rolling restart: the responder reads both
 		// forms throughout. See upgradexkey.go.
 		if infra != nil && xkeyPending(st) {
+			if err := stillHoldsTheCluster(ctx, st, "enabling callout encryption"); err != nil {
+				return err
+			}
 			return enableCalloutEncryption(ctx, st, typed, dyn)
 		}
 		return nil
@@ -573,6 +692,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// and everything it holds still in place; the re-run, once the cause is dealt with, finishes.
 	var removalActions []string
 	if st.AreaChange.Disabling() {
+		if err := stillHoldsTheCluster(ctx, st, "removing disabled area resources"); err != nil {
+			return err
+		}
 		doing(fmt.Sprintf("removing what %s left outside the release", st.AreaChange.Removed))
 		acts, cerr := cleanupDisabledArea(ctx, typed, st)
 		removalActions = acts
@@ -586,6 +708,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// server restarted last leading nothing, which costs latency on every upgrade that rolls the
 	// broker. Warns and never fails: see brokerbalance.go.
 	if !st.DryRun && brokerRolled(brokerBefore, brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))) {
+		if err := stillHoldsTheCluster(ctx, st, "rebalancing broker leadership"); err != nil {
+			return err
+		}
 		runBrokerRebalance(ctx, st, typed)
 	}
 
@@ -593,9 +718,18 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// moment each hot stream's newest sequence is the mark every envelope sits at or below. A
 	// run that died before here leaves none, and the next run records one (a later mark is safe).
 	if !st.DryRun && !overlayEnvelopesOn(st.ValuesOverlay) {
+		if err := stillHoldsTheCluster(ctx, st, "recording envelope stream boundaries"); err != nil {
+			return err
+		}
 		if err := settleEnvelopeMarks(ctx, dyn, st); err != nil {
 			return err
 		}
+	}
+
+	err = finishUpgradePhase(ctx, dyn, opts.Instance, st, upgradeClaim, nil)
+	upgradeClaim = nil
+	if err != nil {
+		return err
 	}
 
 	if st.AreaChange.Disabling() {
@@ -816,12 +950,8 @@ func upgradeImages(st *State) string {
 //     instance, and the flagless re-run rolls the moved half BACK. That is the defect
 //     this function exists to remove, merely narrowed.
 //
-// It writes only the image source and the area delta — the latter changes only under
-// `dcctl enable-area`, the one caller that adds to it. Everything else in the
-// declaration is the instance's SHAPE, which this verb does not change (see Upgrade), and
-// WriteInstanceCR refuses a move of the immutable fields anyway — so a spec rebuilt
-// from anything but the live one would turn a flag typo into a refusal about the
-// cluster binding.
+// It records the planned image source, area changes, and settings requested by
+// this run. The rest of the spec comes from the same live read used for the update.
 // It takes the dynamic client rather than a kube context for the reason
 // writeInstanceCR is split from WriteInstanceCR one file over: the refusals here —
 // a declaration that vanished mid-run, a spec whose immutable half moved — are the
@@ -856,22 +986,103 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		return nil
 	}
 
-	inst, err := readInstanceCR(ctx, dyn, instance)
-	if err != nil {
+	// Every conflict needs a fresh read for the plan inputs, carried fields, and
+	// resourceVersion. The write must use the same read that passes the plan check.
+	var wrote bool
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		// 🔴 EVERY ATTEMPT ASKS THE LOCK AGAIN: a conflict is another writer, and the back-off
+		// between attempts is time in which this run can have lost the lock.
+		if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
+			return err
+		}
+		var err error
+		wrote, err = recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
 		return err
+	})
+	if err != nil || !wrote || (!st.MqttFailClosedChange && !st.MqttDeviceUplinksChange) {
+		return err
+	}
+	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
+	// 🔴 FROM HERE THE DECLARATION SAYS Upgrading, SO A FAILURE IS WRAPPED to tell Upgrade the phase
+	// has to be closed out: giving the lock back and returning would strand it.
+	back, err := readInstanceCR(ctx, dyn, instance)
+	if err != nil {
+		return &afterDeclarationWrite{err}
+	}
+	if back == nil {
+		return &afterDeclarationWrite{fmt.Errorf("the declaration for instance %q disappeared right after this upgrade recorded its settings", instance)}
+	}
+	if st.MqttFailClosedChange {
+		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
+			return &afterDeclarationWrite{err}
+		}
+	}
+	if st.MqttDeviceUplinksChange {
+		if err := verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks); err != nil {
+			return &afterDeclarationWrite{err}
+		}
+	}
+	return nil
+}
+
+// afterDeclarationWrite marks a failure of recordUpgradedVersion that came after the declaration
+// was written, when it already says Upgrading.
+type afterDeclarationWrite struct{ err error }
+
+func (e *afterDeclarationWrite) Error() string { return e.err.Error() }
+func (e *afterDeclarationWrite) Unwrap() error { return e.err }
+
+func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instance string, st *State, phase string) (bool, error) {
+	inst, raw, err := readInstanceCRObject(ctx, dyn, instance)
+	if err != nil {
+		return false, err
 	}
 	if inst == nil {
 		// hydrateUpgradeState already refused a missing declaration, so reaching
 		// here means it was deleted between that read and this one. Saying so beats
 		// a nil dereference, and beats recreating a declaration somebody just removed.
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"the declaration for instance %q disappeared while this upgrade was starting, "+
 				"so the version it is moving to cannot be recorded. Nothing has been applied; "+
 				"re-run to start from a clean read", instance)
 	}
+	if st.InstanceUID != "" && string(inst.UID) != st.InstanceUID {
+		return false, fmt.Errorf("the declaration for instance %q was replaced while this upgrade was starting; re-run to start from a clean read", instance)
+	}
 
 	if err := checkRecoveryDeclaration(inst, false); err != nil {
-		return err
+		return false, err
+	}
+	// The skipped-minor check, other prechecks, and Helm values all use the original
+	// plan. Check its inputs even when there would be no declaration update.
+	planned := st.upgradeInputs
+	if planned == nil {
+		return false, fmt.Errorf("the upgrade for instance %q has no declaration plan. Re-run to plan the upgrade", instance)
+	}
+	if inst.Spec.ImageRegistry != planned.imageRegistry || inst.Spec.ImageVersion != planned.imageVersion ||
+		inst.Spec.Profile != planned.profile || !slices.Equal(inst.Spec.ExtraFunctionalAreas, planned.extraAreas) {
+		return false, fmt.Errorf("the image source or enabled areas in the declaration for instance %q changed while this upgrade was starting. "+
+			"Re-run to plan from the new declaration", instance)
+	}
+	// 🔴 EVERY OTHER SETTING THE PLAN READ, TOO. The write below keeps the spec it just read and
+	// changes only what this run asked for, but Helm values and the broker plan were built from
+	// the spec read at the start: an MQTT fail-closed or device-uplink choice, trusted proxies
+	// or the connection ceiling edited in between would be recorded as kept while the release
+	// applied the earlier value.
+	if !apiequality.Semantic.DeepEqual(planned.settings, planSettingsOf(inst.Spec)) {
+		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (a setting other than "+
+			"the image source or areas, such as an MQTT or proxy choice). Nothing has been applied; "+
+			"re-run to plan from the new declaration", instance)
+	}
+	// 🔴 AND THE SHARD GROUPS AND ANNOTATIONS THE RELEASE IS RENDERED FROM. A run that finished
+	// in between with a new values overlay (and the shard groups it carries) leaves the image
+	// and profile alone, so the checks above pass, and this run would deploy the overlay it read
+	// while the declaration kept the newer one.
+	if !apiequality.Semantic.DeepEqual(planned.shardGroups, inst.Spec.ShardGroups) ||
+		!maps.Equal(planned.annotations, planAnnotationsOf(inst.Annotations)) {
+		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (its shard groups, "+
+			"values overlay, egress allowance, front-end choice or envelope record). Nothing has been applied; "+
+			"re-run to plan from the new declaration", instance)
 	}
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
@@ -883,7 +1094,7 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		// Already says what this run is about to do. Writing anyway would bump the
 		// provenance annotations on every no-op re-apply, which makes
 		// `last-applied-at` useless for the question it exists to answer.
-		return nil
+		return false, nil
 	}
 
 	spec := inst.Spec
@@ -895,10 +1106,10 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	// move, as the version is: a run that dies half-way leaves the area declared, and
 	// the re-run finishes it rather than forgetting it.
 	//
-	// 🔴 ONLY UNDER enable-area. A plain upgrade leaves the field as it read it, so no
-	// State that failed to carry the delta across can write an instance's areas away.
+	// Only enable-area and disable-area record a new delta. Helm renders the area set
+	// already resolved from this same planned delta.
 	if areasMove {
-		spec.ExtraFunctionalAreas = append([]string(nil), st.EnableAreas...)
+		spec.ExtraFunctionalAreas = slices.Clone(st.EnableAreas)
 	}
 	// 🔴 THE FAIL-CLOSED CHOICE IS WRITTEN WITH THE VERSION, BEFORE THE MOVE, for the reason the
 	// area delta is: a run that dies half-way leaves the choice declared and the flagless re-run
@@ -923,35 +1134,17 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	if st.BrokerMaxConnectionsChange {
 		spec.BrokerMaxConnections = int32(st.BrokerMaxConnections)
 	}
-	// 🔴 Upgrading, AND THE VALUE IS THE DEFECT THIS LINE FIXES. writeInstanceCR
-	// stamped Bootstrapping on every write, so every instance that had ever been
-	// upgraded declared a bootstrap in progress from then on — a phase that is not
-	// merely imprecise but names the wrong VERB, which is the one thing a reader
-	// uses it for. See finishUpgradePhase for the other half: a phase that is only
-	// ever entered is a phase that is never left.
-	if err := writeInstanceCR(ctx, dyn, instance, spec, st.DcctlVersion, dcv1beta1.PhaseUpgrading); err != nil {
-		return err
+	if err := ValidateInstanceSpec(spec); err != nil {
+		return false, err
 	}
-	if !st.MqttFailClosedChange && !st.MqttDeviceUplinksChange {
-		return nil
+	if unknown := unknownDeclarationFields(raw); len(unknown) > 0 {
+		return false, errDeclarationFromNewerDcctl(instance, unknown)
 	}
-	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
-	back, err := readInstanceCR(ctx, dyn, instance)
-	if err != nil {
-		return err
+	if inst.ResourceVersion == "" {
+		return false, fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
 	}
-	if back == nil {
-		return nil
-	}
-	if st.MqttFailClosedChange {
-		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
-			return err
-		}
-	}
-	if st.MqttDeviceUplinksChange {
-		return verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, back.Spec.MQTTDeviceUplinks)
-	}
-	return nil
+	err = writeValidatedInstanceDecl(ctx, dyn, instance, inst, spec, st.DcctlVersion, phase, markCarried)
+	return err == nil, err
 }
 
 // finishUpgradePhase records how this upgrade ENDED on the declaration, and gives
@@ -984,15 +1177,28 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	defer cancel()
 
 	var err error
+	if claim != nil {
+		defer claim.ReleaseSaying(cleanup, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
+		if err := claim.ConfirmHeld(cleanup); err != nil {
+			return errors.Join(runErr, fmt.Errorf("stopping before recording the upgrade outcome: %w", err))
+		}
+	}
 	// A rehearsal recorded no Upgrading (recordUpgradedVersion returns early under
 	// --dry-run), so it has nothing to close out and must write nothing.
 	if !st.DryRun {
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
-	}
-	if claim != nil {
-		claim.Release(cleanup)
+		// The renewal loop can also detect a takeover while the stamp is in flight.
+		// After a failed rollout too: the loss is joined to the rollout's error, not dropped by it.
+		if claim != nil {
+			if lost := claim.cachedLoss(); lost != nil && !errors.Is(err, ErrClaimLost) {
+				err = errors.Join(err, lost)
+			}
+		}
 	}
 	if runErr != nil {
+		if err != nil {
+			return errors.Join(runErr, err)
+		}
 		return runErr
 	}
 	return err
@@ -1288,10 +1494,12 @@ func takeUpgradeClaim(ctx context.Context, kubeContext, instance string, recheck
 			"that is still alive keeps renewing and cannot be reclaimed: stop that process first", err)
 	}
 	if err := recheck(ctx); err != nil {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		claim.Release(release)
+		giveBackUpgradeClaim(ctx, claim)
 		return nil, err
+	}
+	if err := claim.ConfirmHeld(ctx); err != nil {
+		giveBackUpgradeClaim(ctx, claim)
+		return nil, fmt.Errorf("stopping before writing the upgrade declaration: %w", err)
 	}
 	return claim, nil
 }
@@ -1304,16 +1512,47 @@ func giveBackUpgradeClaim(ctx context.Context, claim *Claim) {
 	}
 	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	claim.Release(release)
+	claim.ReleaseSaying(release, func(f string, a ...any) { out(ctx).println(color.YellowString(f, a...)) })
 }
 
 // The seams takeUpgradeClaim takes the lock through, so its refusals are reachable without a cluster.
 var (
-	claimClientsFor = ClaimClients
-	acquireClaimFor = AcquireClaim
+	claimClientsFor     = ClaimClients
+	acquireClaimFor     = AcquireClaim
+	upgradeClients      = installClients
+	upgradeHydrateState = hydrateUpgradeState
 )
 
 // brokerExpiryUnverified reports whether the broker's certificate expiry cannot be published yet
 // because the servers' StatefulSet is gone (deleted to grow its volume): the renewal skipped the
 // restart, and the published date means "the Secret's certificate, once the broker serves it".
 func brokerExpiryUnverified(st *State) bool { return len(st.OrphanedClaims) > 0 }
+
+// recheckInstallRecord re-reads the install record under the cluster lock and refuses an upgrade
+// whose plan was made against a different one: an install that completed, restarted or rewrote
+// it between hydration and the lock leaves the plan describing a cluster that is no longer there.
+func recheckInstallRecord(ctx context.Context, typed kubernetes.Interface, st *State, installCommand string) error {
+	rec, err := readInstallRecord(ctx, typed, st.ClusterUID)
+	if err != nil {
+		return refuseUninstalled(err, installCommand)
+	}
+	before, _ := json.Marshal(st.Install)
+	now, _ := json.Marshal(rec)
+	if st.Install == nil || !bytes.Equal(before, now) {
+		return fmt.Errorf("the install record of this cluster changed while this upgrade was starting (an install ran " +
+			"or finished). Nothing has been changed; re-run `dcctl upgrade` to plan from the new record")
+	}
+	return nil
+}
+
+// refuseNoInstanceDefinition says what prepares a cluster whose Instance definition is not there.
+//
+// 🔴 A CLUSTER WITHOUT THE DEFINITION HAS NO OPERATOR, and the storage error alone says nothing of
+// what puts one there: this gives the same remedy the declaration read gives an uninstalled cluster.
+func refuseNoInstanceDefinition(err error, installCommand string) error {
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("this cluster is not ready for instances, because the operator's Instance definition is not "+
+			"on it (%w).\n  Prepare it once with:\n\n    %s", err, installCommand)
+	}
+	return err
+}

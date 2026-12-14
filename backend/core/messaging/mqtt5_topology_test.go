@@ -60,7 +60,7 @@ func TestMQTT5TopologyRerunLeavesIdentitySequencesAndHeldRecordsUnchanged(t *tes
 			t.Fatalf("a first run %s %s %s", a.action, a.kind, a.name)
 		}
 	}
-	require.Equal(t, 2*int(MQTT5LaneCount)+1, created, "four queues, four readers, one bucket")
+	require.Equal(t, 2*int(MQTT5LaneCount)+2, created, "four queues, four readers, retry stream and heartbeat bucket")
 	require.Equal(t, int(MQTT5LaneCount), sealed, "every queue carries the completed generation's seal")
 
 	for _, lane := range MQTT5Lanes() {
@@ -95,6 +95,30 @@ func TestMQTT5TopologyRerunLeavesIdentitySequencesAndHeldRecordsUnchanged(t *tes
 	require.Len(t, rest, 2, "the unacknowledged and the unread record are still there")
 	require.Equal(t, "events-1", string(rest[0].Data))
 	require.Equal(t, "events-2", string(rest[1].Data))
+}
+
+func TestMQTT5TopologyUpgradesEmptyStagedQueuesInPlace(t *testing.T) {
+	_, js := queueBroker(t)
+	for _, lane := range MQTT5Lanes() {
+		cfg := MQTT5QueueConfig(queueInstance, queueGeneration, lane, testQueueLimits)
+		cfg.DiscardNewPerSubject, cfg.MaxMsgsPerSubject = false, -1 // v1.15 staged queue
+		cfg.Metadata[mqtt5QueueSealKey] = mqtt5SealSealed
+		_, err := js.AddStream(cfg)
+		require.NoError(t, err)
+		_, err = js.AddConsumer(cfg.Name, MQTT5QueueReaderConfig(queueInstance, queueGeneration, lane))
+		require.NoError(t, err)
+	}
+	_, err := js.AddStream(MQTT5WorkerBucketConfig(queueInstance, queueGeneration, 1))
+	require.NoError(t, err)
+	before := topologyIdentity(t, js)
+	_, err = reconcileTopology(t, js)
+	require.NoError(t, err)
+	require.Equal(t, before, topologyIdentity(t, js))
+	for _, lane := range MQTT5Lanes() {
+		info, err := js.StreamInfo(MQTT5QueueStream(queueInstance, queueGeneration, lane))
+		require.NoError(t, err)
+		require.NoError(t, CheckMQTT5QueueAdmission(queueInstance, queueGeneration, lane, info.Config))
+	}
 }
 
 // 🔴 A MISSING QUEUE OR READER OF A COMPLETED GENERATION IS AN INCIDENT, NEVER A RE-CREATION.

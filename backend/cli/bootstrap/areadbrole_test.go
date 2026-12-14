@@ -20,7 +20,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // The catalog's one area with a database login of its own is automation, which only the full profile
@@ -137,10 +139,10 @@ func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
 	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: pool}}) {
 		t.Errorf("the full profile requires area logins %v, want automation at %d", need.Areas, pool)
 	}
-	legacy := legacyInstanceLimit(t, functionalarea.ProfileFull)
-	if need.Instance != legacy-pool+migrateJobConnections || need.total() != legacy+migrateJobConnections {
+	allPools := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
+	if need.Instance != allPools-pool+migrateJobConnections || need.total() != allPools+migrateJobConnections {
 		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login and %d in all",
-			need, need.total(), legacy-pool+migrateJobConnections, legacy+migrateJobConnections)
+			need, need.total(), allPools-pool+migrateJobConnections, allPools+migrateJobConnections)
 	}
 	jobs := releaseHookJobs(st)
 	if len(jobs) != 2 || jobs[1].name != areaMigrateJobName(st.Instance, "automation") {
@@ -295,7 +297,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(need.Areas) != 0 || need.Instance != legacyInstanceLimit(t, functionalarea.ProfileFull) {
+	want := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
+	if len(need.Areas) != 0 || need.Instance != want {
 		t.Errorf("a non-relational area-bound area changed the need: %+v", need)
 	}
 }
@@ -772,7 +775,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 		t.Fatal("the precheck created the area login; it must change nothing")
 	}
 	for run := 1; run <= 2; run++ {
-		have, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, want)
+		have, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, want, noFence)
 		if err != nil || have != 40 {
 			t.Fatalf("grow run %d: have %d, err %v", run, have, err)
 		}
@@ -791,7 +794,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 
 	// A release needing less: the grow keeps the larger limit through the rollout; the shrink lowers it.
 	smaller := []areaLogin{{Area: "x", Password: "pw-x", Limit: 10}}
-	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, smaller); err != nil {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, smaller, noFence); err != nil {
 		t.Fatal(err)
 	}
 	if got := loginLimit(t, q, role); got != 30 {
@@ -806,7 +809,7 @@ func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
 
 	// A grow the store has no room for is refused, and creates nothing.
 	tight := connectionAdmission{Limit: 40, Budget: 70}
-	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", tight, []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}); !errors.Is(err, errNoConnectionBudget) {
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", tight, []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}, noFence); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow over the budget was not refused: %v", err)
 	}
 	if got := loginLimit(t, q, role); got != 10 {
@@ -1049,5 +1052,37 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	}
 	if got := restartAreasOnNewLogins(ctx, c, remint, gens, failed); got != failed {
 		t.Fatalf("with no Deployment the failure became %v", got)
+	}
+}
+
+func TestALockLostBetweenFailedReleaseRestartPatchesStopsTheNextPatch(t *testing.T) {
+	ctx := t.Context()
+	leases := fake.NewClientset()
+	claim, err := AcquireClaim(ctx, leases, testClaimNS, "prod", testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnCleanup(t, claim)
+	first, second := "automation", "device-management"
+	st := &State{Claim: claim, mintedAreaLogins: map[string]bool{first: true, second: true}}
+	st.Instance = "prod"
+	ns := InstanceNamespace(st.Instance)
+	c := fake.NewClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: first, Namespace: ns}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: second, Namespace: ns}},
+	)
+	var patched []string
+	c.PrependReactor("patch", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		patched = append(patched, action.(clienttesting.PatchAction).GetName())
+		if len(patched) == 1 {
+			stealLease(t, leases, testClaimNS, "another-operator")
+		}
+		return false, nil, nil
+	})
+
+	failed := errors.New("helm: pre-upgrade hooks failed")
+	err = restartAreasOnNewLogins(ctx, c, st, map[string]string{first: "new", second: "new"}, failed)
+	if !errors.Is(err, failed) || !errors.Is(err, ErrClaimLost) || !slices.Equal(patched, []string{first}) {
+		t.Fatalf("restart patches %v, err %v; want only %s patched and both Helm failure and Lease loss reported", patched, err, first)
 	}
 }

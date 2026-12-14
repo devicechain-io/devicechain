@@ -97,7 +97,7 @@ func TestMfaPgConfirmationTakesTheIdentityBeforeTheFactor(t *testing.T) {
 func TestMfaPgResetAndDisableTakeTheIdentityBeforeTheFactor(t *testing.T) {
 	for name, remove := range map[string]func(s *Store, store secrets.SecretStore, id *Identity) error{
 		"recovery codes replaced": func(s *Store, _ secrets.SecretStore, id *Identity) error {
-			return s.ReplaceMfaRecoveryCodes(context.Background(), id.ID, []string{"digest-a", "digest-b"})
+			return s.ReplaceMfaRecoveryCodes(context.Background(), id, []string{"digest-a", "digest-b"})
 		},
 		"operator reset": func(s *Store, store secrets.SecretStore, id *Identity) error {
 			return s.ResetMfa(context.Background(), store, id, "")

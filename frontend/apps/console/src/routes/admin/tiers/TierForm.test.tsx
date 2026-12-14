@@ -93,6 +93,85 @@ describe('TierForm scalar settings', () => {
   });
   afterEach(cleanup);
 
+  it('sends only the rename once dimensions have loaded, even after reverting a limit', async () => {
+    render(<TierForm tier={tier()} onDone={() => {}} />);
+    const limit = await screen.findByDisplayValue('2000');
+    fireEvent.change(limit, { target: { value: '100' } });
+    fireEvent.change(limit, { target: { value: '2000' } });
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Gold Plus' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(updateRequest()).toEqual({ name: 'Gold Plus' }));
+  });
+
+  it('omits equivalent numbers and trimmed text while saving a color change', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '2000.0' } });
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: ' Gold ' } });
+    fireEvent.change(screen.getByDisplayValue('The gold packaging'), { target: { value: 'The gold packaging ' } });
+    fireEvent.click(screen.getByRole('radio', { name: /no color/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()).toStrictEqual({ color: '' }));
+  });
+
+  it('distinguishes an explicit zero from an inherited limit', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    await screen.findByDisplayValue('2000');
+    fireEvent.change(document.getElementById('tier-integrationsPerTenant')!, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string).integrationsPerTenant).toBe(0);
+  });
+
+  it('merges returned and refreshed settings with a limit edited during the save', async () => {
+    const onDone = vi.fn();
+    const view = render(<TierForm tier={tier()} onDone={onDone} />);
+    await screen.findByDisplayValue('2000');
+    let finish!: (result: { updateTenantTier: AdminTenantTierDetail }) => void;
+    const pending = new Promise<{ updateTenantTier: AdminTenantTierDetail }>((resolve) => { finish = resolve; });
+    gqlMock.mockReturnValueOnce(pending);
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Plus' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    fireEvent.change(document.getElementById('tier-ingestBurst')!, { target: { value: '70' } });
+    finish({ updateTenantTier: tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":300}' }) });
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(screen.getByDisplayValue('300')).toBeDefined();
+    const refreshed = tier({ name: 'Plus', config: '{"ingestReadingsPerSecond":400,"shedPriority":40}' });
+    view.rerender(<TierForm tier={refreshed} onDone={onDone} />);
+    await screen.findByDisplayValue('400');
+    gqlMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()?.config).toBeDefined());
+    expect(JSON.parse(updateRequest()!.config as string)).toEqual({
+      ingestReadingsPerSecond: 400, ingestBurst: 70, shedPriority: 40,
+    });
+  });
+
+  it('does not resend a saved limit on a later rename in the same form', async () => {
+    const onDone = vi.fn();
+    render(<TierForm tier={tier()} onDone={onDone} />);
+    const rate = await screen.findByDisplayValue('2000');
+    gqlMock.mockResolvedValueOnce({ updateTenantTier: tier({ config: '{"ingestReadingsPerSecond":100}' }) });
+    fireEvent.change(rate, { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(JSON.parse(updateRequest()!.config as string)).toEqual({ ingestReadingsPerSecond: 100 });
+
+    gqlMock.mockClear();
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Gold Plus' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(updateRequest()).toStrictEqual({ name: 'Gold Plus' }));
+  });
+
+  it('sends explicit clears for edited fields only', async () => {
+    render(<TierForm tier={tier()} onDone={() => {}} />);
+    fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '' } });
+    fireEvent.change(screen.getByDisplayValue('The gold packaging'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(updateRequest()).toEqual({ description: null, config: '{}' }));
+  });
+
   it('shows, edits and sends the held, shed and geofence settings', async () => {
     render(
       <TierForm
@@ -110,6 +189,7 @@ describe('TierForm scalar settings', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /save/i })[0]);
 
     await waitFor(() => expect(updateRequest()).toBeDefined());
+    expect(Object.keys(updateRequest()!)).toEqual(['config']);
     expect(JSON.parse(updateRequest()!.config as string)).toEqual({
       ingestReadingsPerSecond: 2000,
       shedPriority: 90,
@@ -180,6 +260,7 @@ describe('TierForm', () => {
   it('omits config entirely when the settings editor never rendered', async () => {
     render(<TierForm tier={tier()} onDone={() => {}} />);
 
+    fireEvent.change(screen.getByDisplayValue('Gold'), { target: { value: 'Renamed' } });
     const save = await screen.findByRole('button', { name: /save/i });
     fireEvent.click(save);
 
@@ -194,7 +275,6 @@ describe('TierForm', () => {
     // The counterweight: the save still happened and still carried the fields the form
     // does own. Without it, a form that submitted nothing at all would satisfy the
     // assertion above — the most convincing kind of green there is.
-    expect(request.name).toBe('Gold');
-    expect(request.color).toBe('amber');
+    expect(request.name).toBe('Renamed');
   });
 });

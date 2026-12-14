@@ -7,10 +7,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,9 +23,10 @@ const serviceDocSDL = `schema { query: Query } type Query { standing: String! ot
 const serviceDoc = `query Standing { standing }`
 
 // serviceDocRoot answers with the caller's subject, so a test sees who reached it.
-type serviceDocRoot struct{}
+type serviceDocRoot struct{ standingCalls atomic.Int32 }
 
-func (*serviceDocRoot) Standing(ctx context.Context) string {
+func (r *serviceDocRoot) Standing(ctx context.Context) string {
+	r.standingCalls.Add(1)
 	c, _ := auth.ClaimsFromContext(ctx)
 	return c.Subject
 }
@@ -100,6 +104,39 @@ func TestAServiceDocumentRefusesTokensOutsideTheAdmission(t *testing.T) {
 		status, _ := postQuery(t, srv.URL, tok, serviceDoc)
 		assert.Equal(t, http.StatusUnauthorized, status, name)
 	}
+}
+
+func TestAServiceDocumentRefusesAgentOriginAtHTTPAdmission(t *testing.T) {
+	h := newAudHarness(t, "observe")
+	root := &serviceDocRoot{}
+	srv := httptest.NewServer(NewAdminHttpHandler(MustParseSchema(serviceDocSDL, root),
+		nil, h.gate, WithServiceDocument(auth.FleetManagerCaller, serviceDoc)))
+	defer srv.Close()
+
+	claims := &auth.Claims{
+		TokenType:   auth.TokenTypeService,
+		Authorities: []string{string(auth.IdentitySessionStanding)},
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject: auth.FleetManagerCaller, ID: "j-fleet",
+			IssuedAt: jwt.NewNumericDate(time.Now()), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		},
+	}
+	for _, tc := range []struct {
+		clientID string
+		status   int
+	}{{"", http.StatusOK}, {"agent-client", http.StatusUnauthorized}} {
+		claims.ClientId = tc.clientID
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = h.iss.Kid()
+		signed, err := token.SignedString(h.key)
+		require.NoError(t, err)
+		status, out := postQuery(t, srv.URL, signed, serviceDoc)
+		require.Equal(t, tc.status, status, "client_id %q", tc.clientID)
+		if tc.status == http.StatusOK {
+			require.Equal(t, auth.FleetManagerCaller, out.Data["standing"])
+		}
+	}
+	require.EqualValues(t, 1, root.standingCalls.Load(), "only the request without client_id may reach the resolver")
 }
 
 // Without the option the admin plane refuses every service token, the caller's included; an

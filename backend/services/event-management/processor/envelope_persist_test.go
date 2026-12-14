@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // An event envelope on the resolved stream is persisted member by member through the same
@@ -166,4 +168,63 @@ func TestAnEnvelopeForAnotherTenantThanItsSubjectIsPoison(t *testing.T) {
 	require.Equal(t, 1, r.invalid)
 	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
 	require.Zero(t, tenantEvents(t, r.db, fenceCostTenant))
+}
+
+// An envelope refused because its tenant is not its subject's is reported to the SUBJECT's
+// tenant, so the report must carry nothing of the envelope's: not its bytes (the failed-events
+// record is that tenant's archive, kept for the stream's retention) and not the tenant token it
+// claimed (the record's error text is shown to that tenant's administrators). The refusal itself
+// is still reported, and an envelope that cannot be read for another reason keeps its bytes as
+// before: the control.
+func TestTenantMismatchNeverArchivesForeignEnvelopeBytes(t *testing.T) {
+	const foreign = "globex-foreign"
+	for _, tc := range []struct {
+		name     string
+		mismatch bool
+	}{{"tenant mismatch", true}, {"unreadable envelope control", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBatchRig(t, 16)
+			eproc, writer := newFailedEventProcessor(t)
+			r.ep.Invalid = eproc.OnInvalidEvent
+
+			evs := envelopeEvents(2)
+			evs[0].SourceDeviceToken = "foreign-device-7731"
+			m := envelopeOf(t, r.acks, 0, foreign, 5, 1, evs...)
+			if tc.mismatch {
+				m.Subject = "instance1." + fenceCostTenant + ".resolved-events"
+			} else {
+				m.Value = m.Value[:len(m.Value)/2] // truncated: unreadable, but its own tenant's
+			}
+			original := append([]byte(nil), m.Value...)
+			r.run([]messaging.Message{m})
+
+			require.Equal(t, map[int]int{0: 1}, r.acks.acked(), "refused once, terminally")
+			require.Zero(t, tenantEvents(t, r.db, fenceCostTenant))
+			require.True(t, eproc.ProcessFailedEvent(context.Background()) == false)
+			require.Len(t, writer.messages, 1, "the refusal is still reported")
+			want := fenceCostTenant
+			if !tc.mismatch {
+				want = foreign
+			}
+			require.Equal(t, []string{want}, writer.tenants, "the report is published on the subject's tenant")
+			var pf resolvedevent.PFailedEvent
+			require.NoError(t, proto.Unmarshal(writer.messages[0].Value, &pf))
+			require.EqualValues(t, resolvedevent.FailureReason_Invalid, pf.Reason)
+
+			if !tc.mismatch {
+				require.Equal(t, original, pf.Payload, "an unreadable envelope of the subject's own tenant keeps its bytes")
+				return
+			}
+			require.Empty(t, pf.Payload, "the foreign envelope's bytes were archived under the subject's tenant")
+			for _, text := range []string{pf.Message, pf.Error} {
+				require.NotContains(t, text, foreign, "the foreign tenant is named in the subject tenant's record")
+				require.NotContains(t, text, "foreign-device-7731")
+			}
+			require.NotContains(t, string(writer.messages[0].Value), "foreign-device-7731")
+			rec, err := ParseFailedRecord(writer.messages[0].Value)
+			require.NoError(t, err)
+			require.False(t, rec.PayloadRetained)
+			require.Empty(t, rec.DeviceToken)
+		})
+	}
 }

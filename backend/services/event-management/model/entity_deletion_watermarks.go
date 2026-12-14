@@ -29,9 +29,9 @@ type EntityDeletionWatermark struct {
 	EntityToken  string    `gorm:"size:128;not null"`
 	DeletedTime  time.Time `gorm:"not null"`
 	ResweepAfter *time.Time
-	// ArmedAt is when the latest deletion armed the resweep, on the DATABASE clock (Postgres),
-	// so it compares with pg_stat_activity.xact_start without pod clock skew. A re-arm while
-	// an older transaction is open moves ResweepAfter only, never ArmedAt.
+	// ArmedAt starts at the deletion transaction's start time. The first resweep
+	// extends it to include writers that could have missed the uncommitted deletion.
+	// Retries keep that cutoff fixed so newer transactions cannot starve cleanup.
 	ArmedAt *time.Time
 	// Holder checks belong to this exact deletion. A newer deletion bypasses an old
 	// schedule, including when it was written by a pod predating holder backoff.
@@ -181,10 +181,8 @@ func anchorCleanupCandidates(q *gorm.DB, anchors []*EventAnchor) (*gorm.DB, erro
 		Where(pairQuery, string(pairJSON)), nil
 }
 
-// resweepRearm reports whether a pass must postpone rather than clean and clear: while a
-// transaction that started before the arm is still open, it may yet commit anchors that
-// read no watermark, so cleaning now proves nothing. It is pure so both decisions are
-// covered without Postgres.
+// resweepRearm reports whether a transaction could still commit anchors that
+// missed the watermark.
 func resweepRearm(olderTxnRunning bool) bool { return olderTxnRunning }
 
 // DueEntityDeletionWatermarks is a bounded cross-tenant read; every write below
@@ -211,21 +209,22 @@ func (api *Api) ResweepEntityDeletionWatermark(ctx context.Context, w EntityDele
 	}
 	ctx = core.WithTenant(ctx, w.TenantId)
 	db := api.RDB.DB(ctx)
+	var writer struct{ XactStart time.Time }
 	var olderTxnRunning bool
 	if db.Dialector.Name() == "postgres" && w.ResweepAfter != nil {
-		// A persist transaction can read no watermark, wait on unrelated rows for
-		// longer than the delay, then insert after this cleanup. Do not disarm while
-		// any transaction in this database predates the arm time. Other roles' sessions
-		// show NULL xact_start without pg_read_all_stats; persists use our service role.
-		armedAt := w.ResweepAfter.Add(-EntityDeletionResweepDelay)
-		if w.ArmedAt != nil {
-			armedAt = *w.ArmedAt
+		// The initial schedule uses the same now() for both columns. That is
+		// transaction start, not commit. Only once we see the committed row can
+		// we safely bound the set of writers that might have missed it. Include
+		// all open transactions on that pass, then only those before the
+		// fixed cutoff. Persists use our role, so their xact_start is visible.
+		first := w.ArmedAt == nil || w.ResweepAfter.Equal(w.ArmedAt.Add(EntityDeletionResweepDelay))
+		result := db.Raw(`SELECT xact_start FROM pg_stat_activity WHERE datname = current_database()
+			AND pid <> pg_backend_pid() AND xact_start IS NOT NULL AND (? OR xact_start < ?)
+			ORDER BY xact_start DESC LIMIT 1`, first, w.ArmedAt).Scan(&writer)
+		if result.Error != nil {
+			return result.Error
 		}
-		if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname =
-			current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL AND xact_start < ?)`, armedAt).
-			Scan(&olderTxnRunning).Error; err != nil {
-			return err
-		}
+		olderTxnRunning = result.RowsAffected != 0
 	}
 	// A newer deletion may re-arm between the read, cleanup and update. Preserve it
 	// whether this pass clears the schedule or postpones it for an in-flight writer.
@@ -233,11 +232,14 @@ func (api *Api) ResweepEntityDeletionWatermark(ctx context.Context, w EntityDele
 		Where("entity_type = ? AND entity_token = ?", w.EntityType, w.EntityToken).
 		Where("resweep_after = ?", w.ResweepAfter)
 	if resweepRearm(olderTxnRunning) {
-		// Postpone WITHOUT cleaning: the cleanup that matters is the one after every older
-		// transaction has ended, and a pass that scanned the token's anchors every minute
-		// while a long transaction stays open would only repeat that cost. ArmedAt stays, so
-		// the check keeps meaning "older than this deletion's arm", not "older than a minute".
-		return cas.Update("resweep_after", gorm.Expr("now() + make_interval(secs => ?)", time.Minute.Seconds())).Error
+		// Postpone without scanning anchors until every possible late writer ends.
+		retry := map[string]any{"resweep_after": gorm.Expr("now() + make_interval(secs => ?)", time.Minute.Seconds())}
+		if w.ArmedAt == nil || !writer.XactStart.Before(*w.ArmedAt) {
+			// Older pods also use a strict comparison. Advance one Postgres
+			// timestamp tick so they wait for the newest writer too.
+			retry["armed_at"] = writer.XactStart.Add(time.Microsecond)
+		}
+		return cas.Updates(retry).Error
 	}
 	if err := anchorCleanupQuery(api.RDB.DB(ctx), w.EntityType, w.EntityToken, w.DeletedTime).
 		Delete(&EventAnchor{}).Error; err != nil {

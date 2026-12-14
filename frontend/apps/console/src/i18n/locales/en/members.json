@@ -104,7 +104,7 @@
   "roleTokenPlaceholder": "field-technician",
   "instanceRoleReadOnly": "This role is defined by the platform operator. It can be assigned to members, but only the operator can change it.",
   "authoritiesHint": "Authorities you do not hold yourself are greyed out: no one can grant more than they have.",
-  "authorityAllHint": "Every tenant authority, including ones added later.",
+  "authorityAllHint": "Every tenant authority except those that require an explicit grant.",
   "authorityNotHeld": "You do not hold this authority, so you cannot grant it.",
   "roleSavedToast": "Role {{token}} saved.",
   "roleCreatedToast": "Role {{token}} created.",

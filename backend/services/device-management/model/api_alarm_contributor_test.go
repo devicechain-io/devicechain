@@ -27,6 +27,11 @@ func (c *captureAlarmPublisher) PublishAlarmEvent(_ context.Context, e *AlarmSta
 
 func newContributorTestApi(t *testing.T) (*Api, *captureAlarmPublisher) {
 	t.Helper()
+	return newContributorTestApiForTenant(t, "acme")
+}
+
+func newContributorTestApiForTenant(t *testing.T, tenant string) (*Api, *captureAlarmPublisher) {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -34,10 +39,11 @@ func newContributorTestApi(t *testing.T) (*Api, *captureAlarmPublisher) {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&Alarm{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}); err != nil {
+	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &Alarm{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	api := NewApi(&rdb.RdbManager{Database: db})
+	seedBoiler(t, api, tenant)
 	cap := &captureAlarmPublisher{}
 	api.AlarmPublisher = cap
 	return api, cap

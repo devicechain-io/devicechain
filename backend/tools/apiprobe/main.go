@@ -47,9 +47,8 @@
 // other half, and it derives its list from the served schema rather than a table,
 // because the hand-written half is the half that was complete and still missed it.
 //
-// It says nothing about the device plane. Telemetry, presence, command delivery
-// and detection all belong to the load harness, which already has oracles for
-// them; duplicating those here would produce a second, weaker set.
+// The table sweep also uses stringmetric to exercise one device's state
+// projection. The load harness owns broader device-plane coverage.
 //
 // # THE RULE THIS IS BUILT AROUND
 //
@@ -185,6 +184,8 @@ const usage = `apiprobe — write one of every creatable entity, then prove it r
         reason.
 
   apiprobe tablesweep --dsn <conn> [--tenant <token>]
+        Run seed and stringmetric for this tenant first. The sweep waits up to
+        three minutes for asynchronous writes and reports the final scan.
         Ask the DATABASE whether "one of every entity" is true: every tenant-scoped
         table must hold a row for the seeded tenant, or carry a written exemption.
         The set of tables is derived from the PostgreSQL catalog by core/tenantpurge,

@@ -92,6 +92,8 @@ type Limits struct {
 
 // Api is the artifact catalogue's persistence and verification surface.
 type Api struct {
+	updateControl updateControlReader
+
 	// Undelivered counts assignments the platform declined to send because it could not stand
 	// behind their trust (a pin it cannot read, or an unsigned assignment while the instance
 	// refuses unverified artifacts). Each one is also logged.
@@ -636,10 +638,11 @@ func (api *Api) ClaimUpload(ctx context.Context, a *Artifact) (time.Time, error)
 	return now, nil
 }
 
-// ReleaseUpload gives the lease back. It is best effort by design: an expired lease is
-// taken over anyway, and the only cost of a failed release is that a retry waits for it.
-func (api *Api) ReleaseUpload(ctx context.Context, a *Artifact, stamp time.Time) error {
-	return api.RDB.DB(ctx).Model(identified(a)).Where("id = ? AND uploading_since = ?", a.ID, stamp).Update("uploading_since", nil).Error
+// ReleaseUpload reports whether this caller actually cleared its lease. CompleteUpload
+// clears the same stamp, so only a successful release proves completion did not commit.
+func (api *Api) ReleaseUpload(ctx context.Context, a *Artifact, stamp time.Time) (bool, error) {
+	res := api.RDB.DB(ctx).Model(identified(a)).Where("id = ? AND uploading_since = ?", a.ID, stamp).Update("uploading_since", nil)
+	return res.RowsAffected == 1, res.Error
 }
 
 // identified is the zero-value model carrying only the identity of a loaded artifact, which

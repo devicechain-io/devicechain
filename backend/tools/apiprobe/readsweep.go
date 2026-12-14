@@ -712,6 +712,8 @@ var sweepExemptions = map[string]string{
 	"user-management.tenantGovernance": "requires tenant:read, an instance-level authority its schema " +
 		"says tenant users do not hold; the refusal to the tenant administrator this probe runs as is " +
 		"correct behaviour. It is read by the enforcing services over a service token",
+	"device-management.controlAdmissionReadinessEvidence": "requires user-management's readiness evidence credential",
+	"command-delivery.controlAdmissionReadinessEvidence":  "requires user-management's readiness evidence credential",
 	"user-management.tenantControlAdmissionPolicy": "answers only command-delivery's and device-management's " +
 		"service tokens (tenant:read on the service plane), the two areas that enforce the policy, and " +
 		"refuses a user token, a tenant administrator's included; the policy rows are read back by the " +
@@ -729,6 +731,21 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
+	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
+		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
+	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +
+		"alarm:propose-delegated-ack grant. The probe can neither submit nor read a receipt.",
+	"device-management.delegatedAlarmAckReceipts": "lists only the selected customer membership's submissions. " +
+		"The probe cannot hold the staged alarm:propose-delegated-ack grant required to list them.",
+	"device-management.delegatedAlarmAckForReview": "requires a submission by another person and a scoped " +
+		"reviewer with the staged alarm:review-delegated-ack grant. The probe has neither.",
+	"user-management.delegatedAlarmAckProposalAuthority": "answers null unless the user-management process " +
+		"enables delegated alarm acknowledgement, and then only to a person's own console token holding the " +
+		"staged alarm:propose-delegated-ack grant for a customer in its scope, which no role can hold yet; it " +
+		"holds no row of its own",
+	"user-management.delegatedAlarmAckReviewAuthority": "takes a signed proposer proof and the binding a " +
+		"proposal recorded, which only delegatedAlarmAckProposalAuthority issues, with a second person's " +
+		"console token holding the staged alarm:review-delegated-ack grant; it holds no row of its own",
 	"user-management.agentExecutionDecision": "takes what a stored agent proposal recorded (its proposer, " +
 		"client and grant session) and is asked by device-management when a person approves one; it holds no " +
 		"row of its own, and the policy rows it reads are swept through agentPolicy",

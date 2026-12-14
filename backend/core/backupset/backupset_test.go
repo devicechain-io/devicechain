@@ -178,7 +178,7 @@ var creators = map[string]creator{
 	"core/messaging/retention_migration.go": {1, "recreates a declared stream after a retention change"},
 	"core/messaging/kv.go":                  {1, "creates buckets declared in core/kv"},
 	"core/messaging/mqtt_failclosed.go":     {1, "creates the gateway message store, listed in this package's gateway inventory"},
-	"core/messaging/mqtt5_topology.go": {2, "the MQTT 5 Preview's four QoS 1 handoff work queues and its worker heartbeat bucket, " +
+	"core/messaging/mqtt5_topology.go": {3, "the MQTT 5 Preview's four QoS 1 handoff work queues, retry stream and worker heartbeat bucket, " +
 		"created only by the broker-admin hook in the MQTT5_PREVIEW account (no APP login, backup or restore reaches it). " +
 		"Transient and excluded: a queue holds records until a reader settles them, and a restore cannot replay a " +
 		"PUBACK a device already holds; heartbeats expire in seconds"},

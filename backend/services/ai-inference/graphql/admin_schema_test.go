@@ -96,7 +96,7 @@ func TestAdminPlaneCarriesTheWholeProviderSurface(t *testing.T) {
 
 	assert.Equal(t,
 		[]string{"aiFunctionAssignments", "aiFunctions", "aiProvider", "aiProviderKinds",
-			"aiProviderTenantGrants", "aiProviderTierGrants", "aiProviders"},
+			"aiProviderTenantGrants", "aiProviderTierGrants", "aiProviders", "tenantInferenceUsage"},
 		fieldNames(t, schema, "queryType"))
 	assert.Equal(t,
 		[]string{"clearAiFunctionModel", "clearAiTierDefault", "createAiProvider",

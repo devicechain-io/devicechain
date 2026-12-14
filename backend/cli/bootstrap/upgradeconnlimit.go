@@ -164,8 +164,9 @@ func peakAdmission(have int, admit connectionAdmission) connectionAdmission {
 // growInstanceLogin raises the login's limit to admit.Limit when it holds less, admitting
 // the larger limit under the same lock bootstrap admits under. It returns the limit the
 // login held before.
-func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission) (int, error) {
-	return growInstanceAndAreaLogins(ctx, q, instance, admit, nil)
+func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission,
+	confirm func(context.Context) error) (int, error) {
+	return growInstanceAndAreaLogins(ctx, q, instance, admit, nil, confirm)
 }
 
 // growInstanceAndAreaLogins is growInstanceLogin over the instance's login and its area logins
@@ -173,17 +174,21 @@ func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string
 // limit and its need, with the password its Secret holds (ensureAreaLogin) — on every upgrade,
 // not only on a grow, so a login re-passworded or removed outside dcctl is put back before the
 // rollout. With no area logins it is exactly growInstanceLogin.
+//
+// confirm is asked once the advisory lock is held, before the first login is changed: the lock
+// can block for as long as another admission holds it, and a run whose cluster lock was
+// reclaimed meanwhile must not then grow, enable or re-password anything.
 func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instance string,
-	admit connectionAdmission, areas []areaLogin) (int, error) {
+	admit connectionAdmission, areas []areaLogin, confirm func(context.Context) error) (int, error) {
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
-	if _, err := q.Exec(ctx, "select pg_advisory_lock($1)", int64(instanceAdmissionLock)); err != nil {
-		return 0, fmt.Errorf("serialising admission to the relational store: %w", err)
+	unlock, err := lockLoginChanges(ctx, q, confirm)
+	if err != nil {
+		return 0, err
 	}
-	defer func() {
-		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
-	}()
+	defer unlock()
+	q = fencedLoginSession{q, confirm}
 	// Read under the lock, not carried over from the check: this is the value admission
 	// is decided on.
 	login, err := readInstanceLoginLimit(ctx, q, instance)
@@ -279,7 +284,7 @@ func enableInstanceLogin(ctx context.Context, q instanceDBQuerier, instance stri
 // so the steps below can be driven against a real PostgreSQL without a cluster, and so a
 // dry run can prove it opens none.
 var upgradeLoginSession = func(ctx context.Context, st *State, fn func(instanceDBQuerier) error) error {
-	return withProvisionerSession(ctx, st.KubeContext, st.Install.Outputs.Rdb, fn)
+	return withProvisionerSession(ctx, st, st.Install.Outputs.Rdb, fn)
 }
 
 // upgradeLoginNeed is how many connections this release needs the instance's login, and each
@@ -378,12 +383,20 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 	var have int
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) (err error) {
 		if dir == loginResizeShrink {
+			confirm := lockFence(st, "trimming the database logins")
+			unlock, err := lockLoginChanges(ctx, q, confirm)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			q = fencedLoginSession{q, confirm}
 			if have, err = shrinkInstanceLogin(ctx, q, st.Instance, admit); err != nil {
 				return err
 			}
 			return shrinkAreaLogins(ctx, q, st.Instance, need.Areas)
 		}
-		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas)
+		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas,
+			lockFence(st, "changing the database logins"))
 		return err
 	})
 	if errors.Is(err, errNoConnectionBudget) {
@@ -395,7 +408,7 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w%s",
 			st.Instance, admit.Limit, describeLoginLimit(have), err, describeConnectionShares(st))
 	}
-	if err != nil && dir == loginResizeShrink {
+	if err != nil && dir == loginResizeShrink && !errors.Is(err, ErrClaimLost) {
 		// 🔴 A FAILED SHRINK WARNS; IT DOES NOT FAIL THE UPGRADE. By now the services are on
 		// the new release and running, and all a limit left too high costs is budget
 		// reserved that nothing uses — no instance is broken by it. Failing here would skip
@@ -440,7 +453,15 @@ func rolloutWithLoginResize(ctx context.Context, st *State, rollout func() error
 	if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
 		return err
 	}
+	// 🔴 THE GROW AND THE SHRINK ARE WRITES TO THE DATABASE ROLE, AND THE ROLLOUT BETWEEN THEM
+	// IS MINUTES LONG: the lock is asked again before Helm and before the shrink.
+	if err := stillHoldsTheCluster(ctx, st, "rolling out the instance's services"); err != nil {
+		return err
+	}
 	if err := rollout(); err != nil {
+		return err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "trimming the instance's database login"); err != nil {
 		return err
 	}
 	return resizeUpgradeLogin(ctx, st, loginResizeShrink)

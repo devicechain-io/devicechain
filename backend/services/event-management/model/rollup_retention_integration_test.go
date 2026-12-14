@@ -77,30 +77,85 @@ func refreshRetentionRollup(t *testing.T, sys *gorm.DB) {
 	}
 }
 
+// rollupChunkInterval reads the interval for new minute materialization chunks.
+func rollupChunkInterval(t *testing.T, sys *gorm.DB) time.Duration {
+	t.Helper()
+	var seconds float64
+	require.NoError(t, sys.Raw(`SELECT EXTRACT(EPOCH FROM d.time_interval)
+ FROM timescaledb_information.dimensions d
+ JOIN timescaledb_information.continuous_aggregates c
+ ON d.hypertable_schema = c.materialization_hypertable_schema
+ AND d.hypertable_name = c.materialization_hypertable_name
+ WHERE c.view_schema = 'event-management' AND c.view_name = ?`, RollupAggregate).Scan(&seconds).Error)
+	require.Positive(t, seconds, "the minute rollup has no materialization chunk interval")
+	return time.Duration(seconds) * time.Second
+}
+
+// rollupChunkEndOf is the end of the materialization chunk holding a bucket.
+func rollupChunkEndOf(t *testing.T, sys *gorm.DB, bucket time.Time) time.Time {
+	t.Helper()
+	var ends []time.Time
+	require.NoError(t, sys.Raw(`SELECT c.range_end FROM timescaledb_information.chunks c
+ JOIN timescaledb_information.continuous_aggregates a
+ ON c.hypertable_schema = a.materialization_hypertable_schema
+ AND c.hypertable_name = a.materialization_hypertable_name
+ WHERE a.view_schema = 'event-management' AND a.view_name = ?
+ AND c.range_start <= ? AND c.range_end > ?`, RollupAggregate, bucket, bucket).Scan(&ends).Error)
+	require.Lenf(t, ends, 1, "one materialization chunk must hold the bucket at %s", bucket)
+	return ends[0]
+}
+
+func TestIntegrationMinuteRollupChunkInterval(t *testing.T) {
+	const id = "20270218000000"
+	inst := freshInstance(t, "itminutechunk")
+	before := systemDB(newPostgresManagerWith(t, inst, migrationsBefore(t, id)))
+	bucket := time.Now().UTC().Truncate(time.Minute).Add(-24 * time.Hour)
+	seedRollupRetentionReading(t, before, "existing", bucket)
+	refreshRetentionRollup(t, before)
+	end := rollupChunkEndOf(t, before, bucket)
+
+	sys := systemDB(newPostgresManagerWith(t, inst, migrationsThrough(t, id)))
+	require.Equal(t, 7*24*time.Hour, rollupChunkInterval(t, sys))
+	// Replay the migration body as if startup failed before recording its ID.
+	require.NoError(t, Migrations[migrationIndex(t, id)].Migrate(sys))
+	require.Equal(t, 7*24*time.Hour, rollupChunkInterval(t, sys))
+	require.Equal(t, end, rollupChunkEndOf(t, sys, bucket))
+}
+
+// Retention drops only whole chunks. Seed a full chunk interval past the window
+// so the old bucket's chunk is eligible regardless of calendar alignment.
 func TestIntegrationRetentionReachesTheRollup(t *testing.T) {
 	mgr := newPostgresManager(t, freshInstance(t, "itrollupretention"))
 	sys := systemDB(mgr)
+	table := rollupMaterializationTable(t, sys)
+	chunk := rollupChunkInterval(t, sys)
+	policy := DataLifecyclePolicy{
+		ChunkIntervalHours: 24, CompressAfterDays: 0, RetentionDays: 30, FailedEventRetentionDays: 7,
+	}
+	window := time.Duration(policy.RollupRetentionDays()) * 24 * time.Hour
 	// Seed and materialize BEFORE any retention policy exists, so the background scheduler
 	// cannot drop the raw seed (or its aggregate) before the precondition below is checked.
 	now := time.Now().UTC().Truncate(time.Minute)
-	seedRollupRetentionReading(t, sys, "old", now.Add(-80*24*time.Hour))
+	horizon := now.Add(-window)
+	// Its chunk starts at or before it and is one interval wide, so it ends a day before the horizon.
+	oldAt := horizon.Add(-chunk - 24*time.Hour)
+	seedRollupRetentionReading(t, sys, "old", oldAt)
 	seedRollupRetentionReading(t, sys, "recent", now.Add(-time.Hour))
 	refreshRetentionRollup(t, sys)
-	table := rollupMaterializationTable(t, sys)
 	// Inspect storage directly: the real-time view can union raw rows above its watermark.
 	var oldBefore int64
-	require.NoError(t, sys.Table(table).Where("bucket < ?", now.Add(-41*24*time.Hour)).Count(&oldBefore).Error)
-	require.Positive(t, oldBefore, "refresh must materialize old data before retention runs")
-	require.NoError(t, ApplyDataLifecyclePolicies(context.Background(), mgr, DataLifecyclePolicy{
-		ChunkIntervalHours: 24, CompressAfterDays: 0, RetentionDays: 30, FailedEventRetentionDays: 7,
-	}))
+	require.NoError(t, sys.Table(table).Where("bucket = ?", oldAt).Count(&oldBefore).Error)
+	require.EqualValues(t, 1, oldBefore, "refresh must materialize old data before retention runs")
+	require.Truef(t, rollupChunkEndOf(t, sys, oldAt).Before(horizon),
+		"the old bucket's chunk must end before the %s horizon (chunk interval %s)", horizon, chunk)
+	require.NoError(t, ApplyDataLifecyclePolicies(context.Background(), mgr, policy))
 	jobs := rollupRetentionJobs(t, sys)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, "31 days", jobs[0].DropAfter)
 	require.NoError(t, sys.Exec(`CALL run_job(?)`, jobs[0].JobID).Error)
 	var old, recent int64
-	require.NoError(t, sys.Table(table).Where("bucket < ?", now.Add(-41*24*time.Hour)).Count(&old).Error)
-	assert.Zero(t, old, "31-day window plus at most one 10-day materialization chunk")
+	require.NoError(t, sys.Table(table).Where("bucket < ?", horizon.Add(-chunk)).Count(&old).Error)
+	assert.Zero(t, old, "a bucket older than the window plus one materialization chunk outlived retention")
 	require.NoError(t, sys.Table(table).Where("bucket = ?", now.Add(-time.Hour)).Count(&recent).Error)
 	assert.EqualValues(t, 1, recent)
 }

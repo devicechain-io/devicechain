@@ -155,38 +155,53 @@ func (r *FacetValueImportRowResult) refuse(err error) {
 	r.fail("REFUSED", "IMPORT_FAILED", "facet value was not written; re-run this row")
 }
 
+var errFacetNotWritable = errors.New("facet does not have a writable attribute source and value type")
+
+func writableFacetOn(tx *gorm.DB, memberType, key string) (*FacetKey, error) {
+	var facet FacetKey
+	if err := tx.Where("member_type = ? AND attr_key = ?", memberType, key).First(&facet).Error; err != nil {
+		return nil, err
+	}
+	if facet.Source != string(FacetSourceAttribute) || !AttributeValueType(facet.ValueType).Valid() {
+		return nil, errFacetNotWritable
+	}
+	return &facet, nil
+}
+
+func normalizeFacetValue(valueType, raw string) (string, error) {
+	value, err := normalizeAttributeValue(valueType, &raw)
+	if err != nil || (valueType == string(AttributeValueJson) && !json.Valid([]byte(raw))) {
+		return "", errors.New("value cannot be stored under the facet's declared type")
+	}
+	// The attribute writer stores the trimmed text. Blanks would become SQL NULL.
+	canonical := strings.TrimSpace(*value)
+	if canonical == "" {
+		return "", errors.New("value must not be blank; clear attributes with deleteEntityAttribute")
+	}
+	return canonical, nil
+}
+
 // importFacetValueOnTx reads the declaration and current value under the same
 // transaction-scoped lock as SetFacetKey and DeleteFacetKey. The caller keeps the
 // lock until the attribute and its derived state commit together.
 func (api *Api) importFacetValueOnTx(tx *gorm.DB, row *FacetValueImportRow, res *FacetValueImportRowResult, dryRun bool,
 	resolved func(uint)) (*EntityAttribute, error) {
-	var facet FacetKey
-	err := tx.Where("member_type = ? AND attr_key = ?", row.MemberType, row.Key).First(&facet).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	facet, err := writableFacetOn(tx, row.MemberType, row.Key)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
 		res.fail("INVALID", "NOT_FOUND", "facet key is not declared for this member family")
 		return nil, nil
-	}
-	if err != nil {
+	case errors.Is(err, errFacetNotWritable):
+		res.fail("INVALID", "INVALID_VALUE", err.Error())
+		return nil, nil
+	case err != nil:
 		return nil, err
 	}
-	if facet.Source != string(FacetSourceAttribute) || !AttributeValueType(facet.ValueType).Valid() {
-		res.fail("INVALID", "INVALID_VALUE", "facet does not have a writable attribute source and value type")
+	value, err := normalizeFacetValue(facet.ValueType, row.Value)
+	if err != nil {
+		res.fail("INVALID", "INVALID_VALUE", err.Error())
 		return nil, nil
 	}
-	value, err := normalizeAttributeValue(facet.ValueType, &row.Value)
-	if err != nil || (facet.ValueType == string(AttributeValueJson) && !json.Valid([]byte(row.Value))) {
-		res.fail("INVALID", "INVALID_VALUE", "value cannot be stored under the facet's declared type")
-		return nil, nil
-	}
-	// The single-attribute writer stores text through sqlnull.Text. Compare its
-	// canonical form too, or a padded string would be written again on every re-run.
-	// Refuse a blank value explicitly rather than report a successful NULL write.
-	canonical := strings.TrimSpace(*value)
-	if canonical == "" {
-		res.fail("INVALID", "INVALID_VALUE", "value must not be blank; clear attributes with deleteEntityAttribute")
-		return nil, nil
-	}
-	value = &canonical
 	member, _, _ := memberModelAndTable(row.MemberType)
 	var owner struct{ ID uint }
 	err = tx.Model(member).Select("id").Where("token = ?", row.Token).Take(&owner).Error
@@ -213,13 +228,13 @@ func (api *Api) importFacetValueOnTx(tx *gorm.DB, row *FacetValueImportRow, res 
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	if err == nil && stored.ValueType == facet.ValueType && stored.Value.Valid && stored.Value.String == *value {
+	if err == nil && stored.ValueType == facet.ValueType && stored.Value.Valid && stored.Value.String == value {
 		res.Outcome = "EXISTS"
 		return nil, nil
 	}
 	created := &EntityAttribute{
 		EntityType: row.MemberType, EntityId: ownerID, Scope: string(AttributeScopeShared),
-		AttrKey: row.Key, ValueType: facet.ValueType, Value: rdb.NullStrOf(value), LastUpdated: time.Now(),
+		AttrKey: row.Key, ValueType: facet.ValueType, Value: rdb.NullStrOf(&value), LastUpdated: time.Now(),
 	}
 	if dryRun {
 		if err := previewConfigurationAttribute(tx, created); err != nil {

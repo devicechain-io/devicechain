@@ -13,6 +13,7 @@ import (
 	"github.com/fatih/color"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/devicechain-io/dcctl/releasemanifest"
 )
 
 // DefaultImageRegistry is where published images live.
@@ -73,6 +74,14 @@ type State struct {
 	Instance    string
 	KubeContext string
 
+	// What install's first Instance storage preflight judged: whether a missing CRD was a
+	// first install, and the UID of the CRD it read ("" when there was none). The recheck
+	// before the apply is held to both.
+	instanceStorageNewInstall bool
+	instanceStorageCRDUID     string
+	// The CRD the recheck just before the apply judged: the operator apply is pinned to it.
+	instanceStorageCRDPin *instanceCRDPin
+
 	RecoveryHold     bool
 	recoveryPassword string
 	recoveryHash     string
@@ -95,9 +104,18 @@ type State struct {
 	// Image source. By default the pipeline pulls published images
 	// (ImageRegistry/<area>:ImageVersion); BuildImages flips to the developer
 	// path of building from source into a local registry.
-	ImageRegistry string
-	ImageVersion  string
-	BuildImages   bool
+	ImageRegistry    string
+	ImageVersion     string
+	BuildImages      bool
+	releaseImagePins map[string]releasemanifest.Artifact
+	// The Helm release's last deployed revision, read beside the latest one so a failed
+	// revision cannot hide the digest pins still running (see carriedPinSource).
+	deployedReleaseValues map[string]interface{}
+	// Digest pins of exactly this run's release, carried from the Helm release when this
+	// dcctl has none of its own for it: a same-release repair keeps them.
+	carriedImagePins map[string]interface{}
+	// The running broker's digest, carried on that same repair (see precheckBrokerPin).
+	carriedBrokerDigest string
 	// IngressHost is the host the instance ingress is exposed on; NoTLS serves
 	// plain HTTP instead of a self-signed cert. See Options for the UX rationale.
 	IngressHost string
@@ -340,6 +358,8 @@ type State struct {
 	// pipelines assembled by anything but the bootstrap command, where writing a
 	// minted Secret is refused rather than done without an owner.
 	InstanceUID string
+	// upgradeInputs are the declared image and area inputs used to build the upgrade plan.
+	upgradeInputs *upgradeDeclarationInputs
 	// Credentials are the values this run settled — minted where the instance is
 	// new, read back where it is already running on one. Settled by the render step
 	// and written by the infrastructure step, which is the only ordering in which

@@ -73,12 +73,12 @@ func TestSnapshotAsksAgainWhileTheAssignmentIsNotAttached(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			nc := protocolServer(t)
 			var requests atomic.Int32
-			_, err := nc.Subscribe("$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg) {
+			subscribeGuarded(t, nc, "$JS.API.STREAM.SNAPSHOT.test", func(m *nats.Msg, fail func(string, ...any)) {
 				var req struct {
 					Deliver string `json:"deliver_subject"`
 				}
 				if err := json.Unmarshal(m.Data, &req); err != nil {
-					t.Error(err)
+					fail("%v", err)
 					return
 				}
 				n := requests.Add(1)
@@ -96,14 +96,13 @@ func TestSnapshotAsksAgainWhileTheAssignmentIsNotAttached(t *testing.T) {
 				nc.Publish(req.Deliver, []byte("native archive bytes"))
 				nc.Publish(req.Deliver, nil)
 			})
-			require.NoError(t, err)
 			require.NoError(t, nc.Flush())
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var out bytes.Buffer
 			var metadata []byte
-			err = snapshot(ctx, nc, "test", &out, &metadata)
+			err := snapshot(ctx, nc, "test", &out, &metadata)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				require.Equal(t, "native archive bytes", out.String(), "a refused attempt must write nothing")

@@ -4,6 +4,9 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -12,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 )
@@ -20,6 +25,98 @@ func entry(schema, name string, class tenantpurge.Class) tenantpurge.Entry {
 	return tenantpurge.Entry{
 		Table: tenantpurge.Table{Schema: schema, Name: name},
 		Class: class,
+	}
+}
+
+// The state projection can be present before the control observer flushes.
+// Use the real exemptions: a hand-written map would miss the stale entry.
+func TestTableSweepDeviceProjections(t *testing.T) {
+	tables := []tenantpurge.Entry{
+		entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+		entry("device-state", "device_states", tenantpurge.ClassDirect),
+		entry("device-state", "latest_measurements", tenantpurge.ClassDirect),
+	}
+	rows := map[string]int64{"device-state.device_states": 1}
+	early := reconcileTableCoverage(tables, rows, tableSweepExemptions)
+	if len(early.Stale) != 0 || len(early.Uncovered) != 2 {
+		t.Errorf("before the reading and control flush: %+v", early)
+	}
+	rows["device-state.latest_measurements"] = 1
+	rows["device-management.control_claim_events"] = 1
+	if rep := reconcileTableCoverage(tables, rows, tableSweepExemptions); !rep.ok() || len(rep.Covered) != len(tables) {
+		t.Fatalf("settled seed: %+v", rep)
+	}
+	for name := range rows {
+		rows[name] = 0
+		rep := reconcileTableCoverage(tables, rows, tableSweepExemptions)
+		if rep.ok() || len(rep.Uncovered) != 1 || rep.Uncovered[0].Table != name {
+			t.Errorf("missing %s: %+v", name, rep)
+		}
+		rows[name] = 1
+	}
+}
+
+func TestTableSweepWaitsForControlFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tables := []tenantpurge.Entry{
+			entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+			entry("device-state", "device_states", tenantpurge.ClassDirect),
+		}
+		start := time.Now()
+		rep, err := awaitTableCoverage(t.Context(), func(opts *sql.TxOptions) (tableSweepReport, error) {
+			if opts == nil || !opts.ReadOnly || opts.Isolation != sql.LevelRepeatableRead {
+				t.Fatalf("expected one read-only snapshot per scan, got %+v", opts)
+			}
+			rows := map[string]int64{"device-state.device_states": 1}
+			if time.Since(start) >= 30*time.Second {
+				rows["device-management.control_claim_events"] = 1
+			}
+			return reconcileTableCoverage(tables, rows, tableSweepExemptions), nil
+		})
+		if err != nil || !rep.ok() || len(rep.Covered) != 2 || time.Since(start) != 30*time.Second {
+			t.Fatalf("after %s: %+v, %v", time.Since(start), rep, err)
+		}
+	})
+}
+
+func TestTableSweepRequiresOneCompleteScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tables := []tenantpurge.Entry{
+			entry("device-management", "control_claim_events", tenantpurge.ClassDirect),
+			entry("device-management", "new_table", tenantpurge.ClassDirect),
+			entry("device-state", "latest_locations", tenantpurge.ClassDirect),
+		}
+		start := time.Now()
+		rep, err := awaitTableCoverage(t.Context(), func(*sql.TxOptions) (tableSweepReport, error) {
+			rows := map[string]int64{"device-management.new_table": 1}
+			if time.Since(start) >= 30*time.Second {
+				rows = map[string]int64{"device-management.control_claim_events": 1, "device-state.latest_locations": 1}
+			}
+			return reconcileTableCoverage(tables, rows, tableSweepExemptions), nil
+		})
+		if err != nil || rep.ok() || time.Since(start) != 3*time.Minute ||
+			len(rep.Uncovered) != 1 || rep.Uncovered[0].Table != "device-management.new_table" ||
+			len(rep.Stale) != 1 || rep.Stale[0].Table != "device-state.latest_locations" {
+			t.Fatalf("after %s: %+v, %v", time.Since(start), rep, err)
+		}
+	})
+}
+
+func TestTableSweepStopsOnScanErrorOrCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	missing := tableSweepReport{Uncovered: []tableCoverage{{Table: "device-management.new_table"}}}
+	scanErr := errors.New("count failed")
+	_, err := awaitTableCoverage(ctx, func(*sql.TxOptions) (tableSweepReport, error) {
+		cancel()
+		return missing, scanErr
+	})
+	if !errors.Is(err, scanErr) {
+		t.Fatalf("scan failure lost: %v", err)
+	}
+	_, err = awaitTableCoverage(ctx, func(*sql.TxOptions) (tableSweepReport, error) { return missing, nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
 

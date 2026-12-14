@@ -59,6 +59,83 @@ func TestAnInventoryWhileUnknownRecordsAndReconciles(t *testing.T) {
 	require.Equal(t, InstalledSourceInventory, got["firmware"].Source)
 }
 
+func TestOlderInventoryCannotReconcileUnknownAttempt(t *testing.T) {
+	for _, stale := range []string{"2.0.0", "1.0.0"} {
+		t.Run(stale, func(t *testing.T) {
+			e := newUpdateEnv(t)
+			ctx := tenantCtx("acme")
+			e.availableArtifact(t, "acme", "fw-2", "2.0.0", []byte("firmware two"))
+			v, err := e.api.AssignArtifact(ctx, "dev-2", "fw-2")
+			require.NoError(t, err)
+			e.mustApply(t, "acme", "dev-2", progress(v, 1, ota.StageInstalling, "boot-A"), ota.VerdictApplied)
+
+			// While installation is in progress, inventory records the version without settling the attempt.
+			t1 := e.clock.Add(time.Minute)
+			t2 := t1.Add(time.Minute)
+			latest := inventoryOf("firmware", "1.0.0", "")
+			latest.BootID = "boot-A"
+			e.advance(2 * time.Minute)
+			got, err := e.api.ApplyReport(WithObservedAt(ctx, t2), "dev-2", latest)
+			require.NoError(t, err)
+			require.Equal(t, ota.VerdictUnconfirmed, got)
+			e.advance(40 * time.Minute)
+			_, err = e.api.SweepDeadlines(context.Background(), 100)
+			require.NoError(t, err)
+			require.Equal(t, ota.StateUnknown, e.state(t, "acme", v))
+
+			// A different boot would prove success or rollback, but this report predates the stored one.
+			report := inventoryOf("firmware", stale, "")
+			got, err = e.api.ApplyReport(WithObservedAt(ctx, t1), "dev-2", report)
+			require.NoError(t, err)
+			require.Equal(t, ota.StateUnknown, e.state(t, "acme", v))
+			require.Equal(t, ota.VerdictUnconfirmed, got)
+			row := installed(t, e, "acme", "dev-2")["firmware"]
+			require.Equal(t, latest.Running.Version, row.Version)
+			require.True(t, row.ObservedAt.Equal(t2))
+
+			// The same evidence at a fresh broker time can settle the attempt.
+			got, err = e.api.ApplyReport(WithObservedAt(ctx, e.clock), "dev-2", report)
+			require.NoError(t, err)
+			require.Equal(t, ota.VerdictApplied, got)
+			want := ota.StateUpdated
+			if stale != "2.0.0" {
+				want = ota.StateFailed
+			}
+			require.Equal(t, want, e.state(t, "acme", v))
+		})
+	}
+}
+
+func TestInventoryOvertakenBeforeAttemptWriteCannotReconcile(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.availableArtifact(t, "acme", "fw-2", "2.0.0", []byte("firmware two"))
+	v, err := e.api.AssignArtifact(ctx, "dev-2", "fw-2")
+	require.NoError(t, err)
+	e.mustApply(t, "acme", "dev-2", progress(v, 1, ota.StageInstalling, "boot-A"), ota.VerdictApplied)
+	e.advance(40 * time.Minute)
+	_, err = e.api.SweepDeadlines(context.Background(), 100)
+	require.NoError(t, err)
+	require.Equal(t, ota.StateUnknown, e.state(t, "acme", v))
+
+	// Another replica sees a newer version on the original boot. This changes the
+	// installed observation without changing the attempt's compare-and-set version.
+	e.api.beforeSave = func(UpdateAttempt) {
+		e.api.beforeSave = nil
+		newer := inventoryOf("firmware", "1.0.0", "")
+		newer.BootID = "boot-A"
+		got, err := e.api.ApplyReport(WithObservedAt(ctx, e.clock.Add(time.Second)), "dev-2", newer)
+		require.NoError(t, err)
+		require.Equal(t, ota.VerdictUnconfirmed, got)
+	}
+	got, err := e.api.ApplyReport(WithObservedAt(ctx, e.clock), "dev-2", inventoryOf("firmware", "2.0.0", ""))
+	require.NoError(t, err)
+	require.Nil(t, e.api.beforeSave)
+	require.Equal(t, ota.StateUnknown, e.state(t, "acme", v))
+	require.Equal(t, ota.VerdictUnconfirmed, got)
+	require.Equal(t, "1.0.0", installed(t, e, "acme", "dev-2")["firmware"].Version)
+}
+
 func TestReachingUpdatedRecordsTheArtifactsVersion(t *testing.T) {
 	e := newUpdateEnv(t)
 	e.availableArtifact(t, "acme", "fw-3", "3.1.0", []byte("firmware three"))
@@ -205,6 +282,11 @@ func TestARetriedUpdatedReportRestoresAnInstalledVersionThatFailedToWrite(t *tes
 	require.Equal(t, "3.1.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
 	// The write of the installed version is what failed after the attempt committed.
 	require.NoError(t, e.api.RDB.DB(tenantCtx("acme")).Where("device_token = ?", "dev-1").Delete(&DeviceInstalledComponent{}).Error)
+	require.Empty(t, installed(t, e, "acme", "dev-1"))
+	// A conflicting report at the same sequence cannot trigger duplicate repair.
+	conflicting := running(v, 2, "b2")
+	conflicting.Running.Version = "1.0.0"
+	e.mustApply(t, "acme", "dev-1", conflicting, ota.VerdictConflict)
 	require.Empty(t, installed(t, e, "acme", "dev-1"))
 	// The same message is redelivered later with its original broker time, and still repairs the
 	// observation using the persisted time the attempt reached UPDATED.

@@ -145,6 +145,24 @@ If your account lacks these permissions, `dcctl` shows the API server's own refu
 which verb, which resource, which namespace, which user — rather than reporting it as an
 outage.
 
+`dcctl instances rewrite-storage` needs more than that, because it rewrites every Instance
+and then edits the CRD's status:
+
+- `list`, `get` and `update` on `instances.core.devicechain.io` (version `v1`),
+  cluster-wide;
+- `get` on the ConfigMap `dc-instance-storage-snapshot` and `get` and `update` on the
+  ConfigMap `dc-instance-storage-checkpoint`, both in `dc-k8s-system`;
+- `create` on ConfigMaps in the `dc-k8s-system` namespace;
+- `get` on the CRD `instances.core.devicechain.io` and `patch` on its
+  `customresourcedefinitions/status` subresource;
+- `get` on the `kube-system` namespace, whose UID identifies the cluster.
+
+After taking the lock and reading the CRD and checkpoint, the command uses self-subject
+access reviews before rewriting Instances if `status.storedVersions` still includes
+`v1beta1`. The reviews cover the Instance, ConfigMap and CRD status permissions above.
+The command reads `kube-system` directly to obtain the cluster UID. A cluster-admin
+account already has these permissions.
+
 ## Reclaiming a lock whose run is gone {#reclaim}
 
 A run that is killed before it can give the lock back — a lost laptop, a dead SSH
@@ -222,16 +240,17 @@ this cluster is not claimed; there is nothing to reclaim
 
 ### What happens to the run that was reclaimed {#fenced}
 
-The reclaimed run finds out and stops before starting its next step. The holder
-re-reads the lock every ten seconds to check that it is still its own, and `dcctl`
-re-checks at every step boundary as well:
+The reclaimed run finds out and stops. The holder re-reads the lock every ten seconds
+to check that it is still its own. Bootstrap checks for loss of the Lease at step
+boundaries. Install and upgrade require a live confirmation of Lease ownership before each
+write batch. A call already in flight can still finish after the reclaim:
 
 ```
 stopping before "Apply infrastructure": this cluster was reclaimed by another
 operator: it is now held by bob@laptop/9912/3a7f…
 ```
 
-A fenced (reclaimed) run writes nothing further to the cluster. That includes the phase
+Once a fenced (reclaimed) run notices, it starts no further writes to the cluster. That includes the phase
 annotation on its own instance declaration, because that declaration now belongs to
 whoever reclaimed it. If such a run had otherwise succeeded in finishing an instance's
 first bootstrap, it exits with an error: it could not record that the bootstrap finished,
