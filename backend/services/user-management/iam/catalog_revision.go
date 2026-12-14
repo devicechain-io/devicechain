@@ -4,7 +4,6 @@
 package iam
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
@@ -39,9 +38,9 @@ func updateCatalogRow(db *gorm.DB, row any, id uint, revision *int64, columns []
 		var current struct{ Revision int64 }
 		err := tx.Model(row).Select("revision").Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", id).Take(&current).Error
-		if expected != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrCatalogConflict
-		}
+		// A row that is gone is a miss (NOT_FOUND), with or without an expected revision;
+		// a CONFLICT is a row that is still there but moved, or was replaced under the
+		// same token (a different id, so the revision cannot match).
 		if err != nil {
 			return err
 		}

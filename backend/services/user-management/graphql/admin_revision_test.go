@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-user-management/admin"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +32,15 @@ func TestCatalogEditors(t *testing.T) {
 		res := schema.Exec(ctx, query, "", map[string]any{"request": request})
 		require.Len(t, res.Errors, 1)
 		require.Equal(t, "CONFLICT", res.Errors[0].Extensions["code"])
+	}
+	// A record that is gone is the service's own miss (NOT_FOUND at the HTTP boundary),
+	// never a CONFLICT: there is nothing to reload and retry against.
+	missing := func(want error, query string, request map[string]any) {
+		t.Helper()
+		res := schema.Exec(ctx, query, "", map[string]any{"request": request})
+		require.Len(t, res.Errors, 1)
+		require.NotEqual(t, "CONFLICT", res.Errors[0].Extensions["code"])
+		require.ErrorIs(t, res.Errors[0].Unwrap(), want)
 	}
 
 	const create = `mutation { row: createTenantTier(request:{token:"gold"}) { revision } }`
@@ -56,7 +66,8 @@ func TestCatalogEditors(t *testing.T) {
 	deleted, err := svc.DeleteTenantTier(ctx, "gold")
 	require.NoError(t, err)
 	require.True(t, deleted)
-	conflict(edit, settings(`{}`))
+	// Gone is a miss; recreated under the same token is a different record, so a conflict.
+	missing(admin.ErrTierNotFound, edit, settings(`{}`))
 	require.NotEqual(t, original, run(create, nil))
 	conflict(edit, settings(`{"ingestReadingsPerSecond":100}`))
 
@@ -65,7 +76,7 @@ func TestCatalogEditors(t *testing.T) {
 		row: updateTenant(token:"acme", request:$request) { revision }
 	}`
 	request := map[string]any{"expectedRevision": tenant, "name": "First"}
-	conflict(`mutation { updateTenant(token:"gone", request:{expectedRevision:"old"}) { revision } }`, nil)
+	missing(admin.ErrTenantNotFound, `mutation { updateTenant(token:"gone", request:{expectedRevision:"old"}) { revision } }`, nil)
 	first := run(rename, request)
 	require.NotEqual(t, tenant, first)
 	conflict(rename, request)
