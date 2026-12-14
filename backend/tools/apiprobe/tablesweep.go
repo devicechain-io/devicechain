@@ -89,6 +89,8 @@ type tableSweepReport struct {
 	// counterweight that makes exemptions safe to grant at all — an exemption nobody
 	// is watching is a coverage gap with paperwork.
 	Stale []tableCoverage
+	// Lifted: conditional exemptions dropped for this scan because rows were expected.
+	Lifted []liftedExemption
 }
 
 func (r tableSweepReport) ok() bool { return len(r.Uncovered) == 0 && len(r.Stale) == 0 }
@@ -492,10 +494,13 @@ var tableSweepExemptions = map[string]string{
 	"device-management.tenant_usage_inventory": "one row per tenant per SEALED UTC day: the registry " +
 		"balance at day-end, written only by sealUsageInventory " +
 		"(backend/services/device-management/internal/usageinventory/usage_inventory.go), and only by a " +
-		"pass that runs within two seconds of UTC midnight while it holds SHARE on devices. A day still in " +
-		"progress has no balance yet, so a tenant seeded and swept inside one UTC day correctly holds none; " +
-		"a drill that straddles a midnight would see a row and report this exemption STALE. The seeded " +
-		"devices themselves are covered, and the purge coverage gate proves the table's tenant column.",
+		"pass that runs within three seconds of UTC midnight while it holds SHARE on devices; a missed " +
+		"midnight writes neither the seal nor any row. A day still in progress has no balance yet, so a " +
+		"tenant seeded and swept inside one UTC day correctly holds none. This exemption holds only while " +
+		"no sealed day covers the tenant's devices: tableSweepExemptUnless lifts it automatically once a " +
+		"sealed day's cutoff falls after the tenant's earliest live device, and the table must then hold a " +
+		"row. The seeded devices themselves are covered, and the purge coverage gate proves the table's " +
+		"tenant column.",
 
 	// ---- instance-level role grants --------------------------------------------
 	"user-management.iam_identity_system_roles": "joins an identity to a SYSTEM role, and only the " +
@@ -531,6 +536,82 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.campaign_elements": "one row per device per step of a planned cycle, written " +
 		"alongside the cycle by materializeCycle. Empty for the same reason as campaign_cycles: the seeded " +
 		"campaign is switched off, so no cycle exists to expand into elements.",
+}
+
+// tableSweepExemptUnless makes an exemption conditional. The condition reports whether
+// rows ARE expected for the tenant right now; when it does, the exemption is lifted for
+// that scan and the table must be Covered (zero rows is then UNCOVERED, a real finding).
+// When it does not, the static exemption stands in both directions. A condition that
+// errors fails the sweep: it never defaults to exempt.
+var tableSweepExemptUnless = map[string]func(ctx context.Context, db *gorm.DB, tenant string) (rowsExpected bool, why string, err error){
+	"device-management.tenant_usage_inventory": usageInventoryRowsExpected,
+}
+
+// usageInventoryRowsExpected: sealUsageInventory inserts a seal for day D and, in the same
+// transaction, a row for every tenant with a live device that is not mid-purge at cutoff
+// D+1 00:00 UTC. So the tenant must hold a row iff some sealed day's cutoff falls after
+// the earliest created_at among its live devices.
+func usageInventoryRowsExpected(ctx context.Context, db *gorm.DB, tenant string) (bool, string, error) {
+	var day *string
+	err := db.WithContext(ctx).Raw(`SELECT to_char(min(s.day), 'YYYY-MM-DD')
+		FROM "device-management".usage_inventory_seals s
+		WHERE (s.day + 1)::timestamp AT TIME ZONE 'UTC' > (
+			SELECT min(d.created_at) FROM "device-management".devices d
+			WHERE d.tenant_id = ? AND d.deleted_at IS NULL
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM "device-management".purged_tenants p
+			WHERE p.token = ? AND p.completed_at IS NULL
+		)`, tenant, tenant).Scan(&day).Error
+	if err != nil {
+		return false, "", err
+	}
+	if day == nil {
+		return false, "", nil
+	}
+	return true, "sealed day " + *day + " covers the tenant's live devices", nil
+}
+
+// liftedExemption records a conditional exemption that was dropped for this scan.
+type liftedExemption struct {
+	Table string
+	Why   string
+}
+
+// effectiveExemptions returns the exemptions in force for this scan: the static map minus
+// every entry whose condition (for a table actually present in the plan) reports rows
+// expected. The static map is never mutated.
+func effectiveExemptions(
+	ctx context.Context,
+	db *gorm.DB,
+	tenant string,
+	present map[string]bool,
+	static map[string]string,
+	conds map[string]func(context.Context, *gorm.DB, string) (bool, string, error),
+) (map[string]string, []liftedExemption, error) {
+	eff := make(map[string]string, len(static))
+	for k, v := range static {
+		eff[k] = v
+	}
+	var lifted []liftedExemption
+	for table, cond := range conds {
+		if !present[table] {
+			continue
+		}
+		if _, ok := eff[table]; !ok {
+			continue
+		}
+		expected, why, err := cond(ctx, db, tenant)
+		if err != nil {
+			return nil, nil, failWith(exitSetup, "could not evaluate the exemption condition for %s: %w", table, err)
+		}
+		if expected {
+			delete(eff, table)
+			lifted = append(lifted, liftedExemption{Table: table, Why: why})
+		}
+	}
+	sort.Slice(lifted, func(i, j int) bool { return lifted[i].Table < lifted[j].Table })
+	return eff, lifted, nil
 }
 
 func runTableSweep(ctx context.Context, argv []string) error {
@@ -654,13 +735,26 @@ func scanTableCoverage(ctx context.Context, db *gorm.DB, tenant string, deployed
 	if err := checkUndeployedAreasHaveNoTables(names, deployed); err != nil {
 		return tableSweepReport{}, err
 	}
-	return reconcileTableCoverage(actionable, rows, tableSweepExemptions), nil
+	present := make(map[string]bool, len(names))
+	for _, n := range names {
+		present[n] = true
+	}
+	eff, lifted, err := effectiveExemptions(ctx, db, tenant, present, tableSweepExemptions, tableSweepExemptUnless)
+	if err != nil {
+		return tableSweepReport{}, err
+	}
+	rep := reconcileTableCoverage(actionable, rows, eff)
+	rep.Lifted = lifted
+	return rep, nil
 }
 
 func printTableSweep(rep tableSweepReport, tenant string) {
 	fmt.Printf("TABLE SWEEP — tenant %q, %d tenant-scoped table(s)\n", tenant, rep.Total)
 	fmt.Printf("    %d covered, %d exempt, %d UNCOVERED, %d STALE exemption(s)\n",
 		len(rep.Covered), len(rep.Exempt), len(rep.Uncovered), len(rep.Stale))
+	for _, l := range rep.Lifted {
+		fmt.Printf("    exemption lifted: %s - %s, so it must hold a row\n", l.Table, l.Why)
+	}
 }
 
 func tableSweepFailure(rep tableSweepReport) string {
