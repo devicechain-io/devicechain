@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -60,13 +62,66 @@ func (s *Store) CreateIdpConnection(ctx context.Context, c *IdpConnection) error
 	return s.sys(ctx).Create(c).Error
 }
 
-// UpdateIdpConnection writes an already-loaded connection back by primary key. UpdatedAt
-// moves with it, which is what every replica's provider cache is keyed on.
-func (s *Store) UpdateIdpConnection(ctx context.Context, c *IdpConnection) error {
+var errIdpConflict = rdb.NewStaleWriteError("identity provider connection")
+
+// UpdateIdpConnection writes ONLY the named fields (Go field names) of an already-loaded
+// connection, and only while the row is still the version c was loaded at (UpdatedAt). Each
+// caller names the columns its own operation changes: an ordinary edit the fields its
+// request set, required claims, discovery approval and the provisioning settings their own.
+// The version guard is what makes the caller's validation hold at write time: enabling is
+// checked against the approved snapshot, an approval against the fingerprint the
+// administrator was shown, claim rules against the claims beside them -- all read from c.
+// A concurrent change refuses with a STALE_WRITE conflict; a deleted connection returns
+// gorm.ErrRecordNotFound and is never re-inserted. UpdatedAt moves, which is what every
+// replica's provider cache is keyed on.
+func (s *Store) UpdateIdpConnection(ctx context.Context, c *IdpConnection, fields ...string) error {
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalidIdpConnection, IdpKindTenant, IdpKindInstance)
 	}
-	return s.sys(ctx).Save(c).Error
+	cols, err := idpColumns(s.sys(ctx), c, fields)
+	if err != nil {
+		return err
+	}
+	return updateIAMRecord(s.sys(ctx), c, c.ID, c.UpdatedAt, cols, errIdpConflict)
+}
+
+// idpUpdatable is every column UpdateIdpConnection may be asked to write. Identity
+// (token, kind, issuer), the secret reference (SetIdpClientSecretRef), the CA bundle and
+// the discovery snapshot (UpdateIdpConnectionFields) have writers of their own.
+var idpUpdatable = map[string]bool{
+	"Name": true, "ClientID": true, "Enabled": true, "EmailClaim": true, "GroupsClaim": true,
+	"Scopes": true, "RequiredAmr": true, "RequiredClaims": true, "ProviderSignOut": true,
+	"JitEnabled": true, "DefaultTenantRoles": true, "SessionMaxAgeSeconds": true,
+	"DiscoveryApprovedAt": true, "DiscoveryApprovedBy": true,
+}
+
+// idpColumns maps the named Go fields of c to their columns and current values. An empty
+// list, an unknown name or a field outside idpUpdatable fails loudly: a write that names
+// nothing would otherwise succeed while storing nothing.
+func idpColumns(db *gorm.DB, c *IdpConnection, fields []string) (map[string]any, error) {
+	if len(fields) == 0 {
+		return nil, errors.New("iam.UpdateIdpConnection: name the fields this write changes")
+	}
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(c); err != nil {
+		return nil, err
+	}
+	rv := reflect.ValueOf(c).Elem()
+	cols := make(map[string]any, len(fields))
+	for _, name := range fields {
+		f := stmt.Schema.LookUpField(name)
+		if f == nil || !idpUpdatable[f.Name] {
+			return nil, fmt.Errorf("iam.UpdateIdpConnection: %q is not a field this write may change", name)
+		}
+		cols[f.DBName] = rv.FieldByName(f.Name).Interface()
+	}
+	return cols, nil
+}
+
+// SetIdpClientSecretRef also runs immediately after Create, before the stored
+// timestamp has been read back. Only the reference belongs to this operation.
+func (s *Store) SetIdpClientSecretRef(ctx context.Context, c *IdpConnection, ref string) error {
+	return rdb.UpdateLoaded(s.sys(ctx), c, c.UpdatedAt, map[string]any{"client_secret_ref": ref})
 }
 
 // UpdateIdpConnectionFields writes ONLY the named fields (Go field names) of c, so an edit
