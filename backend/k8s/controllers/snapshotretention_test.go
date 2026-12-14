@@ -131,7 +131,7 @@ func setScheduleMethod(t *testing.T, c client.Client, ns, name, method string) {
 
 // backup creates a CloudNativePG Backup as a ScheduledBackup would, labelled with
 // its schedule (or not, when schedule is empty).
-func backup(t *testing.T, c client.Client, ns, name, schedule, cluster, method, phase string, stopped time.Time) {
+func backup(t *testing.T, c client.Client, ns, name, schedule, cluster, method, phase string, stopped time.Time) *unstructured.Unstructured {
 	t.Helper()
 	status := map[string]any{"phase": phase}
 	if !stopped.IsZero() {
@@ -153,6 +153,7 @@ func backup(t *testing.T, c client.Client, ns, name, schedule, cluster, method, 
 	if err := c.Create(context.Background(), u); err != nil {
 		t.Fatalf("creating Backup %s/%s: %v", ns, name, err)
 	}
+	return u
 }
 
 func backupNames(t *testing.T, c client.Client, ns string) []string {
@@ -321,6 +322,54 @@ func TestSnapshotRetentionPrunesOnlyItsOwnSnapshotsToTheWindow(t *testing.T) {
 	}
 }
 
+func TestRetentionDoesNotAnchorOnTerminatingBackup(t *testing.T) {
+	c := apiServer(t, true)
+	ctx := t.Context()
+	const ns = "dci-acme"
+	const schedule = "dc-tsdb-snapshot"
+	const day = 24 * time.Hour
+	now := time.Now().Truncate(time.Second)
+	mkNamespace(t, c, ns, map[string]string{dcv1beta1.InstanceNamespaceLabel: "acme"})
+	snapshotSchedule(t, c, ns, schedule, "dc-tsdb", "7d", nil)
+	d8 := backup(t, c, ns, "d8", schedule, "dc-tsdb", "volumeSnapshot", "completed", now.Add(-8*day))
+	backup(t, c, ns, "d9", schedule, "dc-tsdb", "volumeSnapshot", "completed", now.Add(-9*day))
+	backup(t, c, ns, "d10", schedule, "dc-tsdb", "volumeSnapshot", "completed", now.Add(-10*day))
+
+	// Keep d8 visible in the list after deletion has started. Only d9 can
+	// serve as the newest surviving base, and d10 should still be pruned.
+	d8.SetFinalizers([]string{"test.devicechain.io/hold"})
+	if err := c.Update(ctx, d8); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, d8); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(d8), d8); err != nil {
+		t.Fatal(err)
+	}
+	if d8.GetDeletionTimestamp() == nil {
+		t.Fatal("d8 is not terminating")
+	}
+	p := &controllers.SnapshotRetention{Reader: c, Writer: c, Recorder: events.NewFakeRecorder(10),
+		Now: func() time.Time { return now }}
+	if err := p.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupNames(t, c, ns); strings.Join(got, ",") != "d8,d9" {
+		t.Errorf("while d8 is terminating, got %v, want d8,d9", got)
+	}
+	d8.SetFinalizers(nil)
+	if err := c.Update(ctx, d8); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupNames(t, c, ns); strings.Join(got, ",") != "d9" {
+		t.Errorf("after d8 disappears, got %v, want d9", got)
+	}
+}
+
 // A window the pruner cannot read deletes nothing and records no pass -- the
 // missing record is what raises the alert.
 func TestSnapshotRetentionRefusesAWindowItCannotRead(t *testing.T) {
@@ -328,6 +377,9 @@ func TestSnapshotRetentionRefusesAWindowItCannotRead(t *testing.T) {
 	now := time.Now().Add(30 * 24 * time.Hour)
 	mkNamespace(t, c, "dc-system", map[string]string{dcv1beta1.ComponentLabel: dcv1beta1.InfrastructureComponent})
 	snapshotSchedule(t, c, "dc-system", "dc-rdb-snapshot", "dc-rdb", "seven", nil)
+	snapshotSchedule(t, c, "dc-system", "overflow", "dc-rdb", "213504d", nil)
+	backup(t, c, "dc-system", "d1", "overflow", "dc-rdb", "volumeSnapshot", "completed", now.Add(-24*time.Hour))
+	backup(t, c, "dc-system", "d2", "overflow", "dc-rdb", "volumeSnapshot", "completed", now.Add(-48*time.Hour))
 	for _, name := range []string{"a", "b", "c"} {
 		backup(t, c, "dc-system", name, "dc-rdb-snapshot", "dc-rdb", "volumeSnapshot", "completed",
 			now.Add(-20*24*time.Hour))
@@ -338,14 +390,16 @@ func TestSnapshotRetentionRefusesAWindowItCannotRead(t *testing.T) {
 	if err := p.Pass(context.Background()); err == nil {
 		t.Error("a pass over an unreadable window reported success")
 	}
-	if got := backupNames(t, c, "dc-system"); strings.Join(got, ",") != "a,b,c" {
-		t.Errorf("an unreadable window deleted Backups: %v left, want a,b,c", got)
+	if got := backupNames(t, c, "dc-system"); strings.Join(got, ",") != "a,b,c,d1,d2" {
+		t.Errorf("an unreadable window deleted Backups: %v left, want a,b,c,d1,d2", got)
 	}
-	if got := checkedAt(t, c, "dc-system", "dc-rdb-snapshot"); got != "" {
-		t.Errorf("an unreadable window recorded a pass at %q", got)
+	for _, name := range []string{"dc-rdb-snapshot", "overflow"} {
+		if got := checkedAt(t, c, "dc-system", name); got != "" {
+			t.Errorf("%s recorded a pass at %q despite an unreadable window", name, got)
+		}
 	}
-	if ev := strings.Join(drain(rec), "\n"); !strings.Contains(ev, "SnapshotRetentionInvalid") {
-		t.Errorf("no SnapshotRetentionInvalid event: %q", ev)
+	if ev := strings.Join(drain(rec), "\n"); strings.Count(ev, "SnapshotRetentionInvalid") != 2 {
+		t.Errorf("want a SnapshotRetentionInvalid event for each schedule, got %q", ev)
 	}
 }
 

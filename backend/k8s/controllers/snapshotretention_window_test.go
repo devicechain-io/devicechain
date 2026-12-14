@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestParseRetentionWindow(t *testing.T) {
@@ -34,6 +37,47 @@ func TestParseRetentionWindow(t *testing.T) {
 		if got, err := ParseRetentionWindow(in); err == nil {
 			t.Errorf("ParseRetentionWindow(%q) = %v, want an error", in, got)
 		}
+	}
+}
+
+func TestParseRetentionWindowRejectsDurationOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		last, overflow string
+		want           time.Duration
+	}{
+		{"2562047h", "2562048h", 2562047 * time.Hour},
+		{"106751d", "106752d", 106751 * 24 * time.Hour},
+		{"15250w", "15251w", 15250 * 7 * 24 * time.Hour},
+		{"3443m", "3444m", 3443 * 31 * 24 * time.Hour},
+	} {
+		if got, err := ParseRetentionWindow(tc.last); err != nil || got != tc.want {
+			t.Errorf("ParseRetentionWindow(%q) = %v, %v, want %v", tc.last, got, err, tc.want)
+		}
+		if got, err := ParseRetentionWindow(tc.overflow); err == nil {
+			t.Errorf("ParseRetentionWindow(%q) = %v, want an error", tc.overflow, got)
+		}
+	}
+	// A sign check alone misses a window that wraps back to a positive duration.
+	if got, err := ParseRetentionWindow("213504d"); err == nil {
+		t.Errorf("ParseRetentionWindow(213504d) = %v, want an error", got)
+	}
+}
+
+func TestPruningSkipsTerminatingRecoveryBase(t *testing.T) {
+	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+	backup := func(name string, age time.Duration) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"status": map[string]any{"phase": "completed", "stoppedAt": now.Add(-age).Format(time.RFC3339)},
+		}}
+		u.SetName(name)
+		return u
+	}
+	d8, d9, d10 := backup("d8", 8*day), backup("d9", 9*day), backup("d10", 10*day)
+	d8.SetDeletionTimestamp(&metav1.Time{Time: now})
+	got := selectForPruning([]backupView{viewOf(d8), viewOf(d9), viewOf(d10)}, 7*day, now)
+	if len(got) != 1 || got[0].Name != "d10" {
+		t.Errorf("with d8 terminating, want to prune only d10 and keep d9 as the base, got %v", got)
 	}
 }
 
